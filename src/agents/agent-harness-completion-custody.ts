@@ -23,11 +23,11 @@ import {
 import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import {
   assertAgentHarnessCompletionScope,
   type AgentHarnessCompletionScope,
 } from "./agent-harness-completion-scope.js";
-import { getAgentBackgroundAdmissionSignal } from "./run-cleanup-timeout.js";
 import {
   captureRequesterSessionEntryCurrent,
   withSubagentRequesterSource,
@@ -85,9 +85,12 @@ export function captureAgentHarnessCompletionCustody(
   if (!context) {
     return Promise.resolve(undefined);
   }
-  const background = getAgentBackgroundAdmissionSignal();
-  const restart = getGatewayRestartDrainSignal();
-  const drain = background ? AbortSignal.any([restart, background]) : restart;
+  // Local commands can close their databases as soon as execution goes idle.
+  // Capture the owner now because a retry can run outside its original scope.
+  const drain =
+    context.localEmbedded || getOpenClawDatabaseMaintenanceScope()
+      ? undefined
+      : getGatewayRestartDrainSignal();
   const root = retainGatewayRootWorkAdmissionContinuationScope();
   if (isIncognitoSessionKey(scope.requesterSessionKey)) {
     let handedOff = false;
@@ -227,7 +230,7 @@ async function captureAgentHarnessCompletionCustodyOwner(
   assertRequesterCurrent: () => void,
   releaseRequester: () => void,
   initialRoot: ReturnType<typeof retainGatewayRootWorkAdmissionContinuationScope>,
-  drain: AbortSignal,
+  drain: AbortSignal | undefined,
 ): Promise<AgentHarnessCompletionCustody | undefined> {
   let root = initialRoot;
   const scope = assertAgentHarnessCompletionScope(scopeInput);
@@ -293,7 +296,14 @@ async function captureAgentHarnessCompletionCustodyOwner(
       },
       pauseExecution() {
         assertCurrent();
-        if (executionSettled || !root) {
+        if (executionSettled) {
+          return undefined;
+        }
+        if (!drain) {
+          stopExecution();
+          return () => false;
+        }
+        if (!root) {
           return undefined;
         }
         const pause = new AbortController();

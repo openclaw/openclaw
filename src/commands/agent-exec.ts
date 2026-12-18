@@ -17,7 +17,6 @@ import {
   LOCAL_INSTALLATION_TARGET_UNSUPPORTED,
 } from "../infra/installation-target-context.js";
 import { applyProcessEnvKeys } from "../infra/process-env.js";
-import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { writeRuntimeJson, writeRuntimeStdout, type RuntimeEnv } from "../runtime.js";
 import {
   applyExecConfigOverrides,
@@ -101,7 +100,7 @@ export async function agentExecCommand(
     toolCalls: toolBudget.toolCalls,
   });
   let commandResult: AgentExecCommandResult;
-  const runtimeCleanup = createAgentCleanupScope({ ownsOfflineState: !opts.stateDir });
+  const runtimeCleanup = createAgentCleanupScope();
   let temporaryStateDir: string | undefined;
   let restoreEnvironment: (() => void) | undefined;
   let restoreConfigEnvironment: (() => void) | undefined;
@@ -331,9 +330,6 @@ export async function agentExecCommand(
     }
     commandResult = resultForEnvelope(envelope);
   } catch (error) {
-    if (temporaryDatabaseScope && hasCommandProcessCleanupError(error)) {
-      runtimeCleanup.recordFailure("rejected");
-    }
     const status = isStructuredTimeoutError(error) ? "timeout" : "error";
     commandResult = resultForEnvelope({
       ok: false,
@@ -350,14 +346,6 @@ export async function agentExecCommand(
     });
   }
 
-  if (temporaryDatabaseScope && !runtimeCleanup.hasUnclassifiedFailure) {
-    const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
-    await waitForLocalBackgroundWork(
-      abortSignal,
-      runtimeCleanup.stopBackgroundAdmission,
-      runtimeCleanup.cleanupTimeout,
-    );
-  }
   let cleanupError: unknown =
     runtimeCleanup.outcome === "uncertain"
       ? new Error(
@@ -367,6 +355,10 @@ export async function agentExecCommand(
   const recordCleanupError = (error: unknown) => {
     cleanupError = error;
   };
+  if (!cleanupError && temporaryDatabaseScope) {
+    const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
+    await waitForLocalBackgroundWork(abortSignal);
+  }
   if (!cleanupError && temporaryStateDir) {
     const { closeOpenClawAgentDatabasesAsync } =
       await import("../state/openclaw-agent-db-lifecycle.js");

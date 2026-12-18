@@ -1,7 +1,6 @@
 import { setMaxListeners } from "node:events";
 import type { GatewaySuspension } from "../../packages/gateway-protocol/src/schema/gateway-suspend.js";
 import { AsyncContext } from "../shared/async-context.js";
-import type { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 export type GatewaySuspendAdmissionPhase = GatewaySuspension["phase"];
@@ -21,7 +20,6 @@ export type GatewayDrainReason =
 export type GatewayRootWorkAdmission = {
   origin: string;
   references: number;
-  detachedWork?: Set<AsyncWorkScope>;
   released: boolean;
   subscription?: true;
   retiredByReset?: true;
@@ -86,26 +84,12 @@ function isActiveRootWork(
   );
 }
 
-export function getActiveGatewayRootWorkCount(opts?: {
-  excludeCurrent?: boolean;
-  excludeWork?: WeakSet<Promise<unknown>>;
-}): number {
+export function getActiveGatewayRootWorkCount(opts?: { excludeCurrent?: boolean }): number {
   let count = 0;
   for (const admission of GATEWAY_WORK_ADMISSION_STATE.activeRootWork) {
-    if (!isActiveRootWork(admission, opts)) {
-      continue;
+    if (isActiveRootWork(admission, opts)) {
+      count += 1;
     }
-    // Each detached scope owns one reference. A live lease or continuation
-    // must keep the root visible even when its cleanup timed out.
-    const excluded = opts?.excludeWork;
-    if (
-      excluded &&
-      admission.detachedWork?.size === admission.references &&
-      [...admission.detachedWork].every((scope) => scope.hasOnlyExcludedWork(excluded))
-    ) {
-      continue;
-    }
-    count += 1;
   }
   return count;
 }

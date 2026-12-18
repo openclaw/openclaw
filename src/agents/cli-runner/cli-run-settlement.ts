@@ -214,6 +214,7 @@ export async function settleCliPreparationError(
     });
   } finally {
     const reportCleanupError = (cleanupError: unknown) => {
+      recordAgentCleanupFailure();
       log.warn(`bundle-mcp preparation cleanup failed: ${formatErrorMessage(cleanupError)}`);
     };
     try {
@@ -224,13 +225,6 @@ export async function settleCliPreparationError(
   }
 }
 
-// runCliCleanup classifies rejection and timeout itself. Only a failure
-// before it runs or an MCP callback can leave cleanup unaccounted for.
-function failCleanupImport(error: unknown): never {
-  recordAgentCleanupFailure();
-  throw error;
-}
-
 async function retireCliRunMcpRuntime(
   params: RunCliAgentParams,
   onError: (error: unknown) => void,
@@ -238,18 +232,13 @@ async function retireCliRunMcpRuntime(
   if (params.cleanupBundleMcpOnRunEnd !== true) {
     return;
   }
-  const { retireSessionMcpRuntime } = await import("../agent-bundle-mcp-tools.js").catch(
-    failCleanupImport,
-  );
+  const { retireSessionMcpRuntime } = await import("../agent-bundle-mcp-tools.js");
   await runCliCleanup(params, "cli-bundle-mcp-retire", async () => {
     await retireSessionMcpRuntime({
       sessionId: params.sessionId,
       reason: "cli-run-end",
       preserveActiveLeases: true,
-      onError: (error) => {
-        recordAgentCleanupFailure();
-        onError(error);
-      },
+      onError,
     });
   });
 }
@@ -282,6 +271,7 @@ export async function settlePreparedCliRun(params: {
   let cleanupError: Error | undefined;
   let requiredBackendCleanupFailed = false;
   const recordCleanupError = (error: unknown) => {
+    recordAgentCleanupFailure();
     cleanupError ??= error instanceof Error ? error : new Error(formatErrorMessage(error));
   };
   try {
@@ -301,9 +291,7 @@ export async function settlePreparedCliRun(params: {
     requiredBackendCleanupFailed ? preserveCliRequiredCleanupStop(error) : error;
   if (runParams.cleanupCliLiveSessionOnRunEnd === true) {
     try {
-      const { closeCliLiveSession } = await import("./cli-live-session-registry.js").catch(
-        failCleanupImport,
-      );
+      const { closeCliLiveSession } = await import("./cli-live-session-registry.js");
       await closeCliLiveSession(context, "restart");
     } catch (error) {
       recordCleanupError(error);

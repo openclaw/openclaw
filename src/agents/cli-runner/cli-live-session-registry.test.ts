@@ -636,8 +636,6 @@ describe("generic plugin-owned live session registry", () => {
             : { value: result },
       );
       expect(cleanupScope.outcome).toBe(outcome === "agent-error" ? "closed" : "uncertain");
-      expect(cleanupScope.hasUnclassifiedFailure).toBe(false);
-      expect(cleanupScope.cleanupTimeout.signal.aborted).toBe(outcome === "stalled");
     } finally {
       held.resolve();
       vi.useRealTimers();

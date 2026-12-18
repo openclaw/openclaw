@@ -11,7 +11,6 @@ import type { OpenClawConfig } from "../config/types.js";
 import type { GatewayRequestFunction } from "../gateway/call.js";
 import { MODEL_RUN_OUTPUT } from "../gateway/events.js";
 import type { OperatorScope } from "../gateway/operator-scopes.js";
-import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import type { DatabaseEngineSelection } from "../infra/database-engine/context.js";
 import type { DatabasePortRecoveryIntent } from "../infra/database-port-recovery.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -66,15 +65,9 @@ class LocalStateOwnerError extends Error {
   }
 }
 
-export async function waitForLocalBackgroundWork(
-  signal: AbortSignal | undefined,
-  stopBackgroundAdmission: () => void,
-  cleanupTimeout?: { signal: AbortSignal; pending: WeakSet<Promise<unknown>> },
-): Promise<void> {
+export async function waitForLocalBackgroundWork(signal: AbortSignal | undefined): Promise<void> {
   await waitForGatewayRootWorkIdle({
-    onWaitEnd: stopBackgroundAdmission,
     signal,
-    excludeWork: cleanupTimeout?.pending,
     onWaiting: (count) =>
       process.stderr.write(
         `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
@@ -82,24 +75,7 @@ export async function waitForLocalBackgroundWork(
   });
   const { peekSessionMcpRuntimeManager } =
     await import("../agents/agent-bundle-mcp-manager-cleanup.js");
-  const manager = peekSessionMcpRuntimeManager();
-  if (!manager || cleanupTimeout?.signal.aborted) {
-    return;
-  }
-  // Ctrl-C can end the root wait while MCP still holds the same cleanup.
-  // Stop joining at its deadline without swallowing disposal errors.
-  const timedOut = new Error("Agent cleanup timed out");
-  try {
-    await racePromiseWithAbortSignal(
-      () => manager.disposeAll(),
-      cleanupTimeout?.signal,
-      () => timedOut,
-    );
-  } catch (error) {
-    if (error !== timedOut) {
-      throw error;
-    }
-  }
+  await peekSessionMcpRuntimeManager()?.disposeAll();
 }
 
 export async function runWithLocalStateOwner<T>(params: {
@@ -466,33 +442,25 @@ export async function runWithLocalStateOwner<T>(params: {
               assertOwnerCurrent: () => lock.assertCurrent(),
               assertDatabaseAccess: lock.assertDatabaseAccess,
             });
-      const { createAgentCleanupScope, recordAgentCleanupFailure } =
-        await import("../agents/run-cleanup-timeout.js");
-      const cleanup = createAgentCleanupScope({ ownsOfflineState: Boolean(resources) });
+      const { createAgentCleanupScope } = await import("../agents/run-cleanup-timeout.js");
+      const cleanup = createAgentCleanupScope();
+      let uncertainCleanup = false;
       try {
         return await (resources ?? lock).run(() =>
           cleanup.run(() => runLocal(lock.assertCurrent, true)),
         );
       } catch (error) {
-        if (hasCommandProcessCleanupError(error)) {
-          cleanup.recordFailure();
-          if (resources) {
-            // cleanup.run has unwound. Notify the enclosing command as well as
-            // the offline owner so both retain state after a process failure.
-            recordAgentCleanupFailure();
-          }
-        }
+        uncertainCleanup = hasCommandProcessCleanupError(error);
         throw error;
       } finally {
+        uncertainCleanup ||= cleanup.outcome === "uncertain";
         if (resources) {
           await waitForLocalBackgroundWork(
             params.signal ? AbortSignal.any([controller.signal, params.signal]) : controller.signal,
-            cleanup.stopBackgroundAdmission,
           );
         }
         await resources?.close();
-        const retained =
-          cleanup.outcome === "uncertain" ? tryBorrowGatewayStateOwner(databasePath) : undefined;
+        const retained = uncertainCleanup ? tryBorrowGatewayStateOwner(databasePath) : undefined;
         await lock.release();
         retained?.assertCurrent();
       }

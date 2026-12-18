@@ -7,72 +7,41 @@ import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { raceWithTimeout } from "@openclaw/retry";
 import { beginCleanupStep, finishCleanupStep } from "../infra/agent-cleanup-metrics.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { AsyncWorkScope } from "../shared/async-work-scope.js";
+import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-
-type CleanupFailure =
-  | "rejected"
-  | "unknown"
-  | { timedOut: ReturnType<typeof AsyncWorkScope.trackPending> };
 
 const oneShotCleanup = resolveGlobalSingleton(
   Symbol.for("openclaw.oneShotCleanupOutcome"),
-  () => new AsyncLocalStorage<{ fail: (kind: CleanupFailure) => void; background: AbortSignal }>(),
+  () => new AsyncLocalStorage<{ uncertain: boolean }>(),
 );
 
-export function getAgentBackgroundAdmissionSignal(): AbortSignal | undefined {
-  return oneShotCleanup.getStore()?.background;
-}
-
 export function recordAgentCleanupFailure(): void {
-  oneShotCleanup.getStore()?.fail("unknown");
+  const receipt = oneShotCleanup.getStore();
+  if (receipt) {
+    receipt.uncertain = true;
+  }
 }
 
 export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
-  const scope = oneShotCleanup.getStore();
-  return (operation) => (scope ? oneShotCleanup.run(scope, operation) : operation());
+  const receipt = oneShotCleanup.getStore();
+  return (operation) => (receipt ? oneShotCleanup.run(receipt, operation) : operation());
 }
 
-export function createAgentCleanupScope(options?: { ownsOfflineState: boolean }) {
-  let failed = false;
-  let unclassified = false;
-  const admission = new AbortController();
-  const timeout = new AbortController();
-  const pending = new WeakSet<Promise<unknown>>();
-  const recordFailure = (kind: CleanupFailure = "unknown") => {
-    failed = true;
-    if (kind === "unknown") {
-      unclassified = true;
-    } else if (typeof kind === "object") {
-      // Keep the real Gateway hold. Only this command can skip the cleanup,
-      // including when a sibling shares the same detached root.
-      kind.timedOut(pending);
-      timeout.abort();
-    }
-    if (options?.ownsOfflineState) {
-      admission.abort();
-    }
-  };
+export function createAgentCleanupScope() {
+  const receipt = { uncertain: false };
   return {
-    recordFailure,
-    cleanupTimeout: { signal: timeout.signal, pending },
-    stopBackgroundAdmission: () => admission.abort(),
     get outcome(): "closed" | "uncertain" {
-      return failed ? "uncertain" : "closed";
-    },
-    get hasUnclassifiedFailure(): boolean {
-      return unclassified;
+      return receipt.uncertain ? "uncertain" : "closed";
     },
     async run<T>(operation: () => Promise<T>): Promise<T> {
       const parent = oneShotCleanup.getStore();
-      const background = parent
-        ? AbortSignal.any([parent.background, admission.signal])
-        : admission.signal;
-      const fail = (kind: CleanupFailure) => {
-        parent?.fail(kind);
-        recordFailure(kind);
-      };
-      return await oneShotCleanup.run({ fail, background }, operation);
+      try {
+        return await oneShotCleanup.run(receipt, operation);
+      } finally {
+        if (receipt.uncertain && parent) {
+          parent.uncertain = true;
+        }
+      }
     },
   };
 }
@@ -109,7 +78,7 @@ export async function runOwnedAgentCleanup(params: {
     try {
       await params.cleanup();
     } catch (error) {
-      oneShotCleanup.getStore()?.fail("rejected");
+      recordAgentCleanupFailure();
       throw error;
     }
     return;
@@ -148,6 +117,10 @@ export async function runAgentCleanupStep(params: AgentCleanupStepParams): Promi
 
 type AgentCleanupStepOutcome = "done" | "timeout" | { error: unknown };
 
+function trackCleanupPromise(promise: Promise<AgentCleanupStepOutcome>): void {
+  void trackAsyncWork(() => promise).catch(() => {});
+}
+
 async function settleAgentCleanupStep(
   params: AgentCleanupStepParams,
 ): Promise<AgentCleanupStepOutcome> {
@@ -170,7 +143,7 @@ async function settleAgentCleanupStep(
       return "done" as const;
     })
     .catch((error: unknown) => {
-      oneShotCleanup.getStore()?.fail("rejected");
+      recordAgentCleanupFailure();
       finishCleanupStep(ticket, timedOut ? "rejection" : undefined);
       const phase = timedOut ? "rejected after timeout" : "failed";
       params.log.warn(
@@ -178,7 +151,7 @@ async function settleAgentCleanupStep(
       );
       return { error };
     });
-  const excludeFromWait = AsyncWorkScope.trackPending(observedCleanupPromise);
+  trackCleanupPromise(observedCleanupPromise);
   const result = await raceWithTimeout(
     observedCleanupPromise,
     timeoutMs,
@@ -192,7 +165,7 @@ async function settleAgentCleanupStep(
     { ref: false },
   );
   if (result === "timeout") {
-    oneShotCleanup.getStore()?.fail({ timedOut: excludeFromWait });
+    recordAgentCleanupFailure();
     const getTimeoutDetails = params.getTimeoutDetails;
     let details: string;
     try {

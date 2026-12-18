@@ -650,8 +650,9 @@ Bind the sink's `isSourceCurrent` to that assignment. Release each hold when
 its registration or assignment ends. Holds preserve requester and operator
 limits without granting general tool access.
 
-Keep the execution hold if a retry needs this process. Pausing the last
-hold can let a one-shot CLI close its databases and exit. Pause only if
+Keep the execution hold if a retry needs this process. Only a hosted Gateway
+can resume paused execution. In an embedded Gateway or an offline command,
+pausing releases the hold and `resume()` returns `false`. Pause only if
 you can recover the work after exit or safely abandon it.
 
 Call `completionCustody.pauseExecution?.()` between retries. `undefined`

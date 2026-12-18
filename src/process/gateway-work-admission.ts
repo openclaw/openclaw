@@ -115,7 +115,6 @@ function createGatewayRootWorkRelease(admission: GatewayRootWorkAdmission): () =
     leaseReleased = true;
     admission.references -= 1;
     if (admission.references > 0) {
-      notifyRootWorkWaiters();
       return;
     }
     admission.released = true;
@@ -135,13 +134,6 @@ function notifyGatewayRootWorkRelease(
       admissionLog.warn(`root work release observer failed: ${String(error)}`);
     });
   }
-  notifyRootWorkWaiters();
-}
-
-function notifyRootWorkWaiters(): void {
-  if (!GATEWAY_WORK_ADMISSION_STATE.rootWorkReleaseListeners.size) {
-    return;
-  }
   notifyListeners(
     [...GATEWAY_WORK_ADMISSION_STATE.rootWorkReleaseListeners],
     undefined,
@@ -154,14 +146,12 @@ function notifyRootWorkWaiters(): void {
 export async function waitForGatewayRootWorkIdle(params: {
   signal?: AbortSignal;
   onWaiting?: (count: number) => void;
-  onWaitEnd?: () => void;
-  excludeWork?: WeakSet<Promise<unknown>>;
 }): Promise<void> {
-  const options = { excludeCurrent: true, excludeWork: params.excludeWork };
-  let count = getActiveGatewayRootWorkCount(options);
-  if (count > 0 && !params.signal?.aborted) {
-    params.onWaiting?.(count);
+  let count = getActiveGatewayRootWorkCount({ excludeCurrent: true });
+  if (count === 0 || params.signal?.aborted) {
+    return;
   }
+  params.onWaiting?.(count);
   while (count > 0 && !params.signal?.aborted) {
     const released = createDeferredCore();
     const unregister = registerListener(
@@ -173,9 +163,8 @@ export async function waitForGatewayRootWorkIdle(params: {
     } finally {
       unregister();
     }
-    count = getActiveGatewayRootWorkCount(options);
+    count = getActiveGatewayRootWorkCount({ excludeCurrent: true });
   }
-  params.onWaitEnd?.();
 }
 
 export function captureGatewayRootWorkReleaseObserver():
@@ -201,9 +190,7 @@ async function runWithDetachedAsyncWork<T>(
   admission.references += 1;
   const releaseWork = createGatewayRootWorkRelease(admission);
   const result = createDeferredCore<T>();
-  const work = new AsyncWorkScope(undefined, notifyRootWorkWaiters);
-  const detached = (admission.detachedWork ??= new Set());
-  detached.add(work);
+  const work = new AsyncWorkScope();
   void work
     .run(async () => {
       try {
@@ -217,7 +204,6 @@ async function runWithDetachedAsyncWork<T>(
             () => work.drain(),
           );
         } finally {
-          detached.delete(work);
           releaseWork();
         }
       }
