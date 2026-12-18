@@ -35,6 +35,7 @@ struct StaleGatewayServiceReplacement {
     func run() async throws {
         do {
             let trial = try await self.publish()
+            if trial.phase == "kept" { return }
             let restartError = await self.restart()
             if trial.phase == "committed" {
                 if let restartError { throw Failure(message: restartError) }
@@ -156,6 +157,7 @@ struct StaleGatewayServiceReplacement {
                 let bun = runtime.serviceBun.path
                 let output = try await run(["update", "publish-app", "--service-runtime", bun])
                 let trial = try JSONDecoder().decode(Trial.self, from: Data(output.utf8))
+                if trial.phase == "kept" { return trial }
                 if !staged(), let error = GatewayLaunchAgentManager.serviceUpdateAuthorityError(for: previous) {
                     throw GatewayHostingError(message: error)
                 }

@@ -485,7 +485,8 @@ keep these invariants. Implementation details and rationale are
   by `AGENTS.md`. Owners: `AGENTS.md`, `src/update/AGENTS.md`,
   `src/update/run.ts`, `src/update/store.ts`.
   Desktop app publication uses the same preparation lock. A matching active app
-  trial resumes; a different active trial blocks publication. This path writes
+  trial resumes; a different active trial blocks publication. A serving release
+  newer than the app's build is kept and no trial is armed. This path writes
   no update ledger or update-result report, as before.
 - **Keep the updater small.** Prefer fixing the existing update path to adding
   a parallel branch that handles the same step.
