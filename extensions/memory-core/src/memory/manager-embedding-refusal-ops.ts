@@ -140,7 +140,7 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
     return undefined;
   }
 
-  protected async forgetEmbeddingRefusal(): Promise<void> {
+  protected async forgetEmbeddingRefusal(signal?: AbortSignal): Promise<void> {
     const published = this.publishedDatabase;
     const refusal = published.facts.embeddingRefusal;
     const probed = this.implicitEmbeddingEndpoint(this.providerRuntime?.cacheKeyData);
@@ -150,7 +150,7 @@ export abstract class MemoryEmbeddingRefusalOps extends MemoryManagerEmbeddingOp
       isSameMemoryEmbeddingEndpoint(refusal, probed) &&
       !published.readOnly
     ) {
-      await this.writeEmbeddingRefusal(null);
+      await this.writeEmbeddingRefusal(null, signal);
     }
   }
 

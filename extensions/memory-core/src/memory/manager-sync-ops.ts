@@ -202,6 +202,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           cfg: this.cfg,
           agentId: this.agentId,
         });
+        this.syncSignal?.throwIfAborted();
         for (const row of excluded) {
           await this.deleteIndexedFile(row.path, "sessions", row.hash);
         }
@@ -215,6 +216,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
           label: "Loading vector extension…",
         });
       }
+      this.syncSignal?.throwIfAborted();
       const vectorReady = syncProvider ? await this.ensureVectorReady() : false;
       const meta = this.database.facts.meta;
       if (this.database.ensuredVectorDimensions !== meta?.vectorDims) {

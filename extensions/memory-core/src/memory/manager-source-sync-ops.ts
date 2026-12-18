@@ -70,6 +70,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     expectedHash?: string | null,
   ): Promise<void> {
     await withMemoryWorkspaceLock(this.workspaceDir, async () => {
+      this.syncSignal?.throwIfAborted();
       const database = this.database;
       const assertCurrent = () => {
         if (
@@ -93,6 +94,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
       await database.deleteSource(
         { path: pathname, source, expectedHash: capturedHash },
         assertCurrent,
+        this.syncSignal,
       );
     });
   }
@@ -192,6 +194,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
               memoryFiles: this.memoryFiles,
             })
           : undefined;
+        this.syncSignal?.throwIfAborted();
         const restoreProvenance =
           indexedSource?.pathClassification.originClass === "agent" &&
           hashText(indexedSource.content) === entry.hash;
@@ -206,6 +209,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           (existing.mtime !== entry.mtimeMs || existing.size !== entry.size);
         if (restoreProvenance || refreshMetadata) {
           await withMemoryWorkspaceLock(this.workspaceDir, async () => {
+            this.syncSignal?.throwIfAborted();
             const database = this.database;
             const assertCurrent = () => this.assertDatabaseMutationCurrent(database);
             assertCurrent();
@@ -217,6 +221,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
                   observedAt: Math.max(0, Math.floor(existing.mtime)),
                 },
                 assertCurrent,
+                this.syncSignal,
               );
               if (!restored) {
                 return;
@@ -234,6 +239,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
                   expectedHash: existing.hash,
                 },
                 assertCurrent,
+                this.syncSignal,
               ))
             ) {
               throw new MemoryIndexRevisionConflictError(

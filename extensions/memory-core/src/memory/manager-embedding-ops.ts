@@ -539,7 +539,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
         replacements.length > 1 && memoryPublicationGroup(replacements)
           ? replacements
           : expectDefined(replacements[0], "memory source publication");
-      const published = await database.replaceSource(batch, assertAdmitted, prepare, assertCurrent);
+      const published = await database.replaceSource(batch, assertCurrent, prepare, signal);
       if (!published) {
         return;
       }

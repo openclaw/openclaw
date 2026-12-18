@@ -317,6 +317,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   }
 
   async sync(params?: MemorySyncParams): Promise<void> {
+    params?.signal?.throwIfAborted();
     if (this.purpose === "status") {
       throw new Error("Memory status managers are read-only");
     }

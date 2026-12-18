@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import "./test-runtime-mocks.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
+import { readMemoryDatabaseRevision } from "./manager-db-kernel.js";
 import type { MemoryIndexManager } from "./manager.js";
 import { isolateMemoryManagerTestConfig } from "./test-config-helpers.js";
 
@@ -144,6 +145,7 @@ describe("large memory rebuild boundary", () => {
       }
       calls = 0;
       const database = harness.publishedDatabase;
+      const initialRevision = readMemoryDatabaseRevision(harness.db);
       const read = database.read.bind(database);
       const reads = vi.spyOn(database, "read");
       if (cacheEnabled) {
@@ -163,6 +165,7 @@ describe("large memory rebuild boundary", () => {
         ).rejects.toBe(reason);
         expect(cachePages).toBe(1);
         expect(fingerprint(harness.db)).toEqual(first);
+        expect(readMemoryDatabaseRevision(harness.db)).toBe(initialRevision);
         expect(calls).toBe(0);
         reads.mockImplementation(read);
       }
@@ -181,6 +184,7 @@ describe("large memory rebuild boundary", () => {
       }
       expect(largestRead).toBeLessThan(12 * 1024 * 1024);
       expect(fingerprint(harness.db)).toEqual(first);
+      expect(readMemoryDatabaseRevision(harness.db)).toBeGreaterThan(initialRevision);
       expect(calls).toBe(0);
       expect(pages.length).toBeGreaterThan(1);
       expect(Math.max(...pages)).toBeLessThanOrEqual(128);

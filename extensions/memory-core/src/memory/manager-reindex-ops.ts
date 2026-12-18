@@ -133,7 +133,11 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       const shadow =
         resuming?.shadow ??
         postgresStage ??
-        (await MemoryIndexDatabase.openShadow(tempDbPath, this.settings.store.vector.enabled));
+        (await MemoryIndexDatabase.openShadow(
+          tempDbPath,
+          this.settings.store.vector.enabled,
+          this.syncSignal,
+        ));
       const state = (this.reindexState ??= {
         shadow,
         tempDbPath,
@@ -224,6 +228,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
           nextMeta.vectorDims = this.vector.dims;
         }
 
+        this.syncSignal?.throwIfAborted();
         await this.database.writeMetadata(nextMeta);
         return {
           nextMeta,

@@ -154,12 +154,12 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
           },
         },
         () => {
-          signal?.throwIfAborted();
           if (!generation.database.isOpen) {
             throw new Error("Memory database owner is closed");
           }
         },
       );
+      signal?.throwIfAborted();
       for (const [hash, embedding] of read) {
         if (isValidMemoryEmbedding(embedding, generation.embeddingDimensions)) {
           generation.embeddingDimensions ??= embedding.length;
@@ -219,7 +219,9 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
     generation: MemorySemanticProviderGeneration,
     mutation: MemoryEmbeddingCacheMutation,
   ): Promise<void> {
+    const signal = this.syncSignal;
     await this.withPublishedDatabase(async () => {
+      signal?.throwIfAborted();
       if (!this.canWriteEmbeddingCache(generation) || this.database !== generation.database) {
         return;
       }
@@ -233,10 +235,16 @@ export abstract class MemoryManagerEmbeddingCacheOps extends MemoryManagerSyncOp
           throw new Error("Memory database owner closed or changed before write admission");
         }
       };
-      await generation.database.mutateEmbeddingCache(mutation, assertCurrent, () => {
-        assertCurrent();
-        return this.canWriteEmbeddingCache(generation);
-      });
+      await generation.database.mutateEmbeddingCache(
+        mutation,
+        assertCurrent,
+        () => {
+          signal?.throwIfAborted();
+          assertCurrent();
+          return this.canWriteEmbeddingCache(generation);
+        },
+        signal,
+      );
     });
   }
 
