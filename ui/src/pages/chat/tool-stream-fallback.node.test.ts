@@ -127,7 +127,7 @@ describe("app-tool-stream fallback lifecycle handling", () => {
   });
 
   it("keeps a run's live context handoff until a failed run or a session reset retires it", () => {
-    const host = createTimedHost({ chatRunId: "run-1", chatMessages: [] });
+    const host = createTimedHost({ chatRunId: "run-1" });
     const handoff = { previousModel: "fixture/a", omitted: 3 };
     const sent = { phase: "model", provider: "fixture", model: "b", contextHandoff: handoff };
     emitEvent(host, "run-1", 1, "lifecycle", sent);
@@ -139,8 +139,13 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     emitEvent(host, "run-2", 1, "lifecycle", { phase: "end", aborted: true });
     emitEvent(host, "run-1", 2, "lifecycle", { phase: "end" });
     expect(host.chatContextHandoff).toMatchObject({ runId: "run-1" });
-    reduceChatSessionProjection(host, { type: "sessionReset" });
-    expect(host.chatContextHandoff).toBeNull();
+    const owner = {
+      sessionKey: host.sessionKey,
+      chatMessages: [],
+      chatContextHandoff: host.chatContextHandoff,
+    };
+    reduceChatSessionProjection(owner, { type: "sessionReset" });
+    expect(owner.chatContextHandoff).toBeNull();
     emitEvent(host, "run-1", 3, "lifecycle", sent);
     emitEvent(host, "run-1", 4, "lifecycle", { phase: "end", aborted: true });
     expect(host.chatContextHandoff).toBeNull();
