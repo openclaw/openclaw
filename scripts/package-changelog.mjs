@@ -35,24 +35,18 @@ function splitLines(content) {
   return content.replace(/^\uFEFF/u, "").split(/\r?\n/u);
 }
 
-function assertMeaningfulReleaseBody(section, version) {
-  const body = section
-    .replace(/<!--[\s\S]*?(?:-->|$)/gu, " ")
-    .replace(
-      /^ {0,3}\[[^\]\n]+\]:[ \t]*(?:\r?\n[ \t]*)?(?:<[^>\n]*>|\S+)(?:[ \t]*(?:\r?\n[ \t]*)?(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\)))?[ \t]*$/gmu,
-      " ",
-    )
-    .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*?)?\s*\/?>/giu, " ");
-  const hasNotes = splitLines(body)
+function assertReleaseBody(section, version) {
+  const body = splitLines(section)
     .slice(1)
-    .some((line) => {
-      const text = line.trim().replace(/^(?:(?:>|[-*+]|\d+[.)])(?:\s+|$))+/u, "");
-      if (/^(?:#{1,6}(?:\s|$)|\[[^\]]+\]:|`{3,}|~{3,})/u.test(text)) {
-        return false;
-      }
-      return /[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(text.replace(/\]\([^)]*\)/gu, "]"));
-    });
-  if (!hasNotes) {
+    .join("\n")
+    .replace(/<!--[\s\S]*?(?:-->|$)/gu, " ")
+    .replace(/^ {0,3}\[(?:\\.|[^[\]\\])+\]:\s*\S+(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?/gmu, " ")
+    .replace(/<\/?[a-z][\w:-]*(?:\s[^<>]*?)?\s*\/?>/giu, " ");
+  const hasBody = splitLines(body).some((line) => {
+    const text = line.trim().replace(/^(?:(?:>|[-*+]|\d+[.)])(?:\s+|$))+/u, "");
+    return text !== "" && !/^#{1,6}(?:\s|$)/u.test(text);
+  });
+  if (!hasBody) {
     throw new Error(`Packaged changelog section for ${version} has no release notes.`);
   }
 }
@@ -76,7 +70,7 @@ export function extractCurrentPackageChangelog(content, packageVersion, options 
   const preamble = lines.slice(0, firstLevelTwoHeadingIndex).join("\n").trimEnd();
   const releaseSection = selected.trimEnd();
   const selectedVersion = /^##\s+(\S+)/u.exec(releaseSection)[1];
-  assertMeaningfulReleaseBody(releaseSection, selectedVersion);
+  assertReleaseBody(releaseSection, selectedVersion);
   let packaged = `${preamble}\n\n${releaseSection}\n`;
   if (Buffer.byteLength(packaged, "utf8") > COMPACT_CHANGELOG_AT_BYTES) {
     const compacted = compactReleaseNotes(
@@ -86,7 +80,7 @@ export function extractCurrentPackageChangelog(content, packageVersion, options 
       options.recordPath,
     );
     if (compacted) {
-      assertMeaningfulReleaseBody(compacted.editorialNotes, selectedVersion);
+      assertReleaseBody(compacted.editorialNotes, selectedVersion);
       packaged = `${preamble}\n\n${compacted.body}\n`;
     }
   }
