@@ -33,7 +33,7 @@ async function prepareSharedStateForAgentMaintenance(
     return;
   }
   const prepared = await prepareOpenClawStateDatabaseSchema(
-    { env: params.env, integrityCheck: params.check ?? "quick" },
+    { env: params.env, integrityCheck: params.check },
     "doctor-preparation",
   );
   if (prepared.warnings.length > 0) {
@@ -114,7 +114,7 @@ export async function prepareDoctorDatabaseMigrations(
       {
         path: migration.path,
         env: params.env,
-        integrityCheck: params.check ?? "quick",
+        integrityCheck: params.check,
       },
       "version",
     );
@@ -160,7 +160,7 @@ export async function prepareDoctorDatabaseMigrations(
                       path: target.path,
                       env: params.env,
                       versionMigrationOnly: true,
-                      integrityCheck: params.check ?? "quick",
+                      integrityCheck: params.check,
                       onMigrationWarning: (warning) => result.warnings.push(warning),
                     }),
                   );

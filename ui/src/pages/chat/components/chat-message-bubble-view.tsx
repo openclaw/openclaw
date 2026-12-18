@@ -257,17 +257,34 @@ export function GroupedMessage(props: {
 function MessageText(props: ContentProps) {
   const OrderedMedia = (media: { item: PositionedMedia }) => (
     <Show
-      when={media.item.type === "image" ? media.item.image : undefined}
+      when={media.item.type === "clawhub" ? media.item : undefined}
       fallback={
-        <AssistantAttachments
-          attachments={media.item.type === "image" ? [] : [media.item]}
-          options={props.state().imageRenderOptions}
-          onOpenSidebar={props.onOpenSidebar}
-          onAssistantAttachmentLoaded={props.options.onAssistantAttachmentLoaded}
-        />
+        <Show
+          when={media.item.type === "image" ? media.item.image : undefined}
+          fallback={
+            <AssistantAttachments
+              attachments={
+                media.item.type === "image" || media.item.type === "clawhub" ? [] : [media.item]
+              }
+              options={props.state().imageRenderOptions}
+              onOpenSidebar={props.onOpenSidebar}
+              onAssistantAttachmentLoaded={props.options.onAssistantAttachmentLoaded}
+            />
+          }
+        >
+          {(image) => (
+            <MessageImages images={[image()]} options={props.state().imageRenderOptions} />
+          )}
+        </Show>
       }
     >
-      {(image) => <MessageImages images={[image()]} options={props.state().imageRenderOptions} />}
+      {(card) => (
+        <ChatClawHubCard
+          recommendation={card()}
+          agentId={props.options.agentId}
+          sessionKey={props.options.sessionKey}
+        />
+      )}
     </Show>
   );
   const prepared = createMemo(() => {
@@ -494,6 +511,25 @@ function BubbleContents(props: ContentProps) {
           <SubmittedAppContext message={props.state().message} />
           <div class="chat-message-avatar-anchor">
             <MessageText {...props} />
+            <Show
+              when={
+                asNullableRecord(asNullableRecord(props.state().message)?.["__openclaw"])
+                  ?.dictationAudioSent === true
+              }
+            >
+              <openclaw-tooltip
+                prop:content={t("chat.messages.dictationAudioSent")}
+                prop:openOnClick={true}
+              >
+                <button
+                  class="chat-dictation-receipt"
+                  type="button"
+                  aria-label={t("chat.messages.dictationAudioSent")}
+                >
+                  <Icon name="audioLines" />
+                </button>
+              </openclaw-tooltip>
+            </Show>
             <MessageAvatar render={props.options.avatar} />
           </div>
         </Show>

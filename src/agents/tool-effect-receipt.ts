@@ -4,17 +4,33 @@ import {
   copyInternalToolResultState,
   getInternalToolResultProvenance,
 } from "../../packages/agent-core/src/internal-hooks.js";
+import type { AgentToolResult } from "../../packages/agent-core/src/types.js";
 
 export type ToolEffectReceipt = Readonly<{
   state: "not_started" | "read_completed" | "failed_no_effect" | "mutation_committed" | "uncertain";
 }>;
 
 const NO_START_RECEIPT: ToolEffectReceipt = Object.freeze({ state: "not_started" });
+const MISSING_CATALOG_TARGET = Object.freeze({});
+
+export function markMissingCatalogTarget<T extends Error>(error: T): T {
+  return attachInternalToolResultProvenance(error, MISSING_CATALOG_TARGET);
+}
+
+export function isMissingCatalogTarget(result: unknown): boolean {
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    getInternalToolResultProvenance(result) === MISSING_CATALOG_TARGET
+  );
+}
+
 type ToolExecutionRefusal = Readonly<{
   kind: "gated" | "blocked";
   reason: string;
   pureGate?: true;
   cause?: "participation";
+  held?: () => AgentToolResult<unknown>;
 }>;
 const executionRefusals = new WeakMap<object, ToolExecutionRefusal>();
 

@@ -53,6 +53,12 @@ export const outputLimitScenarios = [
 ];
 
 export type TransportDropScenario = {
+  run?: { runId: string; sessionKey: string };
+  contextRecoveryState?: ReturnType<typeof createEmbeddedRunContextRecoveryState>;
+  boundaryMaintenance?: {
+    error: Error;
+    messages: EmbeddedRunAttemptWithReceiptEvidence["messagesSnapshot"];
+  };
   continueFromCurrentTranscript?: Awaited<
     ReturnType<typeof createEmbeddedRunSessionPromptState>
   >["continueFromCurrentTranscript"];
@@ -99,7 +105,112 @@ export type TransportDropScenario = {
   terminate?: boolean;
   yieldDetected?: boolean;
   preparedRuntimeSupersededRetries?: number;
+  priorEffects?: Partial<EmbeddedRunAttemptWithReceiptEvidence>;
 };
+
+function helper(runId: string, owes?: "collection" | "announcement") {
+  return {
+    runId,
+    childSessionKey: `agent:main:subagent:${runId}`,
+    expectsCompletionMessage: owes === "announcement",
+    ...(owes === "collection" ? { collector: true as const } : {}),
+  };
+}
+
+type PriorEffects = NonNullable<TransportDropScenario["priorEffects"]>;
+
+export const collectedHelpers: PriorEffects = {
+  acceptedSessionSpawns: ["a", "b", "c", "d"].map((id) => helper(id)),
+};
+
+export const settledEffectsOwingReply: [string, PriorEffects][] = [
+  [
+    "four running collectors",
+    { acceptedSessionSpawns: ["a", "b", "c", "d"].map((id) => helper(id, "collection")) },
+  ],
+  ["four helpers that owe nothing further", collectedHelpers],
+  [
+    "three collected helpers and one running collector",
+    {
+      acceptedSessionSpawns: [helper("a"), helper("b"), helper("c"), helper("d", "collection")],
+    },
+  ],
+  [
+    "a progress message to the user",
+    {
+      didSendViaMessagingTool: true,
+      messagingToolSentTexts: ["Still working on it."],
+      messagingToolSentTargets: [
+        { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: false },
+      ],
+      messagingToolSourceReplyPayloads: [{ text: "Still working on it.", sourceReplyFinal: false }],
+    },
+  ],
+  [
+    "a message to another conversation",
+    {
+      didSendViaMessagingTool: true,
+      messagingToolSentTexts: ["Sharing the draft."],
+      messagingToolSentTargets: [{ tool: "message", provider: "telegram", to: "other" }],
+    },
+  ],
+  ["a scheduled job", { successfulCronAdds: 1 }],
+];
+
+export const settledEffectsCoveringReply: [string, TransportDropScenario][] = [
+  [
+    "a helper that will announce its result",
+    { priorEffects: { acceptedSessionSpawns: [helper("a", "announcement")] } },
+  ],
+  [
+    "collected helpers and one that will announce its result",
+    {
+      priorEffects: {
+        acceptedSessionSpawns: [helper("a"), helper("b"), helper("c", "announcement")],
+      },
+    },
+  ],
+  [
+    "a pending client tool call",
+    { priorEffects: { clientToolCalls: [{ name: "pending", params: {} }] } },
+  ],
+  ["a yielded turn", { yieldDetected: true }],
+  ["a background task still running", { asyncStarted: true }],
+  ["a tool media reply", { toolMediaUrls: ["/tmp/reply.png"] }],
+  [
+    "a final answer sent with the message tool",
+    {
+      priorEffects: {
+        didSendViaMessagingTool: true,
+        didDeliverSourceReplyViaMessageTool: true,
+        messagingToolSentTexts: ["Here is the answer."],
+        messagingToolSentTargets: [
+          { tool: "message", provider: "telegram", to: "source", sourceReplyFinal: true },
+        ],
+        messagingToolSourceReplyPayloads: [{ text: "Here is the answer.", sourceReplyFinal: true }],
+      },
+    },
+  ],
+  [
+    "collected helpers and a tool-authored reply awaiting delivery",
+    {
+      priorEffects: {
+        acceptedSessionSpawns: [helper("a"), helper("b")],
+        sourceReplyDeliveryState: "missing",
+        messagingToolSourceReplyPayloads: [
+          { text: "Here is the answer.", sourceReplyFinal: true, toolAuthored: true },
+        ],
+      },
+    },
+  ],
+  [
+    "collected helpers and an answer the channel reports as delivered",
+    {
+      priorEffects: { acceptedSessionSpawns: [helper("a"), helper("b")] },
+      resolveReplyDelivery: async () => "delivered",
+    },
+  ],
+];
 
 export const disabledCompactionRuntime = {
   prepareRecoveryOwner: () => {
@@ -109,7 +220,10 @@ export const disabledCompactionRuntime = {
 
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
   const toolName = scenario.replaySafe ? "read" : "exec";
-  const toolCalls = scenario.noTools ? [] : ["call_1", "call_2"];
+  const toolCalls =
+    scenario.boundaryMaintenance?.messages.flatMap((message) =>
+      message.role === "toolResult" ? [message.toolCallId] : [],
+    ) ?? (scenario.noTools ? [] : ["call_1", "call_2"]);
   const toolAssistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
     content: toolCalls.map((id) => ({
@@ -168,10 +282,11 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     erroredAssistant,
   ] as never;
   const rawAttempt: EmbeddedRunAttemptWithReceiptEvidence = makeEmbeddedRunnerAttempt({
+    ...scenario.priorEffects,
     assistantTexts: scenario.assistantTexts ?? (scenario.preToolText ? [scenario.preToolText] : []),
     toolMediaUrls: scenario.toolMediaUrls,
     sourceReplyDelivered: scenario.sourceReplyDelivered,
-    messagesSnapshot,
+    messagesSnapshot: scenario.boundaryMaintenance?.messages ?? messagesSnapshot,
     toolMetas: toolCalls.map((toolCallId) => ({
       toolCallId,
       toolName,
@@ -191,6 +306,14 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       activeCount: scenario.activeCount ?? 0,
     },
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
+    ...(scenario.boundaryMaintenance && {
+      requestBoundaryCompacted: true,
+      terminal: {
+        kind: "failed",
+        source: "precheck",
+        error: scenario.boundaryMaintenance.error,
+      } as const,
+    }),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
     providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
     providerRetryMaxRetries: scenario.retryAvailable === false ? 0 : undefined,
@@ -204,7 +327,8 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   });
   const markOwnedTranscriptRetry = vi.fn();
   const continueFromCurrentTranscript = vi.fn(scenario.continueFromCurrentTranscript);
-  const contextRecoveryState = createEmbeddedRunContextRecoveryState();
+  const contextRecoveryState =
+    scenario.contextRecoveryState ?? createEmbeddedRunContextRecoveryState();
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
     runInput: {
       runParams: {
@@ -251,7 +375,8 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
           sessionPersistence: "detached",
-          runId: "run:transport-drop",
+          runId: scenario.run?.runId ?? "run:transport-drop",
+          sessionKey: scenario.run?.sessionKey,
           onAgentEvent,
         },
         resolvedSessionKey: "agent:main:transport-drop",

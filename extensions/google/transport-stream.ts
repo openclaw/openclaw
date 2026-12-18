@@ -13,6 +13,7 @@ import { executeWithApiKeyRotation } from "openclaw/plugin-sdk/provider-auth-run
 import {
   createProviderHttpError,
   providerOperationRetryConfig,
+  resolveGoogleVertexOrigin,
   resolveProviderRequestHeaders,
 } from "openclaw/plugin-sdk/provider-http";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
@@ -45,6 +46,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { registerGoogleAudioInputStream } from "./audio-input-stream.js";
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
@@ -227,13 +229,7 @@ function resolveGoogleVertexBaseOrigin(model: GoogleTransportModel, location: st
       return configured.replace(/\/+$/u, "");
     }
   }
-  if (location === "global") {
-    return "https://aiplatform.googleapis.com";
-  }
-  if (location === "eu" || location === "us") {
-    return `https://aiplatform.${location}.rep.googleapis.com`;
-  }
-  return `https://${location}-aiplatform.googleapis.com`;
+  return resolveGoogleVertexOrigin(location);
 }
 
 export function buildGoogleGenerativeAiParams(
@@ -504,9 +500,10 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             `${normalizeGoogleApiBaseUrl(model.baseUrl)}/${resolveGoogleModelPath(model.id)}:streamGenerateContent?alt=sse`;
         }
         const fetchImpl = (options as { fetch?: typeof fetch } | undefined)?.fetch;
-        const guardedFetch = routedContinuation
-          ? buildGuardedModelFetch(canonicalModel, undefined, { sanitizeSse: false })
-          : buildGuardedModelFetch(canonicalModel);
+        const guardedFetch = buildGuardedModelFetch(canonicalModel, undefined, {
+          assertRewrittenBodySize: assertGoogleRequestSize,
+          ...(routedContinuation ? { sanitizeSse: false } : {}),
+        });
         if (options?.googleContinuation && !routedContinuation) {
           throw new Error("Google continuation requires the original ClawRouter native route");
         }
@@ -642,7 +639,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
 }
 
 export function createGoogleGenerativeAiTransportStreamFn(): StreamFn {
-  return createGoogleTransportStreamFn("google-generative-ai");
+  return registerGoogleAudioInputStream(createGoogleTransportStreamFn("google-generative-ai"));
 }
 
 export function createGoogleVertexTransportStreamFn(): StreamFn {
@@ -693,10 +690,6 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
                 planAuthError === "scope-missing"
                   ? "google_plan_scope_missing"
                   : "google_plan_client_disabled";
-              if (planAuthError === "scope-missing") {
-                const { requestGooglePlanReconsent } = await import("./plan-oauth.js");
-                await requestGooglePlanReconsent();
-              }
             }
           }
           if (!first.done && first.value.type === "error" && !perUserQuota) {

@@ -78,6 +78,7 @@ import { applyServerUiPrefs } from "./server-prefs-reconcile.ts";
 import { extractProfileUiPrefs, PROFILE_UI_PREFERENCE_KEYS } from "./server-prefs-state.ts";
 import { createApplicationPlacementStartup } from "./session-placement-startup.ts";
 import {
+  loadDictationPreference,
   loadGatewaySessionSelection,
   loadSettings,
   patchSettings,
@@ -230,6 +231,7 @@ export function bootstrapApplication(
       seedUserPreferences(snapshot.client, profileId, PROFILE_UI_PREFERENCE_KEYS, entries);
     }
   });
+  Object.assign(settings, loadDictationPreference(settings.gatewayUrl));
   const theme = createApplicationTheme(settings, gateway);
   const agentSelection = createAgentSelectionCapability(
     gateway,
@@ -301,7 +303,6 @@ export function bootstrapApplication(
   });
   const overlays = createApplicationOverlays(gateway, {
     connectionBootstrap,
-    getActiveSessionKey: () => gateway.snapshot.sessionKey || undefined,
     drainConfigWrites: () => runtimeConfig.waitForPendingWrites(),
     onUpdateFailure: (failure, admission) =>
       void openUpdateFailureTriage(context, failure, admission),
@@ -548,7 +549,9 @@ export function bootstrapApplication(
       shell = owner;
     },
     start: () => {
-      if (!startupLifecycle.signal.aborted) {
+      const { bootstrapToken, token, password } = gateway.connection;
+      const waitForHello = bootstrapToken && !token && !password && isDocumentGateway();
+      if (!startupLifecycle.signal.aborted && !waitForHello) {
         void config.refresh({ ifNeeded: true, signal: startupLifecycle.signal });
       }
       const stopRouter = () => router.stop();

@@ -29,6 +29,7 @@ export function isHostGeneratedInputProvenance(provenance: InputProvenance | und
 }
 
 export const PROGRESS_CARD_REFRESH_SOURCE_TOOL = "progress_card_refresh" as const;
+export const GOAL_CONTINUATION_SOURCE_TOOL = "session_goal_continue";
 
 export const SESSION_FORK_SOURCE_TOOL = "session_fork" as const;
 
@@ -213,6 +214,10 @@ export function isCompletionReportInputProvenance(value: unknown): boolean {
     sourceTool === "subagent_settle" ||
     isAgentMediatedCompletionSourceTool(sourceTool)
   );
+}
+
+export function isRequesterWakeEventSource(source: string | undefined): boolean {
+  return source === "exec" || source === "tool_handoff" || source === "plugin" || source === "task";
 }
 
 const USER_FACING_SESSION_STATE_PRESERVING_SOURCE_TOOLS: ReadonlySet<string> = new Set([

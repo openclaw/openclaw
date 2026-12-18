@@ -57,6 +57,8 @@ For an enabled plugin, an unavailable per-number SecretRef blocks startup or rej
             // Telnyx webhook public key from the Mission Control Portal
             // (Base64; can also be set via TELNYX_PUBLIC_KEY).
             publicKey: "...",
+            // Optional: clean caller audio on inbound realtime calls. Telnyx bills it per minute.
+            // noiseSuppression: true,
           },
           plivo: {
             authId: "MAxxxxxxxxxxxxxxxxxxxx",
@@ -102,7 +104,11 @@ a multi-agent fleet. Per-number routes may choose different agents for inbound
 calls, but do not replace the plugin's startup owner.
 
 Classic voice responses use the routed agent's configured tool policy for the
-conversation. A finite allowlist can keep a compatible restricted Codex thread
+conversation. When an agent turn in a group chat places a call with the
+`voice_call` tool, the callee's turns (classic and realtime) also stay within
+that group's tool policy, including its `toolsBySender["*"]` entry; a call
+placed from a callee turn keeps the same group's limits. Calls placed from
+a direct message, and inbound calls, are unchanged. A finite allowlist can keep a compatible restricted Codex thread
 across turns; it does not become a temporary per-turn restriction. Real temporary
 tool restrictions and grants still use isolated threads.
 
@@ -141,6 +147,11 @@ Twilio defaults to its US1 REST endpoint. To process calls in a supported
 non-US Region, set `twilio.region` to `ie1` or `au1` and use credentials from
 that Region. See
 [Twilio's non-US REST API guide](https://www.twilio.com/docs/global-infrastructure/using-the-twilio-rest-api-in-a-non-us-region).
+
+Telnyx noise suppression is off by default. Set `telnyx.noiseSuppression` to
+`true` to clean the caller's audio on inbound realtime calls before it reaches
+the realtime model. Telnyx bills it per minute; see
+[Telnyx noise suppression](/plugins/voice-call/realtime-and-streaming#telnyx-noise-suppression).
 
 ### Twilio call recording
 

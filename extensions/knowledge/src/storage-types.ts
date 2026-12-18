@@ -13,7 +13,11 @@ export const canonical = (x: unknown): string =>
       : v,
   );
 export const scopeKey = (scope: Scope) =>
-  scope.visibility === "conversation" ? `conversations/${scope.sessionId}` : "private";
+  scope.visibility === "space"
+    ? `spaces/${scope.spaceId}`
+    : scope.visibility === "conversation"
+      ? `conversations/${scope.sessionId}`
+      : "private";
 export const blocked = () =>
   new Error(
     "Knowledge publication pending or conflicted; inspect mutation history and retry the original request. No partial catalog returned.",
@@ -26,6 +30,7 @@ export type DuplicateRememberPlan = {
   rememberPlan: PlannedItem[];
 };
 export type Plan = {
+  memoryImportRows?: { requestId: string; path: string; sha256: string; partial?: boolean }[];
   originals?: Record<string, string>;
   descriptors?: Record<string, string>;
   activity?: ActivityOrigin;
@@ -45,6 +50,7 @@ export type Plan = {
   restored?: string[];
 };
 export type Prepared = {
+  memoryImportRows?: Plan["memoryImportRows"];
   requiredDescriptors?: Record<string, string>;
   record: LoadedRecord;
   artifacts: Record<string, string>;

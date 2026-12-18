@@ -5,8 +5,19 @@ import { assert, describe, expect, it, vi } from "vitest";
 import { buildGoogleStaticCatalogProvider } from "./provider-catalog.js";
 import { buildGoogleProvider } from "./provider-registration.js";
 
-const streamFns = vi.hoisted(() => ({ moduleLoads: 0, generativeAi: vi.fn(), vertex: vi.fn() }));
+const streamFns = vi.hoisted(() => ({
+  runtimeLoads: 0,
+  moduleLoads: 0,
+  generativeAi: vi.fn(),
+  vertex: vi.fn(),
+}));
 
+vi.mock("openclaw/plugin-sdk/provider-transport-runtime", async (importOriginal) => {
+  streamFns.runtimeLoads++;
+  return {
+    ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-transport-runtime")>()),
+  };
+});
 // mock-isolation: count lazy imports without SDK/state-worker initialization; real lifecycle is tested separately.
 vi.mock("./transport-stream.js", () => {
   streamFns.moduleLoads++;
@@ -69,6 +80,7 @@ describe("buildGoogleProvider createStreamFn", () => {
       }),
     ).toBeUndefined();
     expect.soft(streamFns.moduleLoads).toBe(0);
+    expect(streamFns.runtimeLoads).toBe(0);
     assert(vertex && generativeAi, "Google registration must select both transports");
     const requestModel = model();
     const context = { messages: [] };

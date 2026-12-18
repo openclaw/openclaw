@@ -10,6 +10,7 @@ import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { cloneEnvWithPlatformSemantics } from "../config/config-env-vars.js";
 import {
   resolveSessionArchiveReadPathPrefix,
+  sessionArchiveCachePrefix,
   SESSION_ARCHIVE_ZSTD_SUFFIX,
 } from "../config/sessions/archive-compression.js";
 import { isUsageCountedSessionTranscriptFileName } from "../config/sessions/artifacts.js";
@@ -67,6 +68,7 @@ const USAGE_COST_WORKER_TIMEOUT_MS = 5 * 60_000;
 const logger = createSubsystemLogger("usage-cost-cache");
 
 export type PreparedUsageCostWorker = {
+  reportSignal?: AbortSignal;
   location: UsageCostWorkerLocation;
   config?: OpenClawConfig;
   agentDir: string;
@@ -77,7 +79,13 @@ export type PreparedUsageCostWorker = {
   memory?: NonNullable<ReturnType<typeof captureSessionActorStorageOwner>>;
 };
 
+export function resolveUsageCostSignal(report?: AbortSignal): AbortSignal | undefined {
+  const owner = getAsyncWorkSignal();
+  return report && owner ? AbortSignal.any([owner, report]) : (report ?? owner);
+}
+
 export function prepareUsageCostWorker(params: {
+  reportSignal?: AbortSignal;
   agentId: string;
   config?: OpenClawConfig;
   agentDir?: string;
@@ -88,7 +96,8 @@ export function prepareUsageCostWorker(params: {
   env?: NodeJS.ProcessEnv;
   sessionActor?: SessionActorStorageBinding;
 }): PreparedUsageCostWorker {
-  const signal = getAsyncWorkSignal();
+  const signal = resolveUsageCostSignal(params.reportSignal);
+  const reportSignal = params.reportSignal ? signal : undefined;
   const authority = { assertCurrent: () => signal?.throwIfAborted(), authorize() {} };
   let memory: ReturnType<typeof captureSessionActorStorageOwner>;
   for (const scope of [
@@ -120,6 +129,7 @@ export function prepareUsageCostWorker(params: {
       archiveStorePaths: [],
       sessionActor: memory.binding,
       memory,
+      reportSignal,
     };
   }
   const agentId = normalizeAgentId(params.agentId);
@@ -189,6 +199,7 @@ export function prepareUsageCostWorker(params: {
     databases: [...databases.values()],
     stores: [...stores.values()],
     archiveStorePaths,
+    reportSignal,
   };
 }
 
@@ -272,7 +283,7 @@ async function runPreparedUsageCostWorker(
 ): Promise<UsageCostWorkerResult | { kind: "busy" }> {
   const { location, archiveStorePaths, stores } = prepared;
   const capturedOperation = structuredClone(operation);
-  const signal = getAsyncWorkSignal();
+  const signal = prepared.reportSignal ?? getAsyncWorkSignal();
   return withSessionCostUsageWorkerDatabases(prepared.databases, async (scope) => {
     const assertCurrent = () => {
       scope.assertCurrent();
@@ -383,12 +394,9 @@ async function runPreparedUsageCostWorker(
           ) {
             continue;
           }
-          const name = path.basename(value.sessionFile);
           if (
             value.sessionFile === sessionFile ||
-            (path.basename(path.dirname(value.sessionFile)) === "session-archive-read-cache" &&
-              name.startsWith(prefix) &&
-              /^\d+--?\d+\.jsonl$/.test(name.slice(prefix.length)))
+            sessionArchiveCachePrefix(value.sessionFile) === prefix
           ) {
             keys.push(key);
           }

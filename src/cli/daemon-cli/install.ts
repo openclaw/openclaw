@@ -681,6 +681,21 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
         definitionTransaction,
       });
     };
+  if (
+    opts.stageOnly &&
+    !opts.runtime &&
+    !opts.runtimePath &&
+    !opts.expectedRuntimePin &&
+    !opts.restoreServiceCli &&
+    !wrapperPath &&
+    !isUpdateOwnedGatewayServiceCommand() &&
+    !isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS)
+  ) {
+    const { tryAdoptManagedGatewayPackage } = await import("./lifecycle.js");
+    if ((await tryAdoptManagedGatewayPackage(service, "start", json)) === false) {
+      return;
+    }
+  }
   const successMessage = opts.stageOnly
     ? "Gateway service files refreshed without starting the service."
     : `Gateway service installed. Runtime readiness has not been checked; startup may still be in progress. Run ${formatCliCommand("openclaw gateway start")} to wait until it is ready.`;

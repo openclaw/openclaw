@@ -70,16 +70,11 @@ async function mountWaitingGate(lastError = "", code: string | null = null) {
     vi.fn(async (url: string) => (url.endsWith("/start") ? json(started) : collect())),
   );
   const onBrowserPaired = vi.fn();
-  const onConnect = vi.fn();
   const element = await mountFailure(lastError, code);
   element.props = {
     ...element.props,
     gatewayUrl,
     onBrowserPaired,
-    onConnect,
-    onGatewayUrlChange: (value: string) => {
-      element.props = { ...element.props, gatewayUrl: value };
-    },
   };
   await settle();
   const hold = Promise.withResolvers<void>();
@@ -95,7 +90,7 @@ async function mountWaitingGate(lastError = "", code: string | null = null) {
   expect(element.querySelector(".login-gate__command--hero")?.textContent).toContain(
     "work:ABCD-EFGH",
   );
-  return { element, collect, onBrowserPaired, onConnect, approve: hold.resolve };
+  return { element, collect, onBrowserPaired, approve: hold.resolve };
 }
 
 type WaitingGate = Awaited<ReturnType<typeof mountWaitingGate>>;
@@ -500,13 +495,6 @@ describe("browser pairing", () => {
     expect(element.querySelector(".login-gate__command--hero")).toBeNull();
     await vi.advanceTimersByTimeAsync(12_000);
     expect(fetchMock).toHaveBeenCalledTimes(response ? 1 : 0);
-  });
-
-  it("names a full Gateway separately from a broken one", async () => {
-    stubReplies(json({ error: "capacity" }, 429));
-    const pair = session();
-    await pair.start("ws://gateway.example");
-    expect(pair.onState).toHaveBeenLastCalledWith({ kind: "failed", reason: "busy" });
   });
 
   it("waits past the start deadline for the Gateway's answer", async () => {

@@ -3,10 +3,10 @@ import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction-recovery-lifecycle-error.js";
+import { dictationSizeFailure } from "../../agents/dictation-audio.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import {
-  classifySpecificProviderAccessFailure,
   renderStorageFailureSummary,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
 } from "../../agents/failover/assistant-request-failure-copy.js";
@@ -15,6 +15,7 @@ import {
   getFailoverErrorCode,
   isFailoverError,
 } from "../../agents/failover/error.js";
+import { classifySpecificProviderAccessFailure } from "../../agents/failover/provider-access-failure.js";
 import { renderFailoverCodeUserCopy } from "../../agents/failover/user-copy.js";
 import {
   AgentHarnessModelRequestPolicyError,
@@ -29,7 +30,10 @@ import { emitAgentEvent } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
-import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
+import {
+  extractErrorHttpStatus,
+  resolveSettledProviderRefusalNotice,
+} from "../../shared/assistant-error-format.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
 
 export type AgentLifecycleTerminalBackstop = {
@@ -87,15 +91,22 @@ export function resolveAgentLifecycleTerminalMetadata(meta: unknown): Record<str
 export function resolveDeferredLifecycleTerminal(
   result: Pick<EmbeddedAgentRunResult, "meta">,
   deferredError: string | undefined,
+  selectedFallback: string | undefined,
   metadata: Record<string, unknown> = resolveAgentLifecycleTerminalMetadata(result.meta),
 ): { error: string | undefined; metadata: Record<string, unknown> } {
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
+  const selectedError = deferredError ?? selectedFallback;
   return recoveryError
     ? {
         error: recoveryError,
         metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
       }
-    : { error: deferredError, metadata };
+    : {
+        error:
+          resolveSettledProviderRefusalNotice(result.meta.error?.message, selectedError) ??
+          selectedError,
+        metadata,
+      };
 }
 
 export function createAgentLifecycleTerminalBackstop(params: {
@@ -266,6 +277,13 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (!workspaceFailure) {
       Object.assign(data, extraData);
+      const recordingFailure = data.phase === "error" && dictationSizeFailure(params);
+      if (recordingFailure) {
+        data.errorObservation = {
+          ...projectChatErrorDetail(data.errorObservation),
+          ...recordingFailure,
+        };
+      }
       if (
         terminalPhase === "error" &&
         isFailoverError(terminalValue) &&

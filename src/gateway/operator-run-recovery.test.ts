@@ -19,6 +19,7 @@ import { ensureDeviceToken, rotateDeviceToken } from "../infra/device-pairing-to
 import { getPairedDevice, updatePairedDeviceMetadata } from "../infra/device-pairing.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
+import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -85,13 +86,12 @@ function acceptedCaller(fixture: RecoveryFixture) {
   };
   return {
     ...caller,
-    capture: (invocationAuthority?: { assertCurrent: () => void }) =>
+    capture: () =>
       prepareGatewayOperatorRunAuthority({
         client: captureAgentTurnPrincipal(fixture.client),
         context: fixture.context,
         sourceAuthority: null,
         hasCurrentClientAuthority: caller.isCurrent,
-        invocationAuthority,
       }),
   };
 }
@@ -216,12 +216,10 @@ describe("scheduled authenticated operator source", () => {
           assignedRole: "worker",
           openclawIdPrincipal: principal,
         });
+        const recover = () =>
+          restoreGatewayOperatorSource({ snapshot, context: fixture.context, assertCurrent() {} });
         using restored = {
-          ...(await restoreGatewayOperatorSource({
-            snapshot,
-            context: fixture.context,
-            assertCurrent: () => {},
-          })),
+          ...(await recover()),
           [Symbol.dispose]() {
             this.release();
           },
@@ -230,6 +228,10 @@ describe("scheduled authenticated operator source", () => {
           agents: ["main"],
           sessionAccessCap: "view",
         });
+        fixture.setConfig({ gateway: { openclawId: { enabled: false } } });
+        await expect(recover()).rejects.toSatisfy(
+          (error: unknown) => resolvePendingInputEndCause(undefined, error) === "revoked",
+        );
       } finally {
         setOpenClawIdTunnelPrincipalLookup(undefined);
         setOpenClawIdMemberAccountLookup(undefined);
@@ -447,6 +449,30 @@ describe("scheduled authenticated operator source", () => {
       "slack",
     );
   });
+
+  it.each([true, false])(
+    "does not invent requester provenance during recovery (attested=%s)",
+    (attested) =>
+      withRecovery(async (fixture) => {
+        const snapshot = {
+          ...fixture.snapshot,
+        };
+        expect(snapshot.requesterBound).toBe(true);
+        if (!attested) {
+          // Older or execution-only state proves permissions, not an input requester.
+          delete snapshot.requesterBound;
+        }
+        const restored = await restoreGatewayOperatorSource({
+          snapshot,
+          context: fixture.context,
+          assertCurrent() {},
+        });
+        using _ = { [Symbol.dispose]: restored.release };
+        expectCurrent(restored.authority);
+        expect(restored.authority.profileId).toBe(snapshot.profileId);
+        expect(restored.authority.requesterBound).toBe(attested ? true : undefined);
+      }),
+  );
 
   it("keeps admitted authority independent of chat edits, resets, and deletion", () =>
     withRecovery(async (fixture) => {

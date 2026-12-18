@@ -80,7 +80,9 @@ export function respondRecordedChatSend(
     respond(
       false,
       { runId, status: "error", summary },
-      errorShape(ErrorCodes.UNAVAILABLE, summary),
+      errorShape(ErrorCodes.UNAVAILABLE, summary, {
+        details: comparison.completion.activeSteer ? undefined : { reason: "chat-input-failed" },
+      }),
       meta,
     );
     return;
@@ -96,6 +98,7 @@ export function respondRecordedChatSend(
 export function compareChatSendSubmittedInput(
   request: Pick<
     NormalizedChatSendRequest,
+    | "hasDictationAudio"
     | "requestIdentity"
     | "rawMessage"
     | "mentions"
@@ -123,6 +126,12 @@ export function compareChatSendSubmittedInput(
     );
   }
   const submitted = comparison?.submitted;
+  if (
+    request.hasDictationAudio &&
+    (!request.requestIdentity || !submitted?.["__openclaw"]?.chatRequestIdentity)
+  ) {
+    return true;
+  }
   if (!submitted) {
     return request.activeSteer ||
       request.mentions?.length ||

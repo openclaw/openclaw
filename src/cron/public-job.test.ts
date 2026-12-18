@@ -16,22 +16,24 @@ function publicJob(job: CronStoredJob, privateFields: string[] = []) {
 }
 
 describe("toPublicCronJob", () => {
-  it("preserves script fields and public state without mutating the stored job", () => {
+  it.each([0, 2])("preserves public state after %i admission attempts", (attempts) => {
     const state = {
       nextRunAtMs: 2_000,
       admissionDeferred: {
         reason: "Agent is busy",
         sinceMs: 1_000,
-        attempts: 2,
+        attempts,
         retryAtMs: 3_000,
         activeHoursEligibleAtMs: 1_500,
       },
       queuedAtMs: 1_900,
       runningReceiptId: "pending-receipt",
       startupCatchupAtMs: 2_000,
-      restartRetryConsumed: true as const,
+      restartRetryConsumed: attempts > 0 ? { sessionId: "internal-session" } : (true as const),
       pacedNextRunAtMs: 2_000,
       forcePreservedNextRunAtMs: 2_000,
+      unreadNoticeThroughMs: 1_500,
+      exposedNoticeThroughMs: 1_250,
       runningScheduleChangeId: "pending-run-edit",
       failureAlertIncident: { signature: "internal-incident", scope: "run" as const },
       lastFailureNotificationId: "internal-notification",
@@ -47,12 +49,16 @@ describe("toPublicCronJob", () => {
     expect(result).toMatchObject({ payload });
     expect(result.state).toStrictEqual({
       nextRunAtMs: 2_000,
-      admissionDeferred: {
-        reason: "Agent is busy",
-        sinceMs: 1_000,
-        attempts: 2,
-        retryAtMs: 3_000,
-      },
+      ...(attempts > 0
+        ? {
+            admissionDeferred: {
+              reason: "Agent is busy",
+              sinceMs: 1_000,
+              attempts,
+              retryAtMs: 3_000,
+            },
+          }
+        : {}),
       triggerState: { revision: 1 },
     });
   });

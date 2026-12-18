@@ -20,6 +20,8 @@ function createChatComposerState(): ChatComposerState {
     queuedSubmit: null,
   });
   const [tasks, setTasks] = createSignal<ComposerTasks | null>(null);
+  const [recallRevision, notifyRecall] = createSignal(0);
+  let pendingRecall: number | null = null;
   let owner: ComposerTasks | undefined;
   const state: ChatComposerState = {
     goalPending: createSignal<ChatGoalDraftMode | null>(null),
@@ -30,7 +32,14 @@ function createChatComposerState(): ChatComposerState {
     slashCommandDispatchConnected: false,
     composerComposing: false,
     editRevision: 0,
-    pendingRecallRevision: null,
+    get pendingRecallRevision() {
+      recallRevision();
+      return pendingRecall;
+    },
+    set pendingRecallRevision(revision) {
+      pendingRecall = revision;
+      notifyRecall((value) => value + 1);
+    },
     mentionMenu: createHumanMentionMenu(),
     emojiMenu: createComposerEmojiMenu(),
     composerInputIntentKey: null,
@@ -84,6 +93,10 @@ export function getChatComposerState(paneId: string): ChatComposerState {
   return state;
 }
 
+export function discardComposerRecording(paneId: string): void {
+  composerStates.get(paneId)?.dictation?.discardClip();
+}
+
 export function composerDraftKey(
   props: Pick<ChatComposerProps, "currentAgentId" | "sessionKey">,
 ): string {
@@ -94,6 +107,7 @@ export function commitComposerDraft(
   props: ChatComposerProps,
   value: string,
   mentions?: readonly HumanMention[],
+  ...origin: [source?: "dictation"]
 ): void {
   const currentDraft = props.getDraft ? props.getDraft() : props.draft;
   const currentMentions = props.getMentions?.() ?? props.mentions;
@@ -105,7 +119,7 @@ export function commitComposerDraft(
     return;
   }
   getChatComposerState(props.paneId).editRevision += 1;
-  props.onDraftChange(value, selected);
+  props.onDraftChange(value, selected, ...origin);
 }
 
 export function queueComposerSubmit(state: ChatComposerState, draft: string | null): void {

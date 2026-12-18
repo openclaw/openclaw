@@ -65,7 +65,10 @@ import type {
   ChatTypingActorView,
   ChatTypingOverflow,
 } from "./chat-typing-presence.ts";
-import { getChatComposerState } from "./components/chat-composer-state.ts";
+import {
+  discardComposerRecording,
+  getChatComposerState,
+} from "./components/chat-composer-state.ts";
 import type { ChatPaneHeaderAction } from "./components/chat-pane-header.types.ts";
 import type { ChatSessionSharingState } from "./components/chat-session-sharing-shared.tsx";
 import { getTranscriptState } from "./components/chat-thread-interactions.ts";
@@ -392,6 +395,7 @@ export abstract class ChatPaneStateOwner {
         getTranscriptState(this.presentationId).transcriptRenderContext.onAsyncQuestionDiscard?.(
           item,
         ),
+      () => discardComposerRecording(this.presentationId),
     );
   }
 
@@ -634,6 +638,7 @@ export abstract class ChatPaneStateOwner {
   readonly workspaceConflicts = { dismissedRefs: new Map<string, string>() };
   readonly history = projectChatFields<{
     catalogPreviewImage: SessionsCatalogReadResult["previewImage"];
+    catalogAttachments: SessionsCatalogReadResult["attachments"];
     catalogMessages: unknown[];
     catalogLoading: boolean;
     loadingOlder: boolean;
@@ -643,6 +648,7 @@ export abstract class ChatPaneStateOwner {
     catalogHost: SessionCatalogHost | null;
   }>({
     catalogPreviewImage: undefined,
+    catalogAttachments: undefined,
     catalogMessages: [],
     catalogLoading: false,
     loadingOlder: false,
@@ -699,7 +705,12 @@ export abstract class ChatPaneStateOwner {
   protected abstract reconcileWaitingApprovalSnapshot(
     approvalQueue?: ApplicationContext["overlays"]["snapshot"]["approvalQueue"],
   ): boolean;
-  protected abstract publishHeaderError(error: unknown, owner?: string, expected?: boolean): void;
+  protected abstract publishHeaderError(
+    error: unknown,
+    owner?: string,
+    expected?: boolean,
+    dashboardDefault?: string,
+  ): void;
   protected abstract probeSessionDiscussion(sessionKey: string): Promise<void>;
   protected abstract initialProgressCardTarget():
     | ReturnType<typeof resolveUiConversationIdentity>

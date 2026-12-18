@@ -77,7 +77,10 @@ export async function sendQueuedChatMessage(
     await import("./chat-send-delivery.runtime.ts").catch((error: unknown) => ({
       sendPreparedChatQueueItem: { error },
     }));
-  if (!connectionIsCurrent()) {
+  if (
+    (options?.dictationAudio && !(await options.dictationAudio.awaitHandoff())) ||
+    !connectionIsCurrent()
+  ) {
     return "pending";
   }
   const current = readQueuedMessageById(host, id);
@@ -116,7 +119,14 @@ export async function deliverChatQueueItem(
   const sendOptions = { ...options, routingSessionKey, storageMode };
   let result: QueuedChatSendResult;
   if (storageMode === "memory") {
-    result = await sendQueuedChatMessage(host, item.id, sendOptions, sessionKey);
+    result =
+      (await scheduleOutboxDrain(
+        host,
+        { sessionKey, agentId: item.agentId },
+        chatOutboxDrainDependencies,
+        item.id,
+        sendOptions,
+      )) ?? "pending";
   } else {
     const outbox = listStoredChatOutboxes(host).find((candidate) =>
       candidate.queue.some((entry) => entry.id === item.id),

@@ -159,11 +159,18 @@ function createNativeDeclarationPlugin(
           config = path.join(boundary.root, "tsconfig.json");
         }
         const { emitNativeDeclarations } = await import("./native-declaration-emitter.mts");
+        const { createDeclarationNativeScratch } = await import("./tsdown-declaration-inputs.mts");
+        const configFile = boundary.assert(config);
         const result = await emitNativeDeclarations({
           cwd: boundary.root,
           compilerRoot: boundary.root,
           assertInput: (file) => boundary.assert(file),
-          configFile: boundary.assert(config),
+          configFile,
+          scratch: createDeclarationNativeScratch(
+            boundary.root,
+            boundary.resolve(options.outDir),
+            configFile,
+          ),
           roots,
           compilerOptions: dts.compilerOptions,
         });

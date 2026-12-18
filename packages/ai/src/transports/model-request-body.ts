@@ -1,4 +1,111 @@
-const REQUEST_BODY = Symbol("modelRequestBody");
+import type { Model, StreamFn } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+
+function inputAudio(data: string) {
+  return { type: "input_audio", input_audio: { format: "wav", data } };
+}
+
+function wavInput(
+  collection: string,
+  textType: string | undefined,
+  audioPart: (data: string) => unknown,
+  options: {
+    acceptsTransport?: (transport: unknown) => boolean;
+  } = {},
+) {
+  const key = textType ? "content" : "parts";
+  return {
+    ...options,
+    encode(body: Uint8Array, data: string, transcript: string) {
+      const payload: unknown = JSON.parse(new TextDecoder().decode(body));
+      const rows = isRecord(payload) && payload[collection];
+      const row: unknown = Array.isArray(rows) && rows.at(-1);
+      if (!isRecord(row) || row.role !== "user") {
+        return undefined;
+      }
+      const content = row[key];
+      const parts =
+        typeof content === "string" && textType ? [{ type: textType, text: content }] : content;
+      if (
+        !Array.isArray(parts) ||
+        !parts.some(
+          (part) =>
+            isRecord(part) && typeof part.text === "string" && part.text.includes(transcript),
+        ) ||
+        !parts.every(
+          (part) =>
+            isRecord(part) &&
+            typeof part.text === "string" &&
+            (!textType || part.type === textType),
+        )
+      ) {
+        return undefined;
+      }
+      row[key] = [...parts, audioPart(data)];
+      return new TextEncoder().encode(JSON.stringify(payload));
+    },
+  };
+}
+
+const audioInputs = {
+  "openai-responses": wavInput("input", "input_text", inputAudio, {
+    acceptsTransport: (transport) => transport === undefined || transport === "sse",
+  }),
+  "openai-completions": wavInput("messages", "text", inputAudio),
+  "google-generative-ai": wavInput("contents", undefined, (data) => ({
+    inlineData: { mimeType: "audio/wav", data },
+  })),
+};
+
+export type AudioInputApi = keyof typeof audioInputs;
+
+export function resolveAudioInputCapability(api: AudioInputApi | undefined, model: Model) {
+  return api && api === model.api && Object.hasOwn(audioInputs, api) ? audioInputs[api] : undefined;
+}
+
+type AudioInputRoute = {
+  api: AudioInputApi | ((model: Model, hasTools?: boolean) => AudioInputApi);
+  maxRequestBytes?: number;
+};
+const audioStreamsKey = Symbol.for("openclaw.ai.audioInputStreams");
+const store: typeof globalThis & { [audioStreamsKey]?: WeakMap<object, AudioInputRoute> } =
+  globalThis;
+
+export function registerAudioInputStream(
+  stream: StreamFn,
+  api: AudioInputRoute["api"],
+  maxRequestBytes?: number,
+): StreamFn {
+  (store[audioStreamsKey] ??= new WeakMap()).set(stream, { api, maxRequestBytes });
+  return stream;
+}
+
+export function audioInputRequestLimit(stream: object | undefined) {
+  return stream && store[audioStreamsKey]?.get(stream)?.maxRequestBytes;
+}
+
+export function resolveAudioInputApi(
+  stream: object | undefined,
+  model: Model,
+  hasTools?: boolean,
+): AudioInputApi | undefined {
+  const api = stream && store[audioStreamsKey]?.get(stream)?.api;
+  return typeof api === "function" ? api(model, hasTools) : api;
+}
+
+export function inheritAudioInputStream<T extends StreamFn>(
+  wrapper: T,
+  source: object | undefined,
+): T {
+  const streams = store[audioStreamsKey];
+  const route = source && streams?.get(source);
+  if (streams && route && !streams.has(wrapper)) {
+    streams.set(wrapper, route);
+  }
+  return wrapper;
+}
+
+const REQUEST_BODY = Symbol.for("openclaw.ai.modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
 
 export function markModelPayloadObserver<T extends object>(
@@ -20,7 +127,12 @@ export function hasMutableModelPayloadHook(hook: object | undefined): boolean {
   );
 }
 
-export type EncodedModelRequestBody = { body: Uint8Array<ArrayBuffer>; stream: boolean };
+export type EncodedModelRequestBody = {
+  body: Uint8Array<ArrayBuffer>;
+  stream: boolean;
+  // Values from these exact bytes, when the encoder already decoded them.
+  serializedFields?: Readonly<Record<string, unknown>>;
+};
 
 class ModelRequestJson {
   readonly json: string;
@@ -36,7 +148,16 @@ class ModelRequestJson {
     }
     let index = 1;
     let item = 0;
+    const skipWhitespace = () => {
+      while (index < this.json.length && " \t\r\n".includes(this.json.charAt(index))) {
+        index++;
+      }
+    };
     while (index < this.json.length - 1) {
+      skipWhitespace();
+      if (index >= this.json.length - 1) {
+        break;
+      }
       let key = String(item++);
       if (object) {
         const end = this.valueEnd(index);
@@ -44,11 +165,16 @@ class ModelRequestJson {
         key = encodedKey.includes("\\")
           ? (JSON.parse(this.json.slice(index, end)) as string) // SAFETY: This is a JSON.stringify object key.
           : encodedKey;
-        index = end + 1;
+        index = end;
+        skipWhitespace();
+        index++;
       }
+      skipWhitespace();
       const end = this.valueEnd(index);
       yield [key, new ModelRequestJson(this.json.slice(index, end))];
-      index = end + 1;
+      index = end;
+      skipWhitespace();
+      index++;
     }
   }
 
@@ -60,6 +186,9 @@ class ModelRequestJson {
         let escaped: boolean;
         do {
           index = this.json.indexOf('"', index + 1);
+          if (index < 0) {
+            throw new SyntaxError("Unterminated JSON string in model request body");
+          }
           let slash = index - 1;
           while (this.json[slash] === "\\") {
             slash--;
@@ -86,16 +215,30 @@ class ModelRequestJson {
     return this.json.length;
   }
 }
+
+export function readSerializedModelRequestProperty(json: string, property: string): unknown {
+  let encoded: ModelRequestJson | undefined;
+  for (const [key, value] of new ModelRequestJson(json.trim()).members()) {
+    if (key === property) {
+      encoded = value;
+    }
+  }
+  return encoded === undefined ? undefined : JSON.parse(encoded.json);
+}
+
 type FinalizeModelRequestPayload = (payload: unknown) => unknown;
 
 type ModelRequestBodyState = {
   enabled?: boolean;
   hasFinalPolicy?: boolean;
+  requireHttp?: boolean;
   reportsBytes?: boolean;
   encode?: (
     payload: unknown,
     finalizePayload?: FinalizeModelRequestPayload,
   ) => Promise<EncodedModelRequestBody>;
+  // A transport can change a request field on retry without rebuilding the payload.
+  onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onBytes?: (bytes: number) => void;
 };
 
@@ -179,6 +322,7 @@ export function prepareFinalModelRequestJson(
 export function prepareModelRequestBody(
   options: object | undefined,
   finalizePayload?: FinalizeModelRequestPayload,
+  selectedProperty?: string,
 ) {
   const state = options ? modelRequestBodyState(options) : {};
   state.enabled = true;
@@ -202,15 +346,33 @@ export function prepareModelRequestBody(
         }
       : undefined;
     let encoded: EncodedModelRequestBody;
+    let serializedValue: unknown;
     try {
-      encoded = state.encode
-        ? await state.encode(payload, finalize)
-        : serializeModelRequestBody(finalize ? finalize(payload) : payload);
+      let serializedBody: string | Uint8Array;
+      if (state.encode) {
+        encoded = await state.encode(payload, finalize);
+        serializedBody = encoded.body;
+      } else {
+        const serialized = serializeModelRequestBody(finalize ? finalize(payload) : payload);
+        encoded = serialized;
+        serializedBody = serialized.json?.json ?? "";
+      }
       if (failed) {
         throw failure;
       }
       if (finalize && calls !== 1) {
         throw new Error("Model request encoder did not apply its finalizer");
+      }
+      if (selectedProperty) {
+        serializedValue =
+          encoded.serializedFields && Object.hasOwn(encoded.serializedFields, selectedProperty)
+            ? encoded.serializedFields[selectedProperty]
+            : readSerializedModelRequestProperty(
+                typeof serializedBody === "string"
+                  ? serializedBody
+                  : new TextDecoder().decode(serializedBody),
+                selectedProperty,
+              );
       }
     } finally {
       active = false;
@@ -218,6 +380,10 @@ export function prepareModelRequestBody(
     const body = encoded.body;
     state.onBytes?.(body.byteLength);
     markEncodedModelRequestBody(body, encoded.stream);
-    return { body, headers: { "content-type": "application/json" } };
+    return {
+      body,
+      headers: { "content-type": "application/json" },
+      ...(selectedProperty ? { serializedValue } : {}),
+    };
   };
 }

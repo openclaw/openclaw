@@ -66,7 +66,23 @@ describe("summarizeToolGroup", () => {
         prepared("unknown", "Outcome unknown", { status: undefined }),
         prepared("unpaired", "Run build", { status: undefined, unpairedCall: true }),
       ]),
-    ).toBe("Tool calls · Blocked · Outcome unknown");
+    ).toBe("Tool calls · Has blocked activity · Outcome unknown");
+  });
+
+  it("describes recorded blocked activity without counting attempts or negating successful work", () => {
+    const read = prepared("read", "Read", { name: "read" });
+    const blockedWrite = (id: string) =>
+      prepared(id, "Write", { name: "write", status: "blocked" });
+    const first = blockedWrite("first");
+
+    expect(summarizeToolGroup([read])).toBe("Read files");
+    expect(summarizeToolGroup([first])).toBe("File changes · Has blocked activity");
+    expect(summarizeToolGroup([first, blockedWrite("second")])).toBe(
+      "File changes · Has blocked activity",
+    );
+    expect(summarizeToolGroup([read, first])).toBe(
+      "Read files, file changes · Has blocked activity",
+    );
   });
 
   it("names a recorded command execution independently of success", () => {
@@ -192,10 +208,7 @@ describe("summarizeToolGroup", () => {
       kind: "subagent-delivery",
       status: "failed",
     });
-    const second = prepared("delivery:2", "Couldn’t deliver subagent result", {
-      kind: "subagent-delivery",
-      status: "failed",
-    });
+    const second = { ...first, itemId: "delivery:2" };
     expect(summarizeToolGroup([first])).toBe("Couldn’t deliver subagent result");
     expect(summarizeToolGroup([first, second])).toBe("Couldn’t deliver subagent results");
   });

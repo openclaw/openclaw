@@ -35,6 +35,7 @@ import type { ConditionFiredRunSlot, ConditionFiredWait } from "./timer-executio
 import { authorCronRunCompletion, executeJobCoreWithTimeout } from "./timer-job-runner.js";
 import { maybeNotifyIsolatedAgentSetupTimeout } from "./timer-notifications.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
+import { noticeExposureThroughMs, preparesCronSessionEvents } from "./timer-session-route.js";
 
 export type CronLaunchContext = {
   job: CronQueuedRun["job"];
@@ -185,6 +186,15 @@ export async function launchCronRun(
     admittedJob.enabled = false;
   }
   const executionJob = structuredClone(admittedJob);
+  if (executionJob.state.restartResume) {
+    executionJob.agentId = entry.runReceipt.agentId;
+  }
+  if (manual) {
+    delete executionJob.state.restartResume;
+  }
+  if (manual && executionJob.state.restartRetryConsumed) {
+    executionJob.state.restartRetryConsumed = true;
+  }
   executionJob.payload = options.event
     ? cronEventPayload(entry.job, options.event.input)
     : (options.onExit?.payload?.(structuredClone(entry.job)) ??
@@ -212,7 +222,8 @@ export async function launchCronRun(
     executionJob.state.nextRunAtMs = options.scheduleOwnershipAtMs;
   } else if (
     executionJob.schedule.kind === "at" &&
-    executionJob.state.startupCatchupAtMs !== undefined
+    executionJob.state.startupCatchupAtMs !== undefined &&
+    !executionJob.state.restartRetryConsumed
   ) {
     const scheduledAtMs = parseAbsoluteTimeMs(executionJob.schedule.at) ?? undefined;
     const { lastRunAtMs, scheduleActivatedAtMs } = executionJob.state;
@@ -224,6 +235,16 @@ export async function launchCronRun(
   const activeJobMarker = manual
     ? markManualCronJobActive(state, entry.job, entry.runReceipt)
     : markServiceCronJobActive(entry.job, entry.runReceipt);
+  if (
+    activeJobMarker &&
+    executionJob.schedule.kind === "at" &&
+    preparesCronSessionEvents(executionJob)
+  ) {
+    activeJobMarker.exposedNoticeThroughMs = noticeExposureThroughMs(executionJob);
+    activeJobMarker.unreadNoticeThroughMs = isJobEnabled(executionJob)
+      ? entry.runReceipt.startedAtMs
+      : executionJob.state.unreadNoticeThroughMs;
+  }
   const taskRunId = createCronRunHandle({
     state,
     job: entry.job,
@@ -285,6 +306,7 @@ export async function launchCronRun(
         state,
         entry.runReceipt,
         pending.context,
+        executionJob.state.restartResume?.phase === "running",
       ),
       ...(onExit
         ? {
@@ -335,11 +357,12 @@ export async function launchCronRun(
     [
       {
         ...result,
+        unreadNoticeThroughMs: activeJobMarker?.unreadNoticeThroughMs,
+        exposedNoticeThroughMs: activeJobMarker?.exposedNoticeThroughMs,
         jobId: entry.job.id,
         job: admittedJob,
         taskRunId,
         activeJobMarker,
-        onceIntervalChangeId: activeJobMarker?.onceIntervalChangeId,
         runReceipt: entry.runReceipt,
         runReceiptContext: pending.context,
         startedAt: entry.runReceipt.startedAtMs,

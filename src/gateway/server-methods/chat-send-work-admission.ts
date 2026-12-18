@@ -413,7 +413,13 @@ export function createChatSendWorkAdmission(params: {
       this: void,
       failure: Pick<
         Parameters<typeof recordGatewaySessionRunFailure>[0],
-        "runId" | "error" | "errorKind" | "notice" | "desktopNotice" | "sessionRefreshRequired"
+        | "runId"
+        | "error"
+        | "errorKind"
+        | "notice"
+        | "desktopNotice"
+        | "sessionRefreshRequired"
+        | "summaryAsTitle"
       >,
     ) {
       if (!terminal) {
@@ -556,11 +562,32 @@ export function assertChatSendExclusiveAdmission(
   request: NormalizedChatSendRequest,
   session: PreparedChatSendSession,
 ): void {
-  if (!request.goalContinuation && !request.providerReviewAcknowledgment) {
+  if (
+    !request.hasDictationAudio &&
+    !request.goalContinuation &&
+    !request.providerReviewAcknowledgment
+  ) {
     return;
   }
+  if (hasCompetingChatWork(session)) {
+    throw new Error(
+      request.hasDictationAudio
+        ? "The chat is busy. Send again as text."
+        : request.providerReviewAcknowledgment
+          ? "The session still has active work. Review its status before continuing."
+          : "goal-session-busy",
+    );
+  }
+}
+
+export function hasCompetingChatWork(
+  session: Pick<
+    PreparedChatSendSession,
+    "storePath" | "sessionKey" | "backingSessionId" | "activeRunScopeKey" | "agentId"
+  >,
+) {
   const { storePath, sessionKey, backingSessionId, activeRunScopeKey } = session;
-  if (
+  return (
     isCompetingSessionControllerWorkActive(
       storePath,
       [sessionKey, backingSessionId],
@@ -570,13 +597,7 @@ export function assertChatSendExclusiveAdmission(
       storeScope: storePath,
       agentId: session.agentId,
     })
-  ) {
-    throw new Error(
-      request.providerReviewAcknowledgment
-        ? "The session still has active work. Review its status before continuing."
-        : "goal-session-busy",
-    );
-  }
+  );
 }
 
 export function createChatSendPendingInputAdmission({

@@ -167,7 +167,7 @@ export function resolvePreferredOpenClawTmpDirWithPolicy(
 export function resolveExistingPreferredOpenClawTmpDir(
   options: Pick<
     ResolvePreferredOpenClawTmpDirOptions,
-    "preferredDir" | "tmpdir" | "platform" | "warn"
+    "preferredDir" | "stateDir" | "tmpdir" | "platform" | "warn"
   > = {},
 ): string | undefined {
   const fs = process.getBuiltinModule("fs");

@@ -99,8 +99,6 @@ export type ChatState = StreamCausalBoundaryState & {
   chatSessionApprovalQueue?: ExecApprovalRequest[];
   chatSessionApprovalReplay?: SessionApprovalReplayState;
   chatBranches?: SessionBranch[];
-  chatBranchesSessionKey?: string | null;
-  chatBranchesConnectionEpoch?: number | null;
   transcriptLoadingChanged?: () => void;
   historyRecoveryChanged?: () => void;
 } & ToolStreamState &

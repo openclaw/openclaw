@@ -2097,7 +2097,8 @@ measurement: try {
       records: maintained,
       expiresBefore: 0,
       progress,
-      orphanFailures: new Map(),
+      orphanCleanup: { failures: new Map() },
+      reserveForSnapshots: false,
       guard: {},
     });
     assert.equal(

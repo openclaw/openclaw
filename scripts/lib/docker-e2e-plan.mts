@@ -378,21 +378,28 @@ function readTargetMetadata(
   return existsSync(file) ? readFileSync(file, "utf8") : null;
 }
 
-function supportsUpdateFirstHopCompatForTarget(
-  laneName: string,
+function resolveSupportedUpdateFirstHopLanes(
+  laneNames: string[],
   targetRoot: string | undefined,
   frozenTarget?: InertTargetContract,
-): boolean {
-  if (!targetRoot && !frozenTarget) {
-    return true;
+): Set<string> {
+  if (laneNames.length === 0 || (!targetRoot && !frozenTarget)) {
+    return new Set(laneNames);
   }
-  if (laneName === UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE) {
+  const supported = new Set<string>();
+  if (laneNames.includes(UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE)) {
     const manifest = readTargetMetadata(targetRoot, "package.json", frozenTarget);
-    return (
+    if (
       manifest !== null &&
       (JSON.parse(manifest) as { openclaw?: { updateAdmissionProtocol?: number } }).openclaw
         ?.updateAdmissionProtocol === 1
-    );
+    ) {
+      supported.add(UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE);
+    }
+  }
+  let sourceLanes = laneNames.filter((name) => name !== UPDATE_FIRST_HOP_MISSING_LOAD_PATH_LANE);
+  if (sourceLanes.length === 0) {
+    return supported;
   }
   const inventory = readTargetMetadata(
     targetRoot,
@@ -400,31 +407,39 @@ function supportsUpdateFirstHopCompatForTarget(
     frozenTarget,
   );
   if (inventory !== null) {
-    const releases = (JSON.parse(inventory).releases as { version: string }[]).map((release) =>
-      updateFirstHopCompatLaneName(release.version),
+    const releases = new Set(
+      (JSON.parse(inventory).releases as { version: string }[]).map((release) =>
+        updateFirstHopCompatLaneName(release.version),
+      ),
     );
-    if (!releases.includes(laneName)) {
-      return false;
-    }
+    sourceLanes = sourceLanes.filter((name) => releases.has(name));
+  }
+  if (sourceLanes.length === 0) {
+    return supported;
   }
   const source = readTargetMetadata(targetRoot, "scripts/runtime-postbuild.mts", frozenTarget);
   if (source === null) {
-    return false;
+    return supported;
   }
   const startMarker = "const LEGACY_CLI_EXIT_COMPAT_CHUNKS = [";
   const start = source.indexOf(startMarker);
   if (start < 0 || source.lastIndexOf(startMarker) !== start) {
-    return false;
+    return supported;
   }
   const end = source.indexOf("\n];", start + startMarker.length);
   if (end < 0) {
-    return false;
+    return supported;
   }
   const entries = source
     .slice(start + startMarker.length, end + 3)
     .replace(/^(?:(?:\r\n|[\n\r\u2028\u2029])[ \t]*\/\/[^\n\r\u2028\u2029]*)+/u, "");
   const block = startMarker + entries;
-  return UPDATE_FIRST_HOP_COMPAT_CATALOGS.has(createHash("sha256").update(block).digest("hex"));
+  if (UPDATE_FIRST_HOP_COMPAT_CATALOGS.has(createHash("sha256").update(block).digest("hex"))) {
+    for (const name of sourceLanes) {
+      supported.add(name);
+    }
+  }
+  return supported;
 }
 
 function supportsMobilePairingReconnectForTarget(
@@ -763,8 +778,7 @@ export function requiredPrepublishPluginPackagesForLanes(
       scenario === "cron-requester-admission" ||
       scenario === "projects-startup-migration" ||
       scenario === "workshop-doctor-recovery" ||
-      scenario === "update-report-recovery" ||
-      scenario === "dreaming-cron-doctor"
+      scenario === "update-report-recovery"
     ) {
       continue;
     }
@@ -992,11 +1006,18 @@ export function resolveDockerE2ePlan(options: DockerE2ePlanOptions) {
         ? applyLiveMode([...mainLanes, ...tailLanes], options.liveMode)
         : applyLiveMode(mainLanes, options.liveMode);
   if (options.allowFrozenTargetScenarioOmissions) {
+    const supportedFirstHop = resolveSupportedUpdateFirstHopLanes(
+      configuredLanes
+        .filter((lane) => isUpdateFirstHopCompatLane(lane.name))
+        .map((lane) => lane.name),
+      options.upgradeSurvivorTargetRoot,
+      options.frozenTarget,
+    );
     configuredLanes = configuredLanes.filter((lane) => {
       const targetRoot = options.upgradeSurvivorTargetRoot;
       const frozenTarget = options.frozenTarget;
       const supported = isUpdateFirstHopCompatLane(lane.name)
-        ? supportsUpdateFirstHopCompatForTarget(lane.name, targetRoot, frozenTarget)
+        ? supportedFirstHop.has(lane.name)
         : lane.name.includes("mobile-pairing-reconnect")
           ? supportsMobilePairingReconnectForTarget(targetRoot, frozenTarget)
           : lane.name === "update-corrupt-plugin"

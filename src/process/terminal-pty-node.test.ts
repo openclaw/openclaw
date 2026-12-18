@@ -37,7 +37,7 @@ const handles: TerminalPtyHandle[] = [];
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const defaults = { file: "/bin/sh", cwd: os.tmpdir(), env, cols: 80, rows: 24 };
 
-async function start(args: string[], params: Partial<TerminalPtySpawnParams> = {}) {
+async function start(args: string[], params: Partial<TerminalPtySpawnParams>) {
   const handle = await spawnNodeTerminalPty({ ...defaults, args, ...params });
   handles.push(handle);
   return handle;
