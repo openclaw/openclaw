@@ -51,6 +51,9 @@ it("recognizes a managed release through a symlinked state directory", async () 
   const managed = await fs.realpath(release);
   const linked = { OPENCLAW_STATE_DIR: link };
   expect(await canWriteUpdatePackage(managed, "package", linked)).toBe(true);
+  const slot = path.join(link, "git-install", "openclaw");
+  await fs.symlink(release, slot, "junction");
+  expect(await canWriteUpdatePackage(slot, "package", linked)).toBe(true);
   await markForwarding(managed, path.join(link, "git-install", "openclaw-launcher.mjs"), linked);
   await expect(fs.stat(path.join(managed, ".openclaw-launcher"))).rejects.toThrow();
   expect(access).not.toHaveBeenCalled();

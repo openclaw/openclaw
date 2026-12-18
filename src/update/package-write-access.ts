@@ -11,7 +11,8 @@ export async function canWriteUpdatePackage(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
   const releases = path.join(await realpathOrResolve(resolvePrefix(env)), "releases");
-  if (installKind !== "package" || root.startsWith(releases + path.sep)) {
+  const real = await realpathOrResolve(root);
+  if (installKind !== "package" || real.startsWith(releases + path.sep)) {
     return true;
   }
   try {
