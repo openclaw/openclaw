@@ -134,3 +134,31 @@ describe("assertAuthProfileMigrationReady", () => {
     });
   });
 });
+
+describe("oversized legacy auth-profile sources", () => {
+  // Oversized but fully valid credential content: the pre-fix unbounded read
+  // parsed it and reported ["anthropic"], so these cases are red on base.
+  const oversizedStore = () =>
+    JSON.stringify({ anthropic: { apiKey: `legacy-key${"p".repeat(1024 * 1024 + 64)}` } });
+
+  it("treats an oversized source as unreadable instead of reading it fully", async () => {
+    await withProfileDir(async (agentDir) => {
+      const legacyPath = path.join(agentDir, "auth-profiles.json");
+      await fs.writeFile(legacyPath, oversizedStore());
+
+      expect(readLegacyAuthProfileProviders([{ kind: "auth-profiles", path: legacyPath }])).toBe(
+        null,
+      );
+    });
+  });
+
+  it("reports unscoped providers when the migration path reads an oversized source", async () => {
+    await withProfileDir(async (agentDir) => {
+      await fs.writeFile(path.join(agentDir, "auth-profiles.json"), oversizedStore());
+
+      expect(() => assertReady(agentDir)).toThrow(
+        "affected providers: all (legacy provider scope unavailable)",
+      );
+    });
+  });
+});
