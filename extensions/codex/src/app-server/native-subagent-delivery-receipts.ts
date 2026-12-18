@@ -62,7 +62,8 @@ type ReceiptPosition = {
   paths: Set<string>;
   canonicalRunId?: string;
   canRestoreAlone?: boolean;
-  verifiedOrder?: readonly string[];
+  saved?: SavedReceiptAssignment;
+  verifiedOrder?: { runs: readonly string[]; rank: number };
   unboundChild?: string;
   outcome?: Outcome;
 };
@@ -71,6 +72,10 @@ export type SavedReceiptAssignment = {
   childThreadId: string;
   agentPaths?: ReadonlySet<string>;
   nativeTurnId?: string;
+  predecessorNativeTurnId?: string;
+  // A submitted turn absent from its own read has no claim. A sibling's
+  // partial history alone cannot establish that absence.
+  successorClaim?: "none" | "interrupted";
   canRestoreAlone?: boolean;
 };
 
@@ -78,6 +83,41 @@ export class CodexNativeSubagentDeliveryReceipts {
   private readonly seen = new Set<string>();
   private readonly pending: Receipt[] = [];
   private positions = new Map<string, ReceiptPosition>();
+
+  // A sibling can finish before a saved interruption is retired. Keep its row
+  // for the store's successor check, or a restart can replay the same reply.
+  private awaitsRetirement(position: ReceiptPosition): boolean {
+    const saved = position.saved;
+    if (!saved?.nativeTurnId) {
+      return false;
+    }
+    for (const other of this.positions.values()) {
+      const peer = other.saved;
+      if (
+        !peer?.nativeTurnId ||
+        peer.childThreadId !== saved.childThreadId ||
+        peer.nativeTurnId === saved.nativeTurnId ||
+        (!saved.predecessorNativeTurnId && !peer.predecessorNativeTurnId) ||
+        saved.predecessorNativeTurnId === peer.nativeTurnId ||
+        peer.predecessorNativeTurnId === saved.nativeTurnId
+      ) {
+        continue;
+      }
+      if (peer.successorClaim === "none") {
+        continue;
+      }
+      const order = position.verifiedOrder;
+      const prior = other.verifiedOrder;
+      if (!order || !prior || order.runs !== prior.runs) {
+        return true;
+      }
+      // Recovery only advances from an interruption to a later turn.
+      if (peer.successorClaim === "interrupted" && prior.rank < order.rank) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   private awaitingInitial(position: ReceiptPosition): boolean {
     const child = position.unboundChild;
@@ -96,6 +136,9 @@ export class CodexNativeSubagentDeliveryReceipts {
     const result = position?.outcome?.result;
     if (!position?.canonicalRunId || result === undefined) {
       return false;
+    }
+    if (this.awaitsRetirement(position)) {
+      return true;
     }
     return this.pending.some(
       ({ agentPath, awaitingAlias, candidates, result: expected }) =>
@@ -227,6 +270,12 @@ export class CodexNativeSubagentDeliveryReceipts {
         for (const path of agentPaths ?? []) {
           position.paths.add(path);
         }
+        const row = assignments[index]!;
+        const previousClaim =
+          position.saved?.nativeTurnId === nativeTurnId
+            ? position.saved?.successorClaim
+            : undefined;
+        position.saved = { ...row, successorClaim: row.successorClaim ?? previousClaim };
         order.set(position, index);
         return { runId, position };
       },
@@ -245,6 +294,7 @@ export class CodexNativeSubagentDeliveryReceipts {
       if (index !== undefined) {
         appendThrough(index);
       } else if (position.outcome) {
+        position.saved = undefined;
         next.set(runId, position);
       }
     }
@@ -268,8 +318,9 @@ export class CodexNativeSubagentDeliveryReceipts {
         }
       }
       for (const position of positions) {
-        if (rank(position) !== undefined) {
-          position.verifiedOrder = verifiedRunIds;
+        const index = rank(position);
+        if (index !== undefined) {
+          position.verifiedOrder = { runs: verifiedRunIds, rank: index };
         }
       }
     }
@@ -400,6 +451,10 @@ export class CodexNativeSubagentDeliveryReceipts {
       if (match && (match.outcome?.result === undefined || eligible.length > 1)) {
         receipt.candidates ??= eligible;
       }
+      if (match && this.awaitsRetirement(match)) {
+        index++;
+        continue;
+      }
       if (
         match?.canonicalRunId &&
         eligible.some((entry) => entry.canRestoreAlone) &&
@@ -407,7 +462,7 @@ export class CodexNativeSubagentDeliveryReceipts {
           (entry) =>
             entry !== match &&
             entry.canonicalRunId &&
-            (!match.verifiedOrder || entry.verifiedOrder !== match.verifiedOrder),
+            (!match.verifiedOrder || entry.verifiedOrder?.runs !== match.verifiedOrder.runs),
         )
       ) {
         index++;

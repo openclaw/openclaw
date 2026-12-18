@@ -8,6 +8,7 @@ import {
   isCodexAppServerLiveThreadClaimed,
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
+import { createNativeSubagentCompletionCustodyFixture } from "./native-subagent-custody.test-support.js";
 import {
   fixture,
   completeInForeground,
@@ -523,6 +524,69 @@ describe("native pending assignment inventory through registered monitor admissi
       await closeAssignment(recovered, client);
     }
   });
+
+  it.each(["reopen", "unregister", "refresh", "drain"])(
+    "waits for admission without spending a history retry (%s)",
+    async (action) => {
+      const f = await detachedAssignment(false);
+      const client = createClient();
+      const read = vi.fn(() => {
+        throw new Error("history not ready");
+      });
+      client.setThreadReadFactory("child-thread", read);
+      const gate = createDeferred<void>();
+      const initial = createDeferred<void>();
+      const wait = vi.fn((_signal?: AbortSignal) => gate.promise);
+      if (action === "refresh") wait.mockReturnValueOnce(initial.promise);
+      let closed = true;
+      const source = createNativeSubagentCompletionCustodyFixture(() => (closed ? wait : true));
+      const capture = vi
+        .spyOn(defaultNativeSubagentMonitorRuntime, "captureAgentHarnessCompletionCustody")
+        .mockResolvedValueOnce(source.root);
+      const parent = await f.register(client).finally(() => capture.mockRestore());
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(read).toHaveBeenCalledOnce();
+      expect(wait).toHaveBeenCalledOnce();
+      const [signal] = wait.mock.calls[0]!;
+      expect(signal?.aborted).toBe(false);
+      if (action === "unregister") {
+        await parent.unregister();
+        expect(signal?.aborted).toBe(true);
+      }
+      if (action === "refresh") {
+        const peer = await parent.registerAgain();
+        onTestFinished(() => peer.unregister());
+        await peer.ready;
+        expect(signal?.aborted).toBe(true);
+        expect(wait).toHaveBeenCalledTimes(2);
+        initial.reject(new Error("superseded admission"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(read).toHaveBeenCalledOnce();
+        expect(wait.mock.calls[1]?.[0]?.aborted).toBe(false);
+        await peer.unregister();
+      }
+      closed = false;
+      if (action === "drain") {
+        gate.reject(new Error("Gateway draining"));
+      } else {
+        gate.resolve();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      if (action === "reopen" || action === "refresh") {
+        expect(read).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(read).toHaveBeenCalledTimes(3);
+      } else {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(read).toHaveBeenCalledOnce();
+      }
+      await parent.unregister();
+      expect(source.live()).toEqual([]);
+      expect(f.deliver).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["unregistered", "retired", "closed", "binding rotated", "custody revoked"])(
     "stops pending history polls when %s",
@@ -1941,6 +2005,232 @@ describe("native pending assignment inventory through registered monitor admissi
       returned.close();
     }
   });
+
+  it.each(["wait", "detached"])(
+    "retains a promoted reply until history can retire its interrupted peer (%s)",
+    async (delivery) => {
+      const f = await fixture();
+      const { second, submission, save } = submittedReply(f);
+      const interrupted = {
+        ...second,
+        nativeTurnId: "interrupted-turn",
+        runId: "codex-thread:child-thread:turn:interrupted-turn",
+      };
+      const next = { ...second, submission };
+      const rows = delivery === "wait" ? [next, interrupted] : [interrupted, next];
+      for (const row of rows) {
+        await f.record(row);
+      }
+      expect(await save()).toBe(true);
+      const client = createClient();
+      const promotion = createDeferred<History>();
+      const prior = prependHistory(
+        threadRead({ turnId: interrupted.nativeTurnId, status: "interrupted" }),
+        finalHistory(submission.predecessorNativeTurnId, "Original result"),
+      );
+      const complete = prependHistory(finalHistory(second.nativeTurnId, "Next result"), prior);
+      let promoting = true;
+      client.setThreadReadFactory("child-thread", () => {
+        if (promoting) {
+          promoting = false;
+          return promotion.promise;
+        }
+        throw new Error("inventory offline");
+      });
+      const parent = await f.register(client);
+      const held = createDeferred<History>();
+      onTestFinished(async () => {
+        promotion.resolve(complete);
+        held.resolve(complete);
+        await closeAssignment(parent, client);
+      });
+      await parent.ready;
+      promotion.resolve(
+        prependHistory(
+          threadRead({ turnId: second.nativeTurnId, status: "inProgress", threadStatus: "active" }),
+          prior,
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(parent.listPendingChildren()).toContainEqual(
+        expect.objectContaining({ runId: second.runId }),
+      );
+      const read = vi.fn(() => held.promise);
+      client.setThreadReadFactory("child-thread", read);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(read).toHaveBeenCalled();
+      await completeChild(client, "Next result", second.nativeTurnId);
+      if (delivery === "wait") {
+        parent.bindTurn("parent-turn");
+        await observeWait(client, "wait", { status: "completed", message: "Next result" });
+      } else {
+        assert(
+          await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}),
+        );
+        await parent.unregister();
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await f.assignments())?.map((row) => row.runId)).toEqual(
+        rows.map((row) => row.runId),
+      );
+      expect(storedReceipts(f)).toEqual([submission]);
+      expect(f.deliver).not.toHaveBeenCalled();
+
+      held.resolve(complete);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await f.assignments()).toEqual([]);
+      expect(storedReceipts(f)).toEqual([]);
+      const replies = () => f.deliver.mock.calls.map(([e]) => [e.childSessionKey, e.result]);
+      const expected = delivery === "wait" ? [] : [[second.runId, "Next result"]];
+      expect(replies()).toEqual(expected);
+      read.mockClear();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(read).not.toHaveBeenCalled();
+      await closeAssignment(parent, client);
+      const restart = createClient();
+      onTestFinished(() => restart.close());
+      restart.setThreadRead("child-thread", complete);
+      await f.settle(restart);
+      expect(replies()).toEqual(expected);
+    },
+  );
+
+  it.each(["missing", "active", "disconnect"])(
+    "keeps an interrupted submission's successor across incomplete history (%s)",
+    async (state) => {
+      const f = await fixture();
+      const { second, submission } = submittedReply(f);
+      const pending = { ...second, submission };
+      const successor = {
+        ...second,
+        nativeTurnId: "next-turn",
+        runId: "codex-thread:child-thread:turn:next-turn",
+      };
+      const missing = state !== "active";
+      const disconnected = state === "disconnect";
+      const rows = missing ? [successor, pending] : [pending, successor];
+      for (const row of rows) await f.record(row);
+      const first = finalHistory(submission.predecessorNativeTurnId, "Original result");
+      const next = () => finalHistory(successor.nativeTurnId, "Next result");
+      const partial = prependHistory(
+        missing
+          ? next()
+          : threadRead({
+              turnId: second.nativeTurnId,
+              status: "inProgress",
+              threadStatus: "active",
+            }),
+        first,
+      );
+      const complete = prependHistory(
+        next(),
+        prependHistory(threadRead({ turnId: second.nativeTurnId, status: "interrupted" }), first),
+      );
+      const { client, parent, history } = await pauseRecovery(f, partial);
+      onTestFinished(async () => {
+        history.resolve(complete);
+        await closeAssignment(parent, client);
+      });
+      if (missing) {
+        parent.bindTurn("parent-turn");
+        await observeWait(client, "wait", { status: "completed", message: "Next result" });
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await f.assignments())?.map((row) => row.runId)).toEqual(
+          rows.map((row) => row.runId),
+        );
+      }
+      if (disconnected) {
+        client.close();
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await f.assignments())?.map((row) => row.runId)).toEqual(
+          rows.map((row) => row.runId),
+        );
+      } else {
+        client.setThreadRead("child-thread", complete);
+      }
+      history.resolve(complete);
+      await parent.ready;
+      if (!missing) {
+        assert(
+          await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}),
+        );
+        await parent.unregister();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(f.deliver).not.toHaveBeenCalled();
+        expect((await f.assignments())?.map((row) => row.runId)).toEqual(
+          rows.map((row) => row.runId),
+        );
+      }
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect((await f.assignments())?.map((row) => row.runId)).toEqual(
+        disconnected ? rows.map((row) => row.runId) : [],
+      );
+      await closeAssignment(parent, client);
+      const restart = createClient();
+      onTestFinished(() => restart.close());
+      restart.setThreadRead("child-thread", complete);
+      await f.settle(restart);
+      expect(await f.assignments()).toEqual([]);
+      expect(f.deliver.mock.calls.map(([e]) => [e.childSessionKey, e.result])).toEqual(
+        state === "missing" ? [] : [[successor.runId, "Next result"]],
+      );
+    },
+  );
+
+  it.each(["wait", "detach"])(
+    "settles an earlier answer despite a later retirement conflict (%s)",
+    async (delivery) => {
+      const f = await fixture();
+      const { second, submission, save } = submittedReply(f);
+      const earlier = {
+        ...second,
+        nativeTurnId: "older-turn",
+        runId: "codex-thread:child-thread:turn:older-turn",
+      };
+      const interrupted = { ...second, submission };
+      const successor = {
+        ...second,
+        nativeTurnId: "next-turn",
+        runId: "codex-thread:child-thread:turn:next-turn",
+      };
+      for (const row of [earlier, interrupted, successor]) await f.record(row);
+      expect(await save()).toBe(true);
+      expect(await save({ ...submission, callId: "conflict" })).toBe(true);
+      const completed = prependHistory(
+        finalHistory(submission.predecessorNativeTurnId, "Original result"),
+        finalHistory(earlier.nativeTurnId, "Older result"),
+      );
+      const history = prependHistory(
+        finalHistory(successor.nativeTurnId, "Next result"),
+        prependHistory(
+          threadRead({ turnId: second.nativeTurnId, status: "interrupted" }),
+          completed,
+        ),
+      );
+      const client = createClient();
+      client.setThreadRead("child-thread", history);
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      if (delivery === "wait") {
+        parent.bindTurn("parent-turn");
+        await observeWait(client, "wait", { status: "completed", message: "Older result" });
+      } else {
+        assert(
+          await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}),
+        );
+        await parent.unregister();
+      }
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect((await f.assignments())?.map((row) => row.runId)).toEqual([
+        interrupted.runId,
+        successor.runId,
+      ]);
+      expect(f.deliver.mock.calls.map(([e]) => [e.childSessionKey, e.result])).toEqual(
+        delivery === "wait" ? [] : [[earlier.runId, "Older result"]],
+      );
+    },
+  );
 
   it.each([
     "unchanged",

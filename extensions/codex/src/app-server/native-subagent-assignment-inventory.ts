@@ -33,7 +33,7 @@ type Restoration = {
   failed?: Map<string, CodexNativeSubagentPendingAssignment[]>;
   detachedRetries?: Set<string>;
   resumeExecution?: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
-  timer?: NodeJS.Timeout;
+  cancelRetry?: () => void;
 };
 
 function inTurnOrder(entries: readonly Pending[], batch: Restoration): Pending[] {
@@ -279,12 +279,13 @@ export class CodexNativeSubagentAssignmentInventory {
       ) => ReadonlySet<string>;
       order: (
         state: ParentState,
-        pending?: readonly Pending[],
+        pending: readonly Pending[],
         verified?: readonly Pending[],
         observed?: {
           childThreadId: string;
           turns: ThreadRecovery["observedPendingTurns"];
           resumed?: ReadonlySet<string>;
+          awaitingSubmission?: string;
         },
       ) => ReadonlyMap<string, ChildState>;
       restore: (
@@ -296,7 +297,7 @@ export class CodexNativeSubagentAssignmentInventory {
         existing?: ChildState,
       ) => Promise<void>;
       dropInterrupted: (state: ParentState, assignment: Pending, successor: Pending) => void;
-      onRetryScheduled: (state: ParentState) => void;
+      resumeWaiting: (state: ParentState) => void;
       onSettled: (state: ParentState) => void;
     },
   ) {}
@@ -310,7 +311,7 @@ export class CodexNativeSubagentAssignmentInventory {
       await this.writes.get(state);
     }
     const batch = this.restorations.get(state);
-    if (batch?.timer && !this.canRetry(state, batch)) {
+    if (batch?.cancelRetry && !this.canRetry(state, batch)) {
       this.retire(state);
     }
   }
@@ -504,8 +505,10 @@ export class CodexNativeSubagentAssignmentInventory {
     const batch = this.restorations.get(state);
     if (batch) {
       this.restorations.delete(state);
-      this.dependencies.order(state);
-      clearTimeout(batch.timer);
+      // Ending a scan does not prove that its pending rows were removed.
+      // Only a fresh store snapshot can release a successor during shutdown.
+      this.dependencies.resumeWaiting(state);
+      batch.cancelRetry?.();
       batch.custody.release();
     }
   }
@@ -559,8 +562,8 @@ export class CodexNativeSubagentAssignmentInventory {
       this.restorations.set(state, batch);
     }
     batch.refresh = true;
-    clearTimeout(batch.timer);
-    batch.timer = undefined;
+    batch.cancelRetry?.();
+    batch.cancelRetry = undefined;
     await this.scan(state, batch);
   }
 
@@ -571,16 +574,41 @@ export class CodexNativeSubagentAssignmentInventory {
     return batch.scan;
   }
 
-  private scheduleRetry(state: ParentState, batch: Restoration): void {
-    batch.timer = setTimeout(
-      () => {
-        batch.timer = undefined;
-        void this.scan(state, batch);
-      },
-      delayForAttempt(DEFAULT_RECOVERY_POLL_DELAYS_MS, batch.attempt++),
-    );
-    batch.timer.unref();
-    this.dependencies.onRetryScheduled(state);
+  private scheduleRetry(
+    state: ParentState,
+    batch: Restoration,
+    wait?: (signal: AbortSignal) => Promise<void>,
+  ): void {
+    const retry = () => {
+      batch.cancelRetry = undefined;
+      void this.scan(state, batch);
+    };
+    if (wait) {
+      // Unregister waits for the scan to finish. Keep admission outside it
+      // and preserve the history backoff while the Gateway is suspended.
+      const stop = new AbortController();
+      void wait(stop.signal).then(
+        () => {
+          if (!stop.signal.aborted) {
+            retry();
+          }
+        },
+        () => {
+          if (!stop.signal.aborted) {
+            this.retire(state);
+            this.dependencies.onSettled(state);
+          }
+        },
+      );
+      batch.cancelRetry = () => stop.abort();
+    } else {
+      const timer = setTimeout(
+        retry,
+        delayForAttempt(DEFAULT_RECOVERY_POLL_DELAYS_MS, batch.attempt++),
+      ).unref();
+      batch.cancelRetry = () => clearTimeout(timer);
+    }
+    this.dependencies.resumeWaiting(state);
   }
 
   private canObserve(state: ParentState, childThreadId: string): boolean {
@@ -618,7 +646,7 @@ export class CodexNativeSubagentAssignmentInventory {
         }
         const result = batch.resumeExecution();
         if (typeof result === "function") {
-          this.scheduleRetry(state, batch);
+          this.scheduleRetry(state, batch, result);
           return;
         }
         if (!result) {
@@ -819,6 +847,8 @@ export class CodexNativeSubagentAssignmentInventory {
               ? {
                   childThreadId,
                   turns: recovery.observedPendingTurns,
+                  awaitingSubmission:
+                    recovery.awaitingTurn === "submission" ? saved.runId : undefined,
                   resumed:
                     recovery.nativeTurnState === "active" ? recovery.interruptedTurnIds : undefined,
                 }
@@ -930,7 +960,7 @@ export class CodexNativeSubagentAssignmentInventory {
       });
     } finally {
       batch.scan = undefined;
-      if (!batch.timer && this.restorations.get(state) === batch) {
+      if (!batch.cancelRetry && this.restorations.get(state) === batch) {
         this.retire(state);
         this.dependencies.onSettled(state);
       }

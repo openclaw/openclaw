@@ -358,7 +358,7 @@ class Monitor {
           }
         }
         const registered = new Map<string, ChildState>();
-        if (pending && state.historyOwner) {
+        if (state.historyOwner) {
           const owner = state.historyOwner;
           const byTurn = new Map<string, ChildState>();
           for (const child of this.childStates.values()) {
@@ -391,17 +391,26 @@ class Monitor {
             state.restoredRunIds.push(runId);
             const known = this.knownChildren.get(childThreadId);
             const target = this.resolveChildReceiptOwner(state, childThreadId);
+            const history = observed?.childThreadId === childThreadId ? observed : undefined;
+            const turn = history?.turns.find((entry) => entry.turnId === nativeTurnId);
             trackers.get(target)?.push({
               runId,
               childThreadId,
               nativeTurnId,
+              predecessorNativeTurnId: entry.submission?.predecessorNativeTurnId,
+              successorClaim:
+                entry.recordedCompletion ||
+                history?.awaitingSubmission === entry.runId ||
+                turn?.state === "completed" ||
+                turn?.state === "failed"
+                  ? "none"
+                  : turn?.state === "interrupted"
+                    ? "interrupted"
+                    : undefined,
               canRestoreAlone:
                 Boolean(entry.recordedCompletion) ||
-                (observed?.childThreadId === childThreadId &&
-                  (Boolean(nativeTurnId && observed.resumed?.has(nativeTurnId)) ||
-                    observed.turns.some(
-                      (turn) => turn.turnId === nativeTurnId && turn.state === "active",
-                    ))),
+                Boolean(nativeTurnId && history?.resumed?.has(nativeTurnId)) ||
+                turn?.state === "active",
               agentPaths: known?.parent === state ? known.agentPaths : undefined,
             });
           }
@@ -554,7 +563,7 @@ class Monitor {
           this.unregisterChild(child);
         }
       },
-      onRetryScheduled: (state) => this.completionDelivery.resumeWaiting(state),
+      resumeWaiting: (state) => this.completionDelivery.resumeWaiting(state),
       onSettled: (state) => this.pruneParentIfUnused(state),
     });
     this.resolveNotificationState = createCodexNativeSubagentNotificationRouter({
