@@ -251,7 +251,7 @@ export function convertMessages(
           msg.api === model.api && msg.provider === model.provider && msg.model === model.id;
         const google = model.provider === "google" || options.googleEndpoint === true;
         assistantMsg.tool_calls = toolCalls.map((toolCall) =>
-          replayCompletionsToolCall(toolCall, model.id, google, sameRoute),
+          replayCompletionsToolCall(toolCall, model, google, sameRoute),
         );
         const reasoningDetails = toolCalls.flatMap((toolCall) => {
           const signature = toolCall.thoughtSignature;

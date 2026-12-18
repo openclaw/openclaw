@@ -1,6 +1,6 @@
-import type { ToolCall } from "@openclaw/llm-core";
+import type { Model, ToolCall } from "@openclaw/llm-core";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions.js";
-import { isGoogleGemini3ThinkingLevelModel } from "../internal/google-model-family.js";
+import { isGoogleThinkingLevelModel } from "../internal/google-model-family.js";
 import { isNativeOpenAIEndpoint } from "./openai-completions-compat.js";
 import { requiresReasoningContentReplay } from "./openai-completions-reasoning-replay.js";
 import {
@@ -20,7 +20,7 @@ function hasGoogleCompatThoughtSignatureTruncationFootprint(value: string): bool
 
 export function replayCompletionsToolCall(
   tool: ToolCall,
-  modelId: string,
+  model: Pick<Model, "id" | "thinkingLevelMap">,
   google: boolean,
   sameRoute: boolean,
 ) {
@@ -35,7 +35,7 @@ export function replayCompletionsToolCall(
     (!tool.thoughtSignatureFormat &&
       hasGoogleCompatThoughtSignatureTruncationFootprint(signature.trim()))
   ) {
-    return google && isGoogleGemini3ThinkingLevelModel(modelId)
+    return google && isGoogleThinkingLevelModel(model)
       ? {
           ...call,
           extra_content: { google: { thought_signature: GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP } },

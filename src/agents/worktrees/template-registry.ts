@@ -36,7 +36,7 @@ export type ManagedTemplateRequest = {
 export type RecentWorktreeTemplate = {
   request: ManagedTemplateRequest;
   usedAt: number;
-  nextFetchAt: number;
+  discovery: { nextFetchAt: number };
   targetCommit: string;
   preparedCommit?: string;
 };

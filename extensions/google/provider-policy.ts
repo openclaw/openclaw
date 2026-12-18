@@ -164,6 +164,7 @@ export function resolveGoogleThinkingProfile({
     { id: "medium" },
     { id: "adaptive" },
     { id: "high" },
+    ...(typeof thinkingLevelMap?.xhigh === "string" ? [{ id: "xhigh" as const }] : []),
   ];
 
   const requestedDefaultLevel =
