@@ -1,7 +1,11 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Context } from "../../../../packages/ai/src/types.js";
+import {
+  closeHttpServer,
+  listenLoopback,
+} from "../../../../test/helpers/gateway-integration-fixtures.js";
 import { buildExternalRunFailureReply } from "../../../auto-reply/reply/agent-runner-failure-reply.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -11,13 +15,20 @@ import {
   PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
 } from "../../../llm/types.js";
 import { loadPluginRegistryHandle } from "../../../plugins/loader.js";
+import type { OpenClawPluginDefinition } from "../../../plugins/types.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { createCapturedPluginRegistration } from "../../../test-utils/plugin-registration.js";
 import { buildAgentRunTerminalOutcomeFromLifecycleEvent } from "../../agent-run-terminal-outcome.js";
 import { createApiKeyCredential } from "../../auth-profiles/credential-fixtures.test-support.js";
 import { computeNextProfileUsageStats } from "../../auth-profiles/usage-failure-state.js";
 import { isProfileInCooldown } from "../../auth-profiles/usage-state.js";
-import { classifyAssistantFailoverReason } from "../../embedded-agent-helpers/assistant-message-failures.js";
+import {
+  buildAssistantFailoverSignal,
+  classifyAssistantFailoverReason,
+} from "../../embedded-agent-helpers/assistant-message-failures.js";
 import { FailoverError } from "../../failover-error.js";
+import { classifyFailoverSignal } from "../../failover/classify.js";
 import { resolveReplyFailoverFacts } from "../../failover/request-error-facts.js";
 import { runWithModelFallback } from "../../model-fallback-runner.js";
 import { resolveAgentRunErrorLifecycleFields } from "../../run-termination.js";
@@ -34,6 +45,7 @@ import {
   type AssistantFailureInput,
 } from "./assistant-failure.test-support.js";
 import { resolveAuthProfileFailureReason } from "./auth-profile-failure-policy.js";
+import { createRetryController } from "./failover-retry-controller.test-support.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./terminal-outcome.js";
 
 const providerRuntimeMocks = vi.hoisted(() => ({
@@ -545,6 +557,106 @@ describe("handleEmbeddedAssistantFailure", () => {
       expect(fixture.traceAttempts).toEqual([]);
     },
   );
+
+  it("reserves fallback time after malformed Google Interactions streams", async () => {
+    const provider = "google";
+    const modelId = "gemini-3-flash-preview";
+    const fallback = "google/gemini-3.5-flash-lite";
+    const { default: plugin } = await loadBundledPluginFacade<{
+      default: OpenClawPluginDefinition;
+    }>({
+      pluginId: provider,
+      artifactBasename: "index.js",
+    });
+    const { api, providers } = createCapturedPluginRegistration({ id: provider });
+    plugin.register?.(api);
+    const owner = providers.find((candidate) => candidate.id === provider);
+    const server = http.createServer((request, response) => {
+      request.resume();
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        'data: {"event_type":"error","error":{"code":"malformed_response","message":"The model returned a malformed response."}}\n\n',
+      );
+    });
+    try {
+      const model = makeProviderModelFixture({
+        provider,
+        id: modelId,
+        api: "google-interactions",
+        baseUrl: await listenLoopback(server),
+      });
+      const stream = owner?.createStreamFn?.({ provider, modelId, model });
+      assert(stream);
+      const context = {
+        messages: [{ role: "user", content: "hello", timestamp: 0 }],
+      } satisfies Context;
+      const assistant = await (await stream(model, context, { apiKey: "synthetic-key" })).result();
+      expect(assistant).toMatchObject({
+        stopReason: "error",
+        errorCode: "malformed_response",
+        errorType: "google_interactions_stream_error",
+      });
+      expect(classifyAssistantFailoverReason(assistant, { providerOwner: null })).toBeNull();
+      vi.useFakeTimers();
+      const startedAt = Date.now();
+      let failure: unknown;
+      let retries: boolean[] = [];
+      let transientRetryCount = -1;
+      let fallbackElapsedMs = -1;
+      const result = await runWithModelFallback({
+        cfg: createModelFallbackConfig(`${provider}/${modelId}`, [fallback]),
+        provider,
+        model: modelId,
+        skipAuthProfileRuntime: true,
+        run: async (current, id) => {
+          if (id === modelId) {
+            const controller = createRetryController({
+              fallbackConfigured: true,
+              runParams: { timeoutMs: 300_000, authProfileStateMode: "read-only" },
+              runtime: {
+                provider,
+                modelId,
+                snapshot: () => ({
+                  lastProfileId: undefined,
+                  pluginHarnessOwnsTransport: false,
+                  agentHarness: { id: "embedded" },
+                }),
+              },
+            });
+            const classification = classifyFailoverSignal(buildAssistantFailoverSignal(assistant), {
+              providerPlugin: owner,
+            });
+            assert(classification?.kind === "reason" && classification.reason === "timeout");
+            vi.advanceTimersByTime(75_000);
+            const firstRetry = controller.maybeRetryTransient(classification);
+            await vi.advanceTimersByTimeAsync(75_000);
+            retries = [await firstRetry, await controller.maybeRetryTransient(classification)];
+            transientRetryCount = controller.transientRetryCount;
+            const input = makeAssistantFailureInput(assistant);
+            input.runInput.runParams.timeoutMs = 300_000;
+            input.providerOwner = owner;
+            input.failover = controller;
+            await handleEmbeddedAssistantFailure(input).catch((error: unknown) => {
+              failure = error;
+              throw error;
+            });
+          }
+          fallbackElapsedMs = Date.now() - startedAt;
+          return `${current}/${id}`;
+        },
+      });
+      expect(retries).toEqual([true, false]);
+      expect(transientRetryCount).toBe(1);
+      expect(failure).toBeInstanceOf(FailoverError);
+      expect(failure).toMatchObject({ reason: "timeout", code: "malformed_response", status: 408 });
+      expect(fallbackElapsedMs).toBe(150_000);
+      expect(fallbackElapsedMs).toBeLessThan(300_000);
+      expect(result.result).toBe(fallback);
+    } finally {
+      vi.useRealTimers();
+      await closeHttpServer(server);
+    }
+  });
 
   it("recovers a real loopback Mistral partial EOF through embedded model fallback", async () => {
     const { assistant, partialText } = await streamIncompleteMistralResponseOverLoopback();
