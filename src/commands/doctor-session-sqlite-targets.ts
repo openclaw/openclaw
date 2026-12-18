@@ -274,11 +274,7 @@ function withNativeAgentDatabasePaths(
       return undefined;
     }
   };
-  const owned = new Set(listGatewayOwnedAgentIds(cfg));
-  const native = [...new Set(targets.map((target) => target.agentId))].flatMap((agentId) => {
-    if (!owned.has(agentId)) {
-      return [];
-    }
+  const native = listGatewayOwnedAgentIds(cfg).flatMap((agentId) => {
     const sqlitePath = path.join(resolveAgentDir(cfg, agentId, env), "openclaw-agent.sqlite");
     const nativeId = fileId(sqlitePath);
     const covered = targets.some((target) => {
