@@ -103,6 +103,7 @@ export const CODEX_RING_ZERO_RESTRICTED_FEATURES: ReadonlySet<string> = new Set(
   "request_permissions_tool",
   "skill_search",
   "shell_tool",
+  "sleep_tool",
   "standalone_web_search",
   "token_budget",
   "unified_exec",
@@ -502,7 +503,7 @@ export function buildCodexRuntimeThreadConfigForRun(
       messageOnlySourceReply ||
         params.pluginHarnessToolPolicyRestricted === true ||
         params.requireWorkspaceOnly === true
-        ? buildRestrictedToolConfigPatch(
+        ? buildCodexRestrictedToolConfigPatch(
             restrictedToolSurfaceMcpServerNames,
             Boolean(params.scheduledRuntimeAuthority) &&
               !isCodexResponsesOAuthRun(params) &&
@@ -540,12 +541,12 @@ export function buildCodexRingZeroThreadConfigPatch(
     return undefined;
   }
   return {
-    ...buildRestrictedToolConfigPatch(inheritedMcpServerNames),
+    ...buildCodexRestrictedToolConfigPatch(inheritedMcpServerNames),
     ...CODEX_NO_PROJECT_DOCS_CONFIG,
   };
 }
 
-function buildRestrictedToolConfigPatch(
+export function buildCodexRestrictedToolConfigPatch(
   inheritedMcpServerNames: readonly string[],
   scheduledAppAuthorityActive = false,
 ): JsonObject {

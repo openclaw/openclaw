@@ -24,7 +24,9 @@ cache writes, and every completed model call in the side thread's native tool
 loop; replayed response IDs are counted once. The visible reply still contains
 only the last answer, and the main session's usage and context snapshot stay unchanged.
 
-Read-only session forks reuse the parent's prepared thread and turn settings.
+Read-only session forks reuse the parent's prepared model, instructions and turn
+settings, but disable native tools, hooks and MCP servers in the child before startup
+and omit its native execution environments. The parent remains unchanged.
 On managed inference routes, they replay the last model request's exact
 instructions, tool schemas, and input prefix, followed by the completed parent
 response and the side question. Further fork continuations retain their tool-denial
@@ -42,7 +44,7 @@ The separately retained OpenClaw instruction text is limited to 256 KiB per
 thread and 256 threads per route. Thread retirement or client shutdown removes
 the retained context. None of these snapshots extends the parent's authority:
 each fork uses the current side request's authorization and cancellation lifetime.
-Native tools are denied through the required PreToolUse relay. Hosted web search
+Native tools and hooks are disabled before the child starts. Hosted web search
 is disabled in Codex, and replayed requests use `tool_choice: "none"` so retaining
 the parent's exact tool schemas cannot enable hosted execution.
 
