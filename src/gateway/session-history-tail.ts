@@ -231,7 +231,7 @@ async function readAdjacentChatHistoryMessages(params: {
     );
   }
   return params.direction === "older"
-    ? page.messages.slice(Math.max(0, anchorIndex - params.limit), anchorIndex).reverse()
+    ? page.messages.slice(Math.max(0, anchorIndex - params.limit), anchorIndex).toReversed()
     : page.messages.slice(anchorIndex + 1, anchorIndex + 1 + params.limit);
 }
 
@@ -282,7 +282,6 @@ export async function readChatHistoryRecoveryContext(params: {
   let scannedBytes = 0;
   let scannedMessages = 0;
   const filterAnnounces = createPreSessionStartAnnouncePairFilter(params.sessionStartedAt);
-  let recovery: ReturnType<typeof params.createRecovery> | undefined;
   for (const direction of ["newer", "older"] as const) {
     const forward = direction === "newer";
     if (forward && !params.hasNewer) {
@@ -291,13 +290,13 @@ export async function readChatHistoryRecoveryContext(params: {
     const runs = forward
       ? [...lastRuns]
       : [...firstRuns].filter((id) => turns.outcome(id) === "silent");
+    const recovery =
+      forward && params.assistantErrorPending ? params.createRecovery(params.messages) : undefined;
     let anchorId = readChatHistoryMessageId(params.messages.at(forward ? -1 : 0));
-    while (
-      anchorId &&
-      scannedMessages < SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES &&
-      ((forward && (recovery?.pending ?? params.assistantErrorPending)) ||
-        runs.some((id) => turns.outcome(id) !== "visible"))
-    ) {
+    while (anchorId && scannedMessages < SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES) {
+      if (!recovery?.pending && runs.every((id) => turns.outcome(id) === "visible")) {
+        break;
+      }
       const page = await readAdjacentChatHistoryMessages({
         ...params,
         direction,
@@ -334,10 +333,7 @@ export async function readChatHistoryRecoveryContext(params: {
           context.earlier = turns;
         }
       }
-      if (forward && params.assistantErrorPending) {
-        recovery ??= params.createRecovery(params.messages);
-        recovery.append(context.newer.slice(start));
-      }
+      recovery?.append(context.newer.slice(start));
     }
   }
   return context;
