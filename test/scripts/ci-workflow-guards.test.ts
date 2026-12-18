@@ -9110,117 +9110,54 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     chmodSync(trustedFinalizer, 0o755);
 
     const digest = (contents: Buffer) => createHash("sha256").update(contents).digest("hex");
-    // The pinned linuxdeploy AppImage plugin is itself an AppImage, so its
-    // runtime prefix advertises the plugin's own update information in the ELF
-    // section .upd_info. This fixture reproduces that shape: a synthetic ELF64
-    // image carrying the inherited value, followed by a shell body. execve
-    // rejects ET_REL with ENOEXEC, so bash re-runs the file as a shell script;
-    // e_ident keeps the first line free of NUL bytes and no later ELF byte is
-    // shell syntax, which keeps the fixture executable for --appimage-offset
-    // and --appdir.
+    const pluginScript = inTag("appimage-plugin.sh");
+    writeFileSync(
+      pluginScript,
+      [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        'if [[ ${1:-} == "--appimage-offset" ]]; then',
+        '  printf "%s\\n" "${PLUGIN_RUNTIME_SIZE:?}"',
+        "  exit 0",
+        "fi",
+        '[[ "$1" == "--appdir" && -d "$2" ]]',
+        '[[ "${ARCH:?}" == "${EXPECTED_ARCH:?}" ]]',
+        '[[ -f "${LDAI_RUNTIME_FILE:?}" ]]',
+        'printf "executed\\n" > "$PLUGIN_SENTINEL"',
+        'cat "$LDAI_RUNTIME_FILE" > "$LDAI_OUTPUT"',
+        `printf '\\n#!/bin/sh\\nexit 0\\n' >> "$LDAI_OUTPUT"`,
+        'chmod +x "$LDAI_OUTPUT"',
+        "",
+      ].join("\n"),
+    );
+    const pluginBinary = inTag("appimage-plugin");
     const inheritedUpdateInformation =
       "gh-releases-zsync|linuxdeploy|linuxdeploy-plugin-appimage|continuous|linuxdeploy-plugin-appimage-x86_64.AppImage";
-    const nameTableSize = 48;
+    expectProcessExit(
+      spawnSync("cc", ["-x", "c", "-", "-o", pluginBinary], {
+        encoding: "utf8",
+        input: `
+#include <stdlib.h>
+#include <unistd.h>
+__attribute__((section(".upd_info"), used))
+const char update_information[1024] = "${inheritedUpdateInformation}";
+int main(int argc, char **argv) {
+  char *args[argc + 2];
+  args[0] = "bash";
+  args[1] = getenv("PLUGIN_SCRIPT");
+  for (int i = 1; i <= argc; i++) args[i + 1] = argv[i];
+  execv("/bin/bash", args);
+  return 1;
+}
+`,
+      }),
+    );
+    const pluginRuntime = readFileSync(pluginBinary);
+    const updateInformationOffset = pluginRuntime.indexOf(inheritedUpdateInformation);
+    expect(updateInformationOffset).toBeGreaterThan(0);
     const updateInformationSize = 1024;
-    const elfHeaderSize = 64;
-    const updateInformationOffset = elfHeaderSize + nameTableSize;
-    const sectionHeaderSize = 64;
-    const sectionHeaderCount = 3;
-    const runtimeSize =
-      updateInformationOffset + updateInformationSize + sectionHeaderSize * sectionHeaderCount;
-    const pluginSource = (() => {
-      const u16 = (value: number) => {
-        const field = Buffer.alloc(2);
-        field.writeUInt16LE(value);
-        return field;
-      };
-      const u32 = (value: number) => {
-        const field = Buffer.alloc(4);
-        field.writeUInt32LE(value);
-        return field;
-      };
-      const u64 = (value: number) => {
-        const field = Buffer.alloc(8);
-        field.writeBigUInt64LE(BigInt(value));
-        return field;
-      };
-      const sectionHeader = (name: number, type: number, offset: number, size: number) =>
-        Buffer.concat([
-          u32(name),
-          u32(type),
-          u64(0),
-          u64(0),
-          u64(offset),
-          u64(size),
-          u32(0),
-          u32(0),
-          u64(1),
-          u64(0),
-        ]);
-      const nameTable = Buffer.alloc(nameTableSize);
-      Buffer.from("\0.shstrtab\0.upd_info\0", "latin1").copy(nameTable);
-      const updateInformation = Buffer.alloc(updateInformationSize);
-      Buffer.from(inheritedUpdateInformation, "latin1").copy(updateInformation);
-      // e_ident is 16 bytes and every remaining ELF64 header field is 48 bytes.
-      const identPaddingSize = elfHeaderSize - 10 - 48;
-      const sectionHeadersOffset = updateInformationOffset + updateInformationSize;
-      const elf = Buffer.concat([
-        Buffer.concat([
-          // ELF magic, ELFCLASS64, ELFDATA2LSB, EV_CURRENT, ELFOSABI_LINUX,
-          // ABI version, then a newline that ends the shell's first line.
-          Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x03, 0x01, 0x0a]),
-          Buffer.alloc(identPaddingSize),
-          u16(1), // e_type = ET_REL: never loadable, so bash runs it as a script
-          u16(183), // e_machine: 0xb7 keeps this field free of shell syntax
-          u32(1), // e_version
-          u64(0), // e_entry
-          u64(0), // e_phoff
-          u64(sectionHeadersOffset), // e_shoff
-          u32(0), // e_flags
-          u16(elfHeaderSize),
-          u16(0),
-          u16(0),
-          u16(sectionHeaderSize),
-          u16(sectionHeaderCount),
-          u16(1), // e_shstrndx
-        ]),
-        nameTable,
-        updateInformation,
-        sectionHeader(0, 0, 0, 0),
-        sectionHeader(1, 3, elfHeaderSize, nameTableSize),
-        sectionHeader(11, 1, updateInformationOffset, updateInformationSize),
-      ]);
-      expect(elf.length, "ELF fixture length").toBe(runtimeSize);
-      const shellSyntaxBytes = new Set([
-        0x0a, 0x22, 0x24, 0x26, 0x27, 0x28, 0x29, 0x3b, 0x3c, 0x3e, 0x5c, 0x60,
-      ]);
-      expect(
-        [...elf.subarray(10)].filter((byte) => shellSyntaxBytes.has(byte)),
-        "ELF fixture bytes must stay free of shell syntax",
-      ).toEqual([]);
-      return Buffer.concat([
-        elf,
-        Buffer.from(
-          [
-            "#!/usr/bin/env bash",
-            "set -euo pipefail",
-            'if [[ ${1:-} == "--appimage-offset" ]]; then',
-            `  printf '%s\\n' "${runtimeSize}"`,
-            "  exit 0",
-            "fi",
-            '[[ "$1" == "--appdir" && -d "$2" ]]',
-            '[[ "${ARCH:?}" == "${EXPECTED_ARCH:?}" ]]',
-            '[[ -f "${LDAI_RUNTIME_FILE:?}" ]]',
-            'printf "executed\\n" > "$PLUGIN_SENTINEL"',
-            'cat "$LDAI_RUNTIME_FILE" > "$LDAI_OUTPUT"',
-            `printf '\\n#!/bin/sh\\nexit 0\\n' >> "$LDAI_OUTPUT"`,
-            'chmod +x "$LDAI_OUTPUT"',
-            "",
-          ].join("\n"),
-          "latin1",
-        ),
-      ]);
-    })();
+    const runtimeSize = pluginRuntime.length;
+    const pluginSource = Buffer.concat([pluginRuntime, Buffer.from("payload")]);
     const createToolFixtures = (
       arch: "x86_64" | "aarch64",
       sourceDir: string,
@@ -9302,6 +9239,8 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     const toolEnv = {
       ...process.env,
       EXPECTED_ARCH: "x86_64",
+      PLUGIN_SCRIPT: pluginScript,
+      PLUGIN_RUNTIME_SIZE: String(runtimeSize),
       PATH: `${fakeBin}${path.delimiter}${process.env.PATH ?? ""}`,
       SYNTHETIC_UNAME_MACHINE: "x86_64",
       SYNTHETIC_UNAME_SYSTEM: "Linux",
@@ -9423,8 +9362,12 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
     restoreTool("linuxdeploy-plugin-gtk.sh");
 
     resetBundle();
+    const tamperedRuntime = Buffer.from(derivedRuntime);
+    const tamperOffset = updateInformationOffset - 1;
+    tamperedRuntime.writeUInt8(tamperedRuntime.readUInt8(tamperOffset) ^ 1, tamperOffset);
     chmodSync(runtime, 0o644);
-    writeFileSync(runtime, Buffer.concat([readFileSync(runtime), Buffer.from("tampered")]));
+    writeFileSync(runtime, tamperedRuntime);
+    chmodSync(runtime, 0o444);
     const rejectedRuntime = runFinalizer();
     expect(rejectedRuntime.status).not.toBe(0);
     expect(bundle.state(pluginSentinel)).toMatchObject({
@@ -9432,7 +9375,8 @@ it("isolates release credentials and verifies trusted AppImage and signing tools
       library: true,
       executed: false,
     });
-    writeFileSync(runtime, derivedRuntime, { mode: 0o644 });
+    chmodSync(runtime, 0o644);
+    writeFileSync(runtime, derivedRuntime);
     chmodSync(runtime, 0o444);
 
     resetBundle();
