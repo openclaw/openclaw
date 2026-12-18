@@ -79,6 +79,7 @@ export function createCrabboxWarmImageManager(dependencies: {
   };
   const warned = new Set<string>();
   let pausedCaptureSnapshot = "";
+  let deferredMaintenanceKeys: Set<string> | undefined;
   const openStore = () => (store ??= openCrabboxWarmImageStore(dependencies.state));
   const assertCurrent = (context: RetirementContext) => {
     context.assertCurrent?.();
@@ -174,8 +175,19 @@ export function createCrabboxWarmImageManager(dependencies: {
       (a, b) =>
         Number(b.value.operation?.type === "retire") - Number(a.value.operation?.type === "retire"),
     );
-    for (const { key, value } of ordered) {
+    // Finish an interrupted sweep before a slow retirement can consume another full window.
+    // Keep only keys, so pins, leases and operations come from the current store snapshot.
+    const deferred = phase === "maintenance" ? deferredMaintenanceKeys : undefined;
+    const pending = deferred && ordered.filter(({ key }) => deferred.has(key));
+    const batch = pending?.length ? pending : ordered;
+    const remaining = () => deadline - performance.now();
+    let unvisited: Set<string> | undefined;
+    for (const [index, { key, value }] of batch.entries()) {
       assertCurrent(context);
+      if (phase === "maintenance" && remaining() <= 0) {
+        unvisited = new Set(batch.slice(index).map((entry) => entry.key));
+        break;
+      }
       const capture = crabboxWarmImageCaptureStatus(value);
       if (capture) {
         if (
@@ -189,7 +201,7 @@ export function createCrabboxWarmImageManager(dependencies: {
             openStore(),
             key,
             value.operation,
-            () => deadline - performance.now(),
+            remaining,
             dependencies.info ?? (() => {}),
             dependencies.isLeaseActive,
           );
@@ -210,8 +222,7 @@ export function createCrabboxWarmImageManager(dependencies: {
       if (value.operation && phase === "allocation") {
         continue;
       }
-      const remaining = () => deadline - performance.now();
-      if (remaining() <= 0) {
+      if (phase !== "maintenance" && remaining() <= 0) {
         break;
       }
       if (hasNoProviderObligations(value)) {
@@ -246,8 +257,15 @@ export function createCrabboxWarmImageManager(dependencies: {
         await deleteImage(context, key, current, remaining);
       }
     }
+    if (phase !== "maintenance") {
+      return;
+    }
+    deferredMaintenanceKeys = unvisited;
+    if (unvisited && paused.length === 0) {
+      return;
+    }
     const snapshot = JSON.stringify(paused);
-    if (phase === "maintenance" && snapshot !== pausedCaptureSnapshot) {
+    if (snapshot !== pausedCaptureSnapshot) {
       pausedCaptureSnapshot = snapshot;
       if (paused.length > 0) {
         dependencies.warn(
