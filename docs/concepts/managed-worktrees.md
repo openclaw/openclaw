@@ -1518,6 +1518,10 @@ running, those fields describe progress so far; inspect `state` to determine
 whether the job finished. `outcome` describes cleanup results (`completed`,
 `deferred`, or `partial`), not whether background work is still running.
 
+When cleanup fails, `failedCount` counts all failures. If present,
+`failuresByStage` breaks that total down by cleanup stage, including failures
+beyond the 64 details in `issues`. A stage can fail more than once.
+
 During repository housekeeping, `gitMaintenance` names the current or last
 `repoRoot` and `stage` (`packs`, `objects`, `maintenance`, `completed`,
 `suspended`, or `throttled`). It includes `packsBefore` once inventory is ready
