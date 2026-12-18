@@ -525,6 +525,7 @@ async function runSweepSample(childCount: number): Promise<Sample> {
     retireObligations: async () => {
       retiredObligations += 1;
     },
+    detachRequester: async () => {},
     getRunsForChildSession: getSubagentRunsForChildSession,
     getRunsForCollectorGroup: () => [],
     warn: () => {},
