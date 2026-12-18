@@ -182,8 +182,8 @@ describe("CronService failure repair", () => {
       expect(f.requestHeartbeat).not.toHaveBeenCalled();
       const brief = request?.message ?? "";
       expect(brief).toContain(`(id ${job.id}), created in this conversation, failed.`);
-      expect(brief).toContain(`automations update jobId "${job.id}"`);
       expect(brief).toContain("The user was not alerted.");
+      expect(brief).toContain(`automations update jobId "${job.id}"`);
       expect(brief).toContain("This is the only repair request for this failure streak.");
       expect(brief).not.toMatch(/^[^<]*gmail sync/u);
       expect(brief).toMatch(/<prompt-data>[\s\S]*gmail sync/u);
@@ -337,8 +337,10 @@ describe("CronService failure repair", () => {
     const healthy = run(second.job, [{ id: "posts", verified: true }]);
     const repeated = run(healthy.job, [failed]);
     expect(repeated.deferredNotifications).toEqual([]);
-    const recovered = run(repeated.job, [{ id: "replies", verified: true }]);
-    const next = run(recovered.job, [failed]);
+    const recovered = run({ ...repeated.job, failureAlert: false }, [
+      { id: "replies", verified: true },
+    ]);
+    const next = run({ ...recovered.job, failureAlert: first.job.failureAlert }, [failed]);
     expect(next.deferredNotifications).toEqual([]);
     expect(run(next.job, [failed]).deferredNotifications.map((entry) => entry.kind)).toEqual([
       "failure-repair",

@@ -62,7 +62,7 @@ export function buildCronFailureRepairBrief(params: {
         ]
       : [
           `1. Transient (provider outage, network, rate limit, or temporary upstream error): change nothing and reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
-          `2. Fixable: fix the cause, either the job itself with automations update jobId ${JSON.stringify(job.id)} (for a script, run its commands with exec first to check what they return) or a workspace file it follows. Then reply with exactly ${SILENT_REPLY_TOKEN}. The user is not told; if the next run fails too, the scheduler alerts them.`,
+          `2. Fixable: fix the cause, either the job itself with automations update jobId ${JSON.stringify(job.id)} (for a script, run its commands with exec first to check what they return) or a workspace file it follows. Then reply with exactly ${SILENT_REPLY_TOKEN}.${params.checkIds ? "" : " The user is not told; if the next run fails too, the scheduler alerts them."}`,
           "3. Otherwise: tell the user in one or two plain sentences what is broken and exactly what you need from them. Do not paste the raw error.",
           "This is the only repair request for this failure streak.",
         ]),

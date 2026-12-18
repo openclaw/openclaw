@@ -646,11 +646,11 @@ export function finalizeAutomationChecks(
   }
   const terminal = params.terminalOneShot === true;
   const config = resolveFailureAlert(state, job);
-  if (
-    !config ||
-    (job.delivery?.bestEffort && !job.failureAlert) ||
-    !canRequestOwnerRepair(job, config, terminal)
-  ) {
+  const eligible =
+    config &&
+    (!job.delivery?.bestEffort || job.failureAlert) &&
+    canRequestOwnerRepair(job, config, terminal);
+  if (!eligible && !job.state.checkFailures?.length) {
     return;
   }
   const failures = new Map((job.state.checkFailures ?? []).map((failure) => [failure.id, failure]));
@@ -672,7 +672,7 @@ export function finalizeAutomationChecks(
   const due: string[] = [];
   for (const id of broken.keys()) {
     const previous = failures.get(id);
-    if (previous?.repairId || (!previous && failures.size >= MAX_AUTOMATION_CHECKS)) {
+    if (!eligible || previous?.repairId || (!previous && failures.size >= MAX_AUTOMATION_CHECKS)) {
       continue;
     }
     const count = (previous?.reports ?? 0) + 1;
