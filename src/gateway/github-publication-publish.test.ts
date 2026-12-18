@@ -261,12 +261,13 @@ it("updates the named publisher fork despite conflicting base history, without t
   await withPublication(async ({ cwd, publish, remoteHead, assertPullRequestReuse }) => {
     const forkHead = remoteHead();
     const url = github.pulls[0]!.html_url;
+    git(cwd, "branch", "-m", BRANCH);
     git(cwd, "switch", "-q", "main");
     await fs.writeFile(path.join(cwd, "file.txt"), "upstream change\n");
     git(cwd, "commit", "-qam", "conflicting upstream change");
     git(cwd, "push", "-q", github.bare, "main");
     const baseHead = git(cwd, "rev-parse", "HEAD");
-    git(cwd, "switch", "-q", "local-name-is-irrelevant");
+    git(cwd, "switch", "-q", BRANCH);
     await fs.writeFile(path.join(cwd, "file.txt"), "fork follow-up\n");
     git(cwd, "commit", "-qam", "fork follow-up");
     const pendingHead = git(cwd, "rev-parse", "HEAD");
