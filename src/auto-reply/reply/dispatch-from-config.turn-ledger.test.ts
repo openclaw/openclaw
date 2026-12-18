@@ -110,6 +110,7 @@ it.each([false, true])(
       abortController.abort();
     }
     try {
+      expect(ledger.resolveTerminalDelivery("answer")).toBe("pending");
       await expect(
         alreadyAborted ? Promise.race([settled, Promise.resolve("pending")]) : settled,
       ).resolves.toBe("aborted");

@@ -47,6 +47,7 @@ function isDeliveredTerminalAnswer(message: Record<string, unknown> | null): boo
     message &&
     resolveMessageRole(message) === "assistant" &&
     message.display !== false &&
+    message.endTurn !== false &&
     !message.openclawRunError &&
     provenance?.kind !== "internal_system" &&
     provenance?.kind !== "inter_session" &&

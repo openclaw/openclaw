@@ -367,7 +367,8 @@ function ChatReplyErrorNotice(props: {
   const app = useOptionalApplication();
   const busy = () => props.error.kind === "state_contention";
   const signIn = () => props.error.kind === "auth_refresh";
-  const refreshHistory = () => busy() && props.connected && props.onRefresh;
+  const refreshHistory = () =>
+    (busy() || props.error.kind === "refresh") && props.connected && props.onRefresh;
   const message = createMemo(() =>
     formatUiErrorDetails(formatWebUiIconErrorText(props.error.summary)).trim(),
   );
@@ -399,7 +400,13 @@ function ChatReplyErrorNotice(props: {
               signIn() ? openModelProviderSettings(app, props.error.provider) : props.onRefresh?.()
             }
           >
-            {t(signIn() ? "chat.recovery.openModels" : "chat.checkStatus")}
+            {t(
+              signIn()
+                ? "chat.recovery.openModels"
+                : busy()
+                  ? "chat.checkStatus"
+                  : "common.refresh",
+            )}
           </button>
           <Show when={props.onDismiss}>
             <button

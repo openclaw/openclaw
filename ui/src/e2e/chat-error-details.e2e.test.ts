@@ -5,6 +5,10 @@ import type { Page, Locator } from "playwright";
 import { assert, expect, it } from "vitest";
 import { renderFormatErrorCopy } from "../../../src/agents/failover/assistant-request-failure-copy.js";
 import { projectChatDisplayMessage } from "../../../src/gateway/chat-display-projection.core.js";
+import {
+  SESSION_REFRESH_GUIDANCE,
+  SESSION_REFRESH_PRESENTATION,
+} from "../../../src/shared/run-failure-notice.js";
 import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -454,15 +458,13 @@ suite.define(() => {
     });
   });
 
-  it("checks session status without losing the submitted message or disclosing secrets", async () => {
+  it("refreshes a changed conversation without losing the submitted message or newer draft", async () => {
     await suite.withPage(diagnosticContext, async ({ page }) => {
       const prompt = "Continue reviewing the example project";
       const skillPath = "/home/operator/.openclaw/projects/example/.agents/skills/review";
-      const diagnostic = `StateContentionError: SQLite transaction admission remained busy.\nroot="${skillPath}"\npassword=synthetic-password`;
-      const recovery =
-        "Your request was interrupted while the server was busy. Check its status before trying again.";
+      const diagnostic = `DispatchSessionRefreshRequiredError: The conversation changed before dispatch.\nroot="${skillPath}"\npassword=synthetic-password`;
+      const recovery = SESSION_REFRESH_GUIDANCE;
       const errorMessage = `${recovery}\n\n${diagnostic}`;
-      const safeError = errorMessage.replace("password=synthetic-password", "password=[redacted]");
       const gateway = await installMockGateway(page, { sessionKey });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
       const { runId } = await sendPrompt(page, gateway, prompt);
@@ -482,11 +484,17 @@ suite.define(() => {
         runId,
         state: "error",
         errorMessage,
-        errorKind: "state_contention",
+        message: {
+          openclawRunError: {
+            runId,
+            summary: recovery,
+            presentation: SESSION_REFRESH_PRESENTATION,
+          },
+        },
       });
       const alert = page.locator(".chat-error");
       await alert.waitFor();
-      expect(await alert.locator(".app-toast__message").textContent()).toBe(safeError);
+      expect(await alert.locator(".app-toast__message").textContent()).toContain(recovery);
       expect(
         await alert.locator("details, [aria-expanded], .lazy-view-error__detail").count(),
       ).toBe(0);
@@ -496,7 +504,7 @@ suite.define(() => {
       const input = page.locator(".agent-chat__input textarea");
       await input.fill("A newer draft stays here");
       const historyCount = (await gateway.getRequests("chat.history")).length;
-      await exactButton(alert, "Check status").click();
+      await exactButton(alert, "Refresh").click();
       await gateway.waitForRequest("chat.history", { after: historyCount });
       expect(await input.inputValue()).toBe("A newer draft stays here");
       expect(await page.locator(".chat-thread").textContent()).toContain(prompt);

@@ -552,6 +552,15 @@ it("retires a failure after a delivered terminal answer, not commentary", () => 
   });
   drawNotice(item, recovery());
   expect(part("title")?.textContent).toBe("Billing problem");
+  messages.push({
+    role: "assistant",
+    phase: "final_answer",
+    endTurn: false,
+    content: "The result is ready.",
+  });
+  drawNotice(item, recovery());
+  expect(part("title")?.textContent).toBe("Billing problem");
+  messages.pop();
   messages.push({ role: "assistant", phase: "final_answer", content: "The result is ready." });
   drawNotice(item, recovery());
   expect(query(".chat-run-failure-row")).toBeNull();

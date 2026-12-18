@@ -429,7 +429,12 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     !channelTransformSuppressed;
   const noVisibleReplyFallbackAllowed = () => !suppressDelivery && fallbackEligible();
   let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> = "settled";
-  if (noVisibleReplyFallbackAllowed() || (explicitSilence && queuedFinal)) {
+  if (
+    runFailed ||
+    noVisibleReplyFallbackAllowed() ||
+    turnLedger.resolveTerminalDelivery() === "pending" ||
+    (explicitSilence && queuedFinal)
+  ) {
     queuedSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
   }
   if (queuedSettleResult === "settled") {

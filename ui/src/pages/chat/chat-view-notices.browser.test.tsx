@@ -97,7 +97,7 @@ it.each([300, 500, 1280])(
           sessionKey="agent:main:main"
           connected
           messages={[]}
-          runError={{ runId: "synthetic-run", summary: diagnostic }}
+          runError={{ runId: "synthetic-run", kind: "refresh", summary: diagnostic }}
           onRefresh={refresh}
           onDismissRunError={dismiss}
         />

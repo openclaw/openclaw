@@ -69,6 +69,8 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
   let pendingDelivery = false;
   let terminalDelivery: ReplyDeliveryState = "missing";
   let answerDelivery: ReplyDeliveryState = "missing";
+  let queuedTerminalDeliveries = 0;
+  let queuedAnswerDeliveries = 0;
   const mayHaveDelivered = () => outcomes.has("delivered") || outcomes.has("failed-deliver");
   const recordDelivery = (
     kind: ReplyDispatchKind,
@@ -121,7 +123,17 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
       recordDelivery(kind, payload, "failed-deliver", false);
       return { queued: true };
     }
+    const terminal =
+      hasOutboundReplyContent(payload, { trimText: true }) &&
+      kind !== "tool" &&
+      (isReplyPayloadTerminalContent(payload) ||
+        (kind === "final" && payload.isError === true && payload.isStatusNotice === true));
+    const answer = terminal && !getReplyPayloadMetadata(payload)?.runFailureReply;
+    queuedTerminalDeliveries += Number(terminal);
+    queuedAnswerDeliveries += Number(answer);
     const outcome = capture.promise.then((settled) => {
+      queuedTerminalDeliveries -= Number(terminal);
+      queuedAnswerDeliveries -= Number(answer);
       recordDelivery(kind, payload, settled, capture.hasPendingDelivery());
       return settled;
     });
@@ -178,7 +190,10 @@ export function createReplyTurnLedger(dispatcher: ReplyDispatcher) {
     hasObservedDelivery: () => outcomes.has("delivered"),
     canAttemptFallback: () =>
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),
-    resolveTerminalDelivery: (scope?: "answer"): ReplyDeliveryState =>
-      scope === "answer" ? answerDelivery : terminalDelivery,
+    resolveTerminalDelivery: (scope?: "answer"): ReplyDeliveryState => {
+      const delivery = scope === "answer" ? answerDelivery : terminalDelivery;
+      const queued = scope === "answer" ? queuedAnswerDeliveries : queuedTerminalDeliveries;
+      return delivery === "missing" && queued > 0 ? "pending" : delivery;
+    },
   };
 }

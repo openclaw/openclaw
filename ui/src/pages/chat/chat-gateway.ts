@@ -7,6 +7,10 @@ import {
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import { resolveAssistantMessagePhase } from "../../../../src/shared/chat-message-content.js";
+import {
+  formatRunFailurePresentationText,
+  readRunFailureNotice,
+} from "../../../../src/shared/run-failure-notice.js";
 import { t } from "../../i18n/index.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
@@ -115,19 +119,32 @@ export function handleChatGatewayEvent(
       : chatgptUsageLimitCode === "subscription_sharing_usage_limit_exceeded"
         ? "chatgpt_consumer_usage_limit"
         : undefined;
+  const failureNotice =
+    payload.state === "error"
+      ? readRunFailureNotice(payload.message, { audience: "desktop" })
+      : undefined;
+  const refreshPresentation =
+    failureNotice?.runId === payload.runId &&
+    failureNotice?.presentation?.recoveries?.includes("refresh")
+      ? failureNotice.presentation
+      : undefined;
   const errorKind =
     payload.state === "error" && payload.errorKind === "state_contention"
       ? "state_contention"
       : payload.state === "error" && payload.stopReason === "aborted-partial-persistence-failed"
         ? "stop"
-        : payload.errorDetail?.providerRuntimeFailureKind === "auth_refresh"
-          ? "auth_refresh"
-          : chatgptUsageLimitKind;
+        : refreshPresentation
+          ? "refresh"
+          : payload.errorDetail?.providerRuntimeFailureKind === "auth_refresh"
+            ? "auth_refresh"
+            : chatgptUsageLimitKind;
   const recoveryProvider = errorKind === "auth_refresh" ? payload.errorDetail?.provider : undefined;
   const publishError = (message: Record<string, unknown> | null) =>
     setChatRunError(
       state,
-      resolveGatewayErrorText(payload, message),
+      refreshPresentation
+        ? formatRunFailurePresentationText(refreshPresentation)
+        : resolveGatewayErrorText(payload, message),
       payload.runId,
       errorKind,
       recoveryProvider,

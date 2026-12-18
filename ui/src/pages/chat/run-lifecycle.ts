@@ -59,6 +59,7 @@ export type ChatRunError = {
   kind?:
     | "auth_refresh"
     | "state_contention"
+    | "refresh"
     | "stop"
     | "chatgpt_business_usage_limit"
     | "chatgpt_consumer_usage_limit";

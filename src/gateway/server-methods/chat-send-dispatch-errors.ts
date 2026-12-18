@@ -368,6 +368,8 @@ export async function handleChatSendSetupError(params: {
       agentId,
       errorMessage,
       errorKind,
+      sessionRefreshRequired:
+        params.error instanceof DispatchSessionRefreshRequiredError ? true : undefined,
     });
   }
 }
@@ -437,7 +439,7 @@ export function createChatSendDispatchErrorLifecycle(params: {
   const broadcastError = (
     error: Pick<
       Parameters<typeof broadcastChatError>[0],
-      "errorMessage" | "errorDetail" | "errorKind" | "stopReason"
+      "errorMessage" | "errorDetail" | "errorKind" | "stopReason" | "sessionRefreshRequired"
     >,
   ) => {
     if (
@@ -604,7 +606,12 @@ export function createChatSendDispatchErrorLifecycle(params: {
             ...(restart ? {} : { error }),
           },
         });
-        broadcastError({ errorMessage, errorKind, stopReason: terminationFields.stopReason });
+        broadcastError({
+          errorMessage,
+          errorKind,
+          stopReason: terminationFields.stopReason,
+          sessionRefreshRequired: notices.sessionRefreshRequired,
+        });
       };
       if (pendingDispatchLifecycleError || params.isReplyDispatchRun?.()) {
         publishDispatchError = publish;
