@@ -1,4 +1,3 @@
-/** Synthetic, opt-in browser-route compatibility and sampled process-tree benchmark. */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -10,7 +9,7 @@ import { parseArgs } from "node:util";
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
 
-type Engine = "chromium" | "lightpanda";
+type Engine = "chromium" | "lightpanda" | "kitesurf";
 type Distribution = "chromium" | "chromium-headless-shell" | "lightpanda";
 type Run =
   | { engine: Engine; distribution: Distribution; executable: string }
@@ -41,8 +40,8 @@ if (values.endpoint) {
     "Use either native binaries or an external --endpoint, not both.",
   );
   assert(
-    values.engine === "chromium" || values.engine === "lightpanda",
-    "--endpoint requires --engine chromium|lightpanda.",
+    values.engine === "chromium" || values.engine === "lightpanda" || values.engine === "kitesurf",
+    "--endpoint requires --engine chromium|lightpanda|kitesurf.",
   );
   assert(
     ["http:", "https:", "ws:", "wss:"].includes(new URL(values.endpoint).protocol),
@@ -151,7 +150,6 @@ async function treeMemory(rootPid: number): Promise<{ rssKiB: number; pssKiB: nu
       if (pid === rootPid || !vanished) {
         return null;
       }
-      // Descendants can exit between process discovery and their sample.
     }
   }
   return { rssKiB, pssKiB };
@@ -276,8 +274,6 @@ async function main() {
             engine === "lightpanda"
               ? ["serve", "--host", "127.0.0.1", "--port", String(port)]
               : [
-                  // Match OpenClaw's managed headless launch defaults, with a
-                  // scratch profile and the container-friendly no-sandbox flag.
                   "--headless=new",
                   "--disable-gpu",
                   "--no-sandbox",
@@ -311,7 +307,6 @@ async function main() {
                 : {}),
               ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
             },
-            // The benchmark owns this group so failed runs also clean up browser descendants.
             detached: process.platform !== "win32",
             stdio: ["ignore", "ignore", "pipe"],
           });
@@ -372,9 +367,7 @@ async function main() {
               } finally {
                 await fetched.release();
               }
-            } catch {
-              // Only engine startup readiness retries; workflow actions never replay.
-            }
+            } catch {}
             await delay(50, undefined, { signal: startupDeadline });
           }
           startupMs = performance.now() - started;
@@ -430,8 +423,7 @@ async function main() {
         let targetId = "";
         closeOwnedContext = async () => {
           try {
-            // External Chromium outlives this run; remove only the tab we created.
-            if (engine === "chromium" && targetId) {
+            if (engine !== "lightpanda" && targetId) {
               await ctx.forProfile().closeTab(targetId, { exactTargetId: true });
             }
           } finally {
@@ -470,8 +462,6 @@ async function main() {
           assert.equal(submissions, before + 1, "Submission must occur exactly once");
           return { durationMs: performance.now() - start, snapshotBytes: Buffer.byteLength(text) };
         };
-        // The first task includes CDP attachment and initial page open. Warm tasks
-        // all include navigation and use the same remaining route sequence.
         const first = await task(0, true);
         const coldStartToFirstCompletionMs = proc ? performance.now() - started : null;
         const tasks = [];
@@ -515,6 +505,26 @@ async function main() {
           assert(typeof stale.body.error === "string");
           assert.match(stale.body.error, /^tab not found(?::|$)/);
           checks.staleTargetRejected = true;
+        }
+        if (engine !== "lightpanda") {
+          const capture = await request("POST", "/screenshot", { targetId, type: "png" });
+          assert(typeof capture.path === "string");
+          const bytes = await fs.readFile(capture.path);
+          assert(bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])));
+          if (values.output) {
+            await fs.writeFile(`${values.output}.${engine}.png`, bytes);
+          }
+          checks.renderedScreenshot = true;
+        }
+        if (engine === "kitesurf") {
+          const second = await request("POST", "/tabs/open", { url: fixtureUrl.href });
+          assert(typeof second.targetId === "string" && second.targetId !== targetId);
+          await request("DELETE", `/tabs/${second.targetId}`);
+          checks.multipleTabs = true;
+          for (const route of ["/pdf", "/download", "/hooks/file-chooser", "/set/media"]) {
+            assert.equal((await dispatch("POST", route, { targetId })).status, 501);
+          }
+          checks.unsupportedCapabilities = true;
         }
         const sorted = tasks.map((item) => item.durationMs).toSorted((a, b) => a - b);
         return {

@@ -1,14 +1,19 @@
 import { isDeepStrictEqual } from "node:util";
+import { subagentCompletionForOutcome } from "../../../shared/subagent-completion.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
-import { SUBAGENT_ENDED_REASON_KILLED } from "./subagent-lifecycle-events.js";
+import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
+import {
+  SUBAGENT_ENDED_REASON_KILLED,
+  subagentWorkerOutcomeStatus,
+} from "./subagent-lifecycle-events.js";
 import type { RequesterSettleWakeState, SubagentRunRecord } from "./subagent-registry.types.js";
+import { isSubagentPausedByYield } from "./subagent-requester-turn-custody.js";
 import {
   compareSubagentRunGeneration,
   isSameSubagentRun,
   isSameSubagentRunOwner,
 } from "./subagent-run-generation.js";
 
-/** One owed continuation keeps one identity: its reservation, idempotency key, and recovery receipt. */
 export function buildRequesterSettleWakeIdentity(params: {
   requesterSessionKey: string;
   requesterAgentId?: string;
@@ -40,13 +45,11 @@ export function buildRequesterSettleWakeIdentity(params: {
   const runId = attemptRunId(
     nextAttempt ? (params.retainedWake?.attemptCount ?? 0) : previousAttempt,
   );
-  // A known nondelivery admits a fresh continuation; Stop still recognizes the last attempt.
   const previousRunId = attemptRunId(previousAttempt);
   const retainedRunId = nextAttempt && previousRunId !== runId ? previousRunId : undefined;
   return { batchKey, runId, retainedRunId };
 }
 
-/** True when this run is the continuation turn that delivers the row's owed batch. */
 export function isRequesterSettleWakeForRun(params: {
   entry: SubagentRunRecord;
   runId: string;
@@ -59,9 +62,7 @@ export function isRequesterSettleWakeForRun(params: {
   if (!wake) {
     return false;
   }
-  const pauseNotice = entry.pauseReason === "sessions_yield" && wake.pauseNotice;
-  // Dispatch selects the surviving members of its frozen generation. Retired
-  // rows no longer contribute to the admitted wake's identity.
+  const pauseNotice = isSubagentPausedByYield(entry) && wake.pauseNotice;
   const batchRunIds = pauseNotice
     ? [entry.runId]
     : wake.batchRunIds?.filter((id) => {
@@ -93,26 +94,17 @@ export function isRequesterSettleWakeForRun(params: {
       (runId) => params.runsById.get(runId)?.completionTarget === "parent",
     ),
   });
-  // Pending backoff still belongs to the last admitted attempt, not its next retry.
   return params.runId === (identity.retainedRunId ?? identity.runId);
 }
 
-/** Kill, suppression, and session retirement each end a row's completion obligation. */
 export function isSubagentObligationRetired(entry: SubagentRunRecord): boolean {
-  return (
-    entry.killIntent !== undefined ||
-    entry.killReconciliation !== undefined ||
-    entry.suppressCompletionDelivery === true ||
-    entry.endedReason === SUBAGENT_ENDED_REASON_KILLED
-  );
+  return isSubagentCompletionCancelled(entry) || entry.endedReason === SUBAGENT_ENDED_REASON_KILLED;
 }
 
-/** A requester cohort counts only members that still owe their completion. */
 export function owesRequesterCompletion(entry: SubagentRunRecord): boolean {
   return entry.expectsCompletionMessage === true && !isSubagentObligationRetired(entry);
 }
 
-/** Run, requester, and frozen delivery-policy bindings, distinct from wake progress. */
 export function captureRequesterSettleRunIdentity(entry: SubagentRunRecord) {
   return {
     runId: entry.runId,
@@ -128,8 +120,6 @@ export function captureRequesterSettleRunIdentity(entry: SubagentRunRecord) {
     controllerSessionKey: entry.controllerSessionKey,
     controllerStorePath: entry.controllerStorePath,
     requesterTurnRunId: entry.requesterTurnRunId,
-    completionRequesterSessionId: entry.completionRequesterSessionId,
-    completionRequesterLifecycleRevision: entry.completionRequesterLifecycleRevision,
   };
 }
 
@@ -143,7 +133,6 @@ export function sameRequesterSettleRunIdentity(
   );
 }
 
-/** Wake decisions retain their observed progress; retirement/presentation metadata is carried forward. */
 export function captureRequesterSettleWakeProgress(entry: SubagentRunRecord) {
   const wake = entry.requesterSettleWake;
   return (
@@ -156,6 +145,7 @@ export function captureRequesterSettleWakeProgress(entry: SubagentRunRecord) {
       batchRunIds: wake.batchRunIds?.toSorted(),
       rearmGeneration: wake.rearmGeneration,
       requesterYieldBatch: wake.requesterYieldBatch === true,
+      requesterRunId: wake.requesterRunId,
       afterRequesterYield: wake.afterRequesterYield === true,
       yieldedFinalDeliverable: wake.yieldedFinalDeliverable === true,
       pauseNotice: wake.pauseNotice,
@@ -163,7 +153,6 @@ export function captureRequesterSettleWakeProgress(entry: SubagentRunRecord) {
   );
 }
 
-/** Completion custody can outlive a requester that finished without explicitly yielding. */
 export function hasRequesterCompletionCohort(entry: SubagentRunRecord): boolean {
   const wake = entry.requesterSettleWake;
   return (
@@ -172,13 +161,6 @@ export function hasRequesterCompletionCohort(entry: SubagentRunRecord): boolean 
   );
 }
 
-/**
- * A newer task cannot revoke another task's exact completion custody. A
- * yield-paused run holds no result, only its continuation: a newer execution of
- * its session without its own completion audience continues it, so the pause
- * notice no longer owes a wake. A sibling that owes its own delivery is
- * independent and leaves the paused task resumable.
- */
 export function isRequesterCompletionCohortCurrent(
   entry: SubagentRunRecord,
   latestForSession: (
@@ -188,7 +170,7 @@ export function isRequesterCompletionCohortCurrent(
   ) => SubagentRunRecord | null,
 ): boolean {
   const taskRunId = entry.taskRunId ?? entry.runId;
-  const paused = entry.pauseReason === "sessions_yield";
+  const paused = isSubagentPausedByYield(entry);
   const owner = latestForSession(
     entry.childSessionKey,
     (candidate) =>
@@ -206,7 +188,7 @@ const requesterRetirementCustody = (current: SubagentRunRecord) => ({
   requester: captureRequesterSettleRunIdentity(current),
   expectsCompletionMessage: current.expectsCompletionMessage === true,
   suppressCompletionDelivery: current.suppressCompletionDelivery === true,
-  retireAfterRequesterTurn: current.retireAfterRequesterTurn === true,
+  retireAfterSettle: current.retireAfterSettle === true,
   hasRequesterSettleWake: current.requesterSettleWake !== undefined,
   killIntent: current.killIntent && {
     requestedAt: current.killIntent.requestedAt,
@@ -223,12 +205,12 @@ const requesterRetirementCustody = (current: SubagentRunRecord) => ({
     suppressTaskDelivery: current.killReconciliation.suppressTaskDelivery === true,
   },
   batchRunIds: current.requesterSettleWake?.batchRunIds?.toSorted(),
+  requesterRunId: current.requesterSettleWake?.requesterRunId,
   rearmGeneration: current.requesterSettleWake?.rearmGeneration,
   requesterYieldBatch: current.requesterSettleWake?.requesterYieldBatch === true,
   yieldedFinalDeliverable: current.requesterSettleWake?.yieldedFinalDeliverable === true,
 });
 
-/** Async retirement cannot consume a newly rebound requester or cancellation obligation. */
 export function isRequesterRetirementCustodyCurrent(
   current: SubagentRunRecord,
   expected: SubagentRunRecord,
@@ -239,7 +221,6 @@ export function isRequesterRetirementCustodyCurrent(
   );
 }
 
-/** Runtime cohort custody survives only its own immutable row publications. */
 export function sameRequesterSettleBatch(
   left: readonly SubagentRunRecord[],
   right: readonly SubagentRunRecord[],
@@ -265,7 +246,6 @@ export function resolveCurrentRequesterSettleBatch(
   return batch;
 }
 
-/** Rereads an observed batch; a member claimed by a live requester turn is not yet owed. */
 export function resolveCurrentRequesterSettleWakeBatch(params: {
   observed: readonly SubagentRunRecord[];
   currentRuns: readonly SubagentRunRecord[];
@@ -288,8 +268,8 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
       !wake ||
       wake.rearmGeneration !== params.rearmGeneration ||
       (params.pause
-        ? entry.pauseReason !== "sessions_yield" || !wake.pauseNotice
-        : entry.pauseReason === "sessions_yield")
+        ? !isSubagentPausedByYield(entry) || !wake.pauseNotice
+        : isSubagentPausedByYield(entry))
     ) {
       return undefined;
     }
@@ -298,7 +278,6 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
   return batch;
 }
 
-/** A yielded cohort owns exactly one rearm generation and its recorded membership. */
 export function isRequesterYieldCohortMember(
   entry: SubagentRunRecord,
   batchRunIds: readonly string[],
@@ -311,4 +290,14 @@ export function isRequesterYieldCohortMember(
     wake.batchRunIds?.length === batchRunIds.length &&
     wake.batchRunIds.every((runId, index) => runId === batchRunIds[index])
   );
+}
+
+export function settledCompletions(rows: readonly SubagentRunRecord[]) {
+  return rows.flatMap((entry) => {
+    const completion = subagentCompletionForOutcome(
+      { runId: entry.runId, sessionKey: entry.childSessionKey, label: entry.label },
+      subagentWorkerOutcomeStatus(entry.endedReason, entry.execution.outcome),
+    );
+    return completion ? [completion] : [];
+  });
 }

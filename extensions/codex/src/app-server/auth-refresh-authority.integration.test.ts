@@ -91,7 +91,6 @@ function expectStoredRotation(store: AuthProfileStore, prefix: string) {
 }
 
 function createStdioAuthRefreshHarness() {
-  // Retained pipe handles carry the first turn's async context, not their listeners'.
   const child = spawn(
     process.execPath,
     [fileURLToPath(new URL("./test-support/auth-refresh-child.test-support.mjs", import.meta.url))],
@@ -287,9 +286,9 @@ it("keeps a retained client fenced after a rejected account rotation", () =>
     const afterFence = await refreshResponse(harness, "refresh-after-fence");
     expectRefreshError(
       afterFence,
-      `auth profile "${PROFILE_ID}" could not resolve usable OAuth credentials from its OpenClaw credential store.`,
+      `auth profile "${PROFILE_ID}" could not refresh its OpenAI sign-in. Sign in again from Models, then retry.`,
     );
-    expect(afterFence.error?.message).not.toMatch(/HTTP 401|sign in again|re-authenticate/i);
+    expect(afterFence.error?.message).not.toMatch(/HTTP 401|openclaw doctor/i);
     expect(refreshOAuth).toHaveBeenCalledTimes(1);
 
     expect(JSON.stringify([rejected, afterFence])).not.toMatch(
@@ -343,7 +342,6 @@ it("joins an admitted rotation through persistence without replying or admitting
         sendRefresh(harness, "refresh-after-close");
         transport.emitExit();
         await closeCodexAppServerTransportAndWait(transport.process);
-        // Physical-exit barrier exposes early close without waiting for the provider.
         await setImmediate();
         expect(closed).toBe(false);
 
@@ -355,7 +353,6 @@ it("joins an admitted rotation through persistence without replying or admitting
         expect(harness.writes).toEqual([]);
       } finally {
         releaseProvider.resolve();
-        // Settle persistence before private DB cleanup even on assertion failure.
         await authRefreshFailed;
         await closing;
       }

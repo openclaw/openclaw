@@ -51,7 +51,7 @@ Best-effort transcript (URLs only):
 summarize "https://youtu.be/dQw4w9WgXcQ" --youtube auto --extract
 ```
 
-If the user asked for a transcript but it's huge, return a tight summary first, then ask which section/time range to expand.
+For a long transcript, deliver the extracted text as a file or in labeled sections. Do not substitute a summary for a requested transcript.
 
 ## Model + keys
 

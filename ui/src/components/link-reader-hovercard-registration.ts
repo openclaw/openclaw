@@ -5,6 +5,7 @@ import {
   remainingHovercardOpenDelay,
   type HovercardBootstrapTrigger,
 } from "./lazy-hovercard-registration.ts";
+import { linkPreviewModifiers } from "./link-reader-hovercard-modifiers.ts";
 import type { LinkReaderHovercardProvider } from "./link-reader-hovercard.ts";
 import {
   LINK_READER_HOVERCARD_OPEN_DELAY_MS,
@@ -31,7 +32,6 @@ export const linkReaderHovercardBootstrap = new LazyHovercardBootstrap<LinkReade
   },
 );
 
-/** Hover may use public page metadata; transcript prefetch remains reader-only. */
 function hoverTargetForAnchor(anchor: HTMLAnchorElement) {
   const owner = linkReaderHovercardBootstrap.providerFor(anchor);
   return owner ? resolveHoverPreviewTarget(anchor, owner) : null;
@@ -39,7 +39,6 @@ function hoverTargetForAnchor(anchor: HTMLAnchorElement) {
 
 export function ownsHoverPreview(anchor: HTMLAnchorElement): boolean {
   const target = hoverTargetForAnchor(anchor);
-  // Reserve reader hints while loading, but release them after a failed import.
   return Boolean(
     target &&
     (customElements.get(LINK_READER_HOVERCARD_PROVIDER_TAG) ||
@@ -48,7 +47,10 @@ export function ownsHoverPreview(anchor: HTMLAnchorElement): boolean {
 }
 
 async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigger): Promise<void> {
-  if (trigger === "pointer" && event instanceof PointerEvent && event.pointerType === "touch") {
+  if (
+    linkPreviewModifiers.suppressed ||
+    (trigger === "pointer" && event instanceof PointerEvent && event.pointerType === "touch")
+  ) {
     return;
   }
   const anchor = anchorFromNavigationEvent(event);
@@ -65,7 +67,6 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
     await linkReaderHovercardBootstrap.define();
   } catch {
     if (anchor.isConnected && hovercardBootstrapIntentActive(anchor, trigger)) {
-      // Refresh the existing title owner without replaying pointer/focus input or another load.
       (triggerTarget instanceof Element ? triggerTarget : anchor).dispatchEvent(
         new CustomEvent(HOVER_PREVIEW_UNAVAILABLE_EVENT, {
           bubbles: true,
@@ -77,10 +78,10 @@ async function activateHovercard(event: Event, trigger: HovercardBootstrapTrigge
     return;
   }
   const provider = linkReaderHovercardBootstrap.providerFor(anchor);
-  // Wait for the host to replay values assigned before the lazy upgrade.
   await provider?.updateComplete;
   const current = hoverTargetForAnchor(anchor);
   if (
+    linkPreviewModifiers.suppressed ||
     !provider ||
     !current ||
     !anchor.isConnected ||

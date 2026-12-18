@@ -1,4 +1,3 @@
-// Shared fixtures for exec approval forwarder tests.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { vi } from "vitest";
 import type { ReplyPayload } from "../auto-reply/types.js";
@@ -276,7 +275,6 @@ export function createForwarder(params: {
     typeof vi.fn<(delivery: Parameters<typeof sendDurableMessageBatchCore>[0]) => Promise<unknown>>
   >;
   resolveSessionTarget?: ResolveSessionTargetFixture;
-  /** Native approval handlers running in the owning Gateway when the request arrives. */
   nativeRoutes?: NativeRouteFixture[];
 }) {
   vi.spyOn(configRuntime, "getRuntimeConfig").mockReturnValue(params.cfg);
@@ -286,7 +284,6 @@ export function createForwarder(params: {
     const deliver = params.deliver;
     transport.mockImplementation(async (delivery) => {
       await deliver?.(delivery);
-      // Transport-shape fixture only: this suite does not write or settle durable receipts.
       return {
         status: "sent",
         results: [],

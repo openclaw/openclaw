@@ -160,7 +160,6 @@ export async function readMatrixMessages(
         }),
       );
     } else {
-      // Unlike SDK relations, the raw history endpoint still needs mapping and decryption.
       const rawPage = (await withMatrixReadCursorHint(token, () =>
         client.doRequest(
           "GET",
@@ -179,8 +178,6 @@ export async function readMatrixMessages(
       };
     }
     const hydratedChunk = rootFillsThreadPage ? [] : page.events;
-    // Matrix edits are separate timeline events; apply only the newest valid,
-    // same-sender replacement so streaming updates cannot duplicate a message.
     const { pageEventIds, replacements } = resolveLatestMatrixReplacements(hydratedChunk);
     const messages: MatrixMessageSummary[] = [];
     if (threadRootSummary) {
@@ -208,8 +205,6 @@ export async function readMatrixMessages(
           ) {
             continue;
           }
-          // Incremental pages can contain an edit without its original; keep
-          // the valid update instead of silently dropping the visible change.
           messages.push(summarizeMatrixRawEvent(event));
           continue;
         }
@@ -266,8 +261,6 @@ export async function readMatrixMessages(
   });
 }
 
-// Homeservers reject a malformed `from` token inconsistently (Synapse: 400, tuwunel: 500
-// M_UNKNOWN), so keep the server error and add the next step for caller-supplied tokens.
 async function withMatrixReadCursorHint<T>(
   token: string | undefined,
   request: () => Promise<T>,
@@ -275,8 +268,6 @@ async function withMatrixReadCursorHint<T>(
   try {
     return await request();
   } catch (err) {
-    // Room history fails with the plugin HTTP client's statusCode; thread relations fail with
-    // matrix-js-sdk's HTTPError.
     const status =
       err instanceof HTTPError
         ? err.httpStatus

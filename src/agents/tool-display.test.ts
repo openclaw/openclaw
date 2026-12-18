@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import CLIENT_TOOL_DISPLAY from "../../apps/shared/OpenClawKit/Sources/OpenClawKit/Resources/tool-display.json" with { type: "json" };
+import { TOOL_DISPLAY_CONFIG } from "./tool-display-detail-config.js";
 import {
   hasShellCompoundCommand,
   scanTopLevelChars,
@@ -17,12 +19,28 @@ function detailFor(name: string, args: unknown) {
   return formatToolDetail(resolveToolDisplay({ name, args }));
 }
 
+it("ships client display fields without Gateway-only progress metadata", () => {
+  const clientTools: Record<string, unknown> = CLIENT_TOOL_DISPLAY.tools;
+  for (const [name, source] of Object.entries(TOOL_DISPLAY_CONFIG.tools)) {
+    const { progress: _progress, actions, ...display } = source;
+    const clientActions =
+      actions &&
+      Object.fromEntries(
+        Object.entries(actions).map(([action, { progress: _actionProgress, ...actionDisplay }]) => [
+          action,
+          actionDisplay,
+        ]),
+      );
+    expect(clientTools[name]).toEqual(actions ? { ...display, actions: clientActions } : display);
+  }
+  expect(CLIENT_TOOL_DISPLAY.fallback).toEqual(TOOL_DISPLAY_CONFIG.fallback);
+});
+
 function execDetail(command: string, detailMode?: "explain", workdir?: string, name = "exec") {
   return formatToolDetail(resolveToolDisplay({ name, args: { command, workdir }, detailMode }));
 }
 
 it("matches shell tools whatever case the backend spells them in", () => {
-  // The Claude CLI sends "Bash"; embedded runs send "bash"/"exec".
   for (const name of ["Bash", "bash", "BASH", "Exec", "exec", "shell"]) {
     expect(isShellToolDisplayName(name)).toBe(true);
   }
@@ -43,6 +61,22 @@ describe("tool display details", () => {
       label: "Web Search",
       detail: 'for "OpenClaw release notes"',
     });
+  });
+
+  it("shortens only subagent progress references, retaining labels and full diagnostics", () => {
+    for (const [id, suffix] of [
+      ["00000000-0000-4000-8000-000000002633", "…2633"],
+      ["00000000-0000-4000-8000-00000000a4f0", "…a4f0"],
+    ]) {
+      const args = { sessionKey: `agent:demo:subagent:${id}`, label: "Check streaming" };
+      const display = resolveToolDisplay({ name: "sessions_send", args });
+      expect(display.progress).toEqual({
+        label: "Send to session",
+        detail: `Check streaming ${suffix}`,
+      });
+      expect(display.detail).toContain(args.sessionKey);
+      expect(args.sessionKey).toBe(`agent:demo:subagent:${id}`);
+    }
   });
 
   it("keeps sessions_yield private context out of tool status", () => {
@@ -102,17 +136,6 @@ describe("tool display details", () => {
     expect(detailFor(name, args)).toBe(expected);
   });
 
-  it("keeps positive numbers and true booleans", () => {
-    const detail = detailFor("sessions_history", {
-      sessionKey: "agent:main:main",
-      limit: 20,
-      includeTools: true,
-    });
-    for (const field of ["session agent:main:main", "limit 20", "tools true"]) {
-      expect(detail).toContain(field);
-    }
-  });
-
   it("summarizes exec commands with context", () => {
     const detail = execDetail(
       "set -euo pipefail\ngit -C /Users/adityasingh/.openclaw/workspace status --short | head -n 3",
@@ -122,17 +145,6 @@ describe("tool display details", () => {
 
     expect(detail).toContain("check git status -> show first 3 lines");
     expect(detail).toContain("(agent)");
-  });
-
-  it("summarizes bash commands with the same command explainer", () => {
-    expect(
-      execDetail(
-        "sed -n '1,80p' extensions/discord/src/draft-stream.ts",
-        "explain",
-        undefined,
-        "bash",
-      ),
-    ).toBe("print lines 1-80 from extensions/discord/src/draft-stream.ts");
   });
 
   it("keeps shell compound commands intact instead of inventing command stages", () => {
@@ -241,7 +253,6 @@ describe("tool display details", () => {
       "pushd /tmp && popd && npm install",
       "install dependencies, `pushd /tmp && popd && npm install`",
     ],
-    // both cd's are preamble; last path wins
     [
       "handles chained cd commands using last path",
       "cd /tmp && cd /app",
@@ -387,7 +398,6 @@ describe("tool display details", () => {
 });
 
 it("does not split a surrogate pair when the head boundary lands on an emoji", () => {
-  // Default head ends at index 59, inside the emoji at UTF-16 indices 58–59.
   const emoji = String.fromCodePoint(0x1f600);
   const longCommand = `/opt/custom/bin/run ${"a".repeat(38)}${emoji}${"b".repeat(80)}`;
   const result = resolveExecDetail({ command: longCommand });

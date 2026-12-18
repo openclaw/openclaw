@@ -1,4 +1,3 @@
-// Shared name/value/host validation for the team secret store.
 import { isRedactedSecretValue } from "../../config/redact-sentinel.js";
 import { ENV_SECRET_REF_ID_RE } from "../../config/types.secrets.js";
 import { normalizeExactAllowedHost } from "../exact-hostname.js";
@@ -86,7 +85,6 @@ export function parseSecretAllowedHosts(raw: string | null | undefined): string[
       ? normalizeSecretAllowedHosts(parsed)
       : [];
   } catch {
-    // Corrupt policy is never interpreted permissively: an empty list fails closed.
     return [];
   }
 }

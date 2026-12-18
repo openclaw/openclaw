@@ -18,9 +18,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { registerMemoryCli } from "./cli.js";
 
 const getMemorySearchManager = vi.hoisted(() => vi.fn());
+const forgetMemoryEntries = vi.hoisted(() => vi.fn());
 const getRuntimeConfig = vi.hoisted(() => vi.fn((): OpenClawConfig => ({})));
 
 vi.mock("./memory/index.js", () => ({ getMemorySearchManager }));
+vi.mock("./memory-forget.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./memory-forget.js")>()),
+  forgetMemoryEntries,
+}));
 const resolveCommandSecretRefsViaGateway = vi.hoisted(() => vi.fn());
 vi.mock("openclaw/plugin-sdk/memory-core-host-runtime-cli", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/memory-core-host-runtime-cli")>()),
@@ -90,6 +95,7 @@ beforeEach(() => {
     diagnostics: [],
   }));
   getMemorySearchManager.mockReset();
+  forgetMemoryEntries.mockReset();
   getRuntimeConfig.mockReset().mockReturnValue(knowledgeSlot);
 });
 
@@ -107,7 +113,6 @@ it.each(["text", "json", "unresolved"] as const)(
       getRuntimeConfig.mockReturnValue(
         providerConfig({ source: "exec", provider: "fixture", id: "token" }),
       );
-      // Unresolved host credentials must prevent provider acquisition.
       resolveCommandSecretRefsViaGateway.mockResolvedValue({
         resolvedConfig: providerConfig(available ? "fixture-resolved-token" : undefined),
         diagnostics: available ? [] : ["knowledge credential is unavailable"],
@@ -140,7 +145,7 @@ it.each(["text", "json", "unresolved"] as const)(
     if (mode === "text") {
       expect(text).toContain("Provider: knowledge (selected memory slot)");
       expect(text).toContain("Health: ready 42 records");
-      expect(text).toContain("Memory Core: consolidation sidecar only");
+      expect(text).toContain("Memory Core: sidecar only");
     } else {
       expect(json).toEqual([
         available
@@ -163,7 +168,6 @@ it.each([
   ["search", "lights", false],
   ["status", "--deep", true],
   ["status", "--index", true],
-  ["status", "--fix", true],
 ] as const)("refuses sidecar operations: %s %s", async (command, argument, asJson) => {
   const { open } = registerSelectedProvider();
   const { error, json, documents } = await runMemoryCli([
@@ -218,26 +222,29 @@ it("shows the excluded session source in human and JSON status", async () => {
   expect(json).toEqual([expect.objectContaining({ excludedConfiguredSources: ["sessions"] })]);
 });
 
-it("reports recall recording failure without discarding search results", async () => {
-  const result = {
-    path: "MEMORY.md",
-    snippet: "The fixture uses a copper telescope.",
-    source: "memory" as const,
-    startLine: 1,
-    endLine: 1,
-    score: 0.91,
-  };
-  getRuntimeConfig.mockReturnValue({
-    ...diagnosticConfig,
-    plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } },
+it("rejects a whitespace-only --query with a missing-query error", async () => {
+  getRuntimeConfig.mockReturnValue(diagnosticConfig);
+  await expect(
+    runDiagnostic(["search", "positional", "--query", " \t ", "--json"]),
+  ).rejects.toThrow("Missing search query");
+});
+
+it("records the selected memory plugin in forget --json while Memory Core is the sidecar", async () => {
+  const report = { agentId: "main", dryRun: true, sessionIds: ["session-one"], entryKeys: [] };
+  const agents = { ownership: "explicit" as const, entries: { main: {} } };
+  getRuntimeConfig.mockReturnValue({ ...knowledgeSlot, agents });
+  forgetMemoryEntries.mockResolvedValue(report);
+  const sidecar = await runMemoryCli(["forget", "--session", "session-one", "--dry-run", "--json"]);
+  expect(sidecar.json).toEqual({
+    ...report,
+    provider: "knowledge",
+    memoryCore: "consolidation-sidecar",
   });
-  const promotion = await import("./short-term-promotion-record.js");
-  vi.spyOn(promotion, "recordShortTermRecalls").mockRejectedValueOnce(
-    new Error("fixture recall persistence failed"),
-  );
-  const { json } = await runDiagnostic(["search", "telescope", "--json"], [result]);
-  expect(json).toEqual({
-    results: [result],
-    warning: "Memory recall recording failed: fixture recall persistence failed",
-  });
+  expect(sidecar.error).toContain('plugins.slots.memory selects "knowledge"');
+
+  vi.restoreAllMocks();
+  getRuntimeConfig.mockReturnValue({ agents, plugins: { slots: { memory: "memory-core" } } });
+  const owner = await runMemoryCli(["forget", "--session", "session-one", "--dry-run", "--json"]);
+  expect(owner.json).toEqual(report);
+  expect(owner.error).toBe("");
 });

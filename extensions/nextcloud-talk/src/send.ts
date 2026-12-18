@@ -16,7 +16,6 @@ import type { CoreConfig, NextcloudTalkSendResult } from "./types.js";
 const NEXTCLOUD_TALK_ERROR_SNIPPET_MAX_CHARS = 200;
 const NEXTCLOUD_TALK_SEND_TIMEOUT_MS = 30_000;
 
-/** Collapses and caps an already-redacted error body for display. */
 function collapseErrorSnippet(text: string): string {
   const collapsed = text.replace(/\s+/g, " ").trim();
   if (collapsed.length > NEXTCLOUD_TALK_ERROR_SNIPPET_MAX_CHARS) {
@@ -70,7 +69,6 @@ async function postNextcloudTalkBot(params: {
   beforeRequest?: () => void;
 }) {
   const { account, baseUrl, secret } = params.context;
-  // Talk signs the extracted message/reaction value, not the JSON envelope.
   const { random, signature } = generateNextcloudTalkSignature({
     body: params.signedValue,
     secret,
@@ -174,10 +172,7 @@ export async function sendMessageNextcloudTalk(
       if (typeof data.ocs?.data?.timestamp === "number") {
         timestamp = data.ocs.data.timestamp;
       }
-    } catch {
-      // Response parsing failed (including an over-limit body), but the message
-      // was already accepted by the server, so keep the "unknown" receipt.
-    }
+    } catch {}
 
     getOptionalNextcloudTalkRuntime()?.channel.activity.record({
       channel: "nextcloud-talk",

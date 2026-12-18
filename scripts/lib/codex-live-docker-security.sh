@@ -34,8 +34,8 @@ openclaw_codex_live_prepare_security() {
   CODEX_LIVE_APPARMOR_FILE="$CODEX_LIVE_SECURITY_DIR/apparmor.profile"
   sed "s/@OPENCLAW_CODEX_LIVE_PROFILE@/$CODEX_LIVE_CONTAINER_NAME/g" \
     "$policy_dir/apparmor.profile" >"$CODEX_LIVE_APPARMOR_FILE"
-  # A failed parser invocation can leave an uncertain kernel load; retain it
-  # until the same owner confirms removal during cleanup.
+
+
   CODEX_LIVE_APPARMOR_ATTEMPTED=1
   "${CODEX_LIVE_APPARMOR_COMMAND[@]}" --skip-cache -a "$CODEX_LIVE_APPARMOR_FILE" || return $?
   CODEX_LIVE_SECURITY_ARGS+=(--security-opt "apparmor=$CODEX_LIVE_CONTAINER_NAME")
@@ -61,8 +61,8 @@ openclaw_codex_live_cleanup_security() {
       return 1
     fi
   fi
-  # Removing a live profile would unconfine its processes. Retire the container
-  # first, including on a Docker timeout or interrupted foreground client.
+
+
   if [[ "$CODEX_LIVE_APPARMOR_ATTEMPTED" == 1 ]]; then
     "${CODEX_LIVE_APPARMOR_COMMAND[@]}" --skip-cache -R "$CODEX_LIVE_APPARMOR_FILE" || return $?
   fi

@@ -30,7 +30,7 @@ const { bindExecutionGuards, executionParams, mocks, successfulUpdate } =
 
 it.each([
   { kind: "package", fault: "requester-reassigned" },
-  { kind: "git", fault: "migrated" },
+  { kind: "package", fault: "migrated" },
 ] as const)(
   "delegates $kind Doctor without reusing its suspended parent ($fault)",
   async ({ kind, fault }) => {
@@ -139,12 +139,9 @@ it.each([
         requesterAuthority,
       };
       mocks.nativeSupport.mockResolvedValue(true);
-      mocks.validateCanary.mockResolvedValue({
+      mocks.checkCandidate.mockResolvedValue({
         status: "ok",
-        phase: "readiness",
         steps: [],
-        durationMs: 1,
-        logTail: [],
         doctorConfigWrites: true,
       });
       const runUpdate = async (
@@ -167,13 +164,12 @@ it.each([
         return {
           ...successfulUpdate,
           root,
-          mode: kind === "git" ? ("git" as const) : ("npm" as const),
+          mode: "npm" as const,
           steps: step ? [step] : [],
           status: step?.exitCode === 0 ? ("ok" as const) : ("error" as const),
         };
       };
       mocks.runPackageUpdate.mockImplementation(runUpdate);
-      mocks.runGitUpdate.mockImplementation(runUpdate);
       const update = withUpdateCommandExecutor(runId, async (executor) => {
         params.opts.run!.executorFence = await executor.enter(root);
         return executeMutableUpdate(await bindExecutionGuards(params));
@@ -191,7 +187,6 @@ it.each([
         expect(JSON.parse(await fs.readFile(received, "utf8"))).toMatchObject({
           fullIntegrityCheck: true,
         });
-        // Retained authority consumes admitted facts; a fresh runtime owns schema refusal.
         const readerUrl = pathToFileURL(path.resolve("src/state/openclaw-state-db.ts"));
         const admission = await runChild(
           [

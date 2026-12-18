@@ -17,6 +17,7 @@ const launchdTestState = vi.hoisted(() => ({
   bootstrapTermination: "exit" as ExecResult["termination"],
   bootstrapLoadsServiceOnFailure: false,
   bootstrapTransient: false,
+  bootstrapStartsService: true,
   kickstartError: "",
   kickstartCode: 1,
   kickstartFailuresRemaining: 0,

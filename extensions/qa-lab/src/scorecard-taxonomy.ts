@@ -82,7 +82,6 @@ const qaScorecardProfileSchema = z.object({
   channelDriver: qaScorecardChannelDriverSchema.default("qa-channel"),
   categoryIds: z.array(qaScorecardIdSchema).default([]),
   coverageIds: z.array(qaCoverageIdSchema).default([]),
-  // Requirements are owner-accepted declarations, never inferred from primary coverage.
   proofRequirements: qaProofRequirementsSchema.optional(),
 });
 
@@ -146,7 +145,6 @@ const qaMaturityScoreBundleSchema = z.strictObject({
   ...qaMaturityScoreBundleShape,
 });
 
-// Only authored scores carry decisions; Coverage and computed rollups keep the plain schema.
 const qaMaturityReviewedScoreSchema = qaMaturityScoreObjectSchema.safeExtend({
   decision: qaMaturityScoreDecisionSchema.optional(),
 });
@@ -634,8 +632,6 @@ export function qaMaturityTaxonomyIdentity(
   const byId = <T extends { id: string }>(values: readonly T[]) =>
     values.toSorted((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0));
   const refs = (values: readonly string[]) => [...new Set(values)].toSorted();
-  // Evidence binds to capability meaning and proof obligations, not maturity decisions
-  // or YAML layout. Explicit projection keeps unrelated metadata out of the identity.
   const semantics = {
     profiles: byId(taxonomy.profiles).map((profile) =>
       Object.assign(
@@ -1219,4 +1215,3 @@ export function readQaScorecardTaxonomyReport(scenarios: readonly QaSeedScenario
     scenarios,
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

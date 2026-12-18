@@ -8,8 +8,7 @@ import {
 } from "../logging/diagnostic-support-redaction.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { signalProcessTree } from "../process/kill-tree.js";
-import { resolveRuntimeArgs, resolveRuntimeWorkerArgv } from "./runtime-worker-url.js";
-import type { UpdateCanaryTarget } from "./update-candidate-canary-commands.js";
+import { resolveRuntimeArgs } from "./runtime-worker-url.js";
 import { UPDATE_CANARY_PROGRESS_PREFIX } from "./update-candidate-canary-progress.js";
 import { createUpdateFailureFact, type UpdateFailureFact } from "./update-failure-facts.js";
 import { warnOnUpdateCleanupFailure } from "./update-maintenance.js";
@@ -17,7 +16,7 @@ import { UPDATE_CANDIDATE_STARTUP_FAILURES } from "./update-preflight-details.js
 import type { UpdateStepResult } from "./update-step-result.js";
 
 export function launchCanary(params: {
-  target: UpdateCanaryTarget;
+  entryPath: string;
   args: string[];
   root: string;
   env: NodeJS.ProcessEnv;
@@ -26,22 +25,18 @@ export function launchCanary(params: {
   assertCurrent?: () => void;
   capture: (line: string) => void;
   onLine?: (line: string) => void;
-  /** Receipt lines reach onLine only; they never become logs or failure reasons. */
   hidesLine?: (line: string) => boolean;
   onStdout?: (stdout: string) => void;
 }) {
-  const { target, args, env, capture } = params;
+  const { args, env, capture } = params;
   params.assertCurrent?.();
   const runtime = params.nodeRunner ?? process.execPath;
-  const invocation =
-    target.kind === "worker"
-      ? { command: runtime, args: [...resolveRuntimeWorkerArgv(target.url, runtime), ...args] }
-      : resolveOpenClawCliInvocation({
-          execPath: runtime,
-          execArgv: resolveRuntimeArgs(runtime),
-          entryPath: target.entryPath,
-          args,
-        });
+  const invocation = resolveOpenClawCliInvocation({
+    execPath: runtime,
+    execArgv: resolveRuntimeArgs(runtime),
+    entryPath: params.entryPath,
+    args,
+  });
   const child = spawn(invocation.command, invocation.args, {
     cwd: params.root,
     env,
@@ -91,7 +86,6 @@ export function launchCanary(params: {
     );
     lastStderrLine = sliceUtf16Safe(safe, -200);
     if (safe.startsWith("FATAL ERROR:")) {
-      // A long native stack must not evict the fatal cause with earlier warnings.
       fatalHeader = sliceUtf16Safe(safe, 0, 512);
       stderrLines.length = 0;
     } else {
@@ -100,7 +94,6 @@ export function launchCanary(params: {
     while (stderrLines.length > (fatalHeader ? 79 : 80) || stderrTail().length > 8192) {
       stderrLines.shift();
     }
-    // The CLI prints a generic heading before its actual failure reason.
     if (line.startsWith("[openclaw] Reason: ")) {
       cliReason = sliceUtf16Safe(safe.replace(/^\[openclaw\] Reason: /u, ""), -200);
     }
@@ -108,7 +101,6 @@ export function launchCanary(params: {
   let stdoutBytes = 0;
   let outputExceeded = false;
   const flushers = [child.stdout, child.stderr].map((stream) => {
-    // Node entrypoints emit UTF-8; pipe chunks need not end at code-point boundaries.
     stream.setEncoding("utf8");
     let pending = "";
     let droppingLine = false;
@@ -138,7 +130,6 @@ export function launchCanary(params: {
         captureLine(line);
       }
       if (pending.length > 64 * 1024) {
-        // Discard an oversized unterminated line whole, never through a secret.
         pending = "";
         droppingLine = true;
         if (stream === child.stderr) {
@@ -168,7 +159,6 @@ export function launchCanary(params: {
   const result = new Promise<number | null>((resolve) => {
     child.once("exit", (code) => {
       processExited = true;
-      // A failed leader cannot become a successful timeout while inherited pipes stay open.
       if (code !== 0) {
         resolve(code);
       }
@@ -187,7 +177,6 @@ export function launchCanary(params: {
       resolve(code);
     });
   });
-  // Failed processes can settle validation before their inherited pipes close.
   const closed = new Promise<void>((resolve) => {
     child.once("close", () => resolve());
   });
@@ -236,7 +225,6 @@ export async function terminateCanary(
     Promise.all([term, closed]),
     Math.min(1_000, Math.max(0, deadline - Date.now())),
   );
-  // A reaped group leader does not prove its descendants have exited.
   const outcome = await waitBounded(
     Promise.all([term, signal("SIGKILL"), closed]),
     Math.min(1_000, Math.max(0, deadline - Date.now())),

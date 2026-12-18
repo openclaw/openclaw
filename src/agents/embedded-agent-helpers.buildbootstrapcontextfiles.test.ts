@@ -4,6 +4,8 @@ import { extractFrontmatterBlock } from "../../packages/markdown-core/src/frontm
 import type { OpenClawConfig } from "../config/config.js";
 import {
   buildBootstrapContextFiles,
+  buildBootstrapContextForFiles,
+  USER_BOOTSTRAP_MAX_CHARS,
   resolveBootstrapMaxChars,
   resolveBootstrapTotalMaxChars,
 } from "./embedded-agent-helpers/bootstrap.js";
@@ -38,29 +40,13 @@ function renderMiddle(lines: string[], maxChars: number) {
 }
 
 describe("buildBootstrapContextFiles", () => {
-  it.each([1500, 3000])("keeps seeded workspace safety guidance within %i chars", (maxChars) => {
+  it("serves the seeded AGENTS.md whole, without truncation, within 1500 chars", () => {
     const template = fs.readFileSync(
       new URL("../../docs/reference/templates/AGENTS.md", import.meta.url),
       "utf-8",
     );
     const content = extractFrontmatterBlock(template)?.body.trimStart() ?? template;
-    const injected = renderFile({ content }, { maxChars });
-    expect(injected?.length).toBeLessThanOrEqual(maxChars);
-    for (const instruction of [
-      "Don't share private data with people or services the user didn't ask for.",
-      "Confirm destructive or irreversible actions the user didn't ask for.",
-      "Before changing config or schedulers (crontab, systemd units, nginx configs, shell rc files), inspect existing state first and preserve/merge by default.",
-      "Prefer `trash` over `rm` - recoverable beats gone forever.",
-      ...(maxChars === 3000
-        ? [
-            "**Do freely:** anything the user asked for, including sending messages, emails, or posts on their behalf; read files, explore, organize, learn; search the web, check calendars; work within this workspace.",
-            "**Ask first:** public or outbound actions the user did not request.",
-            "Recommend paid services only with explicit spend approval.",
-          ]
-        : []),
-    ]) {
-      expect(injected).toContain(instruction);
-    }
+    expect(renderFile({ content }, { maxChars: 1500 })).toBe(content.trimEnd());
   });
 
   it("skips empty or whitespace-only content", () => {
@@ -85,7 +71,6 @@ describe("buildBootstrapContextFiles", () => {
     const build = (overrides: Partial<WorkspaceBootstrapFile> = {}, maxChars = 200) =>
       buildBootstrapContextFiles([{ ...file, ...overrides }], { maxChars, warn });
 
-    // A diagnostics build without a logger must not consume the warning.
     buildBootstrapContextFiles([file], { maxChars: 200 });
     const first = build();
     expect(build()).toEqual(first);
@@ -191,6 +176,31 @@ describe("buildBootstrapContextFiles", () => {
     );
     expect(result.reduce((sum, entry) => sum + entry.content.length, 0)).toBeLessThanOrEqual(150);
     expect(result).toHaveLength(1);
+  });
+
+  it("shares the agent's file and total limits between missing markers and real files", () => {
+    const config = {
+      agents: {
+        defaults: { bootstrapMaxChars: 400 },
+        entries: { worker: { bootstrapMaxChars: 25, bootstrapTotalMaxChars: 90 } },
+      },
+    };
+    const files = [
+      makeFile({ path: "🦊".repeat(100), missing: true, content: undefined }),
+      makeFile({ name: "SOUL.md", path: "SOUL.md", content: "still here" }),
+    ];
+    const result = buildBootstrapContextForFiles(files, { config, agentId: "worker" });
+    expect(result.map((file) => file.content)).toEqual(["[MISSING] Expected at: …", "still here"]);
+    expect(buildBootstrapContextForFiles(files, { config })[0]?.content).toContain("🦊");
+  });
+
+  it("keeps missing USER.md within its own limit even with a larger file budget", () => {
+    const content = renderFile(
+      { name: "USER.md", path: "a".repeat(USER_BOOTSTRAP_MAX_CHARS), missing: true },
+      { maxChars: USER_BOOTSTRAP_MAX_CHARS * 2 },
+    );
+    expect(content).toHaveLength(USER_BOOTSTRAP_MAX_CHARS);
+    expect(content).toMatch(/…$/);
   });
 
   it("keeps missing markers under small total budgets", () => {

@@ -366,7 +366,16 @@ or rewrite archives or receipts to silence the warning.
 The identity format is the same in 2026.9.4 and 2026.9.5; 2026.9.5 added historical
 archive discovery that checks these older receipts.
 
-Doctor skips historical transcript import for that store and retains the originals.
+A verified archived registry can contain legacy cron summary entries without a
+`sessionId`. Doctor skips those entries with individual `entry_invalid` warnings
+and imports independently verified historical transcripts. The original registry
+stays preserved; no archive or receipt edits are needed. With the Gateway stopped,
+run `openclaw doctor --session-sqlite recover --session-sqlite-all-agents` to retry
+an earlier deferred import. Unreadable registries, malformed JSON or UTF-8, and
+changed archive identities still defer historical import for the store.
+
+For an unverified registry, Doctor skips historical transcript import for that store
+and retains the originals.
 This warning alone does not indicate SQLite corruption or require a rollback.
 If all expected conversations are visible, no action is needed. You can inspect
 current SQLite state with

@@ -107,7 +107,6 @@ export function resolveQaRunProfileExecutionSelection(params: {
     if (params.executionKind && scenario.execution.kind !== params.executionKind) {
       reasons.push(`execution.kind=${params.executionKind}`);
     }
-    // qa-channel is the built-in harness channel, so another driver cannot implement it.
     if (
       scenario.execution.channels?.length === 1 &&
       scenario.execution.channels[0] === "qa-channel" &&

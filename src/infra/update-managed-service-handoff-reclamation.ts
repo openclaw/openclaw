@@ -3,6 +3,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
 import { isChildProcessTreeAlive } from "../process/child-process-tree.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
+import { managedHandoffBootSchema } from "./update-managed-service-handoff-boot-schema.js";
 import {
   predatesCurrentBoot,
   type createManagedHandoffBootIdentityReader,
@@ -41,7 +42,6 @@ import {
 } from "./update-managed-service-handoff-rows.js";
 import type { createManagedHandoffLeaseRows } from "./update-managed-service-handoff-rows.js";
 import {
-  managedHandoffBootSchema,
   parseManagedHandoffLeasePayload,
   type ManagedHandoffLeaseAction,
 } from "./update-managed-service-handoff-schema.js";
@@ -65,13 +65,12 @@ export function createManagedHandoffReclaimability({
   transact: <T>(db: DatabaseSync, operation: () => T) => T;
 }) {
   return function reclaimable(lease: ManagedHandoffLease, db?: DatabaseSync) {
-    // No process/boot liveness observation is a join receipt.
     if (lease.version === 3 || lease.version === 4 || hasOriginalUpdateExecutorCustody(lease)) {
       return false;
     }
     const action = lease.action;
     if (managedCommandCustody(lease)) {
-      return !managedCommandUnsettled(lease) && !hasUnsettledChildren(lease, db);
+      return !managedCommandUnsettled(lease, processState) && !hasUnsettledChildren(lease, db);
     }
     if (action.kind === "triage" && action.lifetime.kind === "foreground") {
       const boot = bootIdentity();
@@ -101,9 +100,6 @@ export function createManagedHandoffReclaimability({
   };
 }
 
-/** Retire dead command claims and original mirrors with the replacing admission.
- * A shipped parent cannot settle candidate custody after Doctor dies. Retained
- * bound claims must not survive successful repair and fence an older reader. */
 export function observeManagedHandoffReclamation(
   root: string,
   original: ManagedHandoffLease | undefined,
@@ -143,13 +139,10 @@ export function observeManagedHandoffReclamation(
     deps.readCommandChildren(roots, db).toSorted((a, b) => a.key.localeCompare(b.key));
   const commands = readCommands();
   const commandSettled = (lease: ManagedHandoffLease) =>
-    managedCommandCustody(lease) === "bound" &&
     deps.processState(lease.helper) === "dead" &&
-    !managedCommandUnsettled(lease);
+    !managedCommandUnsettled(lease, deps.processState);
   const dead =
     observed.every(({ lease }) => deps.reclaimable(lease, db)) && commands.every(commandSettled);
-  // The caller runs this only after revalidating the exact original observation
-  // and its descendants, inside the same transaction that replaces that row.
   return () => {
     const current = readPairs();
     if (
@@ -181,8 +174,6 @@ export function readManagedHandoffAdmissionLease(
   handle: Rows["handle"],
   processState: ReturnType<typeof createManagedHandoffProcessIdentityReader>["processState"],
 ) {
-  // Only admission may retire a positively dead legacy row. Keep its complete
-  // observation for the transaction CAS; read/handles require a supported strict schema.
   const legacyDead =
     value &&
     text.safeParse(value.owner).success &&
@@ -218,7 +209,6 @@ function describeCancelledCustody(lease: ManagedHandoffLease) {
   };
 }
 
-/** Repair left cancelled custody in place; its caller still finishes maintenance. */
 export class ManagedHandoffCustodyRetainedError extends Error {
   readonly custody: ManagedHandoffRetainedCustody;
   constructor(lease: ManagedHandoffLease, cause: unknown) {
@@ -276,8 +266,6 @@ export async function prepareManagedHandoffRepair(
       throw new ManagedHandoffCustodyRetainedError(previous, error);
     }
   }
-  // Current root owners also omit protocol fields; only child lineage identifies
-  // legacy update custody here. Ordinary root reclamation belongs to admission.
   const legacyUpdateChild = (lease: ManagedHandoffLease) =>
     lease.key.startsWith(`${root}/.openclaw-update-child-`) &&
     lease.version === 2 &&
@@ -290,17 +278,16 @@ export async function prepareManagedHandoffRepair(
     previous.mutationOriginal ||
     (!legacyUpdateChild(previous) &&
       (previous.action.kind !== "triage" ||
-        previous.action.lifetime.kind !== "foreground" ||
-        !["running", "uncertain"].includes(previous.action.phase)))
+        (previous.action.phase !== "closing" &&
+          (previous.action.lifetime.kind !== "foreground" ||
+            !["running", "uncertain"].includes(previous.action.phase)))))
   ) {
     return null;
   }
   let boot: ReturnType<typeof store.bootIdentity> | undefined;
   try {
     boot = managedHandoffBootSchema.parse(store.bootIdentity());
-  } catch {
-    // Missing boot evidence must not bypass the normal liveness checks.
-  }
+  } catch {}
   const familyExited = (lease: ManagedHandoffLease) => {
     const lifetime = lease.action.kind === "triage" ? lease.action.lifetime : undefined;
     if (
@@ -318,7 +305,7 @@ export async function prepareManagedHandoffRepair(
   const metadata = withDatabase(true, (db) =>
     readManagedHandoffRepairMetadata(db, previous, (operation) => store.transact(db, operation)),
   );
-  if (previous.action.kind === "triage" && previous.action.phase !== "uncertain" && !metadata) {
+  if (previous.action.kind === "triage" && previous.action.phase === "running" && !metadata) {
     return null;
   }
   const source = metadata?.source ?? managedHandoffLeaseRow(previous);
@@ -334,7 +321,15 @@ export async function prepareManagedHandoffRepair(
     };
     assertDead();
     const assertChildrenSettled = (db: DatabaseSync) => {
-      // A proven reboot closes legacy process claims, never newer receipt-owned custody.
+      if (
+        previous.action.kind === "triage" &&
+        previous.action.lifetime.kind === "native" &&
+        !reclaimable(previous, db)
+      ) {
+        throw new Error(
+          `Native triage scope ${previous.action.lifetime.scope} remains live or unverified. Verify it through the owning service manager, then run openclaw update repair.`,
+        );
+      }
       if (
         !children.every((child) => legacyUpdateChild(child) && familyExited(child)) &&
         (store.hasUnsettledChildren(root, db) ||
@@ -349,9 +344,6 @@ export async function prepareManagedHandoffRepair(
       env,
       metadata?.facts.runIds[0],
     );
-    // An interrupted cancelled-custody claim existed only after that family's grace
-    // elapsed. Count from the cancelled source, not the claim; the claim's own
-    // process and the census remain checked.
     let facts = await inspectManagedHandoffRepairFacts(
       sourceLease.version === 4 ? sourceLease : previous,
       sourceLease.version === 4
@@ -359,14 +351,19 @@ export async function prepareManagedHandoffRepair(
         : discovered,
       metadata?.facts,
       familyExited(previous),
+      processState,
     );
     const retainedChildren = children.filter((child) => child.key !== previous.key);
     for (const child of retainedChildren) {
       const childFacts = await readManagedHandoffRepairFacts(child, env);
-      facts = await inspectManagedHandoffRepairFacts(child, childFacts, facts, familyExited(child));
+      facts = await inspectManagedHandoffRepairFacts(
+        child,
+        childFacts,
+        facts,
+        familyExited(child),
+        processState,
+      );
     }
-    // Keep the original child key with its existing recovery metadata after
-    // promoting an orphan to the installation's exclusive repair claim.
     if (previous.key !== root && !facts.artifactPaths.includes(previous.key)) {
       facts.artifactPaths.push(previous.key);
     }
@@ -389,7 +386,6 @@ export async function prepareManagedHandoffRepair(
           throw new Error("Handoff children changed; retry openclaw update repair.");
         }
       },
-      // A resumed cancelled-custody repair keeps describing what it settles.
       ...(sourceLease.version === 4
         ? {
             cancelled: sourceLease,
@@ -400,20 +396,22 @@ export async function prepareManagedHandoffRepair(
           }),
     });
   };
-  if (sourceLease.version !== 4) {
-    return await resume();
-  }
-  // An interrupted cancelled-custody repair still guards that custody.
   try {
     return await resume();
   } catch (error) {
-    throw new ManagedHandoffCustodyRetainedError(sourceLease, error);
+    if (sourceLease.version === 4) {
+      throw new ManagedHandoffCustodyRetainedError(sourceLease, error);
+    }
+    if (previous.action.kind === "triage" && previous.action.phase === "closing") {
+      throw new Error(
+        `Triage/repair lease remains at ${previous.key} (owner ${previous.owner}, lease version ${previous.version}, phase closing, last activity ${new Date(previous.updatedAt).toISOString()}): ${error instanceof Error ? error.message : String(error)}`,
+        { cause: error },
+      );
+    }
+    throw error;
   }
 }
 
-/** Settle a dead original's cancellation through the same explicit claim and
- * receipt. Its generations, dependents and descendants must all be proven
- * exited; the claim replaces the original and retires the rest atomically. */
 async function prepareCancelledCustodyRepair(
   store: RepairStore,
   context: RepairContext,
@@ -441,8 +439,6 @@ async function prepareCancelledCustodyRepair(
       throw liveOwnersError(owners);
     }
   };
-  // Check beneath every member: a root path may itself contain the child marker.
-  // The killed updater's own process group can outlive it, e.g. a package install.
   const assertSettled = (db: DatabaseSync) => {
     if (
       family.some((lease) => store.hasUnsettledChildren(lease.key, db)) ||
@@ -454,8 +450,6 @@ async function prepareCancelledCustodyRepair(
   };
   assertDead();
   withDatabase(false, assertSettled);
-  // The run's facts come from its origin, but grace and census cover every row
-  // this claim retires: the latest family activity, keys and process identities.
   const discovered = await readManagedHandoffRepairFacts(origin, env);
   const facts = await inspectManagedHandoffRepairFacts(
     family.reduce((latest, lease) => (lease.updatedAt > latest.updatedAt ? lease : latest)),
@@ -470,6 +464,9 @@ async function prepareCancelledCustodyRepair(
         ...family.flatMap((lease) => [lease.helper, lease.executor]),
       ],
     },
+    undefined,
+    false,
+    processState,
   );
   facts.timeoutMs = Math.max(facts.timeoutMs ?? 0, timeoutMs ?? 0) || null;
   const retired = family.filter((lease) => lease.key !== origin.key);
@@ -490,7 +487,6 @@ async function prepareCancelledCustodyRepair(
       retire: (db) =>
         retired.every((lease) => rows.deleteRow(db, lease.key, managedHandoffLeaseRow(lease))),
       retained: [],
-      // The claim retired every family row; a later unsettled child is a new writer.
       settled: (db) => {
         if (store.hasUnsettledChildren(root, db)) {
           throw new Error(unsettledDescendantsMessage);
@@ -505,8 +501,6 @@ async function prepareCancelledCustodyRepair(
   );
 }
 
-/** Replace verified custody with this process's foreground repair claim. Recovery
- * metadata keeps the source and facts until the settlement receipt is durable. */
 async function claimManagedHandoffRepair(
   store: RepairStore,
   { rows, withDatabase }: RepairContext,
@@ -519,9 +513,7 @@ async function claimManagedHandoffRepair(
     boot?: ReturnType<RepairStore["bootIdentity"]>;
     unchanged: (db: DatabaseSync) => boolean;
     retire?: (db: DatabaseSync) => boolean;
-    /** Claims kept in place until the settlement receipt is durable. */
     retained: ManagedHandoffLease[];
-    /** Throws unless the installation's remaining rows still permit this repair. */
     settled: (db: DatabaseSync, retained: ManagedHandoffLease[]) => void;
     cancelled?: ManagedHandoffLease;
     settlement: string;
@@ -572,8 +564,6 @@ async function claimManagedHandoffRepair(
       withDatabase(false, (connection) => claim.settled(connection, retained));
     }
   };
-  // Repair carries its exact child observations through CAS; generic writers
-  // correctly refuse children whose recycled process identities are unreadable.
   const transition = (nextAction: ManagedHandoffLeaseAction) => {
     const changed = rows.handle(root, {
       ...managedHandoffLeaseRow(next),
@@ -627,7 +617,6 @@ async function claimManagedHandoffRepair(
       if (receipt?.status !== "completed") {
         throw new Error("Handoff settlement was not recorded; retry openclaw update repair.");
       }
-      // Only the durable settlement receipt permits removing the retained claims.
       if (retained.length) {
         withDatabase(true, (db) =>
           store.transact(db, () => {

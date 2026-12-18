@@ -21,7 +21,6 @@ class ChatInputOwner {
   readonly subscribe = this.listeners.subscribe;
 }
 
-// Focus belongs to one application, not a document-global singleton or a route.
 const chatInputOwners = new WeakMap<object, ChatInputOwner>();
 
 export function chatInputOwnerForContext(context: object): ChatInputOwner {

@@ -10,11 +10,11 @@ import {
   resolveMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
 import { createAbortError } from "../../infra/abort-signal.js";
+import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 
-/** Resolve execution authority from the private turn identity. */
 export function createMessageToolTurnAuthority(params: {
   token?: string;
   agentId?: string;
@@ -28,7 +28,6 @@ export function createMessageToolTurnAuthority(params: {
   const caller = getGatewayToolCallerIdentity();
   let capturedSourceReplyOperation =
     sessionId && runId ? findSessionControllerOperationByRunId(runId) : undefined;
-  // Unscoped tools keep their construction-time owner, never a later replacement.
   if (!capturedSourceReplyOperation && sessionId && !caller?.operationalRunInstance) {
     const current = resolveReplyRunForCurrentSessionId(sessionId);
     capturedSourceReplyOperation = current.kind === "one" ? current.operation : undefined;
@@ -54,13 +53,13 @@ export function createMessageToolTurnAuthority(params: {
       });
     },
     beginInvocation: (action: string) => {
-      // Native publication can follow tool construction; only the exact run may fill that gap.
       const sourceReplyOperation =
         capturedSourceReplyOperation ??
         (sessionId && runId ? findSessionControllerOperationByRunId(runId) : undefined);
       const authorization = resolve();
       const isRead = isFencedProviderReadAction(action);
       const dashboardRead = authorization?.assertDashboardReadCurrent;
+      const readOnly = dashboardRead || authorization?.channelReadSource;
       const currentPromptReaction = lookup && resolveCurrentPromptReaction(lookup);
       const admitScheduled = authorization?.scheduled && params.admitScheduledInvocation;
       if (authorization?.scheduled && !admitScheduled) {
@@ -70,15 +69,16 @@ export function createMessageToolTurnAuthority(params: {
         authorization,
         currentPromptReaction,
         sourceReplyOperation,
+        sourceReplyProgress: readSourceReplyProgress(sourceReplyOperation),
         config: admitScheduled ? admitScheduled() : params.getConfig(),
         hasChannelTurnContext: Boolean(
           authorization &&
           !authorization.scheduled &&
           !authorization.deliveryAttempt &&
-          !dashboardRead &&
+          !readOnly &&
           !currentPromptReaction,
         ),
-        gatewayTurnCapability: dashboardRead && !isRead ? undefined : token,
+        gatewayTurnCapability: readOnly && !isRead ? undefined : token,
         scheduledRead: isRead ? authorization?.scheduled : undefined,
         assertDashboardReadCurrent: isRead ? dashboardRead : undefined,
       };

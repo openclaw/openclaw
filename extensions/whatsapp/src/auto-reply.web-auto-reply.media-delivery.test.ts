@@ -11,6 +11,7 @@ import {
   sendWebGroupInboundMessage,
   setLoadConfigMock,
 } from "./auto-reply.test-harness.js";
+import { createWhatsAppTestChannelRuntime } from "./auto-reply/channel-runtime.test-support.js";
 import { createTestWebInboundMessage } from "./inbound/test-message.test-helper.js";
 import type { WebInboundCallbackMessage } from "./inbound/types.js";
 
@@ -29,7 +30,15 @@ async function captureInbound(resolverValue: ReplyPayload) {
     captured = onMessage;
     return createMockWebListener();
   };
-  await monitorWebChannel(false, listenerFactory, false, vi.fn().mockResolvedValue(resolverValue));
+  await monitorWebChannel(
+    false,
+    listenerFactory,
+    false,
+    vi.fn().mockResolvedValue(resolverValue),
+    undefined,
+    undefined,
+    { channelRuntime: createWhatsAppTestChannelRuntime() },
+  );
   if (!captured) {
     throw new Error("expected WhatsApp web message handler");
   }
@@ -204,7 +213,6 @@ describe("web auto-reply terminal failure delivery", () => {
       expect(spies.reply).toHaveBeenCalledTimes(1);
       const sentText = spies.reply.mock.calls[0]?.[0];
       expect(sentText).toContain(TERMINAL_FAILURE_TEXT);
-      // Preserve the terminal reason instead of core's generic no-visible-reply fallback.
       expect(sentText).not.toContain("No reply was generated");
     },
   );

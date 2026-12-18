@@ -1,15 +1,18 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import type { TestContext } from "vitest";
 import {
-  applyEmbeddedAttemptToolsAllow,
-  resolveEmbeddedAttemptToolConstructionPlan,
-} from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+  applyEmbeddedToolGrant,
+  resolveHostToolConstructionPlan,
+} from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { buildEmbeddedAttemptToolRunContext } from "../../agents/embedded-agent-runner/run/attempt-tool-run-context.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
+import { createEmbeddedRunProgressController } from "../../agents/embedded-agent-runner/run/progress-controller.js";
 import { createAgentHarnessHostCapabilities } from "../../agents/harness/host-capability.js";
 import { resolveAttemptWorkspaceSandbox } from "../../agents/workspace-sandbox.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { recordSessionStateEventAsync } from "../../sessions/session-state-events.js";
+import { projectToolGrant, isExactToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import {
   withOpenClawTestState,
@@ -36,6 +39,23 @@ export async function configureEventState(
   return config;
 }
 
+export async function recordWatchEvents(child: string, sessionId: string) {
+  const input = {
+    sessionKey: child,
+    sessionId,
+    agentId: "main",
+    kind: "human_direct_message" as const,
+    actorType: "human" as const,
+    summary: "Other actor changed the watched session",
+    watcherSessionKeys: [],
+  };
+  return {
+    child,
+    frozen: expectDefined(await recordSessionStateEventAsync(input), "frozen event"),
+    newer: expectDefined(await recordSessionStateEventAsync(input), "newer event"),
+  };
+}
+
 export async function startEmbeddedTurn(params: RunEmbeddedAgentParams, label: string) {
   const admission = expectDefined(params.preparedRunAdmission, label);
   const context = await admission.admit("gateway", params.runId);
@@ -51,21 +71,45 @@ export function runEventFixture(
   run: (state: OpenClawTestState) => Promise<void>,
 ) {
   const work = withOpenClawTestState({ label, env: { OPENCLAW_TEST_FAST: "0" } }, run);
-  // Cancellation must settle the state owner even when the test body times out.
   onTestFinished(async () => {
     await Promise.allSettled([work]);
   });
   return work;
 }
 
-/** Admits an event turn and opens its real managed tool host; only the model is synthetic. */
+export function buildEventToolRunContext(params: RunEmbeddedAgentParams) {
+  const context = buildEmbeddedAttemptToolRunContext({
+    ...params,
+    toolsAllow: toolGrantNames(params.toolsAllow),
+    fastMode: createEmbeddedRunProgressController({
+      attempt: params,
+      startedAtMs: Date.now(),
+      noteLaneTaskProgress: () => {},
+    }).resolveAttemptFastModeParam(),
+    model:
+      params.provider && params.model ? { provider: params.provider, id: params.model } : undefined,
+  });
+  return {
+    runtimeToolAllowlist: isExactToolGrant(params.toolsAllow)
+      ? params.toolsAllow
+      : context.runtimeToolAllowlist,
+    surface: context,
+  };
+}
+
 export async function openEventToolHost(
   params: RunEmbeddedAgentParams,
   label: string,
   options: { includeOpenClawTools?: boolean } = {},
 ) {
   const admittedRunContext = await startEmbeddedTurn(params, label);
-  const workspace = await resolveAttemptWorkspaceSandbox({ ...params, admittedRunContext });
+  const { permissionMode, sessionRoot } = admittedRunContext.executionGrant ?? {};
+  const workspace = await resolveAttemptWorkspaceSandbox({
+    ...params,
+    permissionMode,
+    sessionRoot,
+    admittedRunContext,
+  });
   const host = createAgentHarnessHostCapabilities({
     attempt: {
       admittedRunContext,
@@ -76,7 +120,7 @@ export async function openEventToolHost(
       sessionId: params.sessionId,
       sessionKey: params.sessionKey,
       sessionTarget: params.sessionTarget,
-      permissionMode: params.permissionMode,
+      permissionMode,
       requireWorkspaceOnly: params.requireWorkspaceOnly,
       sessionRoot: workspace.sessionPermissionRoot,
       workspaceDir: params.workspaceDir,
@@ -85,7 +129,7 @@ export async function openEventToolHost(
       sandboxAgentId: params.sandboxAgentId,
       skillsSnapshot: params.skillsSnapshot,
       toolExecutionAllow: params.toolExecutionAllow,
-      toolsAllow: params.toolsAllow,
+      ...projectToolGrant(params.toolsAllow),
       runtimePluginToolGrant: params.runtimePluginToolGrant,
       trigger: params.trigger,
       senderIsOwner: params.senderIsOwner,
@@ -99,17 +143,13 @@ export async function openEventToolHost(
     host.capabilities.createToolSurface,
     "managed tool surface",
   );
-  const toolRunContext = buildEmbeddedAttemptToolRunContext({
-    ...params,
-    model:
-      params.provider && params.model ? { provider: params.provider, id: params.model } : undefined,
-  });
-  const construction = resolveEmbeddedAttemptToolConstructionPlan({
+  const toolRunContext = buildEventToolRunContext(params);
+  const construction = resolveHostToolConstructionPlan({
     toolsAllow: toolRunContext.runtimeToolAllowlist,
   });
-  const tools = applyEmbeddedAttemptToolsAllow(
+  const tools = applyEmbeddedToolGrant(
     createToolSurface({
-      ...toolRunContext,
+      ...toolRunContext.surface,
       config: params.config,
       agentId: params.agentId,
       sessionId: params.sessionId,

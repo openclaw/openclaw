@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 export const frozenTargetEntrypoint = "scripts/preflight-frozen-target-contracts.mjs";
 const survivorDirectory = "scripts/e2e/lib/upgrade-survivor";
 
-/** The cold admission closure, without installing or executing selected-source dependencies. */
 export function copyFrozenTargetTooling(root: string, extra: string[] = []) {
   const files = [
     frozenTargetEntrypoint,
@@ -26,11 +25,11 @@ export function copyFrozenTargetTooling(root: string, extra: string[] = []) {
     "scripts/lib/frozen-target-compat.sh",
     "scripts/lib/trusted-native-typescript.mjs",
     "scripts/lib/native-typescript.mts",
+    "scripts/lib/local-check-runtime.mts",
     "scripts/resolve-frozen-codex-live-suite.mjs",
     "scripts/resolve-fs-safe-native-contract.mjs",
     `${survivorDirectory}/config-recipe.mts`,
     `${survivorDirectory}/config-recipe`,
-    `${survivorDirectory}/installed-recovery-cases.mjs`,
     "scripts/windows-cmd-helpers.mjs",
     "package.json",
     "pnpm-lock.yaml",

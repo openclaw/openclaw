@@ -1,10 +1,22 @@
+import { resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { normalizeCommandBody } from "../../auto-reply/commands-registry-normalize.js";
 import { parseSlashCommandOrNull } from "../../auto-reply/reply/commands-slash-parse.js";
 import { parseConfigCommand } from "../../auto-reply/reply/config-commands.js";
 import { parseDebugCommand } from "../../auto-reply/reply/debug-commands.js";
 import { logVerbose } from "../../globals.js";
+import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
+import {
+  isSessionRunActiveForKey,
+  resolveActiveSessionRunId,
+} from "../../sessions/session-controller.queries.js";
+import {
+  captureSessionTarget,
+  type SessionTarget,
+} from "../../sessions/session-controller.target.js";
+import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js";
 import { getConfigValueAtPath, parseConfigPath, setConfigValueAtPath } from "../config-paths.js";
 import { REDACTED_SENTINEL } from "../redact-sentinel.js";
+import { resolveSessionStorePathCore } from "./paths.js";
 import { appendAssistantMessageToSessionTranscript } from "./transcript.js";
 
 export function scopeCommandTranscriptId(
@@ -80,7 +92,6 @@ function isEphemeralCommandTranscript(commandText: string): boolean {
   return /^\/(?:btw|side)(?:@\S+)?(?:\s|$)/i.test(commandText);
 }
 
-/** The stored, redacted form of a command input; undefined for ephemeral commands. */
 export async function prepareCommandTranscriptInput(
   rawCommandText: string,
 ): Promise<string | undefined> {
@@ -91,52 +102,124 @@ export async function prepareCommandTranscriptInput(
   return redactCommandTranscriptText(commandText, await redactConfigCommandInput(commandText));
 }
 
-/** Records only settled command output; callers must first confirm delivery. */
-export async function recordDeliveredCommandExchange(
-  params: Pick<
-    Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
-    | "agentId"
-    | "sessionKey"
-    | "expectedSessionId"
-    | "expectedLifecycleRevision"
-    | "expectedWriterRunId"
-    | "storePath"
-    | "config"
-    | "assertCurrent"
-    | "beforeMessageWrite"
-  > & {
-    commandText: string;
-    replyText: string;
-    commandId: string;
-    replyId: string;
-    /** The command already committed its input as a user turn; record only the reply. */
-    commandInputCommitted?: boolean;
-  },
+export function prepareCommandTranscriptReply(rawCommandText: string, replyText: string): string {
+  return redactCommandTranscriptText(normalizeCommandTranscriptText(rawCommandText), replyText);
+}
+
+type CommandExchangeParams = Pick<
+  Parameters<typeof appendAssistantMessageToSessionTranscript>[0],
+  | "agentId"
+  | "sessionKey"
+  | "expectedSessionId"
+  | "expectedLifecycleRevision"
+  | "expectedWriterRunId"
+  | "storePath"
+  | "config"
+  | "assertCurrent"
+  | "beforeMessageWrite"
+  | "contextFreeCommand"
+> & {
+  commandText: string;
+  replyText: string;
+  commandId: string;
+  replyId: string;
+  commandInputCommitted?: boolean;
+};
+
+export function recordCommittedCommandExchange(params: CommandExchangeParams) {
+  return recordCommandExchange(params);
+}
+
+const MAX_DEFERRED_COMMAND_EXCHANGE_WAITS = 8;
+
+function resolveExchangeTarget(params: CommandExchangeParams): SessionTarget | undefined {
+  const sessionKey = params.sessionKey.trim();
+  try {
+    const agentId =
+      params.agentId?.trim() ||
+      resolveAgentIdFromSessionKey(
+        sessionKey,
+        params.config ? resolveDefaultAgentId(params.config) : undefined,
+      );
+    const storeScope =
+      params.storePath ?? resolveSessionStorePathCore(params.config?.session?.store, { agentId });
+    return captureSessionTarget({ storeScope, sessionKey, agentId });
+  } catch {
+    return undefined;
+  }
+}
+
+function shouldDeferUntilActiveTurnSettles(
+  params: CommandExchangeParams,
+  target: SessionTarget | undefined,
+): boolean {
+  if (params.contextFreeCommand === true || params.expectedWriterRunId) {
+    return false;
+  }
+  const sessionKey = params.sessionKey.trim();
+  try {
+    if (target) {
+      return (
+        resolveActiveSessionRunId(sessionKey, target, { executionStartedOnly: true }) !== undefined
+      );
+    }
+  } catch {}
+  return isSessionRunActiveForKey(sessionKey);
+}
+
+async function recordDeliveredCommandExchangeNow(params: CommandExchangeParams) {
+  try {
+    return await recordCommandExchange(params);
+  } catch {
+    logVerbose("Command transcript recording failed after delivery");
+    return { ok: false as const, reason: "transcript recording failed" };
+  }
+}
+
+async function recordAfterActiveTurnSettles(
+  params: CommandExchangeParams,
+  target: SessionTarget | undefined,
 ) {
+  for (let attempt = 0; attempt < MAX_DEFERRED_COMMAND_EXCHANGE_WAITS; attempt += 1) {
+    await waitForSessionRunIdle(params.sessionKey, undefined, target ? { target } : undefined);
+    if (!shouldDeferUntilActiveTurnSettles(params, target)) {
+      return await recordDeliveredCommandExchangeNow(params);
+    }
+  }
+  logVerbose("Command transcript recording skipped: session stayed busy after delivery");
+  return { ok: false as const, reason: "session stayed busy" };
+}
+
+export async function recordDeliveredCommandExchange(params: CommandExchangeParams) {
+  const target = resolveExchangeTarget(params);
+  if (shouldDeferUntilActiveTurnSettles(params, target)) {
+    void recordAfterActiveTurnSettles(params, target).catch(() => {
+      logVerbose("Command transcript recording failed after delivery");
+    });
+    return { ok: false as const, reason: "deferred until the active turn settles" };
+  }
+  return await recordDeliveredCommandExchangeNow(params);
+}
+
+async function recordCommandExchange(params: CommandExchangeParams) {
   const commandText = normalizeCommandTranscriptText(params.commandText);
   if (isEphemeralCommandTranscript(commandText)) {
     return { ok: false as const, reason: "ephemeral command" };
   }
-  try {
-    return await appendAssistantMessageToSessionTranscript({
-      ...params,
-      text: redactCommandTranscriptText(commandText, params.replyText),
-      ...(params.commandInputCommitted
-        ? {}
-        : {
-            command: {
-              text: redactCommandTranscriptText(
-                commandText,
-                await redactConfigCommandInput(commandText),
-              ),
-              idempotencyKey: `command-input:${params.commandId}`,
-            },
-          }),
-      idempotencyKey: `command-reply:${params.commandId}:${params.replyId}`,
-    });
-  } catch {
-    // Delivery has already succeeded. A transcript failure must not trigger a resend.
-    logVerbose("Command transcript recording failed after delivery");
-    return { ok: false as const, reason: "transcript recording failed" };
-  }
+  return appendAssistantMessageToSessionTranscript({
+    ...params,
+    text: redactCommandTranscriptText(commandText, params.replyText),
+    ...(params.commandInputCommitted
+      ? {}
+      : {
+          command: {
+            text: redactCommandTranscriptText(
+              commandText,
+              await redactConfigCommandInput(commandText),
+            ),
+            idempotencyKey: `command-input:${params.commandId}`,
+          },
+        }),
+    idempotencyKey: `command-reply:${params.commandId}:${params.replyId}`,
+  });
 }

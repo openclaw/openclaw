@@ -10,8 +10,6 @@ export function selectWeightedShard(
     weight: 0,
     files: [] as TestSpecification[],
   }));
-  // Discovery is the sole membership authority; stale measurements may affect
-  // balance but can never add, omit, or duplicate a discovered specification.
   const weightedGroups: Array<{ weight: number; files: TestSpecification[] }> = [];
   const affinities = new Map<string, (typeof weightedGroups)[number]>();
   for (const file of files) {

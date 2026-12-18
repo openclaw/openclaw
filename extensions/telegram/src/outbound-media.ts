@@ -9,6 +9,7 @@ import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plug
 import type { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { resolveTelegramPlainCaption, splitTelegramCaption } from "./caption.js";
 import { renderTelegramHtmlText, telegramHtmlToPlainTextFallback } from "./format.js";
+import { recordTelegramUploadBytes } from "./request-timeouts.js";
 import { isTelegramEmptyContentError, isTelegramHtmlParseError } from "./rich-plain-fallback.js";
 import type { TelegramApi } from "./send-context.js";
 import { resolveTelegramVoiceSend } from "./voice.js";
@@ -85,7 +86,6 @@ export function prepareTelegramOutboundMedia(params: {
   }
   const isVideoNote = deliveryKind === "video" && params.asVideoNote === true;
   const basename = kind === "image" || kind === "video" || kind === "audio" ? kind : "file";
-  // Telegram receives only the multipart filename; retain the detected MIME extension.
   const fileName =
     params.media.fileName ||
     (isGif
@@ -114,7 +114,10 @@ export function prepareTelegramOutboundMedia(params: {
     isGif,
     isVideoNote,
     fileName,
-    file: new InputFile(params.media.buffer, fileName),
+    file: recordTelegramUploadBytes(
+      new InputFile(params.media.buffer, fileName),
+      params.media.buffer.byteLength,
+    ),
     htmlCaption,
     plainCaption: resolveTelegramPlainCaption(
       caption && params.textMode === "html" ? telegramHtmlToPlainTextFallback(caption) : caption,
@@ -145,7 +148,6 @@ export function resolveTelegramOutboundMediaSenders(params: {
       label,
       operation,
       send: async (effectiveParams) => {
-        // Telegram shows 0:00 for some voice/audio uploads unless duration is explicit.
         const durationMs =
           label === "voice" || label === "audio"
             ? await (audioDurationMsPromise ??= probeAudioDurationMs(params.media.buffer))
@@ -221,8 +223,6 @@ export async function sendTelegramCaptionedMediaWithFallback<T>(params: {
       if (usingPlainCaption || !isTelegramHtmlParseError(err) || !params.plainCaption) {
         throw err;
       }
-      // Captions share the text-send contract: retain visible content after an
-      // HTML parse failure without disturbing the topic, quote, or keyboard.
       logVerbose(
         `telegram ${params.operation} caption HTML rejected; retrying as plain caption: ${formatErrorMessage(
           err,

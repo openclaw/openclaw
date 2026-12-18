@@ -25,9 +25,6 @@ export function updateRealtimeTalkConversation(
   const applied = applyRealtimeTalkTranscript(state, update);
   let next = applied;
   if (applied !== state) {
-    // Only a caption's first update records where it started in history. Delayed
-    // speech the provider orders before an existing caption shares that caption's
-    // earlier position, so a question never renders below its own answer.
     const known = new Set(state.entries.map((entry) => entry.id));
     const entries = applied.entries.slice();
     let following: RealtimeTalkConversationEntry | undefined;
@@ -76,8 +73,6 @@ function applyRealtimeTalkTranscript(
       isStreaming: !update.final,
       afterMessageId: previous?.afterMessageId,
     };
-    // Provider identities survive delayed ASR and overlapping responses. Text and
-    // wall-clock proximity cannot identify which utterance a final replaces.
     return orderRealtimeTalkConversation({
       ...state,
       entries: [...state.entries.filter((candidate) => candidate.id !== id), entry],
@@ -270,14 +265,6 @@ function mergeRealtimeTranscriptText(
     return incoming.trimStart();
   }
   if (role === "assistant") {
-    // Assistant transcripts are verbatim fragment streams: providers concatenate
-    // deltas into the exact transcript (OpenAI audio-transcript deltas, Google Live
-    // outputTranscription chunks). Never synthesize characters between fragments —
-    // the user-side ASR spacing heuristic would mangle "ChatGPT" into "Chat G PT"
-    // and "Version 1.2" into "Version 1. 2".
-    // Final shape differs by provider: OpenAI-style finals carry the full
-    // transcript (replace), Google Live finals carry only the last fragment
-    // (append). Replace only when incoming restates what already streamed.
     return isFinal &&
       (incoming.startsWith(existing) || looksLikeTranscriptReplacement(existing, incoming))
       ? incoming
@@ -308,16 +295,11 @@ function boundRealtimeConversationText(text: string): string {
   if (text.length <= MAX_CONVERSATION_ENTRY_CHARS) {
     return text;
   }
-  // Keep the opening context for late full-final replacement detection and
-  // the newest tail for the visible conversation. Reuse the original prefix
-  // so repeated streaming deltas do not move the truncation boundary.
   const markerIndex = text.indexOf(CONVERSATION_ENTRY_TRUNCATION_MARKER);
   const hasBoundedPrefix =
     markerIndex >= CONVERSATION_ENTRY_PREFIX_CHARS - 1 &&
     markerIndex <= CONVERSATION_ENTRY_PREFIX_CHARS;
   const prefixEnd = hasBoundedPrefix ? markerIndex : CONVERSATION_ENTRY_PREFIX_CHARS;
-  // A natural marker can follow malformed provider text ending in a lone high
-  // surrogate. Keep that code unit out of the retained truncation boundary.
   const prefix = sliceUtf16Safe(text, 0, prefixEnd).replace(/[\uD800-\uDBFF]$/, "");
   const tailChars =
     MAX_CONVERSATION_ENTRY_CHARS - prefix.length - CONVERSATION_ENTRY_TRUNCATION_MARKER.length;
@@ -362,7 +344,18 @@ function findTextOverlap(base: string, next: string): number {
   const max = Math.min(normalizedBase.length, normalizedNext.length);
   for (let length = max; length >= 3; length -= 1) {
     if (normalizedBase.endsWith(normalizedNext.slice(0, length))) {
-      return length;
+      let originalLength = 0;
+      let foldedLength = 0;
+      for (const character of next) {
+        originalLength += character.length;
+        foldedLength += character.toLowerCase().length;
+        if (foldedLength === length) {
+          return originalLength;
+        }
+        if (foldedLength > length) {
+          break;
+        }
+      }
     }
   }
   return 0;

@@ -73,7 +73,6 @@ export function readSubagentRunsInWorker(
   return { type: command.type, runs: new Map(rows.map((entry) => [entry.runId, entry])) };
 }
 
-/** The row owner's worker adapter commits FIFO-planned rows and terminal signals together. */
 export const subagentRegistryOperations = {
   "subagents.persistChanges": (
     input: SubagentRegistryWrite,
@@ -84,7 +83,10 @@ export const subagentRegistryOperations = {
     try {
       context.write((writer) => {
         requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: writeId });
-        writeSubagentRunValuesInDatabase(writer, values, deleteRunIds);
+        writeSubagentRunValuesInDatabase(writer, values, deleteRunIds, {
+          reason: input.removalReason ?? "owner_released",
+          terminalRows: input.terminalRows,
+        });
         const { notices } = recordSessionStateEventsInDatabase(writer.db, terminalEvents);
         for (const [eventIndex, event] of terminalEvents.entries()) {
           requestSessionEntryCurrentAdmission(event.sessionEntryCurrentSource, {

@@ -17,7 +17,6 @@ export function createDiagnosticsMetrics(
   meter: Meter,
   metricNamePrefix = DEFAULT_METRIC_NAME_PREFIX,
 ) {
-  // A preloaded SDK retains its meter and instruments across plugin service reloads.
   let meterBaselines = sessionRowSelectionBaselines.get(meter);
   if (!meterBaselines) {
     sessionRowSelectionBaselines.set(meter, (meterBaselines = new Map()));
@@ -124,6 +123,30 @@ export function createDiagnosticsMetrics(
     sessionsListRetainedBytesGauge: meter.createGauge(
       `${metricNamePrefix}sessions.list.retained_bytes`,
       { unit: "By", description: "Estimated memory retained by session-list views" },
+    ),
+    sessionProjectionOwnersGauge: meter.createGauge(
+      `${metricNamePrefix}session_projection_owners`,
+      { unit: "1", description: "Live resident session-row projections" },
+    ),
+    sessionProjectionRowsRetainedEntriesGauge: meter.createGauge(
+      `${metricNamePrefix}session_projection_rows_retained_entries`,
+      { unit: "1", description: "Resident entries in session-row projection maps" },
+    ),
+    sessionProjectionRowsRetainedBytesGauge: meter.createGauge(
+      `${metricNamePrefix}session_projection_rows_retained_bytes`,
+      {
+        unit: "By",
+        description:
+          "Bounded estimate of data reachable from resident session-row maps; excludes closure and native storage",
+      },
+    ),
+    sessionProjectionRowsEstimateTruncatedGauge: meter.createGauge(
+      `${metricNamePrefix}session_projection_rows_estimate_truncated`,
+      {
+        unit: "1",
+        description:
+          "Projections whose retained-data estimate reached a bound or unsupported value",
+      },
     ),
     sessionEventRowsRetainedEntriesGauge: meter.createGauge(
       `${metricNamePrefix}session_event_rows_retained_entries`,

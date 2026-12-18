@@ -344,7 +344,7 @@ describe("worker environment runtime upgrades", () => {
   it.each(["unchanged build", "same-version build"] as const)(
     "recovers published Gateway Stop state after restart with %s",
     async (change) => {
-      // v2026.9.6 placement-reclaim persists these shapes; current admission owns the schema.
+      await gitInit(testState.root);
       const releasedReceipt = {
         ...currentReceipt,
         ...support.BOOTSTRAP_RECEIPT,
@@ -391,7 +391,6 @@ describe("worker environment runtime upgrades", () => {
               }),
             ],
       );
-      // Recovery probes durable Git refs; own the workspace instead of discovering a parent.
       await gitInit(testState.root);
       const fixture = await createHarness(testState.stateDb, restarted.placements, {
         workspacePath: testState.root,

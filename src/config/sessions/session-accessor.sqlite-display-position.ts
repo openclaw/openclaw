@@ -30,7 +30,6 @@ export function readTranscriptDisplaySource(
     : undefined;
 }
 
-/** Enrich only selected rows, in their existing snapshot; anchor lookups never load payloads. */
 export function positionTranscriptDisplayEvents<
   T extends { event: TranscriptEvent; eventSeq: number },
 >(

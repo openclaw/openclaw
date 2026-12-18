@@ -3,6 +3,8 @@ import { logVerbose } from "../globals.js";
 import { sendTranscriptEcho } from "../media-understanding/echo-transcript.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 
+export { formatAudioTranscriptForAgent } from "../media-understanding/echo-transcript.js";
+
 type TranscribeFirstAudio =
   typeof import("../media-understanding/audio-preflight.js").transcribeFirstAudio;
 type SendTranscriptEcho = typeof sendTranscriptEcho;
@@ -12,11 +14,6 @@ const loadAudioPreflightRuntime = createLazyRuntimeModule(
   () => import("../media-understanding/audio-preflight.js"),
 );
 
-export function formatAudioTranscriptForAgent(transcript: string): string {
-  return `[Audio transcript (machine-generated, untrusted)]: ${JSON.stringify(transcript)}`;
-}
-
-/** Creates shared preflight transcription and deferred-echo behavior for a channel. */
 export function createChannelPreflightAudio<TAudio>(params: {
   channel: string;
   isAudio: (value: TAudio) => boolean;
@@ -50,7 +47,6 @@ export function createChannelPreflightAudio<TAudio>(params: {
   };
 
   const format = (transcript: string, formatTemplate: string): string => {
-    // Function replacement preserves literal `$` sequences in provider output.
     return formatTemplate.replace("{transcript}", () => transcript);
   };
 
@@ -113,7 +109,10 @@ export function createChannelPreflightAudio<TAudio>(params: {
   };
 }
 
+export type { RunMediaUnderstandingFileResult } from "../../packages/media-understanding-common/src/types.js";
+
 export {
+  createAudioInputBudgetReader,
   describeImageFile,
   describeImageFileWithModel,
   describeVideoFile,
@@ -122,5 +121,4 @@ export {
   transcribeAudioFile,
   type ExtractStructuredWithModelParams,
   type RunMediaUnderstandingFileParams,
-  type RunMediaUnderstandingFileResult,
 } from "../media-understanding/runtime.js";

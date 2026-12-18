@@ -360,6 +360,7 @@ function runProtectedShell(
     override = false,
     revoke = false,
     longPreview = false,
+    contributorFork = false,
     advanceMain = false,
     nonForwardMain = false,
     nonAncestralPublisher = false,
@@ -403,7 +404,6 @@ function runProtectedShell(
       merge_base_commit: { sha: nonAncestralPublisher ? baseSha : workflowSha },
       status: nonAncestralPublisher ? "diverged" : "ahead",
     },
-    // Exercise pipe backpressure during trailer parsing without changing authorization.
     mergePreview: "Reviewed fixture body".repeat(longPreview ? 16_384 : 1),
   };
   evidence.membership.role = role;
@@ -426,8 +426,8 @@ function runProtectedShell(
   writeFileSync(join(root, "input.json"), JSON.stringify(evidence));
   const gh = join(bin, "gh");
   const protectedGh = `#!${process.execPath}
-const fs = require("node:fs");
-const cp = require("node:child_process");
+import fs from "node:fs";
+import cp from "node:child_process";
 const args = process.argv.slice(2);
 fs.appendFileSync("calls.jsonl", JSON.stringify(args) + "\\n");
 const value = JSON.parse(fs.readFileSync("input.json", "utf8"));
@@ -457,10 +457,13 @@ const apiOut = (data) => out(args.includes("--jq")
   : data);
 const repo = {id:123,nameWithOwner:"openclaw/openclaw",url:"https://github.com/openclaw/openclaw"};
 const repoNodeId = "fixture-repo";
+const restRepo = {id:repo.id,node_id:repoNodeId,name:"openclaw",full_name:repo.nameWithOwner,html_url:repo.url,owner:{login:"openclaw"}};
+const headRepo = ${contributorFork} ? {...restRepo,id:456,node_id:"fixture-fork",full_name:"fixture-contributor/openclaw",
+  html_url:"https://github.com/fixture-contributor/openclaw",owner:{login:"fixture-contributor"},fork:true} : restRepo;
 const pr = {id:"fixture-pr",number:131091,url:repo.url+"/pull/131091",state:"OPEN",isDraft:false,
   headRefOid:value.headSha,headRefName:"topic",baseRefName:"main",baseRefOid:value.currentMainSha,
-  headRepository:{name:"openclaw",nameWithOwner:repo.nameWithOwner,url:repo.url},headRepositoryOwner:{login:"openclaw"},
-  isCrossRepository:false,mergeable:"MERGEABLE",mergeStateStatus:"BLOCKED",mergeCommit:null,
+  headRepository:{id:headRepo.node_id,name:headRepo.name,nameWithOwner:headRepo.full_name,url:headRepo.html_url},headRepositoryOwner:headRepo.owner,
+  isCrossRepository:headRepo.id !== restRepo.id,mergeable:"MERGEABLE",mergeStateStatus:"BLOCKED",mergeCommit:null,
   autoMergeRequest:null,isInMergeQueue:false,isMergeQueueEnabled:false};
 if (args.some(arg => /\\{(?:owner|repo)\\}/u.test(arg))) fail("unresolved repository placeholder");
 const repositoryLocatorRequest = JSON.stringify(args) === JSON.stringify(["api", "--hostname", "github.com", "repos/openclaw/openclaw"]);
@@ -511,11 +514,11 @@ else if (endpoint === "graphql" && args.some(arg => arg.includes("repository(own
   }
   const prefix = "repos/openclaw/openclaw/";
   if (endpoint === "repos/openclaw/openclaw") {
-    apiOut({id:repo.id,node_id:repoNodeId,full_name:repo.nameWithOwner,html_url:repo.url});
+    apiOut(restRepo);
   }
-  else if (endpoint === prefix + "pulls/131091") apiOut({...value.pullRequest,html_url:pr.url,
-    base:{...value.pullRequest.base,repo:{id:repo.id,node_id:repoNodeId,html_url:repo.url,...value.pullRequest.base.repo}},
-    head:{...value.pullRequest.head,ref:pr.headRefName,repo:{id:repo.id,name:"openclaw",html_url:repo.url,owner:{login:"openclaw"},...value.pullRequest.head.repo}}});
+  else if (endpoint === prefix + "pulls/131091") apiOut({...value.pullRequest,node_id:pr.id,html_url:pr.url,
+    base:{...value.pullRequest.base,repo:restRepo},
+    head:{...value.pullRequest.head,ref:pr.headRefName,repo:headRepo}});
   else if (endpoint === prefix + "commits?sha=" + value.headSha + "&per_page=1") out([{sha:value.headSha,commit:{author:{name:"Fixture Contributor",email:"fixture@example.com"}},author:{login:"fixture-contributor",type:"User"}}]);
   else if (endpoint === prefix + "commits/" + value.headSha + "/check-runs?filter=latest&per_page=100") out(value.checkRuns.check_runs.map(check => ({check_runs:[check]})));
   else if (endpoint === prefix + "actions/workflows/pr-crabbox-gate-publisher.yml/runs") out({workflow_runs:value.dispatched ? [{...value.publisherRun,html_url:repo.url+"/actions/runs/8001",display_title:"PR Crabbox gate #131091 / "+value.headSha}] : []});
@@ -554,8 +557,6 @@ else if (endpoint === "graphql" && args.some(arg => arg.includes("repository(own
   writeFileSync(selected, protectedGh);
   chmodSync(gh, 0o755);
   chmodSync(selected, 0o755);
-  // Keep all network-capable executables task-local, including explicit gh selection.
-  // Node only substitutes the unrelated CI wait; both authorization verifiers run unchanged.
   for (const [name, body] of Object.entries({
     node: `case "$1" in */watch-pr-ci.mjs) exit 0;; esac\nexec '${process.execPath}' "$@"`,
     git: `if [ "$1" = -C ]; then shift 2; fi
@@ -566,7 +567,8 @@ else if (endpoint === "graphql" && args.some(arg => arg.includes("repository(own
         *'${advancedMainSha}'*|*--batch-check*) exec '${process.execPath}' '${selected}' fixture-git "$@";;
         *) exit 0;;
       esac;;
-      merge-base) exit 0;;
+      --version|merge-base) exit 0;;
+      check-ref-format) command -p git "$@";;
       config) [ "$*" = 'config --bool remote.origin.promisor' ] && exit 1; exit 19;;
       remote) [ "$2 $3" = 'get-url origin' ] || exit 19; echo 'https://github.com/openclaw/openclaw.git';;
       merge-tree) echo candidate-tree;;
@@ -744,8 +746,6 @@ describe("Crabbox protected gh request producers", () => {
   });
 });
 
-// Replace local preparation and Git persistence only. merge_run, merge_verify,
-// live identity/membership reads, bypass validation and the merge request remain real.
 const mergeAuthorizationCommand = `
 enter_worktree() { PR_MAIN_SHA=${mainSha}; }
 refresh_main_snapshot() { PR_MAIN_SHA=${mainSha}; }
@@ -850,7 +850,6 @@ finalize_remote_crabbox_aws_gate 131091 ${headSha}`,
           result.calls.indexOf(memberships[1]!),
         );
         expect(result.intent).toMatchObject({ route: "admin", head: headSha, accepted: true });
-        // The fake accepts the request without claiming a real merge receipt.
         expect(output).toContain("prior dispatch unresolved");
       } else {
         expect(output).toContain("maintainer is not an active openclaw organization admin");
@@ -861,6 +860,14 @@ finalize_remote_crabbox_aws_gate 131091 ${headSha}`,
       }
     },
   );
+
+  it("refuses Crabbox admin merge for a contributor fork with otherwise valid broker evidence", () => {
+    const result = runProtectedShell(mergeAuthorizationCommand, { contributorFork: true });
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.stderr).toContain("does not bind the expected broker proof");
+    expect(result.intent).toBeUndefined();
+    expect(result.calls.filter((args) => args[0] === "pr" && args[1] === "merge")).toEqual([]);
+  });
 
   it.each([
     { requalification: "materialization", revokeDuringRequalification: false },

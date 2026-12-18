@@ -1,4 +1,3 @@
-// Shared real Gateway metadata/cache fixture; startup joins owned audit maintenance.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -21,7 +20,6 @@ import type { GatewayServer, GatewayServerOptions } from "./server-public.js";
 import { startGatewayServerCore } from "./server-start.js";
 import { KERNEL_TEST_ENV } from "./test-helpers.env.js";
 import { reserveGatewayTestListener } from "./test-helpers.listener.js";
-// Keep cold source transformation of mandatory startup code outside behavior-test deadlines.
 import "./server-reload-managed.js";
 
 export async function createGatewayMetadataCloseFixture(label: string) {
@@ -96,7 +94,6 @@ export async function createGatewayMetadataCloseFixture(label: string) {
     .spyOn(health, "createGatewayEventLoopHealthMonitor")
     .mockImplementation((...args) => {
       const monitor = createHealthMonitor(...args);
-      // Real CPU sampling can arm timeouts after callers install a controlled clock.
       monitor.stop();
       return monitor;
     });
@@ -129,7 +126,6 @@ export async function createGatewayMetadataCloseFixture(label: string) {
     async start(port: number, options?: GatewayServerOptions) {
       let listener = reservedListeners.get(port);
       assert(listener, "Reserve the Gateway listener before starting it");
-      // Explicit same-endpoint restarts bind anew after the prior Gateway closes.
       if (!listener.listener.listening) {
         await reservePort(port);
         listener = reservedListeners.get(port)!;
@@ -170,8 +166,6 @@ export async function createGatewayMetadataCloseFixture(label: string) {
         factory.mockRestore();
       }
       await server.startupSettled;
-      // Initial audit pruning admits a worker and arms its idle timer. Finish
-      // that real-clock setup before callers install a controlled test clock.
       await Promise.all(auditReadiness);
       return server;
     },

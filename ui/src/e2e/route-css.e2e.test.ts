@@ -56,7 +56,7 @@ suite.define(() => {
         },
       });
 
-      await openRoute("cron", page.locator(".cron-page"));
+      await openRoute("cron", page.locator(".cron-overview-empty"));
 
       const [padding, listGap, listFontSize, ...cronStyles] = await probeStyles(
         page,
@@ -134,11 +134,9 @@ suite.define(() => {
           firstColumnWidth: dimension.getBoundingClientRect().width,
           gaps: adjacent.map(
             ([before, after]) =>
-              element(after).getBoundingClientRect().top -
-              element(before).getBoundingClientRect().bottom,
-          ),
-          margins: adjacent.map(
-            ([, after]) => Number.parseFloat(getComputedStyle(element(after)).marginTop) / fontSize,
+              (element(after).getBoundingClientRect().top -
+                element(before).getBoundingClientRect().bottom) /
+              fontSize,
           ),
         };
         probe.remove();
@@ -147,10 +145,7 @@ suite.define(() => {
       expect(chatMarkdownStyles.lines).toEqual([1, 1]);
       expect(chatMarkdownStyles.firstColumnWidth).toBeGreaterThanOrEqual(128);
       for (const gap of chatMarkdownStyles.gaps) {
-        expect(gap).toBeGreaterThan(0);
-      }
-      for (const margin of chatMarkdownStyles.margins) {
-        expect(margin).toBeCloseTo(1, 2);
+        expect(gap).toBeCloseTo(1, 2);
       }
     });
   });

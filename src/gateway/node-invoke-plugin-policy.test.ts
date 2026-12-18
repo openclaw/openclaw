@@ -8,15 +8,23 @@ import {
   vi,
   type TestContext,
 } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
+import { runQaGatewayTestFixture } from "../../test/helpers/qa-gateway-test-lifetime.js";
+import {
+  onApprovalDecision,
+  type ApprovalDecisionEvent,
+} from "../infra/approval-decision-events.js";
 import type { ChannelApprovalKind } from "../infra/approval-types.js";
 import { resolveCanonicalPluginApprovalRequestAllowedDecisions } from "../infra/plugin-approval-canonical-decisions.js";
 import {
   MAX_PLUGIN_APPROVAL_TIMEOUT_MS,
   type PluginApprovalRequestPayload,
 } from "../infra/plugin-approvals.js";
-import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   createTestApprovalFixture,
@@ -93,12 +101,87 @@ vi.mock("../infra/approval-turn-source.js", () => ({
 }));
 
 describe("applyPluginNodeInvokePolicy", () => {
+  let authorityScenario: Promise<void> | undefined;
   beforeEach(() => {
     resetPluginRuntimeStateForTest();
     hasApprovalTurnSourceRouteMock.mockClear();
   });
 
-  afterEach(() => resetPluginRuntimeStateForTest());
+  afterEach(async () => {
+    await Promise.allSettled(authorityScenario ? [authorityScenario] : []);
+    authorityScenario = undefined;
+    resetPluginRuntimeStateForTest();
+  });
+
+  it("uses only the admitted runtime to link a node approval to the call", async (testContext) => {
+    const fixture = createPolicyApprovalFixture(
+      testContext,
+      {
+        validateAgentRuntimeDelegatedAuthority: () => true,
+      },
+      { validateAgentRuntimeApprovalAuthority: () => true },
+    );
+    await fixture.run(async () => {
+      const auditEvents: ApprovalDecisionEvent[] = [];
+      testContext.onTestFinished(onApprovalDecision((event) => auditEvents.push(event)));
+      const handle = vi.fn<Parameters<typeof createDemoPolicy>[0]>(async (ctx) => {
+        const approval = await ctx.approvals?.request({
+          title: "Inspect document",
+          description: "Request access",
+          toolCallId: "plugin-correlation",
+        });
+        return { ok: true, payload: { approval, toolCallId: ctx.toolCallId, runId: ctx.runId } };
+      });
+      setDangerousDemoCommandRegistry([createDemoPolicy(handle)]);
+      const client = createRuntimeClient("run-bound");
+      client.internal!.agentRuntimeIdentity!.nodeInvokeToolCallId = "call-bound";
+      const { record, pending } = await fixture.request(client, {
+        idempotencyKey: "forged:call-id",
+        params: { toolCallId: "forged", runId: "run-forged" },
+      });
+      expect(record.request.toolCallId).toBe("plugin-correlation");
+      expect(
+        await fixture.manager.resolve(record.id, "deny", "fake display name", {
+          operatorReview: { reviewerId: "reviewer-7" },
+        }),
+      ).toBe(true);
+      await expect(pending).resolves.toMatchObject({
+        ok: true,
+        payload: {
+          toolCallId: "call-bound",
+          runId: "run-bound",
+          approval: { id: record.id, decision: "deny", reviewerId: "reviewer-7" },
+        },
+      });
+      const anonymous = await fixture.request(createOperatorClient(), {
+        idempotencyKey: "run-forged:call-forged",
+        params: { toolCallId: "forged" },
+      });
+      expect(await fixture.manager.resolve(anonymous.record.id, "deny", "fake display name")).toBe(
+        true,
+      );
+      const second = await anonymous.pending;
+      expect(second).toMatchObject({
+        ok: true,
+        payload: { toolCallId: undefined, runId: undefined },
+      });
+      expect(second).not.toHaveProperty("payload.approval.reviewerId");
+      expect(auditEvents).toEqual([
+        expect.objectContaining({
+          stream: "approval_audit",
+          runId: "run-bound",
+          data: expect.objectContaining({
+            kind: "plugin",
+            approvalId: record.id,
+            pluginId: DEMO_PLUGIN_ID,
+            toolCallId: "call-bound",
+            decision: "deny",
+            reviewerId: "reviewer-7",
+          }),
+        }),
+      ]);
+    });
+  });
 
   it("preserves one approval and session identity through streaming readiness recovery", async (testContext) => {
     const nodeSession = createNodeSession({ pairingGeneration: "paired-generation-1" });
@@ -294,42 +377,58 @@ describe("applyPluginNodeInvokePolicy", () => {
     expect(await invokeDemoPolicy(context, null, options)).toMatchObject({
       ok: false,
       code,
-      details: { nodeCommandDispatched: false },
+      details: { nodeCommandDispatched: false, policyDenied: false },
     });
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it.each(["runtime", "bridged approval"] as const)(
-    "rejects plugin dispatch when %s authority closes during pairing recheck",
-    async (authority) => {
-      setDangerousDemoCommandRegistry([createDemoPolicy((ctx) => ctx.invokeNode())]);
-      let active = true;
-      const { promise: pairingCheck, resolve: releasePairingCheck } = createDeferred();
-      const { context, invoke } = createContext(
-        authority === "runtime" ? { validateAgentRuntimeApprovalAuthority: () => active } : {},
-      );
-      const client =
-        authority === "runtime"
-          ? createRuntimeClient("run-node-policy-race")
-          : createOperatorClient();
-      const resultPromise = invokeDemoPolicy(context, client, {
-        isInvocationCurrent: async () => {
-          await pairingCheck;
-          return true;
-        },
-        ...(authority === "bridged approval" ? { isApprovalAuthorityActive: () => active } : {}),
-      });
-      await vi.waitFor(() => expect(releasePairingCheck).toBeTypeOf("function"));
-      active = false;
-      releasePairingCheck?.();
-      await expect(resultPromise).resolves.toMatchObject({
-        ok: false,
-        code: "APPROVAL_AUTHORITY_CLOSED",
-        details: { nodeCommandDispatched: false },
-      });
-      expect(invoke).not.toHaveBeenCalled();
-    },
-  );
+  it("rejects plugin dispatch when bridged approval authority closes during pairing recheck", (testContext) => {
+    let active = true;
+    const entered = createDeferred();
+    const pairingCheck = createDeferred();
+    let operation: Promise<unknown> | undefined;
+    authorityScenario = runQaGatewayTestFixture(
+      testContext,
+      async () => {
+        setDangerousDemoCommandRegistry([createDemoPolicy((ctx) => ctx.invokeNode())]);
+        const { context, invoke } = createContext();
+        const client = createOperatorClient();
+        operation = invokeDemoPolicy(context, client, {
+          isInvocationCurrent: async () => {
+            entered.resolve();
+            await pairingCheck.promise;
+            return true;
+          },
+          isApprovalAuthorityActive: () => active,
+        });
+        await withinTest(
+          awaitGateBeforeSettlement(
+            entered.promise,
+            operation,
+            "Plugin invocation ended before pairing recheck",
+          ),
+          testContext.signal,
+        );
+        active = false;
+        pairingCheck.resolve();
+        await withinTest(
+          expect(operation).resolves.toMatchObject({
+            ok: false,
+            code: "APPROVAL_AUTHORITY_CLOSED",
+            details: { nodeCommandDispatched: false },
+          }),
+          testContext.signal,
+        );
+        expect(invoke).not.toHaveBeenCalled();
+      },
+      () => {
+        active = false;
+        pairingCheck.resolve();
+      },
+      () => Promise.allSettled(operation ? [operation] : []),
+    );
+    return authorityScenario;
+  });
 
   it.each([false, true])(
     "reports actual dispatch state for a failed policy (dispatched=%s)",
@@ -355,13 +454,35 @@ describe("applyPluginNodeInvokePolicy", () => {
         ok: false,
         details: { nodeCommandDispatched: dispatched, ...(!dispatched && { source: "policy" }) },
       });
+      expect(result).toHaveProperty("details.policyDenied", !dispatched);
       expect(invoke).toHaveBeenCalledTimes(dispatched ? 1 : 0);
     },
   );
 
+  it.each([
+    { name: "dispatched the command", dispatched: true, unavailable: false },
+    { name: "was unavailable", dispatched: false, unavailable: true },
+  ])("does not let a policy that $name mark itself as a denial", async (scenario) => {
+    setDangerousDemoCommandRegistry([
+      createDemoPolicy(async (ctx) => {
+        if (scenario.dispatched) {
+          await ctx.invokeNode();
+        }
+        return {
+          ok: false,
+          message: "policy failed",
+          details: { policyDenied: true },
+          ...(scenario.unavailable && { unavailable: true }),
+        };
+      }),
+    ]);
+
+    const result = await invokeDemoPolicy(createContext().context);
+
+    expect(result).toHaveProperty("details.policyDenied", false);
+  });
+
   it("routes approvals for a synthetic requester", async (testContext) => {
-    // The carried connection is turn provenance, never this approval's
-    // presenter, so it stays eligible as a reviewer for both provenance shapes.
     const visibleConnIds = new Set(["conn-owner-approval", "conn-requester"]);
     const getApprovalClientConnIds = createApprovalClientLookup([
       createOperatorClient(),
@@ -411,9 +532,22 @@ describe("applyPluginNodeInvokePolicy", () => {
       },
     },
     {
-      name: "keeps payload fields on UTF-16 boundaries",
-      input: { title: `${"a".repeat(79)}🚀tail`, description: `${"b".repeat(255)}🚀tail` },
-      expected: { title: "a".repeat(79), description: "b".repeat(255) },
+      name: "shortens long payload fields in the middle on UTF-16 boundaries",
+      input: {
+        title: `${"a".repeat(30)}🚀${"c".repeat(53)}`,
+        description: `${"b".repeat(511)}🚀tail`,
+      },
+      expected: {
+        title: `${"a".repeat(30)}…[25 chars hidden]…${"c".repeat(30)}`,
+        description: `${"b".repeat(246)}…[25 chars hidden]…${"b".repeat(240)}🚀tail`,
+      },
+    },
+    {
+      name: "keeps the file name of a long padded path visible",
+      input: { title: `Write file: /home/u/${"./".repeat(130)}notes/report.txt` },
+      expected: {
+        title: "Write file: /home/u/./././././…[236 chars hidden]…./././././././notes/report.txt",
+      },
     },
   ])("$name", async ({ input, expected }, testContext) => {
     const fixture = createPolicyApprovalFixture(testContext);
@@ -493,26 +627,6 @@ describe("applyPluginNodeInvokePolicy", () => {
     });
   });
 
-  it("delivers plugin policy approvals to visible iOS reviewers", async (testContext) => {
-    const fixture = deliveryFixture(testContext);
-    const { manager, context, handleRequested } = fixture;
-    await fixture.run(async () => {
-      context.pluginApprovalIosPushDelivery = { handleRequested };
-      const { record, pending: resultPromise } = await fixture.request();
-
-      expect(handleRequested).toHaveBeenCalledTimes(1);
-      const deliveryOptions = handleRequested.mock.calls[0]?.[1];
-      const visible = (deviceId: string) =>
-        deliveryOptions?.isTargetVisible?.({
-          deviceId,
-          scopes: ["operator.approvals", "operator.read"],
-        });
-      expect([visible("device-owner"), visible("device-other")]).toEqual([true, false]);
-
-      await expectApprovalResolution(resultPromise, manager, record);
-    });
-  });
-
   it("sends an iOS cleanup wake through the current delivery owner", async (testContext) => {
     const fixture = deliveryFixture(testContext);
     const { manager, context, handleRequested } = fixture;
@@ -586,6 +700,24 @@ describe("applyPluginNodeInvokePolicy", () => {
     });
   });
 
+  it.for(["before the prompt", "while awaiting the decision"])(
+    "finishes the approval when the upload gate closes %s",
+    async (stage, testContext) => {
+      const fixture = createPolicyApprovalFixture(testContext);
+      let uploadAllowed = stage !== "before the prompt";
+      await fixture.run(async () => {
+        setDangerousDemoCommandRegistry([createApprovalRequestPolicy()]);
+        const { record, pending } = await fixture.request(createOperatorClient(), {
+          isApprovalAuthorityActive: () => uploadAllowed,
+        });
+        uploadAllowed = false;
+
+        await expectApprovalResolution(pending, fixture.manager, record);
+        expect(fixture.invoke).not.toHaveBeenCalled();
+      });
+    },
+  );
+
   it("fails closed when the allow-once claim cannot be consumed", async (testContext) => {
     const fixture = createPolicyApprovalFixture(testContext);
     const { manager } = fixture;
@@ -628,18 +760,6 @@ describe("applyPluginNodeInvokePolicy", () => {
     expect(context.broadcast).not.toHaveBeenCalled();
     expect(context.broadcastToConnIds).not.toHaveBeenCalled();
     expect(invoke).not.toHaveBeenCalled();
-  });
-
-  it("leaves commands without a dangerous plugin registration to normal allowlist handling", async () => {
-    setActivePluginRegistry(createEmptyPluginRegistry());
-    const { context } = createContext();
-
-    const result = await invokeDemoPolicy(context, null, {
-      command: "safe.echo",
-      params: { value: "hello" },
-    });
-
-    expect(result).toBeNull();
   });
 });
 

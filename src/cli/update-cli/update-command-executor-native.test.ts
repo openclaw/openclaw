@@ -89,8 +89,6 @@ it("nested native child retains a settled spawner until its descendant finishes"
       if (spawner.kind !== "current") {
         throw new Error("Missing admitted spawner");
       }
-      // Simulate a settled intermediate without killing either real child.
-      // Its live descendant must still block release of the spawner row.
       using spies = new DisposableStack();
       const isDead = pidAlive.isPidDefinitelyDead;
       const isTreeAlive = processTree.isChildProcessTreeAlive;
@@ -120,8 +118,6 @@ it("nested native child retains a settled spawner until its descendant finishes"
   expect(createManagedHandoffLeaseStore().read(root).kind).toBe("absent");
 });
 
-// Compose real root -> spawner -> registered receiver -> native/config writers.
-// Only database LOCATION and scheduling barriers are fixtures, never authority.
 it
   .skipIf(process.platform === "win32")
   .for([
@@ -233,8 +229,6 @@ it
       const fence = await executor.enter(root);
       return withUpdateCommandExecutorChild(fence, target, async (grant, beforeInput) => {
         if (fault === "spawner-killed") {
-          // Bypass the transport's stronger whole-tree teardown only in this
-          // fixture, so the genuine receiver can survive its dead spawner.
           const child = spawn(
             process.execPath,
             [...sourceImportArgs, "--input-type=module", "-e", spawner],
@@ -246,7 +240,7 @@ it
             nativeOutput += String(chunk);
           });
           const exited = once(child, "exit");
-          void exited.catch(() => {}); // Binding may fail before the exit join.
+          void exited.catch(() => {});
           child.once("exit", () => spawnerExited.resolve());
           await once(child, "spawn");
           try {
@@ -277,7 +271,6 @@ it
         );
       });
     });
-    // A killed intermediate may settle before the retained receiver: join below.
     const outcome = work.then(
       (value) => ({ value }),
       (error: unknown) => ({ error }),
@@ -314,7 +307,6 @@ it
         revoke(root);
         fs.writeFileSync(file("publish"), "go");
       }
-      // The killed spawner intentionally settles before the surviving receiver reports results.
       await withinTest(
         fault === "spawner-killed"
           ? receipts.channel.waitFor(file("done"), "ready")
@@ -355,8 +347,6 @@ it
         if (!("value" in settled)) {
           throw settled.error;
         }
-        // A zero-exit root may still need graceful cleanup of its source-loader
-        // helpers. Require joined extinction, not one platform's cleanup label.
         expect(["normal", "cooperative"]).toContain(settled.value.cleanup);
         expect(processTree.isChildProcessTreeAlive({ pid: grant.spawner.executor.pid })).toBe(
           false,
@@ -364,7 +354,6 @@ it
         expect(pidAlive.isPidDefinitelyDead(leaf!)).toBe(true);
         expect(store.read(root)).toEqual({ kind: "absent" });
         expect(store.read(target)).toEqual({ kind: "absent" });
-        // Recovery uses a fresh original owner after all native work joined.
         await withUpdateCommandExecutor(randomUUID(), async (executor) =>
           (await executor.enter(root)).assertCurrent(),
         );

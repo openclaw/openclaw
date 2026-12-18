@@ -10,6 +10,7 @@ import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createReplyOperation, type ReplyOperation } from "../../sessions/session-controller.js";
+import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import type { ReplyPayload } from "../types.js";
 import { withAgentTurnCompletion } from "./agent-runner-completion.js";
@@ -21,7 +22,7 @@ import type {
 import { accountAgentTurn, accountFollowupTurn } from "./agent-runner-result-accounting.js";
 import type { FinalizeReplyAgentRunInput } from "./agent-runner-result.types.js";
 import { deliverFollowupDecision, resolveFollowupDeliveryDecision } from "./followup-delivery.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { createReplySessionEntryHandle } from "./session-entry-handle.js";
 import {
   createMockFollowupRun,
@@ -177,6 +178,7 @@ export async function createAgentAccountingPersistenceFixture({
   });
   const sessionStore = { [sessionKey]: entry };
   const replyOperation = createReplyOperation({
+    target: captureSessionTarget({ storeScope: storePath, sessionKey, incarnation: sessionId }),
     sessionId: entry.sessionId,
     sessionKey,
     resetTriggered: false,
@@ -358,12 +360,12 @@ export function observeCompletionCommands(
     afterRead?: () => void | Promise<void>;
   } = {},
 ) {
-  const capture = agentExecution.captureOpenClawAgentDatabaseExecution;
+  const capture = agentExecution.captureOpenClawAgentDatabaseExecutionAsync;
   const commands: string[] = [];
   const execution = vi
-    .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecution")
-    .mockImplementation((...args) => {
-      const owner = capture(...args);
+    .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecutionAsync")
+    .mockImplementation(async (...args) => {
+      const owner = await capture(...args);
       return {
         ...owner,
         get fileIdentity() {
@@ -379,7 +381,6 @@ export function observeCompletionCommands(
                   const result = worker.execute(command, commandOptions);
                   const lostReplyError = options.lostReplyError;
                   if (lostReplyError && command.type !== "session.actor.read") {
-                    // Lose only the response after the real worker has completed its write.
                     return result.then(() => {
                       throw lostReplyError;
                     });

@@ -8,7 +8,7 @@ import { Menu, type MenuHandle, type MenuItem } from "./solid/menu.tsx";
 
 registerEnglishCatalog(registerSessionNavigationEnglish);
 
-type CatalogSessionMenuAction = "viewer" | "import" | "terminal" | "delete";
+type CatalogSessionMenuAction = "viewer" | "original" | "import" | "terminal" | "delete";
 type Props = {
   x: number;
   y: number;
@@ -17,11 +17,13 @@ type Props = {
   terminalDisabled: boolean;
   canDelete: boolean;
   canImport: boolean;
+  canOpenOriginal?: boolean;
   onAction: (action: CatalogSessionMenuAction) => void;
   onClose: () => void;
 };
 const actions: readonly [CatalogSessionMenuAction, string, IconName][] = [
   ["viewer", "chat.catalog.openInOpenClaw", "messageSquare"],
+  ["original", "chat.catalog.openOriginal", "externalLink"],
   ["import", "chat.catalog.importToOpenClaw", "download"],
   ["terminal", "chat.catalog.openInTerminal", "terminal"],
   ["delete", "chat.catalog.deleteSession", "trash"],
@@ -34,23 +36,41 @@ export const CatalogSessionMenu = defineSolidBridge<Props>(
     const id = createUniqueId();
     onSettled(() => () => menus.delete(host));
     const label = () => t("chat.catalog.sessionMenu");
-    // Queued menu selections must reuse JSX descriptors created under this owner.
     const items = createMemo<MenuItem[]>(() =>
       actions
         .filter(([action]) =>
-          action === "import" ? props.canImport : action === "delete" ? props.canDelete : true,
+          action === "original"
+            ? props.canOpenOriginal !== undefined
+            : action === "import"
+              ? props.canImport
+              : action === "delete"
+                ? props.canDelete
+                : true,
         )
         .map(([action, key, icon]) => ({
           id: action,
           label: t(key),
-          class: ["session-menu__item", { "session-menu__item--destructive": action === "delete" }],
+          class: [
+            "session-menu__item",
+            {
+              "session-menu__item--destructive": action === "delete",
+            },
+          ],
           variant: action === "delete" ? "danger" : undefined,
-          disabled: action === "terminal" && props.terminalDisabled,
+          disabled:
+            (action === "terminal" && props.terminalDisabled) ||
+            (action === "original" && !props.canOpenOriginal),
           attributes: {
+            "aria-describedby":
+              action === "original" && !props.canOpenOriginal
+                ? `${id}-original-unavailable`
+                : undefined,
             title:
               action === "terminal" && props.terminalDisabled
                 ? t("chat.catalog.terminalUnavailable")
-                : undefined,
+                : action === "original" && !props.canOpenOriginal
+                  ? t("chat.catalog.originalUnavailable")
+                  : undefined,
           },
           icon: (
             <span class="session-menu__icon" aria-hidden="true">
@@ -78,7 +98,6 @@ export const CatalogSessionMenu = defineSolidBridge<Props>(
         onSelect={(item) => {
           const action = actions.find(([value]) => value === item.id)?.[0];
           if (action) {
-            // Capture the action before closing clears the caller's menu snapshot.
             props.onAction(action);
             if (!host.isConnected) {
               props.onClose();
@@ -96,11 +115,20 @@ export const CatalogSessionMenu = defineSolidBridge<Props>(
             8,
             Math.min(
               props.y,
-              window.innerHeight - 148 - (props.canDelete ? 40 : 0) - (props.canImport ? 40 : 0),
+              window.innerHeight -
+                148 -
+                (props.canDelete ? 40 : 0) -
+                (props.canImport ? 40 : 0) -
+                (props.canOpenOriginal !== undefined ? 40 : 0),
             ),
           ),
         })}
       >
+        <Show when={props.canOpenOriginal === false}>
+          <div class="session-menu__info" id={`${id}-original-unavailable`}>
+            {t("chat.catalog.originalUnavailable")}
+          </div>
+        </Show>
         <Show when={props.lastActive}>
           <div class="session-menu__info">
             {t("sessionsView.lastActive", { time: props.lastActive })}
@@ -123,6 +151,7 @@ export const CatalogSessionMenu = defineSolidBridge<Props>(
       terminalDisabled: { default: false, attribute: false },
       canDelete: { default: false, attribute: false },
       canImport: { default: false, attribute: false },
+      canOpenOriginal: { default: undefined, attribute: false },
       onAction: { default: () => {}, attribute: false },
       onClose: { default: () => {}, attribute: false },
     },

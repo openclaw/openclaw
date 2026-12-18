@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   missing: [] as string[],
   external: new Set<string>(),
 }));
-const plugin = (id: string, accountId = "default", label = id) => ({
+const plugin = (id: string, accountId: string, label: string) => ({
   id,
   meta: { label },
   config: { listAccountIds: () => [accountId], defaultAccountId: () => accountId },
@@ -22,12 +22,12 @@ const discordPlugin = {
 };
 const discordConfig = { channels: { discord: { enabled: true } } };
 const unavailable = "configured_unavailable";
-const socket = (botToken = "", fields: Record<string, unknown> = {}) => ({
+const socket = (botToken: string, fields: Record<string, unknown> = {}) => ({
   botToken,
   appToken: "",
   ...fields,
 });
-const http = (botToken = "", fields: Record<string, unknown> = {}) => ({
+const http = (botToken: string, fields: Record<string, unknown>) => ({
   mode: "http",
   botToken,
   signingSecret: "",
@@ -54,7 +54,7 @@ function inspect(account: Record<string, unknown>) {
 }
 async function summarize(
   account: Record<string, unknown>,
-  snapshot: Partial<ChannelAccountSnapshot> = {},
+  snapshot: Partial<ChannelAccountSnapshot>,
   showSecrets = false,
 ) {
   mocks.plugins.mockReturnValue([plugin("mattermost", "primary", "Mattermost")]);
@@ -67,7 +67,7 @@ vi.mock("../../channels/account-inspection.js", () => ({
 }));
 // mock-isolation: Supply the selected channel owners without loading installed plugins.
 vi.mock("../../channels/plugins/read-only.js", () => ({
-  resolveReadOnlyChannelPluginsForConfig: (...args: unknown[]) => ({
+  resolveReadOnlyChannelPluginsForConfigAsync: async (...args: unknown[]) => ({
     plugins: mocks.plugins(...args),
     manifestRecords: [],
     configuredChannelIds: [],

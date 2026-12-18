@@ -1,5 +1,4 @@
 import { ApplicationCommandOptionType } from "discord-api-types/v10";
-import { loadPreparedModelCatalog, resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveDirectStatusReplyForSession } from "openclaw/plugin-sdk/command-status-runtime";
 import { ensureConfiguredBindingRouteReady } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { buildPairingReply } from "openclaw/plugin-sdk/conversation-runtime";
@@ -7,6 +6,7 @@ import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime
 import {
   buildCommandTextFromArgs,
   findCommandByNativeName,
+  loadCommandArgMenuModelCatalog,
   parseCommandArgs,
   resolveCommandArgMenuAsync,
   serializeCommandArgs,
@@ -15,7 +15,10 @@ import {
   type CommandArgs,
   type NativeCommandSpec,
 } from "openclaw/plugin-sdk/native-command-registry";
-import type { PluginCommandNativeCandidate } from "openclaw/plugin-sdk/plugin-command-runtime";
+import {
+  pluginCommandResultContinuesAgent,
+  type PluginCommandNativeCandidate,
+} from "openclaw/plugin-sdk/plugin-command-runtime";
 import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
@@ -34,7 +37,7 @@ import {
   resolveDiscordGuildNativeCommandAuthorized,
   resolveDiscordNativeAutocompleteAuthorized,
   resolveDiscordNativeCommandAccessContext,
-  createDiscordNativeCommandAuthority,
+  resolveDiscordNativeCommandAccess,
   resolveDiscordNativeGroupDmAccess,
   resolveDiscordNativePolicyReader,
 } from "./native-command-auth.js";
@@ -410,19 +413,18 @@ async function dispatchDiscordCommandInteraction(
   if (policy?.isCurrent() === false) {
     return reject("Access policy changed. Try this interaction again.", true);
   }
-  const authority = await createDiscordNativeCommandAuthority({
+  const authority = resolveDiscordNativeCommandAccess({
     cfg,
     ctx: ctxPayload,
     commandAuthorized,
     sender,
     allowNameMatching: channelAccess.allowNameMatching,
-    isPolicyCurrent: policy?.isCurrent,
     accountId,
     guildId: interaction.guild?.id,
     commandName,
     pluginCommand: params.pluginCommandDispatch.kind === "plugin",
   });
-  if (!authority.isAllowed()) {
+  if (!authority.allowed) {
     return reject("You are not authorized to use this command.", true);
   }
 
@@ -431,13 +433,8 @@ async function dispatchDiscordCommandInteraction(
       ? await ensureConfiguredBindingRouteReady({
           cfg,
           bindingResolution: routeState.configuredBinding,
-          assertActive: authority.assertActive,
         })
       : null;
-
-  if (!authority.isAllowed()) {
-    return reject("You are not authorized to use this command.", true);
-  }
 
   const isGuild = Boolean(interaction.guild);
   const channelId = rawChannelId || "unknown";
@@ -456,21 +453,13 @@ async function dispatchDiscordCommandInteraction(
           route: effectiveRoute,
         })
       : null;
-  // Native /think must not wait on provider discovery; persisted rows retain its metadata.
   const menuModelCatalog =
     command.key === "think" && menuNeedsModelContext
-      ? await loadPreparedModelCatalog({
-          config: cfg,
-          ...(menuModelContext?.agentId
-            ? {
-                agentId: menuModelContext.agentId,
-                agentDir: resolveAgentDir(cfg, menuModelContext.agentId),
-              }
-            : {}),
-          readOnly: true,
+      ? await loadCommandArgMenuModelCatalog({
+          cfg,
+          ...(menuModelContext?.agentId ? { agentId: menuModelContext.agentId } : {}),
         })
       : undefined;
-  // Normal dispatch owns the unavailable-binding reply; do not offer choices it cannot apply.
   const menu =
     command.key === "verbose" && bindingReadiness?.ok === false
       ? null
@@ -478,7 +467,7 @@ async function dispatchDiscordCommandInteraction(
           command,
           args: commandArgs,
           cfg,
-          session: command.key === "verbose" ? effectiveRoute : undefined,
+          session: command.key === "verbose" || menuModelContext ? effectiveRoute : undefined,
           provider: menuModelContext?.provider,
           model: menuModelContext?.model,
           agentRuntime: menuModelContext?.agentRuntime,
@@ -529,15 +518,12 @@ async function dispatchDiscordCommandInteraction(
       agentId: pluginCommandAgentId,
       sessionKey: effectiveRoute.sessionKey,
     });
-    authority.assertActive();
-    const senderIsOwner = authority.senderIsOwner();
     const pluginReply = await params.pluginCommandDispatch.execute({
       senderId: sender.id,
       channel: "discord",
       channelId,
       isAuthorizedSender: commandAuthorized,
-      senderIsOwner,
-      ...(senderIsOwner ? { assertOwnerCurrent: authority.assertOwnerCurrent } : {}),
+      senderIsOwner: authority.senderIsOwner,
       agentId: pluginCommandAgentId,
       sessionKey: effectiveRoute.sessionKey,
       authProfileId: targetSessionEntry?.authProfileOverride,
@@ -553,34 +539,36 @@ async function dispatchDiscordCommandInteraction(
       messageThreadId,
       threadParentId: pluginThreadParentId,
     });
-    if (pluginReply.suppressReply === true) {
-      await settleDiscordInteractionWithoutVisibleReply(interaction);
+    if (!pluginCommandResultContinuesAgent(pluginReply)) {
+      if (pluginReply.suppressReply === true) {
+        await settleDiscordInteractionWithoutVisibleReply(interaction);
+        return { accepted: true, effectiveRoute };
+      }
+      const recordReply = async (replyText: string) => {
+        await recordDeliveredCommandExchange({
+          config: cfg,
+          agentId: pluginCommandAgentId,
+          sessionKey: effectiveRoute.sessionKey,
+          expectedSessionId: targetSessionEntry?.sessionId,
+          commandText: prompt,
+          commandId: `discord:${accountId}:${channelId}:${interaction.id}`,
+          replyId: "plugin-reply",
+          replyText,
+        });
+      };
+      if (hasRenderableReplyPayload(pluginReply)) {
+        await deliverDiscordInteractionReply({
+          interaction,
+          payload: pluginReply,
+          ...resolveDiscordInteractionReplyOptions({ cfg, discordConfig, accountId }),
+          responseEphemeral,
+          onDelivered: recordReply,
+        });
+      } else if (await respond(DISCORD_EMPTY_VISIBLE_REPLY_WARNING)) {
+        await recordReply(DISCORD_EMPTY_VISIBLE_REPLY_WARNING);
+      }
       return { accepted: true, effectiveRoute };
     }
-    const recordReply = async (replyText: string) => {
-      await recordDeliveredCommandExchange({
-        config: cfg,
-        agentId: pluginCommandAgentId,
-        sessionKey: effectiveRoute.sessionKey,
-        expectedSessionId: targetSessionEntry?.sessionId,
-        commandText: prompt,
-        commandId: `discord:${accountId}:${channelId}:${interaction.id}`,
-        replyId: "plugin-reply",
-        replyText,
-      });
-    };
-    if (hasRenderableReplyPayload(pluginReply)) {
-      await deliverDiscordInteractionReply({
-        interaction,
-        payload: pluginReply,
-        ...resolveDiscordInteractionReplyOptions({ cfg, discordConfig, accountId }),
-        responseEphemeral,
-        onDelivered: recordReply,
-      });
-    } else if (await respond(DISCORD_EMPTY_VISIBLE_REPLY_WARNING)) {
-      await recordReply(DISCORD_EMPTY_VISIBLE_REPLY_WARNING);
-    }
-    return { accepted: true, effectiveRoute };
   }
 
   const pickerCommandContext = shouldOpenDiscordModelPickerFromCommand({
@@ -610,7 +598,7 @@ async function dispatchDiscordCommandInteraction(
     }
   }
 
-  const senderIsOwner = authority.senderIsOwner();
+  const { senderIsOwner } = authority;
   if (!suppressReplies && commandName === "status") {
     const statusReply = await resolveDirectStatusReplyForSession({
       cfg,
@@ -653,7 +641,6 @@ async function dispatchDiscordCommandInteraction(
   }
 
   const { dispatched, hiddenFinalReply } = await dispatchDiscordNativeAgentReply({
-    assertAuthority: authority.assertActive,
     cfg,
     discordConfig,
     accountId,

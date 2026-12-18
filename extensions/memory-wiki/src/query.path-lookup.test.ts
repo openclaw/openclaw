@@ -120,7 +120,6 @@ describe("wiki_get lookups", () => {
 
       try {
         await expectPath("p7", "concepts/p7.md");
-        // A miss falls back to reading every page, which reaches the unreadable one.
         await expect(get("absent")).rejects.toThrow(/EACCES/u);
       } finally {
         await fs.chmod(unrelated, 0o644);

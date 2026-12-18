@@ -1,22 +1,12 @@
-/**
- * Synthetic tools.catalog owner microbenchmark: 40 plugins x 25 tools, no real
- * config, registry, credentials, transport, or Gateway latency measurement.
- * node --import ./scripts/tsx.mjs scripts/perf/tools-catalog-copy-measure.ts \
- *   --owner-file .local/base-tools-catalog.ts --iterations 3000 --mode timing
- * Omit --owner-file for the current source. Alternate base/candidate timing runs;
- * run allocation and counts separately because instrumentation changes timing.
- * --mode counts --expect-copies 0 proves removal; the baseline copies 41 arrays.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import type { ToolsCatalogResult } from "../../packages/gateway-protocol/src/index.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -38,7 +28,6 @@ assert(
 );
 const ownerUrl = new URL("../../src/gateway/server-methods/tools-catalog.ts", import.meta.url);
 const ownerSource = readFileSync(values["owner-file"] ?? ownerUrl, "utf8");
-// Every owner import is a synthetic boundary; no runtime dependency tree loads.
 const fixtureUrl = `data:text/javascript,${encodeURIComponent(`
 export const sourceTools = Object.freeze(Array.from({length: 1000}, (_, i) => Object.freeze({
   name: 'tool_' + String(999-i).padStart(4, '0'),
@@ -144,9 +133,7 @@ try {
   const used = cpuUsage(cpu);
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocatedBytes = sum(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
   }
   assert(output);
   assert.equal(output.groups.length, 40);

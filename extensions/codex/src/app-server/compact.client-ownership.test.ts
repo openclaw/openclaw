@@ -160,7 +160,6 @@ it.each(["detached", "unconfirmed-close", "rejected-close"])(
       const harness = createOwnershipHarness((request, send) => {
         const threadId = request.params?.threadId;
         operations.push({ client: index, method: request.method, threadId });
-        // Codex's thread_resume cross-process contract retains the writer after turn completion.
         if (
           request.method === "thread/resume" &&
           threadId &&
@@ -181,7 +180,6 @@ it.each(["detached", "unconfirmed-close", "rejected-close"])(
           });
           return;
         }
-        // Unsubscribe stops notifications, but Codex keeps the writer until idle eviction or exit.
         if (
           (request.method === "turn/start" || request.method === "thread/compact/start") &&
           threadId
@@ -330,7 +328,6 @@ it.each([
             result: {
               thread: {
                 ...result.thread,
-                // A live writer cannot also report that its thread has unloaded.
                 status: { type: index === 0 && !ownerExited ? "idle" : "notLoaded" },
               },
             },

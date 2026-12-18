@@ -94,7 +94,6 @@ describe("bounded tool detail previews", () => {
 
 describe("coerceDisplayValue surrogate-safe truncation", () => {
   it("does not split an emoji across the truncation boundary (default maxStringChars=160)", () => {
-    // The 79-unit head would bisect the emoji at indices 78-79.
     const detailValue = `${"a".repeat(78)}\u{1F600}${"b".repeat(120)}`;
     expect(preview(detailValue)).toBe(`${"a".repeat(78)}…${"b".repeat(80)}`);
   });

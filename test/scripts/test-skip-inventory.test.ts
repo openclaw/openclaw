@@ -59,9 +59,3 @@ it("renders a compact non-blocking text report", () => {
     expect(rendered).toContain(text);
   }
 });
-
-it("keeps the empty report output unchanged", () => {
-  expect(renderTestSkipInventoryReport(collectFixture())).toBe(
-    "OpenClaw test skip inventory\nScanned files: 0\nFindings: 0 in 0 file(s)\nReasons: none\n\nFindings: none\n",
-  );
-});

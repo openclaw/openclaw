@@ -1,4 +1,3 @@
-// Plugin SDK runtime API guardrail tests cover runtime API export safety and boundaries.
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,6 +19,9 @@ const UNGUARDED_RUNTIME_API_PLUGIN_IDS = (
 ).split(" ");
 
 const RUNTIME_API_EXPORT_GUARDS: Record<string, readonly string[]> = {
+  [runtimeApiPluginFile("amazon-bedrock")]: [
+    'export { createConverseStreamFn } from "./stream.runtime.js";',
+  ],
   [runtimeApiPluginFile("facetime")]: [
     'export { createFaceTimeRuntime, type FaceTimeRuntime } from "./src/runtime.js";',
   ],
@@ -338,7 +340,6 @@ describe("runtime api guardrails", () => {
   });
 
   it("keeps Slack's narrow runtime-setter entrypoint pinned to a single export", () => {
-    // #69317: registration must load only the setter, not the full runtime barrel.
     const setterFile = contractPluginPath({
       rootDir: ROOT_DIR,
       pluginId: "slack",

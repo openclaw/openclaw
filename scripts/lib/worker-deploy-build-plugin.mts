@@ -10,6 +10,7 @@ import {
 } from "../../src/shared/worker-bundle-hash.ts";
 import {
   createFsSafeWindowsHelperAssetPlugin,
+  resolveFsSafeNativePath,
   resolveFsSafePackageManifest,
   resolveFsSafeWindowsHelper,
 } from "./fs-safe-windows-helper-asset.mts";
@@ -18,6 +19,8 @@ import {
   transformWorkerDarwinNativeLoader,
   type WorkerNativeAsset,
 } from "./fs-safe-worker-native-assets.mts";
+import { escapeRegExp } from "./regexp.mjs";
+import { exactIdFilter } from "./rolldown-id-filter.mts";
 
 const WORKER_DEPLOY_BUILD_PLUGIN_NAME = "openclaw:worker-deploy";
 export const WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID = `${path.resolve("src/worker/worker-deploy-runtime.ts")}?optional-native`;
@@ -27,13 +30,39 @@ const PLAYWRIGHT_PACKAGE_INIT = `    packageRoot = import_path8.default.join(__d
     binPath = import_path8.default.join(packageRoot, "bin");`;
 const PLAYWRIGHT_BROWSER_REGISTRY_INIT =
   '    registry = new Registry(require(import_path19.default.join(packageRoot, "browsers.json")));';
-// Keep Browser and Playwright initialization behind the admitted Browser factory.
 const WORKER_BROWSER_RUNTIME_COMPOSITION = `export default {
   async createAttachedBrowserToolRuntime(params) {
     const { createAttachedBrowserToolRuntime } = await import("../../extensions/browser/runtime-api.js");
     return createAttachedBrowserToolRuntime(params);
   }
 };`;
+const QUICKJS_UNUSED_IMPORTS = [
+  'import { readFile } from "node:fs/promises";\n',
+  'import { createRequire } from "node:module";\n',
+  "  createPluginRuntimeProcessEntrypoint,\n  resolveRuntimeWorkerUrl,\n",
+] as const;
+const QUICKJS_WASM_LOADER = new RegExp(
+  [
+    "  const resolve = createRequire(import.meta.url).resolve;",
+    "  const sourceExecution = /\\.[cm]?ts$/u.test(new URL(import.meta.url).pathname);",
+    "  const compile = async (asset: string, sourceSpecifier: string) => {",
+    "    const binary = sourceExecution",
+    "      ? resolve(sourceSpecifier)",
+    "      : new URL(`../assets/${asset}`, codeModeWorkerUrl());",
+    "    return WebAssembly.compile(await readFile(binary));",
+    "  };",
+    "  const [wasmModule, encoding] = await Promise.all([",
+    '    compile("quickjs.wasm", "quickjs-wasi/quickjs.wasm"),',
+    '    compile("encoding.so", "quickjs-wasi/encoding.so"),',
+    "  ])",
+  ]
+    .map(escapeRegExp)
+    .join(String.raw`\r?\n(?:[ \t]*(?://[^\r\n]*)?\r?\n)*`),
+  "u",
+);
+const QUICKJS_WORKER_URL = `  return resolveRuntimeWorkerUrl(
+    createPluginRuntimeProcessEntrypoint("quickJsCodeMode", import.meta.url),
+  );`;
 const WORKER_PLAYWRIGHT_RUNTIME = `import * as playwrightCore from "playwright-core";
 import { getUserAgent } from "playwright-core/lib/coreBundle";
 export function getPlaywrightCore() { return playwrightCore; }
@@ -67,6 +96,11 @@ const FS_SAFE_NATIVE_BATCH = `    if (options.native) {
         };
     }`;
 
+function resolveQuickJsWasiAsset(rootDir: string, specifier: string): string {
+  const require = createRequire(path.resolve(rootDir, "extensions/code-mode-quickjs/package.json"));
+  return fs.realpathSync(require.resolve(specifier));
+}
+
 export function resolveWorkerDeployGeneratorInputs(rootDir = process.cwd()) {
   const playwrightRoot = fs.realpathSync(path.resolve(rootDir, "node_modules/playwright-core"));
   return [
@@ -80,10 +114,18 @@ export function resolveWorkerDeployGeneratorInputs(rootDir = process.cwd()) {
     ),
     resolveFsSafePackageManifest(rootDir),
     path.join(rootDir, "pnpm-lock.yaml"),
+    path.join(rootDir, "extensions/code-mode-quickjs/openclaw.plugin.json"),
+    resolveQuickJsWasiAsset(rootDir, "quickjs-wasi/quickjs.wasm"),
+    resolveQuickJsWasiAsset(rootDir, "quickjs-wasi/encoding.so"),
   ] as const;
 }
 
-/** Only named entries and build-owned chunks travel in the sealed worker archive. */
+export function shouldBuildWorkerDeployBundle(env: NodeJS.ProcessEnv = process.env) {
+  return (
+    env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD !== "1" || env.OPENCLAW_BUILD_WORKER_DEPLOY_BUNDLE !== "0"
+  );
+}
+
 export function isUnstagedWorkerDeployRuntimeArtifact(
   fileName: string,
   entrypoints: ReadonlySet<string>,
@@ -98,7 +140,6 @@ export function isUnstagedWorkerDeployRuntimeArtifact(
   );
 }
 
-/** Composes bundled-plugin runtime and removes dependency package reads from the worker build. */
 export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
   const require = createRequire(import.meta.url);
   const resolveWsPackageRoot = () =>
@@ -110,6 +151,12 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
   );
   const browserRuntimeBridgePath = fs.realpathSync(
     path.resolve("src/worker/worker-deploy-browser-runtime.ts"),
+  );
+  const codeModeExecutorPath = fs.realpathSync(
+    path.resolve(rootDir, "src/plugins/code-mode-executor.ts"),
+  );
+  const quickJsExecutorPath = fs.realpathSync(
+    path.resolve(rootDir, "extensions/code-mode-quickjs/src/executor.ts"),
   );
   const facadeRuntimePath = fs.realpathSync(path.resolve("src/plugin-sdk/facade-runtime.ts"));
   const playwrightRuntimePath = fs.realpathSync(
@@ -139,13 +186,28 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
   const fsSafeWatchWorkerPath = fs.realpathSync(
     path.join(path.dirname(fsSafeWatchIoPath), "watch-io-worker.js"),
   );
+  const generatorInputs = resolveWorkerDeployGeneratorInputs(rootDir);
   const [packageJsonPath, browsersJsonPath, , treeSitterWasmPath, bashWasmPath, photonWasmPath] =
-    resolveWorkerDeployGeneratorInputs(rootDir);
+    generatorInputs;
+  const quickJsManifestPath = generatorInputs[8];
+  const quickJsWasmPath = generatorInputs[9];
+  const quickJsEncodingPath = generatorInputs[10];
   const packageJson = JSON.parse(fs.readFileSync(packageJsonPath, "utf8")) as {
     name: string;
     version: string;
   };
   const browsersJson = JSON.parse(fs.readFileSync(browsersJsonPath, "utf8")) as unknown;
+  const wasmAssets = {
+    "worker-chunk-photon.wasm": photonWasmPath,
+    "worker-chunk-tree-sitter.wasm": treeSitterWasmPath,
+    "worker-chunk-tree-sitter-bash.wasm": bashWasmPath,
+    "worker-chunk-quickjs.wasm": quickJsWasmPath,
+    "worker-chunk-quickjs-encoding.wasm": quickJsEncodingPath,
+  };
+  const wasmBytes = (fileName: keyof typeof wasmAssets, embed: boolean) =>
+    embed
+      ? `Buffer.from(${JSON.stringify(fs.readFileSync(wasmAssets[fileName]).toString("base64"))}, "base64")`
+      : `process.getBuiltinModule("node:fs").readFileSync(new URL("./${fileName}", import.meta.url))`;
   const replacement = `    packageRoot = __dirname;
     packageJSON = ${JSON.stringify({ name: packageJson.name, version: packageJson.version })};
     binPath = packageRoot;`;
@@ -165,6 +227,17 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
       fsSafeAssets.buildStart.call(this);
       const manifest = resolveFsSafePackageManifest(rootDir);
       this.addWatchFile(path.join(rootDir, "pnpm-lock.yaml"));
+      this.addWatchFile(quickJsManifestPath);
+      const meta = this.meta as typeof this.meta & { openclawStandaloneSource?: boolean };
+      if (meta.openclawStandaloneSource !== true) {
+        for (const [fileName, source] of Object.entries(wasmAssets)) {
+          this.emitFile({
+            type: "asset",
+            fileName: `worker/${fileName}`,
+            source: fs.readFileSync(source),
+          });
+        }
+      }
       nativeAssets = await prepareWorkerDarwinNativeAssets(rootDir, manifest);
       for (const asset of nativeAssets) {
         this.emitFile({
@@ -183,7 +256,6 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
       const entrypoints = new Set(
         files.filter((file) => file.type === "chunk" && file.isEntry).map((file) => file.fileName),
       );
-      // Check the complete emitted graph: a root facade is outside the later worker-directory scan.
       for (const file of files) {
         if (
           !file.fileName.startsWith("worker/") ||
@@ -193,230 +265,302 @@ export function createWorkerDeployBuildPlugin(rootDir = process.cwd()) {
         }
       }
     },
-    load(id: string) {
-      return id === WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID
-        ? 'throw new Error("optional host-native dependency unavailable in portable worker runtime");'
-        : null;
-    },
-    transform(
-      this: {
-        error(message: string): never;
-        meta?: { rollupVersion?: string; watchMode?: boolean; openclawStandaloneSource?: boolean };
+    load: {
+      filter: exactIdFilter(WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID),
+      handler(id: string) {
+        return id === WORKER_DEPLOY_OPTIONAL_NATIVE_MODULE_ID
+          ? 'throw new Error("optional host-native dependency unavailable in portable worker runtime");'
+          : null;
       },
-      code: string,
-      id: string,
-    ) {
-      const fsSafeTransform = fsSafeAssets.transform.call(this, code, id);
-      if (fsSafeTransform !== null) {
-        return transformWorkerDarwinNativeLoader(fsSafeTransform, nativeAssets);
-      }
-      let resolvedId: string;
-      try {
-        resolvedId = fs.realpathSync(path.resolve(id));
-      } catch {
-        return null;
-      }
-      if (resolvedId === fsSafeWatchWorkerPath) {
-        // This entry registers its message listener despite the dependency's sideEffects:false.
-        return { code, moduleSideEffects: "no-treeshake" };
-      }
-      if (resolvedId === sealedBootstrapPath) {
-        const mode = 'configureFsSafeNative({ mode: "off" });';
-        if (code.split(mode).length !== 2) {
-          this.error("sealed filesystem bootstrap changed; update the worker deploy transform");
+    },
+    transform: {
+      filter: exactIdFilter(
+        resolveFsSafeNativePath(rootDir),
+        fsSafeWatchWorkerPath,
+        sealedBootstrapPath,
+        browserRuntimeBridgePath,
+        codeModeExecutorPath,
+        quickJsExecutorPath,
+        fsSafeWatchIoPath,
+        fsSafeWindowsSecurityPath,
+        facadeRuntimePath,
+        playwrightRuntimePath,
+        photonRuntimePath,
+        highlightRuntimePath,
+        treeSitterRuntimePath,
+        websocketRuntimePath,
+        undiciDispatcherOptionsPath,
+        coreBundlePath,
+      ),
+      handler(
+        this: {
+          error(message: string): never;
+          meta?: {
+            rollupVersion?: string;
+            watchMode?: boolean;
+            openclawStandaloneSource?: boolean;
+          };
+        },
+        code: string,
+        id: string,
+      ) {
+        const embedWasm = this.meta?.openclawStandaloneSource === true;
+        const fsSafeTransform = fsSafeAssets.transform.handler.call(this, code, id);
+        if (fsSafeTransform !== null) {
+          return transformWorkerDarwinNativeLoader(fsSafeTransform, nativeAssets);
         }
-        // Only bundle-owned Darwin assets are enabled; recovery bundles keep native code off.
-        return code.replace(
-          mode,
-          'configureFsSafeNative({ mode: process.platform === "darwin" ? "require" : "off" });',
-        );
-      }
-      if (resolvedId === browserRuntimeBridgePath) {
-        if (this.meta?.openclawStandaloneSource === true) {
-          const placeholder = `  async createAttachedBrowserToolRuntime() {
-    throw new Error("worker deploy Browser runtime was not composed by the build");
-  }`;
-          if (code.split(placeholder).length !== 2) {
-            this.error("Browser runtime placeholder changed; update the worker deploy transform");
+        let resolvedId: string;
+        try {
+          resolvedId = fs.realpathSync(path.resolve(id));
+        } catch {
+          return null;
+        }
+        if (resolvedId === fsSafeWatchWorkerPath) {
+          return { code, moduleSideEffects: "no-treeshake" };
+        }
+        if (resolvedId === sealedBootstrapPath) {
+          const mode = 'configureFsSafeNative({ mode: "off" });';
+          if (code.split(mode).length !== 2) {
+            this.error("sealed filesystem bootstrap changed; update the worker deploy transform");
           }
           return code.replace(
-            placeholder,
-            `  async createAttachedBrowserToolRuntime(params) {
+            mode,
+            'configureFsSafeNative({ mode: process.platform === "darwin" ? "require" : "off" });',
+          );
+        }
+        if (resolvedId === browserRuntimeBridgePath) {
+          if (this.meta?.openclawStandaloneSource === true) {
+            const placeholder = `  async createAttachedBrowserToolRuntime() {
+    throw new Error("worker deploy Browser runtime was not composed by the build");
+  }`;
+            if (code.split(placeholder).length !== 2) {
+              this.error("Browser runtime placeholder changed; update the worker deploy transform");
+            }
+            return code.replace(
+              placeholder,
+              `  async createAttachedBrowserToolRuntime(params) {
     const { createAttachedBrowserToolRuntime } = await import("../../extensions/browser/runtime-api.js");
     return createAttachedBrowserToolRuntime(params);
   }`,
+            );
+          }
+          return WORKER_BROWSER_RUNTIME_COMPOSITION;
+        }
+        if (resolvedId === codeModeExecutorPath) {
+          return `import type { CodeModeExecutor } from "../agents/code-mode-executor-types.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isManifestPluginOwnerAllowedByControlPlanePolicy } from "./manifest-control-plane-policy.js";
+const plugin = { ...${fs.readFileSync(quickJsManifestPath, "utf8")}, origin: "bundled" as const };
+export function resolvePluginCodeModeExecutor(
+  executorId: CodeModeExecutor["id"], config?: OpenClawConfig,
+  _options?: { portableWorker?: boolean },
+): CodeModeExecutor {
+  if (!plugin.contracts.codeModeExecutors.includes(executorId) ||
+    !isManifestPluginOwnerAllowedByControlPlanePolicy({ plugin, config, allowRestrictiveAllowlistBypass: true })) {
+    throw new Error(\`Code Mode executor "\${executorId}" is unavailable or disabled. Enable its plugin or select another executor.\`);
+  }
+  return {
+    id: executorId,
+    async execute(input, options) {
+      const { codeModeExecutor } = await import("../../extensions/code-mode-quickjs/code-mode-executor-api.js");
+      return codeModeExecutor.execute(input, options);
+    },
+  };
+}`;
+        }
+        if (resolvedId === quickJsExecutorPath) {
+          if (
+            [...QUICKJS_UNUSED_IMPORTS, QUICKJS_WASM_LOADER, QUICKJS_WORKER_URL].some(
+              (fragment) => code.split(fragment).length !== 2,
+            )
+          ) {
+            this.error("QuickJS executor bootstrap changed; update the worker deploy transform");
+          }
+          let transformed = code;
+          for (const fragment of QUICKJS_UNUSED_IMPORTS) {
+            transformed = transformed.replace(fragment, "");
+          }
+          return transformed
+            .replace(
+              QUICKJS_WASM_LOADER,
+              `  const [wasmModule, encoding] = await Promise.all([
+    WebAssembly.compile(${wasmBytes("worker-chunk-quickjs.wasm", embedWasm)}),
+    WebAssembly.compile(${wasmBytes("worker-chunk-quickjs-encoding.wasm", embedWasm)}),
+  ])`,
+            )
+            .replace(
+              QUICKJS_WORKER_URL,
+              '  return new URL("./code-mode-quickjs.worker.mjs", import.meta.url);',
+            );
+        }
+        if (resolvedId === fsSafeWatchIoPath) {
+          if (code.split(FS_SAFE_WATCH_WORKER).length !== 2) {
+            this.error(
+              "fs-safe watch worker bootstrap changed; update the worker deploy transform",
+            );
+          }
+          return code.replace(
+            FS_SAFE_WATCH_WORKER,
+            'new URL("./worker-chunk-fs-safe-watch-io.mjs", import.meta.url)',
           );
         }
-        return WORKER_BROWSER_RUNTIME_COMPOSITION;
-      }
-      if (resolvedId === fsSafeWatchIoPath) {
-        if (code.split(FS_SAFE_WATCH_WORKER).length !== 2) {
-          this.error("fs-safe watch worker bootstrap changed; update the worker deploy transform");
-        }
-        // The archive carries the dependency worker as a bundled entry, not its source sibling.
-        return code.replace(
-          FS_SAFE_WATCH_WORKER,
-          'new URL("./worker-chunk-fs-safe-watch-io.mjs", import.meta.url)',
-        );
-      }
-      if (resolvedId === fsSafeWindowsSecurityPath) {
-        if (code.split(FS_SAFE_NATIVE_BATCH).length !== 2) {
-          this.error("fs-safe native batch bootstrap changed; update the worker deploy transform");
-        }
-        return code.replace(
-          FS_SAFE_NATIVE_BATCH,
-          `    if (options.native) {
+        if (resolvedId === fsSafeWindowsSecurityPath) {
+          if (code.split(FS_SAFE_NATIVE_BATCH).length !== 2) {
+            this.error(
+              "fs-safe native batch bootstrap changed; update the worker deploy transform",
+            );
+          }
+          return code.replace(
+            FS_SAFE_NATIVE_BATCH,
+            `    if (options.native) {
         throw new Error("Native filesystem inspection is unavailable in the sealed worker runtime");
     }`,
-        );
-      }
-      if (resolvedId === facadeRuntimePath) {
-        if (code.match(FACADE_ACTIVATION_LOADER)?.length !== 1) {
-          this.error("facade activation loader changed; update the worker deploy transform");
+          );
         }
-        // Workers ship no activation sidecar. A literal require keeps activation
-        // lazy inside the sealed graph instead of resolving a host module.
-        // Replace the full host body; unreachable guards lose TypeScript narrowing.
-        return code.replace(
-          FACADE_ACTIVATION_LOADER,
-          `$1
+        if (resolvedId === facadeRuntimePath) {
+          if (code.match(FACADE_ACTIVATION_LOADER)?.length !== 1) {
+            this.error("facade activation loader changed; update the worker deploy transform");
+          }
+          return code.replace(
+            FACADE_ACTIVATION_LOADER,
+            `$1
   try {
     return require("./facade-activation-check.runtime.js");
   } catch (error) {
     return throwFacadeActivationCheckRuntimeUnavailable(error);
   }
 }`,
-        );
-      }
-      if (resolvedId === playwrightRuntimePath) {
-        if (this.meta?.openclawStandaloneSource !== true) {
-          return WORKER_PLAYWRIGHT_RUNTIME;
-        }
-        // The source compiler needs the loader's opaque CommonJS types, not inferred named exports.
-        const replacements: readonly (readonly [string, string])[] = [
-          [
-            'import { createRequire } from "node:module";',
-            'import * as playwrightCore from "playwright-core";\nimport coreBundle from "playwright-core/lib/coreBundle";',
-          ],
-          ["const require = createRequire(import.meta.url);", ""],
-          ['require("playwright-core")', "playwrightCore"],
-          ['require("playwright-core/lib/coreBundle")', "coreBundle"],
-        ];
-        let transformed = code;
-        for (const [before, after] of replacements) {
-          if (transformed.split(before).length !== 2) {
-            this.error("Playwright loader changed; update the worker deploy transform");
-          }
-          transformed = transformed.replace(before, after);
-        }
-        return transformed;
-      }
-      if (resolvedId === photonRuntimePath) {
-        if (!code.includes(PHOTON_WASM_INIT)) {
-          this.error("Photon WASM bootstrap changed; update the worker deploy transform");
-        }
-        return code.replace(
-          PHOTON_WASM_INIT,
-          `const bytes = Buffer.from(${JSON.stringify(fs.readFileSync(photonWasmPath).toString("base64"))}, "base64");`,
-        );
-      }
-      if (resolvedId === highlightRuntimePath) {
-        const load = 'createRequire(import.meta.url)("highlight.js")';
-        if (!code.includes(load)) {
-          this.error("highlight.js loader changed; update the worker deploy transform");
-        }
-        return code.replace(
-          load,
-          'createRequire(import.meta.url)("./worker-chunk-highlight.mjs").default',
-        );
-      }
-      if (resolvedId === treeSitterRuntimePath) {
-        if (!code.includes(TREE_SITTER_INIT) || !code.includes(TREE_SITTER_BASH_WASM)) {
-          this.error("tree-sitter bootstrap changed; update the worker deploy transform");
-        }
-        // Sealed workers cannot read dependency assets. Keep byte decoding in the lazy parser.
-        return code
-          .replace(
-            TREE_SITTER_INIT,
-            `TreeSitter.Parser.init({ wasmBinary: Buffer.from(${JSON.stringify(fs.readFileSync(treeSitterWasmPath).toString("base64"))}, "base64") })`,
-          )
-          .replace(
-            TREE_SITTER_BASH_WASM,
-            `Buffer.from(${JSON.stringify(fs.readFileSync(bashWasmPath).toString("base64"))}, "base64")`,
           );
-      }
-      // Installed ws paths avoid Bun's adapter; portable Node workers must bundle
-      // that same transport instead of resolving a missing package at runtime.
-      if (resolvedId === websocketRuntimePath) {
-        if (WS_DIRECT_RUNTIME_FRAGMENTS.some((fragment) => !code.includes(fragment))) {
-          this.error("ws bootstrap changed; update the worker deploy transform");
         }
-        const wsPackageRoot = resolveWsPackageRoot();
-        if (this.meta?.openclawStandaloneSource !== true) {
-          const wsWrapperUrl = pathToFileURL(
-            fs.realpathSync(path.join(wsPackageRoot, "wrapper.mjs")),
-          ).href;
-          return `import * as bundledWebSocket from ${JSON.stringify(wsWrapperUrl)};
-export const { WebSocket, WebSocketServer, createWebSocketStream } = bundledWebSocket;`;
+        if (resolvedId === playwrightRuntimePath) {
+          if (this.meta?.openclawStandaloneSource !== true) {
+            return WORKER_PLAYWRIGHT_RUNTIME;
+          }
+          const replacements: readonly (readonly [string, string])[] = [
+            [
+              'import { createRequire } from "node:module";',
+              'import * as playwrightCore from "playwright-core";\nimport coreBundle from "playwright-core/lib/coreBundle";',
+            ],
+            ["const require = createRequire(import.meta.url);", ""],
+            ['require("playwright-core")', "playwrightCore"],
+            ['require("playwright-core/lib/coreBundle")', "coreBundle"],
+          ];
+          let transformed = code;
+          for (const [before, after] of replacements) {
+            if (transformed.split(before).length !== 2) {
+              this.error("Playwright loader changed; update the worker deploy transform");
+            }
+            transformed = transformed.replace(before, after);
+          }
+          return transformed;
         }
-        // The standalone compiler also consumes source types; replace only loader expressions.
-        const replacements: readonly (readonly [string, string])[] = [
-          ['import { createRequire } from "node:module";', ""],
-          ['import path from "node:path";', ""],
-          [
-            'const require = createRequire(import.meta.url);\nconst wsPackageRoot = path.dirname(require.resolve("ws/package.json"));',
-            "",
-          ],
-          [
-            'require(\n  path.join(wsPackageRoot, "lib/websocket.js"),\n)',
-            `require(${JSON.stringify(path.join(wsPackageRoot, "lib/websocket.js"))})`,
-          ],
-          [
-            'require(\n  path.join(wsPackageRoot, "lib/websocket-server.js"),\n)',
-            `require(${JSON.stringify(path.join(wsPackageRoot, "lib/websocket-server.js"))})`,
-          ],
-          [
-            'require(\n  path.join(wsPackageRoot, "lib/stream.js"),\n)',
-            `require(${JSON.stringify(path.join(wsPackageRoot, "lib/stream.js"))})`,
-          ],
-        ];
-        let transformed = code;
-        for (const [before, after] of replacements) {
-          if (transformed.split(before).length !== 2) {
+        if (resolvedId === photonRuntimePath) {
+          if (!code.includes(PHOTON_WASM_INIT)) {
+            this.error("Photon WASM bootstrap changed; update the worker deploy transform");
+          }
+          return code.replace(
+            PHOTON_WASM_INIT,
+            embedWasm
+              ? `const bytes = ${wasmBytes("worker-chunk-photon.wasm", true)};`
+              : PHOTON_WASM_INIT.replace("photon_rs_bg.wasm", "worker-chunk-photon.wasm"),
+          );
+        }
+        if (resolvedId === highlightRuntimePath) {
+          const load = 'createRequire(import.meta.url)("highlight.js")';
+          if (!code.includes(load)) {
+            this.error("highlight.js loader changed; update the worker deploy transform");
+          }
+          return code.replace(
+            load,
+            'createRequire(import.meta.url)("./worker-chunk-highlight.mjs").default',
+          );
+        }
+        if (resolvedId === treeSitterRuntimePath) {
+          if (!code.includes(TREE_SITTER_INIT) || !code.includes(TREE_SITTER_BASH_WASM)) {
+            this.error("tree-sitter bootstrap changed; update the worker deploy transform");
+          }
+          return code
+            .replace(
+              TREE_SITTER_INIT,
+              `TreeSitter.Parser.init({ wasmBinary: ${wasmBytes("worker-chunk-tree-sitter.wasm", embedWasm)} })`,
+            )
+            .replace(
+              TREE_SITTER_BASH_WASM,
+              wasmBytes("worker-chunk-tree-sitter-bash.wasm", embedWasm),
+            );
+        }
+        if (resolvedId === websocketRuntimePath) {
+          if (WS_DIRECT_RUNTIME_FRAGMENTS.some((fragment) => !code.includes(fragment))) {
             this.error("ws bootstrap changed; update the worker deploy transform");
           }
-          transformed = transformed.replace(before, after);
+          const wsPackageRoot = resolveWsPackageRoot();
+          if (this.meta?.openclawStandaloneSource !== true) {
+            const installedWsWrapperUrl = pathToFileURL(
+              fs.realpathSync(path.join(wsPackageRoot, "wrapper.mjs")),
+            ).href;
+            return `import * as bundledWebSocket from ${JSON.stringify(installedWsWrapperUrl)};
+export const { WebSocket, WebSocketServer, createWebSocketStream } = bundledWebSocket;`;
+          }
+          const replacements: readonly (readonly [string, string])[] = [
+            ['import { createRequire } from "node:module";', ""],
+            ['import path from "node:path";', ""],
+            [
+              'const require = createRequire(import.meta.url);\nconst wsPackageRoot = path.dirname(require.resolve("ws/package.json"));',
+              "",
+            ],
+            [
+              'require(\n  path.join(wsPackageRoot, "lib/websocket.js"),\n)',
+              `require(${JSON.stringify(path.join(wsPackageRoot, "lib/websocket.js"))})`,
+            ],
+            [
+              'require(\n  path.join(wsPackageRoot, "lib/websocket-server.js"),\n)',
+              `require(${JSON.stringify(path.join(wsPackageRoot, "lib/websocket-server.js"))})`,
+            ],
+            [
+              'require(\n  path.join(wsPackageRoot, "lib/stream.js"),\n)',
+              `require(${JSON.stringify(path.join(wsPackageRoot, "lib/stream.js"))})`,
+            ],
+          ];
+          let transformed = code;
+          for (const [before, after] of replacements) {
+            if (transformed.split(before).length !== 2) {
+              this.error("ws bootstrap changed; update the worker deploy transform");
+            }
+            transformed = transformed.replace(before, after);
+          }
+          return transformed;
         }
-        return transformed;
-      }
-      if (resolvedId === undiciDispatcherOptionsPath) {
-        if (UNDICI_REQUIRE_BOOTSTRAP.some((fragment) => !code.includes(fragment))) {
-          this.error("undici dispatcher bootstrap changed; update the worker deploy transform");
+        if (resolvedId === undiciDispatcherOptionsPath) {
+          if (UNDICI_REQUIRE_BOOTSTRAP.some((fragment) => !code.includes(fragment))) {
+            this.error("undici dispatcher bootstrap changed; update the worker deploy transform");
+          }
+          return code
+            .replace(UNDICI_REQUIRE_BOOTSTRAP[0], WORKER_UNDICI_IMPORT)
+            .replace(UNDICI_REQUIRE_BOOTSTRAP[1], "")
+            .replace(UNDICI_REQUIRE_BOOTSTRAP[2], "")
+            .replace(UNDICI_REQUIRE_BOOTSTRAP[3], "return bundledUndici;");
+        }
+        if (
+          resolvedId !== coreBundlePath ||
+          !id.replaceAll("\\", "/").endsWith("/playwright-core/lib/coreBundle.js")
+        ) {
+          return null;
+        }
+        if (
+          !code.includes(PLAYWRIGHT_PACKAGE_INIT) ||
+          !code.includes(PLAYWRIGHT_BROWSER_REGISTRY_INIT)
+        ) {
+          this.error(
+            "playwright-core package bootstrap changed; update the worker deploy transform",
+          );
         }
         return code
-          .replace(UNDICI_REQUIRE_BOOTSTRAP[0], WORKER_UNDICI_IMPORT)
-          .replace(UNDICI_REQUIRE_BOOTSTRAP[1], "")
-          .replace(UNDICI_REQUIRE_BOOTSTRAP[2], "")
-          .replace(UNDICI_REQUIRE_BOOTSTRAP[3], "return bundledUndici;");
-      }
-      if (
-        resolvedId !== coreBundlePath ||
-        !id.replaceAll("\\", "/").endsWith("/playwright-core/lib/coreBundle.js")
-      ) {
-        return null;
-      }
-      if (
-        !code.includes(PLAYWRIGHT_PACKAGE_INIT) ||
-        !code.includes(PLAYWRIGHT_BROWSER_REGISTRY_INIT)
-      ) {
-        this.error("playwright-core package bootstrap changed; update the worker deploy transform");
-      }
-      return code
-        .replace(PLAYWRIGHT_PACKAGE_INIT, replacement)
-        .replace(
-          PLAYWRIGHT_BROWSER_REGISTRY_INIT,
-          `    registry = new Registry(${JSON.stringify(browsersJson)});`,
-        );
+          .replace(PLAYWRIGHT_PACKAGE_INIT, replacement)
+          .replace(
+            PLAYWRIGHT_BROWSER_REGISTRY_INIT,
+            `    registry = new Registry(${JSON.stringify(browsersJson)});`,
+          );
+      },
     },
   } satisfies TsdownPlugin;
 }

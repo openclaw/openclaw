@@ -4,7 +4,7 @@ import {
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
 import { colorize, isRich, theme } from "../../packages/terminal-core/src/theme.js";
-import { parseGatewayPortOption } from "../cli/gateway-port-option.js";
+import { parseGatewayClientPortOption } from "../cli/gateway-port-option.js";
 import { parseTimeoutMsWithFallback } from "../cli/parse-timeout.js";
 import { withProgress } from "../cli/progress.js";
 import { readBestEffortConfig, resolveGatewayPort } from "../config/config.js";
@@ -22,10 +22,12 @@ import {
   buildGatewayDiscoveryTarget,
   serializeGatewayDiscoveryBeacon,
 } from "../infra/gateway-discovery-targets.js";
+import { formatHostForUrl } from "../infra/net/hostname.js";
 import { pickBestEffortPrimaryTailnetIPv4 } from "../infra/network-discovery-display.js";
 import type { SshTunnel } from "../infra/ssh-tunnel.js";
 import { resolveWideAreaDiscoveryDomain } from "../infra/widearea-dns.js";
 import { writeRuntimeJson, type RuntimeEnv } from "../runtime.js";
+import { monotonicNow } from "../shared/monotonic-time.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { pickGatewaySelfPresence } from "./gateway-presence.js";
 import {
@@ -56,7 +58,7 @@ function buildSshTarget(input: { user?: string; host?: string; port?: number }):
     return null;
   }
   const user = normalizeOptionalString(input.user) ?? "";
-  return `${user ? `${user}@` : ""}${host}${input.port ? `:${input.port}` : ""}`;
+  return `${user ? `${user}@` : ""}${formatHostForUrl(host)}${input.port ? `:${input.port}` : ""}`;
 }
 
 export async function gatewayStatusCommand(
@@ -79,14 +81,14 @@ export async function gatewayStatusCommand(
     explicitAuth: resolveExplicitGatewayAuth(opts),
     errorHint: "Fix: pass --token or --password with --url.",
   });
-  const startedAt = Date.now();
+  const startedAt = monotonicNow();
   const cfg = await readBestEffortConfig();
   const rich = isRich() && opts.json !== true;
   const defaultTimeoutMs = 3000;
   const overallTimeoutMs = parseTimeoutMsWithFallback(opts.timeout, defaultTimeoutMs, {
     invalidType: "error",
   });
-  const portOverride = parseGatewayPortOption(opts.port);
+  const portOverride = parseGatewayClientPortOption(opts.port);
   const wideAreaDomain = resolveWideAreaDiscoveryDomain({
     configDomain: cfg.discovery?.wideArea?.domain,
   });
@@ -112,8 +114,6 @@ export async function gatewayStatusCommand(
     (useConfiguredRemoteTargets ? sanitizeSshTarget(cfg.gateway?.remote?.sshIdentity) : null);
 
   if (!sshTarget && useConfiguredRemoteTargets) {
-    // Remote URL inference gives users a useful SSH default without requiring
-    // gateway.remote.sshTarget when the host already appears in config.
     const remoteUrl = normalizeOptionalString(cfg.gateway?.remote?.url);
     const host = remoteUrl ? URL.parse(remoteUrl)?.hostname : undefined;
     sshTarget = host ? buildSshTarget({ user: process.env.USER, host }) : null;
@@ -127,7 +127,6 @@ export async function gatewayStatusCommand(
     remote: true,
     configuredRemote: true,
   }).sshTunnel;
-  // The client retains TLS identity while dialing its owned tunnel; pins never cross SSH routes.
   const sshTlsUrl =
     configuredTarget?.url.startsWith("wss://") &&
     sanitizeSshTarget(configuredRoute?.target) === sshRouteTarget &&
@@ -200,9 +199,6 @@ export async function gatewayStatusCommand(
               config: cfg,
               configuredRemote: target.kind === "configRemote",
               originScopedDeviceAuth: target.kind !== "localLoopback" || undefined,
-              // The same selected route owns both token lookup and the live tunnel.
-              // Transfer that lifetime to the client; the finally block also covers
-              // failures before client construction.
               ...(target.kind === "sshTunnel"
                 ? {
                     sshTunnel: {
@@ -268,7 +264,7 @@ export async function gatewayStatusCommand(
                 const parsed = parseSshTarget(sshRouteTarget);
                 if (parsed) {
                   const config = await resolveSshConfig(parsed, {
-                    explicitPort: /:\d+$/.test(sshRouteTarget.trim()),
+                    explicitPort: parsed.explicitPort,
                     identity: sshIdentity ?? undefined,
                     timeoutMs: Math.min(800, remainingMs()),
                     signal: controller.signal,
@@ -290,8 +286,6 @@ export async function gatewayStatusCommand(
                   }
                 }
               }
-              // Finish direct checks on this port before a tunnel can bind it;
-              // otherwise local credentials could reach the remote gateway.
               await Promise.all(
                 directChecks
                   .filter(({ target }) => {
@@ -347,9 +341,7 @@ export async function gatewayStatusCommand(
             } finally {
               try {
                 await tunnel.stop();
-              } catch {
-                // Status output must not fail just because tunnel cleanup races process exit.
-              }
+              } catch {}
             }
           };
           const [discovery, directResults, tunnelResult] = await Promise.all([
@@ -433,8 +425,6 @@ export async function gatewayStatusCommand(
     reachable.length > 1 &&
     (identityKeys.some((key) => key === null) || new Set(identityKeys).size > 1)
   ) {
-    // Multiple reachable gateways are valid for isolated profiles but surprising
-    // enough to call out before users debug against the wrong process.
     warnings.push({
       code: "multiple_gateways",
       message:
@@ -483,7 +473,7 @@ export async function gatewayStatusCommand(
       degraded,
       capability,
       ts: Date.now(),
-      durationMs: Date.now() - startedAt,
+      durationMs: Math.round(monotonicNow() - startedAt),
       timeoutMs: overallTimeoutMs,
       primaryTargetId: primary?.target.id ?? null,
       warnings,

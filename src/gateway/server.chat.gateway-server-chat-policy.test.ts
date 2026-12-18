@@ -161,6 +161,7 @@ test.for([
     await withMainSessionStore(async () => {
       const run = async (socket: WebSocket) => {
         const idempotencyKey = `idem-chat-${field}-no-persist`;
+        mockGetReplyFromConfigOnce(async () => ({ text: "Message received." }));
         const sent = await rpcReq(socket, "chat.send", {
           sessionKey: "main",
           message,
@@ -188,7 +189,6 @@ test("chat.send preserves sessions and denies operator.write reset triggers", as
   await useRealReply();
   const replyRun = await import("../auto-reply/reply/get-reply-run.js");
   const runSpy = vi.spyOn(replyRun, "runPreparedReply").mockResolvedValue(undefined);
-  // Keep real command/session dispatch; only intercept the model-run boundary.
   try {
     await withMainSessionStore(async () => {
       const sessionStorePath = testState.sessionStorePath;
@@ -238,7 +238,6 @@ test("chat.send preserves sessions and denies operator.write reset triggers", as
 
 test("chat.send /reset on an idle session finishes post-commit cleanup and records the turn", async () => {
   await useRealReply();
-  // Observe the harness reset that initSessionState runs after the reset commits.
   const harnessReset = vi.spyOn(harnessRegistry, "resetRegisteredAgentHarnessSessions");
   const persistenceFailures: string[] = [];
   const persistUserTurn = userTurnPersistence.persistUserTurnTranscript;
@@ -267,7 +266,7 @@ test("chat.send /reset on an idle session finishes post-commit cleanup and recor
       expect(
         stored?.messages?.filter((message) => message.role === "user"),
         `Reset input persistence failures: ${JSON.stringify(persistenceFailures)}`,
-      ).toMatchObject([{ content: "/reset" }]);
+      ).toMatchObject([{ content: [{ type: "text", text: "/reset" }] }]);
     });
   } finally {
     persistence.mockRestore();
@@ -350,7 +349,6 @@ test("retains the session fixture while admitted dispatch settles after callback
   const completion = Promise.allSettled([fixture]);
   try {
     await callbackFinished.promise;
-    // Let the fixture's finally run while the admitted dispatch is still held.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });

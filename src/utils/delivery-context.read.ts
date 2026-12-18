@@ -4,7 +4,6 @@ import type { DeliveryContext } from "./delivery-context.types.js";
 
 export type { DeliveryContext } from "./delivery-context.types.js";
 
-/** Reads only the canonical persisted delivery record. */
 export function deliveryContextFromSession(
   entry?: Pick<SessionEntry, "delivery">,
 ): DeliveryContext | undefined {

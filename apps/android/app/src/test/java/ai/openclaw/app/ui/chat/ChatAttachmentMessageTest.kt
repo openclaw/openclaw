@@ -110,7 +110,7 @@ class ChatAttachmentMessageTest {
 
   @Test
   fun echoShapedCaptionWithoutTranscriptionProvenanceStaysTheAuthorsText() {
-    // Fails on 797dc1f: audio presence alone turned an authored `📝 "…"` caption into a transcript.
+    // Audio presence alone turned an authored `📝 "…"` caption into a transcript.
     val text = ChatMessageContent(type = "text", text = "\uD83D\uDCDD \"remember this\"")
     val parts = splitChatAttachmentMessage(listOf(image, text, voice))
     assertEquals(listOf(image, text, voice), parts.content)

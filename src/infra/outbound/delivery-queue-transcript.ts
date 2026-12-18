@@ -1,4 +1,3 @@
-// Records recovered deliveries in their destination conversation when content is provable.
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import type { DeliveryQueueStateContext } from "../delivery-queue-sqlite.js";
@@ -12,10 +11,6 @@ type RecoveryTranscriptOptions = {
   log: { warn(message: string): void };
 };
 
-/**
- * Records a delivery confirmed during recovery, only when one accepted text payload
- * proves exactly what was shown. Anything else warns instead of guessing.
- */
 export async function commitRecoveredVisibleMessages(
   opts: RecoveryTranscriptOptions,
   stateContext: DeliveryQueueStateContext,
@@ -52,11 +47,7 @@ export async function commitRecoveredVisibleMessages(
       producer: entry.session,
       provenance: entry.transcriptProvenance,
       expectedGeneration: entry.sessionGeneration
-        ? {
-            sessionKey: entry.sessionGeneration.sessionKey,
-            sessionId: entry.sessionGeneration.sessionId,
-            lifecycleRevision: entry.sessionGeneration.lifecycleRevision ?? undefined,
-          }
+        ? { sessionKey: entry.sessionGeneration.sessionKey }
         : undefined,
       payload: { text: prepared.payload.text },
       deliveryId: entry.id,
@@ -70,8 +61,6 @@ export async function commitRecoveredVisibleMessages(
       opts.log.warn(`Delivery entry ${entry.id} confirmed transcript: ${diagnostic}`);
     }
   } catch (error) {
-    // Confirmation has already ended queue custody. Bookkeeping failure must
-    // never turn the visible send into a retry.
     opts.log.warn(
       `Delivery entry ${entry.id} confirmed transcript commit failed: ${formatErrorMessage(error)}`,
     );

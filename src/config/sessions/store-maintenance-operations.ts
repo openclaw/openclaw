@@ -48,16 +48,11 @@ async function cleanupRemovedSessionArtifacts(params: {
   removedSessionFiles: RemovedSessionFiles;
   referencedSessionIds: ReadonlySet<string>;
 }): Promise<void> {
-  // SQLite should commit entry-retention rows before this named artifact cleanup.
-  // The cleanup needs the final referenced-session set so shared transcripts
-  // survive until the last referring row is gone.
   const archivedDirs = await params.operation.artifacts.archiveRemovedSessionTranscripts({
     removedSessionFiles: params.removedSessionFiles,
     referencedSessionIds: params.referencedSessionIds,
     storePath: params.operation.storePath,
   });
-  // null retention keeps archived transcripts: they are conversation history,
-  // and the disk budget (not a wall-clock timer) is the only eviction path.
   if (params.maintenance.resetArchiveRetentionMs == null) {
     return;
   }
@@ -65,8 +60,6 @@ async function cleanupRemovedSessionArtifacts(params: {
     archivedDirs.size > 0
       ? [...archivedDirs]
       : [path.dirname(path.resolve(params.operation.storePath))];
-  // Both reasons ride one advisory cleanup call: earlier artifact moves may
-  // have committed, so retention failure must not block the primary store save.
   await params.operation.artifacts
     .cleanupArchivedSessionTranscripts({
       directories: targetDirs,
@@ -82,19 +75,13 @@ async function cleanupRemovedSessionArtifacts(params: {
     });
 }
 
-/**
- * Applies automatic session-store maintenance to the in-memory file-store image.
- *
- * Future SQLite adapters should map this into named boundaries: entry retention,
- * removed-session artifact cleanup, disk-budget eviction, and archive retention cleanup.
- */
 export async function applyFileBackedSessionStoreMaintenance(
   params: FileBackedSessionStoreMaintenanceParams,
 ): Promise<void> {
   const maintenance = params.maintenanceConfig
     ? normalizeResolvedMaintenanceConfigInput(params.maintenanceConfig)
     : resolveMaintenanceConfig();
-  const preserveSessionKeys = await collectSessionMaintenancePreserveKeysForStore({
+  const protection = await collectSessionMaintenancePreserveKeysForStore({
     storePath: params.storePath,
     store: params.store,
   });
@@ -105,7 +92,8 @@ export async function applyFileBackedSessionStoreMaintenance(
     planSessionEntryMaintenance({
       maintenance,
       initialUnarchivedCount: countUnarchivedSessionEntries(params.store),
-      readPreserveKeys: () => preserveSessionKeys,
+      readPreserveKeys: () => protection.keys,
+      deferArchiving: protection.deferArchiving,
       readAgeCandidates: () => params.store,
       readCapCandidates: () => ({ store: params.store, maxEntries: maintenance.maxEntries }),
       onRemoved: ({ entry }) => {
@@ -120,7 +108,6 @@ export async function applyFileBackedSessionStoreMaintenance(
     });
   }
 
-  // Disk eviction follows settled prune/cap artifact cleanup and retains its own commit boundary.
   await enforceSessionDiskBudget({
     store: params.store,
     storePath: params.storePath,
@@ -128,7 +115,7 @@ export async function applyFileBackedSessionStoreMaintenance(
     warnOnly,
     log: params.log,
     ...(!warnOnly
-      ? { preserveKeys: preserveSessionKeys, commitEvictedIndex: params.commitReducedStore }
+      ? { preserveKeys: protection.keys, commitEvictedIndex: params.commitReducedStore }
       : {}),
   });
 }

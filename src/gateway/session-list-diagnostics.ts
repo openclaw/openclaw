@@ -2,7 +2,6 @@ import type { SessionsListBaseMissReason } from "../infra/diagnostic-rpc-types.j
 
 const baseMissReasons = new WeakMap<object, SessionsListBaseMissReason>();
 
-/** Follow response wrappers without adding diagnostic fields to the wire payload. */
 export function retainSessionListBaseMiss(result: object, reason?: SessionsListBaseMissReason) {
   if (reason) {
     baseMissReasons.set(result, reason);

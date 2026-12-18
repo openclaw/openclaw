@@ -24,7 +24,6 @@ export function scanCliRootOptions(
       continue;
     }
     if (arg === FLAG_TERMINATOR) {
-      // `--` ends root-option handling; everything after it belongs to the target command.
       out.push(arg, ...args.slice(i + 1));
       break;
     }

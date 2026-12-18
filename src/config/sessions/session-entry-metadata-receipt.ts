@@ -19,6 +19,7 @@ export type SessionEntryMetadataFact = {
   fullEntry?: SessionEntry;
   previous?: Pick<SessionEntry, "sessionId" | "lifecycleRevision">;
   facts: Extract<SessionRowFacts, { kind: "entry" }>;
+  memberFacts?: readonly Extract<SessionRowFacts, { kind: "member" }>[];
   sharingChange: "changed" | "unchanged";
 };
 export type SessionEntryMetadataReceipt = SqliteCommitReceipt<
@@ -26,8 +27,15 @@ export type SessionEntryMetadataReceipt = SqliteCommitReceipt<
   SessionEntryPublicationSource
 >;
 
-/** Reuse the native entry owner's already selected postimage and exact delta semantics. */
 export function captureSessionEntryMetadataReceipts(changes: readonly SessionRowChange[]) {
+  const members = new Map<string, Extract<SessionRowFacts, { kind: "member" }>[]>();
+  for (const change of changes) {
+    if ("sessionKey" in change && change.facts?.kind === "member") {
+      const facts = members.get(change.sessionKey) ?? [];
+      facts.push(change.facts);
+      members.set(change.sessionKey, facts);
+    }
+  }
   const latest = new Map<
     string,
     { source: SessionEntryPublicationSource; value: SessionEntryMetadataFact }
@@ -55,6 +63,7 @@ export function captureSessionEntryMetadataReceipts(changes: readonly SessionRow
         entry,
         fullEntry: publication.prepared.fullEntries?.get(change.sessionKey),
         previous: previous ? previous.value.previous : publication.previous,
+        memberFacts: members.get(change.sessionKey),
         sharingChange:
           previous?.value.sharingChange === "changed" ? "changed" : publication.sharingChange,
         facts: {
@@ -81,7 +90,6 @@ export function captureSessionEntryMetadataReceipts(changes: readonly SessionRow
   return receipts;
 }
 
-/** Metadata shares an envelope with transcript authority; only full-entry enrichment may be shed. */
 export function boundSessionEntryMetadataReceipts(
   receipts: readonly SessionEntryMetadataReceipt[],
   envelope: unknown = receipts,
@@ -157,7 +165,17 @@ export function parseSessionEntryMetadataReceipts(
         typeof row.facts.clearMembers !== "boolean" ||
         (row.facts.lifecycleChanged !== undefined &&
           typeof row.facts.lifecycleChanged !== "boolean") ||
-        (row.sharingChange !== "changed" && row.sharingChange !== "unchanged")
+        (row.sharingChange !== "changed" && row.sharingChange !== "unchanged") ||
+        (row.memberFacts !== undefined &&
+          (!Array.isArray(row.memberFacts) ||
+            !row.memberFacts.every(
+              (member) =>
+                isRecord(member) &&
+                member.kind === "member" &&
+                typeof member.sessionId === "string" &&
+                typeof member.identityId === "string" &&
+                typeof member.present === "boolean",
+            )))
       ) {
         return undefined;
       }

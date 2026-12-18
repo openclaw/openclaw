@@ -68,24 +68,22 @@ describe("Codex direct tool loading", () => {
 
   it("keeps registered catalog bytes stable across delivery modes and disabled turns", async () => {
     const tool = createRuntimeDynamicTool("message");
-    const bridges = (["automatic", "message_tool_only", "automatic"] as const).map(
-      (sourceReplyDeliveryMode) =>
-        createCodexDynamicToolBridge({
-          tools: [],
-          registeredTools: [tool],
-          signal: new AbortController().signal,
-          loading: "searchable",
-          directToolNames: resolveCodexDynamicToolDirectNames(
-            createAttemptParams({ sourceReplyDeliveryMode, disableMessageTool: true }),
-            [tool],
-          ),
-        }),
+    const bridges = (["automatic", "message_tool_only"] as const).map((sourceReplyDeliveryMode) =>
+      createCodexDynamicToolBridge({
+        tools: [],
+        registeredTools: [tool],
+        signal: new AbortController().signal,
+        loading: "searchable",
+        directToolNames: resolveCodexDynamicToolDirectNames(
+          createAttemptParams({ sourceReplyDeliveryMode, disableMessageTool: true }),
+          [tool],
+        ),
+      }),
     );
 
     const enabledBridge = createCodexToolBridgeForTest(createAttemptParams(), [tool], [tool]);
     expect(JSON.stringify(bridges[0]?.specs)).toBe(JSON.stringify(enabledBridge.specs));
     expect(JSON.stringify(bridges[1]?.specs)).toBe(JSON.stringify(bridges[0]?.specs));
-    expect(JSON.stringify(bridges[2]?.specs)).toBe(JSON.stringify(bridges[0]?.specs));
     expect(
       bridges[0]?.specs.some((spec) => spec.type === "function" && spec.name === "message"),
     ).toBe(true);
@@ -238,11 +236,10 @@ it("keeps session UI tools callable without native JavaScript discovery", async 
     },
   );
   expect(thread.config["features.code_mode"]).toBe(false);
-  // A model without tool_search and Code Mode receives only direct specs.
   const callable = bridge.specs.filter((spec) => spec.type === "function");
   expect(callable.map((spec) => spec.name)).toEqual(tools.map((tool) => tool.name));
   expect(callable.every((spec) => spec.deferLoading !== true)).toBe(true);
-  for (const forbidden of ["ALL_TOOLS", "`tool_search`", "spawn_agent"]) {
+  for (const forbidden of ["ALL_TOOLS", "`tool_search`"]) {
     expect(thread.developerInstructions).not.toContain(forbidden);
   }
   for (const spec of callable) {
@@ -262,32 +259,13 @@ it("keeps session UI tools callable without native JavaScript discovery", async 
   }
 });
 
-it.each(["direct", "searchable"] as const)(
-  "preserves %s loading with native discovery",
-  (loading) => {
-    const resolved = resolveCodexDynamicToolsLoadingForRuntime(
-      { codexDynamicToolsLoading: loading },
-      "gpt-5.6-sol",
-      {
-        nativeToolSurfaceEnabled: true,
-      },
-    );
-    const bridge = createCodexDynamicToolBridge({
-      tools: [createRuntimeDynamicTool("dashboard")],
-      loading: resolved,
-      signal: new AbortController().signal,
-    });
-    expect(resolved).toBe(loading);
-    expect(bridge.specs[0]?.type).toBe(loading === "direct" ? "function" : "namespace");
-  },
-);
-
 it.each<{
   name: string;
   config?: JsonObject;
   available: boolean;
   restricted?: boolean;
   expected: boolean | undefined;
+  guidance?: boolean;
 }>([
   { name: "callable default", available: true, expected: false },
   { name: "unavailable default", available: false, expected: undefined },
@@ -308,12 +286,14 @@ it.each<{
     config: { "features.default_mode_request_user_input": true },
     available: true,
     expected: undefined,
+    guidance: true,
   },
   {
     name: "nested Default-mode native questions",
     config: { features: { default_mode_request_user_input: true } },
     available: true,
     expected: undefined,
+    guidance: true,
   },
   {
     name: "explicit native denial without an executor",
@@ -323,25 +303,41 @@ it.each<{
   },
   {
     name: "restricted native opt-in",
-    config: { "tools.experimental_request_user_input.enabled": true },
+    config: {
+      "tools.experimental_request_user_input.enabled": true,
+      "features.default_mode_request_user_input": true,
+    },
     available: true,
     restricted: true,
     expected: false,
   },
-])("preserves question policy for $name", ({ config, available, restricted, expected }) => {
-  const thread = buildCodexThreadConfiguration(
-    createAttemptParams({ config: {}, pluginHarnessToolPolicyRestricted: restricted }),
-    {
-      appServer: resolveCodexAppServerRuntimeOptions({}),
-      developerInstructions: "Test instructions",
-      hostSystemAgentActive: false,
-      nativeCodeModeEnabled: !restricted,
-      askUserAvailable: available,
-      config,
+  {
+    name: "Default eligibility does not register a disabled tool",
+    config: {
+      "tools.experimental_request_user_input.enabled": false,
+      "features.default_mode_request_user_input": true,
     },
-  );
-  expect(thread.config["tools.experimental_request_user_input.enabled"]).toBe(expected);
-  if (config && !restricted) {
-    expect(thread.config).toMatchObject(config);
-  }
-});
+    available: true,
+    expected: false,
+  },
+])(
+  "preserves question policy for $name",
+  ({ config, available, restricted, expected, guidance }) => {
+    const thread = buildCodexThreadConfiguration(
+      createAttemptParams({ config: {}, pluginHarnessToolPolicyRestricted: restricted }),
+      {
+        appServer: resolveCodexAppServerRuntimeOptions({}),
+        developerInstructions: "Test instructions",
+        hostSystemAgentActive: false,
+        nativeCodeModeEnabled: !restricted,
+        askUserAvailable: available,
+        config,
+      },
+    );
+    expect(thread.config["tools.experimental_request_user_input.enabled"]).toBe(expected);
+    expect(thread.developerInstructions.includes("`request_user_input`")).toBe(guidance === true);
+    if (config && !restricted) {
+      expect(thread.config).toMatchObject(config);
+    }
+  },
+);

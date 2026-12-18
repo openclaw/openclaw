@@ -86,6 +86,7 @@ function projectSessionTranscriptCorpusEntries(
     agentId: normalizedAgentId,
     env,
     hydrateSkillPromptRefs: false,
+    includeParticipants: false,
     projection: "list",
     readConsistency: "latest",
     storePath: databasePath,
@@ -112,8 +113,6 @@ function projectSessionTranscriptCorpusEntries(
         )
       : []),
   ];
-  // Current metadata can lose a captured owner, but cannot establish ownership of
-  // transcript bytes that predate provenance capture. Use each window's recorded facts.
   const pluginOwnersBySessionId = new Map<string, string>();
   for (const instance of ownershipInstances) {
     if (instance.provenanceKnown && instance.entry.pluginOwnerId) {
@@ -191,6 +190,10 @@ function projectSessionTranscriptCorpusEntries(
     if (!sessionId) {
       continue;
     }
+    entryOwnersBySessionId.set(sessionId, ownerAgentId);
+    if (ownerAgentId !== normalizedAgentId) {
+      continue;
+    }
     const entry = toSqliteEntry(
       ownerAgentId,
       sessionId,
@@ -199,10 +202,7 @@ function projectSessionTranscriptCorpusEntries(
       "active-session",
       Number.isFinite(summary.entry.updatedAt) ? summary.entry.updatedAt : undefined,
     );
-    entryOwnersBySessionId.set(entry.sessionId, ownerAgentId);
-    if (ownerAgentId === normalizedAgentId) {
-      activeEntriesBySessionId.set(entry.sessionId, entry);
-    }
+    activeEntriesBySessionId.set(sessionId, entry);
   }
   const includeUnownedArtifacts = !isSharedFixedStore;
   const corpusEntries = [...activeEntriesBySessionId.values()];
@@ -212,7 +212,6 @@ function projectSessionTranscriptCorpusEntries(
         continue;
       }
       const { sessionKey, ownerAgentId } = resolveSessionOwnership(instance.sessionKey);
-      // Retained rows need captured ownership before historical ingestion.
       if (
         ownerAgentId !== normalizedAgentId ||
         !instance.provenanceKnown ||
@@ -271,6 +270,7 @@ function readCorpusSessionEntries(
 ): SessionEntrySummary[] {
   const input = {
     agentId: scope.normalizedAgentId,
+    clone: false,
     env: scope.env,
     hydrateSkillPromptRefs: false,
     projection: "list",
@@ -279,7 +279,6 @@ function readCorpusSessionEntries(
   return listSessionEntriesReadOnly(input, { continuation });
 }
 
-/** Project inventory in the admitted reader; only corpus metadata crosses the worker boundary. */
 export function readSessionTranscriptCorpusInventory(
   scope: SessionTranscriptCorpusScope,
   options: SessionTranscriptCorpusOptions,

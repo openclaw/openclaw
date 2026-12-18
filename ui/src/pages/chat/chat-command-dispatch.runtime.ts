@@ -1,8 +1,14 @@
+import type { ChatSubmissionOrder } from "../../app/chat-submissions.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-command-results.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
+import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
+import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   isUiSelectedGlobalSessionKey,
+  resolveUiConversationIdentity,
   resolveUiSelectedGlobalAgentId,
   resolveUiDefaultAgentId,
 } from "../../lib/sessions/session-key.ts";
@@ -18,10 +24,13 @@ import {
   type ChatCommandHost,
   type ChatCommandTarget,
 } from "./chat-commands.ts";
-import { clearChatHistory } from "./chat-history-actions.ts";
 import { setChatError } from "./chat-history-state.ts";
-import { publishChatSessionProjectionMessages } from "./history-merge.ts";
+import { getChatPendingInputs } from "./chat-pending-inputs.ts";
+import { admitChatSubmission, publishChatSessionProjectionMessages } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
+import { buildLocalUserMessage } from "./user-message-content.ts";
+
+registerChatCommandResultsEnglish();
 
 function isChatCommandModelCacheOwnerCurrent(
   host: ChatCommandHost,
@@ -30,8 +39,6 @@ function isChatCommandModelCacheOwnerCurrent(
   if (!isChatCommandConnectionCurrent(host, target)) {
     return false;
   }
-  // The selected-agent global session shares one UI cache key across agents.
-  // Keep delayed results out when that selection changes on the same Gateway.
   return (
     !isUiSelectedGlobalSessionKey(host, target.sessionKey) ||
     resolveUiSelectedGlobalAgentId(host) === target.agentId
@@ -47,14 +54,21 @@ export async function dispatchCapturedChatSlashCommand(
   isCurrent: () => boolean,
   runId: string | undefined,
   request: ChatCommandAdmission | undefined,
+  requestOrder: ChatSubmissionOrder | undefined,
 ): Promise<ChatCommandDispatchResult> {
   switch (name) {
     case "new":
       if (!host.createChatSession) {
-        setChatError(host, "New Chat is unavailable.");
+        setChatError(host, t("chat.commandResults.newUnavailable"));
         return "failed";
       }
       return (await host.createChatSession()) ? "completed" : "cancelled";
+    case "fork":
+      if (!host.forkChatSession) {
+        setChatError(host, t("chat.commandResults.forkUnavailable"));
+        return "failed";
+      }
+      return host.forkChatSession(args.trim() || undefined);
     case "clear": {
       if (!requireChatSessionAction(host, "reset")) {
         return "failed";
@@ -66,8 +80,11 @@ export async function dispatchCapturedChatSlashCommand(
       if (confirmation !== "confirmed") {
         return confirmation;
       }
-      if (!isChatCommandTargetCurrent(host, target)) {
-        setChatError(host, "The Gateway connection changed. Retry the command.");
+      const { clearChatHistory } = await retryControlUiImport(
+        () => import("./chat-history-clear.runtime.ts"),
+      );
+      if (!isCurrent() || !isChatCommandTargetCurrent(host, target)) {
+        setChatError(host, t("chat.commandResults.connectionChanged"));
         return "failed";
       }
       if (!requireChatSessionAction(host, "reset")) {
@@ -111,11 +128,8 @@ export async function dispatchCapturedChatSlashCommand(
   }
 
   if (!target) {
-    setChatError(host, "Gateway not connected");
-    injectCommandResult(
-      host,
-      `Cannot run \`/${name}\`: Control UI is not connected to the Gateway.`,
-    );
+    setChatError(host, t("chat.commandResults.notConnected"));
+    injectCommandResult(host, t("chat.commandResults.cannotRunDisconnected", { name }));
     scheduleChatScroll(host, false, false, {
       contentChanged: true,
     });
@@ -123,9 +137,12 @@ export async function dispatchCapturedChatSlashCommand(
   }
 
   const targetIsCurrent = () => !request?.signal.aborted && isCurrent();
+  const submittedAt = Date.now();
   let result: Awaited<ReturnType<typeof executeSlashCommand>>;
   try {
-    const { executeSlashCommand } = await import("./chat-command-executor.ts");
+    const { executeSlashCommand } = await retryControlUiImport(
+      () => import("./chat-command-executor.ts"),
+    );
     if (!targetIsCurrent()) {
       return "failed";
     }
@@ -144,7 +161,7 @@ export async function dispatchCapturedChatSlashCommand(
   } catch (err) {
     if (targetIsCurrent()) {
       setChatError(host, formatUiError(err));
-      injectCommandResult(host, `Command \`/${name}\` failed unexpectedly.`);
+      injectCommandResult(host, t("chat.commandResults.failedUnexpectedly", { name }));
       scheduleChatScroll(host, false, false, {
         contentChanged: true,
       });
@@ -159,12 +176,45 @@ export async function dispatchCapturedChatSlashCommand(
   }
   if (result.failed) {
     if (targetIsCurrent()) {
-      setChatError(host, result.content || `Command /${name} failed.`);
+      setChatError(host, result.content || t("chat.commandResults.failed", { name }));
       scheduleChatScroll(host, false, false, {
         contentChanged: Boolean(result.content),
       });
     }
     return "failed";
+  }
+
+  const pendingRunId = result.pendingInputRunId;
+  if (pendingRunId && targetIsCurrent()) {
+    const inputs = getChatPendingInputs(host)?.page.items;
+    const message = buildLocalUserMessage(
+      {
+        text: args,
+        sender:
+          resolveCurrentUserIdentity(host.hello, target.client.instanceId, host.selfUser) ??
+          undefined,
+        attachments,
+        runId: pendingRunId,
+        steerTargetRunId: requestOrder?.targetRunId,
+        queueMode: "steer",
+        createdAt: submittedAt,
+      },
+      "available",
+    );
+    if (message && host.chatSubmissions) {
+      const scope = resolveUiConversationIdentity(host, target.sessionKey, target.agentId);
+      const submission = host.chatSubmissions.retain({
+        kind: "delivered",
+        deliveryKey: chatOutboxDeliveryKey(host, scope, pendingRunId),
+        requestOrder,
+        owner: target.client,
+        ...scope,
+        sessionId: host.currentSessionId ?? undefined,
+        pendingRunId,
+        message,
+      });
+      admitChatSubmission(host, inputs, submission);
+    }
   }
 
   if (result.trackRunId && targetIsCurrent()) {
@@ -179,7 +229,7 @@ export async function dispatchCapturedChatSlashCommand(
 
   if (targetIsCurrent()) {
     scheduleChatScroll(host, false, false, {
-      contentChanged: Boolean(result.content),
+      contentChanged: Boolean(result.content || pendingRunId),
     });
   }
   return "completed";

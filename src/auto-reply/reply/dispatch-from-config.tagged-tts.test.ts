@@ -1,4 +1,3 @@
-// Register dispatch fixtures before loading the real speech decision owner.
 // oxfmt-ignore
 import { ttsMocks } from "./dispatch-from-config.shared.test-harness.js";
 import path from "node:path";
@@ -112,7 +111,7 @@ it.each([
 it.each([true, false])(
   "does not replay all-mode block speech (directive parsing: %s)",
   async (enabled) => {
-    vi.spyOn(ttsConfig, "shouldCleanTtsDirectiveText").mockReturnValue(enabled);
+    vi.spyOn(ttsConfig, "shouldCleanTtsDirectiveText").mockResolvedValue(enabled);
     await dispatchReplyFromConfig({
       ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
       cfg: { tts: { auto: "always", mode: "all", modelOverrides: { enabled } } },

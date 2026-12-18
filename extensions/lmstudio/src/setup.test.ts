@@ -193,6 +193,13 @@ describe("lmstudio setup", () => {
       capabilities: { trained_for_tool_use: true },
       loaded_instances: [{ id: key, config: { context_length: context } }],
     });
+  it("rejects a detected model whose loaded context is too small for chat", async () => {
+    listModels([loaded(qwen, 16_384)]);
+    await expect(
+      prepareGuided({ config: {}, env: {}, modelRef: `lmstudio/${qwen}` }),
+    ).rejects.toThrow(/32,768 tokens/);
+  });
+
   type GuidedCase = {
     models: LmstudioModelWire[];
     selected?: string;
@@ -203,6 +210,7 @@ describe("lmstudio setup", () => {
     ${"rank"}       | ${[loaded(llama), loaded(qwen), loaded("nomic-embed-text")]}                            | ${qwen}      | ${undefined}
     ${"downloaded"} | ${[{ ...loaded(qwen), loaded_instances: [] }, loaded(llama)]}                           | ${llama}     | ${undefined}
     ${"small"}      | ${[loaded(llama), loaded(qwen, 8192)]}                                                  | ${llama}     | ${undefined}
+    ${"16K"}        | ${[loaded(qwen, 16_384), loaded(llama)]}                                                | ${llama}     | ${undefined}
     ${"unmeasured"} | ${[{ ...loaded(qwen), loaded_instances: undefined }]}                                   | ${undefined} | ${undefined}
     ${"filter"}     | ${[wireModel("embed", { type: "embedding" }), wireModel("chat-only"), loaded(modelId)]} | ${modelId}   | ${undefined}
     ${"chat-only"}  | ${[wireModel("chat-only"), loaded(modelId)]}                                            | ${undefined} | ${"chat-only"}
@@ -236,7 +244,7 @@ describe("lmstudio setup", () => {
     const provider = source === "env" ? { ...staleAuth, apiKey: undefined } : staleAuth;
     return {
       config: buildConfig(
-        { ...provider, headers: customHeaders },
+        { ...provider, headers: customHeaders, maxTokens: 8_192 },
         source === "env" ? {} : storedAuth,
       ),
       opts: { customApiKey: "" },
@@ -280,6 +288,7 @@ describe("lmstudio setup", () => {
         models ? [{ id: "phi-4", contextWindow: 65536 }, { id: modelId }] : [{ id: modelId }],
       );
       if (headerOnly) {
+        expect(provider.models).toMatchObject([{ id: modelId, maxTokens: 8_192 }]);
         expectDiscoveryRequest(undefined, customHeaders);
         expect(removeProfiles).toHaveBeenCalledWith(
           expect.objectContaining({ provider: "lmstudio" }),
@@ -296,20 +305,37 @@ describe("lmstudio setup", () => {
     },
   );
 
-  it("interactive setup applies an optional preferred context length to all discovered LM Studio models", async () => {
-    listOnce([
-      wireModel("phi-4", { max_context_length: 65536 }),
-      wireModel(modelId, { max_context_length: 32768 }),
-    ]);
-    const { prompter } = wizard([endpoint, "lmstudio-test-key", "4096"]);
+  it.each([
+    [32_768, "4096", 4_096, 4_096, 4_096, 4_096],
+    [65_536, "16384", 16_384, 8_192, 16_384, 8_192],
+    [16_384, "65536", 65_536, 32_768, 32_768, 16_384],
+    [16_384, "131072", 65_536, 32_768, 32_768, 16_384],
+    [65_536, "", 65_536, 32_768, 32_768, 16_384],
+  ] as const)(
+    "interactive setup sizes output after preferred context selection (loaded %i, preferred %s)",
+    async (loadedContext, preferred, firstContext, firstOutput, secondContext, secondOutput) => {
+      listOnce([
+        wireModel("phi-4", {
+          max_context_length: 65_536,
+          loaded_instances: [{ id: "phi-loaded", config: { context_length: loadedContext } }],
+        }),
+        wireModel(modelId, { max_context_length: 32_768 }),
+      ]);
+      const { prompter } = wizard([endpoint, "lmstudio-test-key", preferred]);
 
-    const result = await interactive({ prompter });
+      const result = await interactive({ prompter });
 
-    expect(providerOf(result.configPatch).models).toMatchObject([
-      { id: "phi-4", contextWindow: 65536, contextTokens: 4096, maxTokens: 4096 },
-      { id: modelId, contextWindow: 32768, contextTokens: 4096, maxTokens: 4096 },
-    ]);
-  });
+      expect(providerOf(result.configPatch).models).toMatchObject([
+        { id: "phi-4", contextWindow: 65_536, contextTokens: firstContext, maxTokens: firstOutput },
+        {
+          id: modelId,
+          contextWindow: 32_768,
+          contextTokens: secondContext,
+          maxTokens: secondOutput,
+        },
+      ]);
+    },
+  );
 
   type DiscoveryFailure = { remote: boolean; status?: number; reason: string; guidance: string };
   it.each`
@@ -443,7 +469,7 @@ describe("lmstudio-runtime", () => {
   beforeEach(() => resolveApiKeyForProviderMock.mockReset());
   it.each`
     name          | config                                              | key                         | source                        | env                                 | expected
-    ${"blank"}    | ${{ auth: "api-key" }}                              | ${"   "}                    | ${"profile:lmstudio:default"} | ${{}}                               | ${/openclaw models auth login --provider lmstudio/}
+    ${"blank"}    | ${{ auth: "api-key" }}                              | ${"   "}                    | ${"profile:lmstudio:default"} | ${{}}                               | ${/add an LM Studio API key in Models/}
     ${"missing"}  | ${{ auth: "api-key" }}                              | ${undefined}                | ${undefined}                  | ${{}}                               | ${/LM Studio API key is required/i}
     ${"fallback"} | ${{ auth: "api-key", apiKey: "${LM_API_TOKEN}" }}   | ${undefined}                | ${undefined}                  | ${{ LM_API_TOKEN: "template-key" }} | ${"template-key"}
     ${"local"}    | ${{ auth: "api-key" }}                              | ${localKey}                 | ${"synthetic"}                | ${{}}                               | ${localKey}

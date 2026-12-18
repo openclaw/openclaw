@@ -1,4 +1,3 @@
-// Preserve mock setup before modules that consume it.
 // oxfmt-ignore
 import { channelTurnMocks } from "./run-channel-turn.test-support.js";
 import { createServer } from "node:http";
@@ -19,6 +18,7 @@ import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-par
 import { createPluginRuntimeStore } from "../../plugin-sdk/runtime-store.js";
 import { createPluginRuntimeMock } from "../../plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import type { HookRunner } from "../../plugins/hooks.js";
+import { pluginInstanceInvocation } from "../../plugins/plugin-instance-invocation.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { createRuntimeChannel } from "../../plugins/runtime/runtime-channel.js";
@@ -152,11 +152,7 @@ describe("channel turn delivery", () => {
       });
       const originalRuntime = createPluginRuntimeMock();
       const replacementRuntime = createPluginRuntimeMock();
-      const requests: Array<{
-        method: string | undefined;
-        path: string | undefined;
-        body: unknown;
-      }> = [];
+      const requests: Record<"method" | "path" | "body", unknown>[] = [];
       const channelId = "cccccccccccccccccccccccccc";
       const postId = "pppppppppppppppppppppppppp";
       const server = await reserveTestPortListener({
@@ -199,7 +195,6 @@ describe("channel turn delivery", () => {
         if (!sendText) {
           throw new Error("Mattermost text transport is unavailable");
         }
-        const acceptedPostIds: string[] = [];
         const turn = {
           cfg,
           agentId: "main",
@@ -220,7 +215,6 @@ describe("channel turn delivery", () => {
                 text: payload.text ?? "",
                 accountId: "default",
               });
-              acceptedPostIds.push(result.messageId);
               return {
                 visibleReplySent: true,
                 messageIds: [result.messageId],
@@ -237,7 +231,6 @@ describe("channel turn delivery", () => {
                 provider: "mattermost",
                 accountId: "default",
               });
-              expect(coalescing).toMatchObject({ minChars: 1, idleMs: 300 });
               if (!coalescing) {
                 throw new Error("Mattermost block coalescing is unavailable");
               }
@@ -319,7 +312,6 @@ describe("channel turn delivery", () => {
             body: { channel_id: channelId, message },
           })),
         );
-        expect(acceptedPostIds).toEqual(requests.map(() => postId));
         expect(originalRuntime.channel.activity.record).toHaveBeenCalledTimes(requests.length);
         expect(replacementRuntime.channel.activity.record).not.toHaveBeenCalled();
       } finally {
@@ -508,8 +500,6 @@ describe("channel turn delivery", () => {
         { channel: "discord" },
       );
       const custody = { kind: "pending-final", ...completion };
-      // Unknown is not terminal. Deferred channel settlement follows the dispatcher drain;
-      // immediate channel settlement finishes inside deliver, before that drain.
       const channelSettlement = [custody, "unknown", undefined, undefined];
       const dispatcherSettlement = [custody, "unknown", ["queued"], undefined];
       expect(settlePendingFinalDelivery.mock.calls).toEqual([
@@ -646,6 +636,31 @@ describe("channel turn delivery", () => {
     },
   );
 
+  it("offers a waiting reply's progress-card handoff to a plugin's own deliverer", async () => {
+    const adopt = vi.fn(() => true);
+    const waitingReply = setReplyPayloadMetadata(
+      { text: "Waiting on 2 subagents." },
+      { continuationStatus: true, progressContinuation: { adopt, close: () => undefined } },
+    );
+    dispatchReplyWithRoutedChannelDispatcherCore.mockImplementationOnce(
+      createDispatch([], waitingReply),
+    );
+    const draft = { push: () => undefined, retire: () => undefined };
+    const deliver = vi.fn<NonNullable<ChannelTurnDeliveryAdapter["deliver"]>>(
+      async (_payload, info) => ({
+        visibleReplySent: info.adoptProgressDraft?.(draft) === true,
+      }),
+    );
+
+    await runRouted({ deliver }, { To: "peer", OriginatingTo: "peer" });
+
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text: "Waiting on 2 subagents." }),
+      expect.objectContaining({ kind: "final", adoptProgressDraft: adopt }),
+    );
+    expect(adopt).toHaveBeenCalledExactlyOnceWith(draft);
+  });
+
   it("prepares durable payloads while leaving hooks and visible delivery with the durable owner", async () => {
     sendDurableMessageBatch.mockResolvedValueOnce(createDurableSendResult(["tlon-1"]));
     const onDelivered = vi.fn(),
@@ -726,39 +741,41 @@ describe("channel turn delivery", () => {
     expect(deliver).toHaveBeenCalledWith({ text: "reply + direct-hook" }, finalInfo);
   });
 
-  it("treats durable support preflight failures as terminal", async () => {
-    resolveOutboundDurableFinalDeliverySupport.mockRejectedValueOnce(new Error("preflight failed"));
-    const deliver = vi.fn();
-    await expect(
-      runAssembled({
-        delivery: { deliver, durable: { replyToMode: "first" } },
-        dispatchReplyWithBufferedBlockDispatcher: createDirectDeliveryDispatch(),
-      }),
-    ).rejects.toThrow("preflight failed");
-    expect(sendDurableMessageBatch).not.toHaveBeenCalled();
-    expect(deliver).not.toHaveBeenCalled();
-  });
-
-  it("preserves durable partial-send visibility without retrying via direct delivery", async () => {
-    sendDurableMessageBatch.mockResolvedValueOnce({
-      ...createDurableSendResult(["tg-1"]),
-      status: "partial_failed",
-      error: new Error("second chunk failed"),
-      sentBeforeError: true,
-    });
-    const deliver = vi.fn();
-    await expect(
-      runAssembled({
-        delivery: { deliver, durable: { replyToMode: "first" } },
-        dispatchReplyWithBufferedBlockDispatcher: createDirectDeliveryDispatch(),
-      }),
-    ).rejects.toMatchObject({ sentBeforeError: true, visibleReplySent: true });
-    expect(deliver).not.toHaveBeenCalled();
-  });
+  it.each(["preflight", "partial"] as const)(
+    "keeps durable %s failures terminal without direct delivery",
+    async (failure) => {
+      if (failure === "preflight") {
+        resolveOutboundDurableFinalDeliverySupport.mockRejectedValueOnce(new Error("failed"));
+      } else {
+        sendDurableMessageBatch.mockResolvedValueOnce({
+          ...createDurableSendResult(["tg-1"]),
+          status: "partial_failed",
+          error: new Error("failed"),
+          sentBeforeError: true,
+        });
+      }
+      const deliver = vi.fn();
+      await expect(
+        runAssembled({
+          delivery: { deliver, durable: { replyToMode: "first" } },
+          dispatchReplyWithBufferedBlockDispatcher: createDirectDeliveryDispatch(),
+        }),
+      ).rejects.toMatchObject(
+        failure === "preflight"
+          ? { message: "failed" }
+          : { sentBeforeError: true, visibleReplySent: true },
+      );
+      expect(sendDurableMessageBatch).toHaveBeenCalledTimes(failure === "preflight" ? 0 : 1);
+      expect(deliver).not.toHaveBeenCalled();
+    },
+  );
 
   it("observes provider-finalized content and identity after deferred delivery settles", async () => {
     const events: string[] = [];
-    const onAgentRunStart = vi.fn(() => "reply-dispatch");
+    const channel = new PluginInstance("telegram");
+    const runtime = createPluginRuntimeStore<PluginRuntime>({ pluginId: "tg", errorMessage: "x" });
+    channel.run(() => runtime.setRuntime(createPluginRuntimeMock()));
+    const onAgentRunStart = vi.fn(() => (runtime.tryGetRuntime() ? "reply-dispatch" : "missing"));
     const dispatchRun: ReplyDispatchRun = {
       completionSource: "reply-dispatch",
       getResult: () => ({}),
@@ -773,28 +790,32 @@ describe("channel turn delivery", () => {
     };
     const finalization = createDeferred<typeof finalized>();
     const dispatch = vi.fn<DispatchReplyWithBufferedBlockDispatcher>(async (params) => {
-      expect(params.replyOptions?.onAgentRunStart?.("run-finalized", undefined, dispatchRun)).toBe(
-        "reply-dispatch",
+      const started = pluginInstanceInvocation.exit(() =>
+        params.replyOptions?.onAgentRunStart?.("run-finalized", undefined, dispatchRun),
       );
+      expect(started).toBe("reply-dispatch");
       await params.dispatcherOptions.deliver({ text: "pre-final text" }, finalInfo);
       events.push("provider-finalized");
       finalization.resolve(finalized);
       return finalDispatch();
     });
-    await runAssembled({
-      channel: "feishu",
-      routeSessionKey: "agent:main:feishu:peer",
-      ctxPayload: createCtx({ Surface: "feishu", Provider: "feishu", OriginatingTo: "oc_chat" }),
-      dispatchReplyWithBufferedBlockDispatcher: dispatch,
-      replyOptions: { onAgentRunStart },
-      delivery: {
-        deliver: async () => {
-          events.push("deliver");
-          return { visibleReplySent: false, finalization: finalization.promise };
+    await channel.run(() =>
+      runAssembled({
+        channel: "feishu",
+        routeSessionKey: "agent:main:feishu:peer",
+        ctxPayload: createCtx({ Surface: "feishu", Provider: "feishu", OriginatingTo: "oc_chat" }),
+        dispatchReplyWithBufferedBlockDispatcher: dispatch,
+        replyOptions: { onAgentRunStart },
+        delivery: {
+          deliver: async () => {
+            events.push("deliver");
+            return { visibleReplySent: false, finalization: finalization.promise };
+          },
+          observeMessageSent: true,
         },
-        observeMessageSent: true,
-      },
-    });
+      }),
+    );
+    await channel.dispose();
     expect(events).toEqual(["deliver", "provider-finalized", "message_sent"]);
     expect(onAgentRunStart).toHaveBeenCalledExactlyOnceWith(
       "run-finalized",

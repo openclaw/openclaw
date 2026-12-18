@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
-# Proves the selected first-hop method and a fresh updater without legacy chunks.
+
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -20,10 +20,10 @@ IMAGE_NAME="$(
     OPENCLAW_UPDATE_FIRST_HOP_E2E_IMAGE
 )"
 SKIP_BUILD="${OPENCLAW_UPDATE_FIRST_HOP_E2E_SKIP_BUILD:-0}"
-# Run 36506342273 (hosted 4-vCPU): 1558s before the final candidate hop
-# + projected 560s hop + ~5s assertions ~= 2125s; x ~1.5 => 3200s per source.
+
+
 DOCKER_RUN_TIMEOUT="${OPENCLAW_UPDATE_FIRST_HOP_DOCKER_RUN_TIMEOUT:-3200s}"
-# Space- or comma-separated recorded release versions; empty runs every recorded source.
+
 SOURCE_VERSION_FILTER="${OPENCLAW_UPDATE_FIRST_HOP_SOURCE_VERSIONS:-}"
 SCENARIO="${OPENCLAW_UPDATE_FIRST_HOP_SCENARIO:-all}"
 ARTIFACT_DIR="${OPENCLAW_UPDATE_FIRST_HOP_ARTIFACT_DIR:-$ROOT_DIR/.artifacts/update-first-hop-compat${SOURCE_VERSION_FILTER:+-${SOURCE_VERSION_FILTER//[ ,]/-}}}"
@@ -69,8 +69,8 @@ PACKAGE_TGZ="$(
     update-first-hop-compat \
     "${OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ:-}"
 )"
-# Published updaters can intentionally skip same-version payloads. Relabel only
-# fixture metadata so every source performs a real hop with the candidate's bridges.
+
+
 FIRST_HOP_TGZ="$FIXTURE_ROOT/first-hop.tgz"
 node "$FIXTURE_HELPER" first-hop-tarball "$PACKAGE_TGZ" "$FIRST_HOP_TGZ" 0 \
   >"$ARTIFACT_DIR/first-hop-fixture.json"
@@ -150,7 +150,10 @@ for version in "${SOURCE_VERSIONS[@]}"; do
   chmod a+rwx "$lane_artifact_dir"
 
   echo "Running packaged updater first-hop compatibility Docker E2E (${version:-explicit source})..."
+
   docker_e2e_run_with_harness \
+    --init \
+    --cgroupns private \
     -e OPENCLAW_QA_ALLOW_UPDATE_FIRST_HOP=1 \
     -e OPENCLAW_UPDATE_FIRST_HOP_ARTIFACT_DIR=/tmp/openclaw-update-first-hop-artifacts \
     -e OPENCLAW_UPDATE_FIRST_HOP_EXPECTED_MISSING_CHUNK="$expected_missing_chunk" \

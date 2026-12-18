@@ -50,11 +50,10 @@ export function resolveSafeExternalUrl(
 }
 
 export function reserveExternalWindowForDeferredNavigation(
-  opts: { popup?: boolean } = {},
+  opts: { popup?: boolean | string } = {},
 ): WindowProxy | null {
-  // Reserve while user activation is live, then detach the opener before any
-  // caller-controlled URL can be loaded into the new browsing context.
-  const opened = window.open("about:blank", "_blank", opts.popup ? "popup" : undefined);
+  const features = typeof opts.popup === "string" ? opts.popup : opts.popup ? "popup" : undefined;
+  const opened = window.open("about:blank", "_blank", features);
   if (opened) {
     opened.opener = null;
   }

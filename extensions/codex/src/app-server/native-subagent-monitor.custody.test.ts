@@ -107,7 +107,6 @@ describe("native assignment completion custody", () => {
           "already bound to another session",
         );
         expect(runtime.captureAgentHarnessCompletionCustody).toHaveBeenCalledOnce();
-        // Caller mutation during capture cannot change the captured registration.
         registration.requesterSessionKey = "agent:main:mutated";
         registration.completionScope = createCompletionScope("agent:main:mutated");
         let successor: Awaited<ReturnType<typeof registerParent>> | undefined;
@@ -198,7 +197,6 @@ describe("native assignment completion custody", () => {
         const owner = await registerParent(monitor);
         const other = await registerParent(monitor);
         other.bindTurn("other-turn");
-        // Native spawn evidence can arrive before the admitting turn/start response.
         await client.spawn();
         owner.bindTurn("parent-turn");
         await owner.unregister();
@@ -289,6 +287,35 @@ describe("native assignment completion custody", () => {
     expect(source.live()).toHaveLength(2);
     await monitor.dispose();
     expect(source.live()).toHaveLength(0);
+  });
+
+  it("settles execution when a resumed child's first observed turn is the accepted submission", async () => {
+    vi.useFakeTimers();
+    const { client, runtime, monitor } = createMonitorFixture({
+      hasObservationBacking: () => true,
+    });
+    const source = createCustody();
+    runtime.captureAgentHarnessCompletionCustody.mockResolvedValue(source.root);
+    try {
+      const parent = await registerParent(monitor);
+      parent.bindTurn("parent-turn");
+      await client.item(
+        collabItem("resumeAgent", ["child-thread"], {
+          id: "resume-child",
+          agentsStates: { "child-thread": { status: "completed", message: "Earlier result" } },
+        }),
+      );
+      await submitFollowup(client);
+      await startTurn(client, "turn-b");
+      expect(source.executions.size).toBeGreaterThan(1);
+
+      await completeTurn(client, "turn-b", "A result");
+      await deliverInitialResult(client);
+      await parent.unregister();
+      expect(source.executions.size).toBe(0);
+    } finally {
+      await monitor.dispose();
+    }
   });
 });
 
@@ -530,7 +557,6 @@ it("stops observing opaque receipts when existing warm subscriptions expire", as
   const receipt = structuredClone(await submissionStore.read());
   const reads = () =>
     client.request.mock.calls.filter(([method]) => method === "thread/read").length;
-  // The existing client-runtime owner expires unprotected subscriptions after 30 minutes.
   await vi.advanceTimersByTimeAsync(30 * 60_000);
   expect(hasCodexAppServerLiveThread(client.client, "parent-thread")).toBe(false);
   expect(hasCodexAppServerLiveThread(client.client, "child-thread")).toBe(false);

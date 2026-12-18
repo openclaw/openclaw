@@ -28,10 +28,18 @@ const attachment = {
   content_type: "image/png",
 };
 
-function asReferencedMessage(referenceType: MessageReferenceType): Message {
+function asReferencedMessage(referenceType: MessageReferenceType, forwarded = false): Message {
   return asMessage({
     messageReference: { type: referenceType },
-    referencedMessage: asMessage({ attachments: [attachment] }),
+    referencedMessage: asMessage(
+      forwarded
+        ? {
+            attachments: [],
+            messageReference: { type: MessageReferenceType.Forward },
+            rawData: { message_snapshots: [{ message: { attachments: [attachment] } }] },
+          }
+        : { attachments: [attachment] },
+    ),
   });
 }
 
@@ -40,10 +48,10 @@ function mockDownload(filename: string) {
 }
 
 describe("resolveReferencedReplyMediaList", () => {
-  it("downloads referenced reply attachments", async () => {
+  it.each([false, true])("downloads reply attachments (forwarded=%s)", async (forwarded) => {
     mockDownload("reply-image.png");
     const result = await resolveReferencedReplyMediaList(
-      asReferencedMessage(MessageReferenceType.Default),
+      asReferencedMessage(MessageReferenceType.Default, forwarded),
       512,
     );
 
@@ -68,7 +76,7 @@ describe("resolveReferencedReplyMediaList", () => {
     expect(result).toEqual([]);
     expect(saveRemoteMediaMock).not.toHaveBeenCalled();
   });
-  it("merges provided ssrfPolicy with Discord CDN defaults", async () => {
+  it("merges caller hostname exceptions with Discord CDN defaults", async () => {
     mockDownload("b.png");
     await resolveMediaList(
       asMessage({
@@ -86,7 +94,6 @@ describe("resolveReferencedReplyMediaList", () => {
 
     expect(saveRemoteMediaMock.mock.calls[0]?.[0]).toMatchObject({
       ssrfPolicy: {
-        allowPrivateNetwork: true,
         allowRfc2544BenchmarkRange: true,
         hostnameAllowlist: expect.arrayContaining(["assets.example.com", "cdn.discordapp.com"]),
       },

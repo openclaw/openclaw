@@ -1,6 +1,5 @@
 import type { Virtualizer } from "@tanstack/virtual-core";
 
-/** Keyed Solid rows own their refs; batch observer changes after the DOM commit. */
 export class TranscriptRowRefs {
   private readonly mountedRows = new Map<HTMLElement, string>();
   private updateQueued = false;
@@ -12,7 +11,6 @@ export class TranscriptRowRefs {
       isCurrentRow: (element: HTMLElement, key: string) => boolean;
       beforeMeasure: () => void;
       onMount: (key: string) => void;
-      /** Observes mounted rows from mount to unmount, before the browser paints them. */
       rows?: Pick<ResizeObserver, "observe" | "unobserve">;
     },
   ) {}
@@ -22,6 +20,9 @@ export class TranscriptRowRefs {
   }
 
   observeConnected(): void {
+    if (!this.virtualizer.targetWindow) {
+      return;
+    }
     let prepared = false;
     for (const [row, key] of this.mountedRows) {
       if (
@@ -30,11 +31,10 @@ export class TranscriptRowRefs {
         this.callbacks.isCurrentRow(row, key) &&
         this.virtualizer.elementsCache.get(key) !== row
       ) {
-        if (!prepared) {
+        if (!prepared && !this.virtualizer.targetWindow?.ResizeObserver) {
           this.callbacks.beforeMeasure();
           prepared = true;
         }
-        // Detached observer receipts retire the cache, not the retained Solid ref.
         this.virtualizer.measureElement(row);
       }
     }
@@ -59,8 +59,6 @@ export class TranscriptRowRefs {
         return;
       }
       this.updateQueued = true;
-      // Both Lit and Solid refs can run before connection. Pruning in the same
-      // commit must wait too, or it can unobserve newly registered sibling rows.
       queueMicrotask(() => {
         this.updateQueued = false;
         this.observeConnected();

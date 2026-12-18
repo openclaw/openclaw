@@ -104,7 +104,6 @@ function addClass(
   classes.set(name, value);
 }
 
-/** Pinned WebKit Inspector v3: [id, self size, class index, flags]; DOM is flag 4. */
 export function summarizeWebKitHeap(heap: WebKitSnapshot) {
   if (heap.version !== 3 || heap.type !== "Inspector" || heap.nodes.length % 4 !== 0) {
     throw new Error("Expected WebKit Inspector version 3 heap snapshot");
@@ -118,7 +117,7 @@ export function summarizeWebKitHeap(heap: WebKitSnapshot) {
     const classIndex = heap.nodes[index + 2]!;
     const flags = heap.nodes[index + 3]!;
     if (id === 0) {
-      continue; // Inspector's synthetic root is not a JavaScript allocation.
+      continue;
     }
     const name = heap.nodeClassNames[classIndex];
     if (name === undefined) {
@@ -164,8 +163,6 @@ async function captureWebKitMemoryCategories(session: WebKitSession) {
 }
 
 async function createWebKitMemoryCollector(page: Page) {
-  // Playwright 1.64.1 has no public WebKit inspector API. Reuse its existing
-  // in-process pipe, just like control-ui-engine-metrics.ts; never attach anew.
   // eslint-disable-next-line no-underscore-dangle -- Pinned Playwright's in-process inspector bridge.
   const implementation = (page as Page & WebKitPage)._connection?.toImpl?.(page);
   // eslint-disable-next-line no-underscore-dangle -- WKPage owns this inspector session.
@@ -199,8 +196,6 @@ async function createWebKitMemoryCollector(page: Page) {
         const objectGroup = "openclaw-memory-checkpoint";
         try {
           const inspectNode = async (node: (typeof domNodes)[number]) => {
-            // A heap class name does not prove detachedness. Query the live DOM
-            // wrapper, then release every Inspector reference before returning.
             try {
               const remote = await session.send("Heap.getRemoteObject", {
                 heapObjectId: node.id,
@@ -226,8 +221,6 @@ async function createWebKitMemoryCollector(page: Page) {
                 detached.set(node.name, entry);
               }
             } catch {
-              // Objects may die between snapshot and resolution. Do not turn
-              // an unresolvable wrapper into an invented connected/detached one.
               unresolvedDetachedness++;
             }
           };
@@ -264,8 +257,6 @@ async function createWebKitMemoryCollector(page: Page) {
           ],
         };
       } finally {
-        // HeapProfiler appends every snapshot to its native history. Disable
-        // releases that history; preserving IDs would contaminate RSS growth.
         await session.send("Heap.disable");
       }
     },
@@ -275,8 +266,10 @@ async function createWebKitMemoryCollector(page: Page) {
   };
 }
 
-/** Capture only quiescent checkpoints; heap snapshots deliberately perturb timing. */
 export async function createEngineMemoryCollector(page: Page, engine: ControlUiEngine) {
+  if (engine === "firefox") {
+    throw new Error("Firefox does not expose forced GC or heap snapshots in this harness");
+  }
   if (engine === "webkit") {
     return createWebKitMemoryCollector(page);
   }
@@ -322,8 +315,6 @@ export async function createEngineMemoryCollector(page: Page, engine: ControlUiE
         const type = types[heap.nodes[index + typeAt]!];
         const native = type === "native";
         bytes += size;
-        // String-node names contain application text, not class names. Keep
-        // scalar/code nodes grouped by type rather than copying their payload.
         const className = native || type === "object" ? name : type!;
         addClass(classes, className, size, { object: type === "object", native });
         if (native && heap.nodes[index + detachedAt] === 2) {

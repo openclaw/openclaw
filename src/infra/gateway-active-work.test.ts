@@ -11,6 +11,7 @@ import { scheduleFollowupDrain } from "../auto-reply/reply/queue/drain.js";
 import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
 import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { isFollowupRunAborted, type FollowupRun } from "../auto-reply/reply/queue/types.js";
+import { markCronJobActive, resetCronActiveJobs } from "../cron/active-jobs.js";
 import { enqueueCommandInLane, setCommandLaneConcurrency } from "../process/command-queue.js";
 import {
   resetGatewayWorkAdmission,
@@ -30,6 +31,7 @@ afterEach(() => {
   }
   activeRuns.clear();
   resetGatewayWorkAdmission();
+  resetCronActiveJobs();
   vi.useRealTimers();
 });
 
@@ -89,7 +91,6 @@ describe("waitForGatewayActiveWork", () => {
       const settings = { mode: "followup", debounceMs: 500 } as const;
       try {
         expect(enqueueFollowupRun(key, run, settings, "message-id", runFollowup, false)).toBe(true);
-        // Unscheduled backlog is dormant; the scheduled debounce below owns work.
         expect((await waitForGatewayActiveWork(0)).drained).toBe(true);
         scheduleFollowupDrain(key, runFollowup);
         expect((await waitForGatewayActiveWork(0)).drained).toBe(false);
@@ -113,7 +114,6 @@ describe("waitForGatewayActiveWork", () => {
         } else {
           expect(notifyCancellation).not.toHaveBeenCalled();
           expect(execute).toHaveBeenCalledOnce();
-          // Retained dedupe expiry is housekeeping, not runnable work.
           const duplicate = createQueueTestRun({ prompt: "queued work", messageId: key });
           duplicate.run.sessionKey = key;
           expect(enqueueFollowupRun(key, duplicate, settings, "message-id", runFollowup)).toBe(
@@ -123,7 +123,7 @@ describe("waitForGatewayActiveWork", () => {
         }
       } finally {
         executionGate.release();
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         await run.controllerInput?.settlement.promise;
       }
     },
@@ -164,6 +164,15 @@ describe("waitForGatewayActiveWork", () => {
       cancellation.abort(reason);
       await rejected;
     }
+  });
+
+  it("names the cron job holding a suspend", () => {
+    markCronJobActive("nightly-digest");
+    expect(createGatewayActiveWorkSnapshot().blockers).toContainEqual({
+      kind: "cron-run",
+      count: 1,
+      message: "1 active cron run(s): nightly-digest",
+    });
   });
 
   it("counts recorded custody separately from session and terminal writes", () => {

@@ -293,7 +293,6 @@ describe("createCliJsonlStreamingParser reasoning", () => {
     },
     {
       name: "preserves negative, infinite, and signed-zero thinking indexes",
-      // Raw JSON preserves overflowed numeric exponents and negative zero.
       frames: [
         { index: "-1e400", thinking: "L" },
         { index: "-1e400", thinking: "!" },
@@ -340,6 +339,23 @@ describe("createCliJsonlStreamingParser reasoning", () => {
         reasoning("ACB", "C"),
         reasoning("ACBD", "D"),
       ],
+    },
+    {
+      name: "dedupes one-block replays of thinking streamed at a later block index",
+      frames: [
+        claudeMessageStart("msg-1"),
+        claudeBlockStart({ type: "thinking", thinking: "" }, 0),
+        claudeAssistantSnapshot("msg-1", [thought("", "sig-a")]),
+        claudeBlockStop(0),
+        claudeBlockStart({ type: "thinking", thinking: "" }, 1),
+        claudeThinkingDelta("Summary.", 1),
+        claudeAssistantSnapshot("msg-1", [thought("Summary.", "sig-b")]),
+        claudeBlockStop(1),
+        claudeBlockStart({ type: "text", text: "" }, 2),
+        claudeAssistantSnapshot("msg-1", [answer]),
+        claudeBlockStop(2),
+      ],
+      expected: [reasoning("Summary.")],
     },
     {
       name: "streams indexless thinking deltas from content block framing",

@@ -11,11 +11,17 @@ import {
   waitForAbort,
 } from "./server-channels.test-support.js";
 import { startGatewayMaintenanceTimers } from "./server-maintenance.js";
+import * as worktreeMaintenance from "./worktree-maintenance.js";
 
 export async function createChannelThawScenario(
   deps: Parameters<typeof startGatewayMaintenanceTimers>[0],
   healthFirst = false,
 ) {
+  vi.spyOn(worktreeMaintenance, "startWorktreeMaintenance").mockReturnValue({
+    request: vi.fn(),
+    notifyArchive: vi.fn(),
+    stop: async () => {},
+  });
   vi.spyOn(process, "cpuUsage").mockReturnValue({ user: 0, system: 0 });
   let now = 1_000_000;
   const wallClock = vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -52,7 +58,6 @@ export async function createChannelThawScenario(
     ? startChannelHealthMonitor({ scheduler, channelManager: manager })
     : undefined;
   if (healthFirst) {
-    // Make the health sweep the oldest due job when the shared scheduler wakes.
     now += 60_000;
     clock.setTime(now);
   }
@@ -63,6 +68,7 @@ export async function createChannelThawScenario(
     isNixMode: true,
     activeWorkInspectors: { getChatRuns: () => (state.busy ? 1 : 0) },
   });
+  await timers.stopMediaCleanup();
   return {
     manager,
     starts,

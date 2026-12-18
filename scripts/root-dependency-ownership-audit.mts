@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-// Audits root package runtime dependencies against source imports and bundled
-// plugin ownership so extension-owned deps can move out of root.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -105,9 +103,6 @@ function sectionFor(relativePath: string) {
   return section;
 }
 
-/**
- * Collects static and simple constant-backed package specifiers from source text.
- */
 export function collectModuleSpecifiers(source: string): Set<string> {
   const specifiers = new Set<string>();
   for (const pattern of IMPORT_PATTERNS) {

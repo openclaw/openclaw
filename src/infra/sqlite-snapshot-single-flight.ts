@@ -5,10 +5,8 @@ import {
   type RetainedOperation,
 } from "@openclaw/worker-runtime/lifecycle";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import {
-  retainSnapshotWork,
-  SqliteSnapshotCleanupError,
-} from "./sqlite-readonly-location-cleanup.js";
+import { SqliteSnapshotCleanupError } from "./sqlite-lifecycle-errors.js";
+import { retainSnapshotWork } from "./sqlite-readonly-location-cleanup.js";
 import type {
   PreparedSqliteReadOnlyLocation,
   RetainedPreparedSqliteReadOnlyLocation,
@@ -33,7 +31,6 @@ type SnapshotFlight = {
   closeProducer(): RetainedOperation<void>;
 };
 type SnapshotLifecycle = {
-  /** Shared bytes must belong to the same source lifetime. */
   scope?: object;
 };
 
@@ -152,8 +149,6 @@ function releaseSnapshot(
   flight: SnapshotFlight,
   base: PreparedSnapshot,
 ): RetainedOperation<boolean> {
-  // Strict bases throw with their cause. A best-effort refusal has already warned and left
-  // the bytes with the cleanup registry, so the producer stays open and the read succeeds.
   return flatMapRetainedOperation(base.startCleanup(), (removed) =>
     removed ? mapRetainedOperation(flight.closeProducer(), () => true) : completed(false),
   );
@@ -276,7 +271,6 @@ function startSnapshotFlight(
       closing ??=
         outcome.status === "fulfilled"
           ? mapRetainedOperation(outcome.value.startCleanup(), (removed) => {
-              // Closing discharges producer custody, which a retained cleanup refusal never did.
               if (!removed) {
                 throw new SqliteSnapshotCleanupError(
                   "SQLite snapshot lease cleanup did not complete",
@@ -291,7 +285,6 @@ function startSnapshotFlight(
   };
 }
 
-/** Promise-only producers remain on their existing awaited path, never a sync bridge. */
 function startAwaitedSnapshotWork<T>(produce: () => Promise<T>): RetainedOperation<T> {
   const retained = createRetainedOperation<T>(() => {});
   void Promise.resolve().then(produce).then(retained.resolve, retained.reject);

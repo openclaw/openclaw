@@ -20,7 +20,6 @@ export function lineResult(messageId: string, chatId = "c1") {
       results: [
         { channel: "line", messageId, chatId, conversationId: chatId, meta: { messageCount: 1 } },
       ],
-      threadId: chatId,
       kind: "text",
     }),
   };
@@ -48,7 +47,7 @@ export function createRuntime() {
     pushTextMessageWithQuickReplies: vi
       .spyOn(send, "pushTextMessageWithQuickReplies")
       .mockImplementation(async () => lineResult("m-quick")),
-    createQuickReplyItems: vi.spyOn(send, "createQuickReplyItems"),
+    createQuickReplyItems: vi.spyOn(templates, "createQuickReplyItems"),
     buildTemplateMessageFromPayload: vi
       .spyOn(templates, "buildTemplateMessageFromPayload")
       .mockImplementation(() => ({

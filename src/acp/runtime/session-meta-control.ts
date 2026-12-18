@@ -41,7 +41,6 @@ type PreparedAcpSessionControlRead = {
   release(): void;
 };
 
-/** Retain source custody; each effect gets the session and shared metadata owners. */
 export function prepareAcpSessionControlRead(
   params: AcpSessionControlReadParams,
 ): Promise<PreparedAcpSessionControlRead> {
@@ -65,6 +64,7 @@ async function prepareAcpSessionControlReadOwned(params: AcpSessionControlReadPa
     sessionKey: params.sessionKey,
     agentId: target.agentId,
     allowMissing: true,
+    sessionAccessOnly: true,
   });
   let active = true;
   let source: AcpSessionControlConstraint["source"] | undefined;

@@ -92,8 +92,6 @@ it("balances the measured tail while retaining every discovered file exactly onc
   }
   timings["test/deleted.e2e.test.ts"] = 900;
   const shards = await gatewayShards(files, 2);
-  // The unmeasured file inherits 60 seconds from the discovered 120s/200-byte
-  // sample. Equal file-count hashing cannot enforce this 100s/80s split.
   expect(shards).toEqual([[files[0]], [files[2], files[1]]]);
   expect(await gatewayShards(files.toReversed(), 2)).toEqual(shards);
 });
@@ -130,13 +128,14 @@ it("keeps the UI worker borrowers together without changing discovered or select
   });
   const borrowerPaths = new Set(
     [
+      "guest-person-identities",
       "model-providers-profile-outcomes",
       "post-deploy-session-entry",
       "question-guest",
       "screen-requester-routing",
     ].map((name) => path.join(repoRoot, "ui/src/e2e", `${name}.e2e.test.ts`)),
   );
-  expect(discovered.filter((file) => borrowerPaths.has(file.moduleId))).toHaveLength(4);
+  expect(discovered.filter((file) => borrowerPaths.has(file.moduleId))).toHaveLength(5);
   const partition = (files: TestSpecification[]) =>
     Promise.all(
       Array.from({ length: 6 }, (_, offset) =>

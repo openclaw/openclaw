@@ -23,6 +23,11 @@ import {
 } from "../../infra/sqlite-schema-facts.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
+  didTranscriptIndexTraversalAdvance,
+  type TranscriptIndexBacklogRequest,
+  type TranscriptIndexProgress,
+} from "./session-transcript-index-maintenance.js";
+import {
   deleteOrphanedTranscriptIndexRowsInTransaction,
   listSessionsNeedingTranscriptIndexReconcile,
   selectSessionTranscriptIndexStatus,
@@ -63,7 +68,6 @@ const admissionSeeks = createSqliteQueryCache((db) => {
     const [first, ...remaining] = scanTables.map((table) => {
       const source =
         table === "openclaw_transcript_index_pending" ? kysely.withSchema("temp") : kysely;
-      // Seek past each session's entire index range, including large transcripts.
       const keys = source.withRecursive("session_keys", (query) => {
         let firstKey = query
           .selectFrom(table)
@@ -121,13 +125,14 @@ function installStatusTracking(db: DatabaseSync, schemaVersion: number): void {
   if (installation.schemaVersion === schemaVersion) {
     return;
   }
+  // sqlite-allow-raw -- Keep TEMP tracking writes off disk while holding the agent writer.
+  db.exec("PRAGMA temp.journal_mode = MEMORY; PRAGMA temp.cache_size = -16384;");
   installSqliteTempTrackingSchema(db, {
     statusTable: "openclaw_transcript_index_status",
     pendingTable: "openclaw_transcript_index_pending",
     pendingIndex: "openclaw_transcript_index_pending_state",
     observedTables,
   });
-  // Only installation is cached in JS; unmanaged transactions install again on the next call.
   stageSqliteTransactionState(db, {
     stage: () => {
       installation.schemaVersion = schemaVersion;
@@ -139,14 +144,11 @@ function installStatusTracking(db: DatabaseSync, schemaVersion: number): void {
   });
 }
 
-/** Advance bounded maintenance inside the canonical writer's transaction. */
-export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
-  sessionIds: string[];
-  hasMore: boolean;
-  traversalComplete: boolean;
-  /** Clean fast receipts need no traversal history. */
-  traversal?: { schemaVersion: number; completedTraversals: number };
-} {
+export function maintainSessionTranscriptIndexStatus(
+  db: EngineConnection,
+  readinessOnly = false,
+  backlog?: TranscriptIndexBacklogRequest,
+): TranscriptIndexProgress & { sessionIds: string[] } {
   if (!db.isTransaction) {
     throw new Error("Transcript projection status requires its writer transaction");
   }
@@ -154,7 +156,7 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
     deleteOrphanedTranscriptIndexRowsInTransaction(db);
     const sessionIds = listSessionsNeedingTranscriptIndexReconcile(db, MAX_SESSIONS + 1);
     return {
-      sessionIds: sessionIds.slice(0, MAX_SESSIONS),
+      sessionIds: sessionIds.slice(0, readinessOnly ? 1 : MAX_SESSIONS),
       hasMore: sessionIds.length > MAX_SESSIONS,
       traversalComplete: true,
     };
@@ -171,8 +173,6 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
     db,
     temporary.selectFrom("openclaw_transcript_index_status").selectAll().where("id", "=", 1),
   )!;
-  // An unknown sibling revision only blocks the clean receipt; resetting here would rescan
-  // the first batch forever and never reach later dirty sessions.
   const resetPending = state.schema_version !== schema.schemaVersion;
   if (resetPending) {
     executeSqliteQuerySync(db, temporary.deleteFrom("openclaw_transcript_index_pending"));
@@ -198,7 +198,6 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
             .limit(state.complete ? MAX_SESSIONS : MAX_SESSIONS / 2),
         ).rows.map((row) => row.session_id),
   );
-  // Reserve traversal work despite local churn; TEMP candidates retain deleted sessions.
   let reachedTraversalEnd = false;
   if (!state.complete) {
     const seeks = admissionSeeks(db);
@@ -232,9 +231,9 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
             .select((eb) =>
               kysely
                 .selectFrom(
-                  selectSessionTranscriptIndexStatus(db, eb.ref("candidate.value").$notNull()).as(
-                    "status",
-                  ),
+                  selectSessionTranscriptIndexStatus(db, eb.ref("candidate.value").$notNull(), {
+                    checkPositions: true,
+                  }).as("status"),
                 )
                 .select("needs_reconcile")
                 .as("needs_reconcile"),
@@ -258,11 +257,9 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
       ).rows;
       const overflow = rows[MAX_ORPHAN_ROWS];
       if (overflow) {
-        // Later candidates may have unseen rows; retain the database's ordering.
         unfinishedFrom = Math.min(unfinishedFrom, orphanIds.indexOf(overflow.session_id));
       }
       const selected = rows.slice(0, MAX_ORPHAN_ROWS);
-      // Empty cleanup must not publish a write receipt that invalidates clean search hits.
       if (selected.length > 0) {
         withSqliteDatabaseWriteScope(
           db,
@@ -287,7 +284,6 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
       session_id: row.session_id!,
       state: unfinished.has(row.session_id!) ? 0 : 1,
     }));
-  // Cleanup triggers can requeue candidates; consume after all bounded deletions.
   if (candidates.size > 0) {
     executeSqliteQuerySync(
       db,
@@ -302,7 +298,6 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
       temporary.insertInto("openclaw_transcript_index_pending").values(pending),
     );
   }
-  // After a reset, this transaction rebuilt the entire queue from these candidates.
   const hasUnknown =
     state.complete !== 0 &&
     (resetPending
@@ -315,10 +310,9 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
             .where("state", "=", 0)
             .limit(1),
         ) !== undefined);
-  // Rebuild known work after enumeration without waiting for sibling writers to become quiet.
-  const traversalComplete = reachedTraversalEnd || (state.complete !== 0 && !hasUnknown);
-  // Resume fair traversal when local churn outgrows queue classification. Sibling commits
-  // restart only after reaching the end, so neither source of writes can starve late keys.
+  const traversalComplete =
+    siblingWriteRevision !== undefined &&
+    (reachedTraversalEnd || (state.complete !== 0 && !hasUnknown));
   if (
     state.complete &&
     (state.sibling_write_revision !== siblingWriteRevision || (hasUnknown && !reachedTraversalEnd))
@@ -343,6 +337,22 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
         .where("id", "=", 1),
     );
   }
+  const progress = {
+    hasMore: siblingWriteRevision === undefined || !state.complete || hasUnknown,
+    traversalComplete,
+    traversal: {
+      schemaVersion: schema.schemaVersion,
+      completedTraversals: state.completed_traversals,
+    },
+  };
+  if (
+    backlog &&
+    progress.hasMore &&
+    !traversalComplete &&
+    !didTranscriptIndexTraversalAdvance(backlog.previous, progress.traversal)
+  ) {
+    return { ...progress, sessionIds: [] };
+  }
   const sessionIds = resetPending
     ? pending.filter((row) => row.state === 1).map((row) => row.session_id)
     : executeSqliteQuerySync(
@@ -351,15 +361,14 @@ export function maintainSessionTranscriptIndexStatus(db: EngineConnection): {
           .selectFrom("openclaw_transcript_index_pending")
           .select("session_id")
           .where("state", "=", 1)
-          .orderBy("session_id"),
+          .orderBy("session_id")
+          .$if(readinessOnly, (query) => query.limit(1)),
       ).rows.map((row) => row.session_id);
   return {
     sessionIds,
-    hasMore: siblingWriteRevision === undefined || !state.complete || hasUnknown,
-    traversalComplete: siblingWriteRevision !== undefined && traversalComplete,
-    traversal: {
-      schemaVersion: schema.schemaVersion,
-      completedTraversals: state.completed_traversals,
-    },
+    ...(readinessOnly && !traversalComplete && pending.some((row) => row.state === 1)
+      ? { foundPendingInBatch: true }
+      : {}),
+    ...progress,
   };
 }

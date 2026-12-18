@@ -1,11 +1,11 @@
-// Default token auth suite covers gateway handshake auth, nonce validation,
-// protocol version checks, and token-backed operator/node clients.
 import { afterAll, beforeAll, describe, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
 import {
   type HelloOk,
   MIN_NODE_PROTOCOL_VERSION,
 } from "../../packages/gateway-protocol/src/index.js";
+import { resetLogger, setLoggerOverride } from "../logging.js";
+import { loggingState } from "../logging/state.js";
 import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import {
   connectReq,
@@ -290,7 +290,6 @@ export function registerDefaultAuthTokenSuite(): void {
 
       const { randomUUID } = await import("node:crypto");
       const path = await import("node:path");
-      // Fresh identity avoids inheriting a previously paired device's grant.
       const { device } = await createSignedDevice({
         token,
         scopes: [],
@@ -316,7 +315,7 @@ export function registerDefaultAuthTokenSuite(): void {
       expect(connectRes.payload).toMatchObject({ snapshot: { presence: [] } });
       const presence = await rpcReq(ws, "system-presence");
       expect(presence.ok).toBe(false);
-      expect(presence.error?.message).toBe("missing scope: operator.read");
+      expect(presence.error?.message).toBe("missing scope: operator.sessions.read");
       expect(presence.payload).toBeUndefined();
 
       await expectStatusMissingScopeButHealthAvailable(ws);
@@ -474,6 +473,48 @@ export function registerDefaultAuthTokenSuite(): void {
         );
       } finally {
         ws.close();
+      }
+    });
+
+    test("keeps peer-supplied connect metadata inside one console line", async () => {
+      const forged = "2026-11-02T00:00:00.000Z info gateway forged-entry";
+      const client = {
+        ...TEST_OPERATOR_CLIENT,
+        displayName: "\u001b]0;pwned\u0007name",
+        version: `1.0.0\r${forged}\u2028${forged}`,
+        platform: `linux\n${forged}\u2029${forged}`,
+        instanceId: `\u001b[2J${forged}`,
+      };
+      const warnings: string[] = [];
+      loggingState.rawConsole = {
+        log: vi.fn(),
+        info: vi.fn(),
+        warn: vi.fn((line: string) => warnings.push(line)),
+        error: vi.fn(),
+      };
+      setLoggerOverride({ level: "silent", consoleLevel: "warn", consoleStyle: "pretty" });
+      try {
+        for (const opts of [
+          { token: "wrong", device: null, client },
+          { minProtocol: PROTOCOL_VERSION + 1, maxProtocol: PROTOCOL_VERSION + 1, client },
+        ]) {
+          const ws = await openWs(port);
+          const res = await connectReq(ws, opts);
+          expect(res.ok).toBe(false);
+          expect(await waitForWsClose(ws, 5_000)).toBe(true);
+        }
+      } finally {
+        loggingState.rawConsole = null;
+        resetLogger();
+      }
+
+      const lines = warnings.join("\n");
+      expect(lines).toContain("unauthorized conn=");
+      expect(lines).toContain("protocol mismatch conn=");
+      expect(lines).toContain("closed before connect conn=");
+      const loggerColors = new RegExp(`${String.fromCharCode(0x1b)}\\[[0-9;]*m`, "gu");
+      for (const line of warnings) {
+        expect(line.replace(loggerColors, "")).not.toMatch(/[\p{Cc}\u2028\u2029]/u);
       }
     });
 

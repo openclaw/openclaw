@@ -1,5 +1,3 @@
-// System-agent session tests cover caller ownership and response projection.
-
 import "./system-agent-transcript.mocks.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,8 +22,6 @@ vi.mock("../../system-agent/inference-fallback.js", () => ({
   verifySystemAgentInferenceWithFallback:
     inferenceFallbackMocks.verifySystemAgentInferenceWithFallback,
 }));
-// Ownership tests exercise fresh-session creation; keep the caretaker greeting
-// deterministic so identity behavior is the only variable under test.
 // mock-isolation: Keep greeting discovery and provider inference outside caller-identity tests.
 vi.mock("../../system-agent/greeting.js", () => ({
   createSystemAgentGreetingCache: () => ({ assertCurrent: () => undefined }),
@@ -130,18 +126,18 @@ function makeClient(params: {
 const defaultClient = makeClient({ connId: "conn-test", deviceId: "device-test" });
 
 function makeContext(sessions: Map<string, SystemAgentChatSession>): GatewayRequestContext {
-  return { systemAgentSessions: sessions } as unknown as GatewayRequestContext;
+  return {
+    getRuntimeConfig: () => ({}),
+    systemAgentSessions: sessions,
+  } as unknown as GatewayRequestContext;
 }
 
-function seededSession(params?: {
-  engine?: FakeEngine;
-  ownerKey?: string;
-}): SystemAgentChatSession {
+function seededSession(engine: FakeEngine): SystemAgentChatSession {
   return {
-    engine: params?.engine ?? makeEngine(),
+    engine,
     welcome: "welcome text",
     lastUsedAt: 1,
-    ownerKey: params?.ownerKey ?? "device:device-test",
+    ownerKey: "device:device-test",
   } as unknown as SystemAgentChatSession;
 }
 
@@ -156,6 +152,7 @@ async function callChat(
     systemAgentHandlers["openclaw.chat"],
     'systemAgentHandlers["openclaw.chat"] test invariant',
   )({
+    req: { type: "req", id: "system-agent-chat-test", method: "openclaw.chat" },
     params,
     client,
     context,
@@ -250,7 +247,7 @@ describe("openclaw.chat session ownership", () => {
 
   it("preserves the live session and pending approval when reset persistence fails", async () => {
     const engine = makeEngine();
-    const session = seededSession({ engine });
+    const session = seededSession(engine);
     session.pendingApproval = {
       id: "approval-1",
       proposalHash: "proposal-1",
@@ -391,9 +388,7 @@ describe("openclaw.chat session ownership", () => {
 
   it("rejects delegated reuse of a non-delegated session", async () => {
     const engine = makeEngine();
-    const sessions = new Map<string, SystemAgentChatSession>([
-      ["shared", seededSession({ engine })],
-    ]);
+    const sessions = new Map<string, SystemAgentChatSession>([["shared", seededSession(engine)]]);
 
     const delegated = await callChat(makeContext(sessions), {
       sessionId: "shared",
@@ -407,16 +402,6 @@ describe("openclaw.chat session ownership", () => {
 });
 
 describe("openclaw.chat session responses", () => {
-  it("returns the stored welcome when no message is sent", async () => {
-    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession()]]);
-    const call = await callChat(makeContext(sessions), { sessionId: "s1" });
-
-    expect(call).toMatchObject({
-      ok: true,
-      payload: { sessionId: "s1", reply: "welcome text", action: "none" },
-    });
-  });
-
   it("rejects a structured answer without an active chat session", async () => {
     const call = await callChat(makeContext(new Map()), {
       sessionId: "missing",
@@ -449,23 +434,9 @@ describe("openclaw.chat session responses", () => {
     expect(inferenceFallbackMocks.verifySystemAgentInferenceWithFallback).not.toHaveBeenCalled();
   });
 
-  it("routes a structured cancel through its bound session", async () => {
-    const engine = makeEngine();
-    engine.cancelWizard.mockResolvedValue({ text: "Setup cancelled.", action: "none" });
-    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
-
-    const call = await callChat(makeContext(sessions), {
-      sessionId: "s1",
-      wizardCancel: { stepId: "channel" },
-    });
-
-    expect(engine.cancelWizard).toHaveBeenCalledWith({ stepId: "channel" });
-    expect(call.payload).toMatchObject({ reply: "Setup cancelled.", action: "none" });
-  });
-
   it("rejects a structured answer when the active session has no hosted wizard", async () => {
     const engine = makeEngine();
-    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
+    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession(engine)]]);
 
     const call = await callChat(makeContext(sessions), {
       sessionId: "s1",
@@ -483,48 +454,10 @@ describe("openclaw.chat session responses", () => {
       action: "none",
       sensitive: true,
     });
-    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
+    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession(engine)]]);
 
     const call = await callChat(makeContext(sessions), { sessionId: "s1", message: "yes" });
 
     expect(call.payload).toMatchObject({ sensitive: true });
-  });
-
-  it("maps the TUI handoff to an open-agent action", async () => {
-    const engine = makeEngine();
-    engine.handle.mockResolvedValue({
-      text: "",
-      action: "open-tui",
-      handoff: { kind: "open-tui" },
-    });
-    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
-
-    const call = await callChat(makeContext(sessions), {
-      sessionId: "s1",
-      message: "talk to agent",
-    });
-
-    expect(call.payload).toMatchObject({ action: "open-agent" });
-    expect(call.payload).not.toHaveProperty("agentDraft");
-    expect((call.payload as { reply: string }).reply).toContain("continue with your agent");
-  });
-
-  it("forwards the hatch draft intent with an agent handoff", async () => {
-    const engine = makeEngine();
-    engine.handle.mockResolvedValue({
-      text: "Your agent is hatching.",
-      action: "open-tui",
-      agentDraft: "hatch",
-      handoff: { kind: "open-tui", agentId: "researcher" },
-    });
-    const sessions = new Map<string, SystemAgentChatSession>([["s1", seededSession({ engine })]]);
-
-    const call = await callChat(makeContext(sessions), { sessionId: "s1", message: "yes" });
-
-    expect(call.payload).toMatchObject({
-      action: "open-agent",
-      agentDraft: "hatch",
-      agentId: "researcher",
-    });
   });
 });

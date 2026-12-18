@@ -13,7 +13,6 @@ export function readReplayedTaskId(
   ) {
     return undefined;
   }
-  // Before Claude Code 2.1.274, inline notification receipts omitted origin.
   if (
     message.origin !== undefined &&
     (!isRecord(message.origin) ||
@@ -43,8 +42,6 @@ export function recordTaskOwnership(
     return undefined;
   }
   const previous = session.taskOwners.get(taskId);
-  // Native marks subagent Bash explicitly. Nested Agents and workflows can
-  // forward their completion to the parent input after their launcher ends.
   const owner = task.owned_by_subagent === true ? false : (previous ?? inputUuid);
   if (owner !== previous) {
     session.taskOwners.set(taskId, owner);
@@ -55,7 +52,44 @@ export function recordTaskOwnership(
   return owner === false ? undefined : taskId;
 }
 
-/** Agents and workflows make their own tool calls; subagent-owned work can resume its Agent. */
+export function acquireBackgroundTaskHolds(
+  session: {
+    taskOwners: ReadonlyMap<string, string | false>;
+    runningDescendants: ReadonlyMap<string, string | undefined>;
+  },
+  input: {
+    inputUuid: string;
+    pendingBackgroundTaskIds: Set<string>;
+    foregroundTaskIds: ReadonlySet<string>;
+  },
+  snapshot: readonly Record<string, unknown>[],
+): void {
+  let acquiredHold: boolean;
+  do {
+    acquiredHold = false;
+    for (const task of snapshot) {
+      const id = task.task_id;
+      if (
+        typeof id !== "string" ||
+        session.taskOwners.get(id) !== input.inputUuid ||
+        input.pendingBackgroundTaskIds.has(id)
+      ) {
+        continue;
+      }
+      const parentTaskId = session.runningDescendants.get(id);
+      if (
+        (parentTaskId === undefined || input.pendingBackgroundTaskIds.has(parentTaskId)) &&
+        (task.task_type === "local_agent" ||
+          task.task_type === "local_workflow" ||
+          (task.task_type === "local_bash" && input.foregroundTaskIds.has(id)))
+      ) {
+        input.pendingBackgroundTaskIds.add(id);
+        acquiredHold = true;
+      }
+    }
+  } while (acquiredHold);
+}
+
 function isDescendantTask(task: Record<string, unknown>): boolean {
   return (
     task.task_type === "local_agent" ||

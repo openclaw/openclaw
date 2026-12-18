@@ -3,11 +3,8 @@ import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { waitForGate } from "../../agents/entered-gate.test-support.js";
 import { resolveSandboxConfigForAgent } from "../../agents/sandbox/config.js";
 import { prepareLocalSandboxWorkspace } from "../../agents/sandbox/local-workspace.js";
 import { initializeGitFixture } from "../../agents/worktrees/git-fixture.test-support.js";
@@ -37,7 +34,6 @@ async function digest(file: string) {
   return hash.digest("hex");
 }
 
-/** Real paired clients, state/lease owners, and filesystem; no caller-supplied authority callbacks. */
 export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
   await withOpenClawTestState(
     {
@@ -123,20 +119,22 @@ export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
             ownerId,
             runSetupScript: false,
           });
-        const worktree = await createWorktree("recovery", sessionKey);
-        const replacement = await createWorktree("replacement", sessionKey + "-replacement");
-        const binding = ({ id, branch, repoRoot }: typeof worktree) => ({ id, branch, repoRoot });
-        const entry = {
-          sessionId: randomUUID(),
-          updatedAt: Date.now(),
-          worktree: binding(worktree),
-        };
         const session = {
           agentId: "main",
           sessionKey,
           storePath:
             cfg.session?.store ?? state.statePath("agents", "main", "sessions", "sessions.json"),
         };
+        const initialEntry = { sessionId: randomUUID(), updatedAt: Date.now() };
+        await replaceSessionEntry(session, initialEntry);
+        await replaceSessionEntry(
+          { ...session, sessionKey: sessionKey + "-replacement" },
+          { sessionId: randomUUID(), updatedAt: Date.now() },
+        );
+        const worktree = await createWorktree("recovery", sessionKey);
+        const replacement = await createWorktree("replacement", sessionKey + "-replacement");
+        const binding = ({ id, branch, repoRoot }: typeof worktree) => ({ id, branch, repoRoot });
+        const entry = { ...initialEntry, worktree: binding(worktree) };
         await replaceSessionEntry(session, entry);
         const prepared = await prepareLocalSandboxWorkspace({
           cfg,
@@ -165,7 +163,14 @@ export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
           await fs.writeFile(source, "retained recovery authority proof\n");
           await fs.truncate(source, 64 * 1024 * 1024 + 1);
           await fs.writeFile(editedSource, sourceEdit);
-          await expect(prepared.checkpoint()).rejects.toThrow("result is too large");
+          await prepared.checkpoint();
+          expect(await readLocalWorkspaceProjection(worktree.id)).toMatchObject({
+            pending_ref: null,
+            pending_target: null,
+          });
+          expect(await fs.readFile(path.join(worktree.path, "source.txt"), "utf8")).toBe(
+            sourceEdit,
+          );
         } finally {
           prepared[Symbol.dispose]();
         }
@@ -185,8 +190,6 @@ export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
         let gate: ReturnType<typeof createGate> | undefined;
         let moveCount = 0;
         const realRoot = fsSafe.root;
-        // Pause the actual source-file open after it succeeds. All subsequent checks,
-        // mkdir/move operations, and their final-effect authority remain production code.
         vi.spyOn(fsSafe, "root").mockImplementation(async (...args) => {
           const root = await realRoot(...args);
           const open = root.open.bind(root);
@@ -240,16 +243,14 @@ export async function proveWorkspaceRecoveryAuthority(signal: AbortSignal) {
             (error: unknown) => ({ error }),
           );
           try {
-            await withinTest(
-              awaitGateBeforeSettlement(
-                selectedGate.entered.promise,
-                finished.promise.then((outcome) => {
-                  if (outcome instanceof Error) {
-                    throw outcome;
-                  }
-                }),
-                "Recovery settled before source-open barrier",
-              ),
+            await waitForGate(
+              selectedGate.entered.promise,
+              finished.promise.then((outcome) => {
+                if (outcome instanceof Error) {
+                  throw outcome;
+                }
+              }),
+              "Recovery settled before source-open barrier",
               signal,
             );
             await unchanged();

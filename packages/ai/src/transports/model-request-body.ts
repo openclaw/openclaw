@@ -1,21 +1,32 @@
 const REQUEST_BODY = Symbol("modelRequestBody");
-const payloadObservers = new WeakSet<object>();
+const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
 
-/** Observing wrappers inherit mutation requirements from the hook they delegate to. */
-export function markModelPayloadObserver<T extends object>(observer: T, wrapped?: object): T {
-  if (!hasMutableModelPayloadHook(wrapped)) {
-    payloadObservers.add(observer);
-  }
+export function markModelPayloadObserver<T extends object>(
+  observer: T,
+  wrapped?: object,
+  isObserver?: () => boolean,
+): T {
+  payloadObservers.set(observer, { wrapped, isObserver });
   return observer;
 }
 
 export function hasMutableModelPayloadHook(hook: object | undefined): boolean {
-  return hook !== undefined && !payloadObservers.has(hook);
+  if (hook === undefined) {
+    return false;
+  }
+  const observer = payloadObservers.get(hook);
+  return (
+    !observer || observer.isObserver?.() === false || hasMutableModelPayloadHook(observer.wrapped)
+  );
 }
 
-export type EncodedModelRequestBody = { body: Uint8Array<ArrayBuffer>; stream: boolean };
+export type EncodedModelRequestBody = {
+  body: Uint8Array<ArrayBuffer>;
+  stream: boolean;
+  // Values from these exact bytes, when the encoder already decoded them.
+  serializedFields?: Readonly<Record<string, unknown>>;
+};
 
-/** A slice of JSON.stringify output; only keys need decoding to inspect its shape. */
 class ModelRequestJson {
   readonly json: string;
 
@@ -30,7 +41,16 @@ class ModelRequestJson {
     }
     let index = 1;
     let item = 0;
+    const skipWhitespace = () => {
+      while (index < this.json.length && " \t\r\n".includes(this.json.charAt(index))) {
+        index++;
+      }
+    };
     while (index < this.json.length - 1) {
+      skipWhitespace();
+      if (index >= this.json.length - 1) {
+        break;
+      }
       let key = String(item++);
       if (object) {
         const end = this.valueEnd(index);
@@ -38,11 +58,16 @@ class ModelRequestJson {
         key = encodedKey.includes("\\")
           ? (JSON.parse(this.json.slice(index, end)) as string) // SAFETY: This is a JSON.stringify object key.
           : encodedKey;
-        index = end + 1;
+        index = end;
+        skipWhitespace();
+        index++;
       }
+      skipWhitespace();
       const end = this.valueEnd(index);
       yield [key, new ModelRequestJson(this.json.slice(index, end))];
-      index = end + 1;
+      index = end;
+      skipWhitespace();
+      index++;
     }
   }
 
@@ -54,6 +79,9 @@ class ModelRequestJson {
         let escaped: boolean;
         do {
           index = this.json.indexOf('"', index + 1);
+          if (index < 0) {
+            throw new SyntaxError("Unterminated JSON string in model request body");
+          }
           let slash = index - 1;
           while (this.json[slash] === "\\") {
             slash--;
@@ -80,14 +108,32 @@ class ModelRequestJson {
     return this.json.length;
   }
 }
+
+export function readSerializedModelRequestProperty(json: string, property: string): unknown {
+  let encoded: ModelRequestJson | undefined;
+  for (const [key, value] of new ModelRequestJson(json.trim()).members()) {
+    if (key === property) {
+      encoded = value;
+    }
+  }
+  return encoded === undefined ? undefined : JSON.parse(encoded.json);
+}
+
+type FinalizeModelRequestPayload = (payload: unknown) => unknown;
+
 type ModelRequestBodyState = {
   enabled?: boolean;
+  hasFinalPolicy?: boolean;
   reportsBytes?: boolean;
-  encode?: (payload: unknown) => Promise<EncodedModelRequestBody>;
+  encode?: (
+    payload: unknown,
+    finalizePayload?: FinalizeModelRequestPayload,
+  ) => Promise<EncodedModelRequestBody>;
+  // A transport can change a request field on retry without rebuilding the payload.
+  onReplayOverride?: (fields: Readonly<Record<string, unknown>>) => void;
   onBytes?: (bytes: number) => void;
 };
 
-/** Call-local state survives option spreads; no payload is cached across requests. */
 export function modelRequestBodyState(
   options: object,
   inheritFrom?: object,
@@ -100,7 +146,6 @@ export function modelRequestBodyState(
   return state;
 }
 
-/** Observe JSON fetch bodies without opting into host-owned request encoding. */
 export function withModelRequestBodyBytes(
   options: object | undefined,
   fetch: typeof globalThis.fetch,
@@ -112,6 +157,8 @@ export function withModelRequestBodyBytes(
       state.onBytes?.(Buffer.byteLength(init.body, "utf8"));
     } else if (init?.body instanceof Blob) {
       state.onBytes?.(init.body.size);
+    } else if (init?.body instanceof Uint8Array) {
+      state.onBytes?.(init.body.byteLength);
     }
     return fetch(input, init);
   };
@@ -132,7 +179,6 @@ export function serializeModelRequestBody(
       }
     }
   }
-  // Only detached observers need a second graph. The immutable JSON owns wire facts.
   if (onSerializedPayload) {
     onSerializedPayload(json === undefined ? undefined : JSON.parse(json));
   }
@@ -153,16 +199,83 @@ export function encodedModelRequestBodyStream(body: unknown): boolean | undefine
   return typeof body === "object" && body !== null ? encodedBodyStreams.get(body) : undefined;
 }
 
-/** SDK RequestOptions.body overrides encoding while the original params retain stream metadata. */
-export function prepareModelRequestBody(options: object | undefined) {
+export function prepareFinalModelRequestJson(
+  options: object | undefined,
+  finalizePayload?: FinalizeModelRequestPayload,
+) {
+  if (!finalizePayload && (!options || !modelRequestBodyState(options).hasFinalPolicy)) {
+    return undefined;
+  }
+  const encode = prepareModelRequestBody(options, finalizePayload);
+  return async (wireJson: string): Promise<Uint8Array<ArrayBuffer>> =>
+    (await encode(JSON.parse(wireJson))).body;
+}
+
+export function prepareModelRequestBody(
+  options: object | undefined,
+  finalizePayload?: FinalizeModelRequestPayload,
+  selectedProperty?: string,
+) {
   const state = options ? modelRequestBodyState(options) : {};
   state.enabled = true;
   return async (payload: unknown) => {
-    const encoded = state.encode ? await state.encode(payload) : serializeModelRequestBody(payload);
-    // The encoder owns these bytes; Fetch snapshots them for each retry/redirect.
+    let calls = 0;
+    let active = true;
+    let failed = false;
+    let failure: unknown;
+    const finalize = finalizePayload
+      ? (value: unknown) => {
+          if (!active || ++calls !== 1) {
+            throw new Error("Model request finalizer must run exactly once before encoding");
+          }
+          try {
+            return finalizePayload(value);
+          } catch (error) {
+            failed = true;
+            failure = error;
+            throw error;
+          }
+        }
+      : undefined;
+    let encoded: EncodedModelRequestBody;
+    let serializedValue: unknown;
+    try {
+      let serializedBody: string | Uint8Array;
+      if (state.encode) {
+        encoded = await state.encode(payload, finalize);
+        serializedBody = encoded.body;
+      } else {
+        const serialized = serializeModelRequestBody(finalize ? finalize(payload) : payload);
+        encoded = serialized;
+        serializedBody = serialized.json?.json ?? "";
+      }
+      if (failed) {
+        throw failure;
+      }
+      if (finalize && calls !== 1) {
+        throw new Error("Model request encoder did not apply its finalizer");
+      }
+      if (selectedProperty) {
+        serializedValue =
+          encoded.serializedFields && Object.hasOwn(encoded.serializedFields, selectedProperty)
+            ? encoded.serializedFields[selectedProperty]
+            : readSerializedModelRequestProperty(
+                typeof serializedBody === "string"
+                  ? serializedBody
+                  : new TextDecoder().decode(serializedBody),
+                selectedProperty,
+              );
+      }
+    } finally {
+      active = false;
+    }
     const body = encoded.body;
     state.onBytes?.(body.byteLength);
     markEncodedModelRequestBody(body, encoded.stream);
-    return { body, headers: { "content-type": "application/json" } };
+    return {
+      body,
+      headers: { "content-type": "application/json" },
+      ...(selectedProperty ? { serializedValue } : {}),
+    };
   };
 }

@@ -1,7 +1,5 @@
 import { normalizeRelayQuery } from "./relay-url.js";
 
-// Browser-native proof primitives shared by the extension auth client and its vectors.
-
 export const RELAY_AUTH_LABEL = "openclaw.browser-relay.auth";
 export const RELAY_AUTH_VERSION = 2;
 
@@ -32,7 +30,7 @@ function relayBytesToBase64Url(bytes) {
   for (const byte of bytes) {
     binary += String.fromCharCode(byte);
   }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/[=]+$/, "");
 }
 
 export function relayBytesFromBase64Url(value, expectedLength, field) {

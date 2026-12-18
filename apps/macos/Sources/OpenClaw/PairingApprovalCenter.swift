@@ -48,6 +48,8 @@ final class PairingApprovalCenter {
         let caps: [String]
         /// Node command surface (drives the elevated-access warning).
         let commands: [String]
+        /// Node permission map; only `true` entries are requested access.
+        var permissions: [String: Bool] = [:]
         let isRepair: Bool
         /// nil until a fresh gateway list confirms pairing history; a positive
         /// trust claim must never come from a stale snapshot.

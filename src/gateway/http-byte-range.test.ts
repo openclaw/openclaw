@@ -38,7 +38,7 @@ async function openMedia(body: string | Buffer) {
 
 function resolveImmutableResponse(
   headers: Record<string, string | string[]>,
-  overrides: Partial<Parameters<typeof resolveByteResponse>[0]> = {},
+  overrides: Partial<Parameters<typeof resolveByteResponse>[0]>,
 ) {
   const entries = Object.entries(headers);
   return resolveByteResponse({

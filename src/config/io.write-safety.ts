@@ -8,6 +8,7 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { resolvePathViaExistingAncestorSync } from "../infra/boundary-path.js";
 import { isMissingPathError } from "../infra/errors.js";
 import { stateRootDirectoryMode } from "../infra/private-dir-mode.js";
+import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { isPathInside } from "../security/scan-paths.js";
 import { isRecord } from "../utils.js";
 import { hashConfigIncludeRaw } from "./includes.js";
@@ -21,7 +22,6 @@ import { resolveStateDir } from "./paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 import { createConfigWriteAuthorityGuard } from "./write-authority.js";
 
-/** The captured path facts survive an update's delegated finalizer; they grant no write authority. */
 export function assertConfigFileWritePathSnapshot(
   snapshot: ConfigFileWritePathSnapshot,
   ioFs: typeof fs,
@@ -54,7 +54,6 @@ export function assertConfigFileWritePathSnapshot(
   }
 }
 
-/** Pin path lookups without pinning the regular file this write will replace. */
 export function captureConfigFileWritePathProof(
   filePath: string,
   targetPath: string,
@@ -91,7 +90,7 @@ export function captureConfigFileWritePathProof(
     capture(parent);
     let realParent: string;
     try {
-      realParent = ioFs.realpathSync(parent);
+      realParent = ioFs.realpathSync.native(parent);
     } catch (error) {
       if (!isMissingPathError(error)) {
         throw error;
@@ -137,7 +136,6 @@ export function captureConfigFileWritePathProof(
   return { path: filePath, snapshot, assertCurrent };
 }
 
-/** Resolve the operator-selected directory, retaining its logical-path identity. */
 export function captureConfigRootWriteTarget(filePath: string, ioFs: typeof fs) {
   if (ioFs.lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new ConfigMutationConflictError(
@@ -148,14 +146,13 @@ export function captureConfigRootWriteTarget(filePath: string, ioFs: typeof fs) 
   const directory = path.dirname(filePath);
   let realDirectory: string;
   try {
-    realDirectory = ioFs.realpathSync(directory);
+    realDirectory = ioFs.realpathSync.native(directory);
   } catch (error) {
     if (!isMissingPathError(error)) {
       throw error;
     }
     realDirectory = resolvePathViaExistingAncestorSync(directory);
   }
-  // Resolve the parent only; a config-file symlink must not redirect publication.
   const targetPath = path.join(realDirectory, path.basename(filePath));
   return {
     path: targetPath,
@@ -220,7 +217,6 @@ export function chmodConfigBestEffortSync(params: ConfigPermissionHardeningParam
 
 type ConfigStateDirectory = { path: string; warn: (message: string) => void };
 
-/** Keep config conflicts and compensation policy outside the atomic file owner. */
 export function createConfigFileWriteGuard(
   configPath: string,
   fsModule: typeof fs,
@@ -234,6 +230,7 @@ export function createConfigFileWriteGuard(
     preserveDirectoryMode?: boolean;
     stateDirectory?: ConfigStateDirectory;
     targetPathProof?: ReturnType<typeof captureConfigFileWritePathProof>;
+    validateUtf8?: boolean;
   },
 ) {
   const includePathProofs = new Map(
@@ -285,10 +282,10 @@ export function createConfigFileWriteGuard(
           fsModule,
           publication?.includeGraph,
           includePathProofs,
+          publication?.validateUtf8,
         );
       }
     } catch (error) {
-      // A transient path/hash failure also revokes the rest of this publication.
       refusal ??= { error };
       throw refusal.error;
     }
@@ -299,7 +296,6 @@ export function createConfigFileWriteGuard(
       expectedSnapshot = undefined;
       publication?.onRootPublished?.();
     } else {
-      // Our own removal/create replaces the old root bytes; include inputs stay pinned.
       expectedSnapshot = publication && {
         ...publication.snapshot,
         exists: state.state === "writing",
@@ -320,7 +316,6 @@ export function createConfigFileWriteGuard(
         retryable: false,
       });
     }
-    // Recovery owns later transitions and uses the enclosing owner's current authority.
     return { assertCurrent: assertRollbackOwner, publicationIdentity: publishedIdentity };
   };
   let stagedIdentity: ConfigFileWriteIdentity | undefined;
@@ -343,7 +338,6 @@ export function createConfigFileWriteGuard(
     renameSync(source, destination) {
       fsModule.renameSync(source, destination);
       if (destination === configPath && stagedIdentity) {
-        // fs-safe's verified receipt arrives later; a successful rename already needs recovery.
         onDestinationState({ state: "published", path: configPath, ...stagedIdentity });
       }
     },
@@ -355,7 +349,6 @@ export function createConfigFileWriteGuard(
               if (publication?.preserveDirectoryMode) {
                 return;
               }
-              // fs-safe has pinned the config parent; a managed volume root is not ours to chmod.
               const uid = process.geteuid?.();
               if (stateDirectory && uid !== undefined && stat.uid !== uid) {
                 stateDirectory.warn(
@@ -385,7 +378,12 @@ export function assertBaseSnapshotStillCurrent(
   ioFs: typeof fs,
   includeGraph?: { hashes: Record<string, string>; targets: Record<string, string> },
   includePathProofs?: ReadonlyMap<string, ReturnType<typeof captureConfigFileWritePathProof>>,
+  validateUtf8 = false,
 ): void {
+  const readSource = (pathname: string) =>
+    validateUtf8
+      ? decodeUtf8Input(ioFs.readFileSync(pathname), pathname)
+      : ioFs.readFileSync(pathname, "utf-8");
   if (snapshot.path !== configPath) {
     throw new ConfigMutationConflictError("config path changed since last load", {
       retryable: false,
@@ -401,16 +399,15 @@ export function assertBaseSnapshotStillCurrent(
       }
       const pathProof = includePathProofs?.get(includePath);
       pathProof?.assertCurrent();
-      if (!pathProof && path.normalize(ioFs.realpathSync(includePath)) !== expectedTarget) {
+      if (!pathProof && path.normalize(ioFs.realpathSync.native(includePath)) !== expectedTarget) {
         throw new ConfigMutationConflictError("included config target changed since last load", {
           retryable: false,
         });
       }
-      // Aliases of the file being published share its owned-removal expectation below.
       if (expectedTarget === configPath) {
         continue;
       }
-      if (hashConfigIncludeRaw(ioFs.readFileSync(expectedTarget, "utf-8")) !== expectedHash) {
+      if (hashConfigIncludeRaw(readSource(expectedTarget)) !== expectedHash) {
         throw new ConfigMutationConflictError("included config changed since last load");
       }
     } catch (error) {
@@ -420,7 +417,6 @@ export function assertBaseSnapshotStillCurrent(
       throw new ConfigMutationConflictError("included config disappeared since last load");
     }
   }
-  // Unreadable snapshots cannot be re-read; destructive guards reject them later.
   if (snapshot.readError) {
     return;
   }
@@ -428,7 +424,8 @@ export function assertBaseSnapshotStillCurrent(
   let currentRaw: string | null = null;
   let currentExists = true;
   try {
-    currentRaw = ioFs.readFileSync(configPath, "utf-8");
+    currentRaw =
+      snapshot.raw === null ? ioFs.readFileSync(configPath, "utf-8") : readSource(configPath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
       throw error;
@@ -459,8 +456,6 @@ export async function rollbackConfigFileWriteIfUnchanged(params: {
   publicationIdentity?: ConfigFileWriteIdentity | null;
   withPublication?: ConfigFileRollbackPublication;
 }): Promise<boolean> {
-  // Restore the original target, even when another config path is now selected.
-  // The captured owner and committed hash, not current selection, authorize compensation.
   const assertCurrent = params.assertCurrent;
   assertCurrent?.();
   let currentRaw: string | null = null;
@@ -499,6 +494,7 @@ export async function rollbackConfigFileWriteIfUnchanged(params: {
       replaceFileAtomicSync({
         filePath: params.configPath,
         content: previousRaw,
+        allowDrvfsRenameRecovery: true,
         dirMode: params.stateDirectory
           ? (stateRootDirectoryMode(path.dirname(params.configPath), params.stateDirectory.path) ??
             0o700)

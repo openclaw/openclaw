@@ -41,18 +41,21 @@ Slack actions are controlled by `channels.slack.actions.*`.
 
 Available action groups in current Slack tooling:
 
-| Group      | Default  |
-| ---------- | -------- |
-| channels   | disabled |
-| messages   | enabled  |
-| reactions  | enabled  |
-| pins       | enabled  |
-| memberInfo | enabled  |
-| emojiList  | enabled  |
+| Group       | Default  |
+| ----------- | -------- |
+| channels    | disabled |
+| messages    | enabled  |
+| reactions   | enabled  |
+| pins        | enabled  |
+| memberInfo  | enabled  |
+| emojiList   | enabled  |
+| channelInfo | enabled  |
 
-Current Slack message actions include `send`, `channel-create`, `conversation-open`, `upload-file`, `download-file`, `read`, `edit`, `delete`, `pin`, `unpin`, `list-pins`, `member-info`, and `emoji-list`. `channel-create` creates a public workspace channel with Slack's `conversations.create` API. It is disabled until `channels.slack.actions.channels: true` is set (or set on the selected account). It requires the `channels:manage` OAuth scope; adding the requester to the created channel requires `channels:write.invites`. Add these scopes to the Slack app and reinstall or reauthorize existing installations before using this action. `download-file` accepts Slack file IDs shown in inbound file placeholders and returns image previews for images or local file metadata for other file types.
+Current Slack message actions include `send`, `channel-create`, `conversation-open`, `upload-file`, `download-file`, `read`, `edit`, `delete`, `pin`, `unpin`, `list-pins`, `member-info`, `emoji-list`, and `channel-list`. `channel-create` creates a public workspace channel with Slack's `conversations.create` API. It is disabled until `channels.slack.actions.channels: true` is set (or set on the selected account). It requires the `channels:manage` OAuth scope; adding the requester to the created channel requires `channels:write.invites`. Add these scopes to the Slack app and reinstall or reauthorize existing installations before using this action. `download-file` accepts Slack file IDs shown in inbound file placeholders and returns image previews for images or local file metadata for other file types.
 
 Interactive message actions retain their caller authority through target and permission lookups and recheck it before each Slack request. If that authority closes, remaining requests stop while an already accepted mutation keeps its result.
+
+Slack `read` bounds (`before` and `after`) accept Slack timestamps or ISO-8601 dates, either plain or wrapped in one pair of double quotes. Quoted empty strings and malformed bounds return an error before a history or thread request.
 
 In a Slack conversation, delegated `member-info` reads only the current requester
 on the same account; omitting `userId` selects that requester. `emoji-list` uses
@@ -80,30 +83,110 @@ Results are sorted by shortcode name. `limit` defaults to and cannot exceed 100:
 
 Use an entry's `identifier` directly as the `react` emoji; surrounding colons are optional. `channels.slack.actions.emojiList` controls discovery separately from the `reactions` gate, and the app needs the `emoji:read` scope.
 
+Use `channel-list` to find conversations to read:
+
+```json
+{ "action": "channel-list", "channel": "slack", "limit": 200 }
+```
+
+It lists conversations the selected account's read token can see. With a bot token,
+results include only conversations the bot is a member of. When `userToken` is
+configured, reads use it and results include every conversation that user can
+access, including public channels they have not joined (`isMember: false`).
+Results stop at conversations that `read` would reject for this caller: explicitly
+disabled channels, and for delegated calls, channels outside the group policy and
+DMs that are not configured.
+
+- `types`: any of `public_channel`, `private_channel`, `mpim`, and `im`. The default
+  is `["public_channel", "private_channel"]`; DMs are listed only on request.
+- `includeArchived`: archived conversations are excluded unless this is `true`.
+- `limit`: Slack page size, default `200`, maximum `1000`.
+- `readAs`: `"bot"` or `"user"`; see [Read token selection](#read-token-selection).
+- `pageToken`: pass the previous `nextPageToken` until it is absent. Filtering runs
+  after Slack returns a page, so a page can hold fewer results than `limit`, or none.
+
+```json validate=false
+{
+  "ok": true,
+  "teamId": "T0123456789",
+  "channels": [
+    {
+      "id": "C0123456789",
+      "name": "general",
+      "type": "public_channel",
+      "isMember": true,
+      "isArchived": false,
+      "topic": "Company news",
+      "purpose": "Announcements"
+    },
+    {
+      "id": "D0123456789",
+      "type": "im",
+      "isMember": true,
+      "isArchived": false,
+      "userId": "U0123456789"
+    }
+  ],
+  "nextPageToken": "dGVhbTpDMDEyMzQ1Njc4OQ=="
+}
+```
+
+`teamId` names the workspace the listed IDs belong to, so `teamId` plus `id` is a
+stable conversation key. It is the requested or trusted current workspace, or the
+workspace of the token used: the running Slack monitor's workspace when the token is
+the one the monitor authenticated (the user token for `postAs: "user"`, otherwise the bot
+token), otherwise Slack's `auth.test` answer. A requested `teamId` that differs from the
+token's workspace fails instead of mislabeling results. Workspace-qualified channel
+entries (`team:<team>:channel:<id>`) apply to listed conversations even when the
+caller omits `teamId`; `read` resolves the token's workspace the same way when such
+entries exist.
+
+Pass an entry's `id` as `channelId` to `read`. `channels.slack.actions.channelInfo`
+controls this action. Listing uses `conversations.list`, which needs `channels:read`,
+`groups:read`, `mpim:read`, or `im:read` for each requested type; the default manifest
+includes all four. A missing scope returns Slack's `missing_scope` error with the
+needed scope. In Enterprise Grid, pass `teamId` or call from a Slack conversation in
+the target workspace.
+
+### Read token selection
+
+`read` and `channel-list` accept `readAs` to choose the Slack token explicitly:
+
+- Omitted: the account default. Reads use `userToken` when configured, otherwise the bot token.
+- `"bot"`: the bot token, even when `userToken` is configured. Fails when no bot token is configured.
+- `"user"`: the user token. Fails when `userToken` is not configured.
+
+The selected token also performs the conversation lookups for the read-target check.
+Channel and DM policy apply the same way for every choice.
+
+### Read author and mention names
+
+`read` adds each author's Slack profile names to their messages as
+`user_profile` (`display_name`, `real_name`, `name`), and the names of users the
+messages mention (`<@U…>` in text or a user element in blocks) as a top-level
+`userProfiles` map by user ID. It uses one `users.info` call per distinct author
+or mentioned user with the selected token. `user` stays the author's identity.
+Names are cached per account, token, and workspace in the same bounded cache
+inbound messages use, so later reads reuse them until the Slack monitor restarts.
+This needs `users:read`, which the default manifest includes. When a lookup fails
+(missing scope, deactivated user, rate limit), that author's messages keep only
+`user`, a mentioned user is left out of `userProfiles`, and the read still
+succeeds. Message `text` stays as Slack sent it, mentions included.
+
 ## Live policy changes
 
 DM access, allowlists, group policy, mention rules, and existing channel policy fields
 apply to new messages, commands, and system events without reconnecting Slack.
-Root settings and account overrides keep their normal precedence. Each admitted turn
-keeps one resolved policy snapshot; a change does not rewrite a reply already in progress.
-Workspace name resolution runs once per new snapshot and never appends identities from
-an older policy. Presence targets learned under an older config snapshot retire before
-another background wake; fresh admitted activity creates new targets.
 
 Transport credentials, account enablement, adding or removing accounts or channel entries,
-name-matching mode, presence settings, and native command/approval registration still
-restart the Slack monitor. The Gateway remains running.
+name-matching mode, presence settings, and native command/approval registration
+restart the Slack monitor. The Gateway keeps running.
 
 ## Access control and routing
 
 <Tabs>
   <Tab title="DM policy">
-    `channels.slack.dmPolicy` controls DM access. `channels.slack.allowFrom` is the DM allowlist.
-
-    - `pairing` (default)
-    - `allowlist`
-    - `open` (requires `channels.slack.allowFrom` to include `"*"`)
-    - `disabled`
+    `channels.slack.dmPolicy` (default `pairing`) and the DM allowlist `channels.slack.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies). Approve pairing codes with `openclaw pairing approve slack <code>`.
 
     DM flags:
 
@@ -125,18 +208,12 @@ restart the Slack monitor. The Gateway remains running.
     - Named accounts inherit `channels.slack.allowFrom` when their own `allowFrom` is unset.
     - Named accounts do not inherit `channels.slack.accounts.default.allowFrom`.
 
-    Legacy `channels.slack.dm.policy` and `channels.slack.dm.allowFrom` still read for compatibility. `openclaw doctor --fix` migrates them to `dmPolicy` and `allowFrom` when it can do so without changing access.
-
-    Pairing in DMs uses `openclaw pairing approve slack <code>`.
+    Legacy `channels.slack.dm.policy` and `channels.slack.dm.allowFrom` still work. `openclaw doctor --fix` migrates them to `dmPolicy` and `allowFrom` when it can do so without changing access.
 
   </Tab>
 
   <Tab title="Channel policy">
-    `channels.slack.groupPolicy` controls channel handling:
-
-    - `open`
-    - `allowlist`
-    - `disabled`
+    `channels.slack.groupPolicy` (`open`, `allowlist`, or `disabled`; see [Group policy](/channels/groups#group-policy)) controls channel handling.
 
     Channel allowlist lives under `channels.slack.channels` and **must use stable Slack channel IDs** (for example `C12345678`) as config keys. Enterprise Grid org installs require `team:<team-id>:channel:<channel-id>` so policies cannot cross workspace boundaries.
 
@@ -150,7 +227,7 @@ restart the Slack monitor. The Gateway remains running.
     - unresolved channel-name entries are kept as configured but ignored for routing by default
     - inbound authorization and channel routing are ID-first by default; direct username/slug matching requires `channels.slack.dangerouslyAllowNameMatching: true`
 
-    Per-channel `tools`/`toolsBySender`/`requireMention` follow the same rule: resolved names bind to channel IDs, so a renamed channel never inherits another channel's name entry unless direct name matching is explicitly enabled.
+    Per-channel `tools`/`toolsBySender`/`requireMention` and the `message` tool's channel actions (`read`, `reactions`, pins, `edit`, `delete`, file downloads) follow the same rule: resolved names bind to channel IDs, so a name-keyed entry such as `"#hr-private": { enabled: false }` applies exactly like the same entry keyed by ID, and a renamed channel never inherits another channel's name entry unless direct name matching is explicitly enabled. When an ID entry and a name entry resolve to the same channel, the ID entry's fields win.
 
     <Warning>
     Name-based keys (`#channel-name` or `channel-name`) depend on successful Slack lookup to resolve a stable channel ID. Under `groupPolicy: "allowlist"`, unresolved names are denied unless `dangerouslyAllowNameMatching` explicitly enables direct name matching.
@@ -193,11 +270,10 @@ restart the Slack monitor. The Gateway remains running.
   <Tab title="Mentions and channel users">
     Channel messages are mention-gated by default.
 
-    Mention sources:
+    Mention sources, in addition to the shared [mention gating](/channels/groups#mention-gating-default) rules:
 
     - explicit app mention (`<@botId>`)
     - Slack user-group mention (`<!subteam^S...>`) when the bot user is a member of that user group; requires `usergroups:read`
-    - mention regex patterns (`agents.entries.*.groupChat.mentionPatterns`, fallback `messages.groupChat.mentionPatterns`)
     - replies to the bot's own Slack message (`implicitMentions.replyToBot`)
     - follow-ups in threads where the bot participated (`implicitMentions.threadParticipation`)
 
@@ -212,10 +288,7 @@ restart the Slack monitor. The Gateway remains running.
     - `skills`
     - `systemPrompt`
     - `tools`, `toolsBySender`
-    - `toolsBySender` key format: `id:`, `e164:`, `username:`, `name:`, or `"*"` wildcard
-      (run `openclaw doctor --fix` to migrate retired unprefixed keys to `id:` entries; prefer
-      `id:` keys when granting extra tools because `username:` and `name:` match mutable sender
-      attributes)
+    - `toolsBySender` keys follow the shared group tool restriction format in [Groups](/channels/groups)
 
     <a id="bot-created-threads" />
     `requireMentionInBotThreads` overrides mention gating only in threads whose root message was sent by this bot. Set it to `false` to allow unmentioned replies there while keeping `requireMention: true` for the rest of the channel. Set it to `true` to require a mention in those threads even when implicit reply or thread-participation mentions are enabled. Authorized text commands keep their existing bypass.
@@ -244,7 +317,7 @@ restart the Slack monitor. The Gateway remains running.
 
     `ignoreOtherMentions` (default `false`) drops channel messages that mention another user or user group but not this bot. DMs and group DMs (MPIMs) are unaffected. The filter requires a resolved bot user ID from `auth.test`; if that identity is unavailable (for example a user-token-only identity), the gate fails open and messages pass through unchanged.
 
-    `allowBots` defaults to `true`. Bot-authored messages follow the same channel access and mention rules as other messages; messages from this bot are always ignored. Set `allowBots: false` to prevent other bots from triggering turns, or `allowBots: "mentions"` to require a mention even in rooms with `requireMention: false`. Room settings override account settings, which override `channels.slack.allowBots`. Existing explicit `false` values remain disabled after an update.
+    `allowBots` defaults to `true`. Bot-authored messages follow the same channel access and mention rules as other messages; messages from this bot are always ignored. Set `allowBots: false` to prevent other bots from triggering turns, or `allowBots: "mentions"` to require a mention even in rooms with `requireMention: false`. Room settings override account settings, which override `channels.slack.allowBots`.
 
     Bot-authored room messages also require either the sending bot to be explicitly listed in that room's `users` allowlist, or at least one explicit Slack owner ID from `channels.slack.allowFrom` to be a current room member. Wildcards and display-name owner entries do not satisfy owner presence. Owner presence uses Slack `conversations.members`; make sure the app has the matching read scope for the room type (`channels:read` for public channels, `groups:read` for private channels). If the member lookup fails, OpenClaw drops the bot-authored room message.
 

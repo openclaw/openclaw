@@ -13,7 +13,6 @@ import { handlePendingApprovalRequestWithDelivery } from "./server-methods/appro
 import { bindApprovalRequesterMetadata } from "./server-methods/approval-shared.js";
 import type { GatewayRequestHandlerOptions } from "./server-methods/types.js";
 
-/** A host-admitted App operation uses the same manager, reviewers, delivery and redemption as other plugin work. */
 export async function requestMcpAppToolApproval(params: {
   options: GatewayRequestHandlerOptions;
   agentId: string;
@@ -122,9 +121,6 @@ export async function requestMcpAppToolApproval(params: {
     throw new Error("MCP App tool approval is no longer available");
   }
   assertCurrent();
-  if (manager.projectDecisionIfActive(record.id, approved) !== approved) {
-    throw new Error("MCP App tool approval authority changed");
-  }
   if (approved === "allow-always" && view) {
     view.toolApprovalGrants ??= new Map();
     const grants = view.toolApprovalGrants.get(requesterId) ?? new Set<string>();

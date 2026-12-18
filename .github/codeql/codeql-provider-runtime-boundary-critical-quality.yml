@@ -19,7 +19,6 @@ paths:
   - src/plugins/providers*.ts
   - src/plugins/*provider*.ts
   - src/plugins/capability-provider-runtime.ts
-  - src/plugins/compaction-provider.ts
   - src/plugins/memory-embedding-provider*.ts
   - src/plugins/memory-embedding-providers*.ts
   - src/plugins/migration-provider-runtime.ts

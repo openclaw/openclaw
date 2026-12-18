@@ -1,4 +1,3 @@
-// Elevenlabs tests cover config compat plugin behavior.
 import fs from "node:fs";
 import os from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -41,6 +40,32 @@ describe("elevenlabs config compat", () => {
     });
     expect(migrateElevenLabsLegacyTalkConfig(result.config)).toEqual({
       config: result.config,
+      changes: [],
+    });
+  });
+
+  it.each([
+    { provider: "custom", providers: { custom: { voiceId: "current" }, other: {} } },
+    { provider: undefined, providers: { custom: { voiceId: "current" } } },
+  ])("fills only the selected provider's missing fields ($provider)", ({ provider, providers }) => {
+    const talk = {
+      ...(provider ? { provider } : {}),
+      providers,
+      voiceId: "legacy",
+      voiceAliases: { greeting: "welcome" },
+    };
+    const migrated = migrateElevenLabsLegacyTalkConfig({ talk });
+    expect(migrated.config).toEqual({
+      talk: {
+        ...(provider ? { provider } : {}),
+        providers: {
+          ...providers,
+          custom: { voiceId: "current", voiceAliases: { greeting: "welcome" } },
+        },
+      },
+    });
+    expect(migrateElevenLabsLegacyTalkConfig(migrated.config)).toEqual({
+      config: migrated.config,
       changes: [],
     });
   });

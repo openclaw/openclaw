@@ -1,4 +1,3 @@
-// Formats generated TypeScript/JavaScript modules through the repo formatter.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -40,7 +39,6 @@ function formatterFailureDetails(formatter: ReturnType<FormatterSpawn>) {
   return details.join("\n") || "unknown formatter failure";
 }
 
-/** Format generated source in a temporary file and return the formatter output. */
 export function formatGeneratedModule(
   source: string,
   options: { repoRoot: string; outputPath: string; errorLabel: string },

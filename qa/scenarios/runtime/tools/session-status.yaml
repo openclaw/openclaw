@@ -10,6 +10,7 @@ scenario:
   objective: Verify session_status preserves arguments and result shape across OpenClaw and Codex.
   successCriteria:
     - Effective tools expose session_status.
+    - Live OpenClaw proof records catalog.search returning session_status before each target call.
     - Live Codex proof records matching tool_search call/output receipts linked to both target results.
     - The mock provider plans exactly one happy-path session_status call.
     - The mock provider plans one denied-input failure-path session_status call.
@@ -30,6 +31,7 @@ scenario:
       Exercise the session_status runtime tool family.
     config:
       toolName: session_status
+      requireCodeModeSearchDiscovery: true
       toolCoverage:
         family: session_status
         actualTool: session_status

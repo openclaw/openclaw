@@ -1,4 +1,3 @@
-// Run on the approved benchmark host with an isolated HOME and --state-dir.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { writeSync } from "node:fs";
@@ -69,7 +68,6 @@ process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS = "1";
 const profilePath = path.resolve(
   `${values.output ?? path.join(stateDir, "allocation")}.heapprofile`,
 );
-// Identify the main isolate before Gateway startup introduces worker isolates.
 if (values.mode === "promotion") {
   writeGatewayGcTraceMarker("identify-start", profilePath);
   global.gc();
@@ -221,7 +219,6 @@ try {
     const { startGatewayServer } = await import("../../src/gateway/server.js");
     gateway = await startGatewayServer(port, { bind: "loopback", controlUiEnabled: false });
   }
-  // Startup can defer unrelated tools; explicitly acquire the complete fixture inventory.
   inspection = await acquirePluginRegistryForInspection({ config, throwOnLoadError: true });
   registry = inspection.registry;
   assert.equal(registry.plugins.filter((record) => record.status === "loaded").length, pluginCount);

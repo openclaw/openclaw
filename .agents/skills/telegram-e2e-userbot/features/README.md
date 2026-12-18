@@ -107,6 +107,13 @@ list means the fault did not fire and cannot support a failure claim.
 }
 ```
 
+OpenClaw's Telegram sender treats a generic 400 as ambiguous (`unknown_after_send`),
+because other 400s can follow partial album acceptance. To prove the permanent
+no-send path, set `description` to a Bot API error the sender classifies as
+rejected, for example
+`"description": "Bad Request: group chat was upgraded to a supergroup chat"`.
+`description` replaces the 400 text only; it does not apply with `retryAfter` or `reset`.
+
 For flood control, add `retryAfter` (seconds): the proxy answers with Bot API
 429 `Too Many Requests` and `parameters.retry_after`. `times` (default 1)
 rejects that many consecutive matching requests before the control disarms.
@@ -115,9 +122,10 @@ rejects that many consecutive matching requests before the control disarms.
 `{ method, at, doneAt, status, chat }`, where `doneAt` marks response completion
 and `chat` is only `private` or `group` (never an id). Nonempty `getUpdates`
 responses use `{ method, at, doneAt, status, updates }` with only the update count;
-empty long-poll responses stay unlogged. File downloads appear as log-only
-`file` rows without paths; hold/reject controls do not match them. The log can
-show that no call reached Telegram inside a flood window.
+empty long-poll responses stay unlogged. Every row also carries `family`
+(`ipv4` or `ipv6`). File downloads appear as `file` rows without paths; hold
+controls do not match them, but `telegramApiReject` with `"method": "file"`
+does. The log can show that no call reached Telegram inside a flood window.
 
 ```json
 {
@@ -126,6 +134,55 @@ show that no call reached Telegram inside a flood window.
   "bodyIncludes": "FINAL_MARKER",
   "times": 3,
   "retryAfter": 5
+}
+```
+
+For an ambiguous network failure, add `reset`. `"before-forward"` resets the
+Gateway's connection without forwarding the request, so Telegram never sees it.
+`"after-forward"` forwards the request, waits for Telegram's response, then
+resets the connection, so Telegram accepted the send but the Gateway sees
+`read ECONNRESET`. The rejection event records `reset: true` and
+`upstreamForwarded`. `reset` cannot be combined with `retryAfter`.
+
+```json
+{
+  "type": "telegramApiReject",
+  "method": "sendMessage",
+  "bodyIncludes": "FINAL_MARKER",
+  "reset": "after-forward"
+}
+```
+
+For a server that accepts a request and never answers, use `reset: "hang"`. The
+proxy keeps the connection open without forwarding until the Gateway's own
+timeout gives up; `times` hangs that many consecutive matching requests, so a
+call that retries keeps hanging. The rejection event records `hang: true`.
+
+```json
+{ "type": "telegramApiReject", "method": "getFile", "reset": "hang", "times": 12 }
+```
+
+For a download that drops mid-file, use `reset: "mid-body"` with
+`"method": "file"`: the proxy forwards the download, sends the headers and half
+the body, then resets the connection.
+
+To fault one route of the Gateway's transport ladder (IPv6 resets while IPv4
+works, as on some NAT or carrier paths), run with `--dual-stack-api` and add
+`"family": "ipv6"`. The adapter then serves `localhost` on `::1` and
+`127.0.0.1`; the Gateway's default route connects over IPv6 and its IPv4-only
+fallback over IPv4. Only requests from the named family match and consume
+`times`, so a large `times` keeps that route broken for the whole run. This
+applies to Bot API calls such as `getFile`: file downloads go through the SSRF
+guard, which prefers IPv4 on every route, so fault downloads by count instead
+(for example `"method": "file", "reset": "mid-body", "times": 3`).
+
+```json
+{
+  "type": "telegramApiReject",
+  "method": "getFile",
+  "family": "ipv6",
+  "reset": "before-forward",
+  "times": 50
 }
 ```
 

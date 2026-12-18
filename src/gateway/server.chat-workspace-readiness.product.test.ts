@@ -1,4 +1,3 @@
-// Load the deferred Gateway and model runtime during collection, outside the authority deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import fs from "node:fs/promises";
@@ -13,9 +12,11 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
-import * as embeddedAgent from "../agents/embedded-agent.js";
+import "../agents/embedded-agent.js";
 import * as workspaceReadiness from "../agents/workspace-readiness.js";
 import { requireGit } from "../agents/worktrees/git.js";
+import { readRegistryWorktrees } from "../agents/worktrees/registry-read.js";
+import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import type { CreateManagedWorktreeParams } from "../agents/worktrees/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -191,31 +192,6 @@ it(
     let activeGate: CheckoutGate | undefined;
     const firstDelta = createDeferred();
     const failedTurn = createDeferred();
-    const runEmbeddedAgent = embeddedAgent.runEmbeddedAgent;
-    const modelObserver = vi
-      .spyOn(embeddedAgent, "runEmbeddedAgent")
-      .mockImplementation(async (params) => {
-        if (params.sessionKey !== "agent:main:readiness-failure") {
-          return runEmbeddedAgent(params);
-        }
-        console.error("worktree readiness: failed-checkout embedded run entered");
-        try {
-          const result = await runEmbeddedAgent(params);
-          console.error("worktree readiness: failed-checkout embedded run returned", {
-            providerStarted: result.meta.providerStarted,
-            aborted: result.meta.aborted,
-            error: result.meta.error,
-          });
-          return result;
-        } catch (error) {
-          console.error(
-            "worktree readiness: failed-checkout embedded run rejected",
-            error instanceof Error ? error.message : typeof error,
-          );
-          throw error;
-        }
-      });
-    // The spy calls this captured method with its original service instance below.
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const create = ManagedWorktreeService.prototype.createWithOutcome;
     const creationObserver = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
@@ -228,9 +204,7 @@ it(
       const operation = create.call(this, {
         ...params,
         onPromptReady: async (facts) => {
-          console.error("worktree readiness: publishing early prompt", gate.key);
           await onPromptReady(facts);
-          console.error("worktree readiness: early prompt published", gate.key);
           gate.entered.resolve(facts);
           await gate.release.promise;
           if (gate.failure) {
@@ -244,7 +218,6 @@ it(
           (error: unknown) => gate.entered.reject(error),
         )
         .finally(() => {
-          console.error("worktree readiness: checkout settled", gate.key);
           gate.settled.resolve();
         });
       return operation;
@@ -338,7 +311,6 @@ it(
             payload.sessionKey === "agent:main:readiness-failure" &&
             ["final", "error", "aborted"].includes(payload.state)
           ) {
-            console.error("worktree readiness: failure terminal observed", payload.state);
             terminalErrors.push(
               typeof payload.errorMessage === "string" ? payload.errorMessage : undefined,
             );
@@ -347,7 +319,7 @@ it(
         },
       });
       const client = gateway.client;
-      const createWorktree = <T>(name: string, params: Record<string, unknown> = {}) =>
+      const createWorktree = <T>(name: string, params: Record<string, unknown>) =>
         client.request<T>("sessions.create", {
           key: `agent:main:${name}`,
           agentId: "main",
@@ -382,17 +354,14 @@ it(
         };
         activeGate = gate;
         nextCall = createDeferred<ProviderCall>();
-        console.error("worktree readiness: creating session", gate.key);
         const started = await createWorktree<{
           key: string;
           runId: string;
           sessionId: string;
           runStarted: boolean;
         }>(name, { message, displayName });
-        console.error("worktree readiness: session accepted", gate.key);
         const facts = await wait(gate.entered.promise);
         const call = await wait(nextCall.promise);
-        console.error("worktree readiness: provider observed", gate.key);
         return { gate, started, facts, call };
       };
       const {
@@ -429,8 +398,10 @@ it(
       activeGate = undefined;
       const normal = await createWorktree<{
         key: string;
-        worktree: { path: string; branch: string };
+        worktree: { id: string; path: string; branch: string };
       }>("readiness-normal", { displayName: "Readiness proof" });
+      await updateRegistryWorktree(process.env, normal.worktree.id, { lastActiveAt: 1 });
+      const resumedAt = Date.now();
       nextCall = createDeferred<ProviderCall>();
       const normalRun = await gateway.client.request<{ runId: string }>("chat.send", {
         sessionKey: normal.key,
@@ -448,6 +419,10 @@ it(
       expect(initialPrefix).toBe(preparedPrefix);
       finishText(prepared.response, "Prepared prompt matches.", "normal");
       await expectRun(normalRun.runId);
+      expect(
+        (await readRegistryWorktrees(process.env)).find((row) => row.id === normal.worktree.id)
+          ?.lastActiveAt,
+      ).toBeGreaterThanOrEqual(resumedAt);
 
       for (const toolName of ["write", "message"] as const) {
         for (const revoked of [false, true]) {
@@ -462,7 +437,6 @@ it(
               ? "Write a workspace canary."
               : "Send the workspace marker attachment.",
           );
-          // Checkout rollback must not erase evidence of an unauthorized effect.
           const canary = state.path(`effects/${name}.txt`);
           nextCall = createDeferred<ProviderCall>();
           request.response.writeHead(200, { "content-type": "text/event-stream" });
@@ -524,7 +498,6 @@ it(
         preparationError,
         "Readiness failure",
       );
-      console.error("worktree readiness: releasing failed checkout", failedGate.key);
       failedGate.release.resolve();
       await wait(failedTurn.promise);
       await gateway.client.request("agent.wait", { runId: failed.runId, timeoutMs: 60_000 });
@@ -540,7 +513,6 @@ it(
           await gateway.server.close({ reason: "worktree readiness proof complete" });
         }
       } finally {
-        modelObserver.mockRestore();
         creationObserver.mockRestore();
         readinessObserver.mockRestore();
         await state.cleanup();

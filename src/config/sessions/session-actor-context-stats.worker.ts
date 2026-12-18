@@ -5,10 +5,10 @@ import { projectSessionActorContextMetadata } from "./session-actor-context-meta
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import { projectSessionTranscriptFacts } from "./session-transcript-projection-facts.js";
 
-/** Cold admission and changed context boundaries count once; ordinary appends carry deltas. */
 export function initializeSessionActorContextStats(
   database: OpenClawAgentDatabase,
   state: SessionActorStoredState,
+  previous?: SessionActorStoredState,
 ): void {
   if (
     state.transcript.contextStats ||
@@ -17,6 +17,18 @@ export function initializeSessionActorContextStats(
     state.transcript.projection?.needsRebuild ||
     state.transcript.projection?.hasUnclassifiedEvents
   ) {
+    return;
+  }
+  const version = state.hot.transcript.version;
+  const prior = previous?.hot.transcript.version;
+  if (
+    previous?.transcript.contextStats &&
+    previous.hot.entry?.sessionId === state.hot.entry.sessionId &&
+    prior?.generation === version.generation &&
+    prior.rawSeq === version.rawSeq &&
+    prior.updatedAt === version.updatedAt
+  ) {
+    state.transcript.contextStats = previous.transcript.contextStats;
     return;
   }
   if (state.hot.transcript.version.rawSeq === null) {
@@ -41,14 +53,11 @@ export function initializeSessionActorContextStats(
         sessionKey: state.hot.target.sessionKey,
         sessionId: state.hot.entry.sessionId,
       },
-      // A metadata-only rewrite can change retained-prefix bytes without rotating generation.
-      (projection) => readVisibleTranscriptStats(projection, true),
+      (projection) => readVisibleTranscriptStats(projection),
       state.transcript.complete ? projectSessionTranscriptFacts(state) : undefined,
     );
     if (result.kind === "value") {
       state.transcript.contextStats = result.value;
     }
-  } catch {
-    // Accounting is best effort; malformed context must not prevent unrelated actor operations.
-  }
+  } catch {}
 }

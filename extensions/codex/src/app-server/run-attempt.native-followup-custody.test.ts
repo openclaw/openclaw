@@ -217,7 +217,6 @@ it.each([
     if (scenario === "code-mode-hook") {
       expect(resultEvents.get(`codex-thread:${childThreadId}`)).toEqual(["A result"]);
     }
-    // A is complete and B is not admitted yet; a running sibling authorizes sessions_yield.
     await spawn(waiterThreadId, "waiter-turn");
     if (scenario === "wait-before-admission") {
       await turn(childThreadId, turnB);
@@ -263,7 +262,7 @@ it.each([
           rawPayload,
         });
       await expect(invokeReceipt({ ...receipt, turn_id: "retired-root-turn" })).rejects.toThrow(
-        "Codex native submission parent registration is no longer current",
+        "native hook relay bridge stale registration",
       );
       expect(middleware).not.toHaveBeenCalled();
       expect(afterToolCall).not.toHaveBeenCalled();
@@ -286,7 +285,6 @@ it.each([
       );
       expect(delivery.mock.calls.filter(([call]) => call.childSessionKey === runB)).toEqual([]);
       await invokeReceipt(receipt);
-      // The native item can arrive after its receipt; it must not create another assignment.
       await collab("submit-b", "sendInput", childThreadId);
     }
     if (scenario === "wait-before-admission") {
@@ -294,7 +292,6 @@ it.each([
     }
     expect(await yieldTurn("yield-parent")).toMatchObject({ success: true });
     if (scenario === "yield-receipt") {
-      // The native receipt queues input without starting another parent turn.
       await turn(childThreadId, turnB);
       claimedAfterStart = isClaimed();
       await parentItem(
@@ -375,7 +372,6 @@ it.each([
     lifetime.abort("test_cleanup");
     try {
       harness.close();
-      // Join cleanup before flushing relay retirement or releasing the admitted host.
       await Promise.allSettled([run]);
       await completion.settle();
       await nativeHookRelayUnregisterQueue.flush();
@@ -410,7 +406,6 @@ it("reports an earlier turn's unsettled native child to a later turn's sessions_
     hosts.push(host);
     const run = runCodexAppServerAttempt(params, attemptOptions);
     await run.waitForTurnAccepted();
-    // Wrapped so awaiting the accepted turn does not also await the attempt.
     return { run };
   };
   const completeTurn = async ({ run }: Awaited<ReturnType<typeof startTurn>>) => {
@@ -430,18 +425,13 @@ it("reports an earlier turn's unsettled native child to a later turn's sessions_
     await child.spawn("child-running", "child-running-turn");
     expect(await yieldTurn()).toMatchObject({ status: "yielded" });
     await completeTurn(first);
-    await vi.waitFor(() =>
-      expect(delivery).toHaveBeenCalledWith(
-        expect.objectContaining({ childSessionKey: "codex-thread:child-settled" }),
-      ),
-    );
+    expect(delivery).not.toHaveBeenCalled();
 
-    // A later turn owns no new claim, yet the still-running child will resume the session.
     const second = await startTurn("run-2");
-    const result = await yieldTurn();
-    expect(result).toMatchObject({
+    expect(await yieldTurn()).toMatchObject({
       status: "already_pending",
       pendingChildren: [
+        { runId: "codex-thread:child-settled", state: "completing", wakeArmed: false },
         {
           runId: "codex-thread:child-running",
           childSessionKey: "codex-thread:child-running",
@@ -450,7 +440,6 @@ it("reports an earlier turn's unsettled native child to a later turn's sessions_
         },
       ],
     });
-    expect(result.pendingChildren).toHaveLength(1);
     await completeTurn(second);
   } finally {
     harness.close();

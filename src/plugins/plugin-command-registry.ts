@@ -1,4 +1,3 @@
-/** Exact registry projection helpers for plugin command runtimes. */
 import type { PluginRegistry } from "./registry-types.js";
 
 export function listRegisteredPluginCommands(registry: PluginRegistry) {

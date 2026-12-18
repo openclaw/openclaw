@@ -15,7 +15,6 @@ function captureMiniMaxOAuthFetchTimeout() {
     timeout?: number,
     ...args: unknown[]
   ) => {
-    // Body readers share this duration and need a refreshable timer handle.
     const timer = originalSetTimeout(() => callback(...args), timeout);
     if (timeout === fetchTimeoutMs) {
       fireTimeout = () => {
@@ -190,11 +189,7 @@ describe("loginMiniMaxPortalOAuth", () => {
     const chunk = malformed ? '{"status":"error","detail":"' : `minimax ${name} unavailable `;
     const message = malformed
       ? "MiniMax OAuth failed to parse response."
-      : expect.stringContaining(
-          token
-            ? "minimax token unavailable"
-            : "MiniMax OAuth authorization failed: minimax authorization unavailable",
-        );
+      : "The provider is temporarily unavailable.";
     const tracked = cancelTrackedTextResponse(`${chunk.repeat(malformed ? 512 : 1024)}tail`, {
       status,
       headers: { "Content-Type": status === 200 ? "application/json" : "text/plain" },
@@ -211,6 +206,14 @@ describe("loginMiniMaxPortalOAuth", () => {
     expect((error as Error).message).not.toContain("tail");
     expect(tracked.wasCanceled()).toBe(true);
     expect(textSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["refused", () => Response.json({ status: "error" }), "device_code_denied"],
+    ["rate-limited", () => new Response("slow down", { status: 429 }), "rate_limited"],
+  ] as const)("rejects a %s token poll with a typed failure", async (_name, response, reason) => {
+    stubOAuthFetch((_input, init) => authResponse(init), response());
+    await expect(loginMiniMax()).rejects.toMatchObject({ name: "ProviderAuthFailure", reason });
   });
 
   it("records the issuing account endpoint for Global and CN credentials", async () => {
@@ -266,7 +269,7 @@ describe("loginMiniMaxPortalOAuth", () => {
 
     const outcome = succeeds
       ? expect(result).resolves.toMatchObject({ access: "access", refresh: "refresh" })
-      : expect(result).rejects.toThrow("timed out");
+      : expect(result).rejects.toMatchObject({ reason: "device_code_expired" });
     await vi.advanceTimersByTimeAsync(delay);
     await outcome;
   });

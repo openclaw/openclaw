@@ -7,6 +7,7 @@ read_when:
   - Understanding locked desktops or keeping the computer awake
   - Packaging or signing the macOS app
   - Changing bundle IDs or app install paths
+  - Gateway commands cannot reach devices on the local network
 title: "macOS permissions"
 ---
 
@@ -26,6 +27,14 @@ the command with `PERMISSION_MISSING`, identifies the affected Mac and capabilit
 and shows an inline **Grant** card in the Control UI conversation. Computer Control
 reports its missing Accessibility, Event Posting, Screen Recording, and OpenClaw
 capability grants together. The agent waits for your confirmation before retrying.
+
+The iOS app can't grant access on a Mac. Its conversation shows a notice that
+names the missing permissions and the Mac, and says what clears the refusal in the
+OpenClaw Mac app: **Settings → This Mac → Permissions** to request or grant access,
+**Settings → This Mac → Capabilities** for a capability that is off in OpenClaw, or
+quitting and reopening OpenClaw when macOS needs a relaunch. If the action itself
+finished, its result stays visible above the notice. Fix it on the Mac, then ask the
+agent to try again.
 
 In the Mac app, the card's primary action follows the current permission state:
 **Grant _permission_** requests access, **Open System Settings** handles denied or
@@ -120,6 +129,29 @@ After an explicit **Grant** request, OpenClaw checks ScreenCaptureKit as well as
 
 If access still appears missing, quit and reopen OpenClaw from the same app path. Some macOS permission changes require an app restart before capture works. If both release and development builds are installed, grant access to the build you are actually running: approving `/Applications/OpenClaw.app` does not grant access to a development build with a different bundle identifier.
 
+## Apple Events Automation
+
+If an agent cannot control Mail, check which app macOS names in the permission
+prompt. If no prompt appears, open **System Settings → Privacy & Security → Automation**
+and expand the requesting app. Enabling **Mail** under **OpenClaw** covers requests
+from OpenClaw. A separate node service may appear under a different name.
+
+A [headless node](/nodes/node-host#headless-node-host-cross-platform) runs
+commands itself by default. If macOS names a shared `node` executable, granting
+it access can also let other scripts using that executable control Mail. Prefer
+[execution through the signed app](/platforms/mac/xpc).
+
+Ask the agent to run this command on the same Mac node that had the problem.
+It requests Mail's version without reading messages.
+
+```sh
+/usr/bin/osascript -e 'tell application id "com.apple.mail" to get version'
+```
+
+A version number confirms that Mail answered that request. Running the command
+in Terminal tests a different requester. This check needs no Full Disk Access.
+Reading the Mail folder directly is a separate operation.
+
 ## Accessibility grants for Node and CLI runtimes
 
 Prefer granting Accessibility to OpenClaw.app, Peekaboo.app, or another signed helper with its own bundle identifier instead of a generic `node` binary.
@@ -194,6 +226,36 @@ macOS may also gate Desktop, Documents, and Downloads for terminal/background pr
 Workaround: move files into the OpenClaw workspace (`~/.openclaw/workspace`) if you want to avoid per-folder grants.
 
 If you are testing permissions, always sign with a real certificate. Ad-hoc builds are only acceptable for quick local runs where permissions do not matter.
+
+## Local Network access for the Gateway
+
+On macOS 15 and later, a per-user LaunchAgent Gateway may need **Local Network**
+permission to reach LAN devices. A command can work in Terminal and fail from
+Gateway-hosted exec, plugins, or automations because the process contexts differ.
+macOS may deny a socket connection with `EHOSTUNREACH` ("No route to host") without
+showing a permission prompt.
+
+1. Run `openclaw gateway status --deep` to identify the service's Node executable.
+2. Open **System Settings → Privacy & Security → Local Network** and allow the
+   matching runtime entry, often **node**. Approve only the runtime you intend to
+   give LAN access.
+3. Retry the same LAN operation through the Gateway. A successful Terminal test
+   alone does not verify the service's access.
+
+If the entry is missing, retry the intended LAN operation and check System
+Settings again; macOS may not display an alert. Recheck permission after replacing
+or upgrading the Node executable because macOS tracks program identity through
+code signing. Doctor currently does not detect this service-specific permission;
+a healthy Doctor report does not establish LAN access.
+
+`EHOSTUNREACH` also has routing, firewall, and device causes. If granting access
+does not help, check those before changing more permissions. A connected node
+that already reaches the device can run the command with `exec`'s `host=node`
+and `node` parameters; see [Exec](/tools/exec).
+
+See Apple's [Local Network settings](https://support.apple.com/guide/mac-help/mchla4f49138/mac),
+[local network privacy technote](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy),
+and [LaunchAgent socket investigation](https://developer.apple.com/forums/thread/778457).
 
 ## Related
 

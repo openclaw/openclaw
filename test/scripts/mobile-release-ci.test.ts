@@ -321,6 +321,13 @@ describe("mobile release CI tools", () => {
         platform === "ios"
           ? "apps/ios/WatchApp/Notifications.swift"
           : "apps/android/wear/src/main/Notifications.kt";
+      writeFile(seed, "README.md", "Older unrelated history\n");
+      let older = commit(seed, "Repository root");
+      const tree = git(seed, "rev-parse", "HEAD^{tree}");
+      for (let index = 0; index < 300; index++) {
+        older = git(seed, "commit-tree", tree, "-p", older, "-m", `Older change ${index}`);
+      }
+      git(seed, "update-ref", "refs/heads/main", older);
       writeFile(seed, phoneFile, "initial phone\n");
       writeFile(seed, wearFile, "initial watch\n");
       const phoneBaseline = commit(seed, "Initial release");
@@ -360,24 +367,10 @@ describe("mobile release CI tools", () => {
       git(checkout, "fetch", "--no-tags", "origin", "refs/heads/main");
       git(checkout, "merge-base", "--is-ancestor", source, currentMain);
       expect(git(checkout, "rev-parse", "--is-shallow-repository")).toBe("true");
-      const fetched = bash(
-        'git fetch --no-tags --filter=blob:none --unshallow origin "$GITHUB_SHA"',
-        { GITHUB_SHA: source },
-        { cwd: checkout },
-      );
-      expect(fetched.status, fetched.stderr).toBe(0);
-      expect(git(checkout, "rev-parse", "--is-shallow-repository")).toBe("false");
-      expect(git(checkout, "for-each-ref", "--format=%(refname)")).toBe("refs/remotes/origin/main");
-      expect(git(checkout, "rev-parse", "origin/main")).toBe(currentMain);
-      expect(
-        git(checkout, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
-      ).not.toContain(unrelated);
-      expect(git(checkout, "rev-parse", "FETCH_HEAD")).toBe(source);
       const staged = path.join(root, "staged");
       git(checkout, "worktree", "add", "--detach", staged, source);
       for (const { sha, ref } of baselines) {
-        git(staged, "fetch", "--no-tags", "origin", ref);
-        expect(git(staged, "rev-parse", "FETCH_HEAD")).toBe(sha);
+        git(staged, "fetch", "--no-tags", "--filter=blob:none", "--depth=1", "origin", ref);
         const options = {
           platform,
           baseline: sha,
@@ -388,6 +381,12 @@ describe("mobile release CI tools", () => {
         expect(expected.commits).toEqual(["Improve watch notifications", "Improve phone chat"]);
         expect(collectReleaseInventory({ ...options, rootDir: staged })).toEqual(expected);
       }
+      expect(git(staged, "rev-parse", "--is-shallow-repository")).toBe("true");
+      expect(git(checkout, "for-each-ref", "--format=%(refname)")).toBe("refs/remotes/origin/main");
+      expect(git(checkout, "rev-parse", "origin/main")).toBe(currentMain);
+      expect(
+        git(checkout, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)"),
+      ).not.toContain(unrelated);
       expect(git(staged, "rev-parse", "HEAD")).toBe(source);
       expect(git(checkout, "rev-parse", "HEAD")).toBe(source);
       expect(git(staged, "status", "--porcelain")).toBe("");
@@ -660,7 +659,6 @@ describe("mobile release CI tools", () => {
         stat: '#!/bin/bash\nprintf "%s:kvm:660\\n" "$(/usr/bin/id -u)"\n',
         emulator: emulatorSource,
       });
-      // The real action runs unchanged except for host-only paths and privileged tool boundaries.
       const body = kvmSetup
         .replaceAll("/usr/bin/timeout", executable("timeout"))
         .replaceAll("/usr/bin/sudo", executable("sudo"))
@@ -727,8 +725,11 @@ describe("mobile release CI tools", () => {
     const parityScript = parity?.run ?? "";
 
     const actionPath = ".github/actions/setup-android-toolchain/action.yml";
+    const installerPath = ".github/actions/setup-android-toolchain/install-packages.sh";
     const trustedAction = "name: fixture\nruns:\n  using: composite\n  steps: []\n";
-    const runParityGate = (candidate: "matching" | "modified" | "symlink") => {
+    const runParityGate = (
+      candidate: "matching" | "modified" | "symlink" | "helper-modified" | "helper-missing",
+    ) => {
       const root = tempRoots.make("openclaw-android-emulator-diagnostic-parity-");
       const trusted = path.join(root, ".mobile-release-tooling");
       const target = path.join(root, "candidate");
@@ -737,6 +738,17 @@ describe("mobile release CI tools", () => {
       fs.mkdirSync(runnerTemp);
       for (const repository of [trusted, target]) {
         initGit(repository, { name: "OpenClaw Test", email: "test@openclaw.invalid" });
+        git(repository, "config", "core.filemode", "true");
+        if (repository !== target || candidate !== "helper-missing") {
+          writeFile(
+            repository,
+            installerPath,
+            repository === target && candidate === "helper-modified"
+              ? "#!/bin/bash\nexit 1\n"
+              : "#!/bin/bash\nexit 0\n",
+          );
+          fs.chmodSync(path.join(repository, installerPath), 0o755);
+        }
       }
       writeFile(trusted, actionPath, trustedAction);
       if (candidate === "symlink") {
@@ -747,9 +759,9 @@ describe("mobile release CI tools", () => {
         writeFile(
           target,
           actionPath,
-          candidate === "matching"
-            ? trustedAction
-            : trustedAction.replace("fixture", "substituted"),
+          candidate === "modified"
+            ? trustedAction.replace("fixture", "substituted")
+            : trustedAction,
         );
       }
       commit(trusted, "trusted action");
@@ -769,7 +781,7 @@ describe("mobile release CI tools", () => {
     const matching = runParityGate("matching");
     expect(matching.result.status, matching.result.stderr).toBe(0);
     expect(readText(matching.sentinel)).toBe("setup\n");
-    for (const candidate of ["modified", "symlink"] as const) {
+    for (const candidate of ["modified", "symlink", "helper-modified", "helper-missing"] as const) {
       const rejected = runParityGate(candidate);
       expect(rejected.result.status).not.toBe(0);
       expect(fs.existsSync(rejected.sentinel)).toBe(false);
@@ -845,12 +857,10 @@ describe("mobile release CI tools", () => {
           "-c",
           [
             "set -euo pipefail",
-            // Observation waits use a clock; the timeout and cleanup probes below use real time.
             "unset SECONDS",
             "SECONDS=0",
             "sleep() {",
             '  if [[ -n "${probe_pid:-}" ]]; then',
-            // Join the short-lived adb fixture without racing its output or exit status.
             '    wait "$probe_pid" 2>/dev/null || :',
             "  else",
             "    SECONDS=$((SECONDS + $1))",
@@ -882,7 +892,6 @@ describe("mobile release CI tools", () => {
           cause: error,
         });
       });
-      // A rejected managed join leaves this root outside automatic cleanup.
       joinedObservationRoots.push(root);
       const snapshotsRoot = path.join(diagnosticDir, "cold-boot-snapshots");
       return {
@@ -1015,7 +1024,6 @@ describe("mobile release CI tools", () => {
         "SECONDS=0",
         'mkfifo "$PROBE_READY_FILE"',
         'exec 3<>"$PROBE_READY_FILE"',
-        // Expire only after the child has installed its TERM trap and recorded its PID.
         "sleep() {",
         "  read -r ready <&3",
         '  [[ "$ready" == ready ]]',
@@ -1162,7 +1170,6 @@ describe("mobile release CI tools", () => {
       const aptSourceParts = path.join(runnerTemp, "openclaw-android-apt-sourceparts-disabled");
       const aptLog = path.join(root, "apt.log");
       const installSentinel = path.join(root, "install-ran");
-      const adapterSentinel = path.join(root, "adapter-ran");
       const kvmSentinel = path.join(root, "kvm-ran");
       const adapterSource = shell(
         'output=""',
@@ -1171,7 +1178,6 @@ describe("mobile release CI tools", () => {
         "done",
         'test -n "$output"',
         'printf "jpeg\\n" >"$output"',
-        'printf "adapter\\n" >"$ADAPTER_SENTINEL"',
       );
       fs.mkdirSync(bin);
       fs.mkdirSync(runnerTemp);
@@ -1259,7 +1265,6 @@ describe("mobile release CI tools", () => {
       const result = bash(
         [body, 'printf "kvm\\n" >"$KVM_SENTINEL"'].join("\n"),
         {
-          ADAPTER_SENTINEL: adapterSentinel,
           ADAPTER_SOURCE: path.join(root, "adapter-source.sh"),
           APT_LOG: aptLog,
           APT_SOURCE: aptSource,
@@ -1722,7 +1727,6 @@ describe("mobile release CI tools", () => {
         timeoutMs: number;
       }) => {
         const pidFile = path.join(runnerTemp, `${name}.pid`);
-        // Publish both PIDs before the grandchild can trigger the output cap.
         const childSource = `process.on("SIGTERM", () => {}); require("node:fs").writeFileSync(process.env.PID_FILE, \`\${process.ppid}\\n\${process.pid}\\n\`); ${grandchildSource}`;
         const parentSource = [
           'process.on("SIGTERM", () => {});',

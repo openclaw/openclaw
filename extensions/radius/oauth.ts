@@ -4,7 +4,7 @@ import {
   resolveExpiresAtMsFromDurationMs,
 } from "openclaw/plugin-sdk/number-runtime";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
-import type { OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
+import { ProviderAuthFailure, type OAuthCredential } from "openclaw/plugin-sdk/provider-auth";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import {
   createOAuthRefreshError,
@@ -59,7 +59,6 @@ async function postOAuthForm(
   try {
     const payload = await readProviderJsonObjectResponse(response, "Radius OAuth", {
       maxBytes: 64 * 1024,
-      // Suppress JSON parser causes, which can contain credential bytes.
       requestHeaders: {},
     });
     if (!response.ok || payload.error !== undefined) {
@@ -80,7 +79,6 @@ function parseToken(payload: Record<string, unknown>, previousRefresh?: string):
     lifetimeMs === undefined
       ? undefined
       : resolveExpiresAtMsFromDurationMs(lifetimeMs, {
-          // Refresh early without making short-lived tokens immediately stale.
           bufferMs: Math.min(60_000, Math.floor(lifetimeMs / 2)),
         });
   const refresh = payload.refresh_token === undefined ? previousRefresh : payload.refresh_token;
@@ -161,9 +159,7 @@ export async function loginRadiusOAuth(ctx: ProviderAuthContext): Promise<OAuthC
   if (!ctx.isRemote && !ctx.prompter.deviceCode) {
     try {
       await ctx.openUrl(url.href);
-    } catch {
-      // The displayed URL remains usable when this host cannot launch a browser.
-    }
+    } catch {}
     assertCurrent();
   }
   const progress = ctx.prompter.progress("Waiting for Radius approval…");
@@ -202,17 +198,15 @@ export async function loginRadiusOAuth(ctx: ProviderAuthContext): Promise<OAuthC
             intervalMs = Math.min(intervalMs + 5_000, MAX_TIMER_TIMEOUT_MS);
             break;
           case "access_denied":
-            throw new Error("Radius sign-in was denied. Retry sign-in when ready.", {
-              cause: error,
-            });
+            throw new ProviderAuthFailure("device_code_denied", { cause: error });
           case "expired_token":
-            throw new Error("Radius device code expired. Start sign-in again.", { cause: error });
+            throw new ProviderAuthFailure("device_code_expired", { cause: error });
           default:
             throw error;
         }
       }
     }
-    throw new Error("Radius device code expired. Start sign-in again.");
+    throw new ProviderAuthFailure("device_code_expired");
   } finally {
     progress.stop(completed ? "Radius sign-in complete" : "Radius sign-in stopped");
   }

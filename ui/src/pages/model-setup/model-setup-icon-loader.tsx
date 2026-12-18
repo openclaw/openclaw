@@ -1,6 +1,7 @@
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasProviderBrandIcon } from "../../components/provider-icon-data.ts";
-import { ProviderBrandIcon, ProviderFallbackIcon } from "../../components/solid/provider-icon.tsx";
+import { ProviderFallbackIcon } from "../../components/solid/provider-icon.tsx";
+import { ModelProviderIcon } from "../../lib/reactive/provider-presentation.tsx";
 import { fetchCatalogIconBlobUrl } from "../plugins/icon-loader.ts";
 import { PluginIconOwner, pluginIconFetchContext } from "../plugins/plugin-icon-owner.ts";
 import type { ModelSetupPageState } from "./state.ts";
@@ -12,7 +13,6 @@ type SetupIconEntry = {
 };
 
 function resolveSetupBrandIcon(entry: SetupIconEntry): string | null {
-  // Brand identity comes from the Gateway; never infer it from a display label.
   return entry.brandId && hasProviderBrandIcon(entry.brandId) ? entry.brandId : null;
 }
 
@@ -24,7 +24,7 @@ export function renderProviderIcon(
   const localBrand = resolveSetupBrandIcon(entry);
   const iconClass = ["model-setup__icon", className];
   if (localBrand) {
-    return <ProviderBrandIcon provider={localBrand} class={iconClass} />;
+    return <ModelProviderIcon provider={localBrand} class={iconClass} />;
   }
   const blobUrl = entry.icon ? props.iconUrls[entry.icon] : undefined;
   if (!blobUrl) {
@@ -65,7 +65,6 @@ export function createModelSetupIconLoader(
   }
   const loader = new PluginIconOwner({
     getFetchContext: () => pluginIconFetchContext(getContext()),
-    // Eligibility can change before the next reconciliation callback.
     isConnected: (iconUrl) =>
       getContext().gateway.snapshot.phase === "connected" && currentIconUrls().has(iconUrl),
     fetchIcon: (iconUrl, context, signal) =>

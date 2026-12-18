@@ -7,7 +7,8 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { fileDiffersFromTemplate } from "./workspace.js";
+import { resolveBootstrapFilesForRun } from "./bootstrap-files.js";
+import { fileDiffersFromTemplate } from "./workspace-template-load.js";
 
 const templates = vi.hoisted(() => ({ dir: "" }));
 vi.mock("./workspace-templates.js", async (importOriginal) => ({
@@ -36,9 +37,17 @@ function prepare() {
 }
 
 it("prepares a provisioned reply workspace without packaged templates or changing user files", async () => {
-  const files = ["AGENTS.md", "SOUL.md", "IDENTITY.md", "USER.md"];
-  for (const name of files) {
-    await fs.writeFile(path.join(state.workspaceDir, name), `User-authored ${name}\n`);
+  const files = {
+    "AGENTS.md": await fs.readFile(
+      new URL("../../test/fixtures/workspace-v2026.12.11/stock-AGENTS.md", import.meta.url),
+      "utf8",
+    ),
+    "SOUL.md": "User-authored SOUL.md\n",
+    "IDENTITY.md": "User-authored IDENTITY.md\n",
+    "USER.md": "User-authored USER.md\n",
+  };
+  for (const [name, content] of Object.entries(files)) {
+    await fs.writeFile(path.join(state.workspaceDir, name), content);
   }
 
   await expect(prepare()).resolves.toMatchObject({
@@ -47,10 +56,10 @@ it("prepares a provisioned reply workspace without packaged templates or changin
     identityPathCreated: false,
   });
 
-  for (const name of files) {
-    await expect(fs.readFile(path.join(state.workspaceDir, name), "utf8")).resolves.toBe(
-      `User-authored ${name}\n`,
-    );
+  const prompt = await resolveBootstrapFilesForRun({ workspaceDir: state.workspaceDir });
+  for (const [name, content] of Object.entries(files)) {
+    expect(prompt.find((file) => file.name === name)?.content).toBe(content);
+    expect(await fs.readFile(path.join(state.workspaceDir, name), "utf8")).toBe(content);
   }
   await expect(fs.stat(path.join(state.workspaceDir, "BOOTSTRAP.md"))).rejects.toHaveProperty(
     "code",

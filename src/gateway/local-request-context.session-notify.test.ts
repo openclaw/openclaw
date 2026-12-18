@@ -1,12 +1,11 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as delivery from "../agents/tools/sessions-send-tool.delivery.js";
 import { createSessionsSendTool } from "../agents/tools/sessions-send-tool.js";
 import { withPersonalToolTurn } from "../auto-reply/reply/personal-tool-turn.test-support.js";
 import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor.js";
 import { drainSystemEvents } from "../infra/system-events.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   drainSessionToolsFixture,
   withSessionToolsFixture,
@@ -14,7 +13,7 @@ import {
   sessionToolsStorePath,
   seedSessionToolsEntry,
 } from "./local-request-context.session-tools.test-support.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import * as sessionRowProjection from "./session-row-projection.js";
 import { roleClient } from "./session-sharing.test-utils.js";
 
@@ -23,33 +22,26 @@ const TARGET = "agent:main:dashboard:notify-child";
 const FOREIGN = "agent:main:dashboard:notify-foreign";
 
 async function withSlowProjectionStartup(run: () => Promise<void>) {
-  const entered = createDeferredCore();
-  const resume = createDeferredCore();
+  const gate = createEnteredGate();
   const createProjection = sessionRowProjection.createSessionRowProjection;
   const prepare = vi
     .spyOn(sessionRowProjection, "createSessionRowProjection")
     .mockImplementationOnce(async (...args) => {
-      entered.resolve();
-      await resume.promise;
+      await gate.hold();
       return createProjection(...args);
     });
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const pending = run();
   void pending.catch(() => {});
   try {
-    await awaitGateBeforeSettlement(
-      entered.promise,
-      pending,
-      "Notification settled before projection startup",
-    );
-    // Slow fixture initialization must not spend the real router's 10-second request budget.
+    await gate.waitForEntry(pending, "Notification settled before projection startup");
     await vi.advanceTimersByTimeAsync(10_001);
     vi.useRealTimers();
-    resume.resolve();
+    gate.release();
     await pending;
   } finally {
     vi.useRealTimers();
-    resume.resolve();
+    gate.release();
     await pending.catch(() => {});
     prepare.mockRestore();
   }
@@ -92,7 +84,7 @@ async function withNotification(
     const context = sessionToolsContext();
     const source = new AbortController();
     const captured = expectDefined(
-      await captureGatewayOperatorRunAuthority({
+      await prepareGatewayOperatorRunAuthority({
         client,
         context,
         sourceAuthority: {
@@ -165,7 +157,9 @@ describe("session notification authority", () => {
       await withSlowProjectionStartup(() =>
         withNotification(scope, async ({ notify, revoke }) => {
           if (!allowed) {
-            await expect(notify(sessionKey)).rejects.toThrow(/own session|not allowed/);
+            await expect(notify(sessionKey)).rejects.toThrow(
+              "session is shared for this connection",
+            );
             expect(drainSystemEvents(sessionKey)).toEqual([]);
             return;
           }
@@ -189,35 +183,28 @@ describe("session notification authority", () => {
   );
 
   it.each(["source revoked", "role changed", "target deleted"] as const)(
-    "cannot queue when %s during notification authorization",
+    "keeps admitted policy but honors target deletion (%s)",
     async (change) => {
       await withNotification(
         "operator.sessions.write",
         async ({ notify, revoke, changeRole, deleteTarget }) => {
           const context = sessionToolsContext();
-          const entered = createDeferredCore();
-          const resume = createDeferredCore();
+          const gate = createEnteredGate();
           const prepare = context.ensureSessionRowProjection;
           const originalNotify = delivery.notifySessionsSendSession;
           const spy = vi
             .spyOn(delivery, "notifySessionsSendSession")
             .mockImplementationOnce((params) => {
-              // Pause the real router after tool visibility checks, before mutation admission.
               context.ensureSessionRowProjection = async () => {
                 await prepare?.();
-                entered.resolve();
-                await resume.promise;
+                await gate.hold();
               };
               return originalNotify(params);
             });
           const pending = notify();
           void pending.catch(() => {});
           try {
-            await awaitGateBeforeSettlement(
-              entered.promise,
-              pending,
-              "Notification settled before mutation admission",
-            );
+            await gate.waitForEntry(pending, "Notification settled before mutation admission");
             expect(spy).toHaveBeenCalledOnce();
             if (change === "source revoked") {
               revoke();
@@ -226,21 +213,23 @@ describe("session notification authority", () => {
             } else {
               await deleteTarget();
             }
-            resume.resolve();
-            await expect(pending).rejects.toThrow(
-              change === "source revoked"
-                ? /notification source revoked/
-                : change === "role changed"
-                  ? /operator role changed/
-                  : /session target is unavailable/i,
-            );
+            gate.release();
+            if (change !== "target deleted") {
+              await expect(pending).resolves.toMatchObject({ details: { status: "queued" } });
+            } else {
+              await expect(pending).rejects.toThrow(/session target is unavailable/i);
+            }
           } finally {
-            resume.resolve();
+            gate.release();
             await pending.catch(() => {});
             context.ensureSessionRowProjection = prepare;
             spy.mockRestore();
           }
-          expect(drainSystemEvents(TARGET)).toEqual([]);
+          expect(drainSystemEvents(TARGET)).toEqual(
+            change !== "target deleted"
+              ? [expect.stringContaining("Inspect the prepared change.")]
+              : [],
+          );
         },
       );
     },

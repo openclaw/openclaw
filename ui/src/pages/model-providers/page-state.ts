@@ -1,4 +1,5 @@
 import type { ModelsProbeResult } from "../../api/types.ts";
+import type { AddedChatModel } from "./add-provider-activation.ts";
 import type { ModelProviderRowMessage } from "./config-mutation.ts";
 import type { DefaultsDraft } from "./data.ts";
 import type { ModelProvidersData } from "./load.ts";
@@ -11,10 +12,11 @@ export type ModelProvidersState = {
   keyEditorProvider: string | null;
   keyDraft: string;
   profileOrders: Record<string, string[]>;
-  addProviderId: string;
+  profileNamePreviews: Record<string, string>;
+  addProvider: { provider: string; profileId?: string } | null;
   addProviderKey: string;
+  addStartChat: AddedChatModel | null;
   defaultsDraft: DefaultsDraft | null;
   selectedAgentId: string;
-  /** Advances on a forced refresh so each account row re-reads its plan limits. */
   accountUsageRevision: number;
 };

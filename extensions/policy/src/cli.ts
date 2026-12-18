@@ -2,6 +2,7 @@ import { isAbsolute, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Command } from "commander";
 import { listAgentIds, resolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
+import { getAsyncWorkSignal } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   exitCodeFromFindings,
   healthFindingMeetsSeverity,
@@ -105,9 +106,9 @@ export function registerPolicyCli(program: Command): void {
         };
         const onSigint = () => stop(130);
         const onSigterm = () => stop(143);
-        // Retain signal custody until an already-admitted evaluation has settled.
         process.on("SIGINT", onSigint);
         process.on("SIGTERM", onSigterm);
+        getAsyncWorkSignal()?.addEventListener("abort", () => controller.abort(), { once: true });
         let previousKey: string | undefined;
         try {
           while (!controller.signal.aborted) {
@@ -154,7 +155,6 @@ async function runPolicyCommand(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (options.json === true || !process.stdout.isTTY) {
-      // Watch may have emitted reports already; keep its terminal error on one NDJSON line.
       cliRuntime.writeJson({ ok: false, error: { type: "cli_error", message } }, 0);
     }
     cliRuntime.error(terminalText`${message}`);

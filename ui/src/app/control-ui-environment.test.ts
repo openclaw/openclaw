@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createSignal } from "solid-js";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   ControlUiBootstrapConfig,
   ControlUiEnvironment,
@@ -13,6 +13,7 @@ import { createContext, createGateway, createSessions } from "../test-helpers/ap
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
+import { stubImageDecodeFailure } from "../test-helpers/stub-image-decode.ts";
 import { makeBootRoster } from "./bootstrap.test-support.ts";
 import { createApplicationConfigCapability } from "./config.ts";
 import * as documentHead from "./control-ui-document-head.ts";
@@ -42,6 +43,8 @@ async function refresh(config: ReturnType<typeof createApplicationConfigCapabili
 function expectStyle(property: string, value: string) {
   expect(root.style.getPropertyValue(property)).toBe(value);
 }
+
+beforeEach(stubImageDecodeFailure);
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -79,11 +82,7 @@ it("renders and clears environment presentation, including the sidebar badge and
   };
   const sidebarProps = document.createElement("openclaw-app-sidebar") as AppSidebarElement;
   sidebarProps.sidebarAgentsMode = "chip";
-  const host = new AppSidebarOwner(
-    { dashboards: null, loadMoreDashboards() {} },
-    context,
-    sidebarProps,
-  );
+  const host = new AppSidebarOwner(context, sidebarProps);
   const { container: sidebar } = mountSolid(() => renderSidebarAgentCard(host));
   expect(document.querySelector(".control-ui-environment-stripe")).toBeNull();
   expect(document.querySelector(".control-ui-environment-pill")).toBeNull();
@@ -94,7 +93,7 @@ it("renders and clears environment presentation, including the sidebar badge and
 
   expect(document.querySelector(".control-ui-environment-stripe")).not.toBeNull();
   expectStyle("--control-ui-environment-color", "var(--control-ui-environment-amber)");
-  expectStyle("--ring", "#123456");
+  expectStyle("--ring", "#ffffff");
   await waitForSolid(() =>
     expect(sidebar.querySelector(".control-ui-environment-pill")?.textContent).toBe("edge"),
   );
@@ -121,7 +120,7 @@ it("renders and clears environment presentation, including the sidebar badge and
 it("clears seam-only presentation when bootstrap becomes unset", async () => {
   const config = setupConfig({ seamColor: "#123456" }, {});
   await refresh(config);
-  expectStyle("--ring", "#123456");
+  expectStyle("--ring", "#ffffff");
   expectStyle("--accent", "#123456");
   await refresh(config);
   expectStyle("--ring", "");

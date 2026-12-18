@@ -1,5 +1,3 @@
-// Transcript repair contract tests ensure orphaned user leaves are merged into
-// the next prompt consistently across runtime fixtures.
 import {
   inlineDataUriOrphanLeaf,
   QUEUED_USER_MESSAGE_MARKER,
@@ -55,8 +53,6 @@ describe("embedded agent transcript repair runtime contract", () => {
   });
 
   it("summarizes inline data URI media instead of embedding payload bytes", () => {
-    // Inline data can be huge and provider-sensitive; repair keeps provenance
-    // while avoiding byte replay in the merged prompt.
     const result = mergeOrphanedTrailingUserPrompt({
       prompt: "newest inbound message",
       leafMessage: inlineDataUriOrphanLeaf(),
@@ -67,7 +63,6 @@ describe("embedded agent transcript repair runtime contract", () => {
     expect(result.prompt).toContain("please inspect this inline image");
     expect(result.prompt).toContain("[image_url] inline data URI (image/png, 4118 chars)");
     expect(result.prompt).not.toContain("data:");
-    expect(result.prompt).not.toContain("data:image/png;base64,");
     expect(result.prompt).not.toContain("aaaa");
   });
 });

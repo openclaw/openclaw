@@ -15,7 +15,6 @@ function requireReceipt(condition: unknown): asserts condition {
   }
 }
 
-/** The native commit grant pins this candidate and its committing connection. */
 export function readSessionCollaborationCandidate(
   value: unknown,
   command: SqliteWorkerCommand<SessionSharingWorkerOperations>,

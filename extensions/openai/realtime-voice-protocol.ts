@@ -11,13 +11,16 @@ import {
 } from "openclaw/plugin-sdk/realtime-voice-provider";
 import type { OpenAIRealtimeHost } from "./realtime-host.js";
 import {
+  AZURE_OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
   AZURE_OPENAI_REALTIME_TOOL_NAME_MAX_LENGTH,
   OPENAI_REALTIME_DEFAULT_MIN_BARGE_IN_AUDIO_END_MS,
   OPENAI_REALTIME_DEFAULT_MODEL,
+  OPENAI_REALTIME_DEFAULT_VOICE,
   buildOpenAIRealtimeGaSessionPolicy,
   buildOpenAIRealtimeTurnDetectionConfig,
   normalizeOpenAIRealtimeTools,
   parsePlaybackMarkSequence,
+  resolveOpenAIRealtimeAutoResponse,
   type OpenAIRealtimeUserMessageOptions,
   type OpenAIRealtimeVoiceBridgeConfig,
 } from "./realtime-voice-session-policy.js";
@@ -25,8 +28,6 @@ import {
 export abstract class OpenAIRealtimeProtocol {
   static readonly MAX_TOOL_ARGUMENT_BYTES = 256_000;
 
-  // Realtime defines no replay window. Keep every terminal id for this
-  // connection generation, then fail instead of re-admitting late duplicates.
   static readonly MAX_COMPLETED_TOOL_CALL_IDS = 1_024;
 
   readonly supportsToolResultContinuation = true;
@@ -103,8 +104,6 @@ export abstract class OpenAIRealtimeProtocol {
     ) {
       return;
     }
-    // Marks follow ordered playback. Reaching a named mark also acknowledges every
-    // earlier mark, while late acknowledgements from that prefix remain harmless.
     if (acknowledgedSequence === latest) {
       this.oldestOutstandingMarkSequence = null;
       return;
@@ -140,7 +139,7 @@ export abstract class OpenAIRealtimeProtocol {
           this.azureRealtimeApi ? AZURE_OPENAI_REALTIME_TOOL_NAME_MAX_LENGTH : undefined,
         ),
         vadThreshold: cfg.vadThreshold,
-        voice: cfg.voice ?? "alloy",
+        voice: cfg.voice ?? OPENAI_REALTIME_DEFAULT_VOICE,
       });
     if (this.azureRealtimeApi === "ga") {
       const { model: _model, reasoning: _reasoning, ...azureSession } = session;
@@ -163,11 +162,11 @@ export abstract class OpenAIRealtimeProtocol {
       session: {
         modalities: ["text", "audio"],
         instructions: cfg.instructions,
-        voice: cfg.voice ?? "alloy",
+        voice: cfg.voice ?? OPENAI_REALTIME_DEFAULT_VOICE,
         input_audio_format: format,
         output_audio_format: format,
         input_audio_transcription: {
-          model: cfg.inputTranscriptionModel ?? "whisper-1",
+          model: cfg.inputTranscriptionModel ?? AZURE_OPENAI_REALTIME_INPUT_TRANSCRIPTION_MODEL,
           ...(cfg.language ? { language: cfg.language } : {}),
         },
         turn_detection: buildOpenAIRealtimeTurnDetectionConfig(cfg),
@@ -227,7 +226,6 @@ export abstract class OpenAIRealtimeProtocol {
   }
 
   handleBargeIn(options?: RealtimeVoiceBargeInOptions): void {
-    // Wire observers can synchronously reenter while the sink still owns its snapshot.
     if (this.interruptingPlayback) {
       return;
     }
@@ -248,8 +246,6 @@ export abstract class OpenAIRealtimeProtocol {
       (this.oldestOutstandingMarkSequence !== null ||
         options?.audioPlaybackActive === true ||
         force);
-    // Timestamp/mark-only transports retain their shipped clock contract. An
-    // authoritative empty sink snapshot must never fall back to an already-heard item.
     const playbackState: readonly RealtimeVoicePlaybackItem[] = this.config.getPlaybackState
       ? this.config.getPlaybackState()
       : shouldInterruptProvider && assistantAudioItem
@@ -266,8 +262,6 @@ export abstract class OpenAIRealtimeProtocol {
           ]
         : [];
     const playbackItems = playbackState.map(({ itemId, audioEndMs }) => ({ itemId, audioEndMs }));
-    // Short prefixes stay retained while a response generates; they must not pin
-    // the echo guard below its threshold after later audio has played.
     const audioEndMs = playbackItems.reduce((played, item) => played + item.audioEndMs, 0);
     const minBargeInAudioEndMs =
       this.config.minBargeInAudioEndMs ?? OPENAI_REALTIME_DEFAULT_MIN_BARGE_IN_AUDIO_END_MS;
@@ -279,8 +273,6 @@ export abstract class OpenAIRealtimeProtocol {
       });
       return;
     }
-    // VAD suppression can notify observers before create is sent. Retire that
-    // local reservation without awaiting a native terminal that cannot arrive.
     if (this.responseCreateState === "preparing") {
       this.releaseResponseState({ drain: false });
     }
@@ -288,7 +280,6 @@ export abstract class OpenAIRealtimeProtocol {
       (options?.audioPlaybackActive === true || force) &&
       (this.responseActive || this.responseCreateState === "in-flight") &&
       !this.responseCancelInFlight;
-    // Retire playback before callbacks can admit replacement output or reenter control.
     this.outputAudioGeneration += 1;
     this.assistantAudioItem = null;
     this.clearOutstandingMarks();
@@ -311,7 +302,6 @@ export abstract class OpenAIRealtimeProtocol {
         `reason=barge-in audioEndMs=${item.audioEndMs}`,
       );
     }
-    // The sink can request replacement generation when cleared; trim its history first.
     this.config.onClearAudio("barge-in");
   }
 
@@ -332,8 +322,6 @@ export abstract class OpenAIRealtimeProtocol {
     }
     this.responseCreateState = "in-flight";
     const eventId = `openclaw-response-create-${randomUUID()}`;
-    // Realtime errors can describe unrelated client events. Keep this id until
-    // the manual turn settles so only its rejection may release VAD suppression.
     this.manualResponseCreateEventId = eventId;
     this.sendEvent({
       type: "response.create",
@@ -373,11 +361,12 @@ export abstract class OpenAIRealtimeProtocol {
   }
 
   protected suppressAutoRespondForManualResponse(): void {
-    if (this.config.autoRespondToAudio === false || this.autoRespondSuppressedForManualResponse) {
+    const autoRespond =
+      this.config.gaSessionPolicy?.audio.input.turn_detection.create_response ??
+      resolveOpenAIRealtimeAutoResponse(this.config.autoRespondToAudio);
+    if (!autoRespond || this.autoRespondSuppressedForManualResponse) {
       return;
     }
-    // Manual response.create owns this turn. Keep VAD events and interruption active,
-    // but prevent a second server-owned response until all queued manual work finishes.
     this.autoRespondSuppressedForManualResponse = true;
     this.sendAutoResponseSessionUpdate(false);
   }

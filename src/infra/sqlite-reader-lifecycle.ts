@@ -5,7 +5,9 @@ import { normalizeWindowsPathForComparison } from "@openclaw/fs-safe/path";
 import type { SubsystemLogger } from "../logging/subsystem.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import { sqliteReaderCounter } from "./sqlite-reader-metrics.js";
 import { readThreadDiskReadBytes } from "./thread-disk-io.js";
+import { currentWorkerDiagnosticIdentity } from "./worker-diagnostic-script.js";
 
 const HEAVY_READ_BYTES = 64 * 1024 * 1024;
 
@@ -69,6 +71,11 @@ const readerOwners = new AsyncContext<
       databaseAdmissionWaitMs: number;
       transactions: { count: number };
       holdContext?: SqliteOperationHoldContext;
+      hydrationActiveEvents?: number;
+      hydrationMetadataRows?: number;
+      hydrationMetadataLimit?: number;
+      hydrationExhausted?: number;
+      hydrationDependencyRows?: number;
       diskRead?: { context?: SqliteOperationHoldContext };
     };
   }
@@ -81,7 +88,6 @@ const connections = resolveGlobalSingleton(Symbol.for("openclaw.sqliteReaderConn
   finalizer: new FinalizationRegistry<Connection>((connection) => forgetConnection(connection)),
 }));
 
-/** The same Windows file can arrive with a namespaced or differently cased path. */
 export function sqliteReaderDatabasePathKey(databasePath: string): string {
   const resolved = path.resolve(databasePath);
   return process.platform === "win32" ? normalizeWindowsPathForComparison(resolved) : resolved;
@@ -96,7 +102,6 @@ export function withSqliteReaderOwner<T>(
   owner: SqliteReaderOwner,
   operation: () => T,
   holdContext?: SqliteOperationHoldContext,
-  /** Reader workers supply the sink to keep logging out of shared lifecycle imports. */
   logger?: Pick<SubsystemLogger, "warn">,
 ): T;
 export function withSqliteReaderOwner<T>(
@@ -106,6 +111,7 @@ export function withSqliteReaderOwner<T>(
   logger?: Pick<SubsystemLogger, "warn">,
 ): T | Promise<T> {
   const parent = readerOwners.getStore();
+  const operationName = boundedOperation(owner.operation);
   const before =
     logger && !parent && !isMainThread && owner.ownerKind === "worker"
       ? readThreadDiskReadBytes()
@@ -113,10 +119,11 @@ export function withSqliteReaderOwner<T>(
   const diskRead: { context?: SqliteOperationHoldContext } | undefined =
     parent?.timing.diskRead ?? (before === undefined ? undefined : {});
   const startedAtMs = Date.now();
+  const counter = before === undefined ? undefined : sqliteReaderCounter(operationName);
   return readerOwners.run(
     {
       ...owner,
-      operation: boundedOperation(owner.operation),
+      operation: operationName,
       timing: {
         preparedAtMs: startedAtMs,
         hostAdmissionWaitMs: 0,
@@ -133,25 +140,31 @@ export function withSqliteReaderOwner<T>(
       const finish = () => {
         try {
           const after = readThreadDiskReadBytes();
-          if (after === undefined || after - before < HEAVY_READ_BYTES) {
+          if (after === undefined || after < before) {
+            return;
+          }
+          if (counter) {
+            Atomics.add(counter.values, 0, 1n);
+            Atomics.add(counter.values, 1, BigInt(after - before));
+          }
+          if (after - before < HEAVY_READ_BYTES) {
             return;
           }
           logger.warn("heavy SQLite reader operation", {
-            operation: boundedOperation(owner.operation),
+            operation: operationName,
             readBytes: after - before,
             elapsedMs: Date.now() - startedAtMs,
             context: {
               ...diskRead.context,
               ...holdContext,
-              readerOperation: boundedOperation(owner.operation),
+              readerOperation: operationName,
             },
             pid: process.pid,
             threadId,
+            ...currentWorkerDiagnosticIdentity(),
             thresholdBytes: HEAVY_READ_BYTES,
           });
-        } catch {
-          // Accounting and logging cannot change a completed operation's outcome.
-        }
+        } catch {}
       };
       try {
         const result = operation();
@@ -177,9 +190,28 @@ export function captureSqliteReaderOwner(): SqliteReaderOwner | undefined {
   return identity;
 }
 
-/** Mutable diagnostic counters only; never source or write authority. */
 export function currentSqliteOperationTiming() {
   return readerOwners.getStore()?.timing;
+}
+
+export function readSqliteOperationHoldContext(
+  diagnosticContext: SqliteOperationHoldContext | undefined,
+  hydration: boolean,
+) {
+  const timing = currentSqliteOperationTiming();
+  return {
+    ...diagnosticContext,
+    ...timing?.holdContext,
+    ...(hydration && timing?.hydrationActiveEvents !== undefined
+      ? {
+          activeEvents: timing.hydrationActiveEvents,
+          metadataRows: timing.hydrationMetadataRows,
+          metadataLimit: timing.hydrationMetadataLimit,
+          exhausted: timing.hydrationExhausted,
+          dependencyRows: timing.hydrationDependencyRows,
+        }
+      : {}),
+  };
 }
 
 function currentOwner(
@@ -218,7 +250,6 @@ function connectionFor(database: DatabaseSync): Connection {
   return connection;
 }
 
-/** Forget observations only; explicit reader custody belongs to its caller. */
 function forgetConnection(connection: Connection): void {
   if (connection.path) {
     const entries = connections.byPath.get(connection.path);
@@ -227,10 +258,8 @@ function forgetConnection(connection: Connection): void {
       connections.byPath.delete(connection.path);
     }
   }
-  // Keep the weak database association so explicit reader assertions survive close.
 }
 
-/** Register weak metadata without replacing native methods or acquiring lifecycle custody. */
 export function registerSqliteReaderConnection(database: DatabaseSync): void {
   if (database.isOpen) {
     connectionFor(database);
@@ -280,7 +309,6 @@ function diagnostics(readers: Iterable<ActiveReader>): SqliteReaderDiagnostic[] 
     .slice(0, 8);
 }
 
-/** Observed local activity is diagnostic evidence, not proof of which connection owns a WAL lock. */
 export function readSqliteReaderDiagnosticsForPath(databasePath: string): SqliteReaderDiagnostics {
   const key = sqliteReaderDatabasePathKey(databasePath);
   const entries = connections.byPath.get(key);

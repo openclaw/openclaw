@@ -10,6 +10,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { formatFastModeCurrentStatus, resolveFastModeState } from "../../agents/fast-mode.js";
+import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import {
   setChannelConversationBindingIdleTimeoutBySessionKeyAsync,
   setChannelConversationBindingMaxAgeBySessionKeyAsync,
@@ -29,8 +30,10 @@ import {
 } from "../../infra/restart-sentinel.js";
 import { scheduleGatewayRestart, triggerOpenClawRestart } from "../../infra/restart.js";
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
+import { resolveUsageCostArgument } from "../commands-registry.data.js";
 import { normalizeCommandBody } from "../commands-registry.js";
 import { parseActivationCommand } from "../group-activation.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import {
   isSessionDefaultDirectiveValue,
   normalizeFastMode,
@@ -45,7 +48,7 @@ import {
   rejectNonOwnerCommand,
   rejectUnauthorizedCommand,
 } from "./command-gates.js";
-import { handleAbortTrigger, handleStopCommand } from "./commands-session-abort.js";
+import { handleStopCommand } from "./commands-session-abort.js";
 import {
   persistCommandSession,
   sessionEntryPersistenceConflictReply,
@@ -53,6 +56,7 @@ import {
 import { parseSendPolicyCommandBody } from "./commands-slash-parse.js";
 import type { CommandHandler, HandleCommandsParams } from "./commands-types.js";
 import { resolveConversationBindingContextFromAcpCommand } from "./conversation-binding-input.js";
+import { readReplyInputLane } from "./reply-source-binding.types.js";
 import { stripInboundMetadata } from "./strip-inbound-meta.js";
 
 const SESSION_COMMAND_PREFIX = "/session";
@@ -207,20 +211,29 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
   {
     label: "/usage",
     match: (body) => matchCommandPrefix(body, "/usage"),
-    silentUnauthorized: true,
   },
   async (params, rawArgs) => {
     const requested = rawArgs ? normalizeUsageDisplay(rawArgs) : undefined;
-    if (normalizeLowercaseStringOrEmpty(rawArgs).startsWith("cost")) {
+    const cost = resolveUsageCostArgument(rawArgs);
+    if (cost) {
+      const sessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
       const { formatSessionUsageCostSummary } = await import("./commands-session-cost.runtime.js");
-      return sessionCommandReply(
-        await formatSessionUsageCostSummary({
+      const text = await formatSessionUsageCostSummary(
+        {
           cfg: params.cfg,
           sessionKey: params.sessionKey,
           agentId: params.agentId,
-          sessionEntry: params.sessionStore?.[params.sessionKey] ?? params.sessionEntry,
+          sessionEntry,
           storePath: params.storePath,
-        }),
+        },
+        cost === "cost" ? params.opts : { abortSignal: params.opts?.abortSignal },
+      );
+      const lifecycle = params.opts?.turnAdoptionLifecycle;
+      const lane = readReplyInputLane(lifecycle);
+      return sessionCommandReply(
+        lifecycle && lane
+          ? setReplyPayloadMetadata({ text }, { queuedInput: { adopt: lifecycle.onAdopted, lane } })
+          : text,
       );
     }
 
@@ -252,10 +265,13 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
 );
 
 export const handleFastCommand: CommandHandler = defineAuthorizedTextCommand(
-  { label: "/fast", match: (body) => matchCommandPrefix(body, "/fast"), silentUnauthorized: true },
+  { label: "/fast", match: (body) => matchCommandPrefix(body, "/fast") },
   async (params, rawArgs) => {
     const rawMode = normalizeLowercaseStringOrEmpty(rawArgs);
     if (!rawMode || rawMode === "status") {
+      if (!params.model) {
+        return sessionCommandReply(NO_MODEL_CONFIGURED_MESSAGE);
+      }
       const targetSessionEntry = params.sessionStore?.[params.sessionKey] ?? params.sessionEntry;
       const state = resolveFastModeState({
         cfg: params.cfg,
@@ -297,7 +313,6 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
     label: SESSION_COMMAND_PREFIX,
     match: (body) =>
       /^\/session(?:\s|$)/.test(body) ? body.slice(SESSION_COMMAND_PREFIX.length).trim() : null,
-    silentUnauthorized: true,
   },
   async (params, rest) => {
     const tokens = rest.split(/\s+/).filter(Boolean);
@@ -313,12 +328,8 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
 
     const bindingContext = resolveConversationBindingContextFromAcpCommand(params);
     if (!bindingContext) {
-      return sessionCommandReply(
-        "⚠️ /session commands must be run inside a bindable conversation.",
-      );
+      return sessionCommandReply("OpenClaw can’t use /session in this chat.");
     }
-    // Detaching only needs the binding service; not every binding adapter offers
-    // lifecycle updates (for example, generic current-conversation bindings).
     if (action !== SESSION_ACTION_UNBIND) {
       const conversationBindings = getChannelPlugin(bindingContext.channel)?.conversationBindings;
       const supportsLifecycleUpdate =
@@ -328,9 +339,7 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
           : typeof conversationBindings?.setMaxAgeBySessionKeyAsync === "function" ||
             typeof conversationBindings?.setMaxAgeBySessionKey === "function";
       if (!conversationBindings?.supportsCurrentConversationBinding || !supportsLifecycleUpdate) {
-        return sessionCommandReply(
-          "⚠️ /session idle and /session max-age are currently available only on channels that support conversation binding lifecycle updates.",
-        );
+        return sessionCommandReply(`This channel doesn’t support /session ${action}.`);
       }
     }
 
@@ -339,7 +348,7 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
     const activeBinding = await sessionBindingService.resolveByConversationAsync(bindingContext);
     params.opts?.abortSignal?.throwIfAborted();
     if (!activeBinding) {
-      return sessionCommandReply("ℹ️ This conversation is not currently bound.");
+      return sessionCommandReply("This chat isn’t linked to a session.");
     }
 
     const durationArgRaw = tokens.slice(1).join("");
@@ -349,8 +358,8 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
       if (boundBy && boundBy !== "system" && senderId && senderId !== boundBy) {
         return sessionCommandReply(
           action === SESSION_ACTION_UNBIND
-            ? `⚠️ Only ${boundBy} can unbind this conversation.`
-            : `⚠️ Only ${boundBy} can update session lifecycle settings for this conversation.`,
+            ? `Only ${boundBy} can unlink this chat from its session.`
+            : `Only ${boundBy} can change when this chat unlinks from its session.`,
         );
       }
       if (action === SESSION_ACTION_UNBIND) {
@@ -362,7 +371,7 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
         return sessionCommandReply(
           removed.length > 0
             ? "✅ Conversation unbound."
-            : "⚠️ No binding was removed; this conversation may still be bound.",
+            : "OpenClaw couldn’t confirm that this chat is unlinked from its session.",
         );
       }
     }
@@ -454,11 +463,8 @@ export const handleRestartCommand: CommandHandler = defineGatewayControlCommand(
     if (process.listenerCount("SIGUSR2") > 0) {
       scheduleGatewayRestart({
         reason: "/restart",
-        // The routed restart acknowledgement and scheduler must own the same
-        // pending session key to avoid cross-session overwrite (#86742).
         sessionKey: sentinelPayload?.sessionKey,
         emitHooks: {
-          assertCurrent: params.command.assertOwnerCurrent,
           beforeEmit: prepareSentinel,
           afterEmitRejected: clearSentinel,
         },
@@ -492,4 +498,4 @@ export const handleRestartCommand: CommandHandler = defineGatewayControlCommand(
   },
 );
 
-export { handleAbortTrigger, handleStopCommand };
+export { handleStopCommand };

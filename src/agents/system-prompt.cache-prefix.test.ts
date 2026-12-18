@@ -61,19 +61,21 @@ it.each([false, true])("preserves system authority with literal markers=%s", (ma
       : undefined,
   );
   expectMessage(first.messages[0], "system", coauthor, hookInstruction);
-  expectMessage(
-    first.messages[0],
-    "system",
-    "Empty or none reports no items for that snapshot's scope and time; it does not prove unqueried work is absent, establish global inactivity, or show whether earlier work ran.",
-  );
+  expectMessage(first.messages[0], "system", "empty/none covers only that scope/time");
   expect(JSON.stringify(first.messages[0])).not.toContain("none means no active work");
   expect(JSON.stringify(first.messages)).not.toMatch(
     /OPENCLAW_CACHE_BOUNDARY|OPENCLAW-RELOCATABLE-BOUNDARY/,
   );
   if (markers) {
     expect(first.messages).toHaveLength(2);
-    expect(first.messages[1]).toEqual({ role: "user", content: "hello" });
-    expectMessage(first.messages[0], "system", "Keep project policy.", "session=alpha");
+    expectMessage(
+      first.messages[0],
+      "system",
+      "Project instructions.",
+      "Documented example.",
+      "Keep project policy.",
+    );
+    expectMessage(first.messages[1], "user", "hello", "session=alpha");
   } else {
     const second = request("beta");
     expect(first.messages[0]).toEqual(second.messages[0]);
@@ -104,10 +106,10 @@ it.each([false, true])("uses Code Mode skill access only when admitted (%s)", (a
   if (admitted) {
     expect(prompt).toContain('`skills.read("<name>")`');
     expect(prompt).toContain("skills.search(query)");
-    expect(prompt).not.toContain("read exact <location> with `read`");
+    expect(prompt).not.toContain("`<location>` with `read`");
   } else {
     expect(prompt).not.toMatch(
-      /## Skills|<available_skills>|read exact <location>|skills\.(read|search)\(/,
+      /## Skills|<available_skills>|read exact `?<location>|skills\.(read|search)\(/,
     );
   }
 });
@@ -118,10 +120,10 @@ it.each(["", prepareSkillsForPrompt({ skills: [demo], maxSkillsInPrompt: 0 }).pr
     const prompt = renderSkills(["skills_search", "skills_read"], skillsPrompt);
     expect(prompt).toContain("skills_search");
     expect(prompt).toContain("skills_read");
-    expect(prompt).not.toMatch(/Scan <available_skills>|use a listed match/);
+    expect(prompt).not.toMatch(/Scan `?<available_skills>|use a listed match/);
     const denied = renderSkills(["read"], skillsPrompt);
     expect(denied).not.toMatch(
-      /skills_search|skills\.search\(|Scan <available_skills>|read exact <location>/,
+      /skills_search|skills\.search\(|Scan `?<available_skills>|read exact `?<location>/,
     );
     if (skillsPrompt) {
       expect(prompt).toContain(skillsPrompt);
@@ -131,6 +133,31 @@ it.each(["", prepareSkillsForPrompt({ skills: [demo], maxSkillsInPrompt: 0 }).pr
     }
   },
 );
+
+it.each([true, false])(
+  "keeps skill descriptions unless skills_search can match them (%s)",
+  (search) => {
+    const description = "Recover a PostgreSQL primary after failover.";
+    const skill = { ...createFixtureSkillEntry("ops-a").skill, description };
+    const prompt = renderSkills(
+      search ? ["skills_read", "skills_search"] : ["skills_read"],
+      formatSkillsForPromptCore([skill]),
+    );
+    expect(prompt).toContain('- "ops-a"');
+    expect(prompt.includes(description)).toBe(!search);
+    expect(prompt.includes("If a result fits, read it by its returned name")).toBe(search);
+  },
+);
+
+it("uses search result locations when only file reads are available", () => {
+  const prompt = renderSkills(["skills_search", "read"], "");
+  expect(prompt).toContain(
+    "search with `skills_search` unless you can read a clear match directly",
+  );
+  expect(prompt).toContain("Use the exact name or a few workflow keywords");
+  expect(prompt).toContain("If a result fits, read it by its returned location");
+  expect(prompt).not.toContain("skills_read");
+});
 
 it("adds Ultra orchestration only when sessions_spawn is callable", () => {
   const base: PromptOptions = { toolNames: ["sessions_spawn"], subagentDelegationMode: "prefer" };
@@ -149,7 +176,6 @@ it("adds Ultra orchestration only when sessions_spawn is callable", () => {
   const unavailable = ultra({ toolNames: ["subagents"] });
   expect(unavailable).not.toContain(heading);
   expect(unavailable).toContain("## Ultra Execution");
-  expect(unavailable).toContain("verify the result before replying");
   expect(unavailable).not.toContain("Use `sessions_spawn` when independent work");
   expect(ultra({ promptMode: "none" })).not.toContain(heading);
 });

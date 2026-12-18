@@ -1,6 +1,7 @@
 import type { BigIntStats } from "node:fs";
 import { resolveZstdCodec } from "../../infra/zstd-codec.js";
 import type { LocalWorkspaceManifestRecord } from "./local-workspace-manifest-tree.js";
+import type { LocalWorkspaceCapture } from "./local-workspace-store.types.js";
 import { workspaceCtimeIsReusable } from "./workspace-hash-memo.js";
 import { MAX_WORKSPACE_INVENTORY_ENTRIES } from "./workspace-inventory-limits.js";
 
@@ -9,7 +10,9 @@ const FILE_BYTES = 16;
 const FORMAT_VERSION = 1;
 const RACY_CTIME_NS = -1n;
 
-function filePaths(records: ReadonlyMap<string, LocalWorkspaceManifestRecord>): string[] {
+type FileRecords = ReadonlyMap<string, Pick<LocalWorkspaceManifestRecord, "node">>;
+
+function filePaths(records: FileRecords): string[] {
   const paths: string[] = [];
   for (const { node } of records.values()) {
     if (node.type === "file") {
@@ -20,52 +23,68 @@ function filePaths(records: ReadonlyMap<string, LocalWorkspaceManifestRecord>): 
   return paths;
 }
 
-/** Fingerprints belong to one scan and projection root; tree packs never carry stat facts. */
+function decodeFingerprints(blob: Uint8Array, reference: string, fileCount?: number) {
+  try {
+    const bytes = resolveZstdCodec().decompress(
+      blob,
+      HEADER_BYTES + MAX_WORKSPACE_INVENTORY_ENTRIES * FILE_BYTES,
+    );
+    if (
+      bytes.length >= HEADER_BYTES &&
+      bytes.length === HEADER_BYTES + bytes.readUInt32LE(41) * FILE_BYTES &&
+      (fileCount === undefined || bytes.readUInt32LE(41) === fileCount) &&
+      bytes.readUInt8(0) === FORMAT_VERSION &&
+      bytes.subarray(9, 41).equals(Buffer.from(reference.slice("sha256:".length), "hex"))
+    ) {
+      return bytes;
+    }
+  } catch {}
+  return undefined;
+}
+
+export function rebindClonedWorkspaceFingerprints(
+  blob: Uint8Array | null | undefined,
+  manifestRef: string,
+  treeRef: string,
+  device: bigint,
+): Buffer | null {
+  const bytes = blob && decodeFingerprints(blob, manifestRef);
+  if (!bytes) {
+    return null;
+  }
+  bytes.writeBigUInt64LE(device, 1);
+  Buffer.from(treeRef.slice("sha256:".length), "hex").copy(bytes, 9);
+  return resolveZstdCodec().compress(bytes);
+}
+
 export function prepareLocalWorkspaceFingerprints(
-  records: ReadonlyMap<string, LocalWorkspaceManifestRecord>,
+  records: FileRecords,
   treeRef: string,
   blob: Uint8Array | null,
   scanStartedAtMs: number,
+  capture?: LocalWorkspaceCapture,
 ) {
+  const sourceDevice = (dev: bigint) =>
+    capture && dev === capture.snapshotDev ? capture.sourceDev : dev;
   const storedBlob =
     blob === null || Buffer.isBuffer(blob)
       ? blob
       : Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
   const paths = filePaths(records);
-  let decoded: Buffer | undefined;
-  if (blob) {
-    try {
-      const bytes = resolveZstdCodec().decompress(
-        blob,
-        HEADER_BYTES + MAX_WORKSPACE_INVENTORY_ENTRIES * FILE_BYTES,
-      );
-      if (
-        bytes.length === HEADER_BYTES + paths.length * FILE_BYTES &&
-        bytes.readUInt8(0) === FORMAT_VERSION &&
-        bytes.subarray(9, 41).equals(Buffer.from(treeRef.slice("sha256:".length), "hex")) &&
-        bytes.readUInt32LE(41) === paths.length
-      ) {
-        decoded = bytes;
-      }
-    } catch {
-      // Fingerprints are a performance hint. Corrupt or unsupported blobs must hash all files.
-    }
-  }
+  const decoded = blob ? decodeFingerprints(blob, treeRef, paths.length) : undefined;
   const offsets = new Map<string, number>();
   for (let index = 0; index < paths.length; index++) {
     offsets.set(paths[index]!, HEADER_BYTES + index * FILE_BYTES);
   }
   const device = decoded?.readBigUInt64LE(1);
-  const reused = new Map<string, string>();
-  const changed = new Map<string, string>();
+  const reused = new Set<string>();
+  const changed = new Map<string, { identity: string; reusable?: boolean }>();
   let allReusable = decoded !== undefined;
-  let observedReusable = 0;
 
   return {
     reuseFile(
       this: void,
       entryPath: string,
-      identity: string,
       stats: Pick<BigIntStats, "dev" | "ino" | "size" | "ctimeNs">,
     ) {
       const offset = offsets.get(entryPath);
@@ -75,34 +94,32 @@ export function prepareLocalWorkspaceFingerprints(
         return undefined;
       }
       if (
-        stats.dev === device &&
+        sourceDevice(stats.dev) === device &&
         stats.ino === decoded.readBigUInt64LE(offset) &&
         stats.ctimeNs === decoded.readBigInt64LE(offset + 8) &&
         previous.size === Number(stats.size) &&
         workspaceCtimeIsReusable(stats.ctimeNs, scanStartedAtMs)
       ) {
-        reused.set(entryPath, identity);
+        reused.add(entryPath);
         return previous;
       }
       allReusable = false;
       return undefined;
     },
-    observe(entryPath: string, identity: string) {
-      if (reused.get(entryPath) === identity) {
-        observedReusable++;
-      } else {
-        // A hashed read can report a newer identity than its initial lstat.
-        allReusable = false;
-        reused.delete(entryPath);
-        changed.set(entryPath, identity);
-      }
+    observe(this: void, entryPath: string, identity: string, reusable?: boolean) {
+      allReusable = false;
+      reused.delete(entryPath);
+      changed.set(entryPath, { identity, reusable });
     },
     encode(
-      currentRecords: ReadonlyMap<string, LocalWorkspaceManifestRecord>,
+      currentRecords: FileRecords,
       currentTreeRef: string,
+      invalidatedPaths?: ReadonlySet<string>,
     ) {
-      // Every file matched its exact non-racy slot; the stored blob is already the publication.
-      if (currentTreeRef === treeRef && allReusable && observedReusable === paths.length) {
+      if (invalidatedPaths && !decoded) {
+        return null;
+      }
+      if (currentTreeRef === treeRef && allReusable && reused.size === paths.length) {
         return storedBlob;
       }
       let currentPaths = paths;
@@ -133,11 +150,14 @@ export function prepareLocalWorkspaceFingerprints(
       bytes.writeUInt8(FORMAT_VERSION, 0);
       Buffer.from(currentTreeRef.slice("sha256:".length), "hex").copy(bytes, 9);
       bytes.writeUInt32LE(currentPaths.length, 41);
-      let dev: bigint | undefined;
+      let dev = invalidatedPaths ? device : undefined;
       for (let index = 0; index < currentPaths.length; index++) {
         const entryPath = currentPaths[index]!;
         const targetOffset = HEADER_BYTES + index * FILE_BYTES;
-        if (reused.has(entryPath)) {
+        if (
+          reused.has(entryPath) ||
+          (invalidatedPaths && offsets.has(entryPath) && !invalidatedPaths.has(entryPath))
+        ) {
           const offset = offsets.get(entryPath)!;
           dev ??= device;
           if (dev !== device) {
@@ -146,21 +166,23 @@ export function prepareLocalWorkspaceFingerprints(
           decoded!.copy(bytes, targetOffset, offset, offset + FILE_BYTES);
           continue;
         }
-        const identity = changed.get(entryPath);
-        if (!identity) {
-          return null;
+        const observed = changed.get(entryPath);
+        if (!observed) {
+          bytes.writeBigInt64LE(RACY_CTIME_NS, targetOffset + 8);
+          continue;
         }
-        const fields = identity.split(":");
-        const statDev = BigInt(fields[1]!);
+        const fields = observed.identity.split(":");
+        const statDev = sourceDevice(BigInt(fields[1]!));
         dev ??= statDev;
-        // One header cannot describe files spanning devices. Those scans stay correct by hashing.
         if (statDev !== dev) {
           return null;
         }
         const ctimeNs = BigInt(fields[5]!);
         bytes.writeBigUInt64LE(BigInt(fields[2]!), targetOffset);
         bytes.writeBigInt64LE(
-          workspaceCtimeIsReusable(ctimeNs, scanStartedAtMs) ? ctimeNs : RACY_CTIME_NS,
+          (observed.reusable ?? workspaceCtimeIsReusable(ctimeNs, scanStartedAtMs))
+            ? ctimeNs
+            : RACY_CTIME_NS,
           targetOffset + 8,
         );
       }

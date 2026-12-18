@@ -8,7 +8,6 @@ import type {
 export type ChannelApprovalKind = "exec" | "plugin" | "system-agent";
 export type ApprovalRequestChannelRouteClass = "bound-or-explicit" | "unbound";
 
-/** Backward-compatible request shape accepted from Gateway events and replay. */
 export type ApprovalRequestInput =
   | ExecApprovalRequest
   | PluginApprovalRequest
@@ -19,7 +18,6 @@ export type ApprovalResolved =
   | PluginApprovalResolved
   | SystemAgentApprovalResolved;
 
-/** Canonical request shape used after the Gateway read boundary. */
 export type ApprovalRequest =
   | (ExecApprovalRequest & { approvalKind: "exec" })
   | (PluginApprovalRequest & { approvalKind: "plugin" })
@@ -34,7 +32,6 @@ export type NormalizedApprovalRequest<TRequest extends ApprovalRequestInput> =
         ? TRequest & { approvalKind: "system-agent" }
         : never;
 
-/** Resolve approval ownership from the typed request payload, never from id spelling. */
 export function resolveApprovalRequestKind(request: { request: object }): ChannelApprovalKind {
   const isSystemAgent = "proposalHash" in request.request && "sessionId" in request.request;
   if (isSystemAgent) {
@@ -46,6 +43,13 @@ export function resolveApprovalRequestKind(request: { request: object }): Channe
     throw new Error("approval request payload does not identify exactly one owner");
   }
   return isExec ? "exec" : "plugin";
+}
+
+export function isApprovalRequestKind(
+  request: Pick<ApprovalRequestInput, "id" | "request" | "createdAtMs" | "expiresAtMs">,
+  kind: ChannelApprovalKind,
+): request is ApprovalRequestInput {
+  return resolveApprovalRequestKind(request) === kind;
 }
 
 function isExecApprovalRequest(request: ApprovalRequestInput): request is ExecApprovalRequest {
@@ -70,11 +74,6 @@ function hasPluginApprovalKind(
   return request.approvalKind === "plugin";
 }
 
-/**
- * Normalizes old wire/persisted requests at the read boundary. The payload remains
- * authoritative so untrusted descriptive metadata can never select an approval owner.
- * Return a copy so deriving metadata never changes legacy serialized input.
- */
 export function normalizeApprovalRequest<TRequest extends ApprovalRequestInput>(
   request: TRequest,
 ): NormalizedApprovalRequest<TRequest>;

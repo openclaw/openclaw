@@ -6,10 +6,8 @@ import {
   waitForChatScrollIdle,
 } from "../../ui/src/e2e/chat-flow.test-support.ts";
 import { CONFIG_PAGE_IDS } from "../../ui/src/pages/config/config-sections.ts";
-import type {
-  ControlUiMockGatewayScenario,
-  MockGatewayControls,
-} from "../../ui/src/test-helpers/control-ui-e2e.ts";
+import type { MockGatewayControls } from "../../ui/src/test-helpers/control-ui-e2e.ts";
+import type { NativeControlUiMockGatewayScenario } from "../../ui/src/test-helpers/control-ui-plugin-e2e.ts";
 import { chatToolScenes } from "./chat-tool-scenes.ts";
 import {
   fixedTime,
@@ -57,7 +55,7 @@ export type Scene = {
   route?: RouteId;
   path: string;
   ready: string;
-  scenario?: ControlUiMockGatewayScenario;
+  scenario?: NativeControlUiMockGatewayScenario;
   prepare?: (page: Page, gateway: MockGatewayControls) => Promise<void>;
   scrollTo?: string;
   loading?: boolean;
@@ -134,7 +132,7 @@ const loadingRoutes: Array<{ route: RouteId; method: string; ready: string }> = 
     ready: "#settings-profile-identity .settings-loading-skeleton",
   },
 ];
-const modelSettingsScenario: ControlUiMockGatewayScenario = {
+const modelSettingsScenario: NativeControlUiMockGatewayScenario = {
   featureMethods: [
     ...baseScenario.featureMethods!,
     "codex.accountUsage",
@@ -238,17 +236,18 @@ const modelSettingsPage: Scene = {
   ready: "openclaw-model-providers-page",
   scenario: modelSettingsScenario,
   prepare: async (page) => {
-    await page.locator('[data-profile-id="openai:parity"]').waitFor();
+    await page.locator('[data-provider-id="openai"] .provider-row__summary').waitFor();
   },
 };
 const modelSetupPage: Scene = {
   id: "model-setup-ready",
   label: "Model Setup: detected and manual providers",
   path: "/settings/model-setup?firstRun=explicit",
-  ready: "openclaw-model-setup-page",
+  ready: ".model-setup",
   scenario: modelSettingsScenario,
   prepare: async (page) => {
-    await page.locator('[data-candidate-kind="codex-cli"]').waitFor();
+    await page.getByRole("button", { name: "Find local models", exact: true }).click();
+    await page.locator('.model-setup-discovery [data-candidate-kind="codex-cli"]').waitFor();
   },
 };
 
@@ -308,10 +307,14 @@ export const scenes: Scene[] = [
     label: "Models: account and quota",
     scrollTo: '[data-profile-id="openai:parity"]',
     prepare: async (page) => {
-      await page
-        .locator(".model-providers__account-usage")
+      const provider = page.locator('[data-provider-id="openai"]');
+      await provider.locator(".provider-row__summary").click();
+      const profile = provider.locator('[data-profile-id="openai:parity"]');
+      await profile
+        .locator(".model-providers__account-plan")
         .getByText("Pro", { exact: true })
         .waitFor();
+      await profile.locator(".model-providers__account-limits .provider-usage__window").waitFor();
     },
   },
   ...(["providers", "methods", "step"] as const).map((stage): Scene =>
@@ -319,13 +322,15 @@ export const scenes: Scene[] = [
       id: `models-login-${stage}`,
       label: `Models: sign-in ${stage}`,
       prepare: async (page: Page) => {
-        await page.locator("[data-models-connect]").click();
-        const dialog = page.locator(".model-provider-login");
-        await dialog.waitFor();
+        const provider = page.locator('[data-models-catalog-provider="openai"]');
+        await provider.waitFor();
         if (stage === "providers") {
+          await provider.scrollIntoViewIfNeeded();
           return;
         }
-        await dialog.locator('[data-models-login-provider="openai"]').click();
+        await provider.getByRole("button", { name: "Connect: OpenAI", exact: true }).click();
+        const dialog = page.locator(".model-provider-login");
+        await dialog.waitFor();
         const method = dialog.locator("[data-models-login-choice] button").first();
         await method.waitFor();
         if (stage === "step") {
@@ -367,6 +372,7 @@ export const scenes: Scene[] = [
     label: "Model Setup: manual API key",
     scrollTo: ".model-setup__manual",
     prepare: async (page) => {
+      await page.getByRole("button", { name: "Find local models", exact: true }).click();
       await page.locator(".model-setup-provider-select__trigger").waitFor();
     },
   },
@@ -376,6 +382,7 @@ export const scenes: Scene[] = [
     label: "Model Setup: provider choices",
     scrollTo: ".model-setup__manual",
     prepare: async (page) => {
+      await page.getByRole("button", { name: "Find local models", exact: true }).click();
       await page.locator(".model-setup-provider-select__trigger").click();
       await page.locator("[data-manual-provider]").first().waitFor();
     },
@@ -387,7 +394,9 @@ export const scenes: Scene[] = [
     ready: ".model-setup__loading",
     loading: true,
     scenario: { ...modelSettingsScenario, heldMethods: ["openclaw.setup.detect"] },
-    prepare: undefined,
+    prepare: async (page) => {
+      await page.getByRole("button", { name: "Find local models", exact: true }).click();
+    },
   },
   {
     ...modelSetupPage,
@@ -405,6 +414,7 @@ export const scenes: Scene[] = [
       },
     },
     prepare: async (page) => {
+      await page.getByRole("button", { name: "Find local models", exact: true }).click();
       await page
         .getByText("Synthetic discovery unavailable. Retry the request.", { exact: false })
         .waitFor();
@@ -534,10 +544,12 @@ export const scenes: Scene[] = [
     prepare: async (page) => {
       await page.locator(".chat-header-session-menu__trigger").focus();
       await page.keyboard.press("Enter");
-      // Compact menus drill into a sheet; wide menus retain nested popovers.
       if (page.viewportSize()!.width <= 560) {
         await page.getByRole("menuitem", { name: "Advanced", exact: true }).click();
-        await page.getByRole("menuitem", { name: "Icon & color", exact: true }).click();
+        await page
+          .locator(".session-actions-page")
+          .getByRole("button", { name: "Icon & color", exact: true })
+          .click();
       } else {
         await page.getByRole("menuitem", { name: "Advanced", exact: true }).hover();
         await page.getByRole("menuitem", { name: "Icon & color", exact: true }).hover();
@@ -613,8 +625,6 @@ export const scenes: Scene[] = [
     scenario: parityTabOverflowScenario,
     prepare: async (page) => {
       const viewport = page.viewportSize()!;
-      // Arrange the retained tab set with the conversation visible, then capture the
-      // real responsive presentation at the requested width.
       await page.setViewportSize({ width: 1440, height: 960 });
       for (const document of parityReaderDocuments) {
         await page.locator(`.chat-text a[href="${document.url}"]`).click();

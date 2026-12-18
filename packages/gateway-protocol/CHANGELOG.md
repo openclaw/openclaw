@@ -8,6 +8,13 @@ authoring dates (2026), not package publication dates.
 
 ## Unreleased
 
+- `models.authSetApiKey` results may carry optional `billingRouteWarnings`: one line per configured model that storing the key moved to another billing route, such as from a subscription to a metered API key. Moves from the save's own config change, such as binding a provider connection to the key, are logged by the config write as before. `warning` keeps meaning the provider settings may not be applied yet. Additive; protocol stays v4.
+
+- Clients advertising `session-search-match-lines` may receive optional `matchLines` on scoped `sessions.search` hits: zero-based locations in the indexed message text. For the same clients, saved commentary segments in `chat.history` and `chat.startup` can carry the corresponding half-open `startLine`/`endLine` range on `openclawStreamFallback`. Clients that do not opt in retain the previous search and history response shapes. The message remains a valid navigation target without line locations.
+
+- `agents.create` accepts an optional `locale` for its saved introduction and onboarding conversation. Additive; protocol stays v4.
+
+- Add optional `source` to the `talk.catalog` `transcription` group: `streaming`, `streaming-auto`, `voice-model`, or `media-understanding`, naming the path Talk transcription uses, and optional `mediaProviders` with the `tools.media` audio providers' readiness when Talk uses another path. Additive; protocol stays v4.
 - **Breaking:** retire A2UI widgets and the generic registered-renderer API. Stored A2UI widgets are backed up and deleted by Doctor; recreate them as HTML widgets. The v4 registered-content wire declarations remain for parsing older messages and reporting the retired operation, not for rendering or persistence.
 - Keep wire protocol v4 after widget retirement. The retired `registered` widget-put shape remains wire-valid but returns an actionable HTML replacement error without mutating the board; surviving widget responses retain v4-compatible shapes. General clients remain on v4, and authenticated nodes and lightweight probes retain the v3 compatibility window.
 

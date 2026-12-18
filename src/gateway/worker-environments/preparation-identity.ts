@@ -43,7 +43,6 @@ export function createWorkerPreparationIdentity(params: {
     enabledPluginIds: [...new Set(params.artifacts.enabledPluginIds)].toSorted(),
     protocolFeatures: [...new Set(params.artifacts.protocolFeatures)].toSorted(),
   };
-  // Skipping an executable recipe owns a separate cache; absent recipes do no setup.
   const facts = {
     contractVersion: 2 as const,
     ...(params.setupRecipe ? { setupRecipe: params.setupRecipe } : {}),
@@ -54,9 +53,6 @@ export function createWorkerPreparationIdentity(params: {
     target: WorkerPreparationTargetSchema.parse(params.target),
     artifacts,
   };
-  // Source root is transport location only: linked worktrees share Git identity.
-  // The explicit contract version also invalidates Gateway-owned setup semantics.
-  // The provider-resolved target owns OS identity, including an omitted default.
   const {
     os: _requestedOs,
     project: _project,
@@ -70,8 +66,6 @@ export function createWorkerPreparationIdentity(params: {
     target: facts.target,
     namespace: params.namespace,
     providerId: params.providerId,
-    // Providers own the disk fingerprint; unknown providers conservatively retain
-    // their settings. Installation and execution mode belong to runtime readiness.
     profile: facts.target.profileKey ?? params.profileSnapshot.settings,
     project: params.project
       ? { key: params.project.key }
@@ -79,8 +73,6 @@ export function createWorkerPreparationIdentity(params: {
     workspaceProtocol: NODE_WORKER_WORKSPACE_PREPARE_COMMAND,
   };
   const digest = (value: unknown) => sha256Hex(stableStringify(value));
-  // Ready workers still bind exact runtime, profile and commit facts; reusable
-  // disks only need compatible setup and boot inputs.
   return {
     key: digest({
       ...compatibility,
@@ -90,10 +82,6 @@ export function createWorkerPreparationIdentity(params: {
         ...profile,
         machineClass: facts.target.machineClass,
         executionMode: params.profileSnapshot.executionMode ?? "worker-turn",
-      },
-      project: {
-        ...compatibility.project,
-        ...(params.project ? { baseCommit: params.project.baseCommit } : {}),
       },
     }),
     cacheKey: digest(compatibility),

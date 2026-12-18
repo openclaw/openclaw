@@ -1,12 +1,22 @@
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import { beforeEach, expect, it, vi } from "vitest";
-import { buildOpenAIProvider } from "./openai-provider.js";
+import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
+import discoveryProvider from "./provider-discovery.js";
 import { resolveModelRoutes } from "./provider-policy-api.js";
 
-type CatalogOptions = { apiKey?: string; baseUrl?: string; profileId?: string };
-async function runCatalog(response: Response | undefined, options: CatalogOptions = {}) {
-  const { apiKey = "sk-openai", baseUrl, profileId } = options;
+type CatalogOptions = {
+  apiKey?: string;
+  baseUrl?: string;
+  profileId?: string;
+  manifestModelDefaults?: ProviderCatalogContext["manifestModelDefaults"];
+};
+async function runCatalog(
+  response: Response | undefined,
+  options: CatalogOptions = {},
+  provider = discoveryProvider,
+) {
+  const { apiKey = "sk-openai", baseUrl, profileId, ...defaults } = options;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
     if (url.startsWith("https://chatgpt.com/backend-api/codex/models?")) {
@@ -18,7 +28,8 @@ async function runCatalog(response: Response | undefined, options: CatalogOption
     return response;
   });
   try {
-    const result = await buildOpenAIProvider().catalog?.run({
+    const result = await provider.catalog?.run({
+      ...defaults,
       resolveProviderAuth: () => ({ mode: "api_key", apiKey, profileId, source: "profile" }),
       resolveProviderApiKey: () => ({ apiKey }),
       config: baseUrl
@@ -42,30 +53,55 @@ async function runCatalog(response: Response | undefined, options: CatalogOption
 }
 
 beforeEach(clearLiveCatalogCacheForTests);
+afterEach(() => {
+  vi.doUnmock("openclaw/plugin-sdk/provider-auth");
+  vi.doUnmock("openclaw/plugin-sdk/provider-auth-runtime");
+});
 const modelRows = (ids: string[]) => ids.map((id) => ({ id, object: "model" }));
 
-it("shows every listed chat model that runs on Responses with conservative metadata", async () => {
-  const admittedIds = ["gpt-5.3-codex", "gpt-5.5-2026-04-23", "gpt-5.6-cyber", "gpt-6.2"];
-  // Include pre-GPT-5, non-chat, subscription-only and experimental model families.
-  const unadmittedIds = (
-    "gpt-4-0613 gpt-4.1-mini o3 ft:gpt-4.1-mini:acme::abc123 gpt-5.3-codex-spark " +
-    "gpt-unknown-cyber-fixture gpt-7-alpha kepler-alpha " +
-    "gpt-5.5-codex-1p-exp-p-0618-b2fcc1-ev3-text-1-treatment " +
-    "gpt5-5-1p-exp-p-0628-2069ab-ev3-text-1-treatment " +
-    "gpt-4o-mini-search-preview gpt-5-search-api gpt-live-1 gpt-4o-transcribe-diarize " +
-    "gpt-image-2 gpt-realtime-2.1-mini gpt-audio-mini gpt-3.5-turbo-instruct babbage-002 " +
+it("lists configured API-key models without loading profile auth runtimes", async () => {
+  // mock-isolation: Prepared credentials must not load either broad auth owner.
+  vi.doMock("openclaw/plugin-sdk/provider-auth", () => {
+    throw new Error("Configured API-key catalogs must not load broad auth helpers");
+  });
+  // mock-isolation: Prepared credentials must not initialize profile auth runtimes.
+  vi.doMock("openclaw/plugin-sdk/provider-auth-runtime", () => {
+    throw new Error("Configured API-key catalogs must not load profile auth runtime");
+  });
+  const admittedIds = ["gpt-5.3-codex", "gpt-5.5-2026-04-23", "gpt-6.2"];
+  const unlikelyIds = (
+    "gpt-5.6-cyber gpt-unknown-cyber-fixture gpt-7-alpha codename-alpha " +
+    "gpt-fixture-codex-exp-treatment gpt-fixture-exp-0101 gpt-live-fixture " +
+    "gpt-image-2 gpt-realtime-2.1-mini gpt-audio-mini babbage-002 " +
     "text-embedding-3-small omni-moderation-latest tts-1-hd whisper-1 sora-2"
   ).split(" ");
+  const droppedIds = (
+    "gpt-4-0613 gpt-4.1-mini o3 ft:gpt-4.1-mini:acme::abc123 gpt-5.3-codex-spark " +
+    "gpt-4o-mini-search-preview gpt-5-search-api gpt-4o-transcribe-diarize gpt-3.5-turbo-instruct"
+  ).split(" ");
   const data = [
-    ...modelRows(["gpt-5.5", ...admittedIds, ...unadmittedIds]),
-    // OpenAI keeps retired models listed with a past shutdown date; requests to them 404.
+    ...modelRows(["gpt-5.5", ...unlikelyIds, ...droppedIds]),
+    ...admittedIds.map((id) => ({ id, object: "model", capabilities: { chat: true } })),
     { id: "gpt-5.2-chat-latest", object: "model", shutdown_date: "2026-01-01" },
   ];
   const { provider } = await runCatalog(Response.json({ data }));
 
-  expect(provider.models.map((model) => model.id).toSorted()).toEqual(
+  const ids = (keep: (model: (typeof provider.models)[number]) => boolean) =>
+    provider.models
+      .filter(keep)
+      .map((model) => model.id)
+      .toSorted();
+  expect(ids((model) => model.inference === undefined)).toEqual(
     ["gpt-5.5", ...admittedIds].toSorted(),
   );
+  expect(ids((model) => model.inference?.chatEvidence === "unlikely")).toEqual(
+    unlikelyIds.toSorted(),
+  );
+  expect(provider.models).toHaveLength(1 + admittedIds.length + unlikelyIds.length);
+  expect(provider.models.find((model) => model.id === "tts-1-hd")?.inference).toEqual({
+    chat: true,
+    chatEvidence: "unlikely",
+  });
   for (const id of ["gpt-5.3-codex", "gpt-6.2"]) {
     expect(provider.models.find((model) => model.id === id)).toEqual({
       id,
@@ -99,7 +135,11 @@ it.each([
       : Response.json({ data: modelRows(["text-embedding-3-small"]) }, { status: httpStatus }),
     { apiKey, profileId: "openai:api-key" },
   );
-  expect(provider.models.map((model) => model.id)).toEqual(
+  expect(
+    provider.models
+      .filter((model) => model.inference?.chat !== false && !model.inference?.chatEvidence)
+      .map((model) => model.id),
+  ).toEqual(
     status === "unavailable"
       ? manifest.modelCatalog.providers.openai.models.map((model) => model.id)
       : [],
@@ -110,6 +150,14 @@ it.each([
       profileId: "openai:api-key",
       ...(apiKey === "secretref-managed" ? { rejectionScope: "catalog" } : {}),
       status,
+      ...(status === "ready"
+        ? {
+            modelIdCatalog: {
+              baseUrl: "https://api.openai.com/v1",
+              modelIds: ["text-embedding-3-small"],
+            },
+          }
+        : {}),
     },
   ]);
   if (apiKey === "secretref-managed") {
@@ -145,5 +193,137 @@ it("skips OpenAI live discovery for custom OpenAI-compatible base URLs", async (
   ).toMatchObject({
     kind: "routes",
     routes: [{ api: provider.api, baseUrl: customBaseUrl }],
+  });
+});
+
+const modelId = "gpt-6.2-sol";
+const profileOrigin = Symbol("profile");
+const manifestModelDefaults = {
+  models: [
+    { id: modelId, compat: { defaultThinkingLevel: "high", [profileOrigin]: true } },
+    { id: "gpt-6.2-astra", compat: { defaultThinkingLevel: "low" } },
+  ],
+} as const;
+
+it("applies platform defaults per static catalog without changing the manifest", async () => {
+  const { buildOpenAIProvider } = await import("./openai-provider.js");
+  const ctx = {
+    config: {},
+    env: {},
+    resolveProviderAuth: vi.fn<ProviderCatalogContext["resolveProviderAuth"]>(),
+    resolveProviderApiKey: vi.fn<ProviderCatalogContext["resolveProviderApiKey"]>(),
+  };
+  for (const provider of [discoveryProvider, buildOpenAIProvider()]) {
+    const read = async (defaults?: ProviderCatalogContext["manifestModelDefaults"]) => {
+      const result = await provider.staticCatalog?.run({ ...ctx, manifestModelDefaults: defaults });
+      if (!result || !("providers" in result)) {
+        throw new Error("expected OpenAI static catalog");
+      }
+      return result.providers.openai?.models.find((row) => row.id === modelId);
+    };
+    const original = await read();
+    const projected = await read(manifestModelDefaults);
+    expect(projected).toStrictEqual({
+      ...original,
+      compat: { ...original?.compat, ...manifestModelDefaults.models[0].compat },
+    });
+    expect((await read())?.compat?.defaultThinkingLevel).toBe("medium");
+  }
+  expect(ctx.resolveProviderAuth).not.toHaveBeenCalled();
+  expect(ctx.resolveProviderApiKey).not.toHaveBeenCalled();
+});
+
+it("projects exact chat defaults independently for each caller of a cached listing", async () => {
+  const { buildOpenAIProvider } = await import("./openai-provider.js");
+  const preview = `${modelId}-preview`;
+  const data = [
+    ...modelRows([modelId, preview, "gpt-6.1-terra"]),
+    { id: "gpt-6.2-astra", capabilities: { chat: false } },
+  ];
+  const first = await runCatalog(Response.json({ data }), { manifestModelDefaults });
+  const alternate = { models: [{ id: modelId, compat: { defaultThinkingLevel: "low" } }] } as const;
+  const second = await runCatalog(
+    undefined,
+    { manifestModelDefaults: alternate },
+    buildOpenAIProvider(),
+  );
+  const plain = await runCatalog(undefined);
+  expect(second.requests).toEqual([]);
+  expect(plain.requests).toEqual([]);
+  expect(second.provider.models.find((model) => model.id === modelId)?.compat).toMatchObject({
+    defaultThinkingLevel: "low",
+  });
+  expect(first.outcomes).toEqual(plain.outcomes);
+  expect(first.outcomes).toMatchObject([{ status: "ready" }]);
+  const row = first.provider.models.find((model) => model.id === modelId);
+  expect(row?.compat).toMatchObject({ defaultThinkingLevel: "high", codeMode: "preferred" });
+  expect(Object.getOwnPropertySymbols(row?.compat ?? {})).toContain(profileOrigin);
+  expect(row?.compat?.supportedReasoningEfforts).toBeUndefined();
+  const variant = first.provider.models.find((model) => model.id === preview);
+  expect(variant).toBeDefined();
+  expect(variant?.compat).toBeUndefined();
+  expect(first.provider.models.find((model) => model.id === "gpt-6.2-astra")).toMatchObject({
+    inference: { chat: false },
+    compat: { defaultThinkingLevel: "medium" },
+  });
+  expect(first.provider).toStrictEqual({
+    ...plain.provider,
+    models: plain.provider.models.map((model) =>
+      model.id === modelId
+        ? { ...model, compat: { ...model.compat, ...manifestModelDefaults.models[0].compat } }
+        : model,
+    ),
+  });
+  const original = plain.provider.models.find((model) => model.id === modelId);
+  expect(original?.compat?.defaultThinkingLevel).toBe("medium");
+});
+
+it.each([
+  ["secretref-managed", undefined, "unavailable", "high"],
+  ["sk-fixture", 503, "unavailable", "high"],
+  ["sk-fixture", 403, "auth-rejected", undefined],
+] as const)("keeps fallback ownership for %s and %s", async (apiKey, status, outcome, level) => {
+  const { provider, outcomes } = await runCatalog(
+    status ? new Response(null, { status }) : undefined,
+    { apiKey, manifestModelDefaults },
+  );
+  expect(outcomes).toMatchObject([{ status: outcome }]);
+  const model = provider.models.find((row) => row.id === modelId);
+  expect(model?.compat?.defaultThinkingLevel).toBe(level);
+});
+
+it("leaves custom platform lookalikes on their original defaults", async () => {
+  const { provider, requests } = await runCatalog(undefined, {
+    baseUrl: "https://api.openai.com.example.invalid/v1",
+    manifestModelDefaults,
+  });
+  expect(requests).toEqual([]);
+  const model = provider.models.find((row) => row.id === modelId);
+  expect(model?.compat?.defaultThinkingLevel).toBe("medium");
+});
+
+it.each([
+  ["openai-chatgpt-responses", undefined],
+  ["openai-responses", "chatgpt-token-sharing"],
+] as const)("keeps %s account listings outside API-key defaults", async (api, authFlow) => {
+  using fetch = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValue(Response.json({ models: [{ slug: modelId, visibility: "list" }] }));
+  const result = await discoveryProvider.catalog?.run({
+    config: {},
+    env: {},
+    manifestModelDefaults,
+    resolveProviderAuth: () => ({ mode: "oauth", authFlow, apiKey: "fixture", source: "profile" }),
+    resolveProviderApiKey: () => ({ apiKey: undefined }),
+  });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(result).toMatchObject({
+    providers: {
+      openai: {
+        api,
+        models: [{ id: modelId, compat: { defaultThinkingLevel: "medium" } }],
+      },
+    },
+    outcomes: [{ status: "ready" }],
   });
 });

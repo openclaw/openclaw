@@ -6,7 +6,6 @@ export const UPGRADE_SURVIVOR_PATHS_HELPER = path.resolve(
   "scripts/e2e/lib/upgrade-survivor/paths.sh",
 );
 
-/** Read the harness's resolved facts without creating state or choosing a second layout. */
 export function readUpgradeSurvivorPaths(root: string, overrides: NodeJS.ProcessEnv = {}) {
   const env = {
     OPENCLAW_UPGRADE_SURVIVOR_SCENARIO: "base",

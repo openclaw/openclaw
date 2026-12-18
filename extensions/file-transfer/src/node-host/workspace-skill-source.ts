@@ -15,7 +15,6 @@ export async function retireSkillSource(workspace: string, source: unknown) {
   });
 }
 
-/** Extract a private, bounded copy; the native worker never opens a caller-selected source. */
 export async function prepareSkillSource(workspace: string, source: unknown) {
   const archive = skillSourceArchive(workspace, source);
   const uploadRoot = path.join(os.homedir(), ".cache/openclaw/skill-installs");

@@ -1,26 +1,22 @@
-import fs from "node:fs";
-import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import {
-  SKILL_LIBRARY_MAX_FILE_BYTES,
   SKILL_LIBRARY_MAX_SELECTIONS,
   type SkillLibrarySelection,
   type SkillsLibraryActivateParams,
 } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import { resolveStateDir } from "../../config/paths.js";
-import { openRootFileSync, readFileDescriptorBoundedSync } from "../../infra/boundary-file-read.js";
 import type { OpenClawStateDatabaseOptions } from "../../state/openclaw-state-db.js";
-import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import {
-  parseSkillFrontmatter,
-  resolveSkillInvocationPolicy,
-  resolveSkillManifestMetadata,
-} from "../loading/frontmatter.js";
-import { materializeSkill } from "../loading/skill-materializer.js";
+  captureOpenClawStateReadWorkerContext,
+  captureOpenClawStateWorkerContext,
+} from "../../state/openclaw-state-worker-context.js";
+import { runSkillLibraryFilesystemTask } from "../runtime/refresh.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import type { SkillEntry } from "../types.js";
-import { readSkillLibraryManifestTree, skillLibraryRevisionDir } from "./bundle.js";
+import { readSkillLibraryManifestTree } from "./bundle.js";
+import { materializeSkillLibrarySelection } from "./filesystem.kernel.js";
+import { skillLibraryRevisionDir } from "./paths.js";
 import type { SkillLibraryReadQueries } from "./read.contract.js";
 import {
   readSkillLibrarySelectionDescriptions,
@@ -28,10 +24,10 @@ import {
 } from "./selection-read.js";
 import { selectSkillLibraryRevisionMetadataBatch } from "./selection-read.kernel.js";
 import { captureSkillLibraryAccess } from "./store-access.js";
+import { getSkillLibraryCatalogRevision } from "./store-authority.js";
 import { readSkillLibraryStore, type SkillLibraryAuthority } from "./store.js";
 const preparedSelections = new WeakMap<readonly SkillLibrarySelection[], () => void>();
 
-/** Only uncommitted human seeds carry this closure. Persisted session pins intentionally do not. */
 export function assertPreparedSkillLibrarySelection(
   selections?: readonly SkillLibrarySelection[],
 ): void {
@@ -54,9 +50,8 @@ function bindPreparedSelection(prepared: {
   return prepared.value;
 }
 
-const selectedEntryCache = new Map<string, SkillEntry[]>();
+const selectedEntryCache = new Map<string, { catalogRevision: object; entries: SkillEntry[] }>();
 
-/** Async preparation retains pin values even when a caller later edits its snapshot. */
 function captureSkillLibrarySelection(selections: readonly SkillLibrarySelection[]) {
   return selections.map(({ skillId, revision, name, ownerProfileId }) => ({
     skillId,
@@ -83,7 +78,6 @@ export function captureSkillLibraryPreparation(
   };
 }
 
-/** The session owner has already authorized this exact immutable pin. */
 export async function readSelectedSkillLibraryFiles(
   selection: SkillLibrarySelection,
   options: OpenClawStateDatabaseOptions = {},
@@ -96,7 +90,6 @@ export async function readSelectedSkillLibraryFiles(
   return await readSkillLibraryManifestTree(directory, metadata.files_json, selection.revision);
 }
 
-/** Called only by a fresh human-session admission, never from creator/assignee attribution. */
 export async function seedSkillLibrarySelection(
   authority: SkillLibraryAuthority,
   options: OpenClawStateDatabaseOptions = {},
@@ -112,7 +105,6 @@ export type PreparedSkillLibrarySession = SkillLibraryReadQueries["session"]["ou
   assertCurrent: () => void;
 };
 
-/** Human ingress consumes one snapshot for initial pins and authoring presentation. */
 export async function prepareSkillLibrarySession(
   authority: SkillLibraryAuthority,
   options: OpenClawStateDatabaseOptions = {},
@@ -128,7 +120,6 @@ export async function prepareSkillLibrarySession(
   };
 }
 
-/** Session mutation authorization is separate; retain library authority through its commit. */
 export async function changeSkillLibrarySelection(
   authority: SkillLibraryAuthority,
   current: readonly SkillLibrarySelection[],
@@ -143,13 +134,12 @@ export async function changeSkillLibrarySelection(
     return current.filter((item) => item.skillId !== params.skillId);
   }
   const prepared = await captureSkillLibraryAccess(authority, options).read("change", {
-    current,
-    params,
+    current: captureSkillLibrarySelection(current),
+    params: { ...params },
   });
   return bindPreparedSelection(prepared);
 }
 
-/** v2026.9.8 synchronous command discovery and harness createToolSurface SDK compatibility; runtime prepares pins asynchronously. */
 export function loadSkillLibrarySelection(
   selections: readonly SkillLibrarySelection[],
   options: OpenClawStateDatabaseOptions = {},
@@ -157,10 +147,19 @@ export function loadSkillLibrarySelection(
   if (!selections.length) {
     return [];
   }
-  const cacheKey = JSON.stringify([resolveStateDir(options.env), options.path, selections]);
+  const context = captureOpenClawStateReadWorkerContext({
+    path: options.database?.path ?? options.path,
+    env: options.env,
+  });
+  const catalogRevision = getSkillLibraryCatalogRevision(context.admission);
+  const cacheKey = JSON.stringify([
+    resolveStateDir(options.env),
+    context.admission.databasePath,
+    selections,
+  ]);
   const cached = selectedEntryCache.get(cacheKey);
-  if (cached) {
-    return [...cached];
+  if (cached?.catalogRevision === catalogRevision) {
+    return [...cached.entries];
   }
   if (selections.length > SKILL_LIBRARY_MAX_SELECTIONS) {
     throw new SkillLibraryError("LIMIT", "Invalid session skill selection.");
@@ -174,10 +173,9 @@ export function loadSkillLibrarySelection(
       ),
     options,
   );
-  return cacheSkillLibrarySelection(cacheKey, entries);
+  return cacheSkillLibrarySelection(cacheKey, catalogRevision, entries);
 }
 
-/** Prepare immutable pins without borrowing a caller's synchronous database handle. */
 export async function prepareSkillLibrarySelection(
   inputSelections: readonly SkillLibrarySelection[],
   options: Pick<OpenClawStateDatabaseOptions, "path" | "env">,
@@ -192,103 +190,49 @@ export async function prepareSkillLibrarySelection(
     env: cloneEnvWithPlatformSemantics(options.env ?? process.env),
   };
   const selections = captureSkillLibrarySelection(inputSelections);
+  const context = captureOpenClawStateReadWorkerContext(capturedOptions);
+  const catalogRevision = getSkillLibraryCatalogRevision(context.admission);
   const cacheKey = JSON.stringify([
     resolveStateDir(capturedOptions.env),
-    capturedOptions.path,
+    context.admission.databasePath,
     selections,
   ]);
   const cached = selectedEntryCache.get(cacheKey);
-  if (cached) {
-    return [...cached];
+  if (cached?.catalogRevision === catalogRevision) {
+    return [...cached.entries];
   }
   if (selections.length > SKILL_LIBRARY_MAX_SELECTIONS) {
     throw new SkillLibraryError("LIMIT", "Invalid session skill selection.");
   }
   const revisions = await readSkillLibrarySelectionDescriptions(selections, capturedOptions);
   assertCurrent();
-  return cacheSkillLibrarySelection(
-    cacheKey,
-    revisions && materializeSkillLibrarySelection(selections, revisions, capturedOptions.env),
-  );
+  const result =
+    revisions &&
+    (await runSkillLibraryFilesystemTask({
+      kind: "selection",
+      selections,
+      revisions,
+      stateDir: resolveStateDir(capturedOptions.env),
+    }));
+  assertCurrent();
+  if (result && result.kind !== "selection") {
+    throw new Error("Unexpected skill library selection response");
+  }
+  return cacheSkillLibrarySelection(cacheKey, catalogRevision, result?.entries);
 }
 
-function materializeSkillLibrarySelection(
-  selections: readonly SkillLibrarySelection[],
-  revisions: ReturnType<typeof selectSkillLibraryRevisionMetadataBatch>,
-  env: NodeJS.ProcessEnv | undefined,
-): SkillEntry[] {
-  return selections.map((selection, index) => {
-    const revision = revisions[index];
-    if (!revision) {
-      throw new SkillLibraryError(
-        "NOT_FOUND",
-        "A pinned skill revision is unavailable; restore the library artifact or detach it explicitly.",
-      );
-    }
-    const baseDir = skillLibraryRevisionDir(selection.skillId, selection.revision, env);
-    const filePath = path.join(baseDir, "SKILL.md");
-    const opened = openRootFileSync({
-      absolutePath: filePath,
-      rootPath: baseDir,
-      boundaryLabel: "skill library revision",
-      maxBytes: SKILL_LIBRARY_MAX_FILE_BYTES,
-      rejectHardlinks: true,
-      symlinks: "reject",
-    });
-    if (!opened.ok) {
-      throw new SkillLibraryError(
-        "INVALID_BUNDLE",
-        "Pinned skill instructions could not be read; restore the library artifact or detach it explicitly.",
-        undefined,
-        { cause: opened.error },
-      );
-    }
-    let content: string;
-    try {
-      content = readFileDescriptorBoundedSync(opened.fd, SKILL_LIBRARY_MAX_FILE_BYTES).toString(
-        "utf8",
-      );
-    } finally {
-      fs.closeSync(opened.fd);
-    }
-    const frontmatter = parseSkillFrontmatter(content);
-    const metadata = resolveSkillManifestMetadata(frontmatter);
-    const invocation = resolveSkillInvocationPolicy(frontmatter);
-    const name = selection.name;
-    return {
-      skill: materializeSkill({
-        content,
-        frontmatter,
-        name,
-        description: revision.description,
-        baseDir,
-        filePath,
-        source: "openclaw-library",
-        sourceOptions: { source: "openclaw-library" },
-      }),
-      frontmatter,
-      invocation,
-      // Untrusted frontmatter can constrain executable eligibility, but cannot claim global credentials/config.
-      metadata: {
-        skillKey: name,
-        os: metadata?.os,
-        requires: metadata?.requires,
-      },
-      disableCommandDispatch: true,
-      syncSourceDir: baseDir,
-      syncDirName: `library-${selection.skillId}-${selection.revision}`,
-    } satisfies SkillEntry;
-  });
-}
-
-function cacheSkillLibrarySelection(cacheKey: string, entries: SkillEntry[] | undefined) {
+function cacheSkillLibrarySelection(
+  cacheKey: string,
+  catalogRevision: object,
+  entries: SkillEntry[] | undefined,
+) {
   if (!entries) {
     throw new SkillLibraryError(
       "NOT_FOUND",
       "Pinned skill library is unavailable; restore it before running this session.",
     );
   }
-  selectedEntryCache.set(cacheKey, entries);
+  selectedEntryCache.set(cacheKey, { catalogRevision, entries });
   if (selectedEntryCache.size > 32) {
     selectedEntryCache.delete(selectedEntryCache.keys().next().value!);
   }

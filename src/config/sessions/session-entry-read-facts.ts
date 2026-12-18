@@ -7,7 +7,6 @@ import {
 } from "../../infra/sqlite-database-admission.js";
 import { runWithAsyncStore } from "../../shared/async-store.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
-import { isArtifactPreservingStateRead } from "../../state/artifact-preserving-state-reads.js";
 import type { AgentDatabaseGenerationClaim } from "../../state/openclaw-agent-execution-admission-contract.js";
 import { resolveTimestamp } from "./lifecycle-timestamps.js";
 import { resolveSqliteSessionKey } from "./session-accessor.sqlite-scope-helpers.js";
@@ -23,6 +22,7 @@ import type {
   SessionExactEntriesWorkerRequest,
   SessionExactEntriesWorkerResult,
 } from "./session-entry-read.types.js";
+import { sessionMemberSharingFacts } from "./session-member-access-facts.js";
 import { runLockedSessionTranscriptRead } from "./session-transcript-execution-read.js";
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import {
@@ -39,10 +39,13 @@ type WriterReads = {
   entries: (request: SessionEntryCohortRequest) => Promise<SessionExactEntriesWorkerResult>;
 };
 type WriterReadContext = {
-  database: Database;
-  reads: WriterReads;
-  queue: <T>(read: () => Promise<T>) => Promise<T>;
-  active: boolean;
+  borrowed:
+    | {
+        database: Database;
+        reads: WriterReads;
+        queue: <T>(read: () => Promise<T>) => Promise<T>;
+      }
+    | undefined;
   parent?: WriterReadContext;
 };
 const writerReads = resolveGlobalSingleton(
@@ -50,7 +53,6 @@ const writerReads = resolveGlobalSingleton(
   () => new AsyncLocalStorage<WriterReadContext>(),
 );
 
-/** The writer lends its execution and settles accepted reads before releasing its FIFO turn. */
 export async function withSessionEntryWriterReads<T>(
   database: Database,
   reads: WriterReads,
@@ -58,16 +60,13 @@ export async function withSessionEntryWriterReads<T>(
 ): Promise<T> {
   return withTranscriptLockSettlement(async (queue) => {
     const context: WriterReadContext = {
-      database,
-      reads,
-      queue,
-      active: true,
+      borrowed: { database, reads, queue },
       parent: writerReads.getStore(),
     };
     try {
       return await runWithAsyncStore(writerReads, context, run);
     } finally {
-      context.active = false;
+      context.borrowed = undefined;
     }
   });
 }
@@ -78,17 +77,16 @@ function readFromSessionWriter<T>(
 ): Promise<T> | undefined {
   let context = writerReads.getStore();
   while (context) {
+    const borrowed = context.borrowed;
     if (
-      context.active &&
-      context.database.agentId === database.agentId &&
-      context.database.path === database.path
+      borrowed &&
+      borrowed.database.agentId === database.agentId &&
+      borrowed.database.path === database.path
     ) {
-      const reads = context.reads;
-      // Transcript appends have their own acceptance queue, including a nested preparation
-      // queue. Joining it prevents a read from overtaking an accepted, not-yet-dispatched write.
+      const reads = borrowed.reads;
       return (
         runLockedSessionTranscriptRead(database, () => read(reads)) ??
-        context.queue(() => read(reads))
+        borrowed.queue(() => read(reads))
       );
     }
     context = context.parent;
@@ -148,7 +146,6 @@ function captureTarget(database: Database, sessionKey: string): FileTarget | und
   };
 }
 
-/** Borrow immutable committed facts; callers own edits and live-authority assertions. */
 export function readRetainedSessionEntryFacts(
   database: Database,
   request: Selection,
@@ -225,10 +222,7 @@ export function readRetainedSessionEntryFacts(
       if (facts.members) {
         members[key] = facts.members;
         if (request.projection === "sharing") {
-          sharingMembers.push({
-            sessionKey: key,
-            identityIds: facts.members.map(({ identityId }) => identityId),
-          });
+          sharingMembers.push(sessionMemberSharingFacts(key, facts.members));
         }
       }
       if (facts.participants?.length) {
@@ -296,7 +290,6 @@ export function readRetainedSessionEntryFacts(
   };
 }
 
-/** A cold batched read seeds the same owner that receives committed actor postimages. */
 export function retainSessionEntryReadFacts(
   database: Database,
   request: Selection,
@@ -360,10 +353,6 @@ export function retainSessionEntryReadFacts(
   retainSessionActorEntryFacts(target.database, entries, result.databaseIdentity.incarnation);
 }
 
-/**
- * Standalone reads stay off the writer FIFO, like the plain reader they replace. Retained facts
- * are keyed by the committed write token, so a hit or an install never outlives a commit.
- */
 export async function readSessionEntriesWithRetainedFacts(
   database: Database & { env: NodeJS.ProcessEnv },
   request: Selection,
@@ -380,17 +369,14 @@ export async function readSessionEntriesWithRetainedFacts(
   if (cached) {
     return cached;
   }
-  const before =
-    !isArtifactPreservingStateRead("agent") ||
-    getSqliteDatabaseAdmissionIdentityForPath(database.path)
-      ? readSqliteDatabaseWriteTokenForPath(database.path)
-      : undefined;
+  const before = getSqliteDatabaseAdmissionIdentityForPath(database.path)
+    ? readSqliteDatabaseWriteTokenForPath(database.path)
+    : undefined;
   const result = await read();
   retainSessionEntryReadFacts(database, request, result, before);
   return result;
 }
 
-/** Preserve the plain reader's error codec while reusing the complete MAIN entry projection. */
 export async function readSessionEntryWithRetainedFacts(
   database: Database & { env: NodeJS.ProcessEnv },
   scope: SessionEntryReadScope & { agentId: string },
@@ -410,11 +396,9 @@ export async function readSessionEntryWithRetainedFacts(
   if (cached) {
     return { ...ok(cached.entries[0]?.entry), source: cached.source };
   }
-  const before =
-    !isArtifactPreservingStateRead("agent") ||
-    getSqliteDatabaseAdmissionIdentityForPath(database.path)
-      ? readSqliteDatabaseWriteTokenForPath(database.path)
-      : undefined;
+  const before = getSqliteDatabaseAdmissionIdentityForPath(database.path)
+    ? readSqliteDatabaseWriteTokenForPath(database.path)
+    : undefined;
   const result = await read();
   if (result.ok && result.facts) {
     retainSessionEntryReadFacts(database, request, result.facts, before);

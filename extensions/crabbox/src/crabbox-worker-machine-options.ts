@@ -6,6 +6,7 @@ import {
   normalizeOptionalString as nonEmptyString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { runCrabboxProcess } from "./crabbox-process.js";
+import { CRABBOX_SANDBOX_TYPES } from "./crabbox-worker-machine-types.js";
 import {
   type CrabboxMachineShape,
   type CrabboxOperatingSystem,
@@ -67,7 +68,6 @@ function parseCrabboxMachineShapes(stdout: string): CrabboxMachineShapes {
           }
           const cpu = asPositiveSafeInteger(raw.primary.vcpu);
           const memory = raw.primary.memory;
-          // Crabbox's integer memoryGb summary accepts GB/GiB only, without rounding.
           const memoryGb =
             isRecord(memory) && (memory.unit === "GB" || memory.unit === "GiB")
               ? asPositiveSafeInteger(memory.value)
@@ -77,7 +77,12 @@ function parseCrabboxMachineShapes(stdout: string): CrabboxMachineShapes {
           ];
         });
       });
-      return [[provider, { operatingSystems, machines }]];
+      const catalog = { operatingSystems, machines };
+      const selectors = [provider, ...(Array.isArray(entry.aliases) ? entry.aliases : [])];
+      return selectors.flatMap<[string, CrabboxCatalog]>((value) => {
+        const selector = nonEmptyString(value)?.toLowerCase();
+        return selector ? [[selector, catalog]] : [];
+      });
     }),
   );
 }
@@ -87,8 +92,6 @@ export function createCrabboxMachineCatalogResolver(
 ) {
   const machineShapesByBinary = new Map<string, Promise<CrabboxMachineShapes>>();
   const loadMachineShapes = async (binary: string): Promise<CrabboxMachineShapes> => {
-    // The full provider matrix exceeds the lifecycle command's 64 KiB log cap.
-    // Keep catalog JSON intact or every provider loses its machine shapes.
     const result = await runCrabboxProcess([binary, "providers", "--json"], {
       maxOutputBytes: 1024 * 1024,
       killProcessTree: true,
@@ -104,8 +107,6 @@ export function createCrabboxMachineCatalogResolver(
 
   return async (provider: string, explicitBinary?: string): Promise<CrabboxCatalog | undefined> => {
     const binary = await dependencies.resolveBinary(explicitBinary);
-    // Cache successful metadata per binary; different builds may advertise different sizes.
-    // One rejection handler per load runs after insertion, including synchronous runner throws.
     let shapes = machineShapesByBinary.get(binary);
     if (!shapes) {
       shapes = loadMachineShapes(binary).catch((error: unknown) => {
@@ -131,9 +132,11 @@ export function createCrabboxMachineOptionsResolver(
   return {
     async listMachineOptions(profile) {
       const { parsed, catalog } = await resolveCatalog(profile);
+      const sandbox = parsed.provider === "azure-sandbox";
+      const shapes = sandbox ? CRABBOX_SANDBOX_TYPES : catalog?.machines;
       return listCrabboxMachineOptions(
-        parsed.class,
-        catalog?.machines.filter(({ os }) => isCrabboxSetupTargetCompatible(parsed, os)),
+        parsed.type ?? (sandbox && parsed.class ? "2cpu-4gib" : parsed.class),
+        catalog && shapes?.filter(({ os }) => isCrabboxSetupTargetCompatible(parsed, os)),
       );
     },
     async listOperatingSystems(profile) {

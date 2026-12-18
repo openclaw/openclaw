@@ -1,15 +1,51 @@
 import type { CliBackendMessageInjection } from "openclaw/plugin-sdk/cli-backend";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   collectClaudeCli as collect,
   createCliTestHarness,
   resultDetail,
+  withClaudeCliTestDeadline,
 } from "./cli-runtime.test-support.js";
 import { executeClaudeCli } from "./cli.runtime.js";
 
 const harness = createCliTestHarness();
 const createLiveSession = harness.liveSession.bind(harness);
-afterEach(() => harness.cleanup());
+afterEach(async () => {
+  vi.restoreAllMocks();
+  await harness.cleanup();
+});
+
+it("does not let a foreign run ID consume a current task receipt", async () => {
+  const fixture = String.raw`
+import { createInterface } from "node:readline";
+const send = frame => process.stdout.write(JSON.stringify(frame)+"\n");
+for await (const line of createInterface({input:process.stdin})) {
+  const m=JSON.parse(line);
+  if(m.type==="control_request") {
+    send({type:"control_response",response:{subtype:"success",request_id:m.request_id,response:{}}});
+  } else if(m.type==="user") {
+    const task={task_id:"owned",run_id:"owned-run",task_type:"local_agent",is_backgrounded:true};
+    send({type:"system",subtype:"task_started",...task});
+    send({type:"system",subtype:"background_tasks_changed",tasks:[task]});
+    send({type:"system",subtype:"task_notification",...task,status:"completed"});
+    for (const runId of ["foreign-run","owned-run"]) {
+      send({type:"result",subtype:"success",result:runId,origin:{kind:"task-notification",runId},usage:{input_tokens:10,output_tokens:2}});
+    }
+  }
+}
+`;
+  const context = await harness.context(fixture, { liveSession: createLiveSession() });
+  const records = await collect(context);
+  const results = records.filter((record) => record.type === "result");
+  expect(results.map((result) => result.result)).toEqual(["foreign-run", "owned-run"]);
+  expect(results[0]).toMatchObject({ openclaw_interim_result: true });
+  expect(results[0]?.usage).toBeUndefined();
+  expect(results[0]?.openclaw_current_input_task).not.toBe(true);
+  expect(results[1]).toMatchObject({
+    openclaw_current_input_task: true,
+    usage: { input_tokens: 10, output_tokens: 2 },
+  });
+});
 
 it("keeps a held current-input answer when a prior task result arrives", async () => {
   const fixture = String.raw`
@@ -49,14 +85,14 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (message.response.request_id === "prompt-2") {
     send({ type: "system", subtype: "current_ready" });
   } else {
-    result("current");
+    result("current", { usage: { output_tokens: 3 } });
     send({ type: "system", subtype: "task_started", task_id: "prior-agent",
       run_id: "prior-run-2", task_type: "local_agent", is_backgrounded: true });
     send({ type: "system", subtype: "background_tasks_changed",
       tasks: [{ task_id: "prior-agent", task_type: "local_agent", run_id: "prior-run-2" }] });
     send({ type: "system", subtype: "task_notification", task_id: "prior-agent",
       run_id: "prior-run-2", status: "completed" });
-    result("prior task", { origin: { kind: "task-notification", runId: "prior-run-2" } });
+    result("prior task", { origin: { kind: "task-notification", runId: "prior-run-2" }, usage: { output_tokens: 20 } });
     lifecycle("completed", injectedUuid);
     lifecycle("completed", rootUuid);
   }
@@ -67,14 +103,16 @@ for await (const line of createInterface({ input: process.stdin })) {
   expect(resultDetail(await collect(context))).toMatchObject({ answer: "first" });
   let injection: CliBackendMessageInjection | undefined;
   const records: Record<string, unknown>[] = [];
-  for await (const record of executeClaudeCli({
-    ...context,
-    prompt: "current input",
-    useResume: true,
-    registerMessageInjection: (value) => {
-      injection = value;
-    },
-  })) {
+  for await (const record of executeClaudeCli(
+    withClaudeCliTestDeadline({
+      ...context,
+      prompt: "current input",
+      useResume: true,
+      registerMessageInjection: (value) => {
+        injection = value;
+      },
+    }),
+  )) {
     records.push(record);
     if (record.subtype === "current_ready") {
       if (!injection) {
@@ -88,6 +126,8 @@ for await (const line of createInterface({ input: process.stdin })) {
   expect(results).toHaveLength(2);
   expect(results[0]).toMatchObject({ openclaw_interim_result: true });
   expect(results[1]).not.toHaveProperty("openclaw_interim_result");
+  expect(results[0]?.openclaw_current_input_task).toBe(false);
+  expect(results.map((record) => record.usage)).toEqual([undefined, { output_tokens: 3 }]);
   expect(resultDetail(records)).toMatchObject({ answer: "current" });
   expect(liveSession.current()?.isIdle()).toBe(true);
 });
@@ -95,8 +135,6 @@ for await (const line of createInterface({ input: process.stdin })) {
 it.each(["local_agent", "local_workflow"])(
   "holds a nested %s answer until its parent-lane result",
   async (childType) => {
-    // Claude Code non-interactive routing: a subagent's task notifies that subagent
-    // while it runs, and the parent stream only once it has ended.
     const fixture = String.raw`
 import { createInterface } from "node:readline";
 const send = (record) => process.stdout.write(JSON.stringify(record) + "\n");
@@ -157,17 +195,21 @@ for await (const line of createInterface({ input: process.stdin })) {
     const turns: Record<string, unknown>[][] = [];
     for (const prompt of ["subagent answers", "subagent ended first"]) {
       const answers: Record<string, unknown>[] = [];
-      for await (const record of executeClaudeCli({
-        ...context,
-        prompt,
-        useResume: turns.length > 0,
-      })) {
+      for await (const record of executeClaudeCli(
+        withClaudeCliTestDeadline({
+          ...context,
+          prompt,
+          useResume: turns.length > 0,
+        }),
+      )) {
         if (record.type !== "result") {
           continue;
         }
         const detail = JSON.parse(String(record.result)) as Record<string, unknown>;
-        // A wrongly held final answer leaves the iterator open; check each result as it arrives.
         expect(record.openclaw_interim_result).toBe(detail.answer === "final" ? undefined : true);
+        if (record.origin) {
+          expect(record.openclaw_current_input_task).toBe(true);
+        }
         answers.push(detail);
       }
       expect(liveSession.current()?.isIdle()).toBe(true);
@@ -182,8 +224,6 @@ for await (const line of createInterface({ input: process.stdin })) {
 );
 
 it("never lends a later warm turn to a descendant that outlived its foreground parent", async () => {
-  // Claude Code 2.1.310 reparents a nested background Agent when its foreground parent
-  // finishes; the main answer can arrive while that descendant still runs.
   const fixture = String.raw`
 import { createInterface } from "node:readline";
 const send = (record) => process.stdout.write(JSON.stringify(record) + "\n");
@@ -217,12 +257,160 @@ for await (const line of createInterface({ input: process.stdin })) {
 }
 `;
   const liveSession = createLiveSession();
+  const firstDeadline = new AbortController();
+  vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(firstDeadline.signal);
   const context = await harness.context(fixture, { liveSession });
   const first = resultDetail(await collect(context));
   expect(first.answer).toBe("parent final");
   expect(liveSession.current()).toBeUndefined();
-  // The next turn starts a fresh process; that process's descendant still runs, too.
+  firstDeadline.abort(new DOMException("First request deadline elapsed", "TimeoutError"));
   const next = resultDetail(await collect({ ...context, useResume: true }));
   expect(next).toMatchObject({ answer: "parent final" });
   expect(next.pid).not.toBe(first.pid);
+});
+
+it.each(["user_message_uuid", "user_message_uuids"])(
+  "keeps notification replies explicitly answering %s",
+  async (field) => {
+    const fixture = String.raw`
+import { createInterface } from "node:readline";
+const send = frame => process.stdout.write(JSON.stringify(frame)+"\n");
+for await (const line of createInterface({input:process.stdin})) {
+  const m=JSON.parse(line);
+  if(m.type==="control_request") {
+    send({type:"control_response",response:{subtype:"success",request_id:m.request_id,response:{}}});
+  } else if(m.type==="user") {
+    const field = process.env.ANSWER_FIELD;
+    send({type:"result",subtype:"success",result:"folded answer",origin:{kind:"task-notification",runId:"older-task"},[field]:field==="user_message_uuid"?m.uuid:["older-input",m.uuid],usage:{input_tokens:10,output_tokens:2}});
+    send({type:"result",subtype:"success",result:"fallback"});
+  }
+}
+`;
+    const context = await harness.context(
+      fixture,
+      { liveSession: createLiveSession() },
+      { ANSWER_FIELD: field },
+    );
+    const results = (await collect(context)).filter((record) => record.type === "result");
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({
+      result: "folded answer",
+      openclaw_current_input_task: true,
+      usage: { input_tokens: 10, output_tokens: 2 },
+    });
+    expect(results[0]).not.toHaveProperty("openclaw_interim_result");
+  },
+);
+
+it.each(["scheduled-trigger", "peer-send-message"])(
+  "does not let a failed %s result complete the parent",
+  async (subkind) => {
+    const fixture = String.raw`
+import { createInterface } from "node:readline";
+const send = frame => process.stdout.write(JSON.stringify(frame)+"\n");
+for await (const line of createInterface({input:process.stdin})) {
+  const m=JSON.parse(line);
+  if(m.type==="control_request") {
+    send({type:"control_response",response:{subtype:"success",request_id:m.request_id,response:{}}});
+  } else if(m.type==="user") {
+    const task={task_id:"owned",run_id:"owned-run",task_type:"local_agent",is_backgrounded:true};
+    send({type:"system",subtype:"task_started",...task});
+    send({type:"system",subtype:"background_tasks_changed",tasks:[task]});
+    send({type:"result",subtype:"error_during_execution",is_error:true,result:"foreign error",origin:{kind:"task-notification",subkind:process.env.NOTICE_KIND},usage:{input_tokens:40,output_tokens:2}});
+    send({type:"system",subtype:"task_notification",...task,status:"completed"});
+    send({type:"result",subtype:"success",result:"parent answer",origin:{kind:"task-notification",runId:"owned-run"},usage:{input_tokens:10,output_tokens:2}});
+  }
+}
+`;
+    const context = await harness.context(
+      fixture,
+      { liveSession: createLiveSession() },
+      { NOTICE_KIND: subkind },
+    );
+    const results = (await collect(context)).filter((record) => record.type === "result");
+    expect(results).toHaveLength(2);
+    expect(results[0]).toMatchObject({
+      openclaw_interim_result: true,
+      openclaw_current_input_task: false,
+    });
+    expect(results[0]?.usage).toBeUndefined();
+    expect(results[1]).toMatchObject({
+      result: "parent answer",
+      usage: { input_tokens: 10, output_tokens: 2 },
+    });
+    expect(results[1]).not.toHaveProperty("openclaw_interim_result");
+  },
+);
+
+it.each([false, true])(
+  "marks a submitted notification-shaped replay as owned, with origin: %s",
+  async (origin) => {
+    const fixture = String.raw`
+import { createInterface } from "node:readline";
+const send = frame => process.stdout.write(JSON.stringify(frame)+"\n");
+for await (const line of createInterface({input:process.stdin})) {
+  const m=JSON.parse(line);
+  if(m.type==="control_request") {
+    send({type:"control_response",response:{subtype:"success",request_id:m.request_id,response:{}}});
+  } else if(m.type==="user") {
+    send({...m,isReplay:true,...(process.env.HAS_ORIGIN==="true"?{origin:{kind:"task-notification"}}:{})});
+    send({type:"assistant",message:{id:"answer",role:"assistant",content:[{type:"text",text:"parent answer"}],usage:{input_tokens:10,output_tokens:2}}});
+    send({type:"result",subtype:"success",result:"parent answer",usage:{input_tokens:10,output_tokens:2}});
+  }
+}
+`;
+    const context = await harness.context(
+      fixture,
+      {
+        liveSession: createLiveSession(),
+        prompt: "<task-notification><task-id>quoted-task</task-id></task-notification>",
+      },
+      { HAS_ORIGIN: String(origin) },
+    );
+    const records = await collect(context);
+    expect(
+      records.find((record) => record.type === "user" && record.isReplay === true),
+    ).toMatchObject({ openclaw_current_input_task: true });
+    expect(records.find((record) => record.type === "result")).toMatchObject({
+      result: "parent answer",
+      usage: { input_tokens: 10, output_tokens: 2 },
+    });
+  },
+);
+
+it("uses the replay identity before a queued receipt for native legacy results", async () => {
+  const fixture = String.raw`
+import { createInterface } from "node:readline";
+const send = frame => process.stdout.write(JSON.stringify(frame)+"\n");
+for await (const line of createInterface({input:process.stdin})) {
+  const m=JSON.parse(line);
+  if(m.type==="control_request") {
+    send({type:"control_response",response:{subtype:"success",request_id:m.request_id,response:{}}});
+  } else if(m.type==="user") {
+    const task={task_id:"owned",run_id:"owned-run",task_type:"local_agent",is_backgrounded:true};
+    send({type:"system",subtype:"task_started",...task});
+    send({type:"system",subtype:"background_tasks_changed",tasks:[task]});
+    send({type:"system",subtype:"task_notification",...task,status:"completed"});
+    for(const id of ["foreign","owned"]) {
+      send({type:"user",isReplay:true,parent_tool_use_id:null,message:{role:"user",content:"<task-notification><task-id>"+id+"</task-id></task-notification>"}});
+      send({type:"result",subtype:"success",result:id,origin:{kind:"task-notification"},usage:{input_tokens:10,output_tokens:2}});
+    }
+  }
+}
+`;
+  const results = (
+    await collect(await harness.context(fixture, { liveSession: createLiveSession() }))
+  ).filter((record) => record.type === "result");
+  expect(results).toHaveLength(2);
+  expect(results[0]).toMatchObject({
+    result: "foreign",
+    openclaw_interim_result: true,
+    openclaw_current_input_task: false,
+  });
+  expect(results[0]?.usage).toBeUndefined();
+  expect(results[1]).toMatchObject({
+    result: "owned",
+    openclaw_current_input_task: true,
+    usage: { input_tokens: 10, output_tokens: 2 },
+  });
 });

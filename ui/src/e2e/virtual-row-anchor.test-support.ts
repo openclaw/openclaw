@@ -26,7 +26,9 @@ export async function captureTopVisibleVirtualRow(thread: Locator): Promise<Visi
   return thread.evaluate((element) => {
     const viewport = element.getBoundingClientRect();
     const row = Array.from(
-      element.querySelectorAll<HTMLElement>(".chat-virtual-row[data-virtual-row-key]"),
+      element.querySelectorAll<HTMLElement>(
+        ".chat-virtual-row[data-virtual-row-key]:not([data-prepared-row])",
+      ),
     ).find((candidate) => {
       const rect = candidate.getBoundingClientRect();
       return rect.bottom > viewport.top && rect.top < viewport.bottom;
@@ -78,7 +80,6 @@ export async function startVirtualRowPaintProbe(thread: Locator, anchor: Visible
       ids.add(id);
     };
     const scheduleSample = () => {
-      // Each mutation keeps its own two-frame + timer sample; never coalesce jumps.
       pendingSamples += 1;
       schedule(() => {
         sample();
@@ -94,7 +95,6 @@ export async function startVirtualRowPaintProbe(thread: Locator, anchor: Visible
     });
     target.chatPrependPaintProbe = {
       finish() {
-        // Drain queued mutations, then seal atomically after every admitted sample.
         if (observer.takeRecords().length) {
           scheduleSample();
         }
@@ -149,7 +149,6 @@ export function expectPaintedVirtualRowAnchor(
   expect(result.samples.length, evidence).toBeGreaterThan(0);
   for (const sample of result.samples) {
     expect(sample.intersectsViewport, evidence).toBe(true);
-    // Null means the anchor disappeared; Infinity makes that fail the same bound.
     const offset = Math.abs((sample.viewportTop ?? Infinity) - anchor.viewportTop);
     expect(offset, evidence).toBeLessThanOrEqual(2);
   }

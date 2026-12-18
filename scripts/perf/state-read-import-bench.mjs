@@ -1,12 +1,3 @@
-/**
- * Cold shared-state fallback-handler imports in fresh isolates, counterbalanced AB/BA.
- * node scripts/perf/state-read-import-bench.mjs --base /built/base --candidate /built/head \
- *   --output /new/report.json --pairs 5
- * Reuses worker-module-graphs-worker instrumentation: thread CPU, V8 allocated bytes,
- * and post-GC retained heap. Each sample imports the built production handler graph;
- * it does not execute queries or model production request frequency. Use the real
- * state-read-worker-bench.ts and team-shape-stress.ts workloads for those boundaries.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";

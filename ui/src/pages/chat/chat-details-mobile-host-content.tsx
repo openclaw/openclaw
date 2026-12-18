@@ -1,5 +1,8 @@
-import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
-import type { ControlUiSessionPullRequestSnapshot } from "../../../../src/gateway/control-ui-contract.js";
+import { For, Show, createDeferred, createMemo, createSignal, onSettled } from "solid-js";
+import type {
+  ControlUiSessionPullRequest,
+  ControlUiSessionPullRequestSnapshot,
+} from "../../../../src/gateway/control-ui-contract.js";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatDetailsEnglish } from "../../i18n/locales/en-chat-details.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
@@ -33,10 +36,10 @@ import {
   retainedPublication,
 } from "./components/chat-pull-requests.ts";
 import { syncSessionPanelInputs, useSessionPanel } from "./components/chat-session-panel.tsx";
-import { createChatSessionSharingMobileAdapter } from "./components/chat-session-sharing-mobile-adapter.tsx";
+import { createChatSessionSharingMobileAdapter } from "./components/chat-session-sharing-mobile-adapter.ts";
 import type { PreparedChatSessionSharing } from "./components/chat-session-sharing-shared.tsx";
 import type { ChatSessionVersionsMobileProps } from "./components/chat-session-versions-mobile.tsx";
-import { createSessionAutomationInventory } from "./components/chat-summary-automations.tsx";
+import { createSessionAutomationInventory } from "./components/session-automation-inventory.tsx";
 import { ProcessesPanelData } from "./processes-panel-data.ts";
 
 registerEnglishCatalog(registerChatSessionEnglish);
@@ -62,7 +65,6 @@ type MobileHostContentProps = {
 };
 export type ChatDetailsMobileHostContent = SolidBridgeElement<MobileHostContentProps>;
 
-/** Native input receipts retire old process demand before the next rendered presentation. */
 export const ChatDetailsMobileHostContent = defineSolidBridge<MobileHostContentProps>(
   "openclaw-chat-details-mobile-host-content",
   (props, nativeHost) => {
@@ -91,7 +93,6 @@ export const ChatDetailsMobileHostContent = defineSolidBridge<MobileHostContentP
   },
 );
 
-/** A retained presenter under the existing host. Routes and Back remain pane-owned. */
 function MobileHostContent(
   props: {
     details: ChatDetailsProps;
@@ -148,7 +149,6 @@ function MobileHostContent(
       ? props.bindings?.peopleMentions?.activate
       : undefined,
   );
-  // Subpage navigation keeps the host's external close-return target.
   const open = (value: MobileDetailsRoute, title: string) => {
     props.host.navigate({
       area: "details",
@@ -188,6 +188,7 @@ function MobileHostContent(
       },
     },
     () => nativeHost,
+    createDeferred,
   );
   const openAutomation = (jobId: string) =>
     context?.navigate("cron", { search: `?${new URLSearchParams({ job: jobId })}` });
@@ -203,7 +204,6 @@ function MobileHostContent(
       }
     },
   });
-  // Native bridge inputs revoke old callbacks before Solid commits the next frame.
   const capturePresentation = () => {
     const details = props.details;
     const host = props.host;
@@ -230,12 +230,12 @@ function MobileHostContent(
     const owner = capturePresentation();
     return {
       ...recovery(),
-      pullRequests: owner.details.pullRequests ?? [],
-      onOpen: (request: NonNullable<ChatDetailsProps["pullRequests"]>[number]) => {
+      pullRequests: owner.details.displayPullRequests ?? owner.details.pullRequests ?? [],
+      onOpen: (request: ControlUiSessionPullRequest) => {
         if (
           owner.current() &&
           (owner.destination.page?.details?.kind ?? "root") === origin &&
-          owner.details.pullRequests?.includes(request)
+          (owner.details.displayPullRequests ?? owner.details.pullRequests)?.includes(request)
         ) {
           open({ kind: "pull-request", id: chatPullRequestId(request) }, request.title);
         }
@@ -250,7 +250,6 @@ function MobileHostContent(
     );
   const peoplePreview = createMemo(() => {
     const people = props.bindings?.people;
-    // The native projection already deduplicates creator, owner and participants.
     const members = people
       ? [people.creator, people.owner, ...people.participants].filter(
           (person) => person !== undefined,
@@ -369,7 +368,6 @@ function MobileHostContent(
         },
         onOpenSubagents: () => props.details.onOpenSubagents?.(),
       },
-      // A publication whose PR is listed continues as that PR's row.
       publicationEntry:
         publicationVisible() &&
         !publicationPullRequest(props.details.githubPublication, props.details.pullRequests ?? [])
@@ -405,10 +403,7 @@ function MobileHostContent(
           sharing,
           labels: {
             people: t("chat.sessionHeader.people"),
-            viewingNow: t("presence.card.viewingNow"),
-            creator: t("chat.sessionSharing.creator"),
             owner: t("chat.sessionSharing.owner"),
-            participants: t("chat.sessionHeader.peopleParticipants"),
             mention: t("chat.sessionHeader.mention"),
             mentionPerson: (name) => t("chat.sessionHeader.mentionPerson", { name }),
             morePeople: (count) => t("chat.sessionHeader.morePeople", { count: String(count) }),
@@ -474,15 +469,16 @@ function MobileHostContent(
         selected?.kind === "pull-request-checks" ||
         selected?.kind === "pull-request-monitoring"
       ) {
-        const pullRequest = details.pullRequests?.find(
-          (request) => chatPullRequestId(request) === selected.id,
+        const pullRequests = details.displayPullRequests ?? details.pullRequests;
+        const pullRequest = pullRequests?.find(
+          (request): request is ControlUiSessionPullRequest & { taskOnly?: true } =>
+            request.state !== undefined && chatPullRequestId(request) === selected.id,
         );
+        const checkoutRequest = pullRequest?.taskOnly ? undefined : pullRequest;
         const currentRequest = () =>
-          owner.current() &&
-          pullRequest !== undefined &&
-          details.pullRequests?.includes(pullRequest);
+          owner.current() && pullRequest !== undefined && pullRequests?.includes(pullRequest);
         const openCi = (kind: "pull-request-checks" | "pull-request-monitoring", title: string) => {
-          if (currentRequest() && selected.kind === "pull-request") {
+          if (checkoutRequest && currentRequest() && selected.kind === "pull-request") {
             open({ kind, id: selected.id }, title);
           }
         };
@@ -491,9 +487,12 @@ function MobileHostContent(
           content: {
             ...recovery(),
             pullRequest,
-            onOpenChecks: () => openCi("pull-request-checks", t("chat.pullRequests.checksTitle")),
-            onOpenMonitoring: () =>
-              openCi("pull-request-monitoring", t("chat.pullRequests.ciMonitoring")),
+            onOpenChecks: checkoutRequest
+              ? () => openCi("pull-request-checks", t("chat.pullRequests.checksTitle"))
+              : undefined,
+            onOpenMonitoring: checkoutRequest
+              ? () => openCi("pull-request-monitoring", t("chat.pullRequests.ciMonitoring"))
+              : undefined,
             onDismiss: (request) => {
               if (
                 !currentRequest() ||
@@ -503,7 +502,6 @@ function MobileHostContent(
               ) {
                 return;
               }
-              // The receipt would otherwise reappear as this PR's pill.
               if (publicationPullRequest(details.githubPublication, [request])) {
                 void details.githubPublication?.onNewAction?.();
               }
@@ -517,7 +515,7 @@ function MobileHostContent(
         });
         const ci = {
           ...recovery(),
-          pullRequest,
+          pullRequest: checkoutRequest,
           gateway: details.pullRequestsGateway,
           sessionKey: scopedSessionArtifactKey(
             details.sessionKey,
@@ -525,7 +523,6 @@ function MobileHostContent(
           ),
           sessionId: details.pullRequestsSessionId,
         };
-        // Page navigation changes presentation, not the lifetime of either CI owner.
         result.push(
           { kind: "pull-request-checks", content: ci },
           { kind: "pull-request-monitoring", content: ci },

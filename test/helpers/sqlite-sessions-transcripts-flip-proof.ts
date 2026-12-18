@@ -1,4 +1,3 @@
-// SQLite sessions/transcripts flip proof runner exercises an isolated live gateway lifecycle.
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -13,7 +12,6 @@ import { withTimeout } from "@openclaw/fs-safe/advanced";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatCliCommand } from "../../src/cli/command-format.js";
-import { readSessionArchiveContentSync } from "../../src/config/sessions/archive-compression.js";
 import { formatSqliteSessionFileMarker } from "../../src/config/sessions/legacy-sqlite-marker.js";
 import {
   appendTranscriptMessage,
@@ -22,17 +20,18 @@ import {
 import { importSqliteSessionRows } from "../../src/config/sessions/session-accessor.sqlite-import.test-support.js";
 import { SESSION_ARCHIVE_ZSTD_SUFFIX } from "../../src/config/sessions/transcript-file-names.js";
 import type { SessionEntry } from "../../src/config/sessions/types.js";
-import { isGatewayProtocolResponseError } from "../../src/gateway/client.js";
 import {
   connectGatewayClient,
   disconnectGatewayClient,
 } from "../../src/gateway/test-helpers.e2e.js";
+import { readLockPayload, resolveGatewayLockPaths } from "../../src/infra/gateway-lock.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../src/secrets/provider-env-vars.js";
 import {
   closeOpenClawAgentDatabaseByPath,
   closeOpenClawAgentDatabasesForTest,
 } from "../../src/state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../src/state/openclaw-state-db.js";
+import { readTrajectoryLogRows } from "../../src/trajectory/runtime-log.js";
 import { sleep } from "../../src/utils.js";
 import {
   createOpenClawTestInstance,
@@ -41,6 +40,11 @@ import {
 } from "./openclaw-test-instance.js";
 import { withinTest } from "./promise.js";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
+import { readSessionArchiveText } from "./session-archive.js";
+import {
+  acceptSupersededHistoryRead,
+  deleteAfterLifecycleRace,
+} from "./sqlite-flip-proof-races.js";
 import { stopChildProcess } from "./stop-child-process.js";
 
 type DoctorMode = "fix" | "import" | "inspect" | "validate" | "restore";
@@ -105,7 +109,6 @@ const OLD_STATE_SESSION_KEYS = [
   "agent:main:unknown:group:legacy-room",
 ] as const;
 
-/** Runs the isolated live gateway SQLite flip proof and returns structured evidence. */
 export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions = {}) {
   const print = options.print ?? false;
   const inst = await createOpenClawTestInstance({
@@ -131,6 +134,8 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
     startTimeoutMs: 90_000,
     stopTimeoutMs: 3_000,
   });
+  delete inst.env.VITEST;
+  delete inst.env.NODE_ENV;
   const context = buildProofContext(inst.stateDir, options.signal);
   const checkpoints: ProofCheckpoint[] = [];
   const failures: string[] = [];
@@ -162,7 +167,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
   await runQaGatewayFixture(
     async () => {
       try {
-        // The mock, Doctor commands, and Gateway share the same isolated environment.
         inst.state.applyEnv();
         const mockOpenAiPort = await startMockOpenAiServer(context, {
           requestLogPath: context.mockOpenAiRequestLog,
@@ -173,7 +177,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
           "isolated instance configuration",
         );
         const mockConfig = buildMockOpenAiConfig(mockOpenAiPort);
-        // Publish only the listener already owned by the child, preserving fixture credentials.
         await inst.state.writeConfig({
           ...instanceConfig,
           ...mockConfig,
@@ -184,7 +187,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
           throw new Error(`expected built CLI entrypoint, got ${gatewayEntrypoint.join(" ")}`);
         }
         if (options.requireBuiltCli === true) {
-          // Only this provider is exercised, so inspect it instead of listing every plugin.
           const inspection = await inst.cli(["plugins", "inspect", "openai", "--json"]);
           const plugin = asRecord(parseJsonObject(inspection.stdout)?.plugin);
           if (
@@ -193,8 +195,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
             plugin.origin !== "bundled" ||
             typeof plugin.source !== "string"
           ) {
-            // The Gateway has not started, so its log tail is empty; the command outcome
-            // is the only evidence a CI reader gets.
             throw new Error(
               `built CLI could not inspect the bundled OpenAI artifact (code=${String(inspection.code)} signal=${String(inspection.signal)})\n--- plugins inspect stdout ---\n${tail(inspection.stdout, 2_000)}\n--- plugins inspect stderr ---\n${tail(inspection.stderr, 4_000)}`,
             );
@@ -213,8 +213,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
         await record("after-doctor-fix", fixDoctor);
         scaleMigration = requireScaleMigrationProof(context, Date.now() - doctorImportStartedAt);
 
-        // The drill owns a separate store; finish stopped-writer maintenance before
-        // one Gateway serves live inspection and the session lifecycle below.
         rollbackRestore = await runRollbackRestoreProof(inst, context);
         await record("after-rollback-restore");
 
@@ -229,6 +227,16 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
 
         let { client: restartedClient, disconnect: disconnectRestartedClient } =
           await connectProofClient(inst, context, "sqlite-sessions-transcripts-flip-proof");
+        const { pid: servingPid } = await restartedClient.request<{ pid: number }>("status", {
+          includeChannelSummary: false,
+        });
+        const { ownerLockPath } = resolveGatewayLockPaths(inst.env);
+        const owner = await readLockPayload(ownerLockPath, true);
+        if (owner?.role !== "gateway" || owner.pid !== servingPid) {
+          throw new Error(
+            `SQLite flip proof Gateway PID ${servingPid} does not own its state lock (owner: ${owner?.pid ?? "none"})`,
+          );
+        }
         await waitForHistoryContains(restartedClient, context.resetSessionKey, "legacy hello");
         const resetPreludeRunId = await sendGatewayUserMessage(
           restartedClient,
@@ -275,8 +283,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
         await requireMockOpenAiRequest(context.mockOpenAiRequestLog);
         await record("after-full-agent-turn");
 
-        // Reuse the restart and later stopped-writer maintenance boundary for
-        // the reset proof instead of launching another Gateway just for it.
         const resetSessionId = await resetSession(restartedClient, context.resetSessionKey);
         await record("after-sessions-reset");
 
@@ -358,7 +364,6 @@ export async function runSqliteSessionsTranscriptsFlipProof(options: RunOptions 
     },
     () => inst.state.restoreEnv(),
     async () => {
-      // Retain the database and logs when an owner cannot confirm release.
       if (context.cleanups.size > 0 || inst.child || !databasesClosed) {
         throw new Error(`SQLite flip resources did not close; retained state at ${inst.stateDir}`);
       }
@@ -617,7 +622,6 @@ function ownProofChild(context: ProofContext, child: ProofChildProcess): () => P
     const timeoutMs = 2_000;
     const deadline = Date.now() + timeoutMs * 2;
     await stopChildProcess(child, timeoutMs);
-    // Direct child exit precedes stdio close; join both within the same stop budget.
     if (!hasClosed) {
       const error = new Error(`child ${String(child.pid)} did not close before stop deadline`);
       const remainingMs = deadline - Date.now();
@@ -629,7 +633,27 @@ function ownProofChild(context: ProofContext, child: ProofChildProcess): () => P
   });
 }
 
-async function seedLegacySessionStore(context: ProofContext): Promise<void> {
+export async function prepareReleaseDoctorMigrationFixture(stateDir: string) {
+  const context = buildProofContext(stateDir);
+  await seedLegacySessionStore(context, { filesOnly: true });
+  return () => {
+    const rows = readSqliteEvidence(context.agentDbPath, SCALE_SESSION_KEYS).trackedEntries;
+    return {
+      failedExpectation:
+        rows.length !== SCALE_SESSION_KEYS.length ||
+        rows.some((row) => row.transcriptEvents < SCALE_EVENTS_PER_SESSION)
+          ? "Doctor did not migrate the seeded sessions and events"
+          : undefined,
+      importedSessions: rows.length,
+      importedEvents: rows.reduce((sum, row) => sum + row.transcriptEvents, 0),
+    };
+  };
+}
+
+async function seedLegacySessionStore(
+  context: ProofContext,
+  options?: { filesOnly: boolean },
+): Promise<void> {
   await fs.mkdir(context.activeSessionsDir, { recursive: true });
   await fs.mkdir(path.join(context.stateDir, "agent"), { recursive: true });
   const now = Date.now();
@@ -723,6 +747,15 @@ async function seedLegacySessionStore(context: ProofContext): Promise<void> {
     type: "event",
     id: "cold-archive",
   });
+  if (options?.filesOnly) {
+    await writeMessageTranscript(
+      activeDir,
+      "sqlite-partial-import",
+      "sqlite-partial-import-1",
+      "already imported",
+    );
+    return;
+  }
   await importProofSession(
     context,
     "agent:main:partial-direct",
@@ -812,7 +845,6 @@ async function importProofSession(
       storePath: context.storePath,
     });
   } finally {
-    // The fixture's writer lease must not outlive its import into child maintenance.
     closeOpenClawAgentDatabaseByPath(context.agentDbPath);
   }
 }
@@ -820,8 +852,6 @@ async function importProofSession(
 async function requireLegacyStartupRefusal(inst: OpenClawTestInstance, context: ProofContext) {
   const legacyStorePath = context.storePath;
   const validStore = await fs.readFile(legacyStorePath);
-  // Startup must leave the refused per-agent index and every transcript intact
-  // so the same source remains available for the next attempt and Doctor repair.
   await fs.writeFile(legacyStorePath, `${validStore.toString("utf8")}\n<<<invalid legacy store>>>`);
   const sources = new Map<string, Buffer>();
   await walkFiles(context.activeSessionsDir, async (filePath) => {
@@ -1307,7 +1337,6 @@ async function runSqliteBusyContentionProof(context: ProofContext) {
     const acquired = Promise.race([
       ready,
       exited.then(({ code, signal }) => {
-        // Output and process exit are unordered; the child records acquisition before sending.
         if (!fsSync.existsSync(readyPath)) {
           throw new Error(
             `SQLite busy child exited before acquiring lock code=${String(
@@ -1378,8 +1407,6 @@ async function runAbruptRestartProof(
     selected: await readRecoverySession(context, activeClient, context.fullTurnSessionKey),
     sibling: await readRecoverySession(context, activeClient, context.deleteSessionKey),
   });
-  // The caller has joined agent.wait and observed both committed messages. This
-  // covers completed-turn durability, not an interrupted transaction or active run.
   const before = await snapshot(client);
   await disconnect();
   const forcedExit = await forceGatewayExit(inst, context.signal);
@@ -1402,8 +1429,6 @@ async function runAbruptRestartProof(
       "user",
       appendText,
     );
-    // The provider repeats its assistant text. Counts and identities distinguish
-    // the newly committed answer from the one observed before the process died.
     const afterAppend = await pollUntil(
       () => snapshot(restarted.client),
       (current) =>
@@ -1426,7 +1451,6 @@ async function forceGatewayExit(instance: OpenClawTestInstance, abortSignal?: Ab
     throw new Error("Gateway already exited before the abrupt-restart proof");
   }
   const abort = new AbortController();
-  // Register both observers before signaling: exit can precede stdio closure.
   const observed = Promise.all([
     once(child, "exit", { signal: abort.signal }),
     once(child, "close", { signal: abort.signal }),
@@ -1445,8 +1469,6 @@ async function forceGatewayExit(instance: OpenClawTestInstance, abortSignal?: Ab
     ) {
       throw new Error(`Gateway did not exit forcibly: ${JSON.stringify({ code, signal })}`);
     }
-    // Root exit and output closure do not certify descendants. Join the fixture's
-    // exact custody owner after proving SIGKILL, before admitting another Gateway.
     await instance.stopGateway();
     return {
       code,
@@ -1568,7 +1590,6 @@ async function runConcurrentMultiClientLifecycle(
       const resetPromise = resetSession(lifecycleClient, context.concurrentResetSessionKey);
 
       const requests = [sendPromise, historyPromise, resetPromise] as const;
-      // A first rejection must not release other requests still using the primary client.
       const joinRequests = ownProofCleanup(context, async () => {
         await Promise.allSettled(requests);
       });
@@ -1634,7 +1655,16 @@ async function runConcurrentMultiClientLifecycle(
         .catch(acceptSupersededHistoryRead);
       const deleteRequests = [
         deleteHistoryPromise,
-        deleteSession(primaryClient, context.concurrentDeleteSessionKey),
+        deleteAfterLifecycleRace({
+          key: context.concurrentDeleteSessionKey,
+          remove: () =>
+            primaryClient.request("sessions.delete", {
+              key: context.concurrentDeleteSessionKey,
+              deleteTranscript: true,
+              expectedSessionId: "sqlite-concurrent-delete",
+            }),
+          settle: () => waitForAgentRunSettled(historyClient, deleteRunId),
+        }),
       ];
       const joinDeleteRequests = ownProofCleanup(context, async () => {
         await Promise.allSettled(deleteRequests);
@@ -1654,20 +1684,6 @@ async function runConcurrentMultiClientLifecycle(
       }
     }, disconnectLifecycleClient);
   }, disconnectHistoryClient);
-}
-
-function acceptSupersededHistoryRead(error: unknown): void {
-  if (
-    isGatewayProtocolResponseError(error) &&
-    error.code === "UNAVAILABLE" &&
-    error.retryable &&
-    error.message === "session changed while reading history; reload the conversation" &&
-    asRecord(error.details)?.method === "chat.history" &&
-    error.responsePayload === undefined
-  ) {
-    return;
-  }
-  throw error;
 }
 
 async function resetSession(client: GatewayClient, key: string): Promise<string> {
@@ -1723,8 +1739,6 @@ async function waitForAgentRunSettled(client: GatewayClient, runId: string): Pro
   if (result.status === "ok") {
     return;
   }
-  // Deletion can settle with its action or the runtime's terminal abort error.
-  // A wait deadline has no endedAt and must still fail this proof.
   const terminalLifecycleStatus = result.status === "timeout" || result.status === "error";
   if (
     terminalLifecycleStatus &&
@@ -2051,7 +2065,7 @@ async function walkFiles(root: string, visit: (filePath: string) => Promise<void
 async function inventoryFile(filePath: string, relativeRoot: string) {
   const stat = await fs.stat(filePath);
   const text = await Promise.resolve()
-    .then(() => readSessionArchiveContentSync(filePath))
+    .then(() => readSessionArchiveText(filePath))
     .catch(() => undefined);
   const archive = parseArchiveArtifactName(path.basename(filePath));
   const jsonl = text !== undefined ? summarizeJsonl(text) : undefined;
@@ -2142,7 +2156,7 @@ function readSqliteEvidence(dbPath: string, trackedSessionKeys: readonly string[
         db,
         "SELECT COUNT(*) AS count FROM trajectory_runtime_events",
       ),
-      trackedEntries: readTrackedEntries(db, trackedSessionKeys),
+      trackedEntries: readTrackedEntries(db, dbPath, trackedSessionKeys),
       transcriptEvents: scalarNumber(db, "SELECT COUNT(*) AS count FROM transcript_events"),
     }),
   );
@@ -2160,7 +2174,11 @@ function withReadOnlyDatabase<T>(dbPath: string, fallback: T, read: (db: Databas
   }
 }
 
-function readTrackedEntries(db: DatabaseSync, trackedSessionKeys: readonly string[]) {
+function readTrackedEntries(
+  db: DatabaseSync,
+  dbPath: string,
+  trackedSessionKeys: readonly string[],
+) {
   const rows = db
     .prepare(
       `SELECT session_key AS sessionKey, current_session_id AS sessionId, entry_json AS entryJson
@@ -2186,11 +2204,13 @@ function readTrackedEntries(db: DatabaseSync, trackedSessionKeys: readonly strin
       } = {
         sessionId,
         sessionKey: typeof row.sessionKey === "string" ? row.sessionKey : "",
-        trajectoryEvents: scalarNumber(
-          db,
-          "SELECT COUNT(*) AS count FROM trajectory_runtime_events WHERE session_id = ?",
-          [sessionId],
-        ),
+        trajectoryEvents:
+          readTrajectoryLogRows(dbPath, { sessionId, storePath: dbPath })?.length ??
+          scalarNumber(
+            db,
+            "SELECT COUNT(*) AS count FROM trajectory_runtime_events WHERE session_id = ?",
+            [sessionId],
+          ),
         transcriptEvents: scalarNumber(
           db,
           "SELECT COUNT(*) AS count FROM transcript_events WHERE session_id = ?",
@@ -2278,8 +2298,6 @@ function validateCheckpointInvariants(
     });
   }
   if (checkpoint.label === "after-sessions-reset") {
-    // Retained history: reset rotates the live session id but keeps the old
-    // generation's SQLite rows searchable; no reset archive is produced.
     if (findArchiveArtifact(checkpoint, { reason: "reset", sessionId: context.legacySessionId })) {
       failures.push(`${checkpoint.label}: unexpected reset transcript archive`);
     }
@@ -2318,9 +2336,6 @@ function validateCheckpointInvariants(
       sessionId: "sqlite-shared-session",
     });
     if (!deletedArchive) {
-      // Both legacy files claim one session id, so the importer preserves the
-      // ambiguous sources as artifacts instead of materializing duplicate rows.
-      // Final deletion must not synthesize a second archive from empty SQLite state.
       for (const sourceName of ["sqlite-shared-a.jsonl", "sqlite-shared-b.jsonl"]) {
         requireArchiveText(checkpoint, failures, {
           description: `retained shared import source ${sourceName}`,
@@ -2381,7 +2396,6 @@ function findArchiveArtifact(
   );
 }
 
-// Large events are stored compressed (`event_zstd`) with a NULL `event_json`.
 function parseJsonObject(text: string | null | undefined): Record<string, unknown> | undefined {
   if (typeof text !== "string") {
     return undefined;

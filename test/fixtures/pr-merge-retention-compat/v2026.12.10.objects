@@ -1,0 +1,123 @@
+@@ blob 09125e0749778dafcd39d2b42c3a1e9b2b4a6afb
+{"version":2,"repo":{"id":"R_kgDOQb6kRw","nameWithOwner":"fixture/repo","url":"https://github.com/fixture/repo"},"pr":123,"prId":"fixture-pr","base":"main","head":"173fba612881983e50e3b831c5fcc529c5bc4af3","localHead":"173fba612881983e50e3b831c5fcc529c5bc4af3","main":"2458c9343be5e6ef8f06d258fb2d603dfcb016eb","method":"squash","route":"immediate","attempt":"9b2ab859-26eb-46b8-ad42-93a0223317c5","phase":"merged","accepted":true,"landed":"d93724e5151c64991b1f4f31849b30cdff65cfc5","retention":{"remote":{"repository":{"id":222,"nameWithOwner":"fork/repo","url":"https://github.com/fork/repo"},"ref":"refs/heads/topic","head":"173fba612881983e50e3b831c5fcc529c5bc4af3","protection":{"kind":"auto-delete-disabled"}},"localRefs":{"pr-123":"173fba612881983e50e3b831c5fcc529c5bc4af3","pr-123-prep":"173fba612881983e50e3b831c5fcc529c5bc4af3","temp/pr-123":null},"nativeHead":"173fba612881983e50e3b831c5fcc529c5bc4af3","nativeTree":"5922464476038f98e0c5c9db7aa7667779935e33","nativeIdentity":"47:187498623","binding":{"ref":"refs/openclaw/pr-workflow-bindings/123","oid":"4f37f3b415f6eed5007ab380cf961edf3865bca7"}},"previous":"ed70ba06d6e04bff5bc6478cb519271d3cef2517"}
+@@ commit 173fba612881983e50e3b831c5fcc529c5bc4af3
+tree 5922464476038f98e0c5c9db7aa7667779935e33
+parent 2458c9343be5e6ef8f06d258fb2d603dfcb016eb
+author Merge Fixture <fixture@example.invalid> 1797184886 +0000
+committer Merge Fixture <fixture@example.invalid> 1797184886 +0000
+
+Fixture commit
+@@ commit 18c9bf28063dc9c21c3f98b9eb9c936056ef4db9
+tree dbcaccf690cf5466c87f3b64cc58c44c31a2b54c
+parent 173fba612881983e50e3b831c5fcc529c5bc4af3
+parent 2458c9343be5e6ef8f06d258fb2d603dfcb016eb
+parent 4f37f3b415f6eed5007ab380cf961edf3865bca7
+parent d93724e5151c64991b1f4f31849b30cdff65cfc5
+parent ed70ba06d6e04bff5bc6478cb519271d3cef2517
+author Merge Fixture <fixture@example.invalid> 1797184893 +0000
+committer Merge Fixture <fixture@example.invalid> 1797184893 +0000
+
+Native PR merge outcome
+@@ tree 1ab43a25646d2715569d37a46ecd7072b31d2097
+100644 blob 46536f2549baf59e6f0bd5bf2a479907e334d99c	outcome.json
+@@ tree 225b9552f8e5942adc0b66f1dcf2b677d2eeff85
+100644 blob e1bc932c220cd4f1c71cadc17ea832f5de4bfc79	outcome.json
+@@ commit 2458c9343be5e6ef8f06d258fb2d603dfcb016eb
+tree cde8f27b9536240263880e840a9073434ac87710
+author Merge Fixture <fixture@example.invalid> 1797184886 +0000
+committer Merge Fixture <fixture@example.invalid> 1797184886 +0000
+
+Fixture commit
+@@ tree 280a9ff88f9a3eda8671369b11908072ce31a5a1
+100644 blob 8786fcbb226aaddf01c9bca9623d476e3c591a9d	binding.json
+@@ blob 46536f2549baf59e6f0bd5bf2a479907e334d99c
+{"version":2,"repo":{"id":"R_kgDOQb6kRw","nameWithOwner":"fixture/repo","url":"https://github.com/fixture/repo"},"pr":123,"prId":"fixture-pr","base":"main","head":"173fba612881983e50e3b831c5fcc529c5bc4af3","localHead":"173fba612881983e50e3b831c5fcc529c5bc4af3","main":"2458c9343be5e6ef8f06d258fb2d603dfcb016eb","method":"squash","route":"immediate","attempt":"9b2ab859-26eb-46b8-ad42-93a0223317c5","phase":"intent","accepted":false,"landed":null,"retention":{"remote":{"repository":{"id":222,"nameWithOwner":"fork/repo","url":"https://github.com/fork/repo"},"ref":"refs/heads/topic","head":"173fba612881983e50e3b831c5fcc529c5bc4af3","protection":{"kind":"auto-delete-disabled"}},"localRefs":{"pr-123":"173fba612881983e50e3b831c5fcc529c5bc4af3","pr-123-prep":"173fba612881983e50e3b831c5fcc529c5bc4af3","temp/pr-123":null},"nativeHead":"173fba612881983e50e3b831c5fcc529c5bc4af3","nativeTree":"5922464476038f98e0c5c9db7aa7667779935e33","nativeIdentity":"47:187498623","binding":{"ref":"refs/openclaw/pr-workflow-bindings/123","oid":"4f37f3b415f6eed5007ab380cf961edf3865bca7"}},"previous":null}
+@@ commit 4f37f3b415f6eed5007ab380cf961edf3865bca7
+tree 280a9ff88f9a3eda8671369b11908072ce31a5a1
+parent 2458c9343be5e6ef8f06d258fb2d603dfcb016eb
+author Merge Fixture <fixture@example.invalid> 1797184890 +0000
+committer Merge Fixture <fixture@example.invalid> 1797184890 +0000
+
+Native PR workflow binding
+@@ tree 5922464476038f98e0c5c9db7aa7667779935e33
+040000 tree 7c2058eb907ff391ea8849d003a01726dc54c6ee	.github
+100644 blob 60c2ded068159871ffa082dcdc75f6da64bda365	cli-invocation.mjs
+100644 blob 705e80263b76cb592fd9525c49ed033411fe857d	cli-parent-lifetime.mjs
+100644 blob f603854ceb09726c00f1d7ad8334a5c0393801fb	cli-root-options.mjs
+040000 tree 5d878e6d640a6cec18e534830826fcbd572f125b	config
+100644 blob c1a34c646ebc30960d0745e636b0a5efe7e74414	gateway-prewarm.mjs
+100644 blob 3aeead91ec1c46343da9f910054924bce903f4a5	gateway-run-argv.mjs
+100644 blob a32e10ae05f99f7b01cf8ab46ef7097bb4cd5987	gateway-shutdown-budget.mjs
+100644 blob ee596ec502007622c1a1c969a194facb0474e53c	node-compile-cache.mjs
+100644 blob 33ec7906fcc49cf3040160a8f321f735c0d7b1d1	node-runtime-env.mjs
+100644 blob 01a45d92ee6a0fc3c8dc293fd11d553efe03cc67	node-sqlite-capabilities.mjs
+100644 blob 92b0fbb134650f5e1a8c36a2048c40a33e345ae0	node-sqlite.mjs
+100644 blob 195c11152038d65fc435fc4971ea145c70e498c2	node-version.mjs
+100644 blob 294186e497a23bf3fbfde12aacc7f720f668fe9a	owner.txt
+100644 blob 88a744ec9d229a0d1ad34dfd95c771518ce9886d	package.json
+040000 tree 42050ead37b8046f1a6c29f6e7b135489220bbf2	packages
+100644 blob b395b508c7dc80c08fe3ada072785449eeba9d06	runtime-process-bootstrap.generated.mjs
+100644 blob f0662433638a6da7c2805e12eff53741d203297c	runtime-process-scripts.generated.mjs
+040000 tree 0cf10d8624397d4255c48ceb2bbe3d49d16f6d60	scripts
+100644 blob 2bf5ad0447d3370461c6f32a0a5bc8a3177376aa	sibling.txt
+040000 tree 57de33cdf9ed3361577bea354d324fd03bdf5820	src
+100644 blob c380a1803d40ec168caa88478c47f239aff59afa	standalone-runtime-profile.mjs
+040000 tree 873bbdf0bc448998d686a946282b5a7cb1b88f70	test
+100644 blob ca6cbf0f6691803d8c7755bc1325ed1e0bd1ec5e	tsconfig.json
+100644 blob f661a0c2f2bb1effca0c74e0fd00c46b85b83ab8	worker-heap-flag.mjs
+@@ commit 90b692a10d676fc7e4f234d0c351fb3e88759e2a
+tree 1ab43a25646d2715569d37a46ecd7072b31d2097
+parent 173fba612881983e50e3b831c5fcc529c5bc4af3
+parent 2458c9343be5e6ef8f06d258fb2d603dfcb016eb
+parent 4f37f3b415f6eed5007ab380cf961edf3865bca7
+author Merge Fixture <fixture@example.invalid> 1797184892 +0000
+committer Merge Fixture <fixture@example.invalid> 1797184892 +0000
+
+Native PR merge outcome
+@@ tree cde8f27b9536240263880e840a9073434ac87710
+040000 tree 7c2058eb907ff391ea8849d003a01726dc54c6ee	.github
+100644 blob 60c2ded068159871ffa082dcdc75f6da64bda365	cli-invocation.mjs
+100644 blob 705e80263b76cb592fd9525c49ed033411fe857d	cli-parent-lifetime.mjs
+100644 blob f603854ceb09726c00f1d7ad8334a5c0393801fb	cli-root-options.mjs
+040000 tree 5d878e6d640a6cec18e534830826fcbd572f125b	config
+100644 blob c1a34c646ebc30960d0745e636b0a5efe7e74414	gateway-prewarm.mjs
+100644 blob 3aeead91ec1c46343da9f910054924bce903f4a5	gateway-run-argv.mjs
+100644 blob a32e10ae05f99f7b01cf8ab46ef7097bb4cd5987	gateway-shutdown-budget.mjs
+100644 blob ee596ec502007622c1a1c969a194facb0474e53c	node-compile-cache.mjs
+100644 blob 33ec7906fcc49cf3040160a8f321f735c0d7b1d1	node-runtime-env.mjs
+100644 blob 01a45d92ee6a0fc3c8dc293fd11d553efe03cc67	node-sqlite-capabilities.mjs
+100644 blob 92b0fbb134650f5e1a8c36a2048c40a33e345ae0	node-sqlite.mjs
+100644 blob 195c11152038d65fc435fc4971ea145c70e498c2	node-version.mjs
+100644 blob 90be1f3056c4f471f977a28497b8d4b392c55a02	owner.txt
+100644 blob 88a744ec9d229a0d1ad34dfd95c771518ce9886d	package.json
+040000 tree 42050ead37b8046f1a6c29f6e7b135489220bbf2	packages
+100644 blob b395b508c7dc80c08fe3ada072785449eeba9d06	runtime-process-bootstrap.generated.mjs
+100644 blob f0662433638a6da7c2805e12eff53741d203297c	runtime-process-scripts.generated.mjs
+040000 tree 0cf10d8624397d4255c48ceb2bbe3d49d16f6d60	scripts
+100644 blob 2bf5ad0447d3370461c6f32a0a5bc8a3177376aa	sibling.txt
+040000 tree 57de33cdf9ed3361577bea354d324fd03bdf5820	src
+100644 blob c380a1803d40ec168caa88478c47f239aff59afa	standalone-runtime-profile.mjs
+040000 tree 873bbdf0bc448998d686a946282b5a7cb1b88f70	test
+100644 blob ca6cbf0f6691803d8c7755bc1325ed1e0bd1ec5e	tsconfig.json
+100644 blob f661a0c2f2bb1effca0c74e0fd00c46b85b83ab8	worker-heap-flag.mjs
+@@ commit d93724e5151c64991b1f4f31849b30cdff65cfc5
+tree 5922464476038f98e0c5c9db7aa7667779935e33
+parent 2458c9343be5e6ef8f06d258fb2d603dfcb016eb
+author Merge Fixture <fixture@example.invalid> 1797184892 +0000
+committer Merge Fixture <fixture@example.invalid> 1797184892 +0000
+
+Landed
+@@ tree dbcaccf690cf5466c87f3b64cc58c44c31a2b54c
+100644 blob 09125e0749778dafcd39d2b42c3a1e9b2b4a6afb	outcome.json
+@@ blob e1bc932c220cd4f1c71cadc17ea832f5de4bfc79
+{"version":2,"repo":{"id":"R_kgDOQb6kRw","nameWithOwner":"fixture/repo","url":"https://github.com/fixture/repo"},"pr":123,"prId":"fixture-pr","base":"main","head":"173fba612881983e50e3b831c5fcc529c5bc4af3","localHead":"173fba612881983e50e3b831c5fcc529c5bc4af3","main":"2458c9343be5e6ef8f06d258fb2d603dfcb016eb","method":"squash","route":"immediate","attempt":"9b2ab859-26eb-46b8-ad42-93a0223317c5","phase":"intent","accepted":true,"landed":null,"retention":{"remote":{"repository":{"id":222,"nameWithOwner":"fork/repo","url":"https://github.com/fork/repo"},"ref":"refs/heads/topic","head":"173fba612881983e50e3b831c5fcc529c5bc4af3","protection":{"kind":"auto-delete-disabled"}},"localRefs":{"pr-123":"173fba612881983e50e3b831c5fcc529c5bc4af3","pr-123-prep":"173fba612881983e50e3b831c5fcc529c5bc4af3","temp/pr-123":null},"nativeHead":"173fba612881983e50e3b831c5fcc529c5bc4af3","nativeTree":"5922464476038f98e0c5c9db7aa7667779935e33","nativeIdentity":"47:187498623","binding":{"ref":"refs/openclaw/pr-workflow-bindings/123","oid":"4f37f3b415f6eed5007ab380cf961edf3865bca7"}},"previous":"90b692a10d676fc7e4f234d0c351fb3e88759e2a"}
+@@ commit ed70ba06d6e04bff5bc6478cb519271d3cef2517
+tree 225b9552f8e5942adc0b66f1dcf2b677d2eeff85
+parent 173fba612881983e50e3b831c5fcc529c5bc4af3
+parent 2458c9343be5e6ef8f06d258fb2d603dfcb016eb
+parent 4f37f3b415f6eed5007ab380cf961edf3865bca7
+parent 90b692a10d676fc7e4f234d0c351fb3e88759e2a
+author Merge Fixture <fixture@example.invalid> 1797184892 +0000
+committer Merge Fixture <fixture@example.invalid> 1797184892 +0000
+
+Native PR merge outcome

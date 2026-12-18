@@ -15,7 +15,7 @@ scenario:
     - The runtime injects the visible-answer continuation instruction after the reasoning-only turn.
     - The final visible reply contains the exact recovery marker.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/qa-lab/src/providers/mock-openai/server.ts
     - src/agents/embedded-agent-runner/run/incomplete-turn-resolution.ts
@@ -29,7 +29,7 @@ scenario:
       promptSnippet: Reasoning-only continuation QA check
       prompt: "Reasoning-only continuation QA check: read QA_KICKOFF_TASK.md, then answer with exactly REASONING-RECOVERED-OK."
       expectedReply: REASONING-RECOVERED-OK
-      retryNeedle: recorded reasoning but did not produce a user-visible answer
+      retryNeedle: Continue from the current conversation and answer the user's request now
 
 flow:
   steps:

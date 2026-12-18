@@ -1,4 +1,3 @@
-/** Prepared under the original Doctor source claim before worker dispatch. */
 export type PreparedLegacyMcpOAuthImport = {
   sourceKey: string;
   sourcePath: string;

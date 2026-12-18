@@ -1,4 +1,3 @@
-/** One-run rollback for agent-selected session models. */
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import {
   appendTranscriptMessage,
@@ -13,6 +12,7 @@ import {
 import { readSessionEntryInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import {
   createAgentPatchedSessionModelFallback,
+  promoteValidatedModelFallback,
   type AgentPatchedSessionModelFallback,
 } from "../config/sessions/session-model-fallback.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -24,9 +24,6 @@ import { resolveSessionModelRef } from "./session-model-ref.js";
 
 const log = createSubsystemLogger("agents/model-patch");
 
-// Revert only when the chosen model is definitively unusable. Transient
-// provider states (rate_limit/overloaded/timeout/server_error) hit working
-// models too; reverting on them would undo a valid choice.
 const REVERT_REASONS = new Set<FailoverReason>([
   "auth",
   "auth_permanent",
@@ -81,12 +78,14 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
           lifecycleRevision: entry.lifecycleRevision,
         };
         const current = resolveSessionModelRef(params.cfg, entry, params.agentId);
-        validatedFallback = createAgentPatchedSessionModelFallback({
-          model: current.model,
-          provider: current.provider,
-          entry,
-          ts: markerTs,
-        });
+        validatedFallback =
+          current &&
+          createAgentPatchedSessionModelFallback({
+            model: current.model,
+            provider: current.provider,
+            entry,
+            ts: markerTs,
+          });
       }
     } catch (error) {
       rethrowIncognitoSessionError(error);
@@ -100,7 +99,6 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
   let failure: { error?: unknown; reason?: FailoverReason } = {};
   let reconciled = false;
   const captureFailure = (error: unknown, reason?: string) => {
-    // Only the patch captured when this guard was created can be reconciled.
     if (markerTs === undefined) {
       return false;
     }
@@ -163,11 +161,7 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
                 expectedMarkerTs > (marker.lastValidatedPatchTs ?? -1)
               ) {
                 return {
-                  modelFallback: {
-                    ...validatedFallback,
-                    ts: marker.ts,
-                    lastValidatedPatchTs: expectedMarkerTs,
-                  },
+                  modelFallback: promoteValidatedModelFallback(validatedFallback, marker),
                 };
               }
               return null;
@@ -177,7 +171,7 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
               return { modelFallback: undefined };
             }
             const failed = resolveSessionModelRef(cfg, entry, agentId);
-            note = `System note: model ${failed.provider}/${failed.model} failed; reverted to ${marker.prevProvider}/${marker.prevModel}.`;
+            note = `System note: model ${failed ? `${failed.provider}/${failed.model}` : "selection"} failed; reverted to ${marker.prevProvider}/${marker.prevModel}.`;
             return {
               model: marker.prevModel,
               modelProvider: marker.prevProvider,
@@ -192,6 +186,9 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
               authProfileOverrideCompactionCount: marker.prevAuthProfileOverrideCompactionCount,
               contextWindow: marker.prevContextWindow,
               thinkingLevel: marker.prevThinkingLevel,
+              ...(marker.prevFastMode !== undefined
+                ? { fastMode: marker.prevFastMode ?? undefined }
+                : {}),
               modelFallback: undefined,
               liveModelSwitchPending: undefined,
             };
@@ -220,9 +217,7 @@ export async function createAgentPatchedSessionModelRunGuard(params: {
                 },
               },
             );
-          } catch {
-            // Rollback is authoritative; transcript note is best effort.
-          }
+          } catch {}
         }
       };
       if (source) {

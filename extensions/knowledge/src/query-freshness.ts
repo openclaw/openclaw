@@ -10,7 +10,6 @@ export const QueryFreshness = Type.Object(
   { additionalProperties: false },
 );
 
-/** Distinguish query execution from reusable scan and index observations. */
 export function queryFreshness(scannedAt: string, indexedAt?: string) {
   return { queriedAt: new Date().toISOString(), scannedAt, ...(indexedAt ? { indexedAt } : {}) };
 }

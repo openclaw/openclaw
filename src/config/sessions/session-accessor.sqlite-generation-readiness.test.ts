@@ -15,7 +15,7 @@ import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { replaceSessionEntrySync } from "./session-accessor.sqlite-entry.js";
 import { applySessionEntryExactReplacements } from "./session-accessor.sqlite-replacement-projection.js";
-import { prepareSessionGenerationFacts } from "./session-delivery-generation.js";
+import { prepareLeaseFacts } from "./session-delivery-generation.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "./session-entry-current-check.js";
 import { test as it } from "./session-entry-fixture.test-support.js";
 
@@ -162,7 +162,7 @@ it.for(["permissionMode", "toolOverrides", "lifecycleRunId"] as const)(
       permissionMode: "full" as const,
       toolOverrides: { webSearch: true },
     });
-    const generation = await prepareSessionGenerationFacts({ ...scope, ...original });
+    const generation = await prepareLeaseFacts({ ...scope, ...original });
     const initialSettings = generation.readSessionSettings();
     const settings = {
       permissionMode:
@@ -174,7 +174,6 @@ it.for(["permissionMode", "toolOverrides", "lifecycleRunId"] as const)(
     const write = replace(scope, { ...original, ...settings, lifecycleRunId: "completion-wake" });
     try {
       await held.wait(write, "policy write did not commit");
-      // Exec wakes check identity and settings synchronously after tool-preparation awaits.
       generation.assertCurrent();
       if (setting === "lifecycleRunId") {
         expect(generation.readSessionSettings()).toMatchObject(settings);
@@ -202,8 +201,8 @@ it.for(["metadata", "replacement"] as const)(
   "joins admitted %s publication before checking the retained session generation",
   async (kind, { signal, state: _state }) => {
     const { scope, original } = seedSession("generation-readiness", { chatType: "direct" });
-    const generation = await prepareSessionGenerationFacts({ ...scope, ...original });
-    const releasedGeneration = await prepareSessionGenerationFacts({ ...scope, ...original });
+    const generation = await prepareLeaseFacts({ ...scope, ...original });
+    const releasedGeneration = await prepareLeaseFacts({ ...scope, ...original });
     const grant = await memoryGrant(scope, original, true);
     const { health, provider } = memoryProvider(scope, grant.audience);
     const writes: Promise<unknown>[] = [];
@@ -223,8 +222,6 @@ it.for(["metadata", "replacement"] as const)(
         const write = replaceLabel(`metadata-${round}`);
         writes.push(write);
         await held.wait(write, "replacement did not reach publication");
-        // Synchronous reads stay available for an identity-preserving publication; a
-        // replacement fences them. Prepared reads still join either publication.
         if (kind === "metadata") {
           generation.assertCurrent();
           assertMemoryAudienceCurrent(grant.audience);
@@ -285,7 +282,6 @@ it.for(["metadata", "replacement"] as const)(
       }
       delivery.afterResult = undefined;
       if (kind === "metadata") {
-        // A queued successor has not published an admission and cannot make its owner wait.
         let successor: Promise<unknown> | undefined;
         await runOpenClawAgentWriteAdmission(
           { agentId: scope.agentId, path: scope.storePath },
@@ -329,12 +325,10 @@ it.for(["metadata", "reset"] as const)(
       spawnedBySenderIsOwner: true,
       parentSessionLifecycleRevision: parent.lifecycleRevision,
     });
-    // The child's audience is minted through the real lineage walk and leases its parent.
     const grant = await memoryGrant(childScope, child, false);
     const { health, provider } = memoryProvider(childScope, grant.audience);
     const held = holdPublication(signal);
     const { release } = held;
-    // Hold the parent publication mid-flight; a reset keeps the session id but changes its revision.
     const reset = replace(parentScope, {
       ...parent,
       label: "parent-metadata",
@@ -343,7 +337,6 @@ it.for(["metadata", "reset"] as const)(
     });
     try {
       await held.wait(reset, "parent reset did not reach publication");
-      // The child audience waits on its parent's admitted publication instead of failing.
       const waiting = prepareMemoryAudienceRead(grant.audience)?.then(
         () => "current",
         (error: unknown) => error,

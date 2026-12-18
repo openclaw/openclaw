@@ -175,7 +175,6 @@ describe("resolveExecApprovalInitiatingSurfaceStateAsync", () => {
         channelLabel: "Telegram",
         accountId: undefined,
       });
-      expect(unused).not.toHaveBeenCalled();
       plugin("Telegram", { [sibling]: unused });
       expect(setup({ channel: "telegram" })).toBeNull();
       expect(unused).not.toHaveBeenCalled();

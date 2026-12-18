@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import type { ApprovalChannelReviewer } from "../../packages/gateway-protocol/src/index.js";
-import { isConfiguredCommandOwner } from "../auto-reply/command-auth.js";
+import { prepareCommandOwnerAuthority } from "../auto-reply/command-owner-facts.js";
 import {
   getLoadedChannelPlugin,
   resolveChannelApprovalCapability,
@@ -15,10 +15,10 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { canChannelEnforcePluginReviewerPolicy } from "../infra/approval-channel-policy-support.js";
 import {
   doesApprovalRequestSelectChannelAccountFromDelivery,
-  type ApprovalRequestSessionDelivery,
   type ApprovalRequestLike,
+  type ApprovalRequestSessionDelivery,
 } from "../infra/approval-request-account-binding.js";
-import { isPluginApprovalRequest, type ChannelApprovalKind } from "../infra/approval-types.js";
+import { isApprovalRequestKind, type ChannelApprovalKind } from "../infra/approval-types.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 
 type PreparedApprovalChannelCustody = {
@@ -61,20 +61,41 @@ export function prepareApprovalChannelCustody(params: {
   const authorizeActorAction =
     capability?.authorizeActorActionAsync ?? capability?.authorizeActorAction;
   const configCurrent = () =>
-    (!params.getCfg || params.getCfg() === params.cfg) &&
-    getLoadedChannelPlugin(channel) === plugin;
-  if (!authorizeActorAction) {
-    if (
-      params.approvalKind !== "system-agent" ||
-      !isConfiguredCommandOwner(params.cfg, { channel, accountId, senderId })
-    ) {
-      return null;
-    }
+    !authorizeActorAction ||
+    ((!params.getCfg || params.getCfg() === params.cfg) &&
+      getLoadedChannelPlugin(channel) === plugin);
+  if (!authorizeActorAction && params.approvalKind === "system-agent") {
+    const admitted = new Map<ApprovalRequestLike, boolean>();
+    let active = true;
     return {
       resolverId: `${channel}:${accountId}`,
-      authorizes: async () => configCurrent(),
-      isCurrent: configCurrent,
-      [Symbol.dispose]() {},
+      async authorizes(request) {
+        if (!active) {
+          return false;
+        }
+        const existing = admitted.get(request);
+        if (existing !== undefined) {
+          return existing;
+        }
+        params.assertCurrent?.();
+        const owner = await prepareCommandOwnerAuthority(params.cfg, {
+          channel,
+          accountId,
+          senderId,
+        });
+        params.assertCurrent?.();
+        const authorized =
+          active && Boolean(owner.source) && owner.isCurrent(params.cfg) && !owner.signal?.aborted;
+        admitted.set(request, authorized);
+        return authorized;
+      },
+      isCurrent(request) {
+        return active && admitted.get(request) === true;
+      },
+      [Symbol.dispose]() {
+        active = false;
+        admitted.clear();
+      },
     };
   }
   if (!plugin || !plugin.config.listAccountIds(params.cfg).includes(accountId)) {
@@ -103,6 +124,9 @@ export function prepareApprovalChannelCustody(params: {
         return active && configCurrent() && existing.authorized && existing.isCurrent();
       }
       assertCurrent();
+      if (!isApprovalRequestKind(request, params.approvalKind)) {
+        return false;
+      }
       const sessionKey = request.request.sessionKey?.trim() ?? "";
       const agentId =
         parseAgentSessionKey(sessionKey)?.agentId ?? request.request.agentId ?? "main";
@@ -154,31 +178,36 @@ export function prepareApprovalChannelCustody(params: {
             }
           });
         }
-        const pluginRequest =
-          params.approvalKind === "plugin" && isPluginApprovalRequest(request)
-            ? request
-            : undefined;
         const accountIds = plugin.config.listAccountIds(params.cfg);
-        const eligibleAccountIds =
-          params.approvalKind === "plugin" && !pluginRequest
-            ? []
-            : (
-                await Promise.all(
-                  accountIds.map(async (candidateAccountId) => {
-                    const result = await authorizeActorAction({
-                      cfg: params.cfg,
-                      accountId: candidateAccountId,
-                      senderId,
-                      action: "approve",
-                      approvalKind: params.approvalKind,
-                      ...(pluginRequest ? { request: pluginRequest } : {}),
-                      sessionDelivery: delivery,
-                    });
-                    return result.authorized ? candidateAccountId : undefined;
-                  }),
-                )
-              ).filter((value): value is string => value !== undefined);
+        const eligibleAccountIds = (
+          await Promise.all(
+            accountIds.map(async (candidateAccountId) => {
+              if (!authorizeActorAction) {
+                const owner = await prepareCommandOwnerAuthority(params.cfg, {
+                  channel,
+                  accountId: candidateAccountId,
+                  senderId,
+                });
+                return owner.source && owner.isCurrent(params.cfg) && !owner.signal?.aborted
+                  ? candidateAccountId
+                  : undefined;
+              }
+              const result = await authorizeActorAction({
+                cfg: params.cfg,
+                accountId: candidateAccountId,
+                senderId,
+                action: "approve",
+                approvalKind: params.approvalKind,
+                request,
+                conversationId: params.reviewer.conversationId,
+                sessionDelivery: delivery,
+              });
+              return result.authorized ? candidateAccountId : undefined;
+            }),
+          )
+        ).filter((value): value is string => value !== undefined);
         assertCurrent();
+        // The Gateway commit guard owns request authority. Retain only delivery integrity here.
         const authorized =
           eligibleAccountIds.includes(accountId) &&
           doesApprovalRequestSelectChannelAccountFromDelivery(

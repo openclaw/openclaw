@@ -39,7 +39,6 @@ it("retains an unjoined CLI failure and closed admission after external completi
     await expect(instance.cleanup()).rejects.toBe(error);
     expect(mocks.runManagedCommand).toHaveBeenCalledOnce();
   } finally {
-    // The injected owner never spawned a process; only the test's isolated filesystem exists.
     await instance.state.cleanup();
     mocks.runManagedCommand.mockReset();
   }
@@ -82,7 +81,6 @@ it.skipIf(process.platform === "win32")(
       expect(listener.listening).toBe(true);
       expect(listener.address()).toMatchObject({ address: "127.0.0.1", port: instance.port });
     } finally {
-      // The injected construction never launches a process; retire its listener and isolated state.
       await runQaGatewayFixture(
         async () => {},
         () =>

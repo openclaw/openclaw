@@ -1,0 +1,226 @@
+import {
+  bytesToHex,
+  isIrohEndpointKey,
+  randomBytes,
+  signStatement,
+  type AuthorityEvent,
+  type AuthorityState,
+  type Channel,
+  type IrohEndpointKey,
+  type SignedStatement,
+  type StatementSigner,
+} from "../../../packages/openclaw-id-protocol/src/index.js";
+import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
+import type { StoredClaw } from "./claw-store.js";
+
+export type UnlinkPreview = {
+  claw_id: string;
+  hostname: string;
+  people: number;
+  devices: number;
+  ownerDevices: number;
+  memberDevices: number;
+  nodes: number;
+};
+
+type PendingUnlink = NonNullable<StoredClaw["pending_unlinks"]>[number];
+
+const refusal = (code: string, detail: string): AuthorityRefusal => ({ ok: false, code, detail });
+
+type LinkedRecord = StoredClaw & {
+  authority: AuthorityState;
+  binding: NonNullable<StoredClaw["binding"]>;
+  hostname: string;
+};
+
+function linkedRecord(record: StoredClaw | undefined): LinkedRecord | AuthorityRefusal {
+  if (!record?.authority || !record.binding || !record.hostname) {
+    return refusal("not_linked", "this claw is not linked");
+  }
+  const bindingSeq = record.binding.body.binding_seq;
+  if (
+    record.discovery.owner_account_id &&
+    record.discovery.published_binding_seq < bindingSeq &&
+    bindingSeq > 1
+  ) {
+    return refusal(
+      "binding_unpublished",
+      "Discovery doesn't have this claw's current keys yet: publish them first (openclaw id status, openclaw id publish --code <link-code>), then unlink",
+    );
+  }
+  return {
+    ...record,
+    authority: record.authority,
+    binding: record.binding,
+    hostname: record.hostname,
+  };
+}
+
+function preview(record: LinkedRecord): UnlinkPreview {
+  const state = record.authority;
+  const ownerDevices = Object.keys(state.owner_devices).length;
+  const memberDevices = Object.values(state.members).reduce(
+    (count, member) => count + member.peer_keys.length,
+    0,
+  );
+  const nodes = Object.keys(state.nodes).length;
+  return {
+    claw_id: record.claw_id,
+    hostname: record.hostname,
+    people: Object.keys(state.members).length,
+    devices: ownerDevices + memberDevices + nodes,
+    ownerDevices,
+    memberDevices,
+    nodes,
+  };
+}
+
+function unlinkEvents(record: LinkedRecord): AuthorityEvent[] {
+  const state = record.authority;
+  const nodes = Object.keys(state.nodes).filter(isIrohEndpointKey);
+  const removed = [
+    ...new Set<IrohEndpointKey>([
+      ...Object.values(state.members).flatMap((member) => member.peer_keys),
+      ...Object.values(state.owner_devices).flatMap((device) => device.cert.body.peer_keys),
+      ...nodes,
+      ...(record.token_bindings ?? []).map((binding) => binding.peer_key).filter(isIrohEndpointKey),
+    ]),
+  ];
+  return [
+    ...(removed.length > 0
+      ? [
+          { type: "disconnect" as const, peer_keys: removed },
+          { type: "invalidate_tokens" as const, peer_keys: removed },
+        ]
+      : []),
+    ...Object.keys(state.members).map((account_id) => ({
+      type: "cancel_runs" as const,
+      account_id,
+    })),
+    ...(nodes.length > 0 ? [{ type: "remove_node_pairings" as const, peer_keys: nodes }] : []),
+  ];
+}
+
+export type PendingUnlinkSummary = { hostname: string; refused?: string };
+
+export function pendingUnlinkHosts(record: StoredClaw | undefined): {
+  pendingUnlinks?: PendingUnlinkSummary[];
+} {
+  const pending = (record?.pending_unlinks ?? []).map(({ hostname, refused }) =>
+    refused ? { hostname, refused } : { hostname },
+  );
+  return pending.length ? { pendingUnlinks: pending } : {};
+}
+
+export function createUnlinkOperations(owner: {
+  serialize: <T>(work: () => Promise<T>) => Promise<T>;
+  load: () => Promise<StoredClaw | undefined>;
+  commit: (record: StoredClaw, assertCurrent?: () => void) => Promise<void>;
+  emptyRecord: (clawId: string) => StoredClaw;
+}) {
+  const { serialize, load, commit } = owner;
+  return {
+    unlinkPreview(): Promise<UnlinkPreview | AuthorityRefusal> {
+      return serialize(async () => {
+        const record = linkedRecord(await load());
+        return "ok" in record ? record : preview(record);
+      });
+    },
+
+    commitUnlink(
+      channel: Channel | undefined,
+      clawId: string,
+      gateway: StatementSigner,
+      gatewayPub: string,
+      discoveryUrl: string | undefined,
+    ): Promise<
+      | (AuthorityAccepted & {
+          unlink: SignedStatement<"ClawUnlink">;
+          removed: UnlinkPreview;
+          neverRegistered: boolean;
+        })
+      | AuthorityRefusal
+    > {
+      return serialize(async () => {
+        if (channel !== "local_operator") {
+          return refusal("not_local_operator", "unlinking needs direct loopback");
+        }
+        const record = linkedRecord(await load());
+        if ("ok" in record) {
+          return record;
+        }
+        if (record.claw_id !== clawId) {
+          return refusal("claw_changed", "this claw changed since the warning: check it again");
+        }
+        if (gatewayPub !== record.binding.body.k_gw) {
+          return refusal("key_mismatch", "this computer's Gateway key isn't the claw's");
+        }
+        const unlink = await signStatement(
+          "ClawUnlink",
+          { claw_id: record.claw_id, binding_seq: record.binding.body.binding_seq },
+          gateway,
+        );
+        const neverRegistered =
+          !record.discovery.owner_account_id && record.discovery.registration_unsent === true;
+        const pending: PendingUnlink[] = [
+          ...(record.pending_unlinks ?? []),
+          ...(discoveryUrl && !neverRegistered
+            ? [{ statement: unlink, hostname: record.hostname, discovery_url: discoveryUrl }]
+            : []),
+        ];
+        const next: StoredClaw = {
+          ...owner.emptyRecord(bytesToHex(randomBytes(16))),
+          ...(record.token_bindings?.length ? { token_bindings: record.token_bindings } : {}),
+          ...(pending.length ? { pending_unlinks: pending } : {}),
+        };
+        await commit(next);
+        return {
+          ok: true,
+          status: "applied",
+          events: unlinkEvents(record),
+          unlink,
+          removed: preview(record),
+          neverRegistered,
+        };
+      });
+    },
+
+    registrationSending(clawId: string): Promise<boolean> {
+      return serialize(async () => {
+        const current = await load();
+        if (current?.claw_id !== clawId || !current.authority) {
+          return false;
+        }
+        if (current.discovery.registration_unsent) {
+          await commit({
+            ...current,
+            discovery: { ...current.discovery, registration_unsent: false },
+          });
+        }
+        return true;
+      });
+    },
+
+    settlePendingUnlink(
+      statement: SignedStatement<"ClawUnlink">,
+      outcome: { kind: "confirmed" } | { kind: "refused"; code: string },
+    ): Promise<void> {
+      return serialize(async () => {
+        const current = await load();
+        const pending = current?.pending_unlinks ?? [];
+        if (!current || !pending.some((entry) => entry.statement.sig === statement.sig)) {
+          return;
+        }
+        const kept = pending.flatMap((entry) =>
+          entry.statement.sig !== statement.sig
+            ? [entry]
+            : outcome.kind === "confirmed"
+              ? []
+              : [{ ...entry, refused: outcome.code }],
+        );
+        const { pending_unlinks: _all, ...rest } = current;
+        await commit(kept.length ? { ...rest, pending_unlinks: kept } : rest);
+      });
+    },
+  };
+}

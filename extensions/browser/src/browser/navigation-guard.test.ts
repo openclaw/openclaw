@@ -2,6 +2,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { SsrFBlockedError, type LookupFn } from "openclaw/plugin-sdk/security-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  assertBrowserFramesAllowed,
   assertBrowserNavigationAllowed,
   assertBrowserNavigationRedirectChainAllowed,
   assertBrowserNavigationResultAllowed,
@@ -182,6 +183,28 @@ describe("browser navigation guard", () => {
         ssrfPolicy: { dangerouslyAllowPrivateNetwork: false },
       }),
     ).rejects.toBeInstanceOf(InvalidBrowserNavigationUrlError);
+  });
+
+  it("rejects a read when any frame under an allowed tab is denied", async () => {
+    const ssrfPolicy = strictPolicy(["localhost"]);
+    await expect(
+      assertBrowserFramesAllowed({ urls: ["http://localhost:3000/ad"], ssrfPolicy }),
+    ).resolves.toBeUndefined();
+    await expect(
+      assertBrowserFramesAllowed({
+        urls: ["http://localhost:3000/ad", "http://127.0.0.1:8080/admin"],
+        ssrfPolicy,
+      }),
+    ).rejects.toBeInstanceOf(SsrFBlockedError);
+  });
+
+  it("ignores frames that have no network document", async () => {
+    await expect(
+      assertBrowserFramesAllowed({
+        urls: ["", "about:blank", "chrome-error://chromewebdata/"],
+        ssrfPolicy: strictPolicy([]),
+      }),
+    ).resolves.toBeUndefined();
   });
 
   it.each([

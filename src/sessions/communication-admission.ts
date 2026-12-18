@@ -1,3 +1,4 @@
+import { resolveSessionFullAccessConsent } from "../config/sessions/permission-selection.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSessionCommunicationPolicy } from "./communication-policy.js";
@@ -12,14 +13,15 @@ export type CommunicationEndpoint = {
 export type CommunicationApproval = {
   direction: "send" | "receive";
   endpoint: CommunicationEndpoint;
+  automatic?: true;
 };
 
-/** Policies constrain peers, not completion already owned by a host task lifecycle. */
 export function planSessionCommunication(params: {
   config: OpenClawConfig;
   source: readonly CommunicationEndpoint[];
   target: readonly CommunicationEndpoint[];
   ownedTask: boolean;
+  sourceFullAccessConsent?: boolean;
 }): { allowed: true; approvals: CommunicationApproval[] } | { allowed: false; error: string } {
   const source = params.source[0];
   const target = params.target[0];
@@ -52,14 +54,17 @@ export function planSessionCommunication(params: {
         };
       }
       if (mode === "ask") {
-        approvals.push({ direction, endpoint });
+        const automatic =
+          endpoint === endpoints[0] &&
+          resolveSessionFullAccessConsent(endpoint.entry) !== undefined &&
+          (direction === "receive" || params.sourceFullAccessConsent === true);
+        approvals.push({ direction, endpoint, ...(automatic ? { automatic: true } : {}) });
       }
     }
   }
   return { allowed: true, approvals };
 }
 
-/** Only communication-relevant facts bind an approval, not token/preview updates. */
 export function communicationEndpointBinding(endpoint: CommunicationEndpoint): string {
   return JSON.stringify([
     endpoint.agentId,
@@ -69,7 +74,6 @@ export function communicationEndpointBinding(endpoint: CommunicationEndpoint): s
   ]);
 }
 
-/** Stored-policy projection carried by the existing committed row publication owner. */
 export function communicationEntryBinding(entry: SessionEntry | undefined): string {
   return JSON.stringify([
     entry?.sessionId,
@@ -77,6 +81,8 @@ export function communicationEntryBinding(entry: SessionEntry | undefined): stri
     entry?.lifecycleRevision,
     entry?.archivedAt,
     entry?.communication,
+    entry?.permissionMode,
+    entry?.fullAccessConsentSessionId,
     entry?.sandbox,
     entry?.sandboxMode,
     entry?.visibility,

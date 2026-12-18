@@ -1,5 +1,3 @@
-// This layer stays plugin-generic: channel-specific auth rules live in plugin config/status hooks.
-
 import fs from "node:fs";
 import { sha256HexPrefixCore } from "@openclaw/normalization-core/node-crypto";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
@@ -17,7 +15,7 @@ import {
   formatChannelAllowFrom,
 } from "../../channels/account-summary.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
-import { resolveReadOnlyChannelPluginsForConfig } from "../../channels/plugins/read-only.js";
+import { resolveReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
 import { formatChannelStatusState } from "../../channels/plugins/status-state.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
 import {
@@ -57,7 +55,6 @@ function summarizeSources(sources: Array<string | undefined>): string {
   );
 }
 
-/** Builds the `status --all` channel summary and per-account detail tables. */
 export async function buildChannelsTable(
   cfg: OpenClawConfig,
   opts?: {
@@ -77,12 +74,11 @@ export async function buildChannelsTable(
 
   const sourceConfig = opts?.sourceConfig ?? cfg;
   const includeSetupFallbackPlugins = opts?.includeSetupFallbackPlugins ?? true;
-  const readOnlyPlugins = resolveReadOnlyChannelPluginsForConfig(cfg, {
+  const readOnlyPlugins = await resolveReadOnlyChannelPluginsForConfigAsync(cfg, {
     activationSourceConfig: sourceConfig,
     includeSetupFallbackPlugins,
   });
   for (const plugin of readOnlyPlugins.plugins) {
-    // Use the plugin's default account even when no accounts are configured so setup guidance is concrete.
     const accountIds = plugin.config.listAccountIds(cfg);
     const defaultAccountId = resolveChannelDefaultAccountId({
       plugin,
@@ -118,7 +114,6 @@ export async function buildChannelsTable(
       hasRuntimeCredentialAvailable({ liveAccounts, accountId: entry.accountId })
         ? {
             ...entry,
-            // A live account can establish availability when local resolution failed.
             account: markConfiguredUnavailableCredentialStatusesAvailable(entry.account),
           }
         : entry,
@@ -135,7 +130,6 @@ export async function buildChannelsTable(
           })
         : defaultEntry?.snapshot;
 
-    // Plugin summaries are optional extension data; normalize only the fields the core table understands.
     const linkRecord = asRecord(summary);
     const statusState = typeof linkRecord.statusState === "string" ? linkRecord.statusState : null;
     const summaryLinked = typeof linkRecord.linked === "boolean" ? linkRecord.linked : null;
@@ -155,7 +149,6 @@ export async function buildChannelsTable(
         "dbPath",
         "authDir",
       ]) {
-        // Account config and snapshots can each expose file-backed credential paths.
         const raw = accountRec[key] ?? snapshotRec[key];
         const path = normalizeOptionalString(raw);
         if (!path) {
@@ -165,9 +158,7 @@ export async function buildChannelsTable(
           if (!fs.existsSync(path)) {
             missingPaths.push(String(raw));
           }
-        } catch {
-          // An inspection failure does not establish that the path is missing.
-        }
+        } catch {}
       }
     }
     const tokenSummary = ((): { state: "ok" | "setup" | "warn" | null; detail: string | null } => {
@@ -177,7 +168,6 @@ export async function buildChannelsTable(
       }
 
       const accountRecs = enabled.map((a) => asRecord(a.account));
-      // Token field names are plugin-owned; infer credential mode from exposed fields.
       const hasBotTokenField = accountRecs.some((r) => "botToken" in r);
       const hasAppTokenField = accountRecs.some((r) => "appToken" in r);
       const hasSigningSecretField = accountRecs.some(
@@ -202,7 +192,6 @@ export async function buildChannelsTable(
         }
         const token = value.trim();
         if (!showSecrets) {
-          // Stable fingerprints let operators compare tokens without leaking them.
           return `sha256:${sha256HexPrefixCore(token, 8)} · len ${token.length}`;
         }
         return token.length <= 10
@@ -235,7 +224,6 @@ export async function buildChannelsTable(
           }).length
         : 0;
 
-      // HTTP reports unavailable credentials first; socket mode prioritizes incomplete pairs.
       if (unavailable.length > 0 && (httpMode || partial === 0)) {
         return {
           state: "warn",
@@ -285,7 +273,6 @@ export async function buildChannelsTable(
     const label = plugin.meta.label ?? plugin.id;
 
     const status = ((): Pick<ChannelRow, "state" | "detail"> => {
-      // Resolve shared precedence once; link details can still accompany unavailable credentials.
       if (!anyEnabled) {
         const detail = !defaultEntry
           ? "disabled"
@@ -398,7 +385,6 @@ export async function buildChannelsTable(
               : ((await resolveChannelAllowFrom({ plugin, cfg, accountId: snapshot.accountId })) ??
                 snapshot.allowFrom);
             if (allowFrom?.length) {
-              // Cap allow-list output so large channel policies do not dominate the status table.
               const allowInternationalDigits =
                 plugin.configSchema?.uiHints?.allowFrom?.presentation === "phone-number";
               const formatted = formatChannelAllowFrom({
@@ -497,7 +483,6 @@ export async function buildChannelsTable(
     const hint = missingHintsByChannelId.get(channelId);
     if (!hint) {
       if (!includeSetupFallbackPlugins && explicitConfiguredChannelIds.has(channelId)) {
-        // Fast mode intentionally skips setup fallback plugins, but configured ids still deserve visibility.
         addFastModeRow(channelId);
       }
       continue;

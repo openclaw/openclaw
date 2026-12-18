@@ -50,7 +50,7 @@ function replyBatch(
 }
 
 afterEach(async () => {
-  clearFollowupQueue(sessionKey);
+  clearFollowupQueue(sessionKey, "reset");
   ownedOperations.splice(0).forEach((operation) => operation.complete());
   const sources = ownedSources.splice(0);
   for (const source of sources) {
@@ -191,7 +191,7 @@ it("withdraws only the selected input before consumption", async () => {
   const releaseSecond = vi.fn();
   context.chatRunState.getOrCreate("cancel-B1").releaseBufferAuthority = releaseFirst;
   context.chatRunState.getOrCreate("cancel-B2").releaseBufferAuthority = releaseSecond;
-  expect(requestRpcSourceCancellation(first.sourceRef, createAgentRunDirectAbortError())).toBe(
+  expect(requestRpcSourceCancellation(first.sourceRef, createAgentRunDirectAbortError("rpc"))).toBe(
     true,
   );
   expect(first.controller.signal.aborted).toBe(true);
@@ -214,7 +214,7 @@ it.each([1, 2])("waits for %i consumed inputs to settle after cancellation", asy
     await admitFollowupRunLifecycle(primary.run);
   }
   primary.adoption.onRunStarted("running-C");
-  requestRpcSourceCancellation(source.sourceRef, createAgentRunDirectAbortError());
+  requestRpcSourceCancellation(source.sourceRef, createAgentRunDirectAbortError("rpc"));
   expect(terminals()).toEqual([]);
   expect(context.dedupe.get(`chat:running-B-${count}`)?.payload).toMatchObject({
     status: "accepted",
@@ -261,7 +261,10 @@ it.each(["old", "new"] as const)(
       {
         runId: dropped,
         state: "error",
-        errorMessage: expect.stringContaining("dropped"),
+        errorMessage:
+          dropPolicy === "old"
+            ? "Your queued message was dropped because the session queue is full."
+            : "This message was not queued because the session queue is full.",
       },
     ]);
     expect(await waitResult(dropped)).toMatchObject({ runId: dropped, status: "error" });
