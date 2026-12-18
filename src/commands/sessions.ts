@@ -16,7 +16,7 @@ import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readon
 import { resolveCurrentSessionAgentRuntimeMetadata } from "../agents/agent-runtime-metadata.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
-import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
+import { createModelCatalogView } from "../agents/model-catalog-view.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { prepareCliProviderClassifier } from "../agents/model-selection.js";
@@ -231,7 +231,14 @@ export async function sessionsCommand(
       entry,
     })),
   });
-  const catalogs = new Map<string, Promise<ModelCatalogSnapshot | undefined>>();
+  const prepareCatalog = (snapshot: ModelCatalogSnapshot | undefined) => {
+    if (!snapshot) {
+      return undefined;
+    }
+    const { entries, routeVariants } = snapshot;
+    return { entries, view: createModelCatalogView({ cfg, catalog: entries, routeVariants }) };
+  };
+  const catalogs = new Map<string, Promise<ReturnType<typeof prepareCatalog>>>();
   const limitSavedCatalog = pLimit(1);
   let catalogWarningShown = false;
   const warnCatalogUnavailable = () => {
@@ -302,7 +309,7 @@ export async function sessionsCommand(
           gatewayOwner &&
           (!entry.spawnedWorkspaceDir ||
             entry.spawnedWorkspaceDir === resolveAgentWorkspaceDir(cfg, agentId));
-        pendingCatalog = useGatewayCatalog
+        const snapshot = useGatewayCatalog
           ? callGateway<ModelsListResult>({
               config: cfg,
               localPortOverride: gatewayOwner.port,
@@ -333,15 +340,13 @@ export async function sessionsCommand(
                 return readSavedCatalog();
               })
           : readSavedCatalog();
+        pendingCatalog = snapshot.then(prepareCatalog);
         catalogs.set(catalogKey, pendingCatalog);
       }
       const catalog = await pendingCatalog;
       catalogs.delete(catalogKey);
-      const logicalEntry = findModelInCatalog(
-        catalog?.entries ?? [],
-        modelRef.provider,
-        modelRef.model,
-      );
+      const logicalEntry =
+        catalog && findModelInCatalog(catalog.entries, modelRef.provider, modelRef.model);
       if (agentRuntime.id === "auto") {
         agentRuntime.id = resolveEffectiveAgentRuntime({
           cfg,
@@ -356,9 +361,8 @@ export async function sessionsCommand(
       }
       const catalogEntry =
         logicalEntry &&
-        selectModelCatalogRuntimeEntry({
+        catalog.view.selectRuntimeEntry({
           entry: logicalEntry,
-          routeVariants: catalog?.routeVariants ?? [],
           runtimeId: agentRuntime.id,
           allowApiFallback: false,
         }).entry;
