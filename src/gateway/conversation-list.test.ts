@@ -278,6 +278,31 @@ describe("runGatewayConversationList", () => {
     },
   );
 
+  it("lists threads without claiming a notice that cannot be acknowledged", async () => {
+    const notice = vi.fn(async () => "Partial catalogue");
+    const fixture = directoryFixture(
+      "reef",
+      {
+        prepareThreadListing: async ({ parent }) => ({
+          parent,
+          entries: [{ kind: "user", id: "chat/11" }],
+          resolve: ({ target }) => ({ target, threadId: "11" }),
+          notice,
+        }),
+      },
+      async ({ target }) => outboundRoute("reef", target),
+      "project",
+    );
+    const page = await fixture.run({
+      operatorId: "op",
+      limit: 1,
+      threads: { parent: "chat", accountId: "default", notice: "show" },
+    });
+    expect(page.conversations).toMatchObject([{ target: "chat/11" }]);
+    expect(page.threads).toEqual({ parent: "chat", partial: true, hasMore: false });
+    expect(notice).not.toHaveBeenCalled();
+  });
+
   it("filters by parent and account before paging, verifies the cursor and separates notice acknowledgement", async () => {
     const listPeers = vi.fn(async () => []);
     const notice = vi.fn(async () => "Partial catalogue");

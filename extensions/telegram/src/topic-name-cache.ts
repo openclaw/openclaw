@@ -403,6 +403,27 @@ export async function updateTopicMetadata(
   });
 }
 
+export async function readTelegramSessionTopic(
+  chatId: string,
+  threadId: number,
+  scope: string,
+  kind: TelegramThreadSpec["scope"],
+): Promise<Readonly<TopicEntry> | undefined> {
+  const key = cacheKey(chatId, threadId, kind === "direct-messages");
+  try {
+    const state = getTopicStoreState(scope);
+    if (state.hydratePromise) {
+      await state.hydratePromise;
+      return state.store.get(key);
+    }
+    const entry = await state.persistentStore.lookup(key);
+    return isTopicEntry(entry) ? entry : undefined;
+  } catch {
+    logVerbose("telegram: current topic metadata unavailable");
+    return undefined;
+  }
+}
+
 export async function readTelegramTopicSnapshot(
   chatId: string,
   scope: TelegramTopicCacheScope,

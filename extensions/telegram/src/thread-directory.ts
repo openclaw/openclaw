@@ -81,6 +81,8 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
     ownerAgentId,
     botUserId: direct ? resolveTelegramAccountBotId(cfg, accountId, "inspect") : undefined,
   });
+  // Opening captures runtime and request authority for callbacks after this call.
+  // Storage reads start at lookup or observe, where optional failures are handled.
   const progress = openTelegramTopicProgress(assertCurrent);
   const deleted =
     kind === "direct-messages"
