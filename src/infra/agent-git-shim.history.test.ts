@@ -496,11 +496,11 @@ it.skipIf(process.platform === "win32")(
           .map((line) => JSON.parse(line) as { event: string; argv?: string[] })
           .filter(({ event }) => event === "start")
           .map(({ argv }) => argv ?? []);
-        const show = commands.find((args) => args.includes("show"));
+        const show = commands.find((argv) => argv.includes("show"));
         expect(show).toBeDefined();
         return {
           settings: show?.filter((arg) => arg.startsWith("core.packedGit")),
-          probes: commands.filter((args) => args.includes("--get-regexp")).length,
+          probes: commands.filter((argv) => argv.includes("--get-regexp")).length,
         };
       };
       const bounded = {
