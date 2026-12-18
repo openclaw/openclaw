@@ -92,19 +92,6 @@ const FULL_RELEASE_ARTIFACTS_WORKFLOW = ".github/workflows/full-release-artifact
 const ACTIONS_CACHE_V6 = "actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
 const CI_WORKFLOW = ".github/workflows/ci.yml";
 const PERFORMANCE_WORKFLOW = ".github/workflows/openclaw-performance.yml";
-function workflowQueries(file: string) {
-  return {
-    job: (name: string) => workflowJob(file, name),
-    step: (job: string, name: string) => workflowStep(workflowJob(file, job), name),
-    script: (job: string, name: string) => workflowScript(file, job, name),
-  };
-}
-const fullValidation = workflowQueries(FULL_RELEASE_VALIDATION_WORKFLOW);
-const publishJobs = workflowQueries(RELEASE_PUBLISH_WORKFLOW);
-const releaseChecks = workflowQueries(RELEASE_CHECKS_WORKFLOW);
-const packageAcceptance = workflowQueries(PACKAGE_ACCEPTANCE_WORKFLOW);
-const liveE2e = workflowQueries(LIVE_E2E_WORKFLOW);
-const qaTransports = workflowQueries(QA_LIVE_TRANSPORTS_WORKFLOW);
 
 const FULL_RELEASE_CHILD_DISPATCHES = [
   {
@@ -251,6 +238,21 @@ const frozenAdmissionClosure = [
   "scripts/plan-targeted-docker-lane-groups.mjs",
   "scripts/lib/numeric-options.mjs",
 ];
+
+function workflowQueries(file: string) {
+  return {
+    job: (name: string) => workflowJob(file, name),
+    step: (job: string, name: string) => workflowStep(workflowJob(file, job), name),
+    script: (job: string, name: string) => workflowScript(file, job, name),
+  };
+}
+
+const fullValidation = workflowQueries(FULL_RELEASE_VALIDATION_WORKFLOW);
+const publishJobs = workflowQueries(RELEASE_PUBLISH_WORKFLOW);
+const releaseChecks = workflowQueries(RELEASE_CHECKS_WORKFLOW);
+const packageAcceptance = workflowQueries(PACKAGE_ACCEPTANCE_WORKFLOW);
+const liveE2e = workflowQueries(LIVE_E2E_WORKFLOW);
+const qaTransports = workflowQueries(QA_LIVE_TRANSPORTS_WORKFLOW);
 
 function readJson(path: string) {
   return JSON.parse(readFileSync(path, "utf8"));
