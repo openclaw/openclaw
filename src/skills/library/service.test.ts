@@ -25,6 +25,7 @@ import {
 import { buildWorkspaceSkillCommandSpecs as buildCommandSpecs } from "../discovery/command-specs.js";
 import { buildSkillSnapshot as buildSnapshot } from "../loading/workspace-skill-prompt.js";
 import { registerSkillsChangeListener } from "../runtime/refresh-state.js";
+import { closeSkillsWatchers } from "../runtime/refresh.js";
 import { SkillLibraryError } from "../skill-library-error.js";
 import { skillLibraryRevisionDir as revisionDir } from "./paths.js";
 import { loadSkillLibrarySelection as loadSelection } from "./selection.js";
@@ -166,6 +167,7 @@ it.each([
   },
 );
 it("discovers pinned commands through the loader without leaking them into workspace state", async () => {
+  onTestFinished(() => closeSkillsWatchers());
   const { options, stateDir, lib, saved, pins } = await selectedFixture();
   const updated = await lib.revise(saved, `${content}\nUpdated`);
   const originalPin = expectDefined(pins[0], "original selected revision");
