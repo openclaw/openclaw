@@ -128,7 +128,7 @@ Separate `$include` files must be unchanged. Unknown schema state refuses with
 `rollback-state-unverified`; changed config or migrated databases refuse with
 `state-migrated-no-rollback`. A successful rollback finishes `rolled-back` and
 keeps the failing check as its reason. Validation snapshots are not a full
-backup; create a [verified backup](/install/updating#before-updating-create-a-verified-backup)
+backup; create a [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup)
 before a significant update.
 
 ## Restart handoff
@@ -259,7 +259,9 @@ note names the releases involved.
 ## Plugin sync details
 
 - Stable updates repair a configured official plugin that lost its install
-  record. Unavailable targets are warnings.
+  record during plugin maintenance. Unavailable targets are warnings.
+- Each updated plugin's settings migration runs. A failed migration keeps the
+  plugin's settings with a warning; run `openclaw doctor --fix` to retry.
 - Eligible official release pins resume the catalog default after an update.
   Other pins, ranges, and explicit tags keep their selector.
 - Beta channel npm and ClawHub plugins take the newer of `beta` and `latest`.
@@ -286,7 +288,15 @@ run `openclaw plugins doctor` and `openclaw doctor --fix`.
 npm global installs stage the package in a `.openclaw.update-stage-*` directory
 inside the global `node_modules`, let its `preinstall` check Node, and verify the
 packaged `dist` before swapping it in. If an interrupted update leaves a stage,
-remove that exact directory only after no updater is running.
+remove that exact directory only after no updater is running. An npm download
+that stops with `ECONNRESET`, `EIDLETIMEOUT`, or `read ETIMEDOUT` runs once more
+for the same version within the update deadline; other npm failures are not
+repeated.
+
+On Linux, a package service still starting the old package is staged onto the
+release launcher without a restart. If the user unit has settings OpenClaw does
+not manage, staging changes only `ExecStart` and the warning lists the kept
+settings.
 
 When building a separate release, an npm download that stops with `ECONNRESET`,
 `EIDLETIMEOUT`, or `read ETIMEDOUT` runs once more for the same version within
@@ -311,7 +321,7 @@ rename it back, and update again. The next `openclaw update` or
 `package-publication-recovery`, `interrupted-update-recovery`, or
 `interrupted-update-finalization`. When it cannot, it stops with
 `Update <id> has unfinished recovery` and names `openclaw update repair`. See
-[Unfinished publication and rollback](/install/updating#unfinished-publication-and-rollback).
+[Unfinished publication and rollback](/cli/update/repair-and-recovery#unfinished-publication-and-rollback).
 
 A retained backup link the filesystem refuses to remove records
 `package-backup-retention`. Remove the link only: `rm <link>` without a trailing
