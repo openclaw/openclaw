@@ -552,4 +552,110 @@ suite.define(() => {
         }
       }),
   );
+
+  it.each([
+    {
+      label: "original destination",
+      known: true,
+      message:
+        "This saved action belongs to another session or agent. Open its original destination to restore it. Your saved copy is unchanged.",
+    },
+    {
+      label: "unverifiable destination",
+      known: false,
+      message:
+        "This saved action’s original destination cannot be verified. Review its contents and recreate it in the intended session. Your saved copy is unchanged.",
+    },
+  ])("explains a restricted recovery's $label", ({ known, message }) =>
+    suite.withPage({ ...outboxPageOptions, locale: "en-US" }, async ({ page }) => {
+      const source = "agent:main:original";
+      const destination = "agent:main:review";
+      const text = "Retained restricted recovery";
+      const gateway = await installMockGateway(page, {
+        sessionKey: destination,
+        sessions: [
+          createControlUiSessionRow(source, "Original destination", 1),
+          createControlUiSessionRow(destination, "Review destination", 2),
+        ],
+        historyMessages: history,
+      });
+      const gatewayOwner = controlUiBundledGatewayUrl(suite.server.baseUrl);
+      const recoveryScope = "e2e-recovery-scope";
+      const storageKey = `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}:account:${recoveryScope}`;
+      await page.route("**/restricted-recovery-seed", (route) =>
+        route.fulfill({ contentType: "text/html", body: "Synthetic restricted recovery fixture" }),
+      );
+      await page.goto(`${suite.server.baseUrl}restricted-recovery-seed`);
+      await page.evaluate(
+        ({ storageKey, gatewayOwner, recoveryScope, source, known, text }) => {
+          sessionStorage.setItem(
+            storageKey,
+            JSON.stringify({
+              version: 4,
+              gatewayOwner,
+              sessions: {},
+              recovery: {
+                restricted: {
+                  sourceVersion: 4,
+                  sourceScopeKey: known ? `${source}\u0000agent:main` : "unverifiable",
+                  session: {
+                    updatedAt: 1,
+                    queue: [
+                      {
+                        id: "restricted",
+                        text,
+                        createdAt: 1,
+                        agentId: "main",
+                        ...(known ? { sessionKey: source } : {}),
+                        localCommandName: "compact",
+                        storageScope: JSON.stringify([gatewayOwner, recoveryScope]),
+                      },
+                    ],
+                  },
+                },
+              },
+            }),
+          );
+        },
+        { storageKey, gatewayOwner, recoveryScope, source, known, text },
+      );
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, destination));
+      await waitForControlUiGatewayReady(page);
+      await restoreInput(page, gateway, text, /Review destination/);
+      const error = paneFor(page).locator(".chat-outbox-recovery__error");
+      await expect.poll(() => error.textContent()).toBe(message);
+      expect(await readQueue(page)).toEqual([]);
+      await expectRequestCountStable(gateway, "chat.send", 0);
+      await expectRequestCountStable(gateway, "sessions.compact", 0);
+      await page.screenshot({
+        path: path.join(
+          suite.artifactDir,
+          `restricted-recovery-${known ? "known" : "unknown"}.png`,
+        ),
+      });
+      await page.reload();
+      await waitForControlUiGatewayReady(page);
+      await paneFor(page).getByText(text, { exact: true }).waitFor();
+      expect(
+        await page.evaluate(
+          (key) => JSON.parse(sessionStorage.getItem(key)!).recovery.restricted.session.queue[0].id,
+          storageKey,
+        ),
+      ).toBe("restricted");
+      expect(await readQueue(page)).toEqual([]);
+      if (known) {
+        await navigateToControlUiSession(page, source);
+        await restoreInput(page, gateway, text, /Original destination/);
+        await expect.poll(async () => (await readQueue(page)).length).toBe(1);
+        expect((await readQueue(page))[0]).toMatchObject({
+          id: "restricted",
+          sessionKey: source,
+          localCommandName: "compact",
+          sendState: "failed",
+        });
+      }
+      await expectRequestCountStable(gateway, "chat.send", 0);
+      await expectRequestCountStable(gateway, "sessions.compact", 0);
+    }),
+  );
 });

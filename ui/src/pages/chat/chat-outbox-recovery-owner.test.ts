@@ -10,6 +10,7 @@ import {
   readStoredOutboxStore,
   storageTargetForComposer,
   storageTargetForGateway,
+  type StoredComposerRecovery,
 } from "../../lib/chat/outbox-store.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
@@ -61,7 +62,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mountRecovery(kind: "draft" | "queue" = "draft", sessionKey = "agent:main:main") {
+async function mountRecovery(
+  kind: "draft" | "queue" = "draft",
+  sessionKey = "agent:main:main",
+  recovery?: StoredComposerRecovery,
+) {
   const request = vi.fn(async () => ({}));
   const host: Parameters<typeof PaneOutboxRecovery>[0]["state"] & ChatComposerPersistenceState = {
     settings: { gatewayUrl: "ws://recovery-owner.test" },
@@ -76,33 +81,39 @@ async function mountRecovery(kind: "draft" | "queue" = "draft", sessionKey = "ag
     chatQueue: [],
     chatMessages: [],
   };
-  const preview = kind === "draft" ? "Saved input for explicit review" : "Saved queued input";
-  const target = storageTargetForGateway(host.settings.gatewayUrl);
+  const preview =
+    recovery?.session.queue?.[0]?.text ??
+    (kind === "draft" ? "Saved input for explicit review" : "Saved queued input");
+  const target = recovery
+    ? storageTargetForComposer(host)
+    : storageTargetForGateway(host.settings.gatewayUrl);
   sessionStorage.setItem(
-    kind === "draft" ? target.previousKey : target.key,
+    !recovery && kind === "draft" ? target.previousKey : target.key,
     JSON.stringify({
-      version: kind === "draft" ? 2 : 4,
+      version: !recovery && kind === "draft" ? 2 : 4,
       gatewayOwner: host.settings.gatewayUrl,
-      recovery: {},
-      sessions: {
-        [kind === "draft" ? "global\u0000agent:main" : "agent:main:main\u0000agent:main"]: {
-          ...(kind === "draft"
-            ? { draft: preview }
-            : {
-                queue: [
-                  {
-                    id: "queued-input",
-                    text: preview,
-                    createdAt: 1,
-                    sendRunId: "pending-delivery",
-                    sessionId: host.currentSessionId,
-                  },
-                ],
-              }),
-          draftRevision: 1,
-          updatedAt: 1,
-        },
-      },
+      recovery: recovery ? { fixture: recovery } : {},
+      sessions: recovery
+        ? {}
+        : {
+            [kind === "draft" ? "global\u0000agent:main" : "agent:main:main\u0000agent:main"]: {
+              ...(kind === "draft"
+                ? { draft: preview }
+                : {
+                    queue: [
+                      {
+                        id: "queued-input",
+                        text: preview,
+                        createdAt: 1,
+                        sendRunId: "pending-delivery",
+                        sessionId: host.currentSessionId,
+                      },
+                    ],
+                  }),
+              draftRevision: 1,
+              updatedAt: 1,
+            },
+          },
     }),
   );
   const restored = vi.fn();
@@ -402,4 +413,52 @@ it("blocks rendered bare-address recovery on its original durable draft", async 
   expect(
     readStoredOutboxStore(sessionStorage, storageTargetForComposer(host)).sessions[storedKey],
   ).toBeUndefined();
+});
+
+it.each([
+  {
+    label: "requires its original destination",
+    known: true,
+    message:
+      "This saved action belongs to another session or agent. Open its original destination to restore it. Your saved copy is unchanged.",
+  },
+  {
+    label: "has an unverifiable destination",
+    known: false,
+    message:
+      "This saved action’s original destination cannot be verified. Review its contents and recreate it in the intended session. Your saved copy is unchanged.",
+  },
+])("explains that a saved action $label", async ({ known, message }) => {
+  recoveryIo.confirm.mockResolvedValue(true);
+  const source = "agent:main:original";
+  const fixture = await mountRecovery("queue", "agent:main:review", {
+    sourceVersion: 4,
+    sourceScopeKey: known ? `${source}\u0000agent:main` : "unverifiable",
+    session: {
+      updatedAt: 1,
+      queue: [
+        {
+          id: "restricted",
+          text: "Retained saved action",
+          createdAt: 1,
+          agentId: "main",
+          ...(known ? { sessionKey: source } : {}),
+          localCommandName: "compact",
+        },
+      ],
+    },
+  });
+  const before = readChatOutboxRecovery(fixture.host);
+  fixture.button("restore").click();
+  await waitForSolid(() =>
+    expect(fixture.element.querySelector(".chat-outbox-recovery__error")?.textContent).toBe(
+      message,
+    ),
+  );
+  expect(readChatOutboxRecovery(fixture.host)).toEqual(before);
+  expect(
+    readStoredOutboxStore(sessionStorage, storageTargetForComposer(fixture.host)).sessions,
+  ).toEqual({});
+  expect(fixture.request).not.toHaveBeenCalled();
+  expect(fixture.restored).not.toHaveBeenCalled();
 });
