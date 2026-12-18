@@ -42,7 +42,11 @@ on:
       - "scripts/bench-ci-planner.mts"
       - "scripts/bench-ci-lint-plan.mts"
       - "scripts/perf/ci-sdk-phase-measure.mjs"
+      - "scripts/perf/ci-sdk-window-measure.mjs"
+      - "scripts/perf/ci-sdk-run-report.mjs"
       - "test/scripts/ci-sdk-phase-measure.test.ts"
+      - "test/scripts/ci-sdk-window-measure.test.ts"
+      - "test/scripts/ci-sdk-run-report.test.ts"
       - "test/scripts/ci-sdk-benchmark-workflow.test.ts"
       - "scripts/bench-ci-lint-plan.md"
       - "test/scripts/ci-planner-benchmark.test.ts"
@@ -153,10 +157,10 @@ jobs:
           OPENCLAW_VITEST_RUNTIME: node
         run: |
           set -euo pipefail
-          pnpm test test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts --maxWorkers=1 --reporter=verbose
+          pnpm test test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts --maxWorkers=1 --reporter=verbose
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
-          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json scripts/bench-ci-planner.mts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts
-          pnpm format:check scripts/bench-ci-planner.mts test/scripts/ci-planner-benchmark.test.ts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts config/knip.config.ts .github/workflows/ci-planner-benchmark.yml scripts/bench-ci-planner.md scripts/bench-ci-lint-plan.md
+          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json scripts/bench-ci-planner.mts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs scripts/perf/ci-sdk-window-measure.mjs scripts/perf/ci-sdk-run-report.mjs test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts
+          pnpm format:check scripts/bench-ci-planner.mts test/scripts/ci-planner-benchmark.test.ts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs scripts/perf/ci-sdk-window-measure.mjs scripts/perf/ci-sdk-run-report.mjs test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts config/knip.config.ts .github/workflows/ci-planner-benchmark.yml scripts/bench-ci-planner.md scripts/bench-ci-lint-plan.md
           pnpm check:workflows
           pnpm deadcode:unused-files
 
@@ -282,10 +286,10 @@ jobs:
           OPENCLAW_VITEST_RUNTIME: node
         run: |
           set -euo pipefail
-          pnpm test test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts --maxWorkers=1 --reporter=verbose
+          pnpm test test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts --maxWorkers=1 --reporter=verbose
           node scripts/run-tsgo.mjs -p test/tsconfig/tsconfig.test.root.tooling.json --incremental
-          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json scripts/bench-ci-planner.mts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts
-          pnpm format:check scripts/bench-ci-planner.mts test/scripts/ci-planner-benchmark.test.ts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts config/knip.config.ts .github/workflows/ci-planner-benchmark.yml scripts/bench-ci-planner.md scripts/bench-ci-lint-plan.md
+          node scripts/run-oxlint.mjs --tsconfig test/tsconfig/tsconfig.test.root.tooling.json scripts/bench-ci-planner.mts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs scripts/perf/ci-sdk-window-measure.mjs scripts/perf/ci-sdk-run-report.mjs test/scripts/ci-planner-benchmark.test.ts test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts
+          pnpm format:check scripts/bench-ci-planner.mts test/scripts/ci-planner-benchmark.test.ts scripts/bench-ci-lint-plan.mts scripts/perf/ci-sdk-phase-measure.mjs scripts/perf/ci-sdk-window-measure.mjs scripts/perf/ci-sdk-run-report.mjs test/scripts/ci-sdk-phase-measure.test.ts test/scripts/ci-sdk-window-measure.test.ts test/scripts/ci-sdk-run-report.test.ts test/scripts/ci-sdk-benchmark-workflow.test.ts config/knip.config.ts .github/workflows/ci-planner-benchmark.yml scripts/bench-ci-planner.md scripts/bench-ci-lint-plan.md
           pnpm check:workflows
           pnpm deadcode:unused-files
 
@@ -344,12 +348,17 @@ jobs:
       SDK_SAMPLE: sdk-cold-${{ matrix.stripe }}
       SDK_STRIPE: ${{ matrix.stripe }}
       OPENCLAW_LOCAL_CHECK: "0"
+      OPENCLAW_CI_STATIC_EVIDENCE: "1"
     steps: &sdk_benchmark_steps
       - name: Validate SDK workload selection
         id: selection
         working-directory: ${{ runner.temp }}
         run: |
           set -euo pipefail
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
+            echo 'dispatch a new SDK benchmark run' >&2
+            exit 1
+          fi
           case "$SDK_VARIANT" in
             baseline) sha=fc78e3da5bce33ace117fbc8e2565df435241d26 ;;
             candidate) sha=e8eb02a60ec548539044ddded949ae9ab1c8b699 ;;
@@ -378,19 +387,19 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       - name: Setup SDK pnpm
-        uses: ./harness/.github/actions/setup-pnpm-store-cache
+        uses: ./workload/.github/actions/setup-pnpm-store-cache
         with:
-          package-manager-file: harness/package.json
-          lockfile-path: harness/pnpm-lock.yaml
-          node-version: "24.22.1"
+          package-manager-file: workload/package.json
+          lockfile-path: workload/pnpm-lock.yaml
+          node-version: "24.24.0"
           cache-mode: off
 
       - name: Setup pinned SDK Bun runtime
-        uses: ./harness/.github/actions/setup-test-bun
+        uses: ./workload/.github/actions/setup-test-bun
         with:
           cache-mode: off
 
@@ -402,12 +411,9 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$WORKLOAD_SHA"
           test "$(git -C ../harness rev-parse HEAD)" = "$HARNESS_SHA"
-          test "$(node --version)" = v24.22.1
+          test "$(node --version)" = v24.24.0
           test "pnpm@$(pnpm --version)" = "$(node -p 'require("./package.json").packageManager.split("+")[0]')"
-          cmp package.json ../harness/package.json
-          cmp pnpm-lock.yaml ../harness/pnpm-lock.yaml
-          cmp scripts/lib/openclaw-bun.json ../harness/scripts/lib/openclaw-bun.json
-          test -x "$OPENCLAW_BUN_PATH"
+          node --input-type=module -e 'import { requirePinnedBun } from "./scripts/lib/pinned-bun.mts"; requirePinnedBun(process.env, { preparedOnly: true });'
           /usr/bin/time --version
 
       - name: Install SDK workload from frozen lockfile
@@ -419,10 +425,13 @@ jobs:
           git -C ../harness diff --exit-code
 
       - name: Mark SDK workload start
+        id: window_start
         run: |
           set -euo pipefail
           mkdir -p ".artifacts/ci-sdk-benchmark/$SDK_SAMPLE"
           date -u +%Y-%m-%dT%H:%M:%S.%NZ > ".artifacts/ci-sdk-benchmark/$SDK_SAMPLE/window-start.txt"
+          node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-window watch "$SDK_SAMPLE" </dev/null > ".artifacts/ci-sdk-benchmark/$SDK_SAMPLE/window-monitor.log" 2>&1 &
+          node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-window ready "$SDK_SAMPLE"
 
       - name: Measure candidate core before SDK restore
         id: candidate_core
@@ -531,7 +540,18 @@ jobs:
           path: workload/.artifacts/ci-sdk-declarations/sdk.json.gz
           key: ${{ steps.sdk_cache.outputs.key }}
 
+      - name: Stop SDK resource window
+        id: window_stop
+        if: always() && steps.window_start.outcome != 'skipped'
+        run: node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-window stop "$SDK_SAMPLE"
+
+      - name: Read native SDK output identity
+        id: sdk_output
+        if: always() && steps.extensions.outcome == 'success'
+        run: node "$GITHUB_WORKSPACE/harness/scripts/bench-ci-lint-plan.mts" --sdk-output
+
       - name: Mark SDK workload end and preserve cache outcome
+        id: sdk_result
         if: always()
         env:
           CACHE_HIT: ${{ steps.restore_cache.outputs.cache-hit }}
@@ -541,19 +561,27 @@ jobs:
           CORE_OUTCOME: ${{ inputs.sdk_variant == 'candidate' && steps.candidate_core.outcome || steps.baseline_core.outcome }}
           EXTENSION_OUTCOME: ${{ steps.extensions.outcome }}
           JOB_STATUS: ${{ job.status }}
+          SDK_FRESH: ${{ steps.native_key.outputs.fresh }}
+          SDK_OUTPUT_DIGEST: ${{ steps.sdk_output.outputs.digest }}
+          SDK_OUTPUT_FILES: ${{ steps.sdk_output.outputs.files }}
+          WINDOW_OUTCOME: ${{ steps.window_stop.outcome }}
         run: |
           set -euo pipefail
           output=".artifacts/ci-sdk-benchmark/$SDK_SAMPLE"
           mkdir -p "$output"
           date -u +%Y-%m-%dT%H:%M:%S.%NZ > "$output/window-end.txt"
           node --input-type=module <<'NODE'
-          import { readFileSync, writeFileSync } from 'node:fs';
-          const { SDK_SAMPLE, SDK_VARIANT, SDK_COHORT, SDK_STRIPE, CACHE_HIT, CACHE_KEY, WORKLOAD_SHA, HARNESS_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, CORE_OUTCOME, EXTENSION_OUTCOME, JOB_STATUS } = process.env;
+          import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+          const { SDK_SAMPLE, SDK_VARIANT, SDK_COHORT, SDK_STRIPE, CACHE_HIT, CACHE_KEY, WORKLOAD_SHA, HARNESS_SHA, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, CORE_OUTCOME, EXTENSION_OUTCOME, JOB_STATUS, SDK_FRESH, SDK_OUTPUT_DIGEST, SDK_OUTPUT_FILES, WINDOW_OUTCOME } = process.env;
           const root = `.artifacts/ci-sdk-benchmark/${SDK_SAMPLE}`;
           let startedAt;
           try { startedAt = readFileSync(`${root}/window-start.txt`, 'utf8').trim(); } catch {}
           const finishedAt = readFileSync(`${root}/window-end.txt`, 'utf8').trim();
-          writeFileSync(`${root}/selection.json`, JSON.stringify({ schema: 'openclaw-ci-sdk-stripe.v1', variant: SDK_VARIANT, cohort: SDK_COHORT, stripe: Number(SDK_STRIPE), cacheHit: CACHE_HIT === 'true', cacheKey: CACHE_KEY, workloadSha: WORKLOAD_SHA, harnessSha: HARNESS_SHA, runId: GITHUB_RUN_ID, runAttempt: GITHUB_RUN_ATTEMPT, startedAt, finishedAt, jobStatus: JOB_STATUS, phaseOutcomes: { core: CORE_OUTCOME, extensions: EXTENSION_OUTCOME } }) + '\n');
+          const outcomes = [JOB_STATUS, CORE_OUTCOME, EXTENSION_OUTCOME, WINDOW_OUTCOME];
+          const proofComplete = SDK_FRESH === 'false' && /^[a-f0-9]{64}$/.test(SDK_OUTPUT_DIGEST || '') && /^[1-9][0-9]*$/.test(SDK_OUTPUT_FILES || '');
+          const jobStatus = outcomes.includes('cancelled') ? 'cancelled' : proofComplete && outcomes.every((outcome) => outcome === 'success') ? 'success' : 'failure';
+          writeFileSync(`${root}/selection.json`, JSON.stringify({ schema: 'openclaw-ci-sdk-stripe.v1', variant: SDK_VARIANT, cohort: SDK_COHORT, stripe: Number(SDK_STRIPE), cacheHit: CACHE_HIT === 'true', cacheKey: CACHE_KEY, sdkFreshBeforeRestore: SDK_FRESH === 'false' ? false : SDK_FRESH === 'true' ? true : null, sdkOutputDigest: SDK_OUTPUT_DIGEST || null, sdkOutputFiles: SDK_OUTPUT_FILES ? Number(SDK_OUTPUT_FILES) : null, workloadSha: WORKLOAD_SHA, harnessSha: HARNESS_SHA, runId: GITHUB_RUN_ID, runAttempt: GITHUB_RUN_ATTEMPT, startedAt, finishedAt, jobStatus, prerequisiteJobStatus: JOB_STATUS, phaseOutcomes: { core: CORE_OUTCOME, extensions: EXTENSION_OUTCOME } }) + '\n');
+          if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `status=${jobStatus}\n`);
           NODE
 
       - name: Bound SDK evidence upload
@@ -587,11 +615,10 @@ jobs:
       - name: Fail incomplete SDK workloads
         if: always()
         env:
-          CORE_OUTCOME: ${{ inputs.sdk_variant == 'candidate' && steps.candidate_core.outcome || steps.baseline_core.outcome }}
-          EXTENSION_OUTCOME: ${{ steps.extensions.outcome }}
+          RESULT_STATUS: ${{ steps.sdk_result.outputs.status }}
         run: |
-          test "$CORE_OUTCOME" = success
-          test "$EXTENSION_OUTCOME" = success
+          set -euo pipefail
+          test "$RESULT_STATUS" = success
 
   sdk-warm:
     if: github.event_name == 'workflow_dispatch' && github.repository == 'openclaw/openclaw' && inputs.benchmark == 'sdk'
@@ -613,4 +640,5 @@ jobs:
       SDK_SAMPLE: sdk-warm-${{ matrix.stripe }}
       SDK_STRIPE: ${{ matrix.stripe }}
       OPENCLAW_LOCAL_CHECK: "0"
+      OPENCLAW_CI_STATIC_EVIDENCE: "1"
     steps: *sdk_benchmark_steps

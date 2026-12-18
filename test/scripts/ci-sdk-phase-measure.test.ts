@@ -1,4 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { expect, it } from "vitest";
 import {
   countSdkOperations,
@@ -8,6 +12,98 @@ import {
   sdkPhaseErrorStatus,
 } from "../../scripts/perf/ci-sdk-phase-measure.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+
+it.skipIf(process.platform === "win32")(
+  "retains partial timeout evidence and native restore exits",
+  () => {
+    const root = mkdtempSync(path.join(tmpdir(), "sdk-phase-failure-"));
+    try {
+      mkdirSync(path.join(root, "scripts/lib"), { recursive: true });
+      writeFileSync(path.join(root, ".gitignore"), ".artifacts/\n");
+      writeFileSync(path.join(root, "pnpm-lock.yaml"), "fixture lockfile\n");
+      writeFileSync(
+        path.join(root, "scripts/lib/managed-child-process.mts"),
+        `
+export async function runManagedCommand() {
+  if (process.env.SDK_FIXTURE_OUTCOME === 'timeout') {
+    throw Object.assign(new Error('fixture watchdog'), { code: 'ETIMEDOUT' });
+  }
+  return 137;
+}
+`,
+      );
+      writeFileSync(
+        path.join(root, "scripts/lib/process-memory.mts"),
+        `
+export function readProcessCgroupV2Snapshot() { return null; }
+export function readProcessMemoryCapacity() { return { unresolved: true }; }
+`,
+      );
+      const git = (...args: string[]) =>
+        execFileSync(
+          "git",
+          [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.test",
+            ...args,
+          ],
+          { cwd: root, stdio: "ignore" },
+        );
+      git("init", "-q");
+      git("add", ".");
+      git("commit", "-qm", "fixture");
+      const moduleUrl = pathToFileURL(path.resolve("scripts/perf/ci-sdk-phase-measure.mjs")).href;
+      for (const [outcome, phase, status] of [
+        ["timeout", "key", 124],
+        ["killed", "restore", 137],
+      ] as const) {
+        // This isolates the owner's failure contract; it is not native Linux timing proof.
+        const result = spawnSync(
+          resolveTestNodeExecPath(),
+          [
+            "--input-type=module",
+            "-e",
+            `
+Object.defineProperty(process, 'platform', { value: 'linux' });
+const { measureSdkPhase } = await import(${JSON.stringify(moduleUrl)});
+process.exitCode = await measureSdkPhase([${JSON.stringify(phase)}, '1', ${JSON.stringify(outcome)}]);
+`,
+          ],
+          {
+            cwd: root,
+            encoding: "utf8",
+            timeout: 10_000,
+            env: { ...process.env, SDK_FIXTURE_OUTCOME: outcome },
+          },
+        );
+        expect(result.error).toBeUndefined();
+        expect(result.status, result.stderr).toBe(status);
+        const report = JSON.parse(
+          readFileSync(
+            path.join(root, ".artifacts/ci-sdk-benchmark", outcome, `${phase}.json`),
+            "utf8",
+          ),
+        );
+        expect(report.status).toBe(status);
+        expect(report.captureComplete).toBe(false);
+        expect(report.wallSeconds).toBeNull();
+        expect(report.startedAt).toBeNull();
+        expect(report.nativeStatus).toBe(outcome === "timeout" ? null : 137);
+        if (outcome === "timeout") {
+          expect(report.failure).toBe("fixture watchdog");
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it("keeps recorder failures distinct from ordinary native diagnostics", () => {
   expect(sdkPhaseErrorStatus(Object.assign(new Error("watchdog"), { code: "ETIMEDOUT" }))).toBe(

@@ -1,0 +1,271 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { test } from "vitest";
+import {
+  cacheOperation,
+  findRunnerRoot,
+  monitorSdkWindow,
+  parseHostCpu,
+  parseProcessStat,
+  processFamilyRss,
+  requestSdkWindow,
+  windowPaths,
+} from "../../scripts/perf/ci-sdk-window-measure.mjs";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
+
+function fixture() {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "sdkw-"));
+  const root = { pid: 100, startTicks: "1000", exe: "Runner.Worker" };
+  const sample = "fixture";
+  fs.mkdirSync(path.join(directory, ".artifacts/ci-sdk-benchmark", sample), { recursive: true });
+  const paths = windowPaths(directory, sample, directory);
+  let counter = 0;
+  let replaced = false;
+  return {
+    directory,
+    paths,
+    replace() {
+      replaced = true;
+    },
+    options: {
+      sample,
+      sourceSha: "a".repeat(40),
+      harnessSha: "b".repeat(40),
+      root,
+      paths,
+      clockTicks: 100,
+      sampleIntervalMs: 10,
+      deadlineMs: 2_000,
+      read: () => {
+        counter++;
+        return {
+          rootExe: "/runner/Runner.Worker",
+          bootId: "fixture-boot",
+          hostCpu: {
+            user: counter,
+            nice: 0,
+            system: counter,
+            idle: counter,
+            iowait: 0,
+            irq: 0,
+            softirq: 0,
+            steal: 0,
+          },
+          cgroups: null,
+          rows: [
+            {
+              pid: 100,
+              ppid: 1,
+              startTicks: replaced ? "2000" : "1000",
+              comm: "Runner.Worker",
+              rssBytes: 10,
+            },
+            {
+              pid: 200,
+              ppid: 100,
+              startTicks: "1001",
+              comm: "node",
+              rssBytes: 20,
+              cacheOperation: "restore" as const,
+            },
+            { pid: 300, ppid: 200, startTicks: "1002", comm: "tar", rssBytes: 30 },
+            { pid: 400, ppid: 1, startTicks: "1003", comm: "other", rssBytes: 999 },
+          ],
+        };
+      },
+    },
+    cleanup() {
+      fs.rmSync(directory, { recursive: true, force: true });
+    },
+  };
+}
+
+test("process identity uses start ticks and ancestry, not a matching process elsewhere", () => {
+  const fields = Array(20).fill("0");
+  fields[0] = "S";
+  fields[1] = "10";
+  fields[19] = "12345";
+  assert.deepEqual(parseProcessStat(`20 (with ) spaces) ${fields.join(" ")}`), {
+    ppid: 10,
+    startTicks: "12345",
+    comm: "with ) spaces",
+  });
+  assert.throws(() => parseProcessStat("broken"), /Malformed/);
+  const rows = [
+    { pid: 10, ppid: 1, comm: "Runner.Worker", startTicks: "111", rssBytes: 2 },
+    { pid: 20, ppid: 10, comm: "node", startTicks: "222", rssBytes: 3 },
+    { pid: 30, ppid: 1, comm: "Runner.Worker", startTicks: "333", rssBytes: 100 },
+  ];
+  assert.deepEqual(
+    findRunnerRoot(rows, 20, () => "/runner/Runner.Worker"),
+    { pid: 10, startTicks: "111", exe: "Runner.Worker" },
+  );
+  assert.throws(() => findRunnerRoot(rows, 20, () => "/runner/node"), /verified/);
+  assert.equal(processFamilyRss(rows, 10), 5);
+});
+
+test("cache observation accepts only the pinned action entrypoints", () => {
+  const base = "/runner/_actions/actions/cache/55cc8345863c7cc4c66a329aec7e433d2d1c52a9";
+  assert.equal(cacheOperation(`/node\0${base}/restore/../dist/restore-only/index.js\0`), "restore");
+  assert.equal(cacheOperation(`/node\0${base}/dist/save-only/index.js\0`), "save");
+  assert.equal(cacheOperation(`/node\0${base}/dist/fake/index.js\0`), undefined);
+  assert.equal(
+    cacheOperation(`/node\0${base.replace("55cc", "dead")}/dist/save-only/index.js\0`),
+    undefined,
+  );
+  assert.deepEqual(parseHostCpu("cpu 1 2 3 4 5 6 7 8 9 10\ncpu0 1\n"), {
+    user: 1,
+    nice: 2,
+    system: 3,
+    idle: 4,
+    iowait: 5,
+    irq: 6,
+    softirq: 7,
+    steal: 8,
+  });
+  assert.throws(() => parseHostCpu("cpu 1 NaN\n"), /Malformed/);
+});
+
+test.skipIf(process.platform === "win32")(
+  "ready and stop IPC bind a complete immutable report and remove the socket",
+  async () => {
+    const f = fixture();
+    try {
+      const running = monitorSdkWindow(f.options);
+      const ready = await requestSdkWindow(f.paths, "fixture", "ready");
+      assert.equal(ready.event, "ready");
+      await delay(35);
+      assert.equal((await requestSdkWindow(f.paths, "fixture", "stop")).status, 0);
+      assert.equal(await running, 0);
+      const report = JSON.parse(fs.readFileSync(f.paths.output, "utf8"));
+      assert.equal(report.schema, "openclaw-ci-sdk-window.v1");
+      assert.equal(report.status, 0);
+      assert.ok(report.sampleCount >= 2);
+      assert.equal(report.peakFamilyRssBytes, 60);
+      assert.equal(report.peakProcessRssBytes, 30);
+      assert.equal(report.cacheProcesses.length, 1);
+      assert.equal(report.cacheProcesses[0].operation, "restore");
+      assert.ok(report.monitorCpuSeconds >= 0);
+      assert.ok(report.hostCpu.delta.user > 0);
+      assert.equal(fs.existsSync(f.paths.directory), false);
+      await assert.rejects(monitorSdkWindow(f.options), /already exists/);
+    } finally {
+      f.cleanup();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "report write failure rejects completion without replacing existing evidence",
+  async () => {
+    const f = fixture();
+    try {
+      const running = monitorSdkWindow(f.options);
+      await requestSdkWindow(f.paths, "fixture", "ready");
+      fs.writeFileSync(f.paths.output, "existing evidence\n", { flag: "wx" });
+      await assert.rejects(requestSdkWindow(f.paths, "fixture", "stop"), /failed/);
+      assert.equal(await running, 125);
+      assert.equal(fs.readFileSync(f.paths.output, "utf8"), "existing evidence\n");
+      assert.equal(fs.existsSync(f.paths.directory), false);
+    } finally {
+      f.cleanup();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a watch CLI can exit immediately after its complete acknowledgement flushes",
+  async () => {
+    const f = fixture();
+    let child;
+    let exited;
+    try {
+      const { read, ...serial } = f.options;
+      const snapshot = read();
+      const moduleUrl = new URL("../../scripts/perf/ci-sdk-window-measure.mjs", import.meta.url)
+        .href;
+      const script = `import {monitorSdkWindow} from ${JSON.stringify(moduleUrl)};
+      const options = ${JSON.stringify(serial)};
+      options.read = () => (${JSON.stringify(snapshot)});
+      process.exit(await monitorSdkWindow(options));`;
+      child = spawn(resolveTestNodeExecPath(), ["--input-type=module", "--eval", script], {
+        stdio: "ignore",
+      });
+      exited = once(child, "exit");
+      await requestSdkWindow(f.paths, "fixture", "ready");
+      assert.equal((await requestSdkWindow(f.paths, "fixture", "stop")).status, 0);
+      assert.equal((await exited)[0], 0);
+      assert.equal(fs.existsSync(f.paths.directory), false);
+    } finally {
+      if (child && child.exitCode === null) {
+        child.kill("SIGTERM");
+      }
+      if (exited) {
+        await exited;
+      }
+      f.cleanup();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "a replaced runner invalidates the report without signalling any process",
+  async () => {
+    const f = fixture();
+    try {
+      const running = monitorSdkWindow(f.options);
+      await requestSdkWindow(f.paths, "fixture", "ready");
+      f.replace();
+      assert.equal(await running, 125);
+      const report = JSON.parse(fs.readFileSync(f.paths.output, "utf8"));
+      assert.equal(report.status, 125);
+      assert.match(report.errors.join("\n"), /identity changed/);
+      assert.equal(fs.existsSync(f.paths.directory), false);
+    } finally {
+      f.cleanup();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "deadline writes failed evidence and closes the owned listener",
+  async () => {
+    const f = fixture();
+    try {
+      const running = monitorSdkWindow({ ...f.options, deadlineMs: 100 });
+      await requestSdkWindow(f.paths, "fixture", "ready");
+      assert.equal(await running, 124);
+      const report = JSON.parse(fs.readFileSync(f.paths.output, "utf8"));
+      assert.equal(report.timedOut, true);
+      assert.equal(report.status, 124);
+      assert.equal(fs.existsSync(f.paths.directory), false);
+    } finally {
+      f.cleanup();
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")("stop rejects an invalid acknowledgement", async () => {
+  const f = fixture();
+  const server = net.createServer((socket) =>
+    socket.on("data", () => socket.end('{"event":"complete"}\n')),
+  );
+  try {
+    fs.mkdirSync(f.paths.directory, { mode: 0o700 });
+    await new Promise<void>((resolve) => {
+      server.listen(f.paths.socket, resolve);
+    });
+    await assert.rejects(requestSdkWindow(f.paths, "fixture", "stop"), /Invalid/);
+  } finally {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+    f.cleanup();
+  }
+});

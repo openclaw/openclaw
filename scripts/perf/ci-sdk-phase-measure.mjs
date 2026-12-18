@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { readProcessFamilyRss } from "./ci-sdk-window-measure.mjs";
+export { processFamilyRss } from "./ci-sdk-window-measure.mjs";
 
 /** @param {unknown} error */
 export function sdkPhaseErrorStatus(error) {
@@ -35,47 +37,6 @@ export function sdkPhaseCommand(phase, stripe) {
     ];
   }
   throw new Error(`Unknown SDK benchmark phase: ${phase}`);
-}
-
-/** @param {{pid: number, ppid: number, rssBytes: number}[]} rows @param {number} rootPid */
-export function processFamilyRss(rows, rootPid) {
-  const family = new Set([rootPid]);
-  let previous;
-  do {
-    previous = family.size;
-    for (const { pid, ppid } of rows) {
-      if (family.has(ppid)) {
-        family.add(pid);
-      }
-    }
-  } while (family.size !== previous);
-  return rows.reduce((bytes, row) => bytes + (family.has(row.pid) ? row.rssBytes : 0), 0);
-}
-
-/** @param {number} rootPid */
-function readProcessFamilyRss(rootPid) {
-  const rows = [];
-  for (const pid of fs.readdirSync("/proc").filter((entry) => /^\d+$/u.test(entry))) {
-    let status;
-    try {
-      status = fs.readFileSync(`/proc/${pid}/status`, "utf8");
-    } catch (error) {
-      if (
-        error instanceof Error &&
-        "code" in error &&
-        ["ENOENT", "ESRCH"].includes(String(error.code))
-      ) {
-        continue;
-      }
-      throw error;
-    }
-    rows.push({
-      pid: Number(pid),
-      ppid: Number(status.match(/^PPid:\s+(\d+)$/mu)?.[1]),
-      rssBytes: Number(status.match(/^VmRSS:\s+(\d+)\s+kB$/mu)?.[1] ?? 0) * 1024,
-    });
-  }
-  return processFamilyRss(rows, rootPid);
 }
 
 /** @param {string} text */
@@ -169,6 +130,7 @@ export async function measureSdkPhase(args) {
   let sampledFamilyRssBytes = 0;
   let familySamples = 0;
   let monitorError;
+  let executionError;
   let timer;
   let status;
   const abort = new AbortController();
@@ -219,15 +181,18 @@ export async function measureSdkPhase(args) {
         timer = setInterval(sampleMemory, 50);
       },
     });
+  } catch (error) {
+    executionError = error;
+    status = sdkPhaseErrorStatus(error);
   } finally {
     clearInterval(timer);
     fs.closeSync(log);
   }
-  if (monitorError) {
-    throw new Error("SDK phase resource capture failed", { cause: monitorError });
-  }
-  if (!startedAt || !finishedAt) {
-    throw new Error("SDK phase did not record a complete native process interval");
+  let timing;
+  try {
+    timing = parsePhaseTime(fs.readFileSync(timePath, "utf8"));
+  } catch {
+    // A watchdog can terminate GNU time before it writes its terminal counters.
   }
   const operations = await countSdkOperations(
     createInterface({
@@ -236,15 +201,27 @@ export async function measureSdkPhase(args) {
     }),
   );
   const receiptValid = phase !== "restore" || operations.sdkRestores === 1;
+  const captureError = monitorError ?? executionError;
+  const captureComplete = !captureError && Boolean(startedAt && finishedAt && timing);
+  const exitStatus = status !== 0 ? status : !captureComplete ? 125 : !receiptValid ? 1 : 0;
   const metrics = {
     version: 1,
     sample,
     phase,
     stripe,
-    status,
+    status: exitStatus,
+    nativeStatus: executionError ? null : status,
     receiptValid,
-    startedAt,
-    finishedAt,
+    captureComplete,
+    failure: captureError
+      ? captureError instanceof Error
+        ? captureError.message
+        : typeof captureError === "string"
+          ? captureError
+          : "Unknown SDK capture failure"
+      : null,
+    startedAt: startedAt ?? null,
+    finishedAt: finishedAt ?? null,
     sourceSha,
     lockSha256,
     node: process.version,
@@ -258,7 +235,7 @@ export async function measureSdkPhase(args) {
     cpuQuotas: cgroups?.map(({ counters }) => counters["cpu.max"]),
     memoryLimits: cgroups?.map(({ counters }) => counters["memory.max"]),
     load: os.loadavg(),
-    ...parsePhaseTime(fs.readFileSync(timePath, "utf8")),
+    ...(timing ?? { wallSeconds: null, cpuSeconds: null, maxProcessRssBytes: null }),
     sampledFamilyRssBytes,
     familySamples,
     sampleIntervalMs: 50,
@@ -266,9 +243,11 @@ export async function measureSdkPhase(args) {
   };
   fs.writeFileSync(metricsPath, `${JSON.stringify(metrics)}\n`, { flag: "wx", mode: 0o600 });
   console.log(`CI_SDK_PHASE ${JSON.stringify(metrics)}`);
+  if (!captureComplete) {
+    console.error("SDK phase resource capture is incomplete");
+  }
   if (!receiptValid) {
     console.error("SDK restore benchmark requires one native validated restore receipt");
-    return 1;
   }
-  return status;
+  return exitStatus;
 }

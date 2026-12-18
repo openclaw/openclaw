@@ -1,6 +1,52 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+if (process.argv[2] === "--sdk-output" || process.argv[2] === "--sdk-report") {
+  const { collectSdkRun, readSdkOutputIdentity } = await import("./perf/ci-sdk-run-report.mjs");
+  try {
+    if (process.argv[2] === "--sdk-output") {
+      if (process.argv.length !== 3) {
+        throw new Error("Use --sdk-output");
+      }
+      const output = await readSdkOutputIdentity();
+      if (process.env.GITHUB_OUTPUT) {
+        fs.appendFileSync(
+          process.env.GITHUB_OUTPUT,
+          `digest=${output.digest}\nfiles=${output.files}\n`,
+        );
+      }
+      console.log(JSON.stringify(output));
+    } else {
+      const [directory, runId, runAttempt, workloadSha, harnessSha, variant] =
+        process.argv.slice(3);
+      if (process.argv.length !== 9 || !directory) {
+        throw new Error(
+          "Use --sdk-report <directory> <run-id> <attempt> <workload-sha> <harness-sha> <variant>",
+        );
+      }
+      console.log(
+        JSON.stringify(
+          collectSdkRun(directory, { runId, runAttempt, workloadSha, harnessSha, variant }),
+          null,
+          2,
+        ),
+      );
+    }
+    process.exit(0);
+  } catch (error) {
+    console.error(error);
+    process.exit(125);
+  }
+}
+if (process.argv[2] === "--sdk-window") {
+  const { runSdkWindow } = await import("./perf/ci-sdk-window-measure.mjs");
+  try {
+    process.exit(await runSdkWindow(process.argv.slice(3)));
+  } catch (error) {
+    console.error(error);
+    process.exit(125);
+  }
+}
 if (process.argv[2] === "--sdk-phase") {
   const { measureSdkPhase, sdkPhaseErrorStatus } = await import("./perf/ci-sdk-phase-measure.mjs");
   try {

@@ -22,6 +22,8 @@ a permissive cache rejection fails the benchmark. Do not add a second
 the receipt, and repeating that scan changes the measured workload.
 Native diagnostic exit codes are preserved. A recorder watchdog exits 124;
 recorder/setup failures exit 125. Both stop subsequent benchmark work.
+Failed phases retain available counters, with unavailable timing fields set to
+`null` and `captureComplete=false`; they never count as successful samples.
 
 Results live under `.artifacts/ci-sdk-benchmark/<sample>/`:
 
@@ -53,9 +55,42 @@ keys include the run, attempt, workload, platform, and native SDK identity, with
 no fallback keys or production cache writes. The default remains the planner
 benchmark.
 
+The SDK protocol uses the frozen workloads' scheduled Node 24.24.0 and Bun pins
+and enables their static-evidence work. A retry requires a new dispatch; rerunning
+failed jobs could otherwise detach warm consumers from their cold producer.
+
+The workflow starts a bounded `--sdk-window watch <sample>` monitor and waits
+for its ready acknowledgment before measuring. It follows the verified
+`Runner.Worker` process family across shell and cache-action steps, then stops
+through private local IPC. `window.json` records sampled process/family RSS,
+observed pinned cache clients, sampling gaps, and whole-host CPU deltas. Host CPU
+includes VM background work. A 50 ms sampling interval can miss short peaks or
+reparented processes; shared pages can contribute to multiple RSS values. The
+monitor records its own CPU overhead separately. No cgroup limits are changed.
+
+After stopping the window, `--sdk-output` reads the native artifact owner's
+declaration hashes. These hashes establish output equivalence without adding
+another validation scan to the measured window.
+
 Each stripe uploads its phase files and `selection.json`, which binds source,
 harness, cache result, phase outcomes, and the workload window. A complete
 comparison requires five alternating baseline/candidate dispatch pairs and
 separate cold/warm analysis. A successful dispatch alone does not qualify the
 optimization: account for cache-action transfers and all affected consumers,
 verify actual overlap and resource limits, and retain failed cohorts.
+
+Collect a downloaded run with explicit expected custody:
+
+```sh
+node scripts/bench-ci-lint-plan.mts --sdk-report <artifact-directory> <run-id> <attempt> <workload-sha> <harness-sha> <baseline|candidate>
+```
+
+The report requires all ten successful artifacts, a cold producer, exact warm
+restores, matching output hashes, and actual five-way native-process overlap.
+It sums CPU and worker time and takes RSS maxima; it always reports
+`qualified=false` because one run cannot establish the paired performance gate.
+Compare at least five interleaved pairs using median, p95, and spread. Cold must
+reduce duplicate compilation and total cost while holding feedback latency,
+CPU, and memory; exact warm must add no compilation and hold those metrics.
+Any 20% regression stops the trial. The central lint and full package-boundary
+consumers still need evidence before claiming a whole-CI improvement.

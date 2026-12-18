@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -15,6 +15,21 @@ const baseline = "fc78e3da5bce33ace117fbc8e2565df435241d26";
 const candidate = "e8eb02a60ec548539044ddded949ae9ab1c8b699";
 
 describe("SDK benchmark dispatch", () => {
+  it.skipIf(process.platform === "win32")(
+    "uses the recorded effective result at the final gate",
+    () => {
+      const step = requiredWorkflowStep(
+        workflow.jobs["sdk-cold"].steps,
+        "Fail incomplete SDK workloads",
+      );
+      expect(step.env?.RESULT_STATUS).toBe("${{ steps.sdk_result.outputs.status }}");
+      for (const status of ["success", "failure", "cancelled", ""]) {
+        expect(runWorkflowShellScript(step.run!, { env: { RESULT_STATUS: status } }).status).toBe(
+          status === "success" ? 0 : 1,
+        );
+      }
+    },
+  );
   it("preserves planner defaults and requires an explicit SDK selection", () => {
     expect(workflow.on.workflow_dispatch.inputs.benchmark.default).toBe("planner");
     expect(workflow.jobs.measure.if).toContain("inputs.benchmark != 'sdk'");
@@ -38,33 +53,41 @@ describe("SDK benchmark dispatch", () => {
     expect(workflow.jobs["sdk-warm"].needs).toBe("sdk-cold");
   });
 
-  it.skipIf(process.platform === "win32")("rejects unreviewed workload selections", () => {
-    const steps: WorkflowStep[] = workflow.jobs["sdk-cold"].steps;
-    const selection = requiredWorkflowStep(steps, "Validate SDK workload selection");
-    const scratch = mkdtempSync(path.join(tmpdir(), "sdk-selection-"));
-    try {
-      for (const [variant, status, sha] of [
-        ["baseline", 0, baseline],
-        ["candidate", 0, candidate],
-        ["main", 1, undefined],
-        ["candidate; exit 0", 1, undefined],
-      ] as const) {
-        const output = path.join(
-          scratch,
-          variant === "baseline" ? "base" : String(status) + variant.length,
-        );
-        rmSync(output, { force: true });
-        const result = runWorkflowShellScript(selection.run!, {
-          cwd: scratch,
-          env: { SDK_VARIANT: variant, GITHUB_OUTPUT: output },
-        });
-        expect(result.status).toBe(status);
-        expect(readWorkflowOutputs(output)).toEqual(sha ? { sha } : {});
+  it.skipIf(process.platform === "win32")(
+    "rejects unreviewed selections and retried cohorts",
+    () => {
+      const steps: WorkflowStep[] = workflow.jobs["sdk-cold"].steps;
+      const selection = requiredWorkflowStep(steps, "Validate SDK workload selection");
+      const scratch = mkdtempSync(path.join(tmpdir(), "sdk-selection-"));
+      try {
+        for (const [variant, attempt, status, sha] of [
+          ["baseline", "1", 0, baseline],
+          ["candidate", "1", 0, candidate],
+          ["baseline", "2", 1, undefined],
+          ["candidate", "2", 1, undefined],
+          ["main", "1", 1, undefined],
+          ["candidate; exit 0", "1", 1, undefined],
+        ] as const) {
+          const output = path.join(
+            scratch,
+            variant === "baseline" ? "base" : String(status) + variant.length,
+          );
+          rmSync(output, { force: true });
+          const result = runWorkflowShellScript(selection.run!, {
+            cwd: scratch,
+            env: { SDK_VARIANT: variant, GITHUB_OUTPUT: output, GITHUB_RUN_ATTEMPT: attempt },
+          });
+          expect(result.status).toBe(status);
+          expect(readWorkflowOutputs(output)).toEqual(sha ? { sha } : {});
+          if (attempt !== "1") {
+            expect(result.stderr).toContain("dispatch a new SDK benchmark run");
+          }
+        }
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
       }
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-    }
-  });
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "propagates measured statuses and stops watchdog or recorder failures",
@@ -98,6 +121,86 @@ describe("SDK benchmark dispatch", () => {
               continue: String(status < 124),
             });
           }
+        }
+      } finally {
+        rmSync(scratch, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "records continued core failures and cancellation before uploading evidence",
+    () => {
+      const steps: WorkflowStep[] = workflow.jobs["sdk-cold"].steps;
+      const metadata = requiredWorkflowStep(
+        steps,
+        "Mark SDK workload end and preserve cache outcome",
+      );
+      const scratch = mkdtempSync(path.join(tmpdir(), "sdk-metadata-status-"));
+      const sample = "metadata-status";
+      const directory = path.join(scratch, ".artifacts/ci-sdk-benchmark", sample);
+      mkdirSync(directory, { recursive: true });
+      writeFileSync(path.join(directory, "window-start.txt"), "2026-01-01T00:00:00.000Z\n");
+      const proof = {
+        WINDOW_OUTCOME: "success",
+        SDK_FRESH: "false",
+        SDK_OUTPUT_DIGEST: "a".repeat(64),
+        SDK_OUTPUT_FILES: "15362",
+      };
+      try {
+        for (const [prerequisite, core, extensions, expected] of [
+          ["success", "success", "success", "success"],
+          ["success", "failure", "success", "failure"],
+          ["failure", "success", "success", "failure"],
+          ["cancelled", "failure", "skipped", "cancelled"],
+          ["success", "cancelled", "skipped", "cancelled"],
+          ["success", "success", "skipped", "failure"],
+        ]) {
+          const result = runWorkflowShellScript(metadata.run!, {
+            cwd: scratch,
+            env: {
+              ...proof,
+              PATH: process.env.PATH,
+              SDK_SAMPLE: sample,
+              SDK_VARIANT: "candidate",
+              SDK_COHORT: "cold",
+              SDK_STRIPE: "1",
+              CORE_OUTCOME: core,
+              EXTENSION_OUTCOME: extensions,
+              JOB_STATUS: prerequisite,
+            },
+          });
+          expect(result.status, result.stderr).toBe(0);
+          expect(
+            JSON.parse(readFileSync(path.join(directory, "selection.json"), "utf8")),
+          ).toMatchObject({
+            jobStatus: expected,
+            prerequisiteJobStatus: prerequisite,
+            phaseOutcomes: { core, extensions },
+          });
+        }
+        for (const missing of [
+          { WINDOW_OUTCOME: "failure" },
+          { SDK_FRESH: "true" },
+          { SDK_OUTPUT_DIGEST: "" },
+          { SDK_OUTPUT_FILES: "0" },
+        ]) {
+          const result = runWorkflowShellScript(metadata.run!, {
+            cwd: scratch,
+            env: {
+              PATH: process.env.PATH,
+              SDK_SAMPLE: sample,
+              ...proof,
+              CORE_OUTCOME: "success",
+              EXTENSION_OUTCOME: "success",
+              JOB_STATUS: "success",
+              ...missing,
+            },
+          });
+          expect(result.status, result.stderr).toBe(0);
+          expect(
+            JSON.parse(readFileSync(path.join(directory, "selection.json"), "utf8")).jobStatus,
+          ).toBe("failure");
         }
       } finally {
         rmSync(scratch, { recursive: true, force: true });
@@ -172,8 +275,7 @@ describe.each(["cold", "warm"])("SDK %s cohort", (cohort) => {
     );
     const fail = step("Fail incomplete SDK workloads");
     expect(fail.if).toBe("always()");
-    expect(fail.run).toContain('test "$CORE_OUTCOME" = success');
-    expect(fail.run).toContain('test "$EXTENSION_OUTCOME" = success');
+    expect(fail.run).toContain('test "$RESULT_STATUS" = success');
     expect(step("Upload SDK evidence including failed workloads").if).toContain("always()");
   });
 
@@ -181,7 +283,20 @@ describe.each(["cold", "warm"])("SDK %s cohort", (cohort) => {
     const verify = step("Verify SDK source and toolchain identities");
     expect(verify.run).toContain('test "$(git rev-parse HEAD)" = "$WORKLOAD_SHA"');
     expect(verify.run).toContain('test "$(git -C ../harness rev-parse HEAD)" = "$HARNESS_SHA"');
-    expect(verify.run).toContain('test "$(node --version)" = v24.22.1');
+    expect(verify.run).toContain('test "$(node --version)" = v24.24.0');
+    expect(step("Setup Node").with?.["node-version"]).toBe("24.24.0");
+    expect(step("Setup SDK pnpm").uses).toBe("./workload/.github/actions/setup-pnpm-store-cache");
+    expect(step("Setup SDK pnpm").with).toMatchObject({
+      "package-manager-file": "workload/package.json",
+      "lockfile-path": "workload/pnpm-lock.yaml",
+      "node-version": "24.24.0",
+    });
+    expect(step("Setup pinned SDK Bun runtime").uses).toBe(
+      "./workload/.github/actions/setup-test-bun",
+    );
+    expect(verify.run).toContain("requirePinnedBun(process.env, { preparedOnly: true })");
+    expect(verify.run).not.toContain("cmp ");
+    expect(job.env.OPENCLAW_CI_STATIC_EVIDENCE).toBe("1");
     expect(index(verify.name!)).toBeLessThan(index("Install SDK workload from frozen lockfile"));
     expect(step("Setup pinned SDK Bun runtime").with).toEqual({ "cache-mode": "off" });
     const metadata = step("Mark SDK workload end and preserve cache outcome");
