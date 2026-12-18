@@ -403,7 +403,7 @@ remain unchanged; hiding a notice does not delete its evidence or acknowledge it
 
 To see full structured findings and recovery-copy locations during a diagnostic
 run, use `openclaw --log-level debug doctor`. This uses existing debug logging;
-see [Logging](/logging) for file locations and level configuration. For read-only
+see [Logging](/gateway/logging) for file locations and level configuration. For read-only
 structured checks, use `openclaw doctor --lint --all --json --severity-min info`.
 That report covers registered checks; it does not run repair-time migrations.
 

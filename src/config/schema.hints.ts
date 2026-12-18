@@ -81,7 +81,7 @@ const SECTION_DOCS_URLS = {
   auth: "https://docs.openclaw.ai/concepts/oauth",
   update: "https://docs.openclaw.ai/install/updating",
   telemetry: "https://docs.openclaw.ai/gateway/telemetry",
-  logging: "https://docs.openclaw.ai/logging",
+  logging: "https://docs.openclaw.ai/gateway/logging",
   diagnostics: "https://docs.openclaw.ai/gateway/diagnostics",
   cli: "https://docs.openclaw.ai/cli",
   secrets: "https://docs.openclaw.ai/gateway/secrets",

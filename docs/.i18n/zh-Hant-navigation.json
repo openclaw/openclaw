@@ -1176,7 +1176,6 @@
                 },
                 "zh-TW/gateway/audit",
                 "zh-TW/gateway/telemetry",
-                "zh-TW/logging",
                 "zh-TW/gateway/opentelemetry",
                 {
                   "group": "OpenTelemetry",

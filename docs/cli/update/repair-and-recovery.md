@@ -294,7 +294,7 @@ With console logging at `debug`, a foreground update can fail with `managed-serv
 - Extended-stable: **2026.9.33**.
 - Prereleases: **2026.10.1-beta.1–2**, **2026.10.5-beta.1–4**, and **2026.10.10-beta.1–2**.
 
-For this update, set `logging.consoleLevel` to `"info"` and remove any `OPENCLAW_LOG_LEVEL=debug` override from the Gateway and update command environment. File logging can stay at `logging.level: "debug"`. Run `openclaw update`, then restore your logging settings. See [logging configuration](/logging#configuring-logging). Version **2026.9.5** and versions containing [#177563](https://github.com/openclaw/openclaw/pull/177563) are not affected.
+For this update, set `logging.consoleLevel` to `"info"` and remove any `OPENCLAW_LOG_LEVEL=debug` override from the Gateway and update command environment. File logging can stay at `logging.level: "debug"`. Run `openclaw update`, then restore your logging settings. See [logging configuration](/gateway/logging#configuration). Version **2026.9.5** and versions containing [#177563](https://github.com/openclaw/openclaw/pull/177563) are not affected.
 
 ### Extended-stable 2026.9.33 to development builds
 

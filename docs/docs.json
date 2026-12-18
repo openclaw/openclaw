@@ -1649,6 +1649,10 @@
     {
       "source": "/reference/database-engines",
       "destination": "/gateway/postgresql"
+    },
+    {
+      "source": "/logging",
+      "destination": "/gateway/logging"
     }
   ],
   "navigation": {
@@ -2870,7 +2874,6 @@
                       },
                       "gateway/audit",
                       "gateway/telemetry",
-                      "logging",
                       "gateway/opentelemetry",
                       {
                         "group": "OpenTelemetry",
