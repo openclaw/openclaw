@@ -488,9 +488,9 @@ if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo
       expect(invalid.stderr).toContain(error);
       expect(await fs.readFile(trace, "utf8")).not.toContain("OPENCLAW_GIT_LOG_ACTIVE");
     }
-    await check(["switch", "-C", "attached", head], "held");
+    await check(["switch", "-C", "attached", head], "free");
     git(linked, ["switch", "--detach", parent]);
-    await check(["switch", "-C", "@{-1}", head], "held");
+    await check(["switch", "-C", "@{-1}", head], "free");
     expect(git(linked, ["branch", "--show-current"]).trim()).toBe("attached");
     git(linked, ["switch", "--detach", parent]);
     await check(["switch", "-c", "implicit"], "free");

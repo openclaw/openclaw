@@ -259,9 +259,6 @@ $remote_settings
 '*) ;; *) return 1 ;; esac ;;
     branch_destination)
       destination=$("$git" "$@" check-ref-format --branch "$branch_name" 2>/dev/null) || return 1
-      case $branch_mode in
-        -C|-B|--force-create) return 0 ;;
-      esac
       ! "$git" "$@" show-ref --verify --quiet -- "refs/heads/$destination" 2>/dev/null ;;
     branch_move|detached_move)
       # Leaving a detached HEAD can walk every ref to warn about unreachable commits.
@@ -269,6 +266,8 @@ $remote_settings
       case $current in *'
 HEAD') ;; *) return 1 ;; esac
       if [ "$query" = branch_move ]; then
+        [ "$current" != "$branch_tip
+HEAD" ] || return 1
         "$git" "$@" check-ref-format --allow-onelevel "$branch_tip" >/dev/null 2>&1 || return 1
         checkout_target=$(query_repository resolve "$@") || return 1
       fi
@@ -1112,12 +1111,12 @@ branch_start() {
   shift "$global_count"
   [ "$#" = 4 ] || return 1
   case $1:$2 in
-    switch:-c|switch:-C|switch:--create|switch:--force-create|checkout:-b|checkout:-B) ;;
+    switch:-c|switch:--create|checkout:-b) ;;
     *) return 1 ;;
   esac
   case $3 in ''|-*) return 1 ;; esac
   case $4 in ''|-*|HEAD|@) return 1 ;; esac
-  branch_mode=$2 branch_name=$3 branch_tip=$4 revision=$4^{commit}
+  branch_name=$3 branch_tip=$4 revision=$4^{commit}
 }
 prepare_checkout_blobs() {
   [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
