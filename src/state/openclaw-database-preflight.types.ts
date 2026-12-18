@@ -93,6 +93,7 @@ export type OpenClawDatabasePreflightOptions = {
   scope?: "state";
   signal?: AbortSignal;
   preserveSourceArtifacts?: boolean;
+  skipCorruptAgentStores?: boolean;
   supportedVersions?: OpenClawSchemaVersions;
   verifyCurrentSchemaShape?: boolean;
   requireStartupMigrationReadiness?: boolean;

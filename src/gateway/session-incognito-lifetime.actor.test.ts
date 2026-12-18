@@ -147,20 +147,25 @@ it("keeps the creation deadline after activity and joins accepted expiry before 
   }
 });
 
-it("retries failed cleanup without extending the original lifetime", async () => {
-  const { owner } = await createSession(time.clock.now());
-  const cleanup = vi.spyOn(deletion, "deleteGatewaySession");
-  cleanup.mockRejectedValueOnce(new Error("Transient cleanup failure"));
-  cleanup.mockImplementation(deleteSession);
-  start();
-  await time.advanceBy(day);
-  expect(owner.readSession(sessionKey, authority)?.entry?.sessionId).toBe("original");
-  const warning = "Incognito session expiry could not finish cleanup; will retry.";
-  expect(logWarning).toHaveBeenCalledExactlyOnceWith(warning);
-  await time.advanceBy(60_000);
-  expect(owner.readSession(sessionKey, authority)).toBeUndefined();
-  expect(cleanup).toHaveBeenCalledTimes(2);
-});
+it.each([sessionKey, "agent:openclaw:internal-session-effects:incognito-worker"])(
+  "retries failed cleanup of %s without extending the original lifetime",
+  async (key) => {
+    const { owner } = await createSession(time.clock.now(), key);
+    const cleanup = vi.spyOn(deletion, "deleteGatewaySession");
+    cleanup.mockRejectedValueOnce(new Error("Transient cleanup failure"));
+    cleanup.mockImplementation(deleteSession);
+    start();
+    await time.advanceBy(day);
+    expect(owner.readSession(key, authority)?.entry?.sessionId).toBe("original");
+    const warning = "Incognito session expiry could not finish cleanup; will retry.";
+    expect(logWarning).toHaveBeenCalledExactlyOnceWith(warning);
+    await time.advanceBy(60_000);
+    expect(owner.readSession(key, authority)).toBeUndefined();
+    expect(cleanup).toHaveBeenCalledTimes(2);
+    const lastRequest = cleanup.mock.lastCall![0];
+    expect(lastRequest.params.agentId).toBe(key === sessionKey ? "main" : undefined);
+  },
+);
 
 it("starts memory expiry with Gateway sidecars and preserves replacement deadlines", async () => {
   const first = await createSession(time.clock.now());

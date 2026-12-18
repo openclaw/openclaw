@@ -56,10 +56,7 @@ const BUNDLED_CHANNEL_CONFIG_METADATA_PATH_RE =
   /^(?:src\/config\/(?:bundled-channel-config-metadata\.generated|zod-schema\.[^/]+)\.ts|src\/channels\/(?:bundled-channel-(?:ids|registration)\.generated|plugins\/config-schema)\.ts|src\/plugin-sdk\/(?:bundled-channel-config-schema|channel-config-schema)\.ts|src\/plugins\/(?:bundled-dir|public-surface-loader|public-surface-runtime|sdk-alias(?:-normalization)?)\.ts|scripts\/(?:generate-bundled-channel-config-metadata\.ts|load-channel-config-surface\.ts|lib\/(?:bundled-plugin-source-utils|format-generated-module|generated-output-utils)\.mts)|extensions\/[^/]+\/(?:openclaw\.plugin\.json|package\.json|(?:config|security-contract)-api\.[cm]?[jt]sx?|src\/config-(?:schema(?:-[^/]+)?|surface|ui-hints)\.[cm]?[jt]sx?))$/u;
 const CONFIG_DOC_INPUT_PATH_RE =
   /^(?:src\/config\/[^/]+\.ts|src\/channels\/ids\.ts|src\/plugin-sdk\/(?:channel-core|secret-input)\.ts|src\/plugins\/(?:manifest(?:-registry|-setup-normalizers)?|package-manifest|discovery|bundled-channel-config-metadata)\.ts|scripts\/(?:generate-config-doc-baseline\.ts|(?:check-changed|changed-lanes)\.m[jt]s|lib\/changed-path-facts\.mjs))$/u;
-const CONFIG_DOC_BASELINE_PATHS = new Set([
-  "docs/.generated/config-baseline.counts.json",
-  "docs/.generated/config-baseline.sha256",
-]);
+const CONFIG_DOC_BASELINE_PATHS = new Set(["docs/.generated/config-baseline.sha256"]);
 
 const CONFIG_DOC_SCHEMA_SOURCE_PATHS = new Set([
   "src/config/schema.ts",
@@ -90,7 +87,7 @@ export function hasConfigDocInput(changedPaths: string[]): boolean {
 
 export function hasSourcePolicyInput(changedPaths: string[]): boolean {
   return changedPaths.some((file) =>
-    /^(?:src\/|ui\/src\/|packages\/|extensions\/|\.oxlintrc\.json$|config\/env-var-count-budget\.txt$|scripts\/(?:check-env-var-count|check-lint-disables|lib\/shrink-ratchet)\.mts$)/u.test(
+    /^(?:src\/|ui\/src\/|packages\/|extensions\/|\.oxlintrc\.json$|scripts\/(?:check-lint-disables|lib\/check-sources)\.mts$)/u.test(
       file,
     ),
   );
@@ -123,9 +120,9 @@ export const RELEASE_METADATA_PATHS = new Set([
   "apps/ios/CHANGELOG.md",
   "apps/macos/Sources/OpenClaw/Resources/Info.plist",
   ...CONFIG_DOC_BASELINE_PATHS,
+  "docs/cli/update/repair-and-recovery.md",
   "docs/install/updating.md",
   "docs/install/updating/automatic-updates.md",
-  "docs/install/updating/rollback-and-recovery.md",
   "docs/install/updating/update-methods.md",
   "package.json",
 ]);

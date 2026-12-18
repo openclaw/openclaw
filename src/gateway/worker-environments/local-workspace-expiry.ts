@@ -20,6 +20,7 @@ import {
   serializeWorkerWorkspaceManifestDocument,
   type WorkerWorkspaceManifest,
 } from "./workspace-manifest.js";
+import { isDerivedWorkspacePath } from "./workspace-path-exclusions.js";
 import { loadStagedWorkerWorkspace } from "./workspace-result-inventory.runtime.js";
 
 export async function checkLocalWorkspaceExpiry(
@@ -64,20 +65,29 @@ export async function checkLocalWorkspaceExpiry(
   const capture = async (
     directories: readonly string[],
     gitIgnore?: Awaited<ReturnType<typeof readLocalWorkspaceGitExclusions>>,
+    inspectFile?: Parameters<typeof readActualWorkspaceManifestImpl>[1],
   ) => {
     await assertLocalWorkspaceDirectory(row.projection_path);
-    return readActualWorkspaceManifestImpl({
-      root: row.projection_path,
-      baseCommit: row.base_commit,
-      preserveDirectories: new Set(directories),
-      buildCacheInputs: new Set(retained),
-      gitIgnore,
-    });
+    return readActualWorkspaceManifestImpl(
+      {
+        root: row.projection_path,
+        baseCommit: row.base_commit,
+        preserveDirectories: new Set(directories),
+        buildCacheInputs: new Set(retained),
+        gitIgnore,
+      },
+      inspectFile,
+    );
   };
   const assertUnchanged = (unchanged: boolean) => {
     if (!unchanged) {
       throw new Error("Local sandbox has unaccepted edits; restore its worktree before cleanup");
     }
+  };
+  // An added ordinary file must survive manifest projection. Leave staged inputs and
+  // derived paths to the full comparison because their inclusion can depend on siblings.
+  const checkAddedFile = (path: string) => {
+    assertUnchanged(isDerivedWorkspacePath(path, false, true));
   };
   if (
     action.worktree.removedAt !== undefined &&
@@ -88,8 +98,20 @@ export async function checkLocalWorkspaceExpiry(
     const { rawManifest, entries } = serializeWorkerWorkspaceManifestDocument(
       localWorkspaceManifestFromNodes(nodes, row.base_commit, retained),
     );
+    let includedPaths: Set<string> | undefined;
     const actual = await capture(
       entries.filter((entry) => entry.type === "directory").map((entry) => entry.path),
+      undefined,
+      (path, stats) => {
+        const node = records.get(path)?.node;
+        if (!node) {
+          checkAddedFile(path);
+        } else if (node.type === "file" && node.size !== Number(stats.size)) {
+          includedPaths ??= new Set(entries.map((entry) => entry.path));
+          assertUnchanged(!includedPaths.has(path));
+        }
+        return undefined;
+      },
     );
     assertUnchanged(actual.rawManifest === rawManifest);
     return { kind: "expire" };
@@ -102,6 +124,7 @@ export async function checkLocalWorkspaceExpiry(
     : undefined;
   let accepted = baseline;
   let manifest: WorkerWorkspaceManifest | undefined;
+  let inspectReceiptFile: Parameters<typeof readActualWorkspaceManifestImpl>[1];
   if (action.checkReceipt && row.pending_ref) {
     const receipt = await loadStagedWorkerWorkspace(
       action.worktree.repoRoot,
@@ -130,6 +153,18 @@ export async function checkLocalWorkspaceExpiry(
     }
     accepted = { rawManifest: receipt.currentManifestRaw, manifestRef: receipt.currentManifestRef };
     manifest = receipt.current;
+    if (action.worktree.removedAt !== undefined) {
+      const { currentNodes } = receipt.nodes;
+      inspectReceiptFile = (path, stats) => {
+        const entry = currentNodes.get(path);
+        if (!entry) {
+          checkAddedFile(path);
+        } else if (entry.type === "file") {
+          assertUnchanged(entry.size === Number(stats.size));
+        }
+        return undefined;
+      };
+    }
   } else if (accepted) {
     manifest = parseWorkerWorkspaceManifest(accepted.rawManifest, accepted.manifestRef, retained);
   }
@@ -151,7 +186,7 @@ export async function checkLocalWorkspaceExpiry(
             }),
           )
         : undefined;
-    const actual = await capture(directories, gitIgnore);
+    const actual = await capture(directories, gitIgnore, inspectReceiptFile);
     assertUnchanged(
       actual.rawManifest === accepted.rawManifest ||
         actual.rawManifest === serializeWorkerWorkspaceManifest(manifest),

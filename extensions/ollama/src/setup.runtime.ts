@@ -21,7 +21,6 @@ import { readProviderBaseUrl } from "./provider-base-url.js";
 import {
   buildOllamaBaseUrlSsrFPolicy,
   buildOllamaProvider,
-  capLocalOllamaProviderContext,
   enrichOllamaModelsWithContext,
   fetchOllamaModels,
   isOllamaCloudModel,
@@ -34,7 +33,9 @@ import {
   type OllamaTagModel,
 } from "./provider-models.js";
 import {
+  applyOllamaSetupLimits,
   buildOllamaModelsConfig,
+  createOllamaModelLookup,
   findAvailableOllamaModelName,
   inspectOllamaModelsForSetup,
   mergeUniqueModelNames,
@@ -135,6 +136,14 @@ function applyOllamaProviderConfig(
   modelNames: string[],
   discoveredModelsByName?: Map<string, OllamaModelWithContext>,
 ): OpenClawConfig {
+  // A different server can reuse the same tag for a different model.
+  const existing = cfg.models?.providers?.ollama;
+  const current =
+    existing && resolveOllamaApiBase(readProviderBaseUrl(existing)) === baseUrl
+      ? existing
+      : undefined;
+  const providerMaxTokens = current?.maxTokens;
+  const configuredModel = createOllamaModelLookup(current?.models ?? [], baseUrl);
   return {
     ...cfg,
     models: {
@@ -142,12 +151,21 @@ function applyOllamaProviderConfig(
       mode: cfg.models?.mode ?? "merge",
       providers: {
         ...cfg.models?.providers,
-        ollama: capLocalOllamaProviderContext({
+        ollama: {
           baseUrl,
           api: "ollama",
           apiKey: OLLAMA_DEFAULT_API_KEY,
-          models: buildOllamaModelsConfig(modelNames, discoveredModelsByName),
-        }),
+          // Auth patches keep omitted fields. Clear the old default explicitly
+          // when setup connects to a different server.
+          ...(existing?.maxTokens !== undefined ? { maxTokens: providerMaxTokens } : {}),
+          models: buildOllamaModelsConfig(modelNames, discoveredModelsByName).map((model) =>
+            applyOllamaSetupLimits(model, baseUrl, {
+              configuredModel: configuredModel(model.id),
+              providerApi: current?.api,
+              providerMaxTokens,
+            }),
+          ),
+        },
       },
     },
   };

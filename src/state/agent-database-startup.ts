@@ -78,6 +78,7 @@ class AgentDatabaseStartupAdmission {
   constructor(
     private readonly deferInspections = true,
     private readonly requiredAgentId?: string,
+    readonly updateCanary = false,
   ) {}
 
   private readonly controller = new AbortController();
@@ -712,11 +713,15 @@ export function getAgentDatabaseStartupAdmission(): AgentDatabaseStartupAdmissio
 
 export async function withAgentDatabaseStartupAdmission<T>(
   run: (admission: AgentDatabaseStartupAdmission) => Promise<T>,
-  options: { deferInspections?: boolean; requiredAgentId?: string } = {},
+  options: { deferInspections?: boolean; requiredAgentId?: string; updateCanary?: boolean } = {},
 ): Promise<T> {
   const admission =
     getAgentDatabaseStartupAdmission() ??
-    new AgentDatabaseStartupAdmission(options.deferInspections, options.requiredAgentId);
+    new AgentDatabaseStartupAdmission(
+      options.deferInspections,
+      options.requiredAgentId,
+      options.updateCanary,
+    );
   try {
     return await startupAdmission.run(admission, () =>
       withAgentDatabasePreparationContext(

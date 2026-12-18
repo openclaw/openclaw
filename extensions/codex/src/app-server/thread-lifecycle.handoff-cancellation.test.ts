@@ -1,7 +1,10 @@
 import { setImmediate } from "node:timers/promises";
-import { expect, it } from "vitest";
+import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { expect, it, vi } from "vitest";
 import {
   ensureCodexAppServerClientRuntime,
+  protectCodexAppServerLiveThread,
   releaseCodexAppServerLiveThread,
   retainCodexAppServerLiveThread,
 } from "./client-runtime.js";
@@ -16,6 +19,7 @@ import {
 import { createClientHarness } from "./test-support.js";
 import { createCodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
 import { releaseCodexBoundLiveThread } from "./thread-lifecycle-warm.js";
+import { createAppServerOptions } from "./thread-lifecycle.test-fixtures.js";
 import { withCodexAppServerThreadMutation } from "./thread-ownership-queue.js";
 
 async function createHandoffFixture(
@@ -56,13 +60,20 @@ async function createHandoffFixture(
   expect(await retainCodexAppServerLiveThread(old.client, threadId, async () => undefined)).toBe(
     true,
   );
-  const handoff = (signal?: AbortSignal) =>
+  const handoff = (
+    signal?: AbortSignal,
+    onHandoffCancelled?: () => void,
+    withCurrent?: (write: () => void) => Promise<void>,
+  ) =>
     releaseCodexBoundLiveThread({
       client: successor.client,
       clientId: successor.client.getInstanceId(),
       ownerClientId: old.client.getInstanceId(),
       threadId,
       lifecycleTiming: createCodexThreadLifecycleTimingTracker(false),
+      resumeStart: createAppServerOptions().start,
+      onHandoffCancelled,
+      withCurrent,
       signal,
     });
   return {
@@ -157,6 +168,153 @@ it("cancels a closed owner handoff and admits a successor without releasing the 
   } finally {
     fixture.old.emitExit();
     await Promise.allSettled([first, next]);
+    fixture.cleanup();
+  }
+});
+
+it("keeps a live writer fenced across a timeout and retry until the exact thread closes", async () => {
+  const fixture = await createHandoffFixture("live-writer", { status: "idle" });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const handoff = fixture.handoff().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect(handoff).resolves.toMatchObject({ reason: "timed_out" });
+    let resumed = false;
+    const retry = fixture.handoff().then(() => {
+      resumed = true;
+    });
+    await setImmediate();
+    expect(resumed).toBe(false);
+    fixture.old.send({ method: "thread/closed", params: { threadId: fixture.threadId } });
+    await retry;
+    expect(fixture.old.process.exitCode).toBeNull();
+  } finally {
+    vi.useRealTimers();
+    fixture.cleanup();
+  }
+});
+
+it.each([
+  ["loaded", "thread_loaded"],
+  ["failed", "read_unavailable"],
+  ["pending", "read_pending"],
+  ["missing status", "unknown"],
+  ["unrecognized status", "unknown"],
+  ["closed during read", "transport_closed_without_exit"],
+] as const)(
+  "reports only the last old-writer observation at timeout: %s",
+  async (mode, observation) => {
+    const fixture = await createHandoffFixture(mode);
+    using debug = vi.spyOn(embeddedAgentLog, "debug").mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const handoff = fixture.handoff().catch((error: unknown) => error);
+      const read = async (index: number) => {
+        const request = JSON.parse(await fixture.old.waitForWrite(index));
+        expect(request).toMatchObject({
+          method: "thread/read",
+          params: { threadId: fixture.threadId, includeTurns: false },
+        });
+        return request.id;
+      };
+      const first = await read(0);
+      fixture.old.send({
+        id: first,
+        result: { thread: { id: fixture.threadId, status: { type: "idle" } } },
+      });
+      await vi.advanceTimersByTimeAsync(9_999);
+      const id = await read(1);
+      if (mode === "closed during read") {
+        fixture.old.client.close();
+      } else if (mode === "failed") {
+        fixture.old.send({ id, error: { code: -32000, message: "private fixture error" } });
+      } else if (mode !== "pending") {
+        const status =
+          mode === "missing status"
+            ? undefined
+            : { type: mode === "loaded" ? "active" : "private fixture status" };
+        fixture.old.send({
+          id,
+          result: { thread: { id: fixture.threadId, status, preview: "private fixture text" } },
+        });
+      }
+      await setImmediate();
+      expect(debug).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(handoff).resolves.toMatchObject({ reason: "timed_out" });
+      expect(fixture.old.writes).toHaveLength(2);
+      expect(fixture.successor.writes).toEqual([]);
+      expect(debug.mock.calls).toEqual([
+        ["codex app-server retired writer shutdown timed out", { lastObservation: observation }],
+      ]);
+    } finally {
+      vi.useRealTimers();
+      fixture.cleanup();
+    }
+  },
+);
+
+it.each(["background cleanup", "unsubscribe"])(
+  "marks Stop during the old client's %s before startup tears down",
+  async (stage) => {
+    const fixture = await createHandoffFixture(stage);
+    const pending = createDeferred<void>();
+    const release =
+      stage === "background cleanup"
+        ? protectCodexAppServerLiveThread(fixture.old.client, fixture.threadId)
+        : undefined;
+    if (!release) {
+      await retainCodexAppServerLiveThread(
+        fixture.old.client,
+        fixture.threadId,
+        () => pending.promise,
+      );
+    }
+    const stop = new AbortController();
+    const abandoned = vi.fn();
+    try {
+      const handoff = fixture.handoff(stop.signal, abandoned);
+      await setImmediate();
+      const reason = new Error("stop during handoff");
+      stop.abort(reason);
+      const markedAtStop = abandoned.mock.calls.length;
+      pending.resolve();
+      await expect(handoff).rejects.toBe(reason);
+      expect(markedAtStop).toBe(1);
+      expect(fixture.successor.writes).toEqual([]);
+      expect(fixture.entry.activeLeases).toBe(1);
+    } finally {
+      release?.();
+      fixture.cleanup();
+    }
+  },
+);
+
+it.each([
+  ["closed", "transport_closed_without_exit"],
+  ["detached", "unknown"],
+] as const)("bounds the exit-only wait for a %s previous client", async (mode, observation) => {
+  const fixture = await createHandoffFixture("missing-exit");
+  using debug = vi.spyOn(embeddedAgentLog, "debug").mockImplementation(() => {});
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    if (mode === "closed") {
+      fixture.old.client.close();
+    } else {
+      fixture.shared.entriesByClient.delete(fixture.old.client);
+    }
+    const handoff = fixture.handoff().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fixture.old.process.exitCode).toBeNull();
+    fixture.old.emitExit();
+    await expect(handoff).resolves.toMatchObject({ reason: "timed_out" });
+    expect(debug.mock.calls).toEqual([
+      ["codex app-server retired writer shutdown timed out", { lastObservation: observation }],
+    ]);
+    expect(fixture.old.writes).toEqual([]);
+    expect(fixture.successor.writes).toEqual([]);
+  } finally {
+    vi.useRealTimers();
     fixture.cleanup();
   }
 });
@@ -335,6 +493,58 @@ it("keeps waiting when the old thread is still loaded", async () => {
   }
 });
 
+it.each(["matching hint", "no signals"] as const)(
+  "confirms a missed closure against the previous owner: %s",
+  async (mode) => {
+    const state: { status: "idle" | "notLoaded" } = { status: "idle" };
+    const fixture = await createHandoffFixture(mode, state);
+    retireSharedCodexAppServerClientIfCurrent(fixture.old.client);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const hint = (threadId: string) => ({
+      method: "thread/status/changed",
+      params: { threadId, status: { type: "notLoaded" } },
+    });
+    const handoff = fixture
+      .handoff()
+      .then(() =>
+        fixture.successor.client.request("thread/resume", { threadId: fixture.threadId }),
+      );
+    try {
+      await setImmediate();
+      if (mode === "no signals") {
+        fixture.old.send(hint(fixture.threadId));
+        await setImmediate();
+        expect(fixture.successor.writes).toEqual([]);
+      }
+      state.status = "notLoaded";
+      fixture.old.send(hint("unrelated-thread"));
+      fixture.successor.send(hint(fixture.threadId));
+      await setImmediate();
+      expect(fixture.successor.writes).toEqual([]);
+      if (mode === "matching hint") {
+        fixture.old.send(hint(fixture.threadId));
+        await setImmediate();
+      } else {
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(fixture.successor.writes.map((line) => JSON.parse(line))).toEqual([
+        expect.objectContaining({
+          method: "thread/resume",
+          params: { threadId: fixture.threadId },
+        }),
+      ]);
+      await handoff;
+      expect(fixture.entry.activeLeases).toBe(1);
+      expect(fixture.old.process.exitCode).toBeNull();
+    } finally {
+      fixture.old.emitExit();
+      await Promise.allSettled([handoff]);
+      vi.useRealTimers();
+      fixture.cleanup();
+    }
+  },
+);
+
 it("cancels a passive old-thread read without stopping sibling work", async () => {
   const fixture = await createHandoffFixture("cancelled-status-read");
   retireSharedCodexAppServerClientIfCurrent(fixture.old.client);
@@ -357,6 +567,40 @@ it("cancels a passive old-thread read without stopping sibling work", async () =
     fixture.cleanup();
   }
 });
+
+it.each(["initial read", "recheck"] as const)(
+  "preserves the session refusal during the previous owner's %s",
+  async (stage) => {
+    const fixture = await createHandoffFixture("superseded", { status: "idle" });
+    const refused = new Error("session superseded");
+    const abandoned = vi.fn();
+    let current = stage === "recheck";
+    const handoff = fixture
+      .handoff(undefined, abandoned, async (write) => {
+        if (!current) {
+          throw refused;
+        }
+        write();
+      })
+      .catch((error: unknown) => error);
+    try {
+      await setImmediate();
+      if (stage === "recheck") {
+        current = false;
+        fixture.old.send({
+          method: "thread/status/changed",
+          params: { threadId: fixture.threadId, status: { type: "notLoaded" } },
+        });
+      }
+      await expect(handoff).resolves.toMatchObject({ cause: refused });
+      expect(abandoned).toHaveBeenCalledOnce();
+      expect(fixture.old.writes).toHaveLength(stage === "recheck" ? 1 : 0);
+      expect(fixture.successor.writes).toEqual([]);
+    } finally {
+      fixture.cleanup();
+    }
+  },
+);
 
 it("keeps waiting for the retired process exit when its passive status read fails", async () => {
   const fixture = await createHandoffFixture("closed-during-status-read");
