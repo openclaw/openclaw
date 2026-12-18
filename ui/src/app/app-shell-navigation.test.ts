@@ -45,6 +45,7 @@ it.each(["palette", "/settings/general", "/config"])(
       routeState: {},
       lastWorkspaceLocation: null,
       custodianMinimizeRequestId: 0,
+      firstUse: false,
       lastConcreteRouteId: undefined,
       didConsiderNativeRouteRestore: false,
       settingsSearchQuery: "",
@@ -64,11 +65,10 @@ it.each(["palette", "/settings/general", "/config"])(
       const item = filterCommandPaletteItems({
         query: "Settings",
         includeSlashCommands: false,
-        sessionItems: [],
         catalogItems: [],
         desktopAvailable: false,
         custodianAvailable: false,
-      })[0];
+      }).named[0];
       const routeId = item?.action.slice(4);
       assert(routeId && isRouteId(routeId), "Settings palette action is missing");
       shell.navigate(routeId);
@@ -118,6 +118,7 @@ function titledSessionNavigation(face: "chat" | "dashboard") {
     },
     lastWorkspaceLocation: null,
     custodianMinimizeRequestId: 0,
+    firstUse: false,
     lastConcreteRouteId: face,
     didConsiderNativeRouteRestore: true,
     settingsSearchQuery: "",

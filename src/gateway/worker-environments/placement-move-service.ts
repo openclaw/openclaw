@@ -129,8 +129,6 @@ export function createWorkerPlacementMoveService(options: {
             target: request.target,
             ...(request.abandonSource ? { abandonSource: true as const } : {}),
           };
-          // Existing durable decisions own retries. Prepare only a new intent, outside
-          // the synchronous commit, so both branches publish their owner before yielding.
           if (request.abandonSource) {
             const { placement, move: existingMove } = await options.placements.getWithMoveAsync(
               request.sessionId,
@@ -214,8 +212,6 @@ export function createWorkerPlacementMoveService(options: {
       }
       return completed;
     } catch (error) {
-      // Source cleanup is settled. A canceled, unpublished destination leaves this
-      // exact local completion for Stop; unrelated errors or replacements still fail.
       if (intent && local?.state === "local" && signal?.aborted && error === signal.reason) {
         const cancelled = await options.placements.cancelPlacementMove({
           operationId: intent.operationId,
@@ -279,14 +275,38 @@ export function createWorkerPlacementMoveService(options: {
         return;
       } else if (placement.state === "draining") {
         assertDestination();
-        const local = await options.reclaimSource(identity, intent, assertDestination);
-        if (local.state === "reclaimed") {
-          return;
+        const environment = options.environments.get(placement.environmentId);
+        if (!placement.turnClaim && environment && environment.destroyRequestedAtMs !== null) {
+          if (intent.target.kind === "gateway") {
+            await options.prepareGatewayMove?.({ ...identity, assertCurrent: assertDestination });
+          }
+          assertDestination();
+          const reconciling = await options.placements.startReconcile({
+            sessionId: placement.sessionId,
+            environmentId: placement.environmentId,
+            ownerEpoch: placement.activeOwnerEpoch,
+            expectedGeneration: placement.generation,
+          });
+          placement = await options.placements.completePlacementMoveSourceToLocal(
+            {
+              operationId: intent.operationId,
+              sessionId: intent.sessionId,
+              expectedGeneration: reconciling.generation,
+            },
+            { assertCurrent: assertDestination },
+          );
+        } else {
+          const local = await options.reclaimSource(identity, intent, assertDestination);
+          if (local.state === "reclaimed") {
+            return;
+          }
+          if (local.state !== "local") {
+            throw new Error(
+              "Session " + identity.sessionKey + " move recovery did not return local",
+            );
+          }
+          placement = local;
         }
-        if (local.state !== "local") {
-          throw new Error(`Session ${identity.sessionKey} move recovery did not return local`);
-        }
-        placement = local;
       } else if (placement.state === "reconciling") {
         const environment = options.environments.get(placement.environmentId);
         if (environment && !isTerminalWorkerEnvironmentState(environment.state)) {
@@ -295,8 +315,6 @@ export function createWorkerPlacementMoveService(options: {
         const assertCurrent = assertDestination;
         assertCurrent();
         if (intent.target.kind === "gateway") {
-          // Teardown can survive a restart before the source checkout is materialized.
-          // Publish local placement only after its accepted repository state exists locally.
           await options.prepareGatewayMove?.({ ...identity, assertCurrent });
           assertCurrent();
         }
@@ -324,8 +342,6 @@ export function createWorkerPlacementMoveService(options: {
         });
         return;
       } else if (placement.state !== "local") {
-        // Generic dispatch recovery owns requested through starting. A later
-        // coordinated sweep either observes active or retries from failed/local.
         return;
       }
       if (intent.target.kind === "gateway") {
@@ -353,8 +369,6 @@ export function createWorkerPlacementMoveService(options: {
     const protectedSessions = new Set<string>();
     for (const intent of projection.moves.values()) {
       const placement = projection.placements.get(intent.sessionId);
-      // Source cleanup can leave a local placement; destination activation keeps the
-      // move intent until completion. Either owner must be able to finish that move.
       if (
         environmentId !== undefined &&
         intent.source.environmentId !== environmentId &&

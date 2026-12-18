@@ -4,6 +4,7 @@ import {
 } from "openclaw/plugin-sdk/channel-outbound";
 import type { OpenClawConfig, PluginRuntime } from "openclaw/plugin-sdk/core";
 import { getAgentScopedMediaLocalRoots } from "openclaw/plugin-sdk/media-runtime";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   deliverTextOrMediaReply,
   isReasoningReplyPayload,
@@ -15,12 +16,6 @@ import type { sendMessageMattermost } from "./send.js";
 
 type MarkdownTableMode = Parameters<PluginRuntime["channel"]["text"]["convertMarkdownTables"]>[1];
 
-/**
- * Result of `deliverMattermostReplyPayload`. Inbound delivery adapters use this
- * to distinguish a successful visible send from an intentionally suppressed
- * reasoning payload from a substantive payload that ended up sending nothing
- * (the silent-completion symptom in #80501).
- */
 export type MattermostReplyDeliveryOutcome = "reasoning_skipped" | "empty" | "text" | "media";
 
 export type MattermostReplyDeliveryResult = {
@@ -32,7 +27,6 @@ export type MattermostReplyDeliveryResult = {
   suppression?: { reason: "no_visible_result" };
 };
 
-/** Represents distinct provider posts without collapsing their visible boundary. */
 export function joinMattermostVisibleContent(contents: readonly (string | undefined)[]): string {
   return contents.filter((content): content is string => Boolean(content)).join("\n");
 }
@@ -61,6 +55,7 @@ export async function deliverMattermostReplyPayload(params: {
     text: params.core.channel.text.convertMarkdownTables(presentation.text, params.tableMode),
   });
   const mediaLocalRoots = getAgentScopedMediaLocalRoots(params.cfg, params.agentId);
+  const mediaAccess = resolveOutboundMediaAccessForConfig(params.cfg);
   const chunkMode = params.core.channel.text.resolveChunkMode(
     params.cfg,
     "mattermost",
@@ -74,8 +69,7 @@ export async function deliverMattermostReplyPayload(params: {
     const result = await params.sendMessage(`channel:${params.channelId}`, text, {
       cfg: params.cfg,
       accountId: params.accountId,
-      ...(mediaUrl ? { mediaUrl, mediaLocalRoots } : {}),
-      // Local media must upload successfully instead of silently posting only its caption.
+      ...(mediaUrl ? { mediaUrl, mediaLocalRoots, mediaAccess } : {}),
       ...(requiresMattermostMediaUpload(mediaUrl) ? { requireMediaUpload: true } : {}),
       ...(accepted.size === 0 && reply.mediaUrls.length < 2 && presentation.buttons.length
         ? { buttons: presentation.buttons }

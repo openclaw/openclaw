@@ -15,7 +15,7 @@ import { inspectPreparedDoctorRehearsal } from "./doctor-update-rehearsal-invent
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
-it("admits real producer plugin host, dependency and basename links without traversing the candidate", async () => {
+it("normalizes external data before real producer Doctor admission without new authority", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (source) => {
     const root = dirs.make("rehearsal-plugin-source-");
     const candidate = path.join(root, "candidate");
@@ -25,6 +25,12 @@ it("admits real producer plugin host, dependency and basename links without trav
     await fs.mkdir(candidate);
     await materializeUpdateCandidateStateWorker(candidate);
     await fs.mkdir(plugin);
+    const assetsRoot = path.join(root, "external-assets");
+    await fs.mkdir(assetsRoot);
+    await writeFixtureJson(path.join(assetsRoot, "package.json"), { name: "external-assets" });
+    const asset = path.join(assetsRoot, "config.txt");
+    await fs.writeFile(asset, "producer-owned external configuration");
+    await fs.symlink(asset, path.join(plugin, "config.txt"));
     await fs.symlink(plugin, locator, "dir");
     await fs.mkdir(path.join(modules, "dependency"), { recursive: true });
     await fs.writeFile(path.join(candidate, "retained.txt"), "candidate is not migration data");
@@ -65,6 +71,12 @@ it("admits real producer plugin host, dependency and basename links without trav
       expect(
         (await fs.lstat(path.join(await fs.realpath(alias), "node_modules"))).isSymbolicLink(),
       ).toBe(true);
+      const normalizedAsset = path.join(await fs.realpath(alias), "config.txt");
+      expect((await fs.lstat(normalizedAsset)).isFile()).toBe(true);
+      expect(await fs.readFile(normalizedAsset, "utf8")).toBe(
+        "producer-owned external configuration",
+      );
+      expect(await fs.readFile(asset, "utf8")).toBe("producer-owned external configuration");
       const host = rehearsal.pluginCodeLinks!.find((fact) => fact.target?.path === candidate)!;
       expect(host).toBeDefined();
       const admitted = await inspectPreparedDoctorRehearsal(params);
@@ -107,20 +119,15 @@ it("admits real producer plugin host, dependency and basename links without trav
       }
       admitted.assertPrepared();
 
-      // A producer-owned code edge still cannot authorize migration data, either
-      // at the link itself or through a descendant of that link.
       for (const dataPath of [host.path, path.join(host.path, "retained.txt")]) {
         await writeFixtureJson(rehearsal.configPath, { ...copied, canvasHost: { root: dataPath } });
         await expect(inspectPreparedDoctorRehearsal(params)).rejects.toThrow(
           /unsafe ownership or links/,
         );
       }
-      // Keep the raw traversal: path.join would erase the symlink/.. witness.
       const escaped = `${host.path}${path.sep}..${path.sep}live.sqlite`;
       const sentinel = path.join(root, "live.sqlite");
       await fs.writeFile(sentinel, "external state must not be admitted");
-      // Node's Win32 binding normalizes .. before realpath; only POSIX preserves
-      // this physical escape. The admission refusals below run on every platform.
       if (process.platform !== "win32") {
         expect(await fs.realpath(escaped)).toBe(sentinel);
       }
@@ -141,8 +148,6 @@ it("admits real producer plugin host, dependency and basename links without trav
       expect(() => admitted.assertPrepared()).toThrow(/unsafe ownership or links/);
       await fs.unlink(unowned);
 
-      // Retargeting to another private directory is not permission to replace
-      // the producer's exact code edge. Restore its inode, not a lookalike link.
       const heldLink = path.join(root, "held-link");
       await fs.rename(host.path, heldLink);
       try {

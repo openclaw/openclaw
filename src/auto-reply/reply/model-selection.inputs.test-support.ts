@@ -6,7 +6,7 @@ export function createInitialState(
   cfg: OpenClawConfig,
   provider: string,
   model: string,
-  options: Partial<Parameters<typeof createModelSelectionState>[0]> = {},
+  options: Partial<Parameters<typeof createModelSelectionState>[0]>,
 ) {
   return createModelSelectionState({
     agentId: "main",

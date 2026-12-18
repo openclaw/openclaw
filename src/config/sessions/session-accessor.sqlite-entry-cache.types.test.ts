@@ -40,6 +40,17 @@ it.each(cases)(
   },
 );
 
+it("detaches scalar sharing facts without deep-copying an already fresh record", () => {
+  const entry = { sessionId, updatedAt: 1, archivedAt: 2, visibility: "shared" as const };
+  using clone = vi.spyOn(globalThis, "structuredClone");
+  const retained = projectSessionSharingEntry(entry);
+  expect(clone).not.toHaveBeenCalled();
+  expect(sessionSharingEntriesEqual(entry, retained)).toBe(true);
+  retained.archivedAt = 3;
+  expect(entry.archivedAt).toBe(2);
+  expect(sessionSharingEntriesEqual(entry, retained, "session-access")).toBe(false);
+});
+
 it("retains independent nested lifecycle records after the source entry changes", () => {
   const review = {
     ...providerReview,
@@ -58,16 +69,34 @@ it("retains independent nested lifecycle records after the source entry changes"
     updatedAt: 1,
     providerReview: review,
     pendingWorktree,
+    templateInitialization: {
+      source: { packageName: "synthetic-template", version: "1.0.0" },
+      agentConfig: { name: "Original" },
+      workspaceIdentity: "synthetic-workspace",
+    },
+    owner: { actor: { type: "system" }, assignedBy: { type: "system", label: "Original" } },
   };
   const expected = structuredClone(entry);
   const retained = projectSessionSharingEntry(entry);
 
   review.review.continuation.message = "Changed continuation";
   pendingWorktree.source.id = "replacement-project";
+  entry.templateInitialization!.agentConfig.name = "Changed";
+  entry.owner!.assignedBy!.label = "Changed";
 
-  for (const key of ["providerReview", "pendingWorktree"] as const) {
+  for (const key of [
+    "providerReview",
+    "pendingWorktree",
+    "templateInitialization",
+    "owner",
+  ] as const) {
     expect(retained[key]).toEqual(expected[key]);
   }
+  expect(sessionSharingEntriesEqual(entry, retained)).toBe(false);
+  retained.templateInitialization!.source.version = "2.0.0";
+  retained.owner!.actor.label = "Retained";
+  expect(entry.templateInitialization!.source.version).toBe("1.0.0");
+  expect(entry.owner!.actor.label).toBeUndefined();
 });
 
 it("captures inherited tool policy once and keeps both sides independently mutable", () => {
@@ -77,7 +106,6 @@ it("captures inherited tool policy once and keeps both sides independently mutab
     inheritedToolAllow: ["read", "write"],
     inheritedToolDeny: ["exec"],
   };
-  // Array spreads iterate; the snapshot's structured clone already copies these arrays.
   using allowCopies = vi.spyOn(entry.inheritedToolAllow!, Symbol.iterator);
   using denyCopies = vi.spyOn(entry.inheritedToolDeny!, Symbol.iterator);
   const retained = projectSessionSharingEntry(entry);

@@ -13,6 +13,7 @@ import {
 import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { withStateDatabaseSchemaMaintenance } from "../infra/state-database-maintenance.js";
+import { isLiveStateRead } from "./artifact-preserving-state-reads.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import type { OpenClawStateSchemaReadAdmission } from "./openclaw-state-db-contract.js";
 import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.js";
@@ -31,7 +32,6 @@ type StateWriteAdmissionOptions = {
   openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission;
 };
 
-/** Check write admission; callers may defer orphan-sidecar recovery until mutation is certain. */
 export function assertOpenClawStateWriteAllowedAtPath(
   options: StateWriteAdmissionOptions,
 ): Promise<void> {
@@ -63,9 +63,8 @@ async function assertWriteAllowed(options: StateWriteAdmissionOptions): Promise<
     assertOwnershipAllowsWrite(read?.ownership ?? null, databasePath, env);
     return;
   }
-  // Offline admission belongs to this process. Its live scope/lease cannot be
-  // borrowed by a native reader child; retain the private-copy path instead.
   if (
+    !isLiveStateRead() &&
     !options.openStateSchemaReadAdmission &&
     !getOpenClawDatabaseMaintenanceScope() &&
     !getStateDatabaseSchemaLease(databasePath)
@@ -83,17 +82,20 @@ async function assertWriteAllowed(options: StateWriteAdmissionOptions): Promise<
     );
     return;
   }
-  const prepared = await prepareSqliteReadOnlyLocation(databasePath, {
-    preserveSourceArtifacts: true,
-    signal: options.signal,
-  });
+  const prepared = isLiveStateRead()
+    ? undefined
+    : await prepareSqliteReadOnlyLocation(databasePath, {
+        preserveSourceArtifacts: true,
+        signal: options.signal,
+        reuse: true,
+      });
   let readSucceeded = false;
   try {
     options.signal?.throwIfAborted();
     assertStateDatabaseAccessAllowed(databasePath);
     assertOwnershipAllowsWrite(
       inspectOwnershipThroughConnection(
-        prepared.location,
+        prepared?.location ?? databasePath,
         databasePath,
         options.openStateSchemaReadAdmission,
       ),
@@ -102,7 +104,7 @@ async function assertWriteAllowed(options: StateWriteAdmissionOptions): Promise<
     );
     readSucceeded = true;
   } finally {
-    await prepared.cleanupAsync().catch((error: unknown) => {
+    await prepared?.cleanupAsync().catch((error: unknown) => {
       if (!readSucceeded || !deferSqliteSnapshotCleanupAfterRead(error, prepared.cleanupRoot)) {
         throw error;
       }

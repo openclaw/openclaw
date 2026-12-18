@@ -110,9 +110,6 @@ export async function readSessionTranscriptAccountingAsync(
     ...(Object.hasOwn(options, "includeTurnTaint")
       ? { includeTurnTaint: options.includeTurnTaint }
       : {}),
-    ...(Object.hasOwn(options, "usageEventLimit")
-      ? { usageEventLimit: options.usageEventLimit }
-      : {}),
   };
   const memory = captureSessionActorTranscriptRead(scope, signal);
   if (memory) {
@@ -189,13 +186,13 @@ const readRecentSessionUsage = createHistoryPageReader(
           maxBytes,
           maxLines: 1000,
           maxMessages: 1000,
+          sinceUsageBoundary: true,
         })
       ).messages,
     ),
   async (read, target, maxBytes) => read({ kind: "recent-usage", params: { target, maxBytes } }),
 );
 
-/** Prepare bounded usage in the history owner before rendering a status response. */
 export async function readRecentSessionUsageFromTranscriptAsync(
   scope: SessionTranscriptReadScope,
   maxBytes: number,
@@ -266,7 +263,11 @@ export async function readSessionArtifacts(
   const memory = captureSessionActorTranscriptRead(scope);
   if (memory) {
     const { selectSessionArtifacts } = await import("./session-artifact-read.js");
-    return selectSessionArtifacts(scope, query, createSessionActorTranscriptReader(memory));
+    return selectSessionArtifacts(
+      scope,
+      query,
+      createSessionActorTranscriptReader(memory, "artifacts"),
+    );
   }
   const target = captureHistoryReadScope(scope);
   const { readSessionHistoryPageInWorker } =
@@ -300,7 +301,6 @@ export async function readSessionMessageByIdAsync(
   );
 }
 
-/** Keep exact membership and selected payload reads in the owning history backend. */
 export const readSessionMessagesMatchingIdAsync = createHistoryPageReader(
   (reader, scope, messageId: string) => reader.readSessionMessagesMatchingIdAsync(scope, messageId),
   (read, target, messageId) => read({ kind: "message-lookup", params: { target, messageId } }),
@@ -324,7 +324,6 @@ export async function readSessionMessageCountAsync(
     if (!isSessionTranscriptProjectionUnavailableError(error)) {
       throw error;
     }
-    // The failed read schedules the rebuild; wait before assigning a message sequence.
     await waitForSessionTranscriptProjection(target);
     return await readCount();
   }

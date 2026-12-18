@@ -2,16 +2,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { runIsolatedCompletion } from "../agents/isolated-completion.js";
 import { slugifyWorktreeTitle, validateName } from "../agents/worktrees/name.js";
 import { generateConversationLabel } from "../auto-reply/reply/conversation-label-generator.js";
-import {
-  appendTranscriptMessage,
-  loadSessionEntry,
-  replaceSessionEntry,
-} from "../config/sessions/session-accessor.js";
+import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
+import * as clientVoice from "../talk/client-voice-session.js";
 import { dashboardTitleRuntimeEntrypoints } from "./dashboard-session-title-runtime.test-support.js";
 import {
   maybeGenerateDashboardSessionTitle,
@@ -23,7 +22,12 @@ import {
   model,
   modelRef,
 } from "./dashboard-session-title.test-support.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import { sessionTitleRequests } from "./session-title-state.js";
 import { deriveSessionTitle } from "./session-utils-core.js";
+import { appendTalkClientTranscript } from "./talk/client-transcript.js";
+
+const { appendRelayVoiceTranscript, createOrResumeClientVoiceSession } = clientVoice;
 
 describe("generated titles over the real OpenAI-compatible transport", () => {
   it.each(["/topic_proof", "/skill topic-proof"])(
@@ -68,36 +72,57 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     },
   );
 
-  it("skips earlier control messages when a later user task supplies the title", async () => {
-    await withTitleProvider(
-      "Plan the release",
-      async ({ cfg, storePath, workspaceDir, requests }) => {
-        const scope = {
-          agentId: "main",
-          sessionKey: "agent:main:dashboard:later-topic",
-          storePath,
-        };
-        const sessionId = "later-topic-session";
+  it.for(["client", "relay"] as const)(
+    "titles committed %s Talk speech from its first task, skipping controls",
+    async (origin, { signal }) => {
+      await withTitleProvider("Plan the release", async ({ cfg, storePath, requests }) => {
+        const scope = { agentId: "main", sessionKey: "agent:main:ios-topic", storePath };
+        const sessionId = "voice-topic-session";
         await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
-        for (const content of ["/status", "Plan the release"]) {
-          await appendTranscriptMessage(
-            { ...scope, sessionId },
-            { cwd: workspaceDir, message: { role: "user", content, timestamp: 1 } },
-          );
+        const voiceSessionId = await createOrResumeClientVoiceSession({ ...scope, origin });
+        const context = createDirectChatContext({ getRuntimeConfig: () => cfg });
+        const titled = createDeferred();
+        void titled.promise.catch(() => undefined);
+        const stop = sessionChanges.subscribe((change) => {
+          if (
+            "sessionKey" in change &&
+            change.sessionKey === scope.sessionKey &&
+            change.agentId === scope.agentId &&
+            change.scope === "runtime"
+          ) {
+            void sessionTitleRequests.get({ ...scope, sessionId })?.then((persisted) => {
+              if (persisted) {
+                titled.resolve();
+              }
+            }, titled.reject);
+          }
+        });
+        try {
+          for (const text of ["/status", "Plan the release"]) {
+            await appendTalkClientTranscript(
+              {
+                ...scope,
+                sessionTarget: scope,
+                config: cfg,
+                voiceSessionId,
+                entryId: String(text.length),
+                role: "user",
+                text,
+              },
+              context,
+              undefined,
+              origin === "relay" ? appendRelayVoiceTranscript : undefined,
+            );
+          }
+          await withinTest(titled.promise, signal);
+          expect(loadSessionEntry(scope)?.displayName).toBe("Plan the release");
+          expect(requests).toHaveLength(1);
+        } finally {
+          stop();
         }
-        await expect(
-          maybeGenerateDashboardSessionTitle({
-            ...scope,
-            cfg,
-            sessionId,
-            userMessage: "Plan the release",
-          }),
-        ).resolves.toBe(true);
-        expect(loadSessionEntry(scope)?.displayName).toBe("Plan the release");
-        expect(requests).toHaveLength(1);
-      },
-    );
-  });
+      });
+    },
+  );
 
   it("does not infer titles for control-only or unregistered commands", async () => {
     await withTitleProvider("Must not be used", async ({ cfg, storePath, requests }) => {
@@ -143,8 +168,6 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
               path.join(pluginRoot, "index.mjs"),
               `export { default } from ${JSON.stringify(ollamaUrl.href)};`,
             );
-            // A fresh child keeps the real provider and callers in one compiled graph;
-            // the normal request still budgets all preparation and execution at five seconds.
             const script = `
               import assert from "node:assert/strict";
               const { runIsolatedCompletion } = await import(${JSON.stringify(isolatedUrl.href)});
@@ -207,10 +230,13 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           await lifetime.cleanup();
         }
         expect(requests.map(({ url, body }) => ({ url, think: body.think }))).toEqual([
-          { url: "/api/chat", think: true },
+          { url: "/api/chat", think: "high" },
           { url: "/api/chat", think: false },
         ]);
-        expect(requests[1]!.body.options).toMatchObject({ num_predict: 4096, num_ctx: 8192 });
+        expect(requests[1]!.body.options).toMatchObject({
+          num_predict: 4096 + 1024,
+          num_ctx: 8192,
+        });
       },
       undefined,
       undefined,
@@ -218,7 +244,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
     );
   });
 
-  it("disables reasoning without expanding the title answer budget", async () => {
+  it("disables reasoning and keeps minimal room for servers that think anyway", async () => {
     await withTitleProvider("Utility budget verified", async ({ cfg, requests }) => {
       for (const definition of cfg.models!.providers![provider]!.models) {
         definition.reasoning = true;
@@ -233,7 +259,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       ).resolves.toBe("Utility budget verified");
       expect(requests).toHaveLength(1);
       const body = requests[0]!.body;
-      expect(body.max_tokens ?? body.max_completion_tokens).toBe(4_096);
+      expect(body.max_tokens ?? body.max_completion_tokens).toBe(4_096 + 1_024);
       expect(body.tools ?? []).toEqual([]);
     });
   });
@@ -455,6 +481,14 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       "Titel: Nützlichkeit für unser Team prüfen",
       "Nützlichkeit für unser Team prüfen",
     ],
+    ["Portuguese title label", "Título: Busca: ordenar por data", "Busca: ordenar por data"],
+    ["fullwidth title separator", "Título：Busca: ordenar por data", "Busca: ordenar por data"],
+    ["qualified fullwidth title separator", "Title for chat：Busca：por data", "Busca：por data"],
+    [
+      "fullwidth colon in a topic",
+      'Busca："data" — ordem inversa!',
+      'Busca："data" — ordem inversa!',
+    ],
     [
       "session title label",
       "Session title: Gateway Docker state volume",
@@ -497,7 +531,27 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
       "Release planning\n\nThis names the topic.",
       "Release planning",
     ],
+    ["fullwidth introduction before the title", "建议的会话标题：\n\n修复订单导出", "修复订单导出"],
+    ["fullwidth introduction without a title", "建议的会话标题：", null],
+    ["fullwidth colon inside a title", "订单：修复导出", "订单：修复导出"],
   ] as const;
+
+  it("keeps a saved fallback for native chat clients that do not display derived titles", async () => {
+    await withTitleProvider("", async ({ cfg, storePath }) => {
+      for (const suffix of ["ios-topic", "node-device"]) {
+        const scope = { agentId: "main", sessionKey: `agent:main:${suffix}`, storePath };
+        const sessionId = suffix;
+        await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+        await maybeGenerateDashboardSessionTitle({
+          ...scope,
+          cfg,
+          sessionId,
+          userMessage: "Plan the release",
+        });
+        expect(loadSessionEntry(scope)?.displayName).toMatch(/^[a-z]+-[a-z]+$/);
+      }
+    });
+  });
 
   it("persists usable titles through the dashboard owner", async () => {
     let raw = "";
@@ -522,7 +576,7 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
               userMessage: source,
             }),
             name,
-          ).resolves.toBe(true);
+          ).resolves.toBe(title !== null);
           const persisted = loadSessionEntry(scope);
           const rowRequests = requests.slice(requestStart);
           expect(rowRequests, name).toHaveLength(title === null ? 2 : 1);
@@ -535,12 +589,19 @@ describe("generated titles over the real OpenAI-compatible transport", () => {
           expect(JSON.parse(sourceMessage!.content), name).toEqual({
             conversationLabelSource: source,
           });
-          const expected = title ?? expect.stringMatching(/^[a-z]+-[a-z]+$/);
-          expect(persisted?.displayName, name).toEqual(expected);
-          expect(deriveSessionTitle(persisted), name).toEqual(expected);
-          const branchName = slugifyWorktreeTitle(persisted!.displayName!);
-          expect(branchName, name).toBeDefined();
-          expect(validateName(branchName!), name).toBe(branchName);
+          expect(persisted?.updatedAt, name).toBe(entry.updatedAt);
+          expect(persisted?.displayName, name).toBe(title ?? undefined);
+          if (title === null) {
+            expect(persisted?.titleFallbackReady, name).toBe(true);
+            continue;
+          }
+          expect(deriveSessionTitle(persisted), name).toBe(title);
+          const branchName = slugifyWorktreeTitle(title);
+          if (branchName !== undefined) {
+            expect(validateName(branchName), name).toBe(branchName);
+          } else {
+            expect(title, name).not.toMatch(/[a-z0-9]/i);
+          }
         }
       },
     );

@@ -33,7 +33,6 @@ function firstNonemptyString(
 
 type FormatOpts = {
   width: number;
-  /** Max rows to render. Defaults to 25 when omitted. */
   displayLimit?: number;
 };
 
@@ -57,10 +56,10 @@ function renderSummaryValue(value: unknown): string {
 }
 
 function renderObjectSummary(payload: unknown, opts: FormatOpts): string {
-  if (!payload || typeof payload !== "object") {
+  const obj = asOptionalObjectRecord(payload);
+  if (!obj) {
     return sanitizeTerminalText(String(payload));
   }
-  const obj = payload as Record<string, unknown>;
   const keys = Object.keys(obj);
   if (keys.length === 0) {
     return theme.muted("(empty)");
@@ -133,10 +132,10 @@ function renderMessageList(
 }
 
 function renderPaginationHint(payload: unknown, muted: (text: string) => string): string | null {
-  if (!payload || typeof payload !== "object") {
+  const obj = asOptionalObjectRecord(payload);
+  if (!obj) {
     return null;
   }
-  const obj = payload as Record<string, unknown>;
   if (
     obj.hasMore === true ||
     (typeof obj.nextBatch === "string" && obj.nextBatch) ||
@@ -225,7 +224,6 @@ export function formatMessageCliText(
         const resultChannel = directResult ? directResult.channel : delivery.channel;
         let label = getChannelPlugin(resultChannel)?.meta.label;
         if (!label) {
-          // Some legacy chat channels are not plugins; keep their human labels for CLI output.
           const normalized = normalizeChatChannelId(resultChannel);
           label = normalized
             ? (findChatChannelMeta(normalized)?.label ?? resultChannel)
@@ -252,8 +250,6 @@ export function formatMessageCliText(
     return [ok(`✅ ${action} via ${label}.${msgId ? ` Message ID: ${msgId}` : ""}`)];
   }
 
-  // Channel actions share the generic plugin-action payload shape, so format
-  // known read/reaction shapes first and fall back to a compact object table.
   const payload = result.payload;
   if (result.action === "react") {
     const added = (payload as { added?: unknown }).added;
@@ -288,10 +284,10 @@ export function formatMessageCliText(
                 if (typeof u === "string") {
                   return u;
                 }
-                if (!u || typeof u !== "object") {
+                const user = asOptionalObjectRecord(u);
+                if (!user) {
                   return "";
                 }
-                const user = u as Record<string, unknown>;
                 return firstNonemptyString(user, "tag", "username", "id");
               })
               .filter(Boolean)
@@ -302,7 +298,6 @@ export function formatMessageCliText(
           Users: shortenText(userList.join(", "), 72),
         };
       });
-      // Escape remote labels and users only for display; raw keys remain identities in JSON.
       const table =
         rows.length === 0
           ? theme.muted("No reactions.")
@@ -354,7 +349,6 @@ export function formatMessageCliText(
       const raw = (results as { messages?: unknown }).messages;
       if (Array.isArray(raw)) {
         list = [];
-        // Discord search returns messages as array-of-array; first element is the message.
         for (const entry of raw) {
           if (Array.isArray(entry) && entry.length > 0) {
             list.push(entry[0]);
@@ -372,7 +366,6 @@ export function formatMessageCliText(
     }
     if (list) {
       const lines = [heading("Search results"), renderMessageList(list, formatOpts, "No results.")];
-      // Discord's approximate result count cannot prove another page exists.
       const hint = renderPaginationHint(payload, muted) ?? renderPaginationHint(results, muted);
       if (hint) {
         lines.push(hint);

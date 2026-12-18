@@ -1,5 +1,4 @@
 import { expectDefined } from "@openclaw/normalization-core";
-/** Handles /allowlist commands across config and pairing-store targets. */
 import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
@@ -133,7 +132,6 @@ function formatEntryList(entries: string[], resolved?: Map<string, string>): str
     .join(", ");
 }
 
-/** Command handler for listing, adding, and removing allowlist entries. */
 export const handleAllowlistCommand: CommandHandler = async (params, allowTextCommands) => {
   if (!allowTextCommands) {
     return null;
@@ -155,8 +153,6 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
       return nonOwner;
     }
   }
-  const assertOwnerCurrent = params.command.assertOwnerCurrent;
-
   const channelId =
     normalizeChatChannelId(parsed.channel) ??
     params.command.channelId ??
@@ -297,8 +293,6 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
     );
   }
 
-  // Pairing stores authorize DMs only. Group edits must stay config-scoped or a
-  // group-only sender could gain or lose unrelated direct-message access.
   const shouldTouchStore =
     parsed.scope !== "group" && parsed.target !== "config" && Boolean(plugin?.pairing);
   const resolveWriteDeniedText = (
@@ -318,7 +312,6 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
       channel: channelId,
       entry: parsed.entry,
       accountId,
-      ...(assertOwnerCurrent ? { assertCurrent: assertOwnerCurrent } : {}),
     };
     const mutate =
       parsed.action === "add" ? addChannelAllowFromStoreEntry : removeChannelAllowFromStoreEntry;
@@ -376,7 +369,6 @@ export const handleAllowlistCommand: CommandHandler = async (params, allowTextCo
           action: parsed.action,
           entry: parsed.entry,
           applyConfigEdit,
-          assertCurrent: assertOwnerCurrent,
         });
       } catch (error) {
         if (error instanceof AutoReplyConfigMutationError) {

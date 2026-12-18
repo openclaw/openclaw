@@ -28,8 +28,8 @@ import { setCurrentPluginMetadataSnapshot } from "../../plugins/current-plugin-m
 import { createEmptyPluginMetadataSnapshot } from "../../plugins/plugin-metadata-empty.test-support.js";
 import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import { listKnownProviderAuthEnvVarNamesCore } from "../../secrets/provider-env-vars.js";
+import type { VideoGenerationProvider } from "../../video-generation/provider-types.js";
 import * as videoGenerationRuntime from "../../video-generation/runtime.js";
-import type { VideoGenerationProvider } from "../../video-generation/types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { createEmptyPreparedModelRuntimeFixture } from "../embedded-agent-runner/model.fixture.test-support.js";
 import { formatAgentInternalEventsForPrompt } from "../internal-events.js";
@@ -44,6 +44,7 @@ import * as videoGenerateBackground from "./media-generate-background.js";
 import {
   defineMediaGenerationCancellationTests,
   defineMediaGenerationDuplicateTests,
+  defineMediaGenerationReferenceIdentityTests,
   withHeldMediaGenerationResult,
 } from "./media-generation-lifecycle.test-support.js";
 import { createVideoGenerateStatusActionResult } from "./video-generate-tool.actions.js";
@@ -358,6 +359,28 @@ describe("createVideoGenerateTool", () => {
     },
   );
 
+  it.each(["minimax", "minimax-portal"] as const)(
+    "exposes reference-audio params when %s is the sole configured video provider",
+    (providerId) => {
+      const config: OpenClawConfig = {
+        plugins: { allow: ["minimax"], entries: { minimax: { enabled: true } } },
+        agents: {
+          defaults: { mediaModels: { video: { primary: `${providerId}/MiniMax-H3` } } },
+        },
+        models: {
+          providers: {
+            [providerId]: {
+              apiKey: "test-minimax-key",
+              baseUrl: "https://api.minimax.io/anthropic",
+              models: [],
+            },
+          },
+        },
+      };
+      expectAudioReferences(createTool({ config }), true);
+    },
+  );
+
   it("runs explicit deployment refs and preserves timeout-only video defaults", async () => {
     const provider = mockProvider({ models: [], isConfigured: () => true });
     vi.spyOn(videoGenerationRuntime, "listRuntimeVideoGenerationProviders").mockImplementation(
@@ -659,7 +682,6 @@ describe("createVideoGenerateTool", () => {
     createTool: createTaskTool,
     requesterOrigin: { channel: "discord", to: "channel:1" },
     references: ["./first.png", "./second.png"],
-    referenceSignal: "caller",
     loadMedia: () => vi.spyOn(webMedia, "loadWebMedia"),
     setup: (phase) => {
       if (phase === "reference") {
@@ -709,6 +731,28 @@ describe("createVideoGenerateTool", () => {
     ],
   });
 
+  defineMediaGenerationReferenceIdentityTests({
+    kind: "video",
+    primary: "video-plugin/vid-v1",
+    references: ["image", "video", "audio"],
+    tasks: taskExecutorMocks,
+    createTool: createTaskTool,
+    requesterOrigin: { channel: "discord", to: "channel:1" },
+    setupProviders: () => {
+      mockVideoPluginProvider({
+        imageToVideo: { enabled: true, maxInputImages: 1 },
+        videoToVideo: { enabled: true, maxInputVideos: 1 },
+        maxInputAudios: 1,
+      });
+      wakeCompletion();
+      return mockGeneratedVideo({
+        provider: "video-plugin",
+        model: "vid-v1",
+        videos: [{ url: "https://example.test/proof.mp4", mimeType: "video/mp4" }],
+      });
+    },
+  });
+
   const duration = { requested: 5, applied: 6, supportedValues: [4, 6, 8] };
   const aspectRatio = { applied: "16:9", derivedFrom: "size" };
   const geometryMetadata = { requestedSize: "1280x720", normalizedAspectRatio: "16:9" };
@@ -739,6 +783,26 @@ describe("createVideoGenerateTool", () => {
       },
       absent: [],
       message: "Duration normalized: requested 5s; used 6s.",
+    },
+    {
+      name: "provider duration adjustment",
+      output: { metadata: { requestedDurationSeconds: 12, normalizedDurationSeconds: 10 } },
+      args: { durationSeconds: 12 },
+      details: {
+        durationSeconds: 10,
+        requestedDurationSeconds: 12,
+        attachments: [expect.objectContaining({ durationMs: 10000 })],
+      },
+      absent: ["supportedDurationSeconds"],
+      message: "Duration normalized: requested 12s; used 10s.",
+    },
+    {
+      name: "changed aspect ratio",
+      output: { normalization: { aspectRatio: { requested: "1:1", applied: "16:9" } } },
+      args: { aspectRatio: "1:1" },
+      details: { aspectRatio: "16:9" },
+      absent: [],
+      message: "Used 16:9 instead of the requested 1:1.",
     },
     {
       name: "normalized geometry",
@@ -791,9 +855,14 @@ describe("createVideoGenerateTool", () => {
     };
     mockProvider({
       defaultModel: "text-video",
-      models: ["text-video", "image-video"],
-      capabilities: { generate: { maxDurationSeconds: 10 } },
+      models: ["text-video", "image-video", "other-video"],
+      capabilities: {
+        generate: { maxDurationSeconds: 10 },
+        imageToVideo: { enabled: true },
+        videoToVideo: { enabled: true },
+      },
       catalogByModel: {
+        "text-video": { capabilities: { generate: { maxVideos: 1 } } },
         "image-video": {
           capabilities: imageToVideoCapabilities,
           modes: ["imageToVideo"],
@@ -804,10 +873,55 @@ describe("createVideoGenerateTool", () => {
       }),
     });
 
-    const { text } = await executeVideo("video-plugin/text-video", { action: "list" });
+    const { text, details } = await executeVideo("video-plugin/text-video", { action: "list" });
+    expect(details.providers).toMatchObject([
+      {
+        catalog: [
+          { model: "text-video", source: "static", modes: ["generate"] },
+          { model: "image-video", source: "static", modes: ["imageToVideo"] },
+          {
+            model: "other-video",
+            source: "static",
+            modes: ["generate", "imageToVideo", "videoToVideo"],
+          },
+        ],
+      },
+    ]);
+    expect(text.split("\n").map((line) => line.trim())).toContain(
+      "model text-video: modes=generate, maxVideos=1",
+    );
     expect(text).toContain(
       "model image-video: modes=imageToVideo, maxInputImages=1, maxDurationSeconds=15, supportedDurationSeconds=5/10/15, resolution, aspectRatio",
     );
+  });
+
+  it("lists only the input limits and options accepted by each video mode", async () => {
+    mockProvider({
+      defaultModel: "text",
+      models: ["text", "image", "video"],
+      capabilities: {
+        providerOptions: { draft: "boolean" },
+        generate: { maxVideos: 3, maxInputAudios: 2, providerOptions: {} },
+        imageToVideo: { enabled: true, maxInputImages: 1, providerOptions: { seed: "number" } },
+        videoToVideo: { enabled: true, maxInputVideos: 1 },
+      },
+      catalogByModel: {
+        text: { modes: ["generate"] },
+        image: { modes: ["imageToVideo"] },
+        video: { modes: ["videoToVideo"] },
+      },
+    });
+
+    const { text } = await executeVideo("video-plugin/text", { action: "list" });
+    const models = text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("model "));
+    expect(models).toEqual([
+      "model text: modes=generate, maxVideos=3, maxInputAudios=2",
+      "model image: modes=imageToVideo, maxInputImages=1, providerOptions={seed:number}",
+      "model video: modes=videoToVideo, maxInputVideos=1, providerOptions={draft:boolean}",
+    ]);
   });
 
   const invalidProviderOptions =

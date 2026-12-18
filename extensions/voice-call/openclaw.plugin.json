@@ -2,6 +2,7 @@
   "id": "voice-call",
   "categories": ["voice"],
   "doctorContract": {
+    "configRepair": true,
     "resolveSessionStoreAgentIds": true,
     "stateMigrations": [{ "id": "voice-call-calls-jsonl-to-plugin-state" }, { "id": "voice-call-sqlite-schema" }]
   },
@@ -66,6 +67,11 @@
     "telnyx.publicKey": {
       "label": "Telnyx Public Key",
       "sensitive": true
+    },
+    "telnyx.noiseSuppression": {
+      "label": "Telnyx Noise Suppression",
+      "help": "Cleans the caller's audio on inbound realtime calls with Telnyx's Krisp telephony voice isolation, so background noise and nearby voices are reduced before the realtime model hears them. Telnyx bills noise suppression per minute on top of the call. Off unless set to true.",
+      "advanced": true
     },
     "twilio.accountSid": {
       "label": "Twilio Account SID"
@@ -161,7 +167,7 @@
     },
     "realtime.idleHangupMs": {
       "label": "Realtime Speech Idle Hangup (ms)",
-      "help": "Ends an active realtime call after neither side speaks for this long. Unset disables speech-idle hangup.",
+      "help": "Ends an active realtime call after neither side speaks for this long. Unset uses 30 seconds for outbound calls; inbound calls have no default speech-idle hangup.",
       "advanced": true
     },
     "realtime.instructions": {
@@ -370,6 +376,9 @@
           },
           "publicKey": {
             "type": "string"
+          },
+          "noiseSuppression": {
+            "type": "boolean"
           }
         }
       },
@@ -1252,6 +1261,7 @@
   },
   "configContracts": {
     "compatibilityMigrationPaths": ["plugins.entries.voice-call.config"],
+    "dangerousFlags": [{ "path": "skipSignatureVerification", "equals": true }],
     "secretInputs": {
       "paths": [
         { "path": "twilio.authToken", "expected": "string" },
@@ -1261,5 +1271,9 @@
         { "path": "numbers.*.tts.providers.*.apiKey", "expected": "string" }
       ]
     }
-  }
+  },
+  "recommendedPrompts": [
+    "Check whether Voice Call is ready without placing a call.",
+    "Help me prepare a phone call and review the recipient, consent, and spending limit before dialing."
+  ]
 }

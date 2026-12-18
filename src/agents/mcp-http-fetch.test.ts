@@ -20,9 +20,15 @@ const { lookupMock, oauthResolveMock } = vi.hoisted(() => ({
   oauthResolveMock: vi.fn(),
 }));
 
-vi.mock("node:dns/promises", () => ({
-  lookup: lookupMock,
-}));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: lookupMock,
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 
 vi.mock("./mcp-oauth.js", () => ({
   recordMcpOAuthAuthorizationRequired: vi.fn(),
@@ -31,15 +37,13 @@ vi.mock("./mcp-oauth.js", () => ({
 
 class TestAgent {
   constructor(readonly options: { connect?: Record<string, unknown> }) {}
+
+  dispatch = vi.fn();
 }
 
-class TestEnvHttpProxyAgent {
-  constructor(readonly options: unknown) {}
-}
+const TestEnvHttpProxyAgent = vi.fn();
 
-class TestProxyAgent {
-  constructor(readonly options: unknown) {}
-}
+const TestProxyAgent = vi.fn();
 
 function useFetch(fetch: (url: string | URL | Request, init?: RequestInit) => Promise<Response>) {
   testGlobal[TEST_UNDICI_RUNTIME_DEPS_KEY] = {
@@ -179,7 +183,6 @@ describe("MCP HTTP fetch helpers", () => {
       });
     });
     const resourceUrl = "https://mcp.example.com/mcp";
-    // Removal: expect true after Bun exposes the Request.keepalive getter.
     const expectedKeepalive = process.versions.bun ? undefined : true;
     const fetch = withMcpOAuthBearer({
       fetchFn: buildMcpHttpFetch({ resourceUrl }),

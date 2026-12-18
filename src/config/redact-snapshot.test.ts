@@ -38,6 +38,29 @@ function expectProjections(result: ReturnType<typeof redactConfigSnapshot>, expe
 }
 
 describe("redactConfigSnapshot", () => {
+  it.each(["synthetic-inline-credential", 'synthetic-line-one\n"synthetic-line-two"'])(
+    "protects inline environment values in every public projection and restores them: %j",
+    (credential) => {
+      const hints = buildConfigSchemaCore().uiHints;
+      const vars = {
+        AZURE_OPENAI_KEY: credential,
+        DATABASE_URL: "postgres://example:synthetic@example.invalid/db",
+        REFERENCE: "${REDACTION_TEST_REFERENCE}",
+        EMPTY: "",
+      };
+      const config = { env: { vars } };
+      const redacted = {
+        env: {
+          vars: { ...vars, AZURE_OPENAI_KEY: REDACTED_SENTINEL, DATABASE_URL: REDACTED_SENTINEL },
+        },
+      };
+      const result = redactConfigSnapshot(makeSnapshot(config), hints);
+      expectProjections(result, redacted);
+      expect(result.raw).toBe(credential.includes("\n") ? null : JSON.stringify(redacted));
+      expect(restoreRedactedValues(result.config, config, hints)).toEqual(config);
+    },
+  );
+
   it("redacts whole serviceAccount objects without schema hints", () => {
     const serviceAccount = {
       type: "service_account",
@@ -200,6 +223,70 @@ describe("generated redaction hints", () => {
     expect(restored.channels.matrix.accounts.work.password).toEqual(password);
   });
 
+  it("masks every proxy URL field and the Buzz authTag, then restores them on write-back", () => {
+    const hints = buildConfigSchemaCore().uiHints;
+    const proxy = (name: string) => `http://${name}-user:${name}-pass@proxy.example.test:3128`;
+    const proxied = (name: string) => ({
+      proxy: proxy(name),
+      accounts: { work: { proxy: proxy(`${name}-work`) } },
+    });
+    const authTag = '["auth","synthetic-pubkey","","synthetic-auth-signature"]';
+    const config = {
+      agents: {
+        entries: { main: { tts: { providers: { microsoft: { proxy: proxy("agent") } } } } },
+      },
+      channels: {
+        telegram: proxied("telegram"),
+        discord: {
+          ...proxied("discord"),
+          voice: {
+            tts: {
+              personas: { narrator: { providers: { microsoft: { proxy: proxy("voice") } } } },
+            },
+          },
+        },
+        matrix: proxied("matrix"),
+        zalo: proxied("zalo"),
+        buzz: {
+          authTag,
+          accounts: { work: { authTag: { source: "env", provider: "default", id: "BUZZ_TAG" } } },
+        },
+      },
+      tts: { providers: { microsoft: { proxy: proxy("tts") } } },
+    };
+    const masked = { proxy: REDACTED_SENTINEL, accounts: { work: { proxy: REDACTED_SENTINEL } } };
+    const result = redactConfigSnapshot(makeSnapshot(config), hints);
+    expectProjections(result, {
+      agents: {
+        entries: { main: { tts: { providers: { microsoft: { proxy: REDACTED_SENTINEL } } } } },
+      },
+      channels: {
+        telegram: masked,
+        discord: {
+          ...masked,
+          voice: {
+            tts: {
+              personas: { narrator: { providers: { microsoft: { proxy: REDACTED_SENTINEL } } } },
+            },
+          },
+        },
+        matrix: masked,
+        zalo: masked,
+        buzz: {
+          authTag: REDACTED_SENTINEL,
+          accounts: {
+            work: { authTag: { source: "env", provider: "default", id: REDACTED_SENTINEL } },
+          },
+        },
+      },
+      tts: { providers: { microsoft: { proxy: REDACTED_SENTINEL } } },
+    });
+    for (const secret of ["-pass@", "synthetic-auth-signature", "BUZZ_TAG"]) {
+      expect(JSON.stringify(result)).not.toContain(secret);
+    }
+    expect(restoreRedactedValues(result.config, config, hints)).toEqual(config);
+  });
+
   it("normalizes authored URL tags and protects custom plugin endpoints", () => {
     const hints = buildConfigSchemaCore({
       plugins: [
@@ -308,13 +395,12 @@ describe("redactConfigSnapshot", () => {
 });
 
 describe("restoreRedactedValues", () => {
-  it("keeps array truncation warnings during raw validation", async () => {
-    const snapshot = makeSnapshot({ plugins: { allow: ["source"] } });
-    const runtimeConfig = { plugins: { allow: ["source", "runtime-default"] } };
+  it("warns when a write restores a truncated array", async () => {
+    const incoming = { plugins: { allow: ["source"] } };
+    const original = { plugins: { allow: ["source", "second"] } };
     const warnLogs = createWarnLogCapture("openclaw-config-redaction-array-test");
     try {
-      const result = redactConfigSnapshot({ ...snapshot, config: runtimeConfig, runtimeConfig });
-      expect(result.raw).toBe(snapshot.raw);
+      expect(restoreRedactedValues(incoming, original)).toEqual(incoming);
       expect(await warnLogs.findText("Redacted config array key plugins.allow[]")).toContain(
         "has been truncated",
       );

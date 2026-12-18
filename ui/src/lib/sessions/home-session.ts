@@ -3,14 +3,20 @@ import { GatewayRequestError } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { isUiGlobalSessionKey, parseAgentSessionKey } from "./session-key.ts";
 
-/** Confirm restricted Home targets before mounting consumers that refresh their descriptor. */
+export function homeSessionRequiresConfirmation(
+  snapshot: Pick<ApplicationGatewaySnapshot, "hello">,
+): boolean {
+  const cap = snapshot.hello?.auth?.sessionCap;
+  return cap === "none" || cap === "view";
+}
+
 export async function resolveHomeSession(
   snapshot: Pick<ApplicationGatewaySnapshot, "client" | "hello">,
   target: { sessionKey: string; agentId: string; mainKey: string },
 ): Promise<boolean> {
   const rest = parseAgentSessionKey(target.sessionKey)?.rest ?? target.sessionKey;
   if (
-    snapshot.hello?.auth?.sessionCap !== "none" ||
+    !homeSessionRequiresConfirmation(snapshot) ||
     (!isUiGlobalSessionKey(target.sessionKey) &&
       rest.toLowerCase() !== target.mainKey.toLowerCase())
   ) {
@@ -27,7 +33,6 @@ export async function resolveHomeSession(
     });
     return result.ok;
   } catch (error) {
-    // Hidden and missing sessions stay indistinguishable; transport failures remain retryable errors.
     if (
       error instanceof GatewayRequestError &&
       (error.gatewayCode === "INVALID_REQUEST" || error.gatewayCode === "FORBIDDEN")

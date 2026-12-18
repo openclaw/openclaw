@@ -22,14 +22,12 @@ const suite = createControlUiE2eSuite({
 const DISPLAY_NAME = "office-workstation.example.test";
 const NEW_ALIAS = "🙂".repeat(33);
 
-// Reload remembers the confirmed URL and may not ask again.
 async function confirmGatewayUrl(page: Page, options: { required: boolean }) {
   const confirmation = page.locator("openclaw-gateway-url-confirmation");
   const confirmationWait = confirmation.waitFor({
     state: "visible",
     timeout: options.required ? 10_000 : 3_000,
   });
-  // A live reload handshake also proves the saved Gateway needs no confirmation.
   await (
     options.required
       ? confirmationWait
@@ -104,8 +102,8 @@ suite.define(() => {
           const row = page.locator(".device-entry", { hasText: DISPLAY_NAME });
           await row.waitFor();
 
-          await row.locator(".device-entry__menu-trigger").click();
-          await row.locator('[role="menuitem"][data-value="editAlias"]').click();
+          await row.locator(":scope > summary").click();
+          await row.getByRole("button", { name: "Edit alias", exact: true }).click();
           const dialog = page.locator("openclaw-modal-dialog").last();
           await dialog.locator('input[name="value"]').waitFor();
 
@@ -122,7 +120,6 @@ suite.define(() => {
 
           await waitForAlias(page);
 
-          // Independent readback proves a durable write, not a client-side label swap.
           const paired = await readPairing(identity.deviceId);
           expect(paired).toMatchObject({ operatorLabel: NEW_ALIAS, displayName: DISPLAY_NAME });
 

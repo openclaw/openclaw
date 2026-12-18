@@ -32,12 +32,14 @@ type PluginStartupActivationParams = {
 
 type GatewayStartupActivationParams = PluginStartupActivationParams & {
   manifest: PluginManifestRecord | undefined;
+  hasConfiguredChannels: boolean;
   requiredAgentHarnessRuntimes: ReadonlySet<string>;
   configuredWorkerProviderIds: ReadonlySet<string>;
   configuredStorageProviderIds: ReadonlySet<string>;
   configuredSpeechProviderIds: ReadonlySet<string>;
   configuredWebSearchProviderIds: ReadonlySet<string>;
   autoSelectWebSearchProvider: boolean;
+  autoSelectSpeechProvider: boolean;
   configuredModelProviderIds: ReadonlySet<string>;
   configuredGenerationProviderIds: ConfiguredGenerationProviderIds;
   configuredVoiceProviderIds: ConfiguredVoiceProviderIds;
@@ -55,8 +57,10 @@ type StartupActivationPolicy =
   | "root"
   | "harness"
   | "hook"
+  | "channel-login"
   | "tool"
-  | "web-search-auto";
+  | "web-search-auto"
+  | "credentialed-auto";
 type StartupContractKey =
   | keyof ConfiguredGenerationProviderIds
   | keyof ConfiguredVoiceProviderIds
@@ -134,12 +138,22 @@ function isProviderCompatStartupPolicy(policy: StartupActivationPolicy): boolean
   );
 }
 
+function hasManifestSetupCredential(
+  manifest: PluginManifestRecord | undefined,
+  env: NodeJS.ProcessEnv | undefined,
+): boolean {
+  const source = env ?? process.env;
+  return (manifest?.setup?.providers ?? []).some((provider) =>
+    (provider.envVars ?? []).some((name) => Boolean(source[name.trim()]?.trim())),
+  );
+}
+
 function hasExplicitHookPolicyConfig(
   entry: NormalizedPluginsConfig["entries"][string] | undefined,
 ): boolean {
   return (
     entry?.hooks?.allowConversationAccess === true ||
-    entry?.hooks?.allowPromptInjection === true ||
+    entry?.hooks?.allowPromptModification === true ||
     entry?.hooks?.timeoutMs !== undefined ||
     (entry?.hooks?.timeouts !== undefined && Object.keys(entry.hooks.timeouts).length > 0)
   );
@@ -151,7 +165,6 @@ function passesPluginStartupPolicy(
 ): boolean {
   const { activationSource, plugin, pluginsConfig } = params;
   const policyId = normalizePluginPolicyId(plugin.pluginId);
-  // Bundled speech contracts remain available even when global plugin activation is disabled.
   if (
     (policy !== "speech" && (!pluginsConfig.enabled || !activationSource.plugins.enabled)) ||
     blocksPluginStartup({
@@ -171,11 +184,9 @@ function passesPluginStartupPolicy(
     return false;
   }
   const bundled = plugin.origin === "bundled";
-  // Authored harness/root intent and speech ownership activate bundled owners without defaults.
   if (bundled && (policy === "harness" || policy === "speech" || policy === "root")) {
     return true;
   }
-  // External config-path owners require authored trust; ambient matching alone must not start them.
   if (
     policy === "root" &&
     activationSource.plugins.allow.length > 0 &&
@@ -205,10 +216,11 @@ function passesPluginStartupPolicy(
   if (policy === "harness" || policy === "implicit-external" || policy === "decision") {
     return true;
   }
-  // Auto-detection may pick any enabled search owner, but only authored enablement justifies a
-  // startup load; default-enabled bundled owners stay lazy.
   if (policy === "web-search-auto") {
     return activationState.explicitlyEnabled;
+  }
+  if (policy === "credentialed-auto") {
+    return bundled || activationState.explicitlyEnabled;
   }
   if (policy === "hook") {
     return (
@@ -242,9 +254,14 @@ function manifestOwnsConfiguredContractGroup(
   );
 }
 
-/** Evaluates manifest-owned startup surfaces in their original precedence order. */
 export function canStartGatewayStartupPlugin(params: GatewayStartupActivationParams): boolean {
   const { manifest, plugin, activationSource, config } = params;
+  const declaresHooks = manifest?.activation?.onCapabilities?.includes("hook") === true;
+  const needsChannelLoginHooks =
+    declaresHooks &&
+    params.hasConfiguredChannels &&
+    plugin.origin === "bundled" &&
+    manifest.providerAuthChoices?.some((choice) => choice.channelLogin);
   return (
     (manifestOwnsConfiguredContract(
       manifest,
@@ -274,11 +291,15 @@ export function canStartGatewayStartupPlugin(params: GatewayStartupActivationPar
       params.configuredWebSearchProviderIds,
     ) &&
       passesPluginStartupPolicy(params, "implicit-external")) ||
-    // Prepared generations answer web_search provider lookups, so an unpinned search must see
-    // search-only owners that would otherwise wait for an explicit provider selection.
     (params.autoSelectWebSearchProvider &&
       (manifest?.contracts?.webSearchProviders?.length ?? 0) > 0 &&
       passesPluginStartupPolicy(params, "web-search-auto")) ||
+    (((params.autoSelectWebSearchProvider &&
+      (manifest?.contracts?.webSearchProviders?.length ?? 0) > 0) ||
+      (params.autoSelectSpeechProvider &&
+        (manifest?.contracts?.speechProviders?.length ?? 0) > 0)) &&
+      hasManifestSetupCredential(manifest, params.env) &&
+      passesPluginStartupPolicy(params, "credentialed-auto")) ||
     (manifestOwnsConfiguredModelProvider({
       manifest,
       configuredModelProviderIds: params.configuredModelProviderIds,
@@ -294,14 +315,14 @@ export function canStartGatewayStartupPlugin(params: GatewayStartupActivationPar
       params.configuredMemoryEmbeddingProviderIds,
     ) &&
       passesPluginStartupPolicy(params, "implicit-external")) ||
-    ((manifest?.activation?.onCapabilities?.includes("hook") === true ||
+    ((declaresHooks ||
       hasExplicitHookPolicyConfig(
         activationSource.plugins.entries[normalizePluginPolicyId(plugin.pluginId)],
       )) &&
-      passesPluginStartupPolicy(params, "hook")) ||
-    // Tool factories execute synchronously while an agent surface is built. Load enabled owners
-    // at the Gateway lifecycle boundary so a first concurrent turn cannot block control traffic.
-    ((manifest?.contracts?.tools?.length ?? 0) > 0 && passesPluginStartupPolicy(params, "tool")) ||
+      passesPluginStartupPolicy(params, needsChannelLoginHooks ? "channel-login" : "hook")) ||
+    (((manifest?.contracts?.tools?.length ?? 0) > 0 ||
+      (manifest?.contracts?.agentToolResultMiddleware?.length ?? 0) > 0) &&
+      passesPluginStartupPolicy(params, "tool")) ||
     ((manifest?.contracts?.trustedToolPolicies?.length ?? 0) > 0 &&
       passesPluginStartupPolicy(params, "provider"))
   );

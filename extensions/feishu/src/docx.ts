@@ -1,5 +1,7 @@
 import type * as Lark from "@larksuiteoapi/node-sdk";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import type { OutboundMediaAccess } from "openclaw/plugin-sdk/media-runtime";
+import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outbound-media";
 import {
   filterStringEntries,
   normalizeOptionalString,
@@ -53,7 +55,6 @@ const BLOCK_TYPE_NAMES: Record<number, string> = {
   32: "TableCell",
 };
 
-// Block types that cannot be created via documentBlockChildren.create API
 const UNSUPPORTED_CREATE_TYPES = new Set([31, 32]);
 
 const MAX_CONVERT_RETRY_DEPTH = 8;
@@ -79,9 +80,6 @@ type DocxChildrenCreatePayload = NonNullable<
 type DocxChildrenCreateChild = NonNullable<
   NonNullable<DocxChildrenCreatePayload["data"]>["children"]
 >[number];
-// Convert API may return `blocks` in a non-render order.
-// Reconstruct the document tree using first_level_block_ids plus children/parent links,
-// then emit blocks in pre-order so Descendant/Children APIs receive one normalized tree contract.
 function normalizeConvertedBlockTree(
   blocks: FeishuDocxBlock[],
   firstLevelIds: string[],
@@ -142,7 +140,6 @@ function normalizeConvertedBlockTree(
     visit(rootId);
   }
 
-  // Fallback for malformed/partial trees from Convert API: keep any leftovers in original order.
   for (const block of blocks) {
     if (typeof block?.block_id === "string") {
       visit(block.block_id);
@@ -160,7 +157,6 @@ type ConvertedMarkdown = {
   images: DocxMarkdownImage[];
 };
 
-/** Convert markdown in chunks to avoid document.convert content size limits. */
 async function chunkedConvertMarkdown(
   client: Lark.Client,
   chunks: readonly DocxMarkdownChunk[],
@@ -185,7 +181,6 @@ async function chunkedConvertMarkdown(
       converted = await chunkedConvertMarkdown(client, fallbackChunks, depth + 1);
     }
     const { blocks, firstLevelBlockIds, images } = converted;
-    // Normalize once per original chunk, after combining its fallback conversions.
     const { orderedBlocks, rootIds } =
       depth === 0
         ? normalizeConvertedBlockTree(blocks, firstLevelBlockIds)
@@ -228,13 +223,7 @@ async function uploadDocxMedia(
       parent_type: kind === "image" ? "docx_image" : "docx_file",
       parent_node: parentNode,
       size: upload.buffer.length,
-      // Pass Buffer directly so form-data can calculate Content-Length correctly.
-      // Readable.from() produces a stream with unknown length, causing Content-Length
-      // mismatch that silently truncates uploads for images larger than ~1KB.
       file: upload.buffer,
-      // Required when the document block belongs to a non-default datacenter:
-      // tells the drive service which document the block belongs to for routing.
-      // Per API docs: certain upload scenarios require the cloud document token.
       ...(docToken ? { extra: JSON.stringify({ drive_route_token: docToken }) } : {}),
     },
   });
@@ -267,6 +256,7 @@ async function editDoc(
   maxBytes: number,
   imageReadTimeoutMs: number,
   logger?: Logger,
+  mediaAccess?: OutboundMediaAccess,
 ) {
   const docToken = params.doc_token;
   const target =
@@ -278,7 +268,6 @@ async function editDoc(
     client,
     createDocxMarkdownPlan(params.content).chunks,
   );
-  // Complete fallible conversion before deleting existing content.
   let deleted = 0;
   if (params.action === "write") {
     const existing = await client.docx.documentBlock.list({
@@ -339,6 +328,7 @@ async function editDoc(
         const upload = await resolveDocxUploadInput({
           url,
           maxBytes,
+          mediaAccess,
           remoteReadTimeoutMs: imageReadTimeoutMs,
         });
         await uploadImageToDocx(client, blockId, upload, docToken);
@@ -458,9 +448,6 @@ async function resolveInsertTarget(client: Lark.Client, docToken: string, afterB
   const { block } = await getBlock(client, docToken, afterBlockId);
   const parentId = block?.parent_id ?? docToken;
 
-  // Paginate through all children to reliably locate after_block_id.
-  // documentBlockChildren.get returns up to 200 children per page; large
-  // parents require multiple requests.
   const items: FeishuDocxBlock[] = [];
   let pageToken: string | undefined;
   const seenPageTokens = new Set<string>();
@@ -564,7 +551,6 @@ async function createTable(
     table_block_id: tableBlock?.block_id,
     row_size: rowSize,
     column_size: columnSize,
-    // row-major cell ids, if API returns them directly
     table_cell_block_ids: normalizeChildIds(cells).filter(Boolean),
     raw_children_count: res.data?.children?.length ?? 0,
   };
@@ -615,7 +601,6 @@ async function writeTableCells(
         converted.firstLevelBlockIds,
       );
 
-      // table cell is a container block: clear existing children, then create text child blocks
       const childrenRes = await client.docx.documentBlockChildren.get({
         path: { document_id: docToken, block_id: cellId },
       });
@@ -631,10 +616,6 @@ async function writeTableCells(
           (block) => !UNSUPPORTED_CREATE_TYPES.has(block.block_type),
         );
 
-        // Insert blocks one at a time to preserve document order.
-        // The batch API (sending all children at once) does not guarantee ordering
-        // because Feishu processes the batch asynchronously.  Sequential single-block
-        // inserts (each appended to the end) produce deterministic results.
         for (const block of cleaned) {
           const res = await client.docx.documentBlockChildren.create({
             path: { document_id: docToken, block_id: cellId },
@@ -681,13 +662,12 @@ export function registerFeishuDocTools(api: OpenClawPluginApi) {
     createExecute(ctx, cfg) {
       const defaultAccountId = ctx.agentAccountId;
       const mediaLocalRoots = resolveDocToolLocalRoots(ctx);
+      const mediaAccess = resolveOutboundMediaAccessForConfig(cfg);
       const trustedRequesterOpenId =
         ctx.messageChannel === "feishu"
           ? normalizeOptionalString(ctx.requesterSenderId)
           : undefined;
       return async (p) => {
-        // Feishu creates title-only docs; flattened tool schemas can still expose
-        // sibling `content`, so reject it before creating an empty document.
         if (p.action === "create" && Object.hasOwn(p, "content")) {
           return json({
             error:
@@ -709,7 +689,9 @@ export function registerFeishuDocTools(api: OpenClawPluginApi) {
           case "write":
           case "append":
           case "insert":
-            return json(await editDoc(client, p, mediaMaxBytes, imageReadTimeoutMs, api.logger));
+            return json(
+              await editDoc(client, p, mediaMaxBytes, imageReadTimeoutMs, api.logger, mediaAccess),
+            );
           case "create":
             return json(await createDoc(client, p, trustedRequesterOpenId));
           case "list_blocks": {
@@ -756,12 +738,12 @@ export function registerFeishuDocTools(api: OpenClawPluginApi) {
             return json(await writeTableCells(client, p.doc_token, p.table_block_id, p.values));
           case "upload_image":
           case "upload_file": {
-            // Resolve input before either upload path can create a document block.
             const upload = await resolveDocxUploadInput({
               url: p.url,
               filePath: p.file_path,
               maxBytes: mediaMaxBytes,
               localRoots: mediaLocalRoots,
+              mediaAccess,
               fileName: p.filename,
               ...(p.action === "upload_image"
                 ? { image: p.image, remoteReadTimeoutMs: imageReadTimeoutMs }
@@ -769,7 +751,6 @@ export function registerFeishuDocTools(api: OpenClawPluginApi) {
             });
             const docToken = p.doc_token;
             if (p.action === "upload_image") {
-              // Per Feishu FAQ: image token cannot be set at block creation time.
               const insertRes = await client.docx.documentBlockChildren.create({
                 path: { document_id: docToken, block_id: p.parent_block_id ?? docToken },
                 params: { document_revision_id: -1 },
@@ -840,4 +821,3 @@ export function registerFeishuDocTools(api: OpenClawPluginApi) {
     },
   });
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

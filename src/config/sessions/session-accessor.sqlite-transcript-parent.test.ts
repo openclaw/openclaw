@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
+import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { runSqliteImmediateTransactionSync } from "../../infra/sqlite-transaction.js";
 import {
@@ -8,6 +10,7 @@ import {
   runOpenClawAgentWriteTransaction as writeTransaction,
   type OpenClawAgentDatabase,
 } from "../../state/openclaw-agent-db.js";
+import type { AgentWorkerOperationContext } from "../../state/openclaw-agent-operation-context.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import {
   loadTranscriptEventsSync as loadEvents,
@@ -17,6 +20,7 @@ import {
   type TranscriptEvent,
 } from "./session-accessor.js";
 import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import { readTranscriptMessageAppendMetadataInTransaction } from "./session-accessor.sqlite-transcript-anchor.js";
 import { resolveTranscriptMessageAppendParent as resolveParent } from "./session-accessor.sqlite-transcript-parent.js";
 import { readTranscriptAppendStateInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import {
@@ -24,6 +28,7 @@ import {
   appendTranscriptMessageSnapshotSync as appendMessage,
 } from "./session-accessor.sqlite-transcript-write.kernel.js";
 import { replaceTranscriptEventsSync as replaceEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
+import { applySessionTurn } from "./session-turn.worker.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-ancestry-");
 afterEach(() => vi.restoreAllMocks());
@@ -97,6 +102,33 @@ it.each(["event", "message"] as const)(
     expect(next).toMatchObject({ ok: true, value: { result: { messageId: "committed" } } });
   },
 );
+
+it("reuses the append receipt query without mixing sessions or messages", async () => {
+  const { scope, transaction } = await createTranscript(chain("root", "tail"));
+  const other = { ...scope, sessionId: "second", sessionKey: "agent:main:second" };
+  await upsertEntry(other, { sessionId: other.sessionId, updatedAt: 1 });
+  replaceEvents(other, [{ type: "session", version: 3, id: other.sessionId }, ...chain("other")]);
+  transaction((database) => {
+    const read = (target: typeof scope, entryId: string) =>
+      readTranscriptMessageAppendMetadataInTransaction({
+        database,
+        resolved: resolveSqliteTranscriptScope(target),
+        entryId,
+      });
+    expect(read(scope, "tail").anchor?.activeMessagePosition).toBe(1);
+    using compile = vi.spyOn(getNodeSqliteKysely(database.db).getExecutor(), "compileQuery");
+    expect(read(other, "tail").anchor).toBeUndefined();
+    expect(read(other, "other").anchor).toMatchObject({
+      sessionId: "second",
+      activeMessagePosition: 0,
+    });
+    expect(read(scope, "root").anchor).toMatchObject({
+      sessionId: scope.sessionId,
+      activeMessagePosition: 0,
+    });
+    expect(compile).not.toHaveBeenCalled();
+  });
+});
 
 it.each(["dirty", "unclassified"] as const)(
   "shares append metadata without retaining facts across rollback or foreign %s writes",
@@ -187,6 +219,68 @@ const parentless = {
   id: "parentless",
   message: { role: "user", content: "late" },
 };
+it.each(["root", null])(
+  "appends a turn at explicit parent %s without scanning unrelated navigation",
+  async (parentId) => {
+    const { database, scope, parent, transaction } = await createTranscript([
+      ...linear,
+      invalidLeaf,
+    ]);
+    const context: AgentWorkerOperationContext = {
+      options: { agentId: scope.agentId, path: database.path },
+      open: () => database,
+      admit() {},
+      writeTransaction: (_label, _owner, run) => transaction(run),
+    };
+    const turn = (content = "answer") =>
+      applySessionTurn(
+        {
+          agentId: scope.agentId,
+          sessionKey: scope.sessionKey,
+          options: {
+            expectedSessionId: scope.sessionId,
+            sessionFile: scope.sessionKey,
+            messages: [
+              {
+                eventId: "answer",
+                parentId,
+                message: { role: "assistant", content, idempotencyKey: "answer-key" },
+              },
+            ],
+          },
+        },
+        context,
+        (_database, candidate) => candidate.result,
+      );
+    const reads = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+    const navigationReads = () =>
+      reads.queries.filter((query) =>
+        /from "transcript_events" where "session_id" = \? order by "seq" asc/i.test(query),
+      );
+    try {
+      expect(parent("root")).toBe("tail");
+      expect(navigationReads()).toHaveLength(1);
+      reads.queries.length = 0;
+      expect(turn().appendedMessages).toMatchObject([
+        { appended: true, messageId: "answer", effectiveParentId: parentId },
+      ]);
+      expect(navigationReads()).toHaveLength(0);
+      expect(turn().appendedMessages).toMatchObject([
+        { appended: false, messageId: "answer", effectiveParentId: parentId },
+      ]);
+      expect(() => turn("conflicting answer")).toThrow("conflicts with the admitted message");
+    } finally {
+      reads.restore();
+    }
+    expect(loadEvents(scope).at(-1)).toMatchObject({
+      type: "message",
+      id: "answer",
+      parentId,
+      message: { content: "answer" },
+    });
+  },
+);
+
 it.each([
   ["linear ancestor", linear, "root", "tail"],
   ["dangling ancestor", [message("tail", "missing")], "missing", "tail"],
@@ -271,6 +365,7 @@ it.each(["missing-prepared", "missing-admitted", "overflow-prepared"] as const)(
           "UPDATE transcript_events SET seq = seq + ? WHERE session_id = ?",
           "UPDATE transcript_event_identities SET seq = seq + ? WHERE session_id = ?",
           "UPDATE session_transcript_active_events SET event_seq = event_seq + ? WHERE session_id = ?",
+          "UPDATE session_transcript_active_event_facts SET seq = seq + ? WHERE session_id = ?",
         ]) {
           database.db.prepare(query).run(offset, scope.sessionId);
         }

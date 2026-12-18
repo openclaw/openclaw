@@ -1,4 +1,5 @@
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
+import { monotonicNow } from "../../shared/monotonic-time.js";
 
 const USAGE_CACHE_TTL_MS = 30_000;
 const USAGE_CACHE_MAX = 256;
@@ -6,9 +7,9 @@ const USAGE_CACHE_MAX = 256;
 export type UsageCacheEntry<T extends object> = {
   configRef: object;
   revision: string | number;
-  lastAccessedAt: number;
+  lastAccessedMonotonic: number;
   value?: T;
-  updatedAt?: number;
+  updatedAtMonotonic?: number;
   inFlight?: Promise<T>;
 };
 
@@ -18,15 +19,14 @@ function setUsageCache<T extends object>(
   entry: UsageCacheEntry<T>,
   maxEntries: number,
 ): void {
-  const cutoff = Date.now() - USAGE_CACHE_TTL_MS;
+  const cutoff = monotonicNow() - USAGE_CACHE_TTL_MS;
   for (const [key, candidate] of cache) {
-    if (key !== cacheKey && !candidate.inFlight && candidate.lastAccessedAt <= cutoff) {
+    if (key !== cacheKey && !candidate.inFlight && candidate.lastAccessedMonotonic <= cutoff) {
       cache.delete(key);
     }
   }
   if (!cache.has(cacheKey) && cache.size >= maxEntries) {
     let evictionKey = cache.keys().next().value;
-    // Preserve active loads whenever a settled entry can be evicted instead.
     for (const [key, candidate] of cache) {
       if (!candidate.inFlight) {
         evictionKey = key;
@@ -46,46 +46,50 @@ export async function loadUsageResultCached<T extends object>(params: {
   configRef: object;
   revision: string | number;
   load: () => Promise<T>;
+  canReuse?: (value: T) => boolean;
   isComplete?: (value: T) => boolean;
   revisionOnly?: boolean;
   maxEntries?: number;
   shareInFlight?: boolean;
 }): Promise<T> {
   const { cache, cacheKey, configRef, revision } = params;
-  const now = Date.now();
+  const nowMonotonic = monotonicNow();
   const candidate = cache.get(cacheKey);
   const cached =
-    candidate?.configRef === configRef && candidate.revision === revision ? candidate : undefined;
+    candidate?.configRef === configRef &&
+    candidate.revision === revision &&
+    (!candidate.value || params.canReuse?.(candidate.value) !== false)
+      ? candidate
+      : undefined;
   if (cached) {
-    cached.lastAccessedAt = now;
+    cached.lastAccessedMonotonic = nowMonotonic;
   }
   if (
     cached?.value &&
-    cached.updatedAt !== undefined &&
-    (params.revisionOnly || now - cached.updatedAt < USAGE_CACHE_TTL_MS)
+    cached.updatedAtMonotonic !== undefined &&
+    (params.revisionOnly || nowMonotonic - cached.updatedAtMonotonic < USAGE_CACHE_TTL_MS)
   ) {
     return cached.value;
   }
   if (cached?.inFlight && params.shareInFlight !== false) {
-    return cached.value && cached.updatedAt ? cached.value : await cached.inFlight;
+    return cached.value && cached.updatedAtMonotonic !== undefined
+      ? cached.value
+      : await cached.inFlight;
   }
 
-  // Each request-owned flight may reuse settled data, but owns its publication and cleanup.
   const entry: UsageCacheEntry<T> = cached
     ? { ...cached, inFlight: undefined }
-    : { configRef, revision, lastAccessedAt: now };
-  // Stale responses and cache eviction do not release the initiating owner's work.
+    : { configRef, revision, lastAccessedMonotonic: nowMonotonic };
   const inFlight = trackAsyncWork(() =>
     params
       .load()
       .then((value) => {
         if (params.isComplete?.(value) ?? true) {
           entry.value = value;
-          entry.updatedAt = Date.now();
+          entry.updatedAtMonotonic = monotonicNow();
         } else if (!entry.value) {
-          // Partial snapshots serve cold callers without masking the next refresh.
           entry.value = value;
-          delete entry.updatedAt;
+          delete entry.updatedAtMonotonic;
         }
         return value;
       })
@@ -97,11 +101,11 @@ export async function loadUsageResultCached<T extends object>(params: {
       })
       .finally(() => {
         entry.inFlight = undefined;
-        entry.lastAccessedAt = Date.now();
+        entry.lastAccessedMonotonic = monotonicNow();
       }),
   );
 
   entry.inFlight = inFlight;
   setUsageCache(cache, cacheKey, entry, params.maxEntries ?? USAGE_CACHE_MAX);
-  return entry.value && entry.updatedAt ? entry.value : await inFlight;
+  return entry.value && entry.updatedAtMonotonic !== undefined ? entry.value : await inFlight;
 }

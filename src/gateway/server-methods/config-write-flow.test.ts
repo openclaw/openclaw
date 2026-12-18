@@ -104,7 +104,6 @@ it.each([
         },
       } as never,
     });
-    // Hybrid and restart modes leave restart-required changes to the config reloader.
     expect(result.payload.stats?.requiresRestart).toBe(true);
     expect(result.restart !== undefined).toBe(restart);
     expect(restartMocks.scheduleGatewayRestart).toHaveBeenCalledTimes(restart ? 1 : 0);
@@ -158,3 +157,32 @@ it.each([
     expect(didActiveSharedGatewayAuthChange({ fallbackPrev, next, fallbackSource })).toBe(expected);
   },
 );
+
+const writeSnapshot = (sourceConfig: OpenClawConfig) =>
+  ({ path: "/tmp/openclaw.json", exists: true, raw: "{}", hash: "h", sourceConfig }) as never;
+
+it("adds the commit's billing-route warnings only to a successful reply", async () => {
+  configMocks.replaceConfigFile.mockResolvedValueOnce({
+    nextConfig: {},
+    persistedHash: "persisted-hash",
+    billingRouteWarnings: ["route moved"],
+  } as never);
+  const respond = vi.fn();
+  const result = await commitGatewayConfigWrite({
+    snapshot: writeSnapshot({}),
+    writeOptions: {},
+    nextConfig: {},
+    respond,
+  });
+  expect(result.billingRouteWarnings).toEqual(["route moved"]);
+  result.reply(false, undefined, { code: "UNAVAILABLE", message: "not applied" });
+  expect(respond).toHaveBeenLastCalledWith(false, undefined, {
+    code: "UNAVAILABLE",
+    message: "not applied",
+  });
+  result.reply(true, { ok: true });
+  expect(respond).toHaveBeenLastCalledWith(true, {
+    ok: true,
+    billingRouteWarnings: ["route moved"],
+  });
+});

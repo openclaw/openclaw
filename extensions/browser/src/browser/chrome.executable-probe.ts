@@ -1,7 +1,39 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import path from "node:path";
+import { promisify } from "node:util";
+import { redactToolPayloadText } from "openclaw/plugin-sdk/logging-core";
 import { readDirectoryEntriesSync } from "openclaw/plugin-sdk/path-existence-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { buildChromeLaunchEnv } from "./chrome.launch-env.js";
+
+const execFileAsync = promisify(execFile);
+
+export async function getBrowserExecutableError(
+  executablePath: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  if (process.platform !== "linux") {
+    return null;
+  }
+  try {
+    await execFileAsync(executablePath, ["--version"], {
+      env: buildChromeLaunchEnv(),
+      timeout: BROWSER_VERSION_TIMEOUT_MS,
+      encoding: "utf8",
+      maxBuffer: 64 * 1024,
+      signal,
+    });
+    return null;
+  } catch (error) {
+    signal?.throwIfAborted();
+    const stderr =
+      error && typeof error === "object" && "stderr" in error && typeof error.stderr === "string"
+        ? error.stderr.trim()
+        : "";
+    const detail = stderr || (error instanceof Error ? error.message : String(error));
+    return `Chromium executable cannot run: ${redactToolPayloadText(detail.slice(-2000))}`;
+  }
+}
 
 const CHROME_VERSION_RE = /\b(\d+)(?:\.\d+){1,3}\b/g;
 const BROWSER_VERSION_TIMEOUT_MS = 6000;
@@ -20,8 +52,6 @@ export function execBrowserProbe(
       timeout: timeoutMs,
       encoding: "utf8",
       maxBuffer,
-      // Probes are diagnostic: capture stdout only and never let child stderr
-      // leak into the caller's stderr (e.g. doctor --json output).
       stdio: ["ignore", "pipe", "ignore"],
       ...(extraEnv ? { env: { ...process.env, ...extraEnv } } : {}),
     });
@@ -40,8 +70,6 @@ export function readBrowserVersion(executablePath: string): string | null {
   }
 
   if (process.platform === "win32") {
-    // Windows GUI browsers do not report `--version` to inherited stdout.
-    // Read PE metadata first, then use the install layout only as a safe fallback.
     return readWindowsBrowserVersion(executablePath);
   }
 
@@ -68,11 +96,6 @@ function readMacBundleBrowserVersion(executablePath: string): string | null {
 export const WINDOWS_VERSION_DIR_RE = /^\d+(?:\.\d+){1,3}$/;
 
 function readWindowsBrowserVersion(executablePath: string): string | null {
-  // Read the inspected executable's authoritative PE metadata. Pass the path as
-  // environment data so a configured path (often containing spaces) can never
-  // become part of the PowerShell program; Windows PowerShell appends any extra
-  // -Command argument to the script text, which fails as a ParserError. The
-  // leaf PowerShell child reuses the documented browser-executable name.
   const configuredSystemRoot = normalizeOptionalString(process.env.SystemRoot);
   const systemRoot =
     configuredSystemRoot && path.win32.isAbsolute(configuredSystemRoot)
@@ -101,8 +124,6 @@ function readWindowsBrowserVersion(executablePath: string): string | null {
     return metadataVersion.replace(/\s+/g, " ");
   }
 
-  // Standard Chromium installers also keep a versioned child directory. Only
-  // trust that layout when it is unambiguous; updates may leave two builds.
   const versionDirs = readDirectoryEntriesSync(path.win32.dirname(executablePath)).filter(
     (entry) => entry.isDirectory() && WINDOWS_VERSION_DIR_RE.test(entry.name),
   );

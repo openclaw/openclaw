@@ -10,6 +10,7 @@ export type GatewayServiceInstallation = {
 
 export type GatewayServiceInstallationContext = {
   installation?: GatewayServiceInstallation;
+  start?: { deadlineAt: number; maintenancePid: number };
 };
 
 const installations = resolveGlobalSingleton(
@@ -17,7 +18,6 @@ const installations = resolveGlobalSingleton(
   () => new AsyncLocalStorage<GatewayServiceInstallationContext>(),
 );
 
-/** A CLI invocation and its SQLite workers share observed service facts, never write authority. */
 export function withGatewayServiceInstallation<T>(
   context: GatewayServiceInstallationContext,
   run: () => T,
@@ -27,4 +27,8 @@ export function withGatewayServiceInstallation<T>(
 
 export function getGatewayServiceInstallation(): GatewayServiceInstallation | undefined {
   return installations.getStore()?.installation;
+}
+
+export function getGatewayServiceInstallationContext() {
+  return installations.getStore();
 }

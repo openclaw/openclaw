@@ -3,16 +3,26 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 
+export type AgentInputRecoveryAdmission = {
+  sessions: ReadonlyMap<string, Promise<void>>;
+  completion: Promise<void>;
+  prioritize?: (sessionKey: string) => void;
+  deferred?: ReadonlyMap<string, () => Promise<void>>;
+};
+
 export type AgentDatabasePreparation = {
   readonly hasPendingAgents: boolean;
+  registerInputRecovery(agentId: string, recovery: AgentInputRecoveryAdmission): void;
   isAgentInputRecoveryPending(agentId: string): boolean;
   waitForAgentPreparation(
+    this: void,
     agentId: string,
     options?: {
       env?: NodeJS.ProcessEnv;
       signal?: AbortSignal;
       forWrite?: boolean;
       forInput?: boolean;
+      sessionKey?: string;
     },
   ): Promise<void> | undefined;
 };
@@ -26,7 +36,6 @@ const inputRecovery = new AsyncContext<{
   active: boolean;
 }>(Symbol("agentInputRecovery"));
 
-/** Recovery's own admission can cross its input wait, never native database admission. */
 export async function withAgentInputRecovery<T>(
   owner: AgentDatabasePreparation | undefined,
   agentId: string,
@@ -39,12 +48,10 @@ export async function withAgentInputRecovery<T>(
   try {
     return await inputRecovery.run(scope, run);
   } finally {
-    // Descendants resume ordinary observation after queue custody has transferred.
     scope.active = false;
   }
 }
 
-/** Carry readiness observation without borrowing startup's database access. */
 export function withAgentDatabasePreparationContext<T>(
   resolveOwner: () => AgentDatabasePreparation | undefined,
   run: () => T,
@@ -59,7 +66,6 @@ export function waitForAgentDatabasePreparation(
   return preparation.getStore()?.()?.waitForAgentPreparation(agentId, options);
 }
 
-/** Wait before acquiring write/session authority; startup alone owns the completion and budget. */
 export function waitForAgentDatabaseWriteAdmission(
   agentId: string,
   options: {
@@ -78,13 +84,13 @@ export function waitForAgentDatabaseWriteAdmission(
   });
 }
 
-/** Wait for the logical agent's database and the selected physical store's retained inputs. */
 export function waitForAgentInputAdmission(
   agentId: string,
   options: (
     | { cfg: OpenClawConfig; storePath?: string }
     | { cfg?: undefined; storePath: string }
   ) & {
+    sessionKey?: string;
     env?: NodeJS.ProcessEnv;
     signal?: AbortSignal;
     owner?: AgentDatabasePreparation;
@@ -98,23 +104,38 @@ export function waitForAgentInputAdmission(
     (signal): signal is AbortSignal => signal !== undefined,
   );
   const signal = signals.length ? AbortSignal.any(signals) : undefined;
-  const wait = (selected: string) => {
+  const recovering = (selected: string) => {
     const recovery = inputRecovery.getStore();
-    return owner.waitForAgentPreparation(selected, {
+    return (
+      recovery?.active &&
+      recovery.owner === owner &&
+      recovery.agentId === normalizeAgentId(selected)
+    );
+  };
+  const wait = (selected: string, sessionKey: string | undefined) =>
+    owner.waitForAgentPreparation(selected, {
       env: options.env,
       signal,
-      forWrite: true,
-      forInput: !(
-        recovery?.active &&
-        recovery.owner === owner &&
-        recovery.agentId === normalizeAgentId(selected)
-      ),
+      forWrite: recovering(selected) ? undefined : true,
+      sessionKey,
+      forInput: !recovering(selected),
     });
-  };
   return (async () => {
-    await owner.waitForAgentPreparation(agentId, { env: options.env, signal, forWrite: true });
+    let sessionKey = options.sessionKey;
+    if (sessionKey) {
+      const { resolveSessionStoreKey, canonicalizeSessionKeyForAgent } =
+        await import("../gateway/session-store-key.js");
+      sessionKey = options.cfg
+        ? resolveSessionStoreKey({ cfg: options.cfg, storeAgentId: agentId, sessionKey })
+        : canonicalizeSessionKeyForAgent(agentId, sessionKey);
+    }
+    await owner.waitForAgentPreparation(agentId, {
+      env: options.env,
+      signal,
+      forWrite: recovering(agentId) ? undefined : true,
+    });
     if (!owner.hasPendingAgents || (!options.storePath && !options.cfg?.session?.store)) {
-      await wait(agentId);
+      await wait(agentId, sessionKey);
       return;
     }
     const { isPerAgentSessionStoreConfig } =
@@ -141,6 +162,6 @@ export function waitForAgentInputAdmission(
       },
       signal,
     );
-    await wait(target.agentId ?? agentId);
+    await wait(target.agentId ?? agentId, sessionKey);
   })();
 }

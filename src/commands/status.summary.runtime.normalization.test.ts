@@ -6,7 +6,6 @@ const resolveManifestModelIdNormalizationPoliciesMock = vi.hoisted(() => vi.fn()
 const normalizeProviderModelIdWithRuntimeMock = vi.hoisted(() => vi.fn());
 const loadManifestMetadataSnapshotMock = vi.hoisted(() => vi.fn());
 
-// Status alias resolution must reuse current metadata, never scan plugin manifests.
 vi.mock("../plugins/manifest-contract-eligibility.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../plugins/manifest-contract-eligibility.js")>();
@@ -37,7 +36,6 @@ describe("statusSummaryRuntime configured model normalization", () => {
       statusSummaryRuntime.resolveConfiguredStatusModelRef({
         cfg,
         defaultProvider: "openai",
-        defaultModel: "gpt-5.5",
       });
     expect(
       resolveConfigured({ agents: { defaults: { model: { primary: "openai-codex/gpt-5.5" } } } }),
@@ -83,7 +81,6 @@ describe("statusSummaryRuntime configured model normalization", () => {
       statusSummaryRuntime.resolveConfiguredStatusModelRef({
         cfg,
         defaultProvider: "openai",
-        defaultModel: "fixture-fallback",
       }),
     );
     expect(resolved).toEqual({ provider: "anthropic", model: "fixture-local" });
@@ -99,7 +96,6 @@ describe("statusSummaryRuntime configured model normalization", () => {
     ]);
     runtime.setActivePluginRegistry(createEmptyPluginRegistry(), undefined, "default", "/tmp");
     try {
-      // A provider-shaped alias for another provider consults declared providers.
       statusSummaryRuntime.resolveConfiguredStatusModelRef({
         cfg: {
           agents: {
@@ -110,7 +106,6 @@ describe("statusSummaryRuntime configured model normalization", () => {
           },
         },
         defaultProvider: "openai",
-        defaultModel: "fixture-fallback",
       });
       expect(loadManifestMetadataSnapshotMock).not.toHaveBeenCalled();
     } finally {
@@ -174,7 +169,6 @@ describe("statusSummaryRuntime configured model normalization", () => {
           cfg,
           agentId: "work",
           defaultProvider: "openai",
-          defaultModel: "fixture-fallback",
         }),
         name,
       ).toEqual(expected);

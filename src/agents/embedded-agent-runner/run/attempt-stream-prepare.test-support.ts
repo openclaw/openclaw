@@ -1,13 +1,15 @@
 import { Type } from "typebox";
 import { vi } from "vitest";
+import { Agent } from "../../../../packages/agent-core/src/agent.js";
 import { createDiagnosticEmbeddedRunOwner } from "../../../logging/diagnostic-run-activity.js";
 import type { ReplyOperation } from "../../../sessions/session-controller.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import type { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
+import type { SubscribeEmbeddedAgentSessionParams } from "../../embedded-agent-subscribe.types.js";
 import {
   buildToolLifecycleErrorResult,
   prepareToolResult,
 } from "../../embedded-agent-tool-results.js";
-import { createMediaGenerationOperation } from "../../media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../../media-generation-activity.test-support.js";
 import {
   createAssistant,
@@ -18,6 +20,7 @@ import {
 import { createResourceLoader } from "../../sessions/agent-session-loop-resource-loader.test-support.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { isToolResultError } from "../../tool-result-error.js";
 import { getActiveNativeAttempt } from "../run-state.js";
 import {
@@ -58,7 +61,7 @@ export function prepareCatalogExecutor(options?: {
   const activeSession =
     options?.activeSession ??
     ({
-      agent: {},
+      agent: new Agent({ streamFn: streamMocks.streamSimple }),
       isStreaming: false,
       sessionManager: options?.sessionManager ?? SessionManager.inMemory(),
       subscribe: () => () => {},
@@ -66,6 +69,7 @@ export function prepareCatalogExecutor(options?: {
   const input: StreamInput = {
     attempt: {
       runId: "run-output-schema",
+      toolUsageRecorder: undefined,
       sessionId: "session-output-schema",
       sessionKey: options?.sessionKey ?? "agent:main:main",
       replyOperation: options?.replyOperation,
@@ -85,6 +89,7 @@ export function prepareCatalogExecutor(options?: {
       coreBuiltinToolNames: new Set(),
       replaySafeToolNames: new Set(),
       codeModeExecToolNames: new Set(),
+      toolUsageIdsByName: new Map(),
       sideEffectToolOwners: new Map(),
       trustedLocalMediaToolNames: new Set(options?.trustedLocalMediaToolNames),
     },
@@ -181,6 +186,73 @@ export async function createTurnHandoffSession() {
   return session;
 }
 
+type Read = { key: PropertyKey; present: boolean; value: unknown };
+const observe = (input: SubscribeEmbeddedAgentSessionParams, reads: Read[]) =>
+  new Proxy(input, {
+    get(target, key, receiver) {
+      const value: unknown = Reflect.get(target, key, receiver);
+      reads.push({ key, present: Object.hasOwn(target, key), value });
+      return value;
+    },
+  });
+export async function exercisePreparedStreamProjection(
+  input: SubscribeEmbeddedAgentSessionParams,
+  subscribe: typeof subscribeEmbeddedAgentSession,
+  listeners: ReadonlySet<Parameters<AgentSession["subscribe"]>[0]>,
+  effects: readonly unknown[],
+) {
+  const reads: Read[] = [];
+  const subscription = subscribe(observe(input, reads));
+  const emit = async (event: Parameters<Parameters<AgentSession["subscribe"]>[0]>[0]) => {
+    for (const listener of listeners) {
+      await listener(event);
+    }
+    await subscription.waitForPendingEvents();
+  };
+  try {
+    const message = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Projected stream answer" }],
+      timestamp: 1,
+    });
+    await emit({ type: "agent_start" });
+    await emit({ type: "message_start", message });
+    await emit({
+      type: "message_update",
+      message,
+      assistantMessageEvent: {
+        type: "text_delta",
+        contentIndex: 0,
+        delta: "Projected stream answer",
+        partial: message,
+      },
+    });
+    await emit({ type: "message_end", message });
+    await subscription.runToolLifecycle({
+      toolName: "read",
+      toolCallId: "projection-tool",
+      args: { path: "synthetic.txt" },
+      execute: async (started) => {
+        started();
+        return { content: [{ type: "text", text: "synthetic tool output" }] };
+      },
+    });
+    await emit({
+      type: "compaction_end",
+      reason: "threshold",
+      outcome: { status: "completed", tokensBefore: 100, tokensAfter: 50, willRetry: false },
+    });
+    await emit({ type: "agent_end", messages: [message], willRetry: false });
+    return {
+      reads,
+      effects: effects.slice(),
+      assistantTexts: subscription.assistantTexts.slice(),
+      compactions: subscription.getCompactionCount(),
+    };
+  } finally {
+    subscription.unsubscribe();
+  }
+}
+
 export async function trackPreparedStreamSubscriptions(
   setSubscribe: (
     subscribe: typeof import("../../embedded-agent-subscribe.js").subscribeEmbeddedAgentSession,
@@ -234,7 +306,7 @@ export function createCatalogSubscription() {
 }
 
 export async function observeTerminalRunActivity(
-  scenario: "ordinary" | "cancelled" | "deferred cancellation" | "pending task",
+  scenario: "ordinary" | "cancelled" | "deferred cancellation",
   setSubscribe: Parameters<typeof trackPreparedStreamSubscriptions>[0],
 ) {
   resetGeneratedMediaTaskActivityForTests();
@@ -246,15 +318,6 @@ export async function observeTerminalRunActivity(
     const runAbortController = new AbortController();
     if (cancelled) {
       runAbortController.abort();
-    }
-    if (scenario === "pending task") {
-      createMediaGenerationOperation({
-        taskId: "tool:image_generate:terminal",
-        status: "running",
-        taskKind: "image_generation",
-        requesterSessionKey: sessionKey,
-        runId: "tool:image_generate:terminal",
-      });
     }
     const terminalEvents: Array<{ phase: unknown; active: boolean }> = [];
     const prepared = prepareCatalogExecutor({

@@ -122,3 +122,25 @@ it.each(["snapshot", "authority"] as const)("rejects changed %s", async (change)
     }
   });
 });
+
+it("returns a plugin route update on a fork without the fork's recorded room", async () => {
+  await withFixture(async (fixture) => {
+    const forkSource = {
+      sessionKey: "agent:main:telegram:group:dev",
+      sessionId: "room-session",
+      conversationScope: { channel: "telegram", kind: "group" as const, id: "dev" },
+    };
+    replaceSessionEntrySync(fixture.scope, { ...fixture.read()!, forkSource });
+    const updated = await updateRoute({
+      ...fixture.scope,
+      authority: { kind: "host", assertCurrent: () => {} },
+      channel: "telegram",
+      to: "telegram:dev",
+    });
+    expect(updated?.forkSource).toEqual({
+      sessionKey: forkSource.sessionKey,
+      sessionId: forkSource.sessionId,
+    });
+    expect(fixture.read()?.forkSource).toEqual(forkSource);
+  });
+});

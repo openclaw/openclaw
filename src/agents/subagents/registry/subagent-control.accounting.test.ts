@@ -1,7 +1,5 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { useSubagentControlFixture } from "./subagent-control.test-support.js";
-/** Final cancellation diagnostics belong to stable nodes, including the selected root. */
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
@@ -146,7 +144,6 @@ it.each(
           params.abortedLastRun &&
           result
         ) {
-          // The real marker commit has finished; the next root ownership read is fallible.
           armed = true;
         }
         return result;
@@ -184,19 +181,21 @@ it.each(
       const stoppedRoot = subagentRuns.get(root.runId);
       expect(isSameSubagentRunOwner(stoppedRoot, root)).toBe(true);
       expect(stoppedRoot?.endedReason).toBe("subagent-killed");
-      const childKills = phase === "descendant drain" ? 2 : 0;
+      const childDrained = phase === "descendant drain";
+      const childKills = childDrained ? 2 : 1;
       expect(resolveSubagentSessionStatus(subagentRuns.get("child"))).toBe(
-        childKills ? "killed" : "running",
+        childDrained ? "killed" : "running",
       );
-      expect(resolveSubagentSessionStatus(subagentRuns.get("healthy"))).toBe(
-        childKills ? "killed" : "running",
-      );
+      expect(resolveSubagentSessionStatus(subagentRuns.get("healthy"))).toBe("killed");
+      if (!childDrained) {
+        expect(result).toHaveProperty("error", expect.stringContaining("cleanup is pending"));
+      }
       expect(result).toMatchObject(
         boundary === "bulk"
           ? {
               status: "error",
               killed: 1 + childKills,
-              failed: 1,
+              failed: childDrained ? 1 : 2,
               labels: Array(1 + childKills).fill("shared label"),
             }
           : {
@@ -288,7 +287,6 @@ it.each([false, true])(
         throw new Error("Missing operation diagnostics");
       }
       expect(result.error).toContain(failure);
-      // Identical labels and runtime errors on distinct nodes remain distinct diagnostics.
       expect(result.error.match(/Subagent is still active/g)).toHaveLength(sameTextSibling ? 2 : 1);
       expect(resolveSubagentSessionStatus(subagentRuns.get("root"))).toBe("running");
       expect(resolveSubagentSessionStatus(subagentRuns.get("child"))).toBe("killed");

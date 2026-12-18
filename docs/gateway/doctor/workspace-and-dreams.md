@@ -1,14 +1,9 @@
 ---
-summary: "Config write, workspace tips, repointed aliases, and the Control UI Dreams actions"
-title: "Workspace tips and Dreams UI actions"
+summary: "Config write, workspace tips, repointed aliases"
+title: "Workspace tips"
 read_when:
   - Doctor reports a repointed workspace alias or a workspace tip
-  - You are using the Control UI Dreams backfill, reset, or clear actions
 ---
-
-Checks 18-20 close a doctor run. The Control UI Dreams actions are documented
-here too because they use doctor-style RPC methods but are not part of the
-`openclaw doctor` CLI run.
 
 ## Checks 18-20
 
@@ -20,6 +15,8 @@ here too because they use doctor-style RPC methods but are not part of the
     Doctor suggests a workspace memory system when missing and prints a backup tip if the workspace is not already under git.
 
     When both `MEMORY.md` and legacy `memory.md` exist, `doctor --fix` can archive and merge the legacy file. Invalid UTF-8 leaves both files unchanged before archiving. If a file becomes invalid during archiving, Doctor leaves the canonical file unwritten and reports the preserved archive. Keep the original bytes, convert a copy to UTF-8, and restore the legacy file from the archive if needed before retrying.
+
+    Before publishing a merge, Doctor saves the original `MEMORY.md` as `MEMORY.md.pre-merge` beside the legacy archive under `.openclaw-repair/root-memory/`. Each repair gets a unique directory so earlier backups remain intact. A failed merge write leaves the live canonical file intact; inspect the repair directory and restore the archived legacy file before retrying. A second run after a completed merge leaves the canonical file unchanged.
 
     See [/concepts/agent-workspace](/concepts/agent-workspace) for a full guide to workspace structure and git backup (recommended private GitHub or GitLab).
 
@@ -37,21 +34,3 @@ here too because they use doctor-style RPC methods but are not part of the
 
   </Accordion>
 </AccordionGroup>
-
-## Dreams UI backfill and reset
-
-The Control UI Dreams scene includes **Backfill**, **Reset**, and **Clear Grounded** actions for the grounded dreaming workflow. These use gateway doctor-style RPC methods but are **not** part of `openclaw doctor` CLI repair/migration.
-
-| Action         | What it does                                                                                                                                                      |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Backfill       | Scans historical `memory/YYYY-MM-DD.md` files in the active workspace, runs the grounded REM diary pass, and writes reversible backfill entries into `DREAMS.md`. |
-| Reset          | Removes only the marked backfill diary entries from `DREAMS.md`.                                                                                                  |
-| Clear Grounded | Removes only staged grounded-only short-term entries from historical replay that have not accumulated live recall or daily support yet.                           |
-
-None of these edit `MEMORY.md`, run full doctor migrations, or stage grounded candidates into the live short-term promotion store on their own. To feed grounded historical replay into the normal deep promotion lane, use the CLI flow instead:
-
-```bash
-openclaw memory rem-backfill --path ./memory --stage-short-term
-```
-
-That stages grounded durable candidates into the short-term dreaming store while `DREAMS.md` stays the review surface.

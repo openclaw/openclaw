@@ -28,6 +28,7 @@ import {
   createScopedPluginChannelRuntime,
 } from "./registry-runtime-channel.js";
 import { createPluginRuntimeFacades } from "./registry-runtime-facades.js";
+import { runPluginForkedTurnAsOwner } from "./registry-runtime-forked-turn.js";
 import { createPluginSystemRuntime } from "./registry-runtime-system.js";
 import type { PluginRegistryState } from "./registry-state.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
@@ -39,9 +40,9 @@ import {
 } from "./runtime/gateway-request-scope.js";
 import { withNativeSubagentRuntimeGuard } from "./runtime/native-subagent-context.js";
 import type { PluginRuntime } from "./runtime/types.js";
+import { normalizePluginToolContractNames } from "./tool-contracts.js";
 import type { PluginRegistrationMode } from "./types.js";
 
-// A completed reaction must retain only the emptied holder, not the caller's registry closure.
 function createRuntimeRegistryRelease(held: PluginRegistry[]) {
   return () => {
     held.length = 0;
@@ -103,8 +104,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
     const currentDecisionRegistry = (candidate?: PluginRegistry) => {
       const owner = currentRegistry();
       const invocationView = currentInvocationRegistry(candidate);
-      // An admitted prepared view may borrow a Gateway provider. Keep that exact
-      // composition without accepting an unrelated ambient registry or global owner.
       return invocationView.plugins.includes(record) &&
         getPluginRegistryResourceOwner(invocationView) === owner
         ? invocationView
@@ -166,7 +165,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
         throw new Error(`Plugin "${pluginId}" native subagents require full registration mode.`);
       }
     };
-    // Cache checks, not config or row facts; actions resolve ownership after the import settles.
     const loadSessionOwnership = createLazyRuntimeSurface(
       () => import("./registry-runtime-session-ownership.js"),
       (module) =>
@@ -193,7 +191,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           if (!isPromiseLike(result)) {
             return result;
           }
-          // Lazy runtime imports can suspend before the operation acquires its own custody.
           return Promise.resolve(result).finally(
             createRuntimeRegistryRelease([scopedRegistry]),
           ) as T; // SAFETY: Preserve the host operation's resolved value and rejection reason.
@@ -241,7 +238,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               ),
             ),
             openKeyedStore: <T>(options: OpenAsyncKeyedStoreOptions) => {
-              // Bind storage and operation code to the same admitted instance before yielding.
               if (options.retention === "retained") {
                 assertRuntimeCurrent();
               }
@@ -410,6 +406,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               runWithCurrentPluginScope(() => gateway.openPluginPanel(params)),
             readSessionFacts: (params) =>
               runWithCurrentPluginScope(() => gateway.readSessionFacts(params)),
+            notifyPage: (params) => runWithCurrentPluginScope(() => gateway.notifyPage(params)),
             appendAgentMessage: (params) =>
               runWithCurrentPluginScope(() => gateway.appendAgentMessage(params)),
             withSessionFacts: (select, run) =>
@@ -483,6 +480,8 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             listSessionEntries: session.listSessionEntries,
             listSessionEntriesAsync: (params) =>
               runWithCurrentPluginScope(() => session.listSessionEntriesAsync(params)),
+            listSessionEntriesByKeyAsync: (params) =>
+              runWithCurrentPluginScope(() => session.listSessionEntriesByKeyAsync(params)),
             withSessionEntriesAsync: (params, consume) =>
               runWithCurrentPluginScope(() =>
                 session.withSessionEntriesAsync(params, (entries) => {
@@ -542,15 +541,11 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
                   ? resolveDelegatedRuntime(ownerPluginId).agent.session
                   : session;
                 return await admissionSession.runWithWorkAdmission(params, async (signal) => {
-                  // Admission can wait behind another run that changes ownership.
-                  // Recheck delegation inside the admitted callback before plugin work starts.
                   if ((await resolveCurrentExecutionOwner()) !== ownerPluginId) {
                     throw new Error(
                       `Session "${params.sessionKey}" changed execution ownership while starting work.`,
                     );
                   }
-                  // The owner supplies the admission primitive, but the caller's
-                  // callback must not inherit the owner's plugin identity.
                   return await runWithPluginScope(() => run(signal));
                 });
               });
@@ -577,8 +572,6 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
                   runParams,
                 );
               }
-              // The public runtime adapter owns admission preparation. Passing
-              // host authority through this plugin wrapper is rejected by design.
               return await agent.runEmbeddedAgent(runParams);
             });
           };
@@ -586,23 +579,41 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             params,
             commandRuntime,
           ) => {
-            const { senderIsOwner: claimedOwner, messageChannel, ...remainingParams } = params;
-            const senderIsOwner = claimedOwner === true;
-            // Validate and dispatch the same host-owned values; never re-read plugin-owned authority.
-            const ingressParams = { ...remainingParams, senderIsOwner, messageChannel };
+            const { senderIsOwner, messageChannel, toolBindings, ...remainingParams } = params;
+            const claimsBridgeOwner = messageChannel === undefined && senderIsOwner === true;
+            const ingressParams = {
+              ...remainingParams,
+              senderIsOwner: senderIsOwner === true,
+              messageChannel,
+              toolBindings,
+            };
+            const declaredTools = normalizePluginToolContractNames(record.contracts);
+            const foreignBinding = Object.keys(toolBindings ?? {}).find(
+              (name) => !declaredTools.includes(name),
+            );
+            if (foreignBinding !== undefined) {
+              throw new Error(
+                `Plugin "${pluginId}" cannot bind tool "${foreignBinding}" it does not declare.`,
+              );
+            }
             if (
-              // Community channels may admit guests; trusted provenance is required only for owner elevation.
-              (senderIsOwner &&
-                record.origin !== "bundled" &&
-                record.trustedOfficialInstall !== true) ||
+              claimsBridgeOwner &&
+              record.origin !== "bundled" &&
+              record.trustedOfficialInstall !== true
+            ) {
+              throw new Error(`Plugin "${pluginId}" cannot admit authenticated owner authority.`);
+            }
+            if (
               currentRegistry().plugins.find((entry) => entry.id === pluginId) !== record ||
               !isPluginRecordActive(registry, record) ||
-              !currentRegistry().channels.some(
-                (channel) => channel.pluginId === pluginId && channel.plugin.id === messageChannel,
-              )
+              (messageChannel !== undefined &&
+                !currentRegistry().channels.some(
+                  (channel) =>
+                    channel.pluginId === pluginId && channel.plugin.id === messageChannel,
+                ))
             ) {
               throw new Error(
-                `Plugin "${pluginId}" cannot admit authenticated owner authority for channel "${messageChannel ?? "unknown"}".`,
+                `Plugin "${pluginId}" cannot run turns for channel "${messageChannel ?? "unknown"}": it is not the active plugin registered for that channel.`,
               );
             }
             return await runWithPluginScope(() =>
@@ -629,6 +640,9 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             ) => invokeSelectedRuntime(() => agent.resolveSessionCatalogCreateTarget(params)),
             resolveThinkingPolicy: (params: Parameters<typeof agent.resolveThinkingPolicy>[0]) =>
               invokeSelectedRuntime(() => agent.resolveThinkingPolicy(params)),
+            explainToolAvailability: (
+              params: Parameters<typeof agent.explainToolAvailability>[0],
+            ) => invokeSelectedRuntime(() => agent.explainToolAvailability(params)),
             runCommandFromIngress,
             runEmbeddedAgent,
             session: scopedSession,
@@ -649,6 +663,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           return getRuntimeProperty();
         }
         const subagent: PluginRuntime["subagent"] = getRuntimeProperty();
+        const getCurrentExecution = subagent.getCurrentExecution?.bind(subagent);
         const native = subagent.native;
         const list = native?.list;
         const runNative = <T>(run: () => T): T =>
@@ -670,6 +685,14 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
             : {}),
           complete: (params) => runWithPluginScope(() => subagent.complete(params)),
           forkSession: (params) => runWithPluginScope(() => subagent.forkSession(params)),
+          runForkedTurn: (params) =>
+            runPluginForkedTurnAsOwner(params, {
+              registry: currentRegistry(),
+              record,
+              scopedRuntime: registryParams.activateGlobalSideEffects === false,
+              runWithPluginScope,
+              subagent,
+            }),
           run: async (params) => {
             const { assertSessionIdentitiesOwned } = await loadSessionOwnership();
             return await runWithPluginScope(async () => {
@@ -680,6 +703,12 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
               return await subagent.run(params);
             });
           },
+          ...(getCurrentExecution
+            ? {
+                getCurrentExecution: (params) =>
+                  runWithPluginScope(() => getCurrentExecution(params)),
+              }
+            : {}),
           waitForRun: (params) => runWithPluginScope(() => subagent.waitForRun(params)),
           getSessionMessages: (params) =>
             runWithPluginScope(() => subagent.getSessionMessages(params)),

@@ -11,7 +11,6 @@ vi.mock(${JSON.stringify(import.meta.resolve("../src/infra/runtime-worker-url.ts
 });
 `;
 
-// Literal resolver calls keep generated imports visible to CI's dependency graph.
 export function sqliteLifecycleFixtureFiles(): Record<string, string> {
   const readPoolFixture = `
 const readPool = vi.hoisted(() => ({ close: vi.fn(async () => {}) }));
@@ -255,7 +254,7 @@ function registerClose(agentId: string) {
 it("schedules a Worker close that its teardown does not await", () => {
   registerClose("scheduled");
 });
-it("starts only after that close settled", () => {
+it("starts only after that close settled", { meta: { reportSqliteCloseWait: true } }, () => {
   events.push("next test started");
   expect(events).toEqual(["scheduled close settled", "next test started"]);
   expect(hasOpenClawAgentDatabaseAsyncResources()).toBe(false);
@@ -551,11 +550,32 @@ it("binds shared-state retirement to the current file's database lifecycle " + g
 }
 
 function retiredOwnerGenerationFixtureFiles(): Record<string, string> {
+  const loadNative = `import { createRequire } from "node:module";
+import { installOpenClawPluginSdkNativeResolver } from ${JSON.stringify(import.meta.resolve("../src/plugins/plugin-sdk-native-resolver.ts"))};
+installOpenClawPluginSdkNativeResolver({
+  pluginModulePath: import.meta.filename,
+  devSourceRoot: import.meta.dirname,
+  pluginSdkResolution: "src",
+});
+const readNativeOwner = createRequire(import.meta.url)("./plugin.cjs");`;
   return {
+    "package.json": JSON.stringify({
+      name: "openclaw",
+      type: "module",
+      bin: { openclaw: "./openclaw.mjs" },
+      exports: { "./plugin-sdk/plugin-state-runtime": "./dist/plugin-sdk/plugin-state-runtime.js" },
+    }),
+    "plugin.cjs":
+      'module.exports = async () => (await import("openclaw/plugin-sdk/plugin-state-runtime")).owner;',
+    "src/plugin-sdk/plugin-state-runtime.ts": 'export { owner } from "../owner.mjs";',
+    "src/owner.mjs":
+      'export const owner = globalThis[Symbol.for("openclaw.stateDatabaseLifecycle")];',
     "10-e-retired-owner-generation.test.ts": `
 import { expect, it } from "vitest";
 import { getOpenClawStateWorkerOwner } from ${JSON.stringify(import.meta.resolve("../src/state/openclaw-state-worker-owner.ts"))};
-it("leaves its owner getter behind like detached work that outlives the file", () => {
+${loadNative}
+it("leaves its owner getter behind like detached work that outlives the file", async () => {
+  expect(await readNativeOwner() === Reflect.get(globalThis, Symbol.for("openclaw.stateDatabaseLifecycle"))).toBe(true);
   Reflect.set(globalThis, Symbol.for("fixture.retiredOwnerGetter"), getOpenClawStateWorkerOwner);
   expect(Reflect.has(globalThis, Symbol.for("openclaw.sharedStateWorkerOwner"))).toBe(false);
 });
@@ -563,11 +583,14 @@ it("leaves its owner getter behind like detached work that outlives the file", (
     "10-f-retired-owner-observer.test.ts": `
 import { expect, it } from "vitest";
 import ${JSON.stringify(import.meta.resolve("../src/state/openclaw-state-db-cache.ts"))};
-it("keeps a retired generation from installing an owner bound to its retired cache", () => {
+${loadNative}
+it("keeps a retired generation from installing an owner bound to its retired cache", async () => {
   const key = Symbol.for("fixture.retiredOwnerGetter");
   const retired = Reflect.get(globalThis, key);
   try {
     expect(() => retired()).toThrow("OpenClaw state database lifecycle is retired");
+    expect(await readNativeOwner() === Reflect.get(globalThis, Symbol.for("openclaw.stateDatabaseLifecycle")),
+      "native SDK alias read after file retirement").toBe(true);
     expect(Reflect.has(globalThis, Symbol.for("openclaw.sharedStateWorkerOwner")),
       "retired generation installed a shared-state worker owner").toBe(false);
   } finally {

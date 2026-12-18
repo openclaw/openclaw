@@ -16,16 +16,20 @@ import {
   attachRuntimePromptMediaFacts,
   readRuntimePromptMediaFacts,
 } from "../media/media-facts.js";
+import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../sessions/user-turn-transcript-runtime-context.js";
-import {
-  createUserTurnTranscriptRecorder,
-  type PersistedUserTurnMessage,
-} from "../sessions/user-turn-transcript.js";
+import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { createTestUserTurnTranscriptTarget } from "../sessions/user-turn-transcript.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { expectCollected } from "../test-utils/retention.js";
+import {
+  attachSteeringRuntimeContext,
+  getSteeringRuntimeContext,
+} from "./embedded-agent-runner/run/runtime-context-prompt.js";
 import { flushPendingToolResultsAfterIdle } from "./embedded-agent-runner/wait-for-idle-before-flush.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
+import { sessionManagerReleaseTranscript } from "./sessions/session-manager-core.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 import { textToolResult } from "./test-helpers/sparse-transcript.test-support.js";
 
@@ -123,6 +127,23 @@ describe("guardSessionManager integration", () => {
       [nestedRuntime, nestedRuntime],
       [outerRuntime, outerRuntime],
     ]);
+  });
+
+  it("releases turn callbacks and cleanup frames while the session manager stays live", async () => {
+    function finishTurn() {
+      const onUserMessagePersisted = () => {};
+      const { sm } = createGuard({ contextWindowTokens: 16_000, onUserMessagePersisted });
+      sm.clearTranscriptRunCallbacks?.();
+      const release = () => sm[sessionManagerReleaseTranscript]();
+      release();
+      return { sm, callback: new WeakRef(onUserMessagePersisted), caller: new WeakRef(release) };
+    }
+
+    const { sm, callback, caller } = finishTurn();
+    await expectCollected(callback, caller);
+    expect(() => sm.getBranch()).toThrow(
+      "Session transcript view was released when its turn ended",
+    );
   });
 
   it("rebinds and retires user persistence callbacks without clearing a newer attempt", async () => {
@@ -272,6 +293,25 @@ describe("guardSessionManager integration", () => {
     );
   });
 
+  it("publishes a suppressed user envelope without rewriting the steering carrier", () => {
+    const runtimeMessage = makeUserMessage("steered turn", 2);
+    attachSteeringRuntimeContext(runtimeMessage, { text: "queued steer context" });
+    const carrier = getSteeringRuntimeContext(runtimeMessage);
+    const onUserMessagePersistenceSuppressed = vi.fn();
+    const { sm, appendMessage } = createGuard({
+      preparedUserTurnMessage: { ...runtimeMessage },
+      suppressNextUserMessagePersistence: true,
+      onUserMessagePersistenceSuppressed,
+    });
+
+    appendMessage(runtimeMessage);
+
+    expect(sm.getEntries()).toEqual([]);
+    expect(carrier).toBeDefined();
+    expect(getSteeringRuntimeContext(runtimeMessage)).toBe(carrier);
+    expect(onUserMessagePersistenceSuppressed).toHaveBeenCalledOnce();
+  });
+
   it("keeps synthetic-result cleanup private after retiring callbacks", async () => {
     const onMessagePersisted = vi.fn();
     const { sm } = createGuard({
@@ -313,8 +353,6 @@ describe("guardSessionManager integration", () => {
           ? { role, content: "redacted", timestamp: 2, __openclaw: { hookOwned: true } }
           : makeAgentAssistantMessage({ content: text("rewritten") });
       installWriteHook(() => ({ message: replacement }));
-      // Generic harness hooks only constrain sender provenance; runtime preparation
-      // separately protects operational fields, not editable reply/media display.
       expect(runAgentHarnessBeforeMessageWriteHook({ message: prepared })).toEqual(replacement);
       const { sm, appendMessage } = createGuard({ preparedUserTurnMessage: prepared });
       appendMessage(makeUserMessage("runtime", 3));

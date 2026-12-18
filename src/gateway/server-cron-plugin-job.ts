@@ -7,7 +7,6 @@ import type {
 } from "../plugins/hook-gateway.types.js";
 import { pickDefined } from "./server-cron-completion.js";
 
-/** Map internal CronJob to the public plugin SDK shape. */
 function toPluginCronJob(job: CronJob): PluginHookGatewayCronJob {
   return {
     id: job.id,
@@ -47,7 +46,6 @@ function toPluginCronJob(job: CronJob): PluginHookGatewayCronJob {
   };
 }
 
-/** Omit internal delivery and usage detail; redact command output before plugin delivery. */
 export function toPluginCronChangedEvent(
   evt: CronEvent,
   jobSnapshot: CronJob | undefined,
@@ -61,7 +59,6 @@ export function toPluginCronChangedEvent(
     action: evt.action,
     jobId: evt.jobId,
     ...(pluginJob ? { job: pluginJob } : {}),
-    // Top-level routing fields so plugins don't have to dig into job.
     sessionTarget: jobSnapshot?.sessionTarget,
     agentId: jobSnapshot?.agentId,
     ...pickDefined(evt, [
@@ -82,5 +79,42 @@ export function toPluginCronChangedEvent(
       "provider",
     ]),
     ...(hookSummary !== undefined ? { summary: hookSummary } : {}),
+    ...(evt.action === "finished" && evt.status === "error" && evt.agentTerminal
+      ? { agentTerminal: evt.agentTerminal }
+      : {}),
+  };
+}
+
+export function toCronBroadcastEvent(evt: CronEvent) {
+  const {
+    job: eventJob,
+    summary: _summary,
+    diagnostics: _diagnostics,
+    agentTerminal: _agentTerminal,
+    delivery: _delivery,
+    ...event
+  } = evt;
+  return {
+    ...event,
+    ...(eventJob
+      ? {
+          job: {
+            ...pickDefined(eventJob, ["id", "name", "agentId", "enabled", "updatedAtMs"]),
+            state: pickDefined(eventJob.state, [
+              "nextRunAtMs",
+              "lastRunAtMs",
+              "lastDurationMs",
+              "lastTriggerEvalAtMs",
+              "lastMeaningfulResult",
+              "lastRunStatus",
+              "lastStatus",
+              "runningAtMs",
+              "oneShotEnded",
+              "autoDisabled",
+              "review",
+            ]),
+          },
+        }
+      : {}),
   };
 }

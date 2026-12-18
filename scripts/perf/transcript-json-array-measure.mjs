@@ -1,13 +1,3 @@
-/**
- * Transcript normalization CPU/allocation, with 64-row synthetic tool-result arrays.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-json-array-measure.mjs \
- *   --owner ./src/config/sessions/transcript-json.ts --mode timing --iterations 3000
- * Save the baseline owner with git show; alternate base/candidate then candidate/base
- * for five pairs, separately in timing and allocation modes. Setup and byte checks
- * are excluded. Acceptance: identical bytes/ownership, less allocation, no material
- * untraced CPU increase. This measures first admission and retained-payload reuse,
- * not Gateway latency. Sampling includes collected objects; report host load.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -17,10 +7,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { GCProfiler } from "node:v8";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
-    owner: { type: "string", default: "./src/config/sessions/transcript-json.ts" },
+    owner: { type: "string", default: "./src/config/sessions/transcript-json-normalize.ts" },
     mode: { type: "string", default: "timing" },
     iterations: { type: "string", default: "3000" },
   },
@@ -61,12 +52,7 @@ for (const workload of ["fresh", "retained"]) {
   global.gc();
   const inspector = values.mode === "allocation" ? new Session() : undefined;
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const profiler = new GCProfiler();
   profiler.start();

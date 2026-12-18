@@ -1,17 +1,3 @@
-/**
- * Prepared owner state-read workload, not a sessions.list or whole-Gateway benchmark.
- * mkdir -p .local
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-prepared-state-measure.ts
- *   --state-dir .local/prepared-state-run --iterations 3000 [--allocation] [--source-ref <commit>]
- * Each synchronous read frame serves 70 recipients, each destructuring read.state once
- * for captured config/context and live policy, matching prepareSessionRowRecipient.
- * The real projection-context owner indexes 10,000 synthetic completed subagent sessions;
- * config carries 40 plugin declarations, without loading plugins or opening a Gateway.
- * Metadata is resident input only: no list selection or row projection is measured.
- * --source-ref replaces only session-row-prepared-read.ts; all dependencies stay identical.
- * Run alternating base/candidate timing arms and separate collected-allocation arms.
- * Fixture construction, imports, warmup, and disposal are outside the measured interval.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { hash } from "node:crypto";
@@ -94,11 +80,17 @@ for (let index = 0; index < sessions; index++) {
     execution: { status: "terminal", startedAt: 1, endedAt: 2, outcome: { status: "ok" } },
   });
 }
-const metadata = createSessionRowProjectionContext({
-  snapshotIdentity: () => runs,
-  runs: (ids) => (ids ? new Map([...runs].filter(([id]) => ids.has(id))) : runs),
-  prepare: async () => {},
-});
+const metadata = createSessionRowProjectionContext(
+  {
+    snapshotIdentity: () => runs,
+    runs: (ids) => (ids ? new Map([...runs].filter(([id]) => ids.has(id))) : runs),
+    prepare: async () => {},
+  },
+  {
+    state: () => ({ cfg, epoch: 0, disposed: false }),
+    prepareRegistry: () => undefined,
+  },
+);
 const cfg: OpenClawConfig = {
   agents: { entries: { main: {} } },
   session: { mainKey: "main" },
@@ -120,9 +112,12 @@ const owner: Parameters<typeof readPreparedSessionRows>[0] = {
   isCurrent: () => true,
   readChildVisibility: unused,
   readChildActivity: unused,
+  readLinkedSubagentWork: unused,
   readSource: unused,
   describe: unused,
   readMembership: unused,
+  hasMembership: unused,
+  memberAccess: unused,
   present: unused,
   selectEntries: unused,
   physicalPaths: unused,

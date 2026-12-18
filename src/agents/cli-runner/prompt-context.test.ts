@@ -117,3 +117,38 @@ it("lets a whole-system hook replacement remove ordinary Claude Runtime facts", 
   expect(turn).toMatchObject({ systemPrompt: "Replacement instructions.", prompt: "Hello" });
   expect(turn.promptContext?.appendContext).not.toContain(runtimeFacts);
 });
+
+it.each([undefined, "  Replacement.  "])(
+  "keeps resolved hook rules on optional context failure (replacement %s)",
+  async (replacement) => {
+    vi.spyOn(media, "buildMediaTaskRuntimeContext").mockRejectedValueOnce(new Error("unavailable"));
+    const params = {
+      systemPrompt,
+      deliveryGuidance: "Delivery.",
+      prependContext: ["User prefix."],
+      context: ["Hook suffix.", "Authorized suffix."],
+      hookResult: {
+        systemPrompt: replacement,
+        prependSystemContext: "Before.",
+        appendSystemContext: "After.",
+        hasPendingNonPromptBuildContext: false,
+      },
+    };
+    const turn = await prepare(params);
+    expect(turn.prompt).toBe("Hello");
+    expect(turn.systemPrompt).toBe(
+      ["Before.", replacement?.trim() || stable, "After."].join("\n\n"),
+    );
+    expect(turn.promptContext).toEqual({
+      prependContext: "User prefix.",
+      appendContext: [
+        ...(replacement ? [] : [runtimeFacts]),
+        "Hook suffix.",
+        "Authorized suffix.",
+        "Delivery.",
+      ].join("\n\n"),
+    });
+    const warm = await prepare({ ...params, isNewSession: false });
+    expect(warm.systemPrompt).toBe(turn.systemPrompt);
+  },
+);

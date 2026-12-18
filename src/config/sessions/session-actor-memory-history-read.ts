@@ -16,6 +16,7 @@ import {
   type SessionActorMemoryHistoryScope,
 } from "./session-actor-memory-history-projection.js";
 import { readSessionActorMemoryHistory } from "./session-actor-memory-history.js";
+import { readSessionActorMemoryReplayGroups } from "./session-actor-memory-replay-groups.js";
 import {
   resolveSessionActorMemoryWindow,
   type SessionActorMemoryState,
@@ -23,7 +24,6 @@ import {
 import { readSessionActorMemoryVisibleDelta } from "./session-actor-memory-visible-delta.js";
 import { SessionTranscriptReadFenceError } from "./session-transcript-read-fence-error.js";
 
-/** Runs synchronously in the actor's owner-wide FIFO. The facade detaches its result. */
 export function readSessionActorMemoryHistoryQuery(
   state: SessionActorMemoryState,
   query: SessionActorMemoryHistoryQuery,
@@ -62,6 +62,13 @@ export function readSessionActorMemoryHistoryQuery(
       }
     : scope;
   switch (query.type) {
+    case "session.history.replay-groups":
+      return readSessionActorMemoryReplayGroups(
+        selected,
+        query.input.selection,
+        admission?.rawSeq,
+        admission?.entryId,
+      );
     case "session.history.hydrate": {
       const max = query.input.maxEventBytes;
       if (!query.input.limits && max !== undefined && Number.isFinite(max) && max >= 0) {
@@ -78,7 +85,7 @@ export function readSessionActorMemoryHistoryQuery(
       return readSessionActorMemoryHistory(window, query.input.limits);
     }
     case "session.history.context-messages":
-      return readSessionActorMemoryContextMessages(window);
+      return readSessionActorMemoryContextMessages(window, query.input.seed);
     case "session.history.context":
       return readSessionActorMemoryContext(window, scope, query.input.through, query.input.limits);
     case "session.history.raw-delta":

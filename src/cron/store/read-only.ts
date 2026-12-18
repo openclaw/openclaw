@@ -1,13 +1,16 @@
-import fs from "node:fs";
 import { ensureSqliteLibrarySelected } from "../../infra/bun-sqlite-library.js";
+import { canAccess, pathMayExistSync } from "../../infra/path-existence.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
+import {
+  throwSqliteLifecycleErrors,
+  SqliteSnapshotCleanupError,
+} from "../../infra/sqlite-lifecycle-errors.js";
 import {
   removeTempDirectoryAsync,
-  SqliteSnapshotCleanupError,
   retainSnapshotTempDirectory,
   retainSnapshotWork,
 } from "../../infra/sqlite-readonly-location-cleanup.js";
+import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
 import { createSqliteSnapshotStagingDirectory } from "../../infra/sqlite-snapshot-staging.js";
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
@@ -15,6 +18,7 @@ import { getChildLogger } from "../../logging/logger.js";
 import type { PluginDoctorCronJob } from "../../plugins/doctor-contract-module.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
+import { isLiveStateRead } from "../../state/artifact-preserving-state-reads.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../../state/openclaw-state-db-async-lifecycle.js";
 import {
   captureOpenClawStateDatabaseReadAdmission,
@@ -47,9 +51,7 @@ function createReadPool(): CronReadPool {
     workerUrl: resolveRuntimeProcessEntrypointUrl("cronReadOnly"),
     workerClass: "singleton",
     sharedCompute: true,
-    // Reuse across minute-long polls; the pool extends a recreated worker to five minutes.
     idleTimeoutMs: 120_000,
-    // Retire a failed reader before dispatching another request on its isolate.
     validateResult(result: CronReadOnlyResult) {
       if (!result.ok) {
         throw restoreCronLoadError(result.error);
@@ -86,7 +88,6 @@ function emptyLoadedCronStore(): LoadedCronStore {
   };
 }
 
-/** Loads cron jobs from existing state without creating or migrating it. */
 export async function loadCronJobsStoreWithConfigJobsReadOnly(
   storePath: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -96,7 +97,6 @@ export async function loadCronJobsStoreWithConfigJobsReadOnly(
   return loadCronJobsStoreWithConfigJobsReadOnlyByKey(storeKey, env);
 }
 
-/** Reads a captured opaque partition without applying public pathname selection again. */
 export async function loadCronJobsStoreWithConfigJobsReadOnlyByKey(
   storeKey: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -104,7 +104,6 @@ export async function loadCronJobsStoreWithConfigJobsReadOnlyByKey(
   return (await readCronState({ storeKey, env })).loaded ?? emptyLoadedCronStore();
 }
 
-/** PostgreSQL state is read in the cron worker, never on the Gateway thread. */
 export async function readCronJobOwnerRowsReadOnly(
   storePath: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -120,7 +119,6 @@ export async function assertCronStateReadSchemaReadOnly(
   await readCronState({ env, inspect: "schema" });
 }
 
-/** Doctor inventory includes raw definitions in every persisted partition. */
 export async function inspectCronJobsReadOnly(
   env: NodeJS.ProcessEnv,
 ): Promise<PluginDoctorCronJob[]> {
@@ -139,21 +137,24 @@ async function readCronState({
   inspect?: CronReadOnlyRequest["inspect"];
 }): Promise<Extract<CronReadOnlyResult, { ok: true }>> {
   const statePath = resolveOpenClawStateSqlitePath(env);
-  if (!fs.existsSync(statePath)) {
+  if (!(await canAccess(statePath))) {
     return { ok: true };
   }
-  // Doctor's all-partition inventory must not create WAL/SHM files beside the source.
-  const preserveArtifacts =
-    !isStatePostgres() && (storeKey === undefined || isArtifactPreservingStateRead());
   const admission = captureOpenClawStateDatabaseReadAdmission(statePath);
   const identity = admission.identity;
   const canonicalPath = identity.canonicalPath;
   const maintenance = getOpenClawDatabaseMaintenanceScope();
-  // Snapshot files and maintenance custody need confirmed retirement before cleanup.
-  // Ordinary reads close their connection in the worker and reuse only its isolate.
+  const preserveArtifacts =
+    !isStatePostgres() &&
+    (storeKey === undefined ||
+      (isArtifactPreservingStateRead() &&
+        (!maintenance?.ownsSchemaMaintenance ||
+          !isLiveStateRead() ||
+          pathMayExistSync(`${canonicalPath}-journal`))));
   const dedicated = preserveArtifacts || maintenance !== undefined;
   const pool = dedicated ? createReadPool() : retainedReadPool(admission);
   const controller = new AbortController();
+  const signal = resolveSqliteInspectionSignal(controller.signal) ?? controller.signal;
   const producerSettled = createDeferredCore();
   let stagingRoot: string | undefined;
   let releaseSnapshot: (() => void) | undefined;
@@ -166,7 +167,6 @@ async function readCronState({
       return Promise.resolve();
     }
     return (cleanupPending ??= (async () => {
-      // A failed retirement keeps this exact pool and its pins available for canonical retry.
       if (dedicated && !workerStopped) {
         await pool.close();
         workerStopped = true;
@@ -184,16 +184,12 @@ async function readCronState({
           if (!readSucceeded) {
             throw error;
           }
-          // All readers are retired; the disposable directory remains registered for retry.
-          // Failed removal must not replace the successful inventory with a repair failure.
           try {
             getChildLogger({ subsystem: "cron" }).warn(
               { path: stagingRoot, error: String(cause) },
               "Cron read-only snapshot cleanup deferred; the read completed successfully.",
             );
-          } catch {
-            // Diagnostic failure cannot change the read's outcome.
-          }
+          } catch {}
         }
         stagingRoot = undefined;
       }
@@ -218,16 +214,11 @@ async function readCronState({
     try {
       maintenance?.own(resource, "shared-resources", () => resource.close());
       if (preserveArtifacts) {
-        stagingRoot = await createSqliteSnapshotStagingDirectory(
-          undefined,
-          false,
-          controller.signal,
-          true,
-        );
+        stagingRoot = await createSqliteSnapshotStagingDirectory(undefined, false, signal, true);
         releaseSnapshot = retainSnapshotTempDirectory(stagingRoot);
       }
       const location = statePath;
-      controller.signal.throwIfAborted();
+      signal.throwIfAborted();
       admission.assertCurrent();
       const result = await pool.run(
         {
@@ -238,7 +229,7 @@ async function readCronState({
           inspect,
         },
         {
-          signal: controller.signal,
+          signal,
           inputBytes:
             Buffer.byteLength(location) +
             Buffer.byteLength(storeKey ?? "") +
@@ -265,7 +256,7 @@ async function readCronState({
       }
     }
     throwSqliteLifecycleErrors(failures, "Cron read-only state inspection and cleanup failed.");
-    controller.signal.throwIfAborted();
+    signal.throwIfAborted();
     admission.assertCurrent();
     return loaded;
   };

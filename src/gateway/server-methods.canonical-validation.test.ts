@@ -147,7 +147,6 @@ it("authorizes exact rows independently of bulk validation and fences corrupt su
       database.db.exec(`UPDATE session_nodes SET entry_json = entry_json || ' '
         WHERE session_key != 'agent:main:clean'; UPDATE session_nodes SET entry_valid = 1`);
       markCanonicalSessionValidationPending(database, dirtyKeys);
-      // Reopening creates an unadmitted reader, as after startup or idle reader retirement.
       await closeOpenClawAgentDatabaseByPathAsync(database.path);
       sessionChanges.emitBatch(
         dirtyKeys.map((sessionKey) => ({
@@ -258,7 +257,10 @@ it("authorizes exact rows independently of bulk validation and fences corrupt su
       unavailableGatewayMethods.add("sessions.describe");
       releaseRow.resolve();
       expect(await Promise.race([dirty, joinedBulk.promise])).toMatchObject({ error: null });
-      expect(await revoked).toMatchObject({ error: { code: "FORBIDDEN" } });
+      expect(await revoked).toMatchObject({ error: null });
+      expect(await authorize(dirtyKey, revokedClient)).toMatchObject({
+        error: { code: "FORBIDDEN", details: { code: "MISSING_SCOPE" } },
+      });
       expect(await unavailable).toMatchObject({ error: { code: "UNAVAILABLE" } });
       expect(resumeBulk).toBeDefined();
 

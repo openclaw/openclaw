@@ -9,6 +9,7 @@ let nextFrame = 0;
 const root = document.documentElement;
 const height = () => root.style.getPropertyValue("--shell-viewport-height");
 const inset = () => root.style.getPropertyValue("--shell-safe-area-bottom");
+const keyboard = () => root.hasAttribute("data-shell-keyboard");
 function flush() {
   const pending = [...frames.values()];
   frames.clear();
@@ -102,19 +103,66 @@ describe("shell visual viewport", () => {
       resize({ height: 480 });
       expect(height()).toBe("480px");
       expect(inset()).toBe("0px");
+      expect(keyboard()).toBe(true);
       resize({ height: 440, offsetTop: 70 }, "scroll");
       expect(height()).toBe("510px");
+      expect(root.style.getPropertyValue("--shell-visible-height")).toBe("440px");
+      expect(keyboard()).toBe(true);
       resize({ height: 844, offsetTop: 0 });
       expect(height()).toBe("844px");
+      expect(root.style.getPropertyValue("--shell-visible-height")).toBe("844px");
       expect(inset()).toBe("");
+      expect(keyboard()).toBe(false);
       expect(input.matches(":focus")).toBe(true);
     },
   );
 
+  it("cancels keyboard-open drags that would pan Safari's visual viewport", () => {
+    const drag = (target: Element, deltaY: number, holdMs = 0) => {
+      const touch = (y: number, type: string, timeStamp: number) => {
+        const event = new Event(type, { bubbles: true, cancelable: true, composed: true });
+        Object.defineProperties(event, {
+          touches: { value: [{ clientX: 100, clientY: y }] },
+          timeStamp: { value: timeStamp },
+        });
+        target.dispatchEvent(event);
+        return event;
+      };
+      touch(400, "touchstart", 1000);
+      return touch(400 + deltaY, "touchmove", 1000 + holdMs + 16).defaultPrevented;
+    };
+    const thread = document.createElement("div");
+    thread.style.overflowY = "auto";
+    const message = document.createElement("p");
+    thread.append(message);
+    document.body.append(thread);
+    Object.defineProperties(thread, {
+      scrollHeight: { value: 2000 },
+      clientHeight: { value: 400 },
+    });
+    disconnect = connectShellViewport();
+    const input = editor();
+    expect(drag(input, -40)).toBe(false);
+    resize({ height: 480 });
+
+    expect(drag(input, -40)).toBe(true);
+    thread.scrollTop = 1600;
+    expect(drag(message, -40)).toBe(true);
+    expect(drag(message, 40)).toBe(false);
+    thread.scrollTop = 0;
+    expect(drag(message, 40)).toBe(true);
+    expect(drag(input, -40, 500)).toBe(false);
+    resize({ height: 440, offsetTop: 70 }, "scroll");
+    expect(drag(input, 40)).toBe(false);
+    expect(drag(input, -40)).toBe(true);
+
+    resize({ height: 844 });
+    expect(drag(input, -40)).toBe(false);
+  });
+
   it("captures focus before a content-resizing keyboard and restores its inset", () => {
     disconnect = connectShellViewport();
     editor();
-    // The browser can resize both viewports before the first focus frame.
     vi.stubGlobal("innerHeight", 480);
     resize({ height: 480 });
     expect(height()).toBe("480px");
@@ -147,6 +195,7 @@ describe("shell visual viewport", () => {
     resize({ height: 480 });
     resize({ height: 422, scale: 2, offsetTop: 50 });
     expect(height()).toBe("");
+    expect(root.style.getPropertyValue("--shell-visible-height")).toBe("");
     expect(inset()).toBe("");
     resize({ height: 480, scale: 1, offsetTop: 0 });
     expect(height()).toBe("480px");
@@ -165,7 +214,9 @@ describe("shell visual viewport", () => {
     disconnect();
     expect(frames.size).toBe(0);
     expect(height()).toBe("");
+    expect(root.style.getPropertyValue("--shell-visible-height")).toBe("");
     expect(inset()).toBe("");
+    expect(keyboard()).toBe(false);
     resize({ height: 300 });
     window.dispatchEvent(new Event("orientationchange"));
     document.dispatchEvent(new Event("focusin"));
@@ -181,6 +232,7 @@ describe("shell visual viewport", () => {
     editor();
     window.dispatchEvent(new Event("resize"));
     expect(height()).toBe("");
+    expect(root.style.getPropertyValue("--shell-visible-height")).toBe("");
     expect(inset()).toBe("");
     expect(frames.size).toBe(0);
   });

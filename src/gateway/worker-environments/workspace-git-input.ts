@@ -46,7 +46,6 @@ function quoteFastImportPath(entryPath: string): string {
   return `${quoted}"`;
 }
 
-/** Both durable results and rollback trees import the exact authenticated bytes. */
 export async function writeWorkspaceGitInput(params: {
   inputPath: string;
   ref: string;
@@ -55,8 +54,9 @@ export async function writeWorkspaceGitInput(params: {
   existingObjects?: ReadonlyMap<string, string>;
   message?: { chunks: readonly Uint8Array[]; byteLength: number };
   parentCommit?: string;
+  result?: "tree" | "blobs";
   assertBeforeMutation?: () => void;
-}): Promise<void> {
+}): Promise<string[] | null> {
   const entries = params.entries.toSorted((left, right) => left.path.localeCompare(right.path));
   async function* chunks() {
     for (const [index, entry] of entries.entries()) {
@@ -67,6 +67,13 @@ export async function writeWorkspaceGitInput(params: {
       yield Buffer.from(`blob\nmark :${index + 1}\ndata ${content.byteLength}\n`);
       yield content;
       yield Buffer.from("\n");
+    }
+    if (params.result === "blobs") {
+      for (let index = 0; index < entries.length; index++) {
+        yield Buffer.from(`get-mark :${index + 1}\n`);
+      }
+      yield Buffer.from("done\n");
+      return;
     }
     yield Buffer.from(
       `commit ${params.ref}\nmark :${entries.length + 1}\nauthor OpenClaw <openclaw@localhost> 0 +0000\ncommitter OpenClaw <openclaw@localhost> 0 +0000\ndata ${params.message?.byteLength ?? 0}\n`,
@@ -89,7 +96,9 @@ export async function writeWorkspaceGitInput(params: {
           .join(""),
       );
     }
-    yield Buffer.from(`\nget-mark :${entries.length + 1}\ndone\n`);
+    yield Buffer.from(
+      `\n${params.result === "tree" ? `ls :${entries.length + 1} ""` : `get-mark :${entries.length + 1}`}\ndone\n`,
+    );
   }
   const directory = await fsRoot(path.dirname(params.inputPath));
   await directory.create(path.basename(params.inputPath), chunks(), {
@@ -97,7 +106,7 @@ export async function writeWorkspaceGitInput(params: {
     mode: 0o600,
     mkdir: false,
     durable: false,
-    // Inventory limits also bound manifests, quoted paths, and per-entry framing.
     maxBytes: MAX_WORKSPACE_INVENTORY_TOTAL_BYTES * 2,
   });
+  return params.result === "blobs" ? entries.map((entry) => entry.path) : null;
 }

@@ -13,7 +13,6 @@ import {
 import { responsesProducerFixtureFiles } from "./non-isolated-runner.responses-fixtures.ts";
 
 const repoRoot = path.resolve(import.meta.dirname, "..");
-// This fixture needs production runtime workers, prepared before the settlement deadline.
 const workers = createVitestWorkerRun(createRunnerFixtureEnv(), undefined, "runtime");
 afterAll(() => workers.dispose());
 try {
@@ -40,6 +39,7 @@ export default defineConfig({
   plugins: sharedVitestConfig.plugins,
   resolve: sharedVitestConfig.resolve,
   test: {
+    execArgv: sharedVitestConfig.test.execArgv,
     testTimeout: sharedVitestConfig.test.testTimeout,
     isolate: false,
     fileParallelism: false,
@@ -55,7 +55,7 @@ export default defineConfig({
     let child!: ChildProcess;
     const result = await runVitestShutdownCommand({
       bin: resolveTestNodeExecPath(),
-      args: ["--worker-preset=runtime", ...args],
+      args,
       cwd: repoRoot,
       env,
       workerRun: workers,

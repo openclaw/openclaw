@@ -15,6 +15,11 @@ import { resolveMessageDisplayMarkdown } from "../../lib/chat/message-display.ts
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { resolveMessageVisibleContent } from "../../lib/chat/message-visibility.ts";
 import { formatUiExternalText } from "../../lib/format-error.ts";
+import {
+  clearCompositionEnd,
+  isComposingKeyboardEvent,
+  recordCompositionEnd,
+} from "../../lib/ime.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
@@ -54,9 +59,9 @@ import type { CustodianMessage } from "./transcript.ts";
 
 registerPluginManagementEnglish();
 
-function toCustodianMessageGroup(message: CustodianMessage): MessageGroupData {
+function toCustodianMessageGroup(message: CustodianMessage, text: string): MessageGroupData {
   const key = `msg-${message.id}`;
-  const rawMessage = { role: message.role, content: message.text };
+  const rawMessage = { role: message.role, content: text };
   const normalized = normalizeMessage(rawMessage);
   const visibleContent = resolveMessageVisibleContent(rawMessage, normalized);
   return {
@@ -83,14 +88,29 @@ function TranscriptEntry(props: {
   actions: CustodianActions["session"];
   message: CustodianMessage;
   activeWizardMessage: CustodianMessage | undefined;
+  onSkip: (message: CustodianMessage) => void;
 }) {
   const question = () => props.message.question;
   const questionKey = () => `${props.message.id}:${question()?.id}`;
+  const dismissed = () => props.store().dismissedQuestions.has(questionKey());
+  const text = () => {
+    const approval = question()?.id === "operation-approval" ? question()?.question : undefined;
+    if (!approval) {
+      return props.message.text;
+    }
+    if (props.message.text === approval) {
+      return "";
+    }
+    const suffix = `\n\n${approval}`;
+    return props.message.text.endsWith(suffix)
+      ? props.message.text.slice(0, -suffix.length)
+      : props.message.text;
+  };
   return (
     <>
-      <Show when={props.message.text}>
+      <Show when={text()}>
         <MessageGroup
-          group={toCustodianMessageGroup(props.message)}
+          group={toCustodianMessageGroup(props.message, text())}
           options={{
             showReasoning: false,
             showToolCalls: false,
@@ -109,7 +129,7 @@ function TranscriptEntry(props: {
           }}
         />
       </Show>
-      <Show when={question() && !props.store().dismissedQuestions.has(questionKey())}>
+      <Show when={question() && (question()?.id === "operation-approval" || !dismissed())}>
         <div class="custodian__option-card">
           <OptionCard
             props={{
@@ -124,9 +144,10 @@ function TranscriptEntry(props: {
               disabled:
                 props.actions.sending ||
                 !props.store().canSend ||
+                dismissed() ||
                 props.store().answeredQuestions.has(questionKey()),
               onSelect: (label: string) => props.actions.answerQuestion(props.message, label),
-              onSkip: () => props.actions.dismissQuestion(props.message),
+              onSkip: () => props.onSkip(props.message),
             }}
           />
         </div>
@@ -191,6 +212,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
   const actions = () => props.actions ?? presentation.actions;
   const ownerSending = createMemo(() => store().sending);
   const sending = () => actions().session.sending || ownerSending();
+  const startupError = () => (store().messages.length === 0 && !sending() ? store().error : null);
   const eventNudge = createMemo(() => {
     const source = store();
     return source.eventNudgePending ? null : source.eventNudge;
@@ -206,7 +228,6 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
     });
   });
   const currentAlert = createMemo(() => {
-    // Alert admission derives from the session's current authority as well as the alert store.
     projection().revision();
     return alerts.read();
   });
@@ -221,7 +242,6 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
       presentation.retire();
       if (!queued) {
         queued = true;
-        // Bridge properties arrive separately during one render.
         queueMicrotask(() => {
           if (queued) {
             connectSession();
@@ -268,7 +288,6 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
   let transcriptNode: HTMLDivElement | null = null;
   let markdown: MarkdownBlocks | undefined;
   let lastPluginHelpFocus = 0;
-  // The composer and Markdown owners require committed nodes; alerts retain send admission.
   createEffect(
     () => ({
       source: store(),
@@ -309,27 +328,30 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
     },
   });
   let revealedMessages = false;
-  createScrollPosition(() => {
-    const initialMessageId = store().messages.at(-1)?.id ?? null;
-    return {
-      reveal: {
-        identity: [initialMessageId],
-        target: () => {
-          // Initial empty chrome does not reveal; clearing an existing transcript still does.
-          if (initialMessageId === null && !revealedMessages) {
-            return undefined;
-          }
-          revealedMessages = true;
-          const lastMessage = host.contains(transcriptNode)
-            ? transcriptNode?.lastElementChild
-            : undefined;
-          return lastMessage instanceof HTMLElement ? lastMessage : undefined;
+  const latestMessageId = createMemo(() => store().messages.at(-1)?.id ?? null);
+  createScrollPosition(
+    () => {
+      const initialMessageId = latestMessageId();
+      return {
+        reveal: {
+          identity: [initialMessageId],
+          target: () => {
+            if (initialMessageId === null && !revealedMessages) {
+              return undefined;
+            }
+            revealedMessages = true;
+            const lastMessage = host.contains(transcriptNode)
+              ? transcriptNode?.lastElementChild
+              : undefined;
+            return lastMessage instanceof HTMLElement ? lastMessage : undefined;
+          },
         },
-      },
-    };
-  });
+      };
+    },
+    { revealTiming: "animation-frame" },
+  );
   const handleKeydown = (event: KeyboardEvent) => {
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing) {
+    if (event.key !== "Enter" || event.shiftKey || isComposingKeyboardEvent(event)) {
       return;
     }
     event.preventDefault();
@@ -358,6 +380,16 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
       className="custodian__transcript-status"
     />
   );
+  const errorNotice = (message: () => string, startup = false) => (
+    <div class={["custodian__error", { "custodian__startup-error": startup }]} role="alert">
+      <span>{message()}</span>
+      <Show when={store().activeClient && store().chatAvailable && store().canRetry()}>
+        <button class="btn btn--sm" type="button" onClick={() => actions().session.retry()}>
+          {t("common.retry")}
+        </button>
+      </Show>
+    </div>
+  );
   return (
     <Show
       when={!store().setupRequired && !store().autoSetup.blocksGreeting}
@@ -379,7 +411,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
                 <button
                   class="btn primary"
                   type="button"
-                  onClick={() => store().exitSetup("model-setup")}
+                  onClick={() => void store().exitSetup("model-setup")}
                 >
                   {t("modelSetup.required.action")}
                 </button>
@@ -394,8 +426,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
           "custodian-surface",
           {
             "custodian-surface--panel": props.compact,
-            "custodian-surface--empty-error":
-              store().messages.length === 0 && store().error !== null && !sending(),
+            "custodian-surface--empty-error": Boolean(startupError()),
           },
         ]}
       >
@@ -411,7 +442,7 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
           {setupCard()}
           {alertCard()}
           {props.channelOnboardingContent}
-          {/* Independent health events stay visible while a user turn is pending. */}
+          {}
           <Show when={!props.onboarding ? latest(eventNudge) : null}>
             {(nudge) => (
               <CustodianEventNudgeView
@@ -465,10 +496,16 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
                 actions={actions().session}
                 message={message()}
                 activeWizardMessage={activeWizardMessage()}
+                onSkip={(entry) => {
+                  if (entry.question?.skipAction !== "exit") {
+                    textarea?.focus({ preventScroll: true });
+                  }
+                  actions().session.dismissQuestion(entry);
+                }}
               />
             )}
           </For>
-          {/* Mount the canvas from owner admission, outside the pending action. */}
+          {}
           <Show when={ownerSending()}>
             <div class="chat-group assistant custodian__thinking-row" role="status">
               <div class="chat-avatar assistant custodian__mascot-avatar" aria-hidden="true">
@@ -482,9 +519,12 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
               </div>
             </div>
           </Show>
-          <Show when={store().abandonedTurnOutcomeUnknown}>
-            <div class="custodian__error" role="alert">
-              <span>{t("custodian.connectionChanged")}</span>
+          <Show
+            when={store().abandonedTurnOutcomeUnknown && !store().chatAvailable && !store().error}
+          >
+            <div class="custodian__catch-up" role="status">
+              <span class="custodian__history-spinner" aria-hidden="true" />
+              <span class="sr-only">{t("connection.reconnecting")}</span>
             </div>
           </Show>
           <Loading
@@ -495,26 +535,10 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
               {transcriptNotice(transcriptStatus())}
             </Errored>
           </Loading>
-          <Show
-            when={
-              store().error &&
-              !(
-                store().abandonedTurnOutcomeUnknown &&
-                store().error === t("custodian.connectionChanged")
-              )
-            }
-          >
-            <div class="custodian__error" role="alert">
-              <span>{store().error}</span>
-              <Show when={store().activeClient && store().chatAvailable && store().canRetry()}>
-                <button class="btn btn--sm" type="button" onClick={() => actions().session.retry()}>
-                  {t("common.retry")}
-                </button>
-              </Show>
-            </div>
-          </Show>
+          <Show when={!startupError() && store().error}>{(message) => errorNotice(message)}</Show>
         </div>
         {props.historyContent}
+        <Show when={startupError()}>{(message) => errorNotice(message, true)}</Show>
         <Show when={!activeWizardMessage()}>
           <div class="agent-chat__composer-shell">
             <div class="agent-chat__input">
@@ -541,7 +565,12 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
                         }}
                         onBeforeInput={handleTextareaOverflowInteraction}
                         onCompositionStart={handleTextareaOverflowInteraction}
-                        onBlur={handleTextareaOverflowInteraction}
+                        onCompositionEnd={recordCompositionEnd}
+                        onKeyUp={clearCompositionEnd}
+                        onBlur={(event) => {
+                          handleTextareaOverflowInteraction(event);
+                          clearCompositionEnd(event);
+                        }}
                         onWheel={handleTextareaOverflowInteraction}
                         onPointerDown={handleTextareaOverflowInteraction}
                         onScroll={handleTextareaOverflowScroll}
@@ -557,6 +586,9 @@ function CustodianSurfaceView(props: CustodianSurfaceProps, host: CustodianSurfa
                       disabled={sending() || !store().canSend}
                       onInput={(event) => store().setInput(event.currentTarget.value)}
                       onKeyDown={handleKeydown}
+                      onCompositionEnd={recordCompositionEnd}
+                      onKeyUp={clearCompositionEnd}
+                      onBlur={clearCompositionEnd}
                     />
                   </Show>
                   <span class="agent-chat__composer-placeholder" aria-hidden="true">

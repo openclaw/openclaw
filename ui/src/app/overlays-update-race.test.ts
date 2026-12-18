@@ -32,12 +32,31 @@ function admissionTest(status: (sent: boolean) => unknown, getRun: () => unknown
 const finishedRun = (overrides: Parameters<typeof updateRunFixture>[0] = {}) =>
   updateRunFixture({ phase: "finished", status: "succeeded", finishedAtMs: 3_000, ...overrides });
 
+const unknownOutcome =
+  "Couldn’t confirm the update outcome. Check the update status when connected, or ask whoever runs the Gateway to check it.";
+
 afterEach(async () => {
   await disposeTestOverlays();
   vi.restoreAllMocks();
 });
 
 describe("update run response races", () => {
+  it("shows inspection guidance when the requested run record cannot be read back", async () => {
+    const run = updateRunFixture();
+    const request = vi.fn<RequestFn>(async (method) =>
+      method === "update.run" ? { ok: true, runId: run.runId } : { run: null },
+    );
+    const { overlays, expectState } = runTest(request);
+    await overlays.runUpdate();
+    expectState({
+      updateRun: null,
+      updateStatusBanner: { tone: "danger", text: unknownOutcome },
+      updateRunning: false,
+    });
+    expect(requestCalls(request, "update.run")).toHaveLength(1);
+    expect(requestCalls(request, "update.runs.get")).toHaveLength(1);
+  });
+
   it("retires privileged run facts when reconnect authenticates without administrator access", async () => {
     const run = finishedRun({ status: "failed", reason: "build-failed" });
     const request = updateStatusRequest(() => ({ lastRun: run }));
@@ -46,7 +65,6 @@ describe("update run response races", () => {
     expect(overlays.snapshot.recordedUpdateAttempt?.reason).toBe("build-failed");
     harness.update({ phase: "reconnecting", hello: null });
     expect(overlays.snapshot.updateRun).toEqual(run);
-    // A build-skew handshake publishes its new auth before connection admission.
     harness.update({ phase: "reconnecting", hello: updateHello(undefined, "operator.read") });
     harness.update({ phase: "connected" });
     expectState({ updateRun: null, recordedUpdateAttempt: null, updateStatusBanner: null });
@@ -165,7 +183,8 @@ describe("update run response races", () => {
         },
         () => (timing === "reconnect" ? {} : { run: found }),
       );
-      const outcome = timing === "disconnect" ? "outcome is unknown" : "Admission reply lost";
+      const outcome =
+        timing === "disconnect" ? unknownOutcome : expect.stringContaining("Admission reply lost");
       await flushMicrotasks();
       const operation = settleAtCleanup(overlays.runUpdate());
       await flushMicrotasks();
@@ -203,7 +222,7 @@ describe("update run response races", () => {
       } else {
         expectState({
           updateRun: null,
-          updateStatusBanner: { tone: "danger", text: expect.stringContaining(outcome) },
+          updateStatusBanner: { tone: "danger", text: outcome },
           updateRunning: false,
         });
         reconnect();
@@ -212,12 +231,12 @@ describe("update run response races", () => {
         await flushMicrotasks();
         expectState({
           updateRun: null,
-          updateStatusBanner: { text: expect.stringContaining(outcome) },
+          updateStatusBanner: { text: outcome },
         });
         await overlays.refreshUpdateStatus();
         expectState({
           updateRun: null,
-          updateStatusBanner: { text: expect.stringContaining(outcome) },
+          updateStatusBanner: { text: outcome },
         });
       }
       expect(requestCalls(request, "update.run")).toHaveLength(1);

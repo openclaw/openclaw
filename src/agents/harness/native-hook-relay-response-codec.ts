@@ -1,13 +1,11 @@
-import type { NativeHookRelayProcessResponse } from "./native-hook-relay-types.js";
+import type { JsonValue, NativeHookRelayProcessResponse } from "./native-hook-relay-types.js";
 
 function renderJsonResponse(payload: object): NativeHookRelayProcessResponse {
   return { stdout: `${JSON.stringify(payload)}\n`, stderr: "", exitCode: 0 };
 }
 
-/** Render the native Codex hook responses shared by server and cold client paths. */
 export const codexNativeHookRelayResponseCodec = {
   renderNoopResponse(): NativeHookRelayProcessResponse {
-    // Codex treats empty stdout plus exit 0 as no decision/no additional context.
     return { stdout: "", stderr: "", exitCode: 0 };
   },
   renderPreToolUseBlockResponse(
@@ -24,6 +22,17 @@ export const codexNativeHookRelayResponseCodec = {
       }),
       ...(failureDisposition ? { failureDisposition } : {}),
     };
+  },
+  renderPreToolUseUpdatedInputResponse(
+    updatedInput: Record<string, JsonValue>,
+  ): NativeHookRelayProcessResponse {
+    return renderJsonResponse({
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        permissionDecision: "allow",
+        updatedInput,
+      },
+    });
   },
   renderPermissionDecisionResponse(
     decision: "allow" | "deny",

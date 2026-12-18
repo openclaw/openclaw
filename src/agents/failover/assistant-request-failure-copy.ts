@@ -1,9 +1,12 @@
+import { isIP } from "node:net";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { FAILOVER_REASONS } from "../../../packages/gateway-protocol/src/failover-reasons.js";
 import type { GatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE } from "../../llm/types.js";
 import { redactSensitiveText } from "../../logging/redact.js";
 import {
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
@@ -11,22 +14,36 @@ import {
   formatTransportErrorCopy,
   parseApiErrorInfo,
 } from "../../shared/assistant-error-format.js";
+import { formatProviderRejectionMarkdown } from "../../shared/provider-rejection-text.js";
+import {
+  API_KEY_EXPIRED_ERROR_CODE,
+  API_KEY_EXPIRED_USER_TEXT,
+  ASSISTANT_REQUEST_FAILURE_COPY,
+  ERROR_DETAILS_HINT,
+  ERROR_DETAILS_SEPARATOR,
+  ITEM_CONFLICT_USER_TEXT,
+  PROVIDER_SCHEMA_REJECTION_USER_TEXT,
+  renderClassifiedAssistantRequestFailureCopy,
+} from "../../shared/provider-run-failure-presentation.js";
 import { escapeMarkdownText } from "../../shared/text/escape-markdown.js";
+import { MODEL_REQUEST_POLICY_DENIED_TEXT } from "../harness/errors.js";
 import { classifyFailoverSignalCore } from "./classify-core.js";
 import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
+import { isFailoverError } from "./error.js";
 import {
+  isModelLoadMemoryErrorMessage,
   isServerErrorMessage,
   isSessionTranscriptValidationErrorMessage,
   isUnsupportedReasoningEffortParameterError,
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
+import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { extractFailoverSignalDetails } from "./signal-details.js";
 import type { FailoverReason } from "./signal.js";
 
 export const ERROR_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error|request failed|failed|exception)(?:\s+\d{3})?[:\s-]+/i;
-export const PROVIDER_SCHEMA_REJECTION_USER_TEXT =
-  "The AI service couldn't accept this request. Try a new conversation with /new, or choose another model in the Control UI.";
+export { API_KEY_EXPIRED_ERROR_CODE, ERROR_DETAILS_HINT, PROVIDER_SCHEMA_REJECTION_USER_TEXT };
 const PROVIDER_OUTPUT_TOKEN_LIMIT_RE =
   /^['"]?max_(?:tokens|output_tokens|completion_tokens|new_tokens)['"]?\s*(?:[:=]\s*)?\(?(\d[\d,]*)\)?\s+exceeds?\b.{0,120}?\b(?:maximum|max|limit)\b(?:\s+(?:output\s+)?tokens?)?(?:\s+(?:is|of)|\s*[:=])?\s*\(?(\d[\d,]*)\)?(?:\D|$)/i;
 const PROVIDER_CACHE_CONTROL_LIMIT_RE =
@@ -41,10 +58,9 @@ type AssistantRequestFailureCopyFacts = {
   code?: string;
 };
 
-export const ERROR_DETAILS_HINT =
-  "For details, open Settings → Logs in the Control UI or run `openclaw logs --follow` in your terminal.";
-
 const STORAGE_FAILURE_COPY: Record<GatewayStorageFailure, string> = {
+  "storage-worker-memory":
+    "OpenClaw's storage worker ran out of memory. Ask the Gateway operator to check the logs and address memory or resource pressure before trying again. Restarting this session alone will not fix the underlying problem.",
   unavailable:
     "The database connection was lost. This operation was rolled back; nothing from it was saved. Please retry.",
   SQLITE_BUSY:
@@ -73,38 +89,132 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
     "The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
 };
 
-const ASSISTANT_REQUEST_FAILURE_COPY = {
-  auth: "Couldn't sign in to the AI service. Sign in again under Models in the Control UI or run `openclaw configure`.",
-  auth_permanent:
-    "The AI service isn't accepting your login. Sign in again under Models in the Control UI or run `openclaw configure`.",
-  format: PROVIDER_SCHEMA_REJECTION_USER_TEXT,
-  rate_limit: "The AI service needs a short break. Please try again in a few minutes.",
-  overloaded: "The AI service is busy. Please try again in a moment, or choose another model.",
-  billing:
-    "The AI service reported a billing problem. Check your account's credit balance and usage limits before trying again.",
-  server_error: "The AI service is having trouble. Please try again in a moment.",
-  timeout:
-    "The request took too long. Check the conversation for any completed work before trying again.",
-  tls_certificate: `Couldn't connect securely to the AI service. ${ERROR_DETAILS_HINT}`,
-  context_overflow: CONTEXT_OVERFLOW_ERROR_MESSAGE,
-  model_not_found:
-    "This model was not found. Choose another model in the Control UI or run `openclaw configure`.",
-  session_expired:
-    "Your AI session expired. Start a new conversation with /new. If it happens again, sign in under Models in the Control UI.",
-  empty_response: "The AI service returned an empty reply. Please try again.",
-  no_error_details: "",
-  unclassified: "",
-  unknown: "",
-} satisfies Record<FailoverReason, string>;
+export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE = "This chat changed. Check recent messages.";
 
-/** Plain storage copy for length-limited surfaces such as session rows. */
+const MODEL_MEMORY_FAILURE_COPY =
+  "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
+export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
+
+export function renderSpecificProviderAccessFailureCopy(
+  failure: ReturnType<typeof classifySpecificProviderAccessFailure>,
+): string | undefined {
+  if (failure === API_KEY_EXPIRED_ERROR_CODE) {
+    // Keep the existing plain-channel and recorded-copy forms in sync.
+    return `⚠️ ${API_KEY_EXPIRED_USER_TEXT}`;
+  }
+  return failure && renderClassifiedAssistantRequestFailureCopy({ code: failure });
+}
+
+function renderCompletedWorkGuidance(retryAt?: string): string {
+  return `Check the conversation for completed work before trying again${retryAt ? ` after ${retryAt}` : ""}.`;
+}
+
+export function renderContextOverflowReplyCopy(params: {
+  checkWork?: boolean;
+  retryAt?: string;
+}): string {
+  const guidance = params.checkWork
+    ? renderCompletedWorkGuidance(params.retryAt)
+    : "If your message is long, try a shorter version.";
+  return `⚠️ This chat has more information than the model can accept at once. ${guidance}`;
+}
+
+export function renderSharedProviderFailureCopy(params: {
+  reason: FailoverReason | "missing_auth" | "expired_key" | "login_refresh" | undefined;
+  owner: boolean;
+  retryAt?: string;
+  checkWork?: boolean;
+}): string | undefined {
+  const { owner, reason, retryAt, checkWork } = params;
+  const retry = checkWork
+    ? undefined
+    : retryAt
+      ? `Try again after ${retryAt}.`
+      : "Try again later.";
+  const models = "The Gateway owner can check the connection under Models in the OpenClaw app.";
+  const switchModel =
+    "The Gateway owner can choose another model under Models in the OpenClaw app.";
+  let cause: string;
+  let action: string | undefined;
+  switch (reason) {
+    case "missing_auth":
+      cause = "This assistant can’t reply because its AI service connection isn’t set up.";
+      action = owner ? models : undefined;
+      break;
+    case "expired_key":
+      cause = "The key this assistant uses for the AI service has expired.";
+      action = owner
+        ? "The Gateway owner can replace the expired key for this connection."
+        : undefined;
+      break;
+    case "login_refresh":
+      cause = "This assistant couldn’t renew its sign-in to the AI service.";
+      action = owner ? models : undefined;
+      break;
+    case "auth":
+    case "auth_permanent":
+      cause = "This assistant couldn’t sign in to the AI service.";
+      action = owner ? models : undefined;
+      break;
+    case "billing":
+      cause = "The AI service reported a billing problem with the account this assistant uses.";
+      action = owner
+        ? "The Gateway owner can check that account’s billing with the AI service."
+        : undefined;
+      break;
+    case "rate_limit":
+    case "overloaded":
+      cause =
+        reason === "rate_limit"
+          ? "The AI service is rate limiting this assistant."
+          : "This assistant’s AI service is busy.";
+      action = reason === "overloaded" && owner && checkWork ? switchModel : retry;
+      break;
+    case "session_expired":
+      cause = "The previous AI conversation is no longer available.";
+      action = owner
+        ? "The Gateway owner can start a new conversation with /new and check Models in the OpenClaw app if this happens again."
+        : "Someone with permission to reset this chat can start a new conversation with /new.";
+      break;
+    case "context_overflow":
+      return renderContextOverflowReplyCopy({ checkWork, retryAt });
+    case "timeout":
+      if (!checkWork) {
+        return undefined;
+      }
+      cause = "The request to this assistant’s AI service timed out.";
+      break;
+    case "server_error":
+      cause = "This assistant’s AI service couldn’t complete the request.";
+      action = owner ? switchModel : retry;
+      break;
+    case "route_unavailable":
+      cause = "The AI service can’t serve the model this assistant uses right now.";
+      action = owner ? switchModel : undefined;
+      break;
+    case "model_not_found":
+      cause = "The AI service couldn’t find the model this assistant uses.";
+      action = owner ? switchModel : undefined;
+      break;
+    case "tls_certificate":
+      cause = "This assistant couldn’t connect securely to the AI service.";
+      action = owner
+        ? "The Gateway owner can check the certificate for that connection."
+        : undefined;
+      break;
+    default:
+      return undefined;
+  }
+  const status = checkWork ? ` ${renderCompletedWorkGuidance(retryAt)}` : "";
+  return `⚠️ ${cause}${status}${action ? ` ${action}` : ""}`;
+}
+
 export function renderStorageFailureSummary(
   storageFailure: GatewayStorageFailure | undefined,
 ): string | undefined {
   return storageFailure ? STORAGE_FAILURE_COPY[storageFailure] : undefined;
 }
 
-/** Render classified facts without exposing raw provider response text. */
 export function renderAssistantRequestFailureCopy(
   facts: AssistantRequestFailureCopyFacts,
 ): string | undefined {
@@ -114,11 +224,10 @@ export function renderAssistantRequestFailureCopy(
   if (facts.code === "incomplete_tool_call") {
     return "⚠️ The task couldn't finish. Some actions may have completed; check their results before continuing.";
   }
-  const reason =
-    facts.reason === "timeout" && typeof facts.status === "number" && facts.status >= 500
-      ? "server_error"
-      : facts.reason;
-  const copy = reason ? ASSISTANT_REQUEST_FAILURE_COPY[reason] : undefined;
+  if (facts.code === DEGENERATE_OUTPUT_ERROR_CODE) {
+    return "⚠️ The model returned only blank output in a tool call, so OpenClaw stopped this reply. Earlier actions in this turn may have completed; ask it to continue, or choose another model.";
+  }
+  const copy = renderClassifiedAssistantRequestFailureCopy(facts);
   if (copy) {
     return `⚠️ ${copy}`;
   }
@@ -133,26 +242,22 @@ export function renderAssistantRequestFailureCopy(
   return `⚠️ OpenClaw couldn't finish this reply. ${ERROR_DETAILS_HINT}`;
 }
 
-/** Render already-classified coordination facts without loading provider runtime. */
 export function renderRuntimeCoordinationFailureCopy(code: string | undefined): string | undefined {
   const copy = code ? RUNTIME_COORDINATION_FAILURE_CODE_COPY[code] : undefined;
   return copy ? `⚠️ ${copy}` : undefined;
 }
 
 type FailureCopyOptions = {
-  /** Include a diagnostic excerpt when no specialized format guidance matches. */
   includeRawFormatDetails?: boolean;
 };
 
-/** Preserve the rejection diagnostic without publishing the surrounding response body. */
-export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
+function readProviderErrorMessage(raw: string, stripErrorPrefix = true): string {
   const trimmed = raw.trim();
   const normalized =
-    extractErrorHttpStatus(trimmed)?.rest ?? trimmed.replace(ERROR_PREFIX_RE, "").trim();
+    extractErrorHttpStatus(trimmed)?.rest ??
+    (stripErrorPrefix ? trimmed.replace(ERROR_PREFIX_RE, "").trim() : trimmed);
   let candidate = extractErrorHttpStatus(normalized)?.rest ?? normalized;
-  // Some proxies serialize the upstream error inside their own error.message.
   for (let depth = 0; depth < 4; depth++) {
-    // HTTP reason phrases can precede a body, including inside a proxy's message.
     candidate = (extractErrorHttpStatus(candidate)?.rest ?? candidate).replace(
       /^(?:bad request|unprocessable (?:entity|content))\s*:?\s*(?=[{[<])/iu,
       "",
@@ -163,6 +268,192 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     }
     candidate = parsedMessage;
   }
+  return candidate;
+}
+
+function sanitizeProviderErrorMessage(message: string): string {
+  const detail = redactSensitiveText(message, { mode: "tools" })
+    .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
+    .trim();
+  return detail.length > 600 ? `${truncateUtf16Safe(detail, 600)}…` : detail;
+}
+
+const PROVIDER_DETAIL_REASONS = new Set<FailoverReason | undefined>([
+  undefined,
+  "unknown",
+  "unclassified",
+  "auth",
+  "auth_permanent",
+  "billing",
+  "rate_limit",
+  "overloaded",
+  "server_error",
+  "route_unavailable",
+  "timeout",
+]);
+
+const ECHOED_OUTPUT_PATTERN =
+  /```[\s\S]*?(?:```|$)|`[^`]*`|"[^"]{24,}"|'[^']{24,}'|[{[][^{}[\]]*[}\]]/gu;
+
+const IDENTIFIER_PATTERNS: ReadonlyArray<[RegExp, string]> = [
+  [/\b[a-z][\w+.-]*:\/\/\S+/giu, "[url]"],
+  [/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/gu, "[email]"],
+  [/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/gu, "[ip]"],
+  [/(?:\b[a-z]:[/\\]|\\\\|~[/\\]|\.{0,2}\/)[^\s<>"']+/giu, "[path]"],
+  [/\b(?=[a-z\d.-]*[a-z])[a-z\d][a-z\d.-]*:\d+\b/giu, "[host]"],
+  [/\b(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}\b/giu, "[host]"],
+  [
+    /\b(?:org|user|usr|acct|account|proj|project|sess|team|ws)[-_][\w-]{4,}|\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|\b\d{10,}\b|\b(?=\w*\d)(?=\w*[a-z])\w{24,}\b/giu,
+    "[id]",
+  ],
+];
+
+function stripIdentifiers(detail: string): string {
+  return IDENTIFIER_PATTERNS.reduce(
+    (value, [pattern, label]) => value.replace(pattern, label),
+    detail
+      .replace(/\[(?!output\])[\w.-]+\](?::\d+)?/giu, "[host]")
+      .replace(/\[([\da-f:.]+(?:%[\w.-]+)?)\](?::\d+)?/giu, (match, host: string) =>
+        isIP(host.split("%")[0] ?? "") ? "[ip]" : match,
+      )
+      .replace(/(?<![\w:])(?:[\da-f]{0,4}:){2,}[\da-f:.]*(?:%[\w.-]+)?(?![\w:])/giu, (host) => {
+        const address = host.replace(/\.+$/u, "");
+        const candidate = isIP(address.split("%")[0] ?? "") ? address : address.replace(/:$/u, "");
+        return isIP(candidate.split("%")[0] ?? "") ? `[ip]${host.slice(candidate.length)}` : host;
+      }),
+  );
+}
+
+function sanitizeSharedErrorMessage(message: string): string {
+  const sentence = sanitizeProviderErrorMessage(message.split(/\r?\n/u)[0] ?? "").split(
+    /(?<=[.!?])\s/u,
+  )[0];
+  const detail = stripIdentifiers((sentence ?? "").replace(ECHOED_OUTPUT_PATTERN, "[output]"));
+  return detail.length > 200 ? `${truncateUtf16Safe(detail, 200)}…` : detail;
+}
+
+function readTimeoutWatchdogDetail(raw: string): string | undefined {
+  if (
+    /^(?:Execution|Result processing) time limit reached; elapsed: \d+(?:\.\d+)?s; limit: \d+(?:\.\d+)?s; pending stage: (?:saving conversation progress|saving the response|waiting for turn notifications|not reported)\.$/u.test(
+      raw,
+    )
+  ) {
+    return raw;
+  }
+  const match = raw.match(
+    /^LLM idle timeout \((\d+)s\): (no response from model|no model progress)$/iu,
+  );
+  return match
+    ? `Model response watchdog limit: ${match[1]}s; elapsed time not reported; ${match[2]}`
+    : undefined;
+}
+
+export function appendProviderErrorDetail(
+  copy: string,
+  raw: unknown,
+  reason?: FailoverReason | null,
+  code?: string,
+  shared = false,
+): string {
+  if (
+    typeof raw !== "string" ||
+    !PROVIDER_DETAIL_REASONS.has(reason ?? undefined) ||
+    code === "selected_auth_profile_unavailable" ||
+    renderAssistantRequestFailureCopy({ code }) ||
+    classifySpecificProviderAccessFailure({
+      message: raw,
+      code,
+      status: extractErrorHttpStatus(raw)?.code,
+    }) ||
+    copy.includes(ERROR_DETAILS_SEPARATOR) ||
+    formatTransportErrorCopy(raw)
+  ) {
+    return copy;
+  }
+  const genericTimeout =
+    reason === "timeout" && /^(?:request|llm request)?\s*timed? out[.!]?$/iu.test(raw.trim());
+  const watchdogDetail = reason === "timeout" ? readTimeoutWatchdogDetail(raw) : undefined;
+  const message = watchdogDetail
+    ? watchdogDetail
+    : genericTimeout
+      ? "Timeout stage and duration were not reported."
+      : reason === "timeout"
+        ? undefined
+        : shared
+          ? parseApiErrorInfo(raw)?.message
+          : readProviderErrorMessage(raw, false);
+  return appendSanitizedErrorDetail(copy, message, shared);
+}
+
+function appendSanitizedErrorDetail(
+  copy: string,
+  message: string | undefined,
+  shared: boolean,
+): string {
+  const detail =
+    !message || /^[{[<]|\{"/u.test(message)
+      ? ""
+      : shared
+        ? sanitizeSharedErrorMessage(message)
+        : stripIdentifiers(sanitizeProviderErrorMessage(message));
+  return !detail ||
+    copy.includes(ERROR_DETAILS_SEPARATOR) ||
+    copy.includes(detail) ||
+    copy.includes(escapeMarkdownText(detail))
+    ? copy
+    : `${copy}${ERROR_DETAILS_SEPARATOR}${detail}`;
+}
+
+export function appendFailoverErrorDetail(text: string, error: unknown, shared = false): string {
+  if (!isFailoverError(error) || error.providerAuthoredUserMessage) {
+    return text;
+  }
+  const { requested, attempts } = error;
+  const attempt = requested
+    ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
+    : undefined;
+  const useRequested = Boolean(
+    attempt &&
+    (attempt.errorIsProviderDiagnostic ||
+      (attempt.reason === "timeout" && (attempt.timeout || attempt.cliTimeout))),
+  );
+  const selected = useRequested && attempt ? attempt : error;
+  const raw = useRequested
+    ? attempt?.errorIsProviderDiagnostic
+      ? attempt.error
+      : undefined
+    : error.rawError;
+  if (raw && formatTransportErrorCopy(raw)) {
+    return text;
+  }
+  if (selected.reason === "timeout" && (selected.timeout || selected.cliTimeout)) {
+    const phase = selected.timeout?.timeoutPhase;
+    const stages = {
+      queue: "waiting in the queue",
+      preflight: "preparing the request",
+      provider: "model request",
+      tool_execution: "tool execution",
+      post_turn: "processing the result",
+      gateway_draining: "Gateway shutdown",
+    };
+    const cli = selected.cliTimeout;
+    const parts = [
+      `Stage: ${cli ? (cli.mode === "no-output" ? "waiting for CLI output" : "CLI execution") : phase ? stages[phase] : "not reported"}`,
+      cli && Number.isFinite(cli.timeoutSeconds) && cli.timeoutSeconds >= 0
+        ? `${cli.mode === "no-output" ? "no-output limit" : "execution limit"}: ${cli.timeoutSeconds}s`
+        : (raw && readTimeoutWatchdogDetail(raw)) || "duration not reported",
+    ];
+    const retries = selected.timeout?.retryCount;
+    if (retries !== undefined && Number.isSafeInteger(retries) && retries >= 0) {
+      parts.push(`retries: ${retries}`);
+    }
+    return appendSanitizedErrorDetail(text, parts.join("; ") + ".", shared);
+  }
+  return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
+}
+
+export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions): string {
+  const candidate = readProviderErrorMessage(raw);
   if (isSessionTranscriptValidationErrorMessage(candidate)) {
     return "OpenClaw couldn't read this conversation's history. Ask the Gateway operator to try `openclaw doctor --fix`. If it still fails, preserve the history and contact support with the Gateway logs.";
   }
@@ -172,7 +463,7 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     return `${model} is an embedding model and cannot chat; pick a chat model with /model (or remove it from models.providers.ollama.models).`;
   }
   if (PROVIDER_CACHE_CONTROL_LIMIT_RE.test(candidate)) {
-    return "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the Control UI.";
+    return "The AI service couldn't accept this conversation. Start a new conversation with /new, or choose another model in the OpenClaw app.";
   }
   if (isUnsupportedReasoningEffortParameterError(candidate)) {
     return "This model endpoint does not support reasoning_effort. Set compat.supportsReasoningEffort: false on this model in your custom provider configuration and try again.";
@@ -186,7 +477,6 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
         JSON.parse(candidate);
         return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
       } catch {
-        // Preserve field-path diagnostics, not truncated or suffixed JSON arrays.
         if (!/^\[[a-z_$][\w$.-]*\](?:\s|:|$)/iu.test(candidate)) {
           return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
         }
@@ -195,25 +485,25 @@ export function renderFormatErrorCopy(raw: string, options?: FailureCopyOptions)
     if (options?.includeRawFormatDetails === false) {
       return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
     }
-    // Redact before truncation so a clipped credential cannot escape matching.
-    const detail = redactSensitiveText(candidate, { mode: "tools" })
-      .replace(/[\p{Cc}\p{Cf}\s]+/gu, " ")
-      .trim();
-    if (!detail) {
-      return PROVIDER_SCHEMA_REJECTION_USER_TEXT;
-    }
-    const bounded = detail.length > 600 ? `${truncateUtf16Safe(detail, 600)}…` : detail;
-    return `LLM request rejected: ${escapeMarkdownText(bounded)}`;
+    const detail = sanitizeProviderErrorMessage(candidate);
+    return detail ? formatProviderRejectionMarkdown(detail) : PROVIDER_SCHEMA_REJECTION_USER_TEXT;
   }
-  return "The reply length is set too high for this model. Lower its reply limit in the Control UI settings, or choose another model.";
+  return "The reply length is set too high for this model. Lower its reply limit in the OpenClaw app settings, or choose another model.";
 }
 
-/** Share bounded request-limit facts between live failures and persisted chat history. */
 export function renderAssistantFormatFailureCopy(
-  message: { errorMessage?: unknown; errorBody?: unknown; errorType?: unknown },
+  message: {
+    errorMessage?: unknown;
+    errorBody?: unknown;
+    errorType?: unknown;
+    errorCode?: unknown;
+  },
   reason?: FailoverReason | null,
   options?: FailureCopyOptions,
 ): string | undefined {
+  if (message.errorCode === "item_conflict" || message.errorMessage === ITEM_CONFLICT_USER_TEXT) {
+    return ITEM_CONFLICT_USER_TEXT;
+  }
   for (const [isBody, raw] of [
     [true, message.errorBody],
     [false, message.errorMessage],
@@ -222,6 +512,14 @@ export function renderAssistantFormatFailureCopy(
       continue;
     }
     const info = parseApiErrorInfo(raw);
+    if (
+      info?.code === "item_conflict" ||
+      /^(?:LLM request rejected: )?An input item conflicts with an existing record\.$/u.test(
+        info?.message ?? raw.trim(),
+      )
+    ) {
+      return ITEM_CONFLICT_USER_TEXT;
+    }
     if (isBody && !info?.message) {
       continue;
     }
@@ -246,12 +544,23 @@ export function renderAssistantFormatFailureCopy(
   return undefined;
 }
 
-/** Render loading facts without trusting provider diagnostics or recovery instructions. */
-export function renderModelLoadFailureCopy(message: {
-  model?: unknown;
-  errorCode?: unknown;
-  errorBody?: unknown;
-}): string | undefined {
+export function renderModelLoadFailureCopy(
+  message: {
+    model?: unknown;
+    errorCode?: unknown;
+    errorBody?: unknown;
+    errorMessage?: unknown;
+  },
+  reason?: FailoverReason | null,
+): string | undefined {
+  if (
+    reason === "route_unavailable" &&
+    extractFailoverSignalDetails(message.errorMessage, message.errorBody)?.some(
+      isModelLoadMemoryErrorMessage,
+    )
+  ) {
+    return MODEL_MEMORY_FAILURE_NOTICE;
+  }
   if (
     message.errorCode !== "model_load_failed" ||
     typeof message.errorBody !== "string" ||
@@ -272,7 +581,13 @@ export function renderModelLoadFailureCopy(message: {
   return `Could not load model "${label}" with ${contextLength} context tokens. Wait for loading to finish on the model server, then retry, or lower the model's configured context size.`;
 }
 
-/** Classify saved error facts without loading providers or publishing their raw diagnostics. */
+export function renderSandboxMountTimeoutCopy(message: string): string | undefined {
+  if (message.split(" | ", 1)[0] !== "Sandbox container mount inspection timed out.") {
+    return undefined;
+  }
+  return "Sandbox setup timed out while checking the container mounts. Try again. If it happens again, ask an operator to check the container engine.";
+}
+
 export function renderRecordedAssistantFailureCopy(
   message: {
     model?: unknown;
@@ -280,29 +595,11 @@ export function renderRecordedAssistantFailureCopy(
     errorBody?: unknown;
     errorCode?: unknown;
     errorType?: unknown;
+    observedFailure?: { code?: unknown; reason?: unknown };
   },
   options?: FailureCopyOptions,
 ): string | undefined {
-  const modelLoadCopy = renderModelLoadFailureCopy(message);
-  if (modelLoadCopy) {
-    return modelLoadCopy;
-  }
-  const approvalMessage = resolveExecutionApprovalFailureMessage(
-    typeof message.errorMessage === "string" ? message.errorMessage : undefined,
-  );
-  if (approvalMessage) {
-    return `⚠️ ${approvalMessage}`;
-  }
   const raw = typeof message.errorMessage === "string" ? message.errorMessage.trim() : "";
-  if (raw === "Worker inference result exceeds the transcript message limit.") {
-    return "The worker could not save the model response because it exceeded the message size limit. Retry with a smaller response or continue on the Gateway. Earlier actions may have completed; verify their results before continuing.";
-  }
-  if (
-    raw ===
-    "Cloud worker could not preserve authoritative provider replay. Stop or reclaim the cloud worker, then retry locally."
-  ) {
-    return "The worker could not preserve the model's continuation data. Stop or reclaim the worker, then retry on the Gateway. Earlier actions may have completed; verify their results before continuing.";
-  }
   const info = parseApiErrorInfo(raw);
   const code = typeof message.errorCode === "string" ? message.errorCode : info?.code;
   const status = extractErrorHttpStatus(raw)?.code;
@@ -313,6 +610,44 @@ export function renderRecordedAssistantFailureCopy(
     status,
     details: extractFailoverSignalDetails(message.errorBody),
   });
+  const storageFailure = classifyGatewayStorageFailure(message);
+  const modelLoadCopy = renderModelLoadFailureCopy(
+    message,
+    !storageFailure && classification?.kind === "reason" ? classification.reason : undefined,
+  );
+  if (modelLoadCopy) {
+    return modelLoadCopy;
+  }
+  const approvalMessage = resolveExecutionApprovalFailureMessage(
+    typeof message.errorMessage === "string" ? message.errorMessage : undefined,
+  );
+  if (approvalMessage) {
+    return `⚠️ ${approvalMessage}`;
+  }
+  for (const copy of [
+    MODEL_REQUEST_POLICY_DENIED_TEXT,
+    API_KEY_EXPIRED_USER_TEXT,
+    MODEL_MEMORY_FAILURE_COPY,
+    ...ASSISTANT_REQUEST_FAILURE_COPY,
+  ]) {
+    if (copy && (raw === copy || raw === `⚠️ ${copy}`)) {
+      return `⚠️ ${copy}`;
+    }
+  }
+  const sandboxMountTimeoutCopy = renderSandboxMountTimeoutCopy(raw);
+  if (sandboxMountTimeoutCopy) {
+    return sandboxMountTimeoutCopy;
+  }
+  if (raw === "Worker inference result exceeds the transcript message limit.") {
+    return "The worker could not save the model response because it exceeded the message size limit. Retry with a smaller response or continue on the Gateway. Earlier actions may have completed; verify their results before continuing.";
+  }
+  if (
+    raw ===
+    "Cloud worker could not preserve authoritative provider replay. Stop or reclaim the cloud worker, then retry locally."
+  ) {
+    return "The worker could not preserve the model's continuation data. Stop or reclaim the worker, then retry on the Gateway. Earlier actions may have completed; verify their results before continuing.";
+  }
+
   if (
     classification?.kind === "context_overflow" ||
     [message.errorCode, message.errorType, raw].some(
@@ -331,11 +666,21 @@ export function renderRecordedAssistantFailureCopy(
   if (formatCopy) {
     return formatCopy;
   }
+  const observed = message.observedFailure;
+  const observedCopy = observed
+    ? renderAssistantRequestFailureCopy({
+        storageFailure,
+        code: typeof observed.code === "string" ? observed.code : undefined,
+        reason: FAILOVER_REASONS.find((reason) => reason === observed.reason),
+      })
+    : undefined;
+  if (observedCopy) {
+    return observedCopy;
+  }
   const classifiedCopy = renderAssistantRequestFailureCopy({
-    storageFailure: classifyGatewayStorageFailure(message),
+    storageFailure,
     code,
     status,
-    // The legacy timeout retry bucket also includes explicit server failures.
     reason:
       classification?.reason === "timeout" && isServerErrorMessage(raw)
         ? "server_error"

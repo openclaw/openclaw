@@ -15,7 +15,7 @@ import type {
 } from "./types.js";
 
 type WorktreeRow = Selectable<OpenClawStateKyselyDatabase["worktrees"]>;
-const WORKTREE_RECORD_COLUMNS = [
+export const WORKTREE_RECORD_COLUMNS = [
   "id",
   "repo_fingerprint",
   "repo_root",
@@ -31,8 +31,8 @@ const WORKTREE_RECORD_COLUMNS = [
   "run_end_cleanup_json",
   "gc_protection_json",
 ] as const satisfies readonly (keyof WorktreeRow)[];
-type WorktreeRecordRow = Pick<WorktreeRow, (typeof WORKTREE_RECORD_COLUMNS)[number]>;
-export type WorktreeRegistryListOptions = { liveOnly?: boolean };
+export type WorktreeRecordRow = Pick<WorktreeRow, (typeof WORKTREE_RECORD_COLUMNS)[number]>;
+export type WorktreeRegistryListOptions = { liveOnly?: boolean; unordered?: boolean };
 
 function parseRunEndCleanup(
   raw: string | null | undefined,
@@ -96,9 +96,10 @@ export function rowToRecord(row: WorktreeRecordRow): ManagedWorktreeRecord {
       typeof retry.attempts === "number" &&
       Number.isSafeInteger(retry.attempts) &&
       retry.attempts > 0 &&
-      typeof retry.retryAt === "number" &&
-      Number.isSafeInteger(retry.retryAt) &&
-      retry.retryAt >= 0
+      (retry.retryAt === null ||
+        (typeof retry.retryAt === "number" &&
+          Number.isSafeInteger(retry.retryAt) &&
+          retry.retryAt >= 0))
     ) {
       record.gcRetry = {
         stage: retry.stage,
@@ -106,12 +107,17 @@ export function rowToRecord(row: WorktreeRecordRow): ManagedWorktreeRecord {
         attempts: retry.attempts,
         retryAt: retry.retryAt,
       };
+      record.cleanup = {
+        state: retry.retryAt === null ? "preserved" : "retrying",
+        reason: protection.reason,
+        attempts: retry.attempts,
+        nextAttemptAt: retry.retryAt,
+      };
     }
   }
   return record;
 }
 
-/** Registry mutations invalidate a retained decision without rewriting its derived column. */
 export function worktreeGcRevision(record: ManagedWorktreeRecord): string {
   return JSON.stringify([
     record.path,
@@ -125,7 +131,6 @@ export function worktreeGcRevision(record: ManagedWorktreeRecord): string {
     record.lastActiveAt,
     record.removedAt,
     record.snapshotRef,
-    record.runEndCleanup,
   ]);
 }
 
@@ -181,11 +186,12 @@ export function listRegistryWorktreesInDatabase(
 ): ManagedWorktreeRecord[] {
   let query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
     .selectFrom("worktrees")
-    .select(WORKTREE_RECORD_COLUMNS)
-    .orderBy("created_at", "desc")
-    .orderBy("id", "asc");
+    .select(WORKTREE_RECORD_COLUMNS);
   if (options.liveOnly) {
     query = query.where("removed_at", "is", null);
+  }
+  if (!options.unordered) {
+    query = query.orderBy("created_at", "desc").orderBy("id", "asc");
   }
   return executeSqliteQuerySync(db, query).rows.map(rowToRecord);
 }
@@ -199,7 +205,6 @@ function listLiveRegistryWorktreeIdsInDatabase(db: EngineConnection): string[] {
 }
 
 function listExistingLiveWorktreePathsInDatabase(db: EngineConnection): string[] {
-  // Backups run before Doctor: older stores can lack worktrees or newer record columns.
   if (!tableExists(db, "worktrees")) {
     return [];
   }

@@ -7,8 +7,14 @@ import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js"
 import { readSessionTranscriptAnchorsAsync } from "../config/sessions/session-transcript-anchor-read.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { sessionMutationForbiddenError } from "./session-mutation-authorization-error.js";
-import { resolveSessionWorkspaceRoots } from "./session-workspace-roots.js";
+import {
+  SessionFileWorkspaceChangedError,
+  sessionMutationForbiddenError,
+} from "./session-mutation-authorization-error.js";
+import {
+  isUnscopedSessionHostWorkspace,
+  resolveSessionWorkspaceRoots,
+} from "./session-workspace-roots.js";
 
 export type SessionFileSandboxWorkspace = {
   hostRoot: string;
@@ -16,7 +22,6 @@ export type SessionFileSandboxWorkspace = {
   runtimeWorkspaceDir: string;
 };
 
-/** File readers consume sandbox selection without preparing or provisioning its workspace. */
 export async function prepareSessionFileWorkspace(
   cfg: OpenClawConfig,
   agentId: string,
@@ -33,7 +38,7 @@ export async function prepareSessionFileWorkspace(
       preparedSessionEntry: current,
     }),
     sandbox: resolveSandboxConfigForAgent(config, agentId),
-    librarySelections: current.skillsSnapshot?.librarySelections,
+    librarySelections: current.skillsSnapshot?.librarySelections ?? [],
     worktreeId: current.worktree?.id,
   });
   const selection = (value: ReturnType<typeof policy>) => ({
@@ -67,13 +72,11 @@ export async function prepareSessionFileWorkspace(
       { entryIds: [message.entryId] },
     );
     const anchor = anchors[0];
-    // Rewrites re-append messages under new ids; a reloaded conversation links the current ids.
     if (!anchor) {
       throw sessionMutationForbiddenError(
         "This message is no longer in the conversation; reload the conversation to open its files.",
       );
     }
-    // Transcript writers keep the boundary current; a stale one means it could not be kept.
     if (
       prior.sessionId === entry.sessionId &&
       prior.through.maxSeq !== null &&
@@ -130,8 +133,6 @@ export async function prepareSessionFileWorkspace(
         workspaceDir: roots.diffCwd,
       })
     : undefined;
-  // Managed projects retain their established checkpoint/publication owner.
-  // Explicit ro/rw already admits the selected agent workspace to the sandbox.
   if (
     roots.root &&
     !selectedEntry.worktree?.id &&
@@ -143,7 +144,6 @@ export async function prepareSessionFileWorkspace(
       : selected.sandbox.workspaceAccess) === "none"
   ) {
     const root = layout?.workspaceDir;
-    // Private files are admitted, but their Git metadata is not a host checkout grant.
     roots = { ...roots, root, spawnedCwd: undefined, diffCwd: undefined, readScope: "root" };
   }
   if (historical && roots.root !== prior?.fileRoot) {
@@ -154,7 +154,6 @@ export async function prepareSessionFileWorkspace(
   let sandboxWorkspace: SessionFileSandboxWorkspace | undefined;
   if (localSandbox && roots.root) {
     if (selectedEntry.worktree?.id) {
-      // Settlement supplies the private projection backing this canonical root.
       sandboxWorkspace = {
         hostRoot: roots.root,
         containerRoot: selected.sandbox.docker.workdir,
@@ -173,11 +172,9 @@ export async function prepareSessionFileWorkspace(
     ...roots,
     sandboxWorkspace,
     historical,
-    unscopedHostRoot: Boolean(
-      roots.root &&
-      !selectedEntry.repositoryWorkspaceId &&
-      !selectedEntry.execNode &&
-      (!selected.runtime.sandboxed || Boolean(selectedEntry.worktree?.id)),
+    unscopedHostRoot: isUnscopedSessionHostWorkspace(
+      { cfg, agentId, sessionKey, entry: selectedEntry },
+      { root: roots.root, sandboxed: selected.runtime.sandboxed },
     ),
     assertCurrent(config: OpenClawConfig, current: Partial<InternalSessionEntry>) {
       if (
@@ -186,7 +183,7 @@ export async function prepareSessionFileWorkspace(
         (historical &&
           !isDeepStrictEqual(expected, selection(policy(config, sourceEntry(current)))))
       ) {
-        throw sessionMutationForbiddenError("Session workspace changed during file access");
+        throw new SessionFileWorkspaceChangedError();
       }
     },
   };

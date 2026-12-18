@@ -108,8 +108,11 @@ function makeAuthorityStore(jobId: string) {
 }
 
 it("preserves separately stored authority through reads and older-writer edits", async () => {
-  const { storePath, job, database } = await savedAuthority("authority-companion-row");
+  const { storePath, job, database } = await savedAuthority("authority-companion-row", {
+    createdActor: { type: "human", source: "profile", id: "legacy-owner" },
+  });
   const parentJson = readDefinition(job.id);
+  expect(parentJson).not.toHaveProperty("ownerProfileId");
   expect(parentJson).not.toHaveProperty("runtimeAuthority");
   expect(parentJson).not.toHaveProperty("runtimeAuthorityRecoveryRequired");
   const child = database
@@ -119,6 +122,8 @@ it("preserves separately stored authority through reads and older-writer edits",
 
   const reloaded = (await loadCronStore(storePath)).jobs[0];
   expect(reloaded?.payload).toStrictEqual(job.payload);
+  expect(reloaded?.ownerProfileId).toBe("legacy-owner");
+  expect(reloaded).not.toHaveProperty("ownerTransferPending");
   expect(reloaded?.runtimeAuthority).toEqual(job.runtimeAuthority);
   expect(reloaded?.runtimeAuthorityRecoveryRequired).toBeUndefined();
   const readOnly = (await loadCronJobsStoreWithConfigJobsReadOnly(storePath)).store.jobs[0];
@@ -149,7 +154,6 @@ it("round-trips the restrict-only exec target and drops foreign shapes", async (
 
   const edited = readDefinition(job.id);
   expect((edited.payload as { toolsAllow?: string[] }).toolsAllow).toEqual(["read"]);
-  // Damaged or downgraded writers cannot restore broad exec; future keys are tolerated.
   for (const [storedTarget, requirement, expectedTarget, toolsAllow] of [
     [{ version: 1, host: "node" }, required, undefined, ["read"]],
     [undefined, undefined, undefined, ["read"]],
@@ -264,7 +268,6 @@ it.each(["UTF-8", "UTF-16le", "UTF-16be"])(
       await fs.mkdir(path.dirname(databasePath), { recursive: true });
       const initial = new DatabaseSync(databasePath);
       try {
-        // SQLite fixes file encoding at the first schema write, even after that table is removed.
         initial.exec(
           `PRAGMA encoding = '${encoding}'; CREATE TABLE fixture(id); DROP TABLE fixture;`,
         );

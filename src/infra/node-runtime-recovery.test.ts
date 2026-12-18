@@ -22,7 +22,6 @@ import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { encodeWindowsLauncherScript } from "./windows-launcher-encoding.js";
 
-// Platform fixtures do not create host files; node discovery still uses its real bootstrap.
 vi.mock("../../runtime-process-scripts.generated.mjs", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../runtime-process-scripts.generated.mjs")>();
@@ -96,7 +95,6 @@ const probeResult = (text: boolean): SpawnSyncReturns<string> => ({
 const originalArgv = process.argv;
 const originalExecArgv = process.execArgv;
 const ttyMock = createCliTtyMock();
-// Exercise the Node-only recovery branch when Bun owns Vitest; process-boundary cases still launch Node.
 const bunVersionDescriptor = Object.getOwnPropertyDescriptor(process.versions, "bun");
 const nodeVersionDescriptor = Object.getOwnPropertyDescriptor(process.versions, "node")!;
 const execPathDescriptor = Object.getOwnPropertyDescriptor(process, "execPath")!;
@@ -119,7 +117,7 @@ beforeEach(async () => {
   home = "";
   if (bunVersionDescriptor) {
     Object.defineProperty(process.versions, "bun", { value: undefined, configurable: true });
-    Object.defineProperty(process.versions, "node", { value: "26.12.1", configurable: true });
+    Object.defineProperty(process.versions, "node", { value: "26.15.1", configurable: true });
     Object.defineProperty(process, "execPath", { value: testNodeExecPath, configurable: true });
   }
   mockProcessPlatform("linux");
@@ -131,8 +129,8 @@ beforeEach(async () => {
   mocks.spawn.mockReset();
   mocks.probe.mockImplementation((filename) => probeResult(mocks.admissible.has(filename)));
   child = new ChildProcess();
-  originalExitCode = process.exitCode;
-  process.exitCode = undefined;
+  originalExitCode = process.exitCode ?? 0;
+  process.exitCode = 0;
   spawned = createDeferred();
   mocks.spawn.mockImplementation(() => {
     spawned.resolve();
@@ -160,6 +158,7 @@ beforeEach(async () => {
     vi.stubEnv(name, value);
   }
   for (const key of [
+    "XDG_CONFIG_HOME",
     "OPENCLAW_NODE_UPDATE_RESPAWNED",
     "OPENCLAW_PROFILE",
     "OPENCLAW_LAUNCHD_LABEL",
@@ -179,9 +178,9 @@ afterEach(async () => {
   ttyMock.restore();
   if (bunVersionDescriptor) {
     Object.defineProperty(process.versions, "bun", bunVersionDescriptor);
-    Object.defineProperty(process.versions, "node", nodeVersionDescriptor);
     Object.defineProperty(process, "execPath", execPathDescriptor);
   }
+  Object.defineProperty(process.versions, "node", nodeVersionDescriptor);
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   if (home) {
@@ -209,6 +208,30 @@ async function expectRecoveryStarted(options: Parameters<typeof recoverNodeRunti
 }
 
 describe("runtime recovery discovery", () => {
+  it.each([true, false])(
+    "selects only an installed security-patched Node for a certificate-only gap (patched=%s)",
+    async (patched) => {
+      mocks.currentAdmitted = true;
+      Object.defineProperty(process.versions, "node", { value: "24.21.0", configurable: true });
+      const candidate = await writeFixture("bin/node");
+      mocks.admissible.add(candidate);
+      mocks.probe.mockReturnValue({
+        ...probeResult(true),
+        stdout: JSON.stringify({
+          nodeVersion: patched ? "24.24.0" : "24.21.0",
+          sqliteProbe: sqlite(true),
+        }),
+      });
+      if (patched) {
+        await expectRecoveryStarted({ homeDir: home, allowInstall: true });
+        expect(mocks.spawn.mock.calls[0]?.[0]).toBe(candidate);
+      } else {
+        expect(await recoverNodeRuntime({ homeDir: home, allowInstall: true })).toBe(false);
+        expect(mocks.spawn).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each([
     { platform: "win32", quote: '"', relative: false, selected: true },
     { platform: "win32", quote: "", relative: false, selected: true },
@@ -651,16 +674,18 @@ describe("runtime recovery discovery", () => {
   );
 
   it.each([
-    [0, "cached OpenClaw runtime", undefined],
-    [1, "managed Gateway service", undefined],
-    [7, "Homebrew node@24", undefined],
+    [0, "cached OpenClaw runtime", undefined, undefined],
+    [1, "managed Gateway service", undefined, undefined],
+    [1, "managed Gateway service", undefined, "relative"],
+    [7, "Homebrew node@24", undefined, undefined],
     ...(hostPlatform === "win32"
       ? []
       : ([
-          [1, "managed Gateway service", "/"],
-          [7, "Homebrew node@24", "/"],
+          [1, "managed Gateway service", "/", undefined],
+          [1, "managed Gateway service", "/", "absolute"],
+          [7, "Homebrew node@24", "/", undefined],
         ] as const)),
-  ] as const)("selects runtime %s: %s (cwd=%s)", async (index, source, cwd) => {
+  ] as const)("selects runtime %s: %s (cwd=%s, config=%s)", async (index, source, cwd, config) => {
     const candidates = await Promise.all(
       [
         ".openclaw/tools/cli-node/tools/node/bin/node",
@@ -673,8 +698,15 @@ describe("runtime recovery discovery", () => {
         "brew24/bin/node",
       ].map((relative) => writeFixture(relative)),
     );
+    const configDir = config === "absolute" ? "custom-config" : ".config";
+    if (config) {
+      vi.stubEnv(
+        "XDG_CONFIG_HOME",
+        config === "absolute" ? path.join(home, configDir) : "relative-config",
+      );
+    }
     await writeFixture(
-      ".config/systemd/user/openclaw-gateway.service",
+      `${configDir}/systemd/user/openclaw-gateway.service`,
       `[Service]\nExecStart="${expectDefined(candidates[1], "service candidate").replaceAll("\\", "\\\\")}" /fixture/dist/index.js gateway run\n`,
     );
     await writeFixture(".nvm/alias/default", "lts/test\n");
@@ -837,9 +869,9 @@ describe("runtime recovery discovery", () => {
         },
       );
       expect(process.cwd()).toBe(originalCwd);
-      expect(process.exitCode).toBeUndefined();
+      expect(process.exitCode).toBe(0);
       child.emit("exit", exitCode, null);
-      expect(process.exitCode).toBeUndefined();
+      expect(process.exitCode).toBe(0);
       child.emit("close", exitCode, null);
       await expect(completion).resolves.toBe(true);
       expect(process.exitCode).toBe(exitCode);

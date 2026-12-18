@@ -10,15 +10,19 @@ import type {
 } from "../process/command-process-custody.types.js";
 import type { CommandProcessOutcome } from "../process/exec-result.js";
 import { retainCommandProcessCleanup } from "../process/exec-spawn.js";
+import { sleep } from "../utils/sleep.js";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import { UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV } from "./update-doctor-result.js";
 import {
+  CommandReservationCandidatesError,
   createManagedCommandProcessCustody,
   type ManagedCommandProcessAuthority,
 } from "./update-managed-command-custody.js";
 import type { ManagedUpdateLeaseDatabaseIdentity } from "./update-managed-service-handoff-identity.js";
 import type { UpdateStepResult } from "./update-step-result.js";
+
+const RESERVATION_SETTLEMENT_ATTEMPTS = 20;
 
 const receiptSchema = z.object({
   nonce: z.string(),
@@ -49,8 +53,6 @@ const receiptSchema = z.object({
 type Receipt = z.infer<typeof receiptSchema>;
 
 function writeReceipt(file: string, receipt: Receipt): void {
-  // Publish before native spawn: a killed writer leaves an unresolved slot,
-  // never an empty inventory.
   const pending = `${file}.pending`;
   fs.writeFileSync(pending, JSON.stringify(receipt), { mode: 0o600 });
   fs.renameSync(pending, file);
@@ -61,9 +63,6 @@ export async function retainUpdateDoctorProcesses(
   authority?: ManagedCommandProcessAuthority,
 ): Promise<(CommandProcessCustody & Disposable) | undefined> {
   const resultPath = process.env[UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]?.trim();
-  // The Windows worker retains a Job until exit, but its command owner cannot
-  // publish per-command group extinction. Preserve normal completion without
-  // inventing a receipt that would authorize interrupted recovery.
   if (!resultPath || process.platform === "win32") {
     return undefined;
   }
@@ -74,8 +73,6 @@ export async function retainUpdateDoctorProcesses(
     raw = fs.readFileSync(file, "utf8");
   } catch (error) {
     ignoreMissingPath(error);
-    // Shipped parents do not join this channel, but the candidate still retains
-    // its writer inventory if killed. Only the reserving owner may remove it.
     ownedByDoctor = true;
     raw = JSON.stringify({
       nonce: randomUUID(),
@@ -136,7 +133,6 @@ export async function retainUpdateDoctorProcesses(
         assertCurrent,
       });
     } catch (error) {
-      // Diagnostics without native children do not depend on command storage.
       preparationFailure = { error };
     }
   }
@@ -160,8 +156,6 @@ export async function retainUpdateDoctorProcesses(
       if (preparationFailure) {
         throw preparationFailure.error;
       }
-      // Root discovery may be unavailable during otherwise useful diagnostics.
-      // Native installation custody is required before dispatching a child.
       if (!nativeCustody) {
         throw new Error("Doctor process custody requires its installation root.");
       }
@@ -177,7 +171,6 @@ export async function retainUpdateDoctorProcesses(
       }
       return {
         spawned(identity: CommandProcessIdentity) {
-          // Publish the owned PID before binding so a failed bind cannot leave anonymous custody.
           slot.identity = identity;
           writeReceipt(file, receipt);
           retained.spawned(identity);
@@ -204,7 +197,6 @@ export async function createUpdateDoctorProcessCustody(
   namespace: UpdateDoctorProcessNamespace = { roots: [root] },
   privateInputContract?: "delegated-doctor",
 ) {
-  // This is the existing Doctor result IPC channel, not a new state store.
   const descriptor = {
     path: `${resultPath}.processes`,
     nonce: randomUUID(),
@@ -274,19 +266,15 @@ export async function createUpdateDoctorProcessCustody(
             receipt = parsed.data;
           }
         }
-      } catch {
-        // A missing or partial receipt cannot prove that no native work started.
-      }
-      // Shipped targets without this IPC retain normal completion, after the
-      // original pinned namespace also confirms that no owned command claims remain.
+      } catch {}
       const legacyCompletion = !receipt && !interrupted && rootExtinct;
       const identities =
         receipt?.slots.flatMap((slot) => (slot.identity ? [slot.identity] : [])) ?? [];
       const pending = receipt?.slots.filter((slot) => !slot.identity).length ?? 0;
-      // Withheld private input proves no Doctor writers, not whole Windows Job extinction.
       const admitted =
         (rootExtinct && (receipt !== undefined || legacyCompletion)) || inputWithheld;
       let diagnostics: string[] = [];
+      let reservationsResolved = pending === 0;
       const cleanup = (async () => {
         const pids = [...identities.map((identity) => identity.pid), ...(pid ? [pid] : [])];
         if (!admitted || pid === undefined) {
@@ -297,11 +285,27 @@ export async function createUpdateDoctorProcessCustody(
           };
         }
         try {
-          // Snapshot exact native handles before joining; mutable IPC never selects this namespace.
-          const prepared = nativeCustody?.prepareSettlement(pid, identities);
+          let prepared:
+            | ReturnType<NonNullable<typeof nativeCustody>["prepareSettlement"]>
+            | undefined;
+          for (let attempt = 1; ; attempt++) {
+            try {
+              prepared = nativeCustody?.prepareSettlement(pid, identities);
+              break;
+            } catch (error) {
+              if (
+                !(error instanceof CommandReservationCandidatesError) ||
+                attempt >= RESERVATION_SETTLEMENT_ATTEMPTS
+              ) {
+                throw error;
+              }
+              await sleep(1_000);
+            }
+          }
           diagnostics = prepared?.diagnostics ?? [];
+          reservationsResolved ||= prepared !== undefined;
           const groups = await settleCommandProcessGroups(identities);
-          if (groups.settled && pending === 0) {
+          if (groups.settled && reservationsResolved) {
             prepared?.retire();
           }
           return groups;
@@ -310,10 +314,10 @@ export async function createUpdateDoctorProcessCustody(
         }
       })();
       retainCommandProcessCleanup(
-        cleanup.then((groups) => (groups.settled && pending === 0 ? "normal" : "uncertain")),
+        cleanup.then((groups) => (groups.settled && reservationsResolved ? "normal" : "uncertain")),
       );
       const groups = await cleanup;
-      const settled = admitted && pending === 0 && groups.settled;
+      const settled = admitted && reservationsResolved && groups.settled;
       mayRemove = settled;
       const step: UpdateStepResult = {
         name: "doctor process settlement",
@@ -338,7 +342,7 @@ export async function createUpdateDoctorProcessCustody(
       ];
       const message = settled
         ? "Doctor did not finish normally, but every tracked process group stopped. Preserving migrated state; run `openclaw update repair` to finish deferred maintenance."
-        : `Doctor processes remain unsettled, data-at-risk. PIDs/process groups: ${pids.join(", ") || "unavailable"}; ${!receipt ? "custody receipt unavailable" : pending > 0 ? `${pending} spawn reservations lack a process identity` : (groups.reason ?? "process extinction could not be proven")}. Keep the Gateway stopped and preserve ${descriptor.path}; resolve retained process custody before retrying \`openclaw update repair\`. Repeating repair alone cannot clear unknown reservations.`;
+        : `Doctor processes remain unsettled, data-at-risk. PIDs/process groups: ${pids.join(", ") || "unavailable"}; ${!receipt ? "custody receipt unavailable" : (groups.reason ?? (pending > 0 ? `${pending} spawn reservations lack a process identity` : "process extinction could not be proven"))}. Keep the Gateway stopped and preserve ${descriptor.path}; stop those processes, then run \`openclaw update repair\` to settle custody.`;
       return {
         ...step,
         ...(settled

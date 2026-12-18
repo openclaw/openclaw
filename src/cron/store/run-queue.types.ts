@@ -22,6 +22,11 @@ export type CronSkippedRequest = {
   eventInvalidated?: true;
 };
 
+export type CronProviderBackoffSnapshot = {
+  allowances: { provider: string; slots: number }[];
+  charges: { receiptId: string; provider?: string }[];
+};
+
 export type CronRunQueueOperations = {
   "cron.requestRuns": {
     input: {
@@ -50,24 +55,20 @@ export type CronRunQueueOperations = {
       nowMs: number;
       defaultAgentId?: string;
       maxConcurrentRuns: number;
+      memoryAllowsExtraRun?: boolean;
+      providerBackoff?: CronProviderBackoffSnapshot;
       requests: CronRunRequestContext[];
       schedulingPaused?: boolean;
       preparingAgentIds?: string[];
-      /**
-       * The draining Gateway process. Private command schedules from another process, or a
-       * drain without this identity, retire before spending an attempt.
-       */
+      busyConversationJobIds?: string[];
       hostProcessId?: string;
-      /**
-       * Plugin instances loaded in the draining process that can serve command schedules. A
-       * restartable schedule from an earlier process re-arms onto a matching one in the claim.
-       */
       pluginCommandHosts?: PluginCommandScheduleHost[];
     };
     output: {
       launches: CronQueuedRun[];
       preparing: CronQueuedRun[];
       skipped: CronSkippedRequest[];
+      promotedReceiptIds?: string[];
     };
   };
   "cron.cancelRequests": {
@@ -79,5 +80,9 @@ export type CronRunQueueOperations = {
       status?: "skipped" | "superseded";
     };
     output: { skipped: CronSkippedRequest[] };
+  };
+  "cron.reconcileRunSlot": {
+    input: { storeKey: string; jobId: string; receiptId: string; parkProvider?: string };
+    output: { job?: CronStoredJob; runSlot: boolean; stale?: true };
   };
 };

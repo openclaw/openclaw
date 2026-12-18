@@ -60,8 +60,6 @@ function createWatcherHarness() {
 const createKillableChild = (exitCode = 143) => {
   const child = createChild();
   child.kill.mockImplementation((signal: NodeJS.Signals = "SIGTERM") => {
-    // A native run-node owner that completes requested cleanup acknowledges
-    // SIGTERM with a code. Raw signal death is covered independently below.
     queueMicrotask(() =>
       signal === "SIGTERM" ? child.emit("exit", exitCode, null) : child.emit("exit", null, signal),
     );
@@ -180,7 +178,6 @@ it.each(["resolve", "reject"] as const)(
         child.emit("exit", 0, null);
         expect(watcher.close).toHaveBeenCalledOnce();
         expect(fs.existsSync(lockPath)).toBe(true);
-        // Delivery already queued by the retiring backend cannot restart a child.
         watcher.emit("change", "src/index.ts");
         expect(spawn).toHaveBeenCalledOnce();
       } finally {

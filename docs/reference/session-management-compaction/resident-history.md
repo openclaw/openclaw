@@ -16,17 +16,20 @@ The stored transcript belongs to SQLite and its existing storage owners.
 An active `SessionManager` should retain current context and bounded navigation
 facts. Acquiring older history for an operation must not install complete
 history into the live manager. See [session state on disk](/reference/session-management-compaction/store)
-and [database access in workers](/reference/database-schemas/worker-access).
+and [database access in workers](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md).
 
 ## Current boundary
 
 Bounded opening already selects raw entries by byte/event budget. The manager's
-entry array and ID index share one payload graph, while initial model-context
-acquisition hydrates overlapping messages separately. Appends and complete
+entry array and ID index share one payload graph. Hydration and actor readers now
+share immutable snapshots, and internal cohort/model preparation reuses their
+frozen payloads. Public getters detach the entries they expose while preserving
+local mutation behavior. This sharing is implemented; the bounded replacement
+and arbitrary-history acquisition design below remains proposed. Appends and complete
 history hydration can enlarge the resident view beyond its opening budget.
-The owners are `session-manager-core.ts`, `session-manager.ts`, and
-`session-accessor.sqlite-active-context.ts` under `src/agents/sessions/` and
-`src/config/sessions/` respectively.
+The owners are `session-manager-core.ts`, `session-manager-hydration.ts`,
+`session-manager.ts`, and `session-accessor.sqlite-active-context.ts` under
+`src/agents/sessions/` and `src/config/sessions/` respectively.
 
 The manager is legitimately retained by `AgentSession` and active-run callbacks.
 Reducing its working set complements correct run teardown; it does not replace

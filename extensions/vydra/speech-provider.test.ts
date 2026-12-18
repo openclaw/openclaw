@@ -1,7 +1,7 @@
 import { jsonResponse } from "openclaw/plugin-sdk/test-env";
 import { bufferedOversizedJsonResponse as oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import { installPinnedHostnameTestHooks } from "openclaw/plugin-sdk/test-media-understanding";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { binaryResponse, stubFetch } from "./provider-test-helpers.js";
 import { buildVydraSpeechProvider } from "./speech-provider.js";
 
@@ -49,14 +49,64 @@ describe("vydra speech provider", () => {
     expect(result.audioBuffer).toEqual(Buffer.from("mp3-data"));
   });
 
-  it("treats blank environment API keys as unconfigured and rejects requests", async () => {
-    vi.stubEnv("VYDRA_API_KEY", "\t  \n");
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    expect(await provider.isConfiguredAsync?.({ ...request, providerConfig: {} })).toBe(false);
-    await expect(synthesize({ providerConfig: {} })).rejects.toThrow("Vydra API key missing");
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
+  it.each([
+    ["omitted", undefined, undefined, undefined, "21m00Tcm4TlvDq8ikWAM"],
+    ["blank", " \t ", " \n ", " \t ", "21m00Tcm4TlvDq8ikWAM"],
+    ["environment", undefined, " environment-voice ", undefined, "environment-voice"],
+    ["configured", " configured-voice ", "environment-voice", undefined, "configured-voice"],
+    ["request", "configured-voice", "environment-voice", " request-voice ", "request-voice"],
+    ["blank request", "configured-voice", "environment-voice", " \t ", "configured-voice"],
+  ] as const)(
+    "preserves %s voice selection through config resolution and HTTP",
+    async (_name, voiceId, envVoice, requestVoice, expectedVoice) => {
+      vi.stubEnv("VYDRA_BASE_URL", undefined);
+      vi.stubEnv("VYDRA_TTS_MODEL", undefined);
+      vi.stubEnv("VYDRA_TTS_VOICE_ID", envVoice);
+      const providerConfig = provider.resolveConfig!({
+        cfg: {},
+        rawConfig: { providers: { vydra: { apiKey: "vydra-test-key", voiceId } } },
+        timeoutMs: 30_000,
+      });
+      const fetchMock = stubFetch(
+        jsonResponse({ audioUrl: "https://www.vydra.ai/generated/test.mp3" }),
+        binaryResponse("mp3-data", "audio/mpeg"),
+      );
+
+      await synthesize({ providerConfig, providerOverrides: { voiceId: requestVoice } });
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const body: unknown = fetchMock.mock.calls[0]?.[1]?.body;
+      assert(typeof body === "string");
+      expect(JSON.parse(body)).toEqual({
+        text: "OpenClaw test",
+        voice_id: expectedVoice,
+      });
+    },
+  );
+
+  it.each([
+    ["configured key", "  configured-key  ", undefined, true],
+    ["configured and environment keys", "configured-key", "environment-key", true],
+    ["environment key", undefined, "  environment-key  ", true],
+    ["blank configured key", " \t ", "environment-key", true],
+    ["missing configured key and blank environment", undefined, "\t  \n", false],
+    ["blank configured and environment keys", " \t ", "\t  \n", false],
+  ] as const)(
+    "reports readiness for %s without HTTP",
+    async (_name, apiKey, envKey, configured) => {
+      vi.stubEnv("VYDRA_API_KEY", envKey);
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const providerConfig = { apiKey, baseUrl: "https://vydra.ai/api/v1/" };
+      const context = { ...request, providerConfig };
+      expect(provider.isConfigured(context)).toBe(configured);
+      expect(await provider.isConfiguredAsync?.(context)).toBe(configured);
+      if (!configured) {
+        await expect(synthesize({ providerConfig })).rejects.toThrow("Vydra API key missing");
+      }
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("rejects generated audio downloads that exceed the configured media cap", async () => {
     stubFetch(

@@ -1,5 +1,5 @@
 ---
-summary: "Google Gemini setup (AI Studio API key, Vertex AI, optional CLI runtime, and multimodal tools)"
+summary: "Google Gemini setup (Gemini API key, Vertex AI, optional CLI runtime, and multimodal tools)"
 title: "Google (Gemini)"
 read_when:
   - You want to use Google Gemini models with OpenClaw
@@ -9,24 +9,25 @@ read_when:
 The Google plugin provides access to Gemini models through Google AI Studio, plus image generation, media understanding (image/audio/video), text-to-speech, and web search via Gemini Grounding.
 
 - Provider: `google`
-- Auth: `GEMINI_API_KEY` or `GOOGLE_API_KEY`
+- Auth: Google AI Ultra plan sign-in, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`
 - API: Google Gemini API
-- Default model: `google/gemini-4-argon`
+- Default model: `google/gemini-4-carbon`
 - Managed-cloud provider: `google-vertex` with Google Cloud Application Default Credentials
 - Optional runtime: `agentRuntime.id: "google-gemini-cli"` runs an explicitly configured model through the local Gemini CLI
+- Default utility model: `google/gemini-3.5-flash-lite` for both plan sign-in and API keys, unless you set [`utilityModel`](/concepts/models).
 
 ## Getting started
 
-For most installations, use a Google AI Studio API key. Use `google-vertex` when
+For most installations, use a Gemini API key. Use `google-vertex` when
 the Gateway already runs inside a managed Google Cloud environment.
 
 <Tabs>
-  <Tab title="AI Studio API key">
+  <Tab title="Gemini API key">
     **Recommended for:** standard Gemini API access.
 
     <Steps>
       <Step title="Get an API key">
-        Create a free key in [Google AI Studio](https://aistudio.google.com/apikey).
+        Create a key in [Google AI Studio](https://aistudio.google.com/apikey). Carbon requires a paid API project.
       </Step>
       <Step title="Run onboarding">
         ```bash
@@ -47,7 +48,7 @@ the Gateway already runs inside a managed Google Cloud environment.
         {
           agents: {
             defaults: {
-              model: { primary: "google/gemini-4-argon" },
+              model: { primary: "google/gemini-4-carbon" },
             },
           },
         }
@@ -82,17 +83,17 @@ the Gateway already runs inside a managed Google Cloud environment.
 
   <Tab title="Gemini CLI runtime">
     **Advanced use only:** run a standard `google/*` model through an installed
-    Gemini CLI while keeping authentication on the supported AI Studio API-key
+    Gemini CLI while keeping authentication on the supported Gemini API key
     path.
 
     OpenClaw does not offer new Gemini CLI OAuth or Antigravity OAuth setup.
     [Google ended consumer Gemini CLI Login with Google access on June 18, 2026](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals),
     and the [Antigravity terms](https://antigravity.google/terms) prohibit
     third-party tools from accessing the service through Antigravity OAuth. Use
-    an AI Studio API key or Vertex AI instead.
+    a Gemini API key or Vertex AI instead.
 
     <Steps>
-      <Step title="Configure Google AI Studio">
+      <Step title="Configure a Gemini API key">
         Complete the API-key setup in the first tab. OpenClaw must have a usable
         `google` API-key profile before the CLI runtime can be selected.
       </Step>
@@ -132,7 +133,7 @@ the Gateway already runs inside a managed Google Cloud environment.
     </Steps>
 
     - Runtime: `google-gemini-cli`
-    - Auth: selected Google AI Studio API-key profile
+    - Auth: selected Gemini API key profile
     - Model refs: `google/*`
 
     `google-gemini-cli` is the CLI backend the bundled Google plugin registers.
@@ -142,7 +143,7 @@ the Gateway already runs inside a managed Google Cloud environment.
 
     Existing valid Gemini CLI OAuth profiles remain executable for compatibility,
     but OpenClaw cannot create or repair them. If one breaks, replace it with a
-    Google AI Studio API-key profile.
+    Gemini API key profile.
 
     `google-gemini-cli/*` refs remain legacy compatibility aliases. New configs
     should use `google/*` model refs plus the explicit runtime selection above.
@@ -151,30 +152,96 @@ the Gateway already runs inside a managed Google Cloud environment.
 </Tabs>
 
 <Note>
-`google/gemini-3-pro-preview` was retired on 2026-03-09; use `google/gemini-4-argon` instead. Re-running Gemini API key setup (`openclaw onboard --auth-choice gemini-api-key` or `openclaw models auth login --provider google`) updates the configured primary model to `google/gemini-4-argon`.
+`google/gemini-3-pro-preview` was retired on 2026-03-09; use `google/gemini-4-carbon` instead. Re-running Gemini API key setup (`openclaw onboard --auth-choice gemini-api-key` or `openclaw models auth login --provider google --method api-key`) updates the configured primary model to `google/gemini-4-carbon`.
 </Note>
 
-## Gemini 4 Argon
+## Google AI Ultra plan
 
-`google/gemini-4-argon` is the default Google model, with a 1,048,576-token
-context window and up to 65,536 output tokens. `google/gemini-4` is its shorthand;
-the same model ID and shorthand are available for `google-vertex`.
+You can sign in with your Google Account to use Gemini through your Google AI Ultra plan at no extra cost.
+All plan models share one monthly token allowance, with a discount for cache hits.
+This allowance is separate from your limits in AI Studio and Antigravity.
+The plan and a Gemini API key use the same `google/<model>` refs.
 
-Gemini 4 Argon supports text, image, audio, video, and PDF inputs, function
-calling, structured outputs, and search grounding. It uses implicit context
-caching only: explicit `cachedContents` handles and the Live API are not
-supported. See [Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-argon).
+Run `openclaw models auth login --provider google` to sign in.
+OpenClaw prefers the plan when both methods are configured.
+It doesn't silently switch a plan turn to API-key billing.
+To allow crossing billing routes, configure an explicit auth order that includes both accounts.
+Image, video, and music generation are not part of the plan: they need a Gemini API key and are billed to it.
+Memory embeddings, audio transcription, and video understanding also need a Gemini API key.
+OpenClaw selects a compatible key for these operations instead of the plan sign-in.
+Image understanding works with a plan model.
+Gemini web search and text-to-speech use configured or environment API keys, not saved plan sign-ins.
+
+Monthly allowance exhaustion stops burst retries. Per-minute request limits keep their normal short backoff.
+Switching plan models doesn't give you another allowance.
+Gemini API-key rate-limit handling is unchanged.
+
+- <a id="sign-in-again-every-week"></a>**Staying signed in:** see [Staying signed in](/providers/google-ai-ultra-plan#staying-signed-in).
+- <a id="sign-in-from-another-computer"></a>**Another computer:** see [Signing in from another computer](/providers/google-ai-ultra-plan#signing-in-from-another-computer).
+- <a id="sign-out-and-disconnect"></a>**Sign out and disconnect:** see [Sign out or disconnect](/providers/google-ai-ultra-plan#sign-out-or-disconnect).
+
+See the [Google AI Ultra plan guide](/providers/google-ai-ultra-plan) for setup, supported models, and troubleshooting.
+Google's guide is at [ai.dev/connect](https://ai.dev/connect).
+
+<a id="gemini-4-argon"></a>
+
+## Gemini 4 Carbon
+
+Gemini API key setup selects `google/gemini-4-carbon`. The built-in `gemini` alias
+and `google/gemini-4` shorthand also select Carbon. On Vertex AI, use
+`google-vertex/gemini-4-carbon` or `google-vertex/gemini-4`.
+
+[Google deprecated Argon](https://ai.google.dev/gemini-api/docs/changelog#12-15-2026)
+on December 15, 2026. New Gemini API projects cannot call Argon. Google routes
+existing projects' Argon requests to Carbon at Carbon rates. If you pinned
+`google/gemini-4-argon`, select Carbon explicitly to match the model serving
+your requests.
+
+## Gemini 4 Hydrogen
+
+`google/gemini-4-hydrogen` has a 1,048,576-token context window shared by input
+and output, and up to 65,536 output tokens by default. Google accepts text,
+image, video, audio, and PDF input. Thinking levels are low, medium, and high;
+xhigh currently sends high. It supports implicit context caching only.
+The catalog prices it at Google's paid-tier rates per million tokens: $1.50 input,
+$7.50 output (thinking tokens included), and $0.075 cached input. See
+[Google's model documentation](https://ai.google.dev/gemini-api/docs/models/gemini-4-hydrogen)
+and [pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-hydrogen).
+
+With a Gemini API key, the catalog prices `google/gemini-4-neon` at $3 input,
+$15 output, and $0.15 cached input per million tokens, and
+`google/gemini-4-carbon` at $4 input, $20 output, and $0.20 cached input
+([pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-4-neon)).
 
 The bundled catalog also includes the stable `google/gemini-3.8-flash`, with a
 1,048,576-token context window and up to 65,536 output tokens. The built-in
 `gemini-flash` alias selects this model; `gemini-flash-lite` selects
 `google/gemini-3.5-flash-lite`.
 
+From December 1, 2026, Google serves `gemini-2.5-pro` requests with
+`gemini-3.8-flash` and `gemini-2.5-flash` requests with `gemini-3.5-flash-lite`,
+billed at the new model's rate ([Gemini API changelog](https://ai.google.dev/gemini-api/docs/changelog)).
+OpenClaw marks `google/gemini-2.5-pro` and `google/gemini-2.5-flash` as deprecated
+but keeps configured refs unchanged; choose a replacement model yourself.
+
+<a id="mid-conversation-instructions" />
+
+## Runtime context
+
+OpenClaw sends runtime context as user-side content on both Interactions and
+GenerateContent. Each later request preserves the same content and position,
+including tool-result continuations, retries, and later turns.
+
+Interactions keeps `store: false` full-history replay without chaining interaction
+IDs. OpenClaw does not promote runtime context to a position-dependent
+`system_input` step.
+
 ## Capabilities
 
 | Capability             | Supported                     |
 | ---------------------- | ----------------------------- |
 | Chat completions       | Yes                           |
+| Decision models        | Yes (Gemini Decision)         |
 | Image generation       | Yes                           |
 | Music generation       | Yes                           |
 | Text-to-speech         | Yes                           |
@@ -197,6 +264,28 @@ candidate finish reason is still required for a successful result. First-frame
 quota errors participate in API-key rotation. For Gemini's first-response retry,
 usage metadata, response IDs, and empty or unspecified finish states do not count
 as generated output or disable the existing retry deadline.
+
+## Decision models
+
+With a Gemini API key, choose Gemini Decision 1 or 2 in the
+[Decision picker](/concepts/decision-models) or set `decisionModel`:
+
+```json5
+{
+  agents: { defaults: { decisionModel: "google/gemini-decision-2" } },
+}
+```
+
+Switching from `google/gemini-decision-1`? [Recheck thresholds](https://ai.google.dev/gemini-api/docs/decisions-api#calibration-migration)
+on representative batches. Decision 2 uses the full 0–1 Boolean probability
+range and accounts for the spread of ratings in Score confidence.
+
+Both models use the Gemini Developer API only and stay out of chat pickers.
+Send text, JSON (as text), or one inline PNG, JPEG, or WebP up to 4 MiB.
+Boolean questions need instructions or true/false criteria. Choice and Score
+accept 2–255 options and default to asking which fits best. Question keys
+must match `[A-Za-z0-9_-]{1,64}`. HTTP 400 limit and safety rejections return
+`unsupported-input`. Input costs $0.10 per million tokens. Output is free.
 
 ## Web search
 
@@ -239,7 +328,7 @@ a fixed OpenClaw level. Gemini 3 and Gemini 4 omit a fixed `thinkingLevel` so
 Google can choose the level; Gemini 2.5 sends Google's dynamic sentinel
 `thinkingBudget: -1`.
 
-Gemini 4 Argon supports `low`, `medium`, and `high`. OpenClaw maps `minimal` and
+Gemini 4 Carbon supports `low`, `medium`, and `high`. OpenClaw maps `minimal` and
 `off` to `low`, because thinking cannot be fully disabled on this model.
 
 Gemma 4 models (for example `gemma-4-26b-a4b-it`) support thinking mode. OpenClaw
@@ -263,12 +352,12 @@ remain omitted.
 ## Image generation
 
 The bundled `google` image-generation provider defaults to
-`google/gemini-3.1-flash-image`.
+`google/gemini-nano-banana-2.1`.
 
-- Also supports `google/gemini-3-pro-image`
+- Also supports `google/gemini-nano-banana-3`, `google/gemini-3.1-flash-image` and `google/gemini-3-pro-image`
 - Generate: up to 4 images per request
-- Edit mode: enabled, up to 5 input images
-- Geometry controls: `size`, `aspectRatio`, and `resolution`
+- Edit mode: enabled, up to 5 input images (up to 14 reference images on Nano Banana 2.1 and 3)
+- Geometry controls: `size`, `aspectRatio` (including `1:4`, `4:1`, `1:8`, and `8:1` on Nano Banana 2.1 and 3), and `resolution` (`1K`, `2K`, `4K`)
 
 To use Google as the default image provider:
 
@@ -278,7 +367,7 @@ To use Google as the default image provider:
     defaults: {
       mediaModels: {
         image: {
-          primary: "google/gemini-3.1-flash-image",
+          primary: "google/gemini-nano-banana-2.1",
         },
       },
     },
@@ -326,10 +415,10 @@ The bundled `google` plugin also registers music generation through the shared
 `music_generate` tool.
 
 - Default music model: `google/lyria-3-clip-preview`
-- Also supports `google/lyria-3-pro-preview`
+- Also supports `google/lyria-3-pro-preview` and `google/lyria-4`
 - Prompt controls: `lyrics` and `instrumental`
 - Output format: `mp3` by default, plus `wav` on `google/lyria-3-pro-preview`
-- Reference inputs: up to 10 images
+- Reference inputs: up to 10 images for Lyria 3. Use a text prompt for Lyria 4.
 - Session-backed runs detach through the shared task/status flow, including `action: "status"`
 
 To use Google as the default music provider:
@@ -552,6 +641,77 @@ providers can also run through the generic Gateway relay transport, which
 keeps provider credentials on the Gateway.
 </Note>
 
+### Gemini 4 Live: optional proactive video
+
+With a Google API key configured for [Talk](/nodes/talk), select
+`gemini-live-1` or `gemini-4-live` for a conversation. To let Gemini speak when it
+sees a change, opt in with
+`proactiveVideo`:
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "google",
+      model: "gemini-4-live",
+      transport: "provider-websocket",
+      providers: { google: { proactiveVideo: true } },
+    },
+  },
+}
+```
+
+Start Video Talk and enable the camera. The setting does **not** open a camera,
+start screen sharing, or override browser permission. Only the existing camera
+stream can supply frames; turn the camera off to stop sending them. Gateway
+relay, Phone and Meet audio bridges do not send camera frames. Without
+`proactiveVideo`, video remains available on demand. Proactive video can increase
+usage and requires `turnCoverage` to include all video (the default or
+`all-input`). See [Google's proactive video guide](https://aistudio.google.com/docs/live-api/capabilities#proactive-video).
+
+For fast replies, leave `thinkingLevel` unset or use `minimal`. With `low`,
+`medium` or `high`, tools are non-blocking and OpenClaw sends one final result
+without scheduling or interim consult responses. Spoken progress does not end the
+interaction. Both models ignore `thinkingBudget`. The default Google Talk
+model remains `gemini-3.1-flash-live-preview`.
+
+### Gemini 4 Live Translate: audio interpreter
+
+To interpret incoming speech into Spanish rather than have an assistant answer
+it, select the translation model and start an **audio** Talk session:
+
+```json5
+{
+  talk: {
+    realtime: {
+      provider: "google",
+      model: "gemini-4-live-translate",
+      providers: {
+        google: {
+          targetLanguageCode: "es",
+          echoTargetLanguage: false,
+          translationInstruction: "Keep product names untranslated.",
+        },
+      },
+    },
+  },
+}
+```
+
+Use a [supported BCP-47 target language](https://aistudio.google.com/docs/live-api/live-translate#supported-languages).
+The default is English (`en`); by default speech already in the target language
+produces no audio. Set `echoTargetLanguage: true` to repeat it instead. Leave
+`speakerVoice` unset to mirror each speaker, or set a Google preset such as
+`Kore` for one voice throughout. Custom voice IDs are not supported. Get each
+speaker's consent before streaming their speech or using voice replication.
+
+Translate takes audio only: no camera frames, text, greetings, agent persona or
+function calls. `translationInstruction` is optional and applies only at session
+setup; use it for a glossary or register, not assistant tasks. Start a new
+session to change the target, instruction or voice. On the direct browser path,
+the Gateway locks the setup into a single-use v1beta token; the Google key stays
+on the Gateway. The audio relay uses the same translation settings.
+
 For maintainer live verification, run
 `OPENAI_API_KEY=... GEMINI_API_KEY=... node --import tsx scripts/dev/realtime-talk-live-smoke.ts`.
 The smoke also covers OpenAI backend/WebRTC paths; the Google leg mints the same
@@ -565,23 +725,36 @@ roundtrip; pass `--openai-audio-cycles 3` for a short repeated lifecycle soak.
 
 <AccordionGroup>
   <Accordion title="Gemini Interactions API (stateless)">
-    Gemini Interactions is an opt-in alternative to the default
-    `google-generative-ai` transport. Register a provider with
-    `api: "google-interactions"` and select models through that provider ID:
+    Gemini text models use the Interactions API by default on the API-key
+    `google` provider when the effective base URL is the official Google AI Studio
+    endpoint. This covers Flash, Flash-Lite, Pro, the default `google/gemini-4-carbon`,
+    `-latest` aliases, and forward-compatible Gemini model IDs. Gemma models keep
+    `google-generative-ai` (GenerateContent). Custom proxy URLs default to
+    `google-generative-ai`, even when the model comes from the catalog rather than
+    a configured model row. Vertex AI, Gemini CLI, image generation, speech, Live,
+    embeddings, media understanding, web search, and PDF processing keep their
+    existing routes.
+
+    GenerateContent, music, and video SDK clients explicitly use `v1beta` unless
+    a configured base URL already includes an API version. Vertex AI keeps `v1`;
+    Live and browser-token routes keep their existing versions.
+
+    To force GenerateContent for a Gemini model, for example to keep explicit
+    `cachedContent` handles, set its existing `api` override:
 
     ```json5
     {
       models: {
         mode: "merge",
         providers: {
-          "google-interactions": {
+          google: {
             baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-            apiKey: "***",
-            api: "google-interactions",
+            api: "google-generative-ai",
             models: [
               {
                 id: "gemini-3.8-flash",
-                name: "Gemini 3.8 Flash (Interactions)",
+                name: "Gemini Flash",
+                api: "google-generative-ai",
                 reasoning: true,
                 input: ["text", "image"],
                 contextWindow: 1048576,
@@ -592,15 +765,33 @@ roundtrip; pass `--openai-audio-cycles 3` for a short repeated lifecycle soak.
         },
       },
       agents: {
-        defaults: { model: { primary: "google-interactions/gemini-3.8-flash" } },
+        defaults: { model: { primary: "google/gemini-3.8-flash" } },
       },
     }
     ```
 
-    This transport is stateless: OpenClaw sends `store: false`, does not retain a
-    server-side interaction ID, and replays the needed conversation context on
-    each request. Explicit Gemini `cachedContent` handles are not supported on
-    this route; use `google-generative-ai` for that feature.
+    A model-level `api` overrides the provider-level value; either explicit
+    setting wins over the endpoint and catalog defaults. To use Interactions on
+    another Gemini text model, set `api: "google-interactions"` on that model's
+    entry. A compatible proxy can also set it provider-wide.
+
+    Interactions honors the Google provider's managed `request.proxy`,
+    `request.tls`, and local-service settings. Requests to the official AI Studio
+    endpoint also use the same Gemini API-key rotation as GenerateContent when
+    rate limited before streaming starts. Custom endpoints, OAuth credentials,
+    and explicit authentication headers do not receive additional Gemini keys.
+
+    Interactions supports tool calling, thinking levels, image and native video
+    inputs, and streamed replies. Native video remains available on supported
+    Gemini models using the official AI Studio endpoint. Inline video uses
+    base64 data; clipping offsets and frame sampling map to Google's
+    [video processing settings](https://ai.google.dev/gemini-api/docs/video-understanding#customize-video-processing).
+    This transport is stateless: OpenClaw sends `store: false`,
+    does not retain a server-side interaction ID, and replays the needed
+    conversation context on each request. It relies on implicit caching:
+    OpenClaw skips explicit cache creation and ignores configured `cachedContent`
+    handles on this route, keeping instructions and tools inline. Select
+    `google-generative-ai` when you need explicit Gemini cache handles.
 
     Interrupted text replies use the normal transient-error retry and failover
     policy. Malformed streaming JSON fails the request instead of silently
@@ -628,7 +819,7 @@ roundtrip; pass `--openai-audio-cycles 3` for a short repeated lifecycle soak.
       agents: {
         defaults: {
           models: {
-            "google/gemini-2.5-pro": {
+            "google/gemini-3.8-flash": {
               params: {
                 cachedContent: "cachedContents/prebuilt-context",
               },

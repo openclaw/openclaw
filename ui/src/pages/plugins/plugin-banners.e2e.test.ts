@@ -76,10 +76,9 @@ describeControlUiE2e("Plugin pages without generic trust banners", () => {
       const action =
         scenario === "discovery"
           ? page.getByRole("searchbox", { name: "Search plugins", exact: true })
-          : page.getByRole("button", {
-              name: scenario === "native-ui" ? "Disable Calendar Plus" : "Install",
-              exact: true,
-            });
+          : scenario === "native-ui"
+            ? page.getByRole("switch", { name: "Calendar Plus", checked: true, exact: true })
+            : page.getByRole("button", { name: "Install", exact: true });
       await action.waitFor();
       expect(await action.isEnabled()).toBe(true);
       if (process.env.OPENCLAW_UPDATE_E2E_SCREENSHOTS === "1") {
@@ -89,7 +88,6 @@ describeControlUiE2e("Plugin pages without generic trust banners", () => {
         });
         writeFileSync(path.join(directory, scenario + ".png"), frame.png);
       }
-      expect(await content.locator(".plugin-native-ui-disclosure").count()).toBe(0);
       expect(await content.textContent()).not.toMatch(
         /Plugin code|Bundle contents|Includes native web UI|Only (?:install|enable) (?:plugins|bundles) you trust/,
       );

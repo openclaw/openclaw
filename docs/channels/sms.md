@@ -279,12 +279,7 @@ Set `defaultTo` when automation or agent-initiated delivery should have a defaul
 
 ## Access control
 
-`channels.sms.dmPolicy` controls direct SMS access:
-
-- `pairing` (default): unknown senders get a pairing code; approve with `openclaw pairing approve sms <CODE>`.
-- `allowlist`: only senders in `allowFrom` are processed. An empty `allowFrom` rejects every sender (the Gateway logs a startup warning).
-- `open`: config validation requires `allowFrom` to include `"*"`. Without the wildcard, only listed numbers can chat.
-- `disabled`: all inbound DMs are dropped.
+`channels.sms.dmPolicy` (default `pairing`) and `channels.sms.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies). Approve pairing codes with `openclaw pairing approve sms <CODE>`. Under `allowlist`, an empty `allowFrom` rejects every sender and the Gateway logs a startup warning.
 
 `allowFrom` entries should be E.164 phone numbers such as `+15551234567`. `sms:` and `twilio-sms:` prefixes are accepted and normalized. For a private assistant, prefer `dmPolicy: "allowlist"` with explicit phone numbers:
 
@@ -348,7 +343,7 @@ The generated media URL is a bearer capability that expires after 10 minutes. Tr
 
 Outbound OpenClaw deliveries attach one media item. OpenClaw caps JPEG, JPG, PNG, and GIF attachments at 5,000,000 bytes; other supported media types are capped at 500,000 bytes. `application/vcard` attachments must be media-only; Twilio does not accept them with a caption. Destination carriers may enforce smaller limits or reject unsupported formats. Twilio must be able to fetch the generated URL without HTTP authentication, so `publicWebhookUrl` cannot contain embedded userinfo; query-based reverse-proxy tokens are preserved.
 
-For incoming MMS, OpenClaw processes at most 10 attachments and downloads at most 5 MiB total. Any additional or unavailable attachments produce a visible unavailable-media notice instead of discarding the signed message or silently delivering an empty turn. Downloads happen only after sender authorization, with Twilio authentication and an `api.twilio.com` host restriction.
+For incoming MMS, OpenClaw processes at most 10 attachments and downloads at most 5 MiB total. Any additional or unavailable attachments produce a visible unavailable-media notice instead of discarding the signed message or silently delivering an empty turn. Downloads happen only after sender authorization, with Twilio authentication and a host restriction: the media URL must be on `api.twilio.com`, and its redirect may only go to Twilio's MMS CDN at `mms.twiliocdn.com`, which does not receive the Twilio credentials.
 
 ### Delivery status
 
@@ -399,6 +394,7 @@ By default, OpenClaw validates `X-Twilio-Signature` using `publicWebhookUrl` and
 The webhook route also enforces, independent of signature validation:
 
 - `POST` only.
+- Pending body reads are limited to 16 per resolved client address and 64 per account route, with HTTP 429 and connection closure above either limit. These limits apply before signature verification and include callbacks sharing a provider egress address. Body reads time out after five seconds. A single source cannot occupy all route readers; enough distinct sources can still reach the aggregate ceiling. Configure trusted proxies correctly so unrelated public clients do not share the proxy's socket-address budget.
 - Failed-request budget of 300 requests per minute per SMS account, webhook route, and resolved client address. All requests count toward this budget, but HTTP 429 is applied only after body parsing or Twilio signature validation fails.
 - Signed delivery callbacks are classified before inbound sender quotas and commit to bounded, plugin-scoped SQLite state before HTTP 200. They do not consume inbound dispatch quotas: those quotas protect raw inbound message admission and downstream agent dispatch. Delivery persistence instead has a separate 3,000-callback-per-minute safety fuse per SMS account route and returns HTTP 503 without the durable-acceptance marker above that limit. This rejects excess callbacks to protect the service; it does not queue them for later delivery. With signature validation disabled, delivery callbacks first use the stricter 30/minute resolved-client-address cap before persistence.
 - Dispatchable callback rate limit of 30 accepted callbacks per minute per SMS account, webhook route, and validated sender after body parsing and signature validation pass (HTTP 429 above that). The sender key is the normalized, signature-covered `From` value, so equivalent SMS/RCS address forms share one budget, one flooding sender exhausts only its own budget, and callbacks from other senders behind Twilio's shared egress addresses remain dispatchable. Invalid or missing sender values share a separate empty-sender budget.

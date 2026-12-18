@@ -23,7 +23,6 @@ export function expectCliResult(result: CliResult, code = 0): unknown {
 }
 type Request = ReturnType<typeof parseMinimalGatewayRequestFrame> & { id: string };
 type Hello = NonNullable<Parameters<typeof buildMinimalGatewayHelloOkPayload>[0]>;
-// Cached device credentials must not also claim shared auth and suppress human identity.
 type ExpectedGatewayAuth =
   | { token: string; deviceToken?: never }
   | { token?: never; deviceToken: string };
@@ -128,6 +127,14 @@ export async function startCliReadGateway(token?: string): Promise<{ url: string
       if (frame.method === "cron.status") {
         sendMinimalGatewayResponse(ws, frame.id, { enabled: true, jobs: 0 });
       }
+      if (
+        frame.method === "diagnostics.cpuProfile" ||
+        frame.method === "diagnostics.heapSnapshot"
+      ) {
+        sendMinimalGatewayResponse(ws, frame.id, {
+          captured: frame.method === "diagnostics.cpuProfile" ? "cpu" : "heap",
+        });
+      }
       if (frame.method === "message.action") {
         expect(frame.params).toMatchObject({
           channel: "discord",
@@ -138,7 +145,13 @@ export async function startCliReadGateway(token?: string): Promise<{ url: string
         sendMinimalGatewayResponse(ws, frame.id, { messages: [] });
       }
     },
-    authenticate(token, ["cron.list", "cron.status", "message.action"]),
+    authenticate(token, [
+      "cron.list",
+      "cron.status",
+      "message.action",
+      "diagnostics.cpuProfile",
+      "diagnostics.heapSnapshot",
+    ]),
   );
 }
 
@@ -229,7 +242,6 @@ export async function startGatewayStabilityRpcServer(
     },
     "0.0.0.0",
   );
-  // A private non-loopback target keeps shared-secret auth from bypassing device identity.
   const host = pickMatchingExternalInterfaceAddress(os.networkInterfaces(), {
     family: "IPv4",
     matches: (candidate) =>

@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readAcpSessionMetaForEntryAsync } from "../../acp/runtime/session-meta-readonly.js";
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
@@ -16,6 +15,7 @@ import {
   lookupFailedOperationMessage,
   sessionOwnershipLookupFailure,
 } from "../../plugin-sdk/session-visibility-internal.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   classifySessionKeyShape,
   isUnscopedSessionKeySentinel,
@@ -28,6 +28,9 @@ import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { bindRequesterYieldCronAuthority } from "../cron-creator-authority-context.js";
 import { RESTART_RECOVERY_INTERRUPTION_NOTE } from "../restart-recovery-prompt.js";
+import { resolveSenderPermissionCeiling } from "../session-permission-mode.js";
+import { CollectorContinuationError } from "../subagents/collector-input-contract.js";
+import { visibleParentInputProvenance } from "../subagents/spawn/subagent-capabilities.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
 import { ToolInputError } from "../tool-input-error.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
@@ -61,32 +64,41 @@ import {
   createConfiguredAgentMainSession,
   isConfiguredAgentMainSessionKey,
   notifySessionsSendSession,
+  recordSessionsSendForRequester,
   resolveConfiguredAgentMainSessionKey,
 } from "./sessions-send-tool.delivery.js";
 import {
-  readSessionsSendMessage,
+  formatUnknownAgentError,
+  readSessionsSendContent,
   readSessionsSendMode,
   readSessionsSendTarget,
-  readSessionsSendTimeout,
 } from "./sessions-send-tool.input.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
-/** One send implementation, shared by direct execution and the one-shot retained replay. */
 export async function executeSessionsSend(
-  opts: SessionsSendToolOptions | undefined,
+  opts: SessionsSendToolOptions,
   toolCallId: string,
-  args: unknown,
+  {
+    params,
+    mode,
+    timeoutSeconds,
+    onAdmissionComplete,
+  }: {
+    params: Record<string, unknown>;
+    mode: ReturnType<typeof readSessionsSendMode>;
+    timeoutSeconds: number;
+    onAdmissionComplete: () => void;
+  },
   retain?: ReturnType<typeof createSelfHeldSendRetainer>,
 ) {
+  opts.signal?.throwIfAborted();
   const requesterOrigin = normalizeDeliveryContext(opts?.requesterOrigin);
   const withRequesterAuthority = bindRequesterYieldCronAuthority(opts?.requesterTurnRunId);
 
-  const params = isRecord(args) ? args : {};
   const promptedAt = Date.now();
   const gatewayCall = opts?.callGateway ?? callAgentToolGatewayRequest;
   const sendGatewayCall = opts?.callGateway ?? callSessionsSendGateway;
-  const message = readSessionsSendMessage(params);
-  const mode = readSessionsSendMode(params);
+  const { message, description } = readSessionsSendContent(params);
   const resumeCaller =
     mode === undefined || mode === "resume"
       ? captureSessionsSendResumeCaller(opts?.retainedReplay ? opts.assertSourceCurrent : undefined)
@@ -94,7 +106,7 @@ export async function executeSessionsSend(
   if (mode === "resume" && !resumeCaller) {
     return sendFailure("forbidden", "Task resume requires an admitted parent tool caller.");
   }
-  const timeoutSeconds = readSessionsSendTimeout(params, mode);
+  const context = resolveSessionToolContext(opts);
   const {
     cfg,
     mainKey,
@@ -104,7 +116,7 @@ export async function executeSessionsSend(
     restrictToSpawned,
     sessionVisibility,
     a2aPolicy,
-  } = resolveSessionToolContext(opts);
+  } = context;
   const readConfig = createRuntimeConfigReader(cfg);
   let requesterAgentId: string;
   try {
@@ -118,7 +130,8 @@ export async function executeSessionsSend(
   }
   const { readTarget: readSession, readRequester } = createSessionsSendSessionReaders(cfg);
 
-  const targetInput = readSessionsSendTarget(params);
+  const sendScope = { ...context, requesterAgentId };
+  const targetInput = readSessionsSendTarget(params, sendScope);
   if (!targetInput.ok) {
     return sendFailure("error", targetInput.error);
   }
@@ -134,10 +147,7 @@ export async function executeSessionsSend(
       mainKey,
     });
     if (!agentMainKey) {
-      return sendFailure(
-        "error",
-        `Agent "${labelAgentIdInput}" not found. Run openclaw agents list to see configured agents.`,
-      );
+      return sendFailure("error", formatUnknownAgentError(labelAgentIdInput, sendScope));
     }
     sessionKey = agentMainKey;
   }
@@ -352,8 +362,6 @@ export async function executeSessionsSend(
   const replyTimeoutMs = timeoutSeconds === 0 ? 30_000 : timeoutMs;
   const runId = opts?.idempotencyKey ?? crypto.randomUUID();
   const sameSession = requesterSessionKey === resolvedKey && targetAgentId === requesterAgentId;
-  // Fire-and-forget self-send remains a channel-delivery path. A synchronous
-  // self-send would wait behind its own active session lane until timeout.
   if (timeoutSeconds !== 0 && sameSession) {
     return sendFailure(
       "error",
@@ -373,14 +381,15 @@ export async function executeSessionsSend(
     );
   }
   const authorizationTargetKey =
-    isLiteralUnscopedMainTarget && normalizeAgentId(targetAgentId) === requesterAgentId
+    isLiteralUnscopedMainTarget &&
+    normalizeAgentId(targetAgentId) === requesterAgentId &&
+    resolvedKey === requesterSession.canonicalKey
       ? effectiveRequesterKey
       : !parseAgentSessionKey(resolvedKey)
         ? `agent:${targetAgentId}:${resolvedKey}`
         : resolvedKey;
   const access = await resolveSessionToolAccess({
     action: "send",
-    watch: params.watch === true,
     readConfig,
     sandboxed: opts?.sandboxed,
     requesterAgentId,
@@ -405,7 +414,6 @@ export async function executeSessionsSend(
     );
   }
   const expectedSessionId = opts?.expectedTargetSessionId ?? access.expectedSessionId;
-  // A durable parent's binding is not temporary, but explicit invocation ceilings remain.
   const persistentChildAccess =
     access.basis === "parent-lineage" && opts?.expectedTargetSessionId === undefined;
   if (mode === "notify" && expectedSessionId && !persistentChildAccess) {
@@ -425,37 +433,27 @@ export async function executeSessionsSend(
     ...(opts?.signal ? { signal: opts.signal } : {}),
     targetSessionKey: resolvedKey,
     run: async () => {
-      if (visibleSession.missing && (mode === "steer" || mode === "notify" || mode === "resume")) {
+      if (visibleSession.missing && (mode === "notify" || mode === "resume")) {
         return sendFailure(
           "error",
-          "Cannot notify, steer, or resume a missing session. Use mode=followup to start a new turn.",
+          "Cannot notify or resume a missing session. Use mode=followup to start a new turn.",
           displayKey,
           runId,
         );
       }
-      // Cron script payloads use :trigger and share the run requester's no-detached-reply contract.
       const isIsolatedCronRequester =
         isCronRunSessionKey(requesterSessionKey) ||
         /^cron:[^:]+:trigger$/.test(parseAgentSessionKey(requesterSessionKey)?.rest ?? "");
       let targetSession = await readSession(resolvedKey, targetAgentId);
       let targetSessionEntry = targetSession.store[targetSession.canonicalKey];
-      if (
-        opts?.expectedTargetLifecycleRevision !== undefined &&
-        (targetSessionEntry?.lifecycleRevision ?? null) !== opts.expectedTargetLifecycleRevision
-      ) {
-        return sendFailure(
-          "error",
-          "Target session lifecycle changed before retained send.",
-          displayKey,
-          runId,
-        );
-      }
       const inputProvenance = {
         kind: "inter_session" as const,
         sourceSessionKey: requesterSessionKey,
         sourceChannel: opts?.agentChannel,
         sourceTool: "sessions_send",
+        ...(description ? { sourceSummary: description } : {}),
         ...(requesterIsSubagent ? { sourceRole: "subagent" as const } : {}),
+        ...visibleParentInputProvenance(requesterSessionKey, resolvedKey, targetSessionEntry),
       };
       let dispatchMessage = annotateInterSessionPromptText(message, inputProvenance);
       let targetAcpMeta = await readAcpSessionMetaForEntryAsync({
@@ -470,6 +468,27 @@ export async function executeSessionsSend(
         isSubagentSessionFromEntry(targetSession.canonicalKey, targetSessionEntry)
       ) {
         dispatchMessage = `${formatSystemTurnPrompt(RESTART_RECOVERY_INTERRUPTION_NOTE)}\n\n${dispatchMessage}`;
+      }
+      // A restricted sender's request runs as its own turn in a broader target, never folded
+      // into a running turn. Own children are unchanged. Placed-worker sends carry no prepared
+      // policy, so they use the sender session's stored mode, as worker spawns do.
+      const senderMode =
+        opts?.sessionPermissionPolicy?.mode ?? requesterSessionEntry?.permissionMode;
+      // A child's report to its completion owner keeps its own delivery and carries no ceiling.
+      const senderCeiling =
+        targetSessionEntry?.spawnedBy === requesterSession.canonicalKey ||
+        requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey ||
+        mode === "resume"
+          ? undefined
+          : resolveSenderPermissionCeiling(senderMode, targetSessionEntry?.permissionMode);
+      const senderLabel = senderCeiling && senderMode && PERMISSION_MODE_LABELS[senderMode];
+      const senderNote =
+        senderLabel &&
+        formatSystemTurnPrompt(
+          `This request came from session ${requesterSession.canonicalKey}, which runs in ${senderLabel}. For this request, tools are limited to what ${senderLabel} allows; the user can ask you directly.`,
+        );
+      if (senderNote) {
+        dispatchMessage = `${senderNote}\n\n${dispatchMessage}`;
       }
       const source = {
         agentId: requesterSession.agentId,
@@ -488,7 +507,7 @@ export async function executeSessionsSend(
         sessionKey: resolvedKey,
         targetAgentId,
         requesterParentOwned: requesterIsSubagent,
-        args: { message, timeoutSeconds, watch: params.watch === true },
+        args: { message, description, timeoutSeconds },
         readTarget: targetEndpoint,
         toolCallId,
       });
@@ -497,7 +516,9 @@ export async function executeSessionsSend(
         communication = await prepareSessionsSendCommunication({
           config: cfg,
           allowApproval: opts?.retainedReplay ? false : undefined,
-          expectedTask: opts?.expectedTargetRun,
+          sourcePermissionPolicy: opts?.sessionPermissionPolicy,
+          sourceExecOverrides: opts?.execOverrides,
+          expectTask: opts?.expectTargetTask,
           source,
           target: targetEndpoint(),
           message,
@@ -505,7 +526,6 @@ export async function executeSessionsSend(
           inputProvenance,
           access: {
             sandboxed: opts?.sandboxed,
-            watch: params.watch === true,
             requesterOwned: visibleSession.requesterOwned,
             authorizationTargetSessionKey: authorizationTargetKey,
             controllerOnly: access.basis === "live-controller",
@@ -515,7 +535,6 @@ export async function executeSessionsSend(
           assertAccessCurrent: access.assertCurrent,
           signal: opts?.signal,
           callGateway: sendGatewayCall,
-          // Main aliases bypass the explicit-key missing-session probe.
           ensureTarget:
             visibleSession.missing ||
             (allowMissingKey && (sessionKey === "main" || sessionKey === mainKey))
@@ -543,7 +562,12 @@ export async function executeSessionsSend(
               : undefined,
         });
       } catch (error) {
-        return sendFailure("forbidden", formatErrorMessage(error), displayKey, runId);
+        return sendFailure(
+          error instanceof CollectorContinuationError ? "error" : "forbidden",
+          formatErrorMessage(error),
+          displayKey,
+          runId,
+        );
       }
       try {
         const targetIsSubagent = isSubagentSessionFromEntry(
@@ -551,9 +575,17 @@ export async function executeSessionsSend(
           targetSessionEntry,
           targetAcpMeta,
         );
-        if (mode === "notify") {
+        const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
+        // Notify stays passive (labeled context for the next turn); steer runs as its own turn.
+        const deliveryMode = senderCeiling && mode === "steer" ? "followup" : mode;
+        if (deliveryMode === "notify") {
           return await notifySessionsSendSession({
-            message,
+            // A passive notice changes no turn's tools, so it names only its origin.
+            message: senderLabel
+              ? `${formatSystemTurnPrompt(
+                  `This notice came from session ${requesterSession.canonicalKey}, which runs in ${senderLabel}.`,
+                )}\n\n${message}`
+              : message,
             inputProvenance,
             sessionKey: resolvedKey,
             targetAgentId,
@@ -569,9 +601,23 @@ export async function executeSessionsSend(
           idempotencyKey: runId,
           nativeChild: targetIsSubagent && !targetAcpMeta,
           inputProvenance,
+          replyDestination: opts.replyDestination,
         });
+        if (requesterSessionEntry?.completionOwnerSessionKey === targetSession.canonicalKey) {
+          return await recordSessionsSendForRequester({
+            cfg,
+            callGateway: communication.callGateway,
+            runId,
+            sendParams,
+            sessionKey: resolvedKey,
+            sessionStoreTarget: targetSession,
+            preparedTargetSessionId: targetSessionEntry?.sessionId,
+            assertSendCurrent: communication.assertCurrent,
+            displayKey,
+          });
+        }
         if (
-          mode === "resume" ||
+          deliveryMode === "resume" ||
           (mode === undefined &&
             resumeCaller &&
             !targetAcpMeta &&
@@ -592,30 +638,27 @@ export async function executeSessionsSend(
             sessionKey: resolvedKey,
             displayKey,
             runId,
-            expectedSessionId,
-            expectedTask: opts?.expectedTargetTask,
             sendParams,
             callGateway: communication.callGateway,
           });
           if (attempt.selfHeld && retainedSend && targetSessionEntry) {
-            return retainedSend(attempt.selfHeld, "resume", attempt.targetTask);
+            return retainedSend(attempt.selfHeld, "resume");
           }
           return attempt.result;
         }
-        const ownChild = targetSessionEntry?.spawnedBy === requesterSession.canonicalKey;
         const startParams: Parameters<typeof dispatchSessionsSendFollowup>[0] = {
           cfg,
-          admissionConfig: communication.admissionConfig,
           callGateway: communication.callGateway,
-          captureReplyAdmission: communication.captureReplyAdmission,
           runId,
-          mode,
-          callDurableGateway: communication.callDurableGateway,
+          mode: deliveryMode,
+          ...(senderCeiling ? { senderPermissionMode: senderMode } : {}),
           sendParams,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
+          currentConversationOrigin: opts.currentConversationOrigin,
           sessionKey: resolvedKey,
           sessionStoreTarget: targetSession,
-          allowActiveRunQueueDelivery: !sameSession && timeoutSeconds === 0,
+          allowActiveRunQueueDelivery:
+            !senderCeiling && !sameSession && (timeoutSeconds === 0 || ownChild),
           expectedSessionId,
           preparedTargetSessionId: targetSessionEntry?.sessionId,
           assertSendCurrent: communication.assertCurrent,
@@ -623,6 +666,9 @@ export async function executeSessionsSend(
             const fallback = await readSession(fallbackSessionKey, targetAgentId);
             return prepareSessionsSendCommunication({
               config: cfg,
+              allowApproval: opts?.retainedReplay ? false : undefined,
+              sourcePermissionPolicy: opts?.sessionPermissionPolicy,
+              sourceExecOverrides: opts?.execOverrides,
               source,
               target: {
                 agentId: fallback.agentId,
@@ -640,17 +686,27 @@ export async function executeSessionsSend(
             });
           },
         };
+        const pluginOwner = getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
         const replyContext = prepareSessionsSendReplyContext({
           requesterTarget: requesterSession,
           requesterSessionId: opts?.agentSessionId,
           callerOwnsCompletion:
-            opts?.completionOwner === "caller" || access.basis === "scoped-grant",
+            opts?.completionOwner === "caller" ||
+            access.basis === "scoped-grant" ||
+            Boolean(
+              ownChild &&
+              pluginOwner &&
+              targetSessionEntry?.pluginOwnerId === pluginOwner.pluginId &&
+              pluginOwner.requesterSessionKey === requesterSession.canonicalKey &&
+              pluginOwner.childSessionKey === resolvedKey,
+            ),
           requesterIsSubagent,
           ownedTask: communication.ownedTask,
           isIsolatedCronRequester,
           targetIsSubagent,
           targetAcpMode: targetAcpMeta?.mode,
           requesterSessionKey: requesterSession.canonicalKey,
+          sameSession,
           targetSession: targetSessionEntry,
           context: {
             callGateway: gatewayCall,
@@ -664,8 +720,10 @@ export async function executeSessionsSend(
             requesterChannel: opts?.agentChannel,
           },
         });
-        const { start, completion, registryCompletion, watchField } =
-          await dispatchSessionsSendFollowup(startParams, replyContext, {
+        const { start, completion, registryCompletion } = await dispatchSessionsSendFollowup(
+          startParams,
+          replyContext,
+          {
             message,
             ownChild,
             persistentChildAccess,
@@ -675,24 +733,25 @@ export async function executeSessionsSend(
             requesterTurnRunId: opts?.requesterTurnRunId,
             targetSession: targetSessionEntry,
             withRequesterAuthority,
-            watch: params.watch === true,
-          });
-        if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry && mode !== "steer") {
+          },
+        );
+        if (!start.ok && start.selfHeld && retainedSend && targetSessionEntry) {
           return retainedSend(start.selfHeld, "followup");
         }
+        onAdmissionComplete();
         return await finishSessionsSendReply({
           start,
           completion,
           registryCompletion,
           requesterTurnRunId: opts?.requesterTurnRunId,
-          watchField,
           replyContext,
           targetSession,
           cfg,
           requesterAgentId,
           promptedAt,
           timeoutSeconds,
-          timeoutMs,
+          deadlineAtMs: Date.now() + timeoutMs,
+          signal: opts.signal,
           targetIsSubagent,
           isIsolatedCronRequester,
         });
@@ -702,3 +761,10 @@ export async function executeSessionsSend(
     },
   });
 }
+
+const PERMISSION_MODE_LABELS = {
+  "read-only": "Read only",
+  guarded: "Guarded",
+  workspace: "Workspace",
+  full: "Full access",
+} as const;

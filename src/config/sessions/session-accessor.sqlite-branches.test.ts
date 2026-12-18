@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import * as sqliteRuntime from "../../infra/node-sqlite.js";
+import { readDatabasePathIdentitySync } from "../../infra/sqlite-worker-identity.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import * as storeWriterQueue from "../../shared/store-writer-queue.js";
 import {
@@ -30,6 +31,7 @@ import {
 } from "./session-accessor.sqlite-branch-fixtures.test-support.js";
 import {
   invalidateSessionBranchCache,
+  readCachedSessionBranchSummaries,
   type SessionBranchSummaryReadRequest,
 } from "./session-accessor.sqlite-branches.js";
 import { readSessionBranchSummariesInWorker } from "./session-accessor.sqlite-branches.worker.js";
@@ -38,6 +40,7 @@ import {
   sessionKey,
   useSessionMessageCutFixtures,
 } from "./session-accessor.sqlite-message-cut.test-support.js";
+import { rewriteTranscriptEventRowsExact } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
@@ -47,11 +50,12 @@ import {
   historicalId,
   maintenanceConfig,
 } from "./session-cold-storage.test-support.js";
+import * as transcriptIndex from "./session-transcript-index.js";
 import {
   waitForSessionTranscriptIndexReconcilesInStateDir,
   waitForSessionTranscriptProjection,
 } from "./session-transcript-reconcile.js";
-import { maintenanceLane, rotateDatabaseWorkers } from "./session-transcript-worker-resources.js";
+import { sessionStoreLane, rotateDatabaseWorkers } from "./session-transcript-worker-resources.js";
 import * as transcriptWorker from "./session-transcript-worker-runtime.js";
 import { messageEvent, timedMessageEvent } from "./transcript-message.test-support.js";
 
@@ -85,7 +89,7 @@ describe("SQLite session branches", () => {
       sessionKey: "agent:main:branch-reader-sibling",
       headline: "Sibling conversation",
     });
-    await rotateDatabaseWorkers(maintenanceLane);
+    await rotateDatabaseWorkers(sessionStoreLane);
     const scopes = [scope, sibling];
     const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
     const before = await Promise.all(scopes.map(listSessionBranches));
@@ -113,6 +117,56 @@ describe("SQLite session branches", () => {
         }),
       ],
     });
+  });
+
+  it("reuses only the unchanged branch prefix across committed rewrites", async () => {
+    const { env, scope } = await createSession();
+    const database = openOpenClawAgentDatabase({ agentId, env });
+    expectActiveBranch(await listSessionBranches(scope), "assistant-2", "second answer", 4);
+    const cached = readCachedSessionBranchSummaries(database.path, sessionKey);
+    assert(cached?.appendSafe && cached.generation && cached.maxSeq !== null);
+    const now = Date.parse("2026-07-18T01:01:00.000Z");
+    const tail = timedMessageEvent("next", "assistant-2", new Date(now).toISOString(), {
+      role: "user",
+      content: "draft",
+    });
+    await appendTranscriptMessage(scope, {
+      eventId: tail.id,
+      parentId: tail.parentId,
+      message: tail.message,
+      now,
+    });
+    const seq = cached.maxSeq + 1;
+    const rewrite = (generation: string, from: string, to: string) =>
+      rewriteTranscriptEventRowsExact(scope, {
+        expectedGeneration: generation,
+        rows: [
+          {
+            seq,
+            expectedEventJson: JSON.stringify({
+              ...tail,
+              message: { ...tail.message, content: from },
+            }),
+            event: { ...tail, message: { ...tail.message, content: to } },
+          },
+        ],
+      });
+    vi.spyOn(
+      transcriptIndex,
+      "shouldRebuildSessionTranscriptIndexSynchronously",
+    ).mockReturnValueOnce(false);
+    const first = await rewrite(cached.generation, "draft", "published");
+    assert(first && first.generation !== cached.generation);
+    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
+    expectActiveBranch(await listSessionBranches(scope), "next", "published", 5);
+    expect(reads.mock.calls[0]?.[0].previous).toMatchObject({
+      generation: first.generation,
+      maxSeq: cached.maxSeq,
+    });
+
+    const second = await rewrite(first.generation, "published", "corrected");
+    assert(second && second.generation !== first.generation);
+    expectActiveBranch(await listSessionBranches(scope), "next", "corrected", 5);
   });
 
   it("returns detached summaries to concurrent viewers", async () => {
@@ -182,16 +236,18 @@ describe("SQLite session branches", () => {
       expect.objectContaining({ code: "TRANSCRIPT_COLD" }),
     );
     const archive = readSessionColdTranscript(fixture.database(), historicalId);
+    const source = { readIdentity: readDatabasePathIdentitySync(storePath) };
     const entered = createDeferredCore();
     const release = createDeferredCore<undefined>();
     const held = coldStorage.restoreSessionColdTranscript(fixture.scope, undefined, {
       target: { ...fixture.scope, path: storePath },
       readMetadata: async (phase) => {
         if (phase === "initial") {
-          return archive;
+          return { kind: "cold-metadata", archive, source };
         }
         entered.resolve();
-        return release.promise;
+        await release.promise;
+        return { kind: "cold-metadata", archive: undefined };
       },
     });
     const controller = new AbortController();
@@ -234,7 +290,6 @@ describe("SQLite session branches", () => {
     const database = openOpenClawAgentDatabase({ agentId, env });
     expect((await listSessionBranches({ agentId, env, sessionKey })).status).toBe("ok");
 
-    // Canonical close drains readers and checkpoints WAL before copying the complete database.
     await closeOpenClawAgentDatabaseByPathAsync(database.path, agentId);
     const replacement = `${database.path}.replacement`;
     fs.copyFileSync(database.path, replacement);
@@ -458,8 +513,6 @@ describe("SQLite session branches", () => {
     const sessionId = "large-branches-source";
     const scope = { agentId, env, sessionId, sessionKey };
     await upsertSessionEntryCore(scope, { sessionId, updatedAt: Date.now() });
-    // Match replacement's resident writer so warmup and measurement use the maintenance reader.
-    // Replacement below still forces a fresh graph scan.
     openOpenClawAgentDatabase({ agentId, env });
     await expectBranchList(scope, []);
     const events: Parameters<typeof replaceTranscriptEvents>[1] = [

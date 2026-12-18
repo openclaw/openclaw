@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Normalizes package-acceptance inputs into the tarball shape consumed by Docker E2E.
 import { Buffer } from "node:buffer";
 import { spawn } from "node:child_process";
 import type { ChildProcess, SpawnOptions } from "node:child_process";
@@ -286,7 +285,15 @@ export function resolveNpmPackageCandidatePackRunner(
     env: params.env,
     execPath: params.execPath,
     existsSync: params.existsSync,
-    npmArgs: ["pack", packageSpec, "--ignore-scripts", "--json", "--pack-destination", outputDir],
+    npmArgs: [
+      "pack",
+      packageSpec,
+      "--ignore-scripts",
+      "--min-release-age-exclude=openclaw",
+      "--json",
+      "--pack-destination",
+      outputDir,
+    ],
     platform: params.platform,
   });
 }
@@ -1187,7 +1194,6 @@ function createPinnedLookup(hostname: string, addresses: string[]): LookupFuncti
       ? records.filter((record) => record.family === opts.family)
       : records;
     const usable = filtered.length > 0 ? filtered : records;
-    // Keep custom lookup delivery asynchronous so HTTPS owns immediate socket errors.
     if (opts.all) {
       process.nextTick(() => {
         cb(null, usable);

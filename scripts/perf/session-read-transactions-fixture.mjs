@@ -1,7 +1,3 @@
-/**
- * Synthetic schema-39 fixture; run with node --import ./scripts/tsx.mjs.
- * --database-only omits the unrelated 62,000-file workspace for SQL owner measurements.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -20,6 +16,7 @@ const { values } = parseArgs({
     "snapshot-bytes": { type: "string", default: "65536" },
     "workspace-only": { type: "boolean" },
     "database-only": { type: "boolean" },
+    "idempotency-keys": { type: "boolean", default: false },
   },
 });
 assert(values.root, "--root is required and must not already exist");
@@ -80,8 +77,10 @@ const started = performance.now();
 let inserted = 0;
 let payloadBytes = 0;
 try {
-  assert.equal(db.prepare("PRAGMA user_version").get().user_version, 39);
-  // Raw insertion is limited to this newly created offline synthetic fixture.
+  assert.equal(
+    db.prepare("PRAGMA user_version").get().user_version,
+    owner.OPENCLAW_AGENT_SCHEMA_VERSION,
+  );
   const node = db.prepare(`INSERT INTO session_nodes
     (session_key,current_session_id,entry_json,updated_at,entry_valid,display_name)
     VALUES(?,?,?,?,1,?)`);
@@ -97,7 +96,8 @@ try {
      message_role,navigation_last_type,navigation_valid)
     VALUES(?,?,?,?,?,?,?,?,1)`);
   const identity = db.prepare(`INSERT INTO transcript_event_identities
-    (session_id,event_id,seq,event_type,parent_id,created_at) VALUES(?,?,?,?,?,?)`);
+    (session_id,event_id,seq,event_type,parent_id,created_at,message_idempotency_key)
+    VALUES(?,?,?,?,?,?,?)`);
   const active = db.prepare(`INSERT INTO session_transcript_active_events
     (session_id,active_position,event_seq,message_position,context_eligible)
     VALUES(?,?,?,?,1)`);
@@ -125,7 +125,6 @@ try {
     }
   }, options);
   console.log(JSON.stringify({ phase: "metadata-ready", root, path: database.path, sessionCount }));
-  // Inline text models supported legacy rows; no sparse padding, fake tables, or Team data.
   const padding = Array.from({ length: 64 }, (_, index) =>
     createHash("sha256").update(`synthetic-padding-${index}`).digest("hex"),
   ).join("");
@@ -144,6 +143,7 @@ try {
         for (let seq = start; seq < Math.min(count, start + 2000); seq++) {
           const role = seq % 2 === 0 ? "assistant" : "user";
           const parentId = seq > 1 ? id(seq - 1) : null;
+          const idempotencyKey = values["idempotency-keys"] ? `result-${index}-${seq}` : null;
           const record =
             seq === 0
               ? { type: "session", version: 3, id: sessionId(index), timestamp }
@@ -156,6 +156,7 @@ try {
                     role,
                     content: `${index}:${seq}:${index === 0 ? shortBody : longBody}`,
                     timestamp: now,
+                    ...(idempotencyKey ? { idempotencyKey } : {}),
                   },
                 };
           const json = JSON.stringify(record);
@@ -171,7 +172,7 @@ try {
             record.type,
           );
           if (seq > 0) {
-            identity.run(sessionId(index), id(seq), seq, "message", parentId, now);
+            identity.run(sessionId(index), id(seq), seq, "message", parentId, now, idempotencyKey);
             active.run(sessionId(index), seq - 1, seq, seq - 1);
           }
           payloadBytes += bytes;
@@ -212,7 +213,7 @@ try {
     format: "openclaw-session-read-transactions-v1",
     root,
     databasePath: database.path,
-    schemaVersion: 39,
+    schemaVersion: owner.OPENCLAW_AGENT_SCHEMA_VERSION,
     sessionCount,
     eventCount,
     populatedSessions: sessionCount,
@@ -220,6 +221,7 @@ try {
     bodyBytes,
     targetBodyBytes,
     snapshotBytes,
+    idempotencyKeys: values["idempotency-keys"],
     payloadBytes,
     databaseBytes: statSync(database.path).size,
     elapsedMs: performance.now() - started,

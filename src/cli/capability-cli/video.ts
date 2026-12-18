@@ -1,9 +1,7 @@
 import { createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
-import path from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { extensionForMime, normalizeMimeType } from "@openclaw/media-core/mime";
 import {
   parseStrictFiniteNumber,
   parseStrictPositiveInteger,
@@ -13,9 +11,9 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { createEnumOptionParser } from "../../shared/enum-option.js";
 import { positiveDurationError } from "../../shared/positive-duration.js";
 import { registerMediaUnderstandingCommand } from "./media-understanding-command.js";
-import type { CapabilityEnvelope } from "./metadata.js";
 import { formatEnvelopeForText } from "./output.js";
 import { registerLocalProvidersCommand, runCapabilityCommand } from "./providers-command.js";
+import type { CapabilityEnvelope } from "./result-types.js";
 
 const GENERATED_VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000;
 
@@ -68,12 +66,12 @@ export function registerVideoCapabilityCommands(capability: Command): void {
           throw positiveDurationError("--duration", "s");
         }
         const timeoutMs = parseOptionalTimeoutMs(opts.timeoutMs);
-        const { getModelsCommandSecretTargetIds } = await import("../command-secret-targets.js");
+        const { getModelsCommandSecretTargetIds } = await import("../model-secret-targets.js");
         const { generateVideo } = await import("../../video-generation/runtime.js");
         const { readResponseWithLimit } = await import("../../infra/http-body.js");
         const { resolveGeneratedMediaMaxBytes } =
           await import("../../media/configured-max-bytes.js");
-        const { publishOutputFileAtomically, writeOutputAsset } =
+        const { publishOutputAssetFile, resolveOutputAssetTarget, writeOutputAsset } =
           await import("../media-output.js");
         requireProviderModelOverride(model);
         const { cfg, agentDir } = await resolveLocalCapabilityAgent({
@@ -94,8 +92,6 @@ export function registerVideoCapabilityCommands(capability: Command): void {
           watermark: opts.watermark === true ? true : undefined,
           timeoutMs,
         });
-        // An accepted interrupt owns the exit status: stop before resolving a download
-        // or publishing instead of finishing the work late.
         const signal = getAsyncWorkSignal();
         const outputs = await Promise.all(
           result.videos.map(async (video, index) => {
@@ -148,19 +144,17 @@ export function registerVideoCapabilityCommands(capability: Command): void {
                 );
                 const response = download.response;
                 if (output && response.body) {
-                  const mimeType = normalizeMimeType(video.mimeType);
-                  const ext =
-                    extensionForMime(mimeType) ||
-                    path.extname(video.fileName ?? "") ||
-                    path.extname(output);
-                  const resolvedOutput = path.resolve(output);
-                  const parsed = path.parse(resolvedOutput);
-                  const filePath =
-                    result.videos.length <= 1
-                      ? path.join(parsed.dir, `${parsed.name}${ext}`)
-                      : path.join(parsed.dir, `${parsed.name}-${String(index + 1)}${ext}`);
-                  const size = await publishOutputFileAtomically({
-                    filePath,
+                  const target = await resolveOutputAssetTarget({
+                    outputPath: output,
+                    mimeType: video.mimeType,
+                    originalFilename: video.fileName,
+                    outputIndex: index,
+                    outputCount: result.videos.length,
+                  });
+                  const size = await publishOutputAssetFile({
+                    outputPath: output,
+                    filePath: target.filePath,
+                    noClobber: target.isDerivedTarget,
                     writeTemp: async (tempPath) => {
                       await pipeline(
                         Readable.fromWeb(
@@ -177,10 +171,8 @@ export function registerVideoCapabilityCommands(capability: Command): void {
                       return writtenSize;
                     },
                   });
-                  return { path: filePath, mimeType: video.mimeType, size };
+                  return { path: target.filePath, mimeType: video.mimeType, size };
                 }
-                // Bound the in-memory download; --output streams to disk. Keep signed
-                // provider URLs out of overflow errors.
                 const videoMaxBytes = resolveGeneratedMediaMaxBytes(cfg, "video");
                 videoBuffer = await readResponseWithLimit(response, videoMaxBytes, {
                   onOverflow: ({ maxBytes }) =>
@@ -196,8 +188,6 @@ export function registerVideoCapabilityCommands(capability: Command): void {
               }
             }
 
-            // A buffered asset is written by an owner that is not signal-aware, so this
-            // only stops an interrupt from starting that write.
             signal?.throwIfAborted();
             return await writeOutputAsset({
               buffer: videoBuffer!,
@@ -207,6 +197,7 @@ export function registerVideoCapabilityCommands(capability: Command): void {
               outputIndex: index,
               outputCount: result.videos.length,
               subdir: "generated",
+              noClobberDerived: true,
             });
           }),
         );

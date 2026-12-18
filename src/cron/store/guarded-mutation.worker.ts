@@ -1,33 +1,49 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isAgentDeletionBlocked } from "../../agents/agent-lifecycle-registry.js";
 import { requestSessionEntryCurrentAdmission } from "../../config/sessions/session-entry-current-admission.worker.js";
 import { operatorApprovalPublication } from "../../gateway/operator-approval-store.publication.js";
 import { consumeOperatorApprovalAllowOnceInDatabase } from "../../gateway/operator-approval-store.transitions.worker.js";
-import { assertNoPendingLegacyExecApprovals } from "../../infra/exec-approvals-migration-gate.js";
 import { snapshotFromExecApprovalsDatabase } from "../../infra/exec-approvals-sqlite.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { assertTransactionUsable } from "../../infra/sqlite-transaction.js";
 import { deferSqliteWorkerCommitReceipt } from "../../infra/sqlite-worker-operation-admission.js";
 import { getSqliteWorkerStateContext } from "../../infra/sqlite-worker-state-context.js";
+import { withPluginStateWorkerReceipt } from "../../plugin-state/plugin-state-publication.js";
+import {
+  deletePluginStateEntry,
+  lookupPluginStateEntry,
+} from "../../plugin-state/plugin-state-store.kernel.js";
+import { updatePluginStateEntry } from "../../plugin-state/plugin-state-store.mutations.js";
+import { replacePluginStateNamespace } from "../../plugin-state/plugin-state-store.replacement.worker.js";
+import { prepareRegisterParams } from "../../plugin-state/plugin-state-store.validation.js";
 import type { OpenClawStateDatabase } from "../../state/openclaw-state-db-contract.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { CronAgentDeletionBlockedError } from "../agent-availability.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
+import {
+  CRON_QUEUED_JOB_REMOVED,
+  CRON_QUEUED_JOB_RESCHEDULED,
+} from "../execution-error-constants.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
+import { isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import { planCronJobMutation } from "./job-mutations.js";
+import { restoreLegacyTimedEnds } from "./legacy-one-shot-receipts.worker.js";
 import { updateCronRuntimeRow } from "./row-codec.js";
 import { recordSkippedCronRequestInDatabase } from "./run-history.kernel.js";
 import {
+  activateCronRunReceiptInDatabase,
   findActiveCronRunReceiptInDatabase,
   finishCronRunReceiptInDatabase,
 } from "./run-receipt-store.js";
 import { retireCronRunTriggerStateInDatabase } from "./run-receipt-trigger-state.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
 import type {
+  CronDeferredNoticeMutation,
   CronStreamMutationAdmissionFacts,
   CronRuntimeWorkerOperations,
 } from "./runtime-worker.types.js";
@@ -47,6 +63,34 @@ import type { CronAdmittedStoreTransactionHooks } from "./transaction-hooks.type
 
 type MutationInput = CronRuntimeWorkerOperations["cron.mutateJobs"]["input"];
 
+function applyDeferredNoticeMutation(
+  database: OpenClawStateDatabase,
+  input: CronDeferredNoticeMutation,
+  job: CronStoredJob,
+) {
+  const { discard, recover, ...scope } = input;
+  if (discard === "all") {
+    return replacePluginStateNamespace(database, { ...scope, entries: [] });
+  }
+  for (const key of discard) {
+    deletePluginStateEntry(database.db, { ...scope, key });
+  }
+  const notBeforeRunAtMs = job.state.nextRunAtMs;
+  if (notBeforeRunAtMs === undefined || !recover?.size) {
+    return;
+  }
+  const now = Date.now();
+  for (const key of recover) {
+    const notice = lookupPluginStateEntry(database, { ...scope, key });
+    if (!isRecord(notice) || notice.overflowForJobCreatedAtMs !== job.createdAtMs) {
+      continue;
+    }
+    const { overflowForJobCreatedAtMs: _previous, ...scheduled } = notice;
+    const entry = prepareRegisterParams(key, { ...scheduled, notBeforeRunAtMs });
+    updatePluginStateEntry(database, { ...scope, ...entry }, now, true);
+  }
+}
+
 function retireCronMutationTriggerState(
   db: EngineConnection,
   storeKey: string,
@@ -62,7 +106,6 @@ function retireCronMutationTriggerState(
   if (!job || startedAtMs === undefined) {
     return;
   }
-  // Legacy running markers have no receipt association; history retains that identity.
   const receiptId =
     job.state.runningReceiptId ??
     findCronRunRecoveryInDatabase({ database: db, jobId, storeKey, startedAt: startedAtMs })
@@ -84,6 +127,11 @@ function applyCronReceiptMutation(
   if (!mutation) {
     return;
   }
+  if (mutation.deferredNotices) {
+    const state = changes.nextById.get(mutation.jobId)?.state;
+    delete state?.unreadNoticeThroughMs;
+    delete state?.exposedNoticeThroughMs;
+  }
   if (mutation.scheduleChanged) {
     const nextJob = changes.nextById.get(mutation.jobId);
     if (!nextJob) {
@@ -91,9 +139,16 @@ function applyCronReceiptMutation(
     }
     const current = changes.previousById.get(mutation.jobId);
     if (current?.state.runningAtMs !== undefined) {
-      // Each committed edit must remain distinct when a passive editor observed an older run.
-      nextJob.state.runningScheduleChangeId = randomUUID();
-    } else {
+      const { runningReceiptId, runningScheduleChangeId } = current.state;
+      nextJob.state.runningScheduleChangeId =
+        runningReceiptId &&
+        runningScheduleChangeId === undefined &&
+        current.schedule.kind === "at" &&
+        nextJob.enabled &&
+        cronSchedulingInputsEqual({ ...current, enabled: true }, nextJob)
+          ? runningReceiptId
+          : randomUUID();
+    } else if (!isRecurringTimeSchedule(nextJob.schedule)) {
       delete nextJob.state.runningScheduleChangeId;
     }
   }
@@ -121,7 +176,6 @@ function cancelChangedQueuedRuns(
       continue;
     }
     const current = currentJobs.get(previous.id);
-    // Re-arming an already consumed exit watch leaves its accepted event intact.
     const rearmedExit =
       current &&
       previous.schedule.kind === "on-exit" &&
@@ -137,8 +191,10 @@ function cancelChangedQueuedRuns(
       jobId: previous.id,
     });
     const error = current
-      ? "cron: queued job schedule changed or was disabled"
-      : "cron: queued job was removed";
+      ? current.enabled
+        ? CRON_QUEUED_JOB_RESCHEDULED
+        : "cron: queued job schedule changed or was disabled"
+      : CRON_QUEUED_JOB_REMOVED;
     if (receipt && receipt.startedAtMs === previous.state.queuedAtMs) {
       finishCronRunReceiptInDatabase({
         database: db,
@@ -163,8 +219,14 @@ function cancelChangedQueuedRuns(
         nextRunAtMs: current?.state.nextRunAtMs,
       });
     }
-    if (current?.state.queuedAtMs === previous.state.queuedAtMs) {
-      delete current.state.queuedAtMs;
+    const cancelResume = receipt && current?.state.restartResume?.receiptId === receipt.receiptId;
+    if (current && (cancelResume || current.state.queuedAtMs === previous.state.queuedAtMs)) {
+      if (cancelResume) {
+        delete current.state.restartResume;
+      }
+      if (current.state.queuedAtMs === previous.state.queuedAtMs) {
+        delete current.state.queuedAtMs;
+      }
       updateCronRuntimeRow(db, input.storeKey, current);
     }
   }
@@ -178,8 +240,6 @@ export function mutateCronJobsInWorker(
     ? installCronSchedulerSnapshot(input.storeKey, input.snapshot.scheduler, database.path)
     : getCronSchedulerSnapshot(input.storeKey, database.path);
   const mutationSnapshot = { ...scheduler?.config, nowMs: input.snapshot.nowMs };
-  // Runtime postimages retain cleared fields as undefined; compare their persisted
-  // state without normalizing the observed definition or private authority.
   const preconditionJob = input.preconditionJob
     ? {
         ...input.preconditionJob,
@@ -208,8 +268,6 @@ export function mutateCronJobsInWorker(
           ) {
             throw new CronJobsStoreChangedError(input.storeKey);
           }
-          // Compare persisted state without rerunning the host precondition.
-          // Cloning matches its wire representation: authority payloads use null prototypes.
           if (preconditionJob) {
             const current = previous.jobs.find((job) => job.id === preconditionJob.id);
             if (
@@ -225,6 +283,10 @@ export function mutateCronJobsInWorker(
               throw new CronJobsStoreChangedError(input.storeKey);
             }
           }
+          const recoveredEnd =
+            expectedCurrent !== undefined &&
+            input.jobMutation.kind !== "remove" &&
+            restoreLegacyTimedEnds(db, input.storeKey, [expectedCurrent]);
           const plan = planCronJobMutation(previous, input.jobMutation, mutationSnapshot);
           const streamSecurity = input.streamSecurity;
           const unchangedDeclaration =
@@ -239,18 +301,18 @@ export function mutateCronJobsInWorker(
                   },
                   unchangedDeclaration,
                   ...(streamSecurity.checkExecPolicy && !unchangedDeclaration
-                    ? { execApprovals: snapshotFromExecApprovalsDatabase(db).file }
+                    ? {
+                        execApprovals: snapshotFromExecApprovalsDatabase(
+                          db,
+                          getSqliteWorkerStateContext().environment,
+                        ).file,
+                      }
                     : {}),
                 }
               : undefined;
           if (streamSecurity) {
             if (!streamFacts) {
               throw new Error("Stream mutation has no planned job");
-            }
-            if (streamSecurity.checkExecPolicy && !unchangedDeclaration) {
-              assertNoPendingLegacyExecApprovals({
-                env: getSqliteWorkerStateContext().environment,
-              });
             }
             requestSessionEntryCurrentAdmission(streamSecurity.sessionEntryCurrentSource, {
               stage: "transaction",
@@ -263,6 +325,38 @@ export function mutateCronJobsInWorker(
             hooks: {
               beforeWrite: () => {
                 applyCronReceiptMutation(db, input, changes);
+                for (const id of changes.changedIds) {
+                  const previousJob = changes.previousById.get(id);
+                  const nextJob = changes.nextById.get(id);
+                  if (
+                    !previousJob?.state.restartResume ||
+                    !nextJob?.state.restartResume ||
+                    resolveCronJobConfigRevision(previousJob) !==
+                      resolveCronJobConfigRevision({
+                        ...nextJob,
+                        name: previousJob.name,
+                        displayName: previousJob.displayName,
+                        description: previousJob.description,
+                      })
+                  ) {
+                    continue;
+                  }
+                  const receipt = findActiveCronRunReceiptInDatabase({
+                    database: db,
+                    storePath: input.storeKey,
+                    jobId: id,
+                  });
+                  if (receipt?.receiptId === previousJob.state.restartResume.receiptId) {
+                    activateCronRunReceiptInDatabase({
+                      database: db,
+                      handle: {
+                        ...receipt,
+                        configRevision: resolveCronJobConfigRevision(nextJob),
+                      },
+                      startedAtMs: receipt.startedAtMs,
+                    });
+                  }
+                }
               },
             },
           };
@@ -299,15 +393,26 @@ export function mutateCronJobsInWorker(
                 return consumption.record;
               })
             : undefined;
-          if (streamSecurity) {
-            deferSqliteWorkerCommitReceipt(
+          const approvalFacts = approval && {
+            approvalFacts: operatorApprovalPublication.bound(approval.receipt),
+            consumedStreamApproval: approval.result,
+          };
+          const notices = input.receiptMutation?.deferredNotices;
+          if (notices) {
+            const job = plan.job;
+            if (!job) {
+              throw new Error("Cron notice mutation has no target job");
+            }
+            withPluginStateWorkerReceipt(
               db,
-              {
-                approvalFacts: operatorApprovalPublication.bound(approval!.receipt),
-                consumedStreamApproval: approval?.result,
-              },
-              "commit",
+              undefined,
+              () => applyDeferredNoticeMutation(database, notices, job),
+              () => approvalFacts ?? {},
             );
+          } else if (approvalFacts) {
+            deferSqliteWorkerCommitReceipt(db, approvalFacts, "commit");
+          }
+          if (streamSecurity) {
             requestSessionEntryCurrentAdmission(streamSecurity.sessionEntryCurrentSource, {
               stage: "commit",
               facts: streamFacts,
@@ -323,7 +428,7 @@ export function mutateCronJobsInWorker(
               ),
               ...(approval?.result ? { consumedStreamApproval: approval.result } : {}),
               names: inventory.names,
-              changed: changes.changedIds.size > 0,
+              changed: changes.changedIds.size > 0 || recoveredEnd,
               notifications: plan.notifications,
               logs: plan.logs,
             },
@@ -346,7 +451,6 @@ export function mutateCronJobsInWorker(
     if (!database.db.isOpen || database.db.isTransaction) {
       throw error;
     }
-    // Typed refusal is safe only after rollback; uncertain commits retain generic failure.
     return {
       mutationRefusal: { kind: "store-changed" },
     };

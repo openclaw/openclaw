@@ -76,6 +76,9 @@ async function compactionParams(required = false) {
     ...target,
     sessionTarget,
     workspaceDir: TEST_WORKSPACE_DIR,
+    provider: "openai",
+    model: "gpt-5.6-luna",
+    skillsSnapshot: { prompt: "stored skills prompt", skills: [] },
     config: {
       agents: { defaults: { model: { primary: "openai/gpt-5.6-luna" } } },
       session: { store: storePath },
@@ -109,6 +112,7 @@ it.each([
   });
   const info = buildConfiguredAgentSystemPromptMock.mock.calls.at(-1)?.[0]?.sandboxInfo;
   expect(result.ok).toBe(true);
+  expect(resolveSandboxContextMock.mock.lastCall?.[0].skillsSnapshot?.resolvedSkills).toEqual([]);
   expect(info).toMatchObject({ enabled: true, workspaceDir: TEST_WORKSPACE_DIR });
   if (testCase.enabled) {
     expect(policyRead).toHaveBeenCalled();
@@ -165,7 +169,6 @@ it("refuses sandbox metadata publication after cancellation during machine-name 
     controller.abort(reason);
     released.resolve();
     const result = await pending;
-    // The facade's result can precede cleanup; join all work captured from this real owner.
     await owner.drain();
     expect(buildInfo).not.toHaveBeenCalled();
     expect(buildConfiguredAgentSystemPromptMock).not.toHaveBeenCalled();

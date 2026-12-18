@@ -1,20 +1,3 @@
-/**
- * Publication recovery through the actual coordinator and placement read worker.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/publication-empty-recovery-measure.ts \
- *   --state-dir "$PWD/.local/publication-probe" --pending 10000 --iterations 2000
- * Repeat with --allocations for a separate main-thread allocation pass, and with
- * --pending 0. Alternate base/candidate order. --owner selects a historical
- * github-publication-coordinator-methods.ts copied beside its original imports.
- * By default, the owner receives the proven-empty startup publication snapshot. Pending
- * workspace results are real synthetic SQLite rows, read through the normal worker.
- * Add --publications 8 to measure nonempty recovery scheduling and real SQLite reads.
- * Its injected processor only returns a synthetic result; --delay-ms 500 adds a
- * fixed external wait (use --iterations 5 --warmup 0 for delayed passes).
- * This does not measure Git/network, authority, or admission. Use --pending 0
- * for scheduling cost; 10000 pending results is a separate backlog-heavy case,
- * not a claim that a 10000-session Gateway has 10000 pending publications.
- * Fixture preparation, warmup and unchanged-state verification are outside timing.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
@@ -24,8 +7,11 @@ import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { getHeapStatistics } from "node:v8";
+import type { Worker } from "node:worker_threads";
 import type { DB as StateDatabase } from "../../src/state/openclaw-state-db.generated.js";
 import type { OpenClawStateDatabase } from "../../src/state/openclaw-state-db.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -38,6 +24,7 @@ const { values } = parseArgs({
     warmup: { type: "string", default: "20" },
     allocations: { type: "boolean", default: false },
     owner: { type: "string" },
+    runtime: { type: "boolean", default: false },
   },
 });
 assert(values["state-dir"], "--state-dir must name a fresh synthetic directory");
@@ -51,10 +38,21 @@ const publications = integer("publications", 0);
 const delayMs = integer("delay-ms", 0);
 const iterations = integer("iterations", 1);
 const warmup = integer("warmup", 0);
+if (values.runtime) {
+  assert(
+    pending === 0 && publications === 0 && delayMs === 0 && iterations === 1 && warmup === 0,
+    "--runtime requires --pending 0 --iterations 1 --warmup 0 and no publications or delay",
+  );
+}
 const stateDir = path.resolve(values["state-dir"]);
 const ownerUrl = values.owner
   ? pathToFileURL(path.resolve(values.owner))
-  : new URL("../../src/gateway/github-publication-coordinator-methods.ts", import.meta.url);
+  : new URL(
+      values.runtime
+        ? "../../src/gateway/github-publication-runtime.ts"
+        : "../../src/gateway/github-publication-coordinator-methods.ts",
+      import.meta.url,
+    );
 const ownerSourceSha256 = createHash("sha256")
   .update(await readFile(ownerUrl))
   .digest("hex");
@@ -72,14 +70,54 @@ for (const key of Object.keys(process.env)) {
 }
 Object.assign(process.env, syntheticEnv);
 
+const workers = new Set<Worker>();
+if (values.runtime) {
+  process.on("worker", (worker) => {
+    workers.add(worker);
+    worker.once("exit", () => workers.delete(worker));
+  });
+}
+const workerMemory = async () => {
+  const samples = await Promise.all(
+    [...workers].map(async (worker) => {
+      const timeout = new AbortController();
+      try {
+        return await Promise.race([
+          worker.getHeapStatistics(),
+          delay(5_000, undefined, { signal: timeout.signal }).then(() => {
+            throw new Error("Worker heap observation timed out");
+          }),
+        ]);
+      } finally {
+        timeout.abort();
+      }
+    }),
+  );
+  return {
+    count: samples.length,
+    heapUsedBytes: samples.reduce((sum, heap) => sum + heap.used_heap_size, 0),
+    allocatedBytes: samples.reduce((sum, heap) => {
+      const allocated: unknown = Reflect.get(heap, "total_allocated_bytes");
+      assert(typeof allocated === "number", "Worker allocation counters require Node 26");
+      return sum + allocated;
+    }, 0),
+  };
+};
+const mainAllocatedBytes = () => {
+  const allocated: unknown = Reflect.get(getHeapStatistics(), "total_allocated_bytes");
+  assert(typeof allocated === "number", "Exact allocation counters require Node 26");
+  return allocated;
+};
 const state = await import("../../src/state/openclaw-state-db.js");
 const inspector = new Session();
+let runtime:
+  | ReturnType<
+      typeof import("../../src/gateway/github-publication-runtime.js").createGitHubPublicationRuntime
+    >
+  | undefined;
 try {
   const { withEngineStoreAdmission } =
     await import("../../src/infra/database-engine/admission-scope.js");
-  const { createGitHubPublicationCoordinatorMethods } = (await import(
-    ownerUrl.href
-  )) as typeof import("../../src/gateway/github-publication-coordinator-methods.js");
   const { createWorkerSessionPlacementStore } =
     await import("../../src/gateway/worker-environments/placement-store.js");
   const { ensureLocal } =
@@ -136,38 +174,59 @@ try {
   let processed = 0;
   let active = 0;
   let maxActive = 0;
-  const coordinator = createGitHubPublicationCoordinatorMethods({
-    placements,
-    assertCurrent: () => context.admission.assertCurrent(),
-    requestForClaimV2: unexpected,
-    getCommittedRuntimeConfig: () => ({}),
-    signal: new AbortController().signal,
-    sameWorktree: unexpected,
-    processRow: async (row) => {
-      processed++;
-      maxActive = Math.max(maxActive, ++active);
-      if (delayMs) {
-        await delay(delayMs);
-      } else {
-        await Promise.resolve();
-      }
-      active--;
-      return {
-        requestId: row.request_id,
-        status: "published",
-        url: "https://github.com/synthetic/recovery/pull/1",
-        repository: "synthetic/recovery",
-        branch: row.branch,
-        headCommit: "a".repeat(40),
-      };
-    },
-    recordRequestingRun: unexpected,
-  });
-  const before = await readPending();
+  const createRecovery = async () => {
+    if (values.runtime) {
+      const { createGitHubPublicationRuntime } = (await import(
+        ownerUrl.href
+      )) as typeof import("../../src/gateway/github-publication-runtime.js");
+      runtime = createGitHubPublicationRuntime({
+        placements,
+        getCommittedRuntimeConfig: () => ({}),
+        loadSessionRuntime: async () => unexpected(),
+        warn: (message) => {
+          throw new Error(message);
+        },
+      });
+      await runtime.ready;
+      return runtime.reconcilePublications;
+    }
+    const { createGitHubPublicationCoordinatorMethods } = (await import(
+      ownerUrl.href
+    )) as typeof import("../../src/gateway/github-publication-coordinator-methods.js");
+    const coordinator = createGitHubPublicationCoordinatorMethods({
+      placements,
+      assertCurrent: () => context.admission.assertCurrent(),
+      requestForClaimV2: unexpected,
+      getCommittedRuntimeConfig: () => ({}),
+      signal: new AbortController().signal,
+      processRow: async (row) => {
+        processed++;
+        maxActive = Math.max(maxActive, ++active);
+        if (delayMs) {
+          await delay(delayMs);
+        } else {
+          await Promise.resolve();
+        }
+        active--;
+        return {
+          requestId: row.request_id,
+          status: "published",
+          url: "https://github.com/synthetic/recovery/pull/1",
+          repository: "synthetic/recovery",
+          branch: row.branch,
+          headCommit: "a".repeat(40),
+        };
+      },
+      recordRequestingRun: unexpected,
+    });
+    return () => coordinator.resumeSessionRequests(() => publications === 0);
+  };
+  const recover = await createRecovery();
+  const before = values.runtime ? [] : await readPending();
   assert.equal(before.length, pending);
   const run = async (count: number) => {
     for (let index = 0; index < count; index++) {
-      await coordinator.resumeSessionRequests(undefined, () => publications === 0);
+      await recover();
     }
   };
   await run(warmup);
@@ -176,16 +235,13 @@ try {
   pendingReads = 0;
   processed = 0;
   maxActive = 0;
+  const workersBefore = values.runtime ? await workerMemory() : undefined;
   const loadBefore = loadavg();
   const memoryBefore = process.memoryUsage();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
+  const allocatedBefore = values.runtime ? mainAllocatedBytes() : undefined;
   const mainBefore = process.threadCpuUsage();
   const processBefore = process.cpuUsage();
   const started = performance.now();
@@ -194,6 +250,9 @@ try {
   const mainCpu = process.threadCpuUsage(mainBefore);
   const processCpu = process.cpuUsage(processBefore);
   const memoryAfter = process.memoryUsage();
+  const exactAllocatedBytes =
+    allocatedBefore === undefined ? undefined : mainAllocatedBytes() - allocatedBefore;
+  const workersAfter = values.runtime ? await workerMemory() : undefined;
   const measuredReads = pendingReads;
   const profile = values.allocations
     ? (await inspector.post("HeapProfiler.stopSampling")).profile
@@ -204,7 +263,9 @@ try {
   assert.equal(processed, publications * iterations);
   console.log(
     JSON.stringify({
-      workload: "publication recovery scheduler; real pending-workspace read worker",
+      workload: values.runtime
+        ? "first empty runtime reconciliation; real SQLite readers and writer"
+        : "publication recovery scheduler; real pending-workspace read worker",
       ownerSourceSha256,
       pending,
       publications,
@@ -226,15 +287,18 @@ try {
       loadAfter: loadavg(),
       memoryBefore,
       memoryAfter,
+      exactAllocatedBytes,
+      workersBefore,
+      workersAfter,
     }),
   );
 } finally {
   inspector.disconnect();
+  await runtime?.close();
   await state.closeOpenClawStateDatabaseAsync();
   await rm(stateDir, { recursive: true });
 }
 
-/** Offline synthetic requests; the benchmark injects a processor with no effects. */
 async function seedPublicationRequests(database: OpenClawStateDatabase, count: number) {
   if (count === 0) {
     return;

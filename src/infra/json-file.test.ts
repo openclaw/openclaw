@@ -1,7 +1,6 @@
-// Covers JSON file load/save behavior.
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, expectTypeOf, it, vi } from "vitest";
 import { withTestDir } from "../test-helpers/temp-dir.js";
 import { loadJsonFileThroughSymlink, writeJsonTarget } from "./json-file.js";
 
@@ -50,6 +49,16 @@ describe("json-file helpers", () => {
     vi.restoreAllMocks();
   });
 
+  it("returns unknown and distinguishes false from JSON null", async () => {
+    expectTypeOf(loadJsonFileThroughSymlink).toEqualTypeOf<(pathname: string) => unknown>();
+    await withJsonPath(({ pathname }) => {
+      fs.writeFileSync(pathname, "false", "utf8");
+      expect(loadJsonFileThroughSymlink(pathname)).toBe(false);
+      fs.writeFileSync(pathname, "null", "utf8");
+      expect(loadJsonFileThroughSymlink(pathname)).toBeUndefined();
+    });
+  });
+
   it.each([
     {
       name: "missing files",
@@ -72,6 +81,25 @@ describe("json-file helpers", () => {
       setup(pathname);
       expect(loadJsonFileThroughSymlink(pathname)).toBeUndefined();
     });
+  });
+
+  it.runIf(process.platform !== "win32")("ignores links through a regular file", async () => {
+    await withJsonSymlink(({ root, linkPath }) => {
+      const target = path.join(root, "regular");
+      fs.writeFileSync(target, "regular file");
+      fs.symlinkSync(path.join(target, "credentials.json"), linkPath);
+      expect(loadJsonFileThroughSymlink(linkPath)).toBeUndefined();
+    });
+  });
+
+  it.each(["EACCES", "EISDIR", "EPERM"])("propagates path resolution errors: %s", (code) => {
+    const error = Object.assign(new Error(`synthetic ${code}`), { code });
+    vi.spyOn(fs, "realpathSync").mockImplementationOnce(() => {
+      throw error;
+    });
+    expect(() => loadJsonFileThroughSymlink("credentials.json")).toThrow(
+      expect.objectContaining({ code }),
+    );
   });
 
   it("creates parent dirs, writes a trailing newline, and loads the saved object", async () => {

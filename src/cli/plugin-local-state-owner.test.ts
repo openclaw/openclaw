@@ -3,23 +3,21 @@ import path from "node:path";
 import { Command } from "commander";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import type { MemorySearchManager } from "../../packages/memory-host-sdk/src/host/search-manager.types.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resetConfigRuntimeState } from "../config/config.js";
 import type { CallGatewayOptions } from "../gateway/call.js";
 import { runWithLocalStateMutationOwner } from "../gateway/server-methods/local-state-owner.js";
 import { memorySearchHandlers } from "../gateway/server-methods/memory-search.js";
-import type {
-  GatewayRequestHandler,
-  GatewayRequestHandlerOptions,
-} from "../gateway/server-methods/types.js";
+import type { GatewayRequestHandlerOptions } from "../gateway/server-methods/types.js";
 import {
   acquireGatewayLock,
   readLockPayloadSync,
   resolveGatewayLockPaths,
   type GatewayLockHandle,
 } from "../infra/gateway-lock.js";
-import type { MemoryCliSearchOutcome, MemorySearchManager } from "../memory-host-sdk/host/types.js";
+import type { MemoryCliSearchOutcome } from "../memory-host-sdk/host/types.js";
 import { runWithLocalStateOwner } from "../plugin-sdk/cli-state-owner.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import { createPluginRuntimeMock } from "../plugin-sdk/test-helpers/plugin-runtime-mock.js";
@@ -49,7 +47,6 @@ const fixture = vi.hoisted(() => ({
 vi.mock("../plugins/memory-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../plugins/memory-runtime.js")>()),
   getActiveMemorySearchManagerCore: fixture.memoryManager,
-  // The injected Memory Core manager uses the legacy manager contract.
   isActiveMemoryProviderNative: () => false,
 }));
 
@@ -62,7 +59,6 @@ vi.mock("../infra/gateway-state-owner.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../infra/gateway-state-owner.js")>();
   return {
     ...actual,
-    // Model the external CLI's absent process-local owner; retain real lock discovery.
     captureGatewayStateOwner: (...args: Parameters<typeof actual.captureGatewayStateOwner>) =>
       fixture.external ? undefined : actual.captureGatewayStateOwner(...args),
   };
@@ -75,8 +71,6 @@ const { createMemoryRuntime: createCliMemoryRuntime } = await vi.importActual<{
 }>("../../extensions/memory-core/runtime-api.js");
 const searchForCli = createCliMemoryRuntime({}).searchForCli;
 
-// Synthetic command families retain the caller shapes.
-// Admission, physical custody, transport dispatch, and response revocation stay real.
 function registerSyntheticPlugin(api: OpenClawPluginApi) {
   const registerOwnedMethod = (
     method: string,
@@ -240,9 +234,8 @@ let root: string;
 let owner: GatewayLockHandle | null = null;
 let ownerId: string | undefined;
 let registrar: OpenClawPluginCliRegistrar;
-const methods = new Map<string, GatewayRequestHandler>();
+const methods = new Map<string, Parameters<OpenClawPluginApi["registerGatewayMethod"]>[1]>();
 const gatewayConfig = {
-  plugins: { entries: { "memory-core": { config: { dreaming: { enabled: false } } } } },
   agents: { entries: { main: {} } },
   channels: { matrix: { accounts: { ops: { homeserver: "https://gateway.example.org" } } } },
 };
@@ -368,9 +361,10 @@ async function runCli(args: string[]) {
   await program.parseAsync(args, { from: "user" });
 }
 
-async function occupyState() {
+async function occupyState(role: "gateway" | "agent-embedded" = "gateway") {
   owner = await acquireGatewayLock({
     env: process.env,
+    role,
     port: 18789,
     allowInTests: true,
     timeoutMs: 0,
@@ -385,6 +379,14 @@ describe("synthetic plugin commands respect the local state owner", () => {
   it("refuses offline memory access while the Gateway owns state", async () => {
     await occupyState();
     await expect(runCli(["memory", "status"])).rejects.toThrow("exclusive offline state ownership");
+    expect(fixture.memory).not.toHaveBeenCalled();
+  });
+
+  it("identifies the local command holding state instead of pointing to a Gateway", async () => {
+    await occupyState("agent-embedded");
+    const result = runCli(["memory", "status"]);
+    await expect(result).rejects.toThrow(`local OpenClaw command (PID ${process.pid})`);
+    await expect(result).rejects.not.toThrow(/gateway/i);
     expect(fixture.memory).not.toHaveBeenCalled();
   });
 

@@ -1,4 +1,3 @@
-// Memory Core tests cover generic embedding provider.integration plugin behavior.
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { text as readText } from "node:stream/consumers";
@@ -167,6 +166,28 @@ afterEach(async () => {
 });
 
 describe("memory-core generic embedding provider contract", () => {
+  it.each([
+    ["box/org/embed", "org/embed"],
+    ["openai-compatible/org/embed", "org/embed"],
+    ["org/embed", "org/embed"],
+    ["box/box/embed", "box/embed"],
+  ])("predicts the wire model for %s before opening the index", async (model, expected) => {
+    const { baseUrl, requests } = await startEmbeddingServer();
+    const options = createMemoryEmbeddingOptions({ baseUrl, provider: "box", model });
+    options.config.models = {
+      providers: { box: { api: "openai-completions", baseUrl, models: [] } },
+    };
+    const cold = resolveEmbeddingProviderIndexIdentity(options);
+    expect(requests).toHaveLength(0);
+    const { provider, runtime } = await createEmbeddingProvider(options);
+    await provider?.embedBatch(["document"], { inputType: "document" });
+    expect(requests[0]?.body.model).toBe(expected);
+    expect(provider?.model).toBe(expected);
+    expect(runtime?.cacheKeyData).toMatchObject({ provider: "box", baseUrl, model: expected });
+    expect(cold?.provider).toEqual({ id: "openai-compatible", model: expected });
+    expect(cold?.cacheKeyData).toBeUndefined();
+  });
+
   it("uses the core OpenAI-compatible provider through the generic registry", async () => {
     const server = await startEmbeddingServer();
 
@@ -268,7 +289,6 @@ describe("memory-core generic embedding provider contract", () => {
   });
 });
 
-// Keep batching, splitting, retry classification, and timeout ownership real.
 function createMemoryEmbeddingOwner(generation: MemorySemanticProviderGeneration) {
   return Object.assign(Object.create(MemoryManagerEmbeddingOps.prototype), {
     provider: generation.provider,
@@ -277,7 +297,7 @@ function createMemoryEmbeddingOwner(generation: MemorySemanticProviderGeneration
     syncProviderGeneration: generation,
     cache: { enabled: false },
     settings: { sync: {} },
-    markLocalEmbeddingProviderDegraded: () => {},
+    markEmbeddingProviderFailure: () => {},
   }) as {
     settings: {
       sync: object;
@@ -325,8 +345,6 @@ async function createMemoryEmbeddingOwnerForServer(
   };
 }
 
-// Unique text lengths make each vector identify its own input, because the
-// fixture server answers with `[text.length, indexWithinRequest + 0.5, 3]`.
 function distinctCandidates(
   count: number,
 ): Array<MemoryIndexWorkItem & { chunk: IndexedMemoryChunk }> {
@@ -433,6 +451,24 @@ describe("memory-core embedding batch recovery over real transport", () => {
       requests: [16, 16, 1],
     },
     { model: "Embedding-V1", limit: 16, requests: [16, 16, 1] },
+    {
+      model: "qianfan/qianfan/bge-large-en",
+      resolvedModel: "qianfan/bge-large-en",
+      limit: 33,
+      requests: [33],
+    },
+    {
+      model: "openai-compatible/qianfan/embedding-v1",
+      resolvedModel: "qianfan/embedding-v1",
+      limit: 33,
+      requests: [33],
+    },
+    {
+      model: "openai-compatible/embedding-v1",
+      resolvedModel: "embedding-v1",
+      limit: 16,
+      requests: [16, 16, 1],
+    },
     { model: "custom-embedding-model", limit: 33, requests: [33] },
   ])(
     "indexes 33 inputs using Qianfan's documented cap for $model",
@@ -465,9 +501,13 @@ describe("memory-core embedding batch recovery over real transport", () => {
       const embeddings = await owner.embedChunksInBatches(distinctCandidates(33), generation, 8000);
       expect(generation.provider.id).toBe("qianfan");
       expect(generation.runtime?.id).toBe("qianfan");
+      const expected = resolvedModel ?? model;
+      expect(generation.provider.model).toBe(expected);
+      expect(generation.runtime?.cacheKeyData).toMatchObject({ model: expected });
+      expect(server.requests.map((r) => r.body.model)).toEqual(requests.map(() => expected));
       expect(resolveEmbeddingProviderIndexIdentity(options)?.provider).toEqual({
         id: "qianfan",
-        model: resolvedModel ?? model,
+        model: expected,
       });
 
       expect(server.requests.map((request) => (request.body.input as unknown[]).length)).toEqual(
@@ -625,7 +665,6 @@ describe("memory-core embedding batch recovery over real transport", () => {
   });
 
   it("does not retry or split when the endpoint ignores requested dimensions", async () => {
-    // The fixture server always answers with three dimensions.
     const server = await startEmbeddingServer();
     const { owner, generation } = await createMemoryEmbeddingOwnerForServer(server.baseUrl, {
       outputDimensionality: 2,

@@ -5,7 +5,7 @@ import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { DESKTOP_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
 import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
-import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
+import { openChatPanels, selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
@@ -85,7 +85,6 @@ async function expectDesktopObservationCountStable(
   count: number,
 ) {
   expect(await gateway.getRequests("desktop.observe")).toHaveLength(count);
-  // Observe every 50 ms across the full negative window, including due browser timers.
   for (let elapsed = 0; elapsed < 500; elapsed += 50) {
     await page.clock.runFor(50);
     expect(await gateway.getRequests("desktop.observe")).toHaveLength(count);
@@ -181,7 +180,6 @@ suite.define(() => {
         const desktopBox = await pane(page).locator(".desktop-surface").boundingBox();
         expect(desktopBox!.width).toBeLessThanOrEqual(width);
         if (width === 390) {
-          // Mobile discovery opens the panel dock while retaining Chat above it.
           expect(chatBox!.height).toBeGreaterThan(100);
           await pane(page).locator('.chat-mobile-host[data-mode="dock"]').waitFor();
           expect(desktopBox!.width).toBeGreaterThan(width - 32);
@@ -264,7 +262,6 @@ suite.define(() => {
           expect(
             await pane(page).locator(".agent-chat__composer-combobox textarea").isVisible(),
           ).toBe(true);
-          // Retirement is not a user dismissal: a confirmed recovered resource may reappear.
           await gateway.setMethodResponse("environments.status", environment);
           await gateway.emitGatewayEvent("node.runnerInventory.changed", {
             nodeId: "worker-desktop",
@@ -294,6 +291,35 @@ suite.define(() => {
           await expectDesktopObservationCountStable(page, gateway, 0);
           expect(await desktopTab(page).count()).toBe(0);
           expect(await gateway.getRequests("desktop.observe")).toHaveLength(0);
+
+          const attached = { ...environment, id: "chat-preview" };
+          await gateway.setMethodResponse("environments.session.status", {
+            cases: [
+              {
+                match: { sessionKey: key },
+                response: {
+                  attachment: { sessionId: row.sessionId },
+                  closed: false,
+                  environment: attached,
+                },
+              },
+            ],
+          });
+          await gateway.setMethodResponse("environments.status", {
+            id: "gateway",
+            type: "local",
+            status: "available",
+            desktop: true,
+          });
+          await openChatSidePanelType(page, "Desktop");
+          const manual = await gateway.waitForRequest("desktop.observe");
+          expect(manual.params).toEqual({
+            source: { kind: "environment", environmentId: attached.id },
+            control: false,
+          });
+          await installScriptedRfbServer(page);
+          await gateway.resolveDeferred("desktop.observe");
+          await pane(page).locator(".desktop-surface canvas").waitFor();
           return;
         } else {
           await selectChatLayoutAction(pane(page), /^(Side panel|Minimize side panel)$/);
@@ -302,7 +328,6 @@ suite.define(() => {
             nodeId: "worker-desktop",
           });
           expect(await desktopTab(page).isVisible()).toBe(false);
-          // Closing the sheet is temporary; closing its Desktop tab dismisses discovery.
           await selectChatLayoutAction(pane(page), "Side panel");
           await desktopTab(page).waitFor();
           await pane(page).getByRole("button", { name: "Close Desktop", exact: true }).click();
@@ -446,7 +471,7 @@ suite.define(() => {
   );
 
   it.each([390, 1280])(
-    "keeps browser results inline until explicitly opened at width %s",
+    "keeps the browser closed until its panel is explicitly opened at width %s",
     async (width) => {
       await suite.withPage(
         { serviceWorkers: "block", viewport: { width, height: 900 } },
@@ -531,28 +556,18 @@ suite.define(() => {
           });
           await page.goto(`${suite.server.baseUrl}chat/main/resource-demo`);
           await ready(page);
-          const card = pane(page).locator("openclaw-browser-tab-card");
-          await card.locator(".shot img").waitFor({ state: "attached" });
           const panel = pane(page).locator("openclaw-browser-panel[embedded]");
-          if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
-            const shown = (await panel.isVisible()) ? panel.locator(".bp-shot") : card;
-            const initial = await takeControlUiScreenshotFrame(page, pane(page), [shown], {
-              animations: "disabled",
-            });
-            await writeFile(
-              path.join(suite.artifactDir, `browser-inline-${width}.png`),
-              initial.png,
-            );
-          }
+          expect(await pane(page).locator("openclaw-browser-tab-card").count()).toBe(0);
           expect(await panel.count()).toBe(0);
+          expect(await gateway.getRequests("browser.request")).toHaveLength(0);
           expect(
             await pane(page).locator(".agent-chat__composer-combobox textarea").isVisible(),
           ).toBe(true);
           await page.reload();
           await ready(page);
-          await card.locator(".shot img").waitFor();
+          expect(await pane(page).locator("openclaw-browser-tab-card").count()).toBe(0);
           expect(await panel.count()).toBe(0);
-          await card.getByRole("button", { name: "Open", exact: true }).click();
+          await openChatSidePanelType(pane(page), "Browser");
           await panel.locator(".bp-shot").waitFor();
           expect(await panel.count()).toBe(1);
           const reads = await gateway.getRequests("browser.request", { path: "/tabs" });
@@ -564,7 +579,6 @@ suite.define(() => {
               query: { profile: "session-profile" },
             });
           }
-          // Explicit preview opening may focus that exact tab, but must not start a browser or create tabs.
           const browserRequests = await gateway.getRequests("browser.request");
           expect(
             browserRequests.some((request) =>
@@ -574,7 +588,8 @@ suite.define(() => {
           await page.reload();
           await ready(page);
           if (width === 390) {
-            await openChatSidePanelType(page, "Browser");
+            await pane(page).locator(".agent-chat__header--mobile").waitFor();
+            await openChatPanels(pane(page), "mobile");
           }
           await pane(page).locator("openclaw-browser-panel[embedded] .bp").waitFor();
           await pane(page).locator("openclaw-browser-panel .bp-shot").waitFor();

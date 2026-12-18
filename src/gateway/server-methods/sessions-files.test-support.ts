@@ -16,6 +16,7 @@ import type {
 type SessionFilesOperation =
   | "list"
   | "get"
+  | "stat"
   | "download"
   | "assets"
   | "preview"
@@ -40,7 +41,10 @@ export function createSessionFilesHandlerInvoker(handlers: GatewayRequestHandler
     options: Partial<
       Pick<
         GatewayRequestHandlerOptions,
-        "client" | "withSessionTurnAuthority" | "sessionMutationAuthorization"
+        | "client"
+        | "withSessionTurnAuthority"
+        | "sessionMutationAuthorization"
+        | "sessionMutationCommitGuard"
       >
     > = {},
   ) => {

@@ -1,4 +1,3 @@
-// Runs post-plugin convergence checks without retaining pre-update plugin modules.
 import os from "node:os";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -73,7 +72,10 @@ import {
   runUpdateDoctorProcess,
   withUpdateDoctorChild,
 } from "./update-command-doctor-child.js";
-import type { PluginUpdateWarning } from "./update-command-plugins-internals.js";
+import {
+  createOwedPluginStepWarning,
+  type PluginUpdateWarning,
+} from "./update-command-plugins-internals.js";
 import type { PostCorePluginUpdateResult } from "./update-command-plugins.js";
 import { validatePostPluginConfigInFreshProcess } from "./update-command-post-plugin-config-check.js";
 import { applyPostPluginUpdateReadiness } from "./update-command-post-plugin-readiness.js";
@@ -88,7 +90,10 @@ import {
   stripGatewayServiceMarkerEnv,
   withUpdateEnv,
 } from "./update-command-service-env.js";
-import { captureUpdateFinalizationDoctorOutput } from "./update-finalization-output.js";
+import {
+  captureUpdateFinalizationDoctorOutput,
+  markUpdateFinalizationDoctorOutputRelayed,
+} from "./update-finalization-output.js";
 
 export async function withPrePluginUpdateDoctorEnv<T>(run: () => Promise<T>): Promise<T> {
   return await withUpdateEnv(
@@ -102,12 +107,14 @@ export async function withPrePluginUpdateDoctorEnv<T>(run: () => Promise<T>): Pr
   );
 }
 
+const servesOlderUpdater = () =>
+  Reflect.get(globalThis, Symbol.for("openclaw.updateCompat.olderUpdater")) === true;
+
 export async function runUpdateFinalizationDoctorInFreshProcess(params: {
   phase: "pre-plugin" | "post-plugin";
   root: string;
   runId?: string;
   opts?: UpdateCommandOptions;
-  /** Only local candidate code may supply its known native Doctor contract. */
   doctorCapabilities?: { doctorConfigWrites: true; doctorRetirementOnly: true };
   retirementOnly?: true;
   databaseBackup?: UpdateDatabaseBackup;
@@ -121,7 +128,6 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
   entryPath?: string;
   onWarnings?: (warnings: string[]) => void;
   assertCurrent?: () => void;
-  /** Propagate a refused child authority to the finalization owner without retrying it. */
   onAuthorityRefused?: () => void;
 }): Promise<PluginUpdateWarning | void> {
   const requestedTimeoutMs = parseUpdateTimeoutMs(params.opts?.timeout) ?? params.timeoutMs;
@@ -162,7 +168,11 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
   let result: { stdout?: unknown; stderr?: unknown } | undefined;
   let warning: PluginUpdateWarning | undefined;
   let failure: { error: unknown } | undefined;
-  const sectionTiming = createUpdateDoctorSectionTiming(process.env, createUpdateDoctorProgress());
+  const sectionTiming = createUpdateDoctorSectionTiming(
+    process.env,
+    createUpdateDoctorProgress(),
+    params.doctorCapabilities !== undefined,
+  );
   let doctorStep: UpdateStepResult | undefined;
   let doctorStartedAt: number | undefined;
   assertCurrent();
@@ -177,8 +187,6 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
       env: {
         [UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]: doctorResultPath,
         ...((runId ?? params.runId) ? { [UPDATE_RUN_ID_ENV]: runId ?? params.runId } : {}),
-        // The outer updater owns service refresh and activation after every
-        // migration finishes; a fresh Doctor must not resume its parked service.
         ...buildUpdateDoctorEnv({
           allowGatewayServiceRepair: false,
           allowGatewayActivation: false,
@@ -222,13 +230,12 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
         )))
       : undefined;
     const doctorConfigWrites = doctorCapabilities?.doctorConfigWrites;
-    // The capability check above stays untraced; only the Doctor reports its sections.
     const doctorOptions: CommandOptions = {
       ...commandOptions,
       env: { ...commandOptions.env, ...sectionTiming.env },
     };
     let doctorArgv: string[];
-    if (doctorConfigWrites && executorFence && runId) {
+    if (doctorConfigWrites && executorFence && runId && !servesOlderUpdater()) {
       doctorArgv = [...workerCommand, "--doctor"];
     } else {
       if (
@@ -264,7 +271,7 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
       exitCode: null,
     };
     let child: Awaited<ReturnType<typeof runUpdateDoctorProcess>>;
-    if (doctorConfigWrites && executorFence && runId) {
+    if (doctorConfigWrites && executorFence && runId && !servesOlderUpdater()) {
       const snapshot = await readUpdateConfigSnapshot(resolveConfigPath());
       assertCurrent();
       if (params.databaseBackup) {
@@ -312,8 +319,6 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
           sectionTiming.wrap(runCommand)(doctorArgv, { ...doctorOptions, timeoutMs: remaining() }),
       );
     } else {
-      // A valid legacy target contract retains its shipped CLI Doctor. This is
-      // capability selection, never recovery from missing or refused authority.
       child = await sectionTiming.wrap((argv, options) =>
         runUpdateDoctorProcess(
           {
@@ -379,8 +384,6 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
             : {}),
         };
       }
-      // The existing result channel identifies a settled deferred repair. Plugin
-      // convergence still owns that repair; other exits retain their failure.
       const deferred =
         isRecord(error) &&
         error.exitCode === UPDATE_POST_INSTALL_DOCTOR_ADVISORY_EXIT_CODE &&
@@ -424,8 +427,6 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
           if (typeof output !== "string" || !output.trim()) {
             return [];
           }
-          // Execa's message starts with full argv. Keep both actual diagnostics before
-          // the bounded update handoff, without cutting a credential before redaction.
           const redacted = redactSupportString(output, redaction, {
             maxLength: Number.MAX_SAFE_INTEGER,
           });
@@ -451,8 +452,6 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
             failureFacts,
           });
         }
-        // Explicit writer/migration refusals and unsettled writers retain their safety decision.
-        // An execution failure alone does not establish that installed state is unsafe.
         if (
           params.phase === "post-plugin" &&
           !(isRecord(error) && error.isCanceled === true) &&
@@ -460,7 +459,7 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
         ) {
           warning = {
             reason: "doctor-advisory",
-            message: `Post-update plugin Doctor did not complete${exitCode == null ? "" : ` (exit ${exitCode})`}: ${message}`,
+            message: `Post-update plugin Doctor did not complete${exitCode == null ? "" : ` (exit ${exitCode})`}. Run \`openclaw update repair\` to retry post-update plugin repair.\n${message}`,
             guidance: ["Run `openclaw update repair` to retry post-update plugin repair."],
           };
           if (doctorStep) {
@@ -493,7 +492,6 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
           : refusal,
       };
     }
-    // Install the child's postimage before completion callbacks persist parent ledger writes.
     const databaseReceipt = params.databaseBackup
       ? recordUpdateDatabaseWrites(params.databaseBackup, doctorResult?.databaseWrites, {
           name: `${params.phase} doctor`,
@@ -502,7 +500,6 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
     if (processSettlement) {
       params.onDoctorStep?.(processSettlement);
     }
-    // Missing reports must replace earlier selector facts, including from older Doctors.
     if (doctorStep) {
       sectionTiming.annotate(doctorStep);
       doctorStep.deferredInspectionCheckIds = doctorResult?.deferredInspectionCheckIds ?? null;
@@ -514,13 +511,13 @@ export async function runUpdateFinalizationDoctorInFreshProcess(params: {
     if (doctorResult?.warnings?.length) {
       params.onWarnings?.(doctorResult.warnings);
     }
-    // Clack writes directly to the child's stdout. Preserve diagnostics on either
-    // exit path without letting them share the parent's JSON result stream.
     if (typeof result?.stdout === "string" && result.stdout.trim()) {
       defaultRuntime[params.json ? "error" : "log"](result.stdout.trimEnd());
+      markUpdateFinalizationDoctorOutputRelayed("stdout");
     }
     if (typeof result?.stderr === "string" && result.stderr.trim()) {
       defaultRuntime.error(result.stderr.trimEnd());
+      markUpdateFinalizationDoctorOutputRelayed("stderr");
     }
   } catch (error) {
     failure = {
@@ -549,7 +546,6 @@ export async function completePostCorePluginUpdate(
   pluginUpdate: PostCorePluginUpdateResult;
   configSnapshot: ConfigFileSnapshot;
 }> {
-  // Preserve the first refused assertion; Doctor error handling cannot retry it.
   let authorityFailed = false;
   const assertCurrent = () => {
     try {
@@ -564,6 +560,7 @@ export async function completePostCorePluginUpdate(
   let entryPath: string | undefined;
   let freshConfigValidation: PostPluginConfigValidation | undefined;
   let includeOptionalInspections = false;
+  let doctorStarted = false;
   if (pluginUpdate.status !== "error") {
     try {
       entryPath = await resolveGatewayInstallEntrypoint(params.root);
@@ -581,6 +578,7 @@ export async function completePostCorePluginUpdate(
       assertCurrent();
       if (freshDoctorRequired) {
         await params.beforeDoctor?.();
+        doctorStarted = true;
         let inspectionCheckIds: string[] | null | undefined;
         const warning = await runUpdateFinalizationDoctorInFreshProcess({
           ...params,
@@ -598,7 +596,6 @@ export async function completePostCorePluginUpdate(
           entryPath,
           phase: "post-plugin",
         });
-        // A child without usable selectors cannot leave diagnostics for after ready.
         includeOptionalInspections =
           isUpdateDoctorInspectionReportMode(process.env) &&
           !UpdateDoctorDeferredInspectionCheckIdsSchema.safeParse(inspectionCheckIds).success;
@@ -621,7 +618,6 @@ export async function completePostCorePluginUpdate(
               ...pending.map((migration) => ({
                 pluginId: migration.pluginId,
                 reason: "doctor-advisory",
-                // This is the final outcome, so do not tell operators to wait for this update.
                 message: formatDeferredPluginMigration(migration, {}),
                 guidance: [
                   `Run "${migration.command}" to finish the plugin data/settings upgrade.`,
@@ -641,31 +637,31 @@ export async function completePostCorePluginUpdate(
       ) {
         throw err;
       }
-      // Lost updater authority must not become an advisory that starts more children.
       assertCurrent();
       const failedUpdate = params.pluginUpdate;
       const reason = String(err);
       const failureFacts = collectUpdateDoctorFailureFacts(err);
+      const owed = doctorStarted && failureFacts.length === 0;
       pluginUpdate = {
         ...failedUpdate,
-        status: "error",
-        reason: POST_PLUGIN_DOCTOR_EXECUTION_FAILED_REASON,
+        status: owed ? "warning" : "error",
+        ...(owed ? {} : { reason: POST_PLUGIN_DOCTOR_EXECUTION_FAILED_REASON }),
         ...(failureFacts.length ? { failureFacts } : {}),
         warnings: [
           ...(failedUpdate.warnings ?? []),
-          {
-            reason,
-            message: `Post-update plugin Doctor did not complete: ${reason}`,
-            guidance: ["Run `openclaw update repair` to retry post-update plugin repair."],
-          },
+          owed
+            ? createOwedPluginStepWarning("post-plugin-doctor", err)
+            : {
+                reason,
+                message: `Post-update plugin Doctor did not complete: ${reason}`,
+                guidance: ["Run `openclaw update repair` to retry post-update plugin repair."],
+              },
         ],
       };
     }
   }
 
   assertCurrent();
-  // The target owns state writes and its version stamp. Read context without
-  // migrating target stores or warning about this parent's expected version skew.
   const configSnapshot = await withUpdateEnv({ OPENCLAW_UPDATE_IN_PROGRESS: "0" }, () =>
     readConfigFileSnapshot({ observe: false, suppressFutureVersionWarning: true }),
   );
@@ -673,7 +669,6 @@ export async function completePostCorePluginUpdate(
   if (entryPath) {
     let checkTimeoutMs = params.timeoutMs;
     if (checkTimeoutMs === undefined) {
-      // Doctor can grow shared and agent stores. Measure once after its writes settle.
       const env = { ...process.env };
       const databases = await collectStateDatabasePaths(
         { stateDir: resolveStateDir(env), config: configSnapshot.sourceConfig, env },
@@ -689,8 +684,6 @@ export async function completePostCorePluginUpdate(
       );
     }
     assertCurrent();
-    // No authored file is a valid unconfigured install, not an invalid config.
-    // Existing files still need the target schema; every install needs readiness.
     freshConfigValidation =
       !configSnapshot.exists && configSnapshot.valid
         ? { status: "valid" }
@@ -712,8 +705,6 @@ export async function completePostCorePluginUpdate(
     }
   }
   assertCurrent();
-  // Strict validity belongs to the target runtime even when no plugin changed.
-  // The parent may retain the previous schema; its snapshot is best-effort context.
   if (freshConfigValidation) {
     pluginUpdate = applyPostPluginConfigValidation(pluginUpdate, freshConfigValidation);
   }

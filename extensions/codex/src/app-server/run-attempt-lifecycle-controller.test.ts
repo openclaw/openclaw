@@ -67,7 +67,6 @@ describe("Codex terminal dynamic-tool release", () => {
     async (receipt) => {
       await using h = createTerminalReleaseHarness();
       const delivery = h.steeringQueue.queue("Answer the second question", { debounceMs: 0 });
-      // Observe the outcome immediately so a base cancellation is not an unhandled rejection.
       const outcome = delivery.then(
         () => "consumed",
         (error: unknown) => error,
@@ -91,7 +90,6 @@ describe("Codex terminal dynamic-tool release", () => {
         expect(h.steeringQueue.confirmConsumed(clientId)).toBe(true);
       }
       await expect(outcome).resolves.toBe("consumed");
-      // Repeated idle notifications must not revive the first answer's terminal candidate.
       h.controller.scheduleTerminalDynamicToolReleaseCheck();
       await yieldImmediate();
       expect(h.state.completed).toBe(false);
@@ -119,6 +117,7 @@ describe("Codex terminal dynamic-tool release", () => {
     const resources = {
       prompt: {
         context: {
+          attemptTools: { toolState: { yieldDetected: true } },
           runtime: {
             connection: {
               params: { timeoutMs: 60_000 },
@@ -179,10 +178,7 @@ describe("Codex terminal dynamic-tool release", () => {
 
   it("completes a successful yield before native interrupt completion", async () => {
     const harness = createTerminalReleaseHarness();
-    // The RPC receives a remaining budget; keep this exact-value assertion on one clock tick.
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
-    // The deadline now reads performance.now(); alias it to the mocked wall clock so
-    // the exact-value timeoutMs assertion stays on a single tick.
     const monotonic = vi.spyOn(performance, "now").mockReturnValue(1_000);
     try {
       harness.controller.recordDynamicToolResult(terminalYieldResult(true));
@@ -228,8 +224,6 @@ describe("Codex terminal dynamic-tool release", () => {
         await vi.runOnlyPendingTimersAsync();
         expect(harness.request).not.toHaveBeenCalled();
         expect(harness.state.completed).toBe(false);
-        // Native activity delays interruption, but the accepted terminal response
-        // already fenced steering once its own response and siblings settled.
         expect(harness.sealAdmission).toHaveBeenCalledTimes(pending === "native-item" ? 1 : 0);
         expect(harness.cancel).not.toHaveBeenCalled();
 
@@ -283,6 +277,35 @@ describe("Codex terminal dynamic-tool release", () => {
     },
   );
 
+  it.each(["yield", "read"] as const)(
+    "ends an accepted yield after a sibling read when %s finishes first",
+    async (first) => {
+      await using harness = createTerminalReleaseHarness({ yieldDetected: true });
+      const results = {
+        yield: terminalYieldResult(true),
+        read: dynamicToolResult("read", { success: true }),
+      };
+      await harness.observeResponse([results.yield.call.callId, results.read.call.callId]);
+      for (const result of Object.values(results)) {
+        harness.pendingOpenClawDynamicToolCompletionIds.add(result.call.callId);
+      }
+      for (const name of [first, first === "yield" ? "read" : "yield"] as const) {
+        const result = results[name];
+        harness.pendingOpenClawDynamicToolCompletionIds.delete(result.call.callId);
+        harness.controller.recordDynamicToolResult(result);
+        harness.controller.scheduleTerminalDynamicToolReleaseCheck();
+        await yieldImmediate();
+        expect(harness.state.completed).toBe(name !== first);
+      }
+      expect(harness.request).toHaveBeenCalledWith(
+        "turn/interrupt",
+        { threadId: "thread-1", turnId: "turn-1" },
+        expect.anything(),
+      );
+      expect(harness.request).toHaveBeenCalledOnce();
+    },
+  );
+
   it("keeps steering open when the yield result fails", async () => {
     const harness = createTerminalReleaseHarness();
 
@@ -306,9 +329,6 @@ const authored = (callId: string) =>
     toolAuthoredSourceReply: finalReply(callId),
   });
 
-// One Codex model step ran a capable tool and an ordinary tool together. Each result
-// settles the way the server-request handler settles it: the call leaves the pending
-// set, the result is classified, and a release check runs once the request ends.
 async function settleBatch(
   order: Array<"reply" | "note">,
   reply: { toolAuthored: boolean; siblingSuccess?: boolean; siblingAsync?: boolean },
@@ -379,8 +399,6 @@ describe("Codex batch release after a tool-authored final reply", () => {
       expect(harness.state.completed).toBe(false);
       expect(harness.request).not.toHaveBeenCalled();
       expect(harness.sourceReplies).toEqual([]);
-      // The nonterminal batch has now settled. A later model step may finish
-      // normally; native work in an earlier batch is not a turn-wide veto.
       try {
         await harness.observeResponse(["later"]);
         harness.controller.recordDynamicToolResult(
@@ -608,12 +626,10 @@ describe("Codex authored model response boundary", () => {
       expect(h.state.completed).toBe(false);
       expect(h.cancel).not.toHaveBeenCalled();
       if (close === "after") {
-        // No candidate or raw sibling was known at the preceding idle gap.
         await h.notifyRawItem(replyCall);
         await h.finishResponse();
         await yieldImmediate();
       }
-      // The closed inventory, not request counters, owns this delayed call.
       expectUnreleased(h);
       h.pendingOpenClawDynamicToolCompletionIds.add("reply");
       h.controller.scheduleTerminalDynamicToolReleaseCheck();
@@ -744,8 +760,6 @@ describe("Codex authored model response boundary", () => {
     h.controller.recordDynamicToolResult(authored("reply"));
     await yieldImmediate();
     expect(h.state.completed).toBe(false);
-    // Receipt authority admits this closed response without waiting for its UI
-    // projection. Moving admission to reportExecutionNotification loses it.
     h.receive({
       method: "rawResponse/completed",
       params: { ...scope, responseId: "receipt-only" },

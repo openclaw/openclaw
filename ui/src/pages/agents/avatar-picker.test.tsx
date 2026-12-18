@@ -1,6 +1,10 @@
+import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/browser";
 import { flush } from "solid-js";
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import * as toast from "../../lib/toast.ts";
 import { mountSolid } from "../../test-helpers/solid-render.tsx";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import * as avatarImage from "./avatar-image.ts";
@@ -13,6 +17,12 @@ import {
 
 const avatar = "data:image/webp;base64,YXZhdGFy";
 const generated = { name: "Garden keeper", description: "A tiny gardener.", svg: "<svg/>" };
+
+function generationRejection(message: string) {
+  const error = new GatewayRequestError({ code: "INVALID_REQUEST", message });
+  retainGatewayResponsePayload(error, undefined);
+  return error;
+}
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -41,16 +51,16 @@ function mount(
     button.click();
     flush();
   };
-  const describe = (value: string) => {
+  const startGeneration = (value: string) => {
     click("Generate");
     const input = view.container.querySelector("textarea")!;
     input.value = value;
     input.dispatchEvent(new Event("input", { bubbles: true }));
     flush();
+    click("Generate");
   };
   if (prompt !== null) {
-    describe(prompt);
-    click("Generate");
+    startGeneration(prompt);
   }
   const finish = async () => {
     pending.resolve(generated);
@@ -58,7 +68,7 @@ function mount(
     await Promise.resolve();
     flush();
   };
-  return { ...view, props, click, text, query, finish, describe };
+  return { ...view, props, click, text, query, finish, startGeneration };
 }
 
 it("offers bundled character presets without a Lobsterdex collection", () => {
@@ -73,7 +83,7 @@ it("offers bundled character presets without a Lobsterdex collection", () => {
 it("previews generation and requires acceptance before replacing identity", async () => {
   const view = mount("  A patient gardener with a watering can  ");
   expect(view.query(".avatar-picker__ghost .lobster-pet__svg")).not.toBeNull();
-  expect(view.text()).toContain("Generating...");
+  expect(view.text()).toContain("Generating…");
   await view.finish();
   await waitForFast(() => expect(view.text()).toContain("Garden keeper"));
   expect(view.query(".avatar-picker__ghost")).toBeNull();
@@ -155,7 +165,7 @@ it.each(["unusable", "too-detailed"] as const)(
     await view.finish();
     await waitForFast(() =>
       expect(view.query('[role="alert"]')?.textContent).toContain(
-        reason === "too-detailed" ? "too detailed" : "That image can't be used",
+        reason === "too-detailed" ? "Couldn’t save that avatar" : "Couldn’t use that image",
       ),
     );
     expect(view.props.onSelect).not.toHaveBeenCalled();
@@ -163,35 +173,59 @@ it.each(["unusable", "too-detailed"] as const)(
   },
 );
 
-it("shows generation failures without changing the selected avatar", async () => {
-  const view = mount("Explorer", new Error("No model"));
-  await waitForFast(() => expect(view.query('[role="alert"]')?.textContent).toContain("No model"));
+it("keeps an unconfirmed generation outcome inline without a rejection toast", async () => {
+  const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const view = mount(
+    "Explorer",
+    new GatewayProtocolRequestTimeoutError({
+      method: "agents.avatar.generate",
+      timeoutMs: 100_000,
+      requestSent: true,
+    }),
+  );
+  await waitForFast(() =>
+    expect(view.query('[role="alert"]')?.textContent).toContain("gateway request timed out"),
+  );
+  expect(notify).not.toHaveBeenCalled();
+  expect(view.props.onGenerate).toHaveBeenCalledOnce();
+  expect(view.props.onSelect).not.toHaveBeenCalled();
+});
+
+it("toasts a Gateway generation rejection once without inline duplication or replay", async () => {
+  const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const view = mount("Explorer", generationRejection("No model"));
+  await waitForFast(() => expect(view.text()).not.toContain("Generating…"));
+  expect(notify).toHaveBeenCalledExactlyOnceWith({ severity: "error", message: "No model" });
+  expect(view.query('[role="alert"]')).toBeNull();
+  expect(view.query("textarea")).toHaveProperty("value", "Explorer");
+  expect(view.query(".avatar-picker__generate")).toHaveProperty("disabled", false);
+  expect(view.props.onGenerate).toHaveBeenCalledOnce();
   expect(view.props.onSelect).not.toHaveBeenCalled();
 });
 
 it.each(["success", "failure"] as const)(
   "lets a replacement generation settle before retired work (%s)",
   async (outcome) => {
+    const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
     const retired = createDeferred<GeneratedAvatar>();
     const replacement = { ...generated, name: "New garden keeper" };
     const generate = vi.fn().mockReturnValueOnce(retired.promise).mockResolvedValue(replacement);
     const view = mount(null, undefined, generate);
-    view.describe("Old explorer");
-    view.click("Generate");
+    view.startGeneration("Old explorer");
     view.click("Blobster");
-    view.describe("New gardener");
-    view.click("Generate");
-    await waitForFast(() => expect(view.container.textContent).toContain(replacement.name));
+    view.startGeneration("New gardener");
+    await waitForFast(() => expect(view.text()).toContain(replacement.name));
     if (outcome === "success") {
       retired.resolve(generated);
     } else {
-      retired.reject(new Error("Retired generation failed."));
+      retired.reject(generationRejection("Retired generation failed."));
     }
     await retired.promise.catch(() => undefined);
     await Promise.resolve();
     flush();
-    expect(view.container.textContent).toContain(replacement.name);
-    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.text()).toContain(replacement.name);
+    expect(view.query('[role="alert"]')).toBeNull();
+    expect(notify).not.toHaveBeenCalled();
     expect(view.props.onSelect).not.toHaveBeenCalled();
     view.click("Use avatar");
     expect(view.props.onSelect).toHaveBeenCalledExactlyOnceWith(avatar);
@@ -212,21 +246,20 @@ it("prepares a confirmed preset without publishing a retired preparation", async
     flush();
   };
   selectPreset();
-  expect(view.container.querySelector('[role="status"]')).not.toBeNull();
+  expect(view.query('[role="status"]')).not.toBeNull();
   expect(view.props.onSelect).not.toHaveBeenCalled();
   prepared.resolve(document.createElement("img"));
   await waitForFast(() => expect(view.props.onSelect).toHaveBeenCalledExactlyOnceWith(avatar));
   selectPreset();
-  view.describe("A gardener");
-  view.click("Generate");
+  view.startGeneration("A gardener");
   await view.finish();
-  await waitForFast(() => expect(view.container.textContent).toContain("Use avatar"));
+  await waitForFast(() => expect(view.text()).toContain("Use avatar"));
   retired.resolve(document.createElement("img"));
   await retired.promise;
   await Promise.resolve();
   flush();
   expect(view.props.onSelect).toHaveBeenCalledTimes(1);
-  expect(view.container.textContent).toContain(generated.name);
+  expect(view.text()).toContain(generated.name);
 });
 
 it("clears a failed preparation while a retry is pending and keeps its controls", async () => {
@@ -236,20 +269,17 @@ it("clears a failed preparation while a retry is pending and keeps its controls"
     .mockRejectedValueOnce(new Error("Synthetic failure."))
     .mockReturnValue(retry.promise);
   const view = mount(null, undefined, generate);
-  view.describe("A gardener");
-  view.click("Generate");
+  view.startGeneration("A gardener");
   await waitForFast(() =>
-    expect(view.container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Synthetic failure",
-    ),
+    expect(view.query('[role="alert"]')?.textContent).toContain("Synthetic failure"),
   );
-  const prompt = view.container.querySelector("textarea");
+  const prompt = view.query("textarea");
   view.click("Generate");
-  expect(view.container.querySelector('[role="alert"]')).toBeNull();
-  expect(view.container.querySelector("textarea")).toBe(prompt);
-  expect(view.container.textContent).toContain("Generating...");
+  expect(view.query('[role="alert"]')).toBeNull();
+  expect(view.query("textarea")).toBe(prompt);
+  expect(view.text()).toContain("Generating…");
   retry.resolve(generated);
-  await waitForFast(() => expect(view.container.textContent).toContain("Use avatar"));
-  expect(view.container.querySelector('[role="alert"]')).toBeNull();
-  expect(view.container.querySelector("textarea")).toBe(prompt);
+  await waitForFast(() => expect(view.text()).toContain("Use avatar"));
+  expect(view.query('[role="alert"]')).toBeNull();
+  expect(view.query("textarea")).toBe(prompt);
 });

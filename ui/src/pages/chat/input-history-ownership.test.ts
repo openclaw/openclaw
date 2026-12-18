@@ -1,0 +1,209 @@
+/* @vitest-environment jsdom */
+import { expect, it, vi } from "vitest";
+import { renderComposerFixture } from "./chat-composer.test-support.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
+import {
+  createNativeShowEarlierPane,
+  nativeHistoryMessage,
+} from "./chat-pane-history.test-support.ts";
+
+const up = { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 } as const;
+const down = { key: "ArrowDown", selectionStart: 0, selectionEnd: 0 } as const;
+const clipped = (id: string, timestamp: number) => ({
+  role: "user",
+  content: "Excerpt",
+  timestamp,
+  __openclaw: { id, truncated: true },
+});
+const full = "A complete repeated instruction.";
+const restored = { ok: true, message: { role: "user", content: full } };
+
+it("keeps in-flight older recall when real hydration refreshes the same recent window", async () => {
+  const older = Promise.withResolvers<unknown>();
+  const recent = {
+    sessionId: "same-session",
+    sessionInfo: {
+      key: "agent:main:current",
+      kind: "direct",
+      sessionId: "same-session",
+      updatedAt: 1,
+    },
+    messages: [nativeHistoryMessage(203)],
+    hasMore: true,
+    olderCursor: "older-stable",
+  };
+  const req = vi.fn(async (_method: string, params: { cursor?: string }) =>
+    params.cursor === "older-stable" ? older.promise : recent,
+  );
+  const { state } = createNativeShowEarlierPane(req, 203);
+  await loadChatHistory(state, { deferBranches: true });
+  expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older-stable" });
+  state.handleChatDraftChange("My draft");
+  expect(await state.handleChatInputHistoryKey(up)).toBe(true);
+  const before = chatHistoryRequests(state).historyVersion;
+  const round = state.chatInputRecall;
+  const pending = state.handleChatInputHistoryKey(up);
+  await vi.waitFor(() =>
+    expect(req.mock.calls.some(([, p]) => p.cursor === "older-stable")).toBe(true),
+  );
+  await loadChatHistory(state, { deferBranches: true });
+  expect(state.currentSessionId).toBe("same-session");
+  expect(state.chatHistoryPagination).toMatchObject({ hasMore: true, olderCursor: "older-stable" });
+  expect(state.chatInputRecall).toBe(round);
+  expect(chatHistoryRequests(state).historyVersion).toBeGreaterThan(before);
+  older.resolve({
+    messages: [nativeHistoryMessage(201)],
+    hasMore: false,
+    sessionId: "same-session",
+  });
+  expect(await pending).toBe(true);
+  expect(state.chatMessage).toBe("message 201");
+});
+it.each([2, 100])(
+  "%i references to the same full text do not hide the next distinct prompt",
+  async (n) => {
+    const req = vi.fn(async (method: string) =>
+      method === "chat.message.get"
+        ? restored
+        : {
+            messages: [{ role: "user", content: "Older distinct instruction." }],
+            hasMore: false,
+            sessionId: "session-id",
+          },
+    );
+    const { state } = createNativeShowEarlierPane(req, 203);
+    state.connected = true;
+    state.currentSessionId = "session-id";
+    state.chatMessages = Array.from({ length: n }, (_, i) => clipped("duplicate-" + i, i + 1));
+    state.handleChatDraftChange("My draft");
+    const press = () => state.handleChatInputHistoryKey(up);
+    expect(await press()).toBe(true);
+    expect(state.chatMessage).toBe(full);
+    expect(req.mock.calls.map(([method]) => method)).toEqual(["chat.message.get"]);
+    expect(await press()).toBe(true);
+    expect(state.chatMessage).toBe("Older distinct instruction.");
+    expect(req.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
+    await state.handleChatInputHistoryKey(down);
+    expect(state.chatMessage).toBe(full);
+    await state.handleChatInputHistoryKey(down);
+    expect(state.chatMessage).toBe("My draft");
+  },
+);
+it("Shift+Down cancels held full-text recall and immediately unlocks Enter", async () => {
+  const held = Promise.withResolvers<typeof restored>();
+  const req = vi.fn((_method: string) => held.promise);
+  const { state } = createNativeShowEarlierPane(req);
+  state.connected = true;
+  state.currentSessionId = "session-id";
+  state.chatMessages = [clipped("delayed", 1)];
+  state.handleChatDraftChange("Unsent request");
+  const send = vi.fn();
+  const nav = vi.fn(state.handleChatInputHistoryKey);
+  const { container } = renderComposerFixture({
+    draft: state.chatMessage,
+    getDraft: () => state.chatMessage,
+    onDraftChange: state.handleChatDraftChange,
+    onHistoryKeydown: nav,
+    onSend: send,
+  });
+  const input = container.querySelector("textarea");
+  if (!input) {
+    throw new Error("Composer did not mount");
+  }
+  input.setSelectionRange(0, 0);
+  const key = (k: string, shiftKey = false) => {
+    const e = new KeyboardEvent("keydown", { key: k, shiftKey, bubbles: true, cancelable: true });
+    input.dispatchEvent(e);
+    return e;
+  };
+  key("ArrowUp");
+  await vi.waitFor(() => expect(req).toHaveBeenCalledTimes(1));
+  expect(req.mock.calls[0]?.[0]).toBe("chat.message.get");
+  key("Enter");
+  expect(send).not.toHaveBeenCalled();
+  expect(key("ArrowDown", true).defaultPrevented).toBe(false);
+  expect(state.chatInputRecall?.pending).toBeUndefined();
+  key("Enter");
+  expect(send).toHaveBeenCalledTimes(1);
+  held.resolve(restored);
+  expect(await nav.mock.results[0]?.value).toBe(false);
+  expect(state.chatMessage).not.toBe(full);
+});
+it("does not erase a new owner with the same displayed error", async () => {
+  const msg = "History unavailable";
+  const req = vi
+    .fn()
+    .mockRejectedValueOnce(new Error(msg))
+    .mockResolvedValueOnce({ messages: [nativeHistoryMessage(201)] });
+  const { state } = createNativeShowEarlierPane(req, 203);
+  await state.handleChatInputHistoryKey(up);
+  await state.handleChatInputHistoryKey(up);
+  expect(state.chatError).toBe(msg);
+  const newer = new Error("new operation detail");
+  state.setRecoverableChatError(msg, newer);
+  expect(state.lastErrorDetail).toBe(newer);
+  await state.handleChatInputHistoryKey(down);
+  await state.handleChatInputHistoryKey(up);
+  await state.handleChatInputHistoryKey(up);
+  expect(state.chatMessage).toBe("message 201");
+  expect(state.chatError).toBe(msg);
+  expect(state.lastError).toBe(msg);
+  expect(state.lastErrorDetail).toBe(newer);
+});
+
+it("resumes after a bounded run of duplicate full messages without selecting them twice", async () => {
+  const request = vi.fn(async (method: string) =>
+    method === "chat.message.get"
+      ? restored
+      : { messages: [{ role: "user", content: "Older distinct prompt" }] },
+  );
+  const { state } = createNativeShowEarlierPane(request, 203);
+  state.currentSessionId = "session-id";
+  state.chatMessages = [
+    { role: "user", content: "Last loaded", timestamp: 0 },
+    ...Array.from({ length: 103 }, (_, i) => clipped("dup-" + i, i + 1)),
+  ];
+  const press = () => state.handleChatInputHistoryKey(up);
+  expect(await press()).toBe(true);
+  expect(state.chatMessage).toBe(full);
+  expect(await press()).toBe(false);
+  expect(request.mock.calls).toHaveLength(101);
+  expect(state.chatMessage).toBe(full);
+  expect(await press()).toBe(true);
+  expect(state.chatMessage).toBe("Last loaded");
+  expect(request.mock.calls.every(([method]) => method === "chat.message.get")).toBe(true);
+});
+
+it("continues a sparse scan from its own cursor after the same recent window refreshes", async () => {
+  const recent = {
+    sessionInfo: { key: "agent:main:current", kind: "direct", sessionId: "same", updatedAt: 1 },
+    sessionId: "same",
+    messages: [nativeHistoryMessage(203)],
+    hasMore: true,
+    olderCursor: "page-0",
+  };
+  const cursors: string[] = [];
+  const request = vi.fn(async (_method: string, params: { cursor?: string }) => {
+    if (!params.cursor) {
+      return recent;
+    }
+    cursors.push(params.cursor);
+    return cursors.length === 4
+      ? { messages: [nativeHistoryMessage(201)], sessionId: "same", hasMore: false }
+      : {
+          messages: [nativeHistoryMessage(202)],
+          sessionId: "same",
+          hasMore: true,
+          olderCursor: "page-" + cursors.length,
+        };
+  });
+  const { state } = createNativeShowEarlierPane(request, 203);
+  await loadChatHistory(state, { deferBranches: true });
+  expect(await state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(await state.handleChatInputHistoryKey(up)).toBe(false);
+  await loadChatHistory(state, { deferBranches: true });
+  expect(await state.handleChatInputHistoryKey(up)).toBe(true);
+  expect(cursors).toEqual(["page-0", "page-1", "page-2", "page-3"]);
+  expect(state.chatMessage).toBe("message 201");
+});

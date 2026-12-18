@@ -29,10 +29,6 @@ const AUTHORED_FIELDS = {
 const AUTHORED_JOB = { name: "Daily standup", description: "Operator job" };
 const deleted = (job: PluginDoctorCronJob) => ({ job, definition: null });
 
-function adopted(job: PluginDoctorCronJob, fields: Fields = {}) {
-  return { job, definition: { ...job.definition, ...CANONICAL_FIELDS, ...fields } };
-}
-
 function makeJob(id: string, fields: Fields = {}, row: Row = {}): PluginDoctorCronJob {
   const definition = {
     id,
@@ -92,7 +88,7 @@ function createInput(jobs: PluginDoctorCronJob[], enabled = true) {
 
 async function checkMigration(
   fixture: ReturnType<typeof createInput>,
-  changes: ReturnType<typeof adopted | typeof deleted>[],
+  changes: ReturnType<typeof deleted>[],
   warnings: string[] = [],
 ) {
   const { input, inventory, repairCronJobs } = fixture;
@@ -129,11 +125,11 @@ it("defers unavailable cron inspection without changing rows, then repairs on re
   expect(repairCronJobs).not.toHaveBeenCalled();
   expect(inventory).toEqual(before);
   input.context.inspectCronJobs = async () => inventory;
-  await checkMigration({ input, inventory, repairCronJobs }, [adopted(job)]);
+  await checkMigration({ input, inventory, repairCronJobs }, [deleted(job)]);
 });
 
 it.each([true, false])("plans historical inventory repairs when enabled=%s", async (enabled) => {
-  const declared = makeJob("declared", AUTHORED_FIELDS);
+  const declared = makeJob("declared", CANONICAL_FIELDS);
   const legacy = makeJob("legacy", { createdAtMs: 1 });
   const light = makePhase("a-light", "light", { enabled: true, createdAtMs: 5 }, 99);
   const tied = makePhase("z-rem", "rem", { description: undefined, createdAtMs: 5 }, 0);
@@ -175,27 +171,7 @@ it.each([true, false])("plans historical inventory repairs when enabled=%s", asy
     ],
     enabled,
   );
-  const expectedChanges = enabled
-    ? [
-        deleted(legacy),
-        adopted(light, {
-          name: "Memory Dreaming Promotion",
-          description: `${DREAMING_TAG} authored suffix`,
-          payload: { ...CANONICAL_PAYLOAD, timeoutSeconds: 90 },
-          delivery: { mode: "none", channel: "telegram", to: "operator" },
-        }),
-        deleted(tied),
-        deleted(newer),
-        adopted(renamed, {
-          description: `${DREAMING_TAG} authored suffix`,
-          payload: MODEL_PAYLOAD,
-        }),
-        adopted(untagged),
-        deleted(older),
-        adopted(partial, { payload: MODEL_PAYLOAD }),
-      ]
-    : managed.map(deleted);
-  await checkMigration(test, expectedChanges, [
+  await checkMigration(test, managed.map(deleted), [
     ...ambiguous.map(({ id }) => expect.stringMatching(`${id}.*review its ownership manually`)),
     expect.stringContaining("invalid"),
     expect.stringContaining("malformed"),
@@ -203,5 +179,23 @@ it.each([true, false])("plans historical inventory repairs when enabled=%s", asy
 });
 
 it("plans no edits for an authored declared job", async () => {
-  await checkMigration(createInput([makeJob("declared", AUTHORED_FIELDS)]), []);
+  await checkMigration(
+    createInput([makeJob("declared", AUTHORED_FIELDS)]),
+    [],
+    [expect.stringContaining("declared")],
+  );
+});
+
+it("reports the host's retained-backup registration warning after repair", async () => {
+  const { input, repairCronJobs } = createInput([makeJob("legacy")]);
+  repairCronJobs.mockResolvedValue({
+    changed: 1,
+    backupPath: "/state/original.bak",
+    warnings: ["Migration backups remain protected; cleanup registration failed: denied"],
+  });
+  expect(await dreamingCronMigration.migrateLegacyState(input)).toMatchObject({
+    changes: [expect.stringContaining("Retired 1 managed dreaming cron row")],
+    warnings: ["Migration backups remain protected; cleanup registration failed: denied"],
+    warningDisposition: "recoverable",
+  });
 });

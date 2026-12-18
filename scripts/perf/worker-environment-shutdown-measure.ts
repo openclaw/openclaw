@@ -20,8 +20,6 @@ import { NODE_WORKER_ENVIRONMENT_STOP_COMMAND } from "../../src/infra/node-comma
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../src/infra/node-runner-inventory.js";
 import { runWithProcessCleanupBudget } from "../../src/process/supervisor/cleanup-budget.js";
 
-// Owner-level reproduction: real cleanup, synthetic delayed node acknowledgements.
-// This does not measure a whole Gateway restart or create a real background exec session.
 const { values } = parseArgs({
   options: {
     "state-dir": { type: "string" },
@@ -49,6 +47,8 @@ const record: WorkerEnvironmentRecord = {
   profileId: "device:synthetic",
   profileSnapshot: { settings: { device: "synthetic" } },
   provisionOperationId: "synthetic-provision",
+  resourceReceipt: null,
+  retention: null,
   nodeSetupId: null,
   nodeDeviceId: "synthetic",
   sharedHost: true,
@@ -155,7 +155,6 @@ const cleanupResult = cleanup.then(
 );
 await entered.promise;
 const shutdownStarted = performance.now();
-// The same script runs unchanged against the base revision, which lacks beginClose.
 const supportsBeginClose = "beginClose" in manager && typeof manager.beginClose === "function";
 let shutdownResult: string;
 try {

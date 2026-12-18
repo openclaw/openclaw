@@ -13,13 +13,13 @@ import { readBrowserTabTarget } from "./browser-target.ts";
 
 registerEnglishCatalog(registerBrowserEnglish);
 
-export type BrowserDocumentViewProps = {
+type BrowserDocumentViewProps = {
   context: ApplicationContext;
   target: Extract<ControlUiFocusTarget, { kind: "browser" }>;
   renderEscape: (label: string) => HTMLElement | null;
 };
 
-export type BrowserDocumentProps = BrowserDocumentViewProps;
+type BrowserDocumentProps = BrowserDocumentViewProps;
 
 export function BrowserDocumentContent(props: { value: BrowserDocumentViewProps | null }) {
   return (
@@ -29,6 +29,10 @@ export function BrowserDocumentContent(props: { value: BrowserDocumentViewProps 
         const snapshot = () => gateway.read().snapshot;
         const connected = () => snapshot().phase === "connected";
         const tab = createMemo(() => readBrowserTabTarget(value.target.tab));
+        const referencedTabs = createMemo(() => {
+          const current = tab();
+          return current ? [current] : [];
+        });
         const available = () => Boolean(tab() && isBrowserPanelAvailable(snapshot()));
         return (
           <>
@@ -40,6 +44,7 @@ export function BrowserDocumentContent(props: { value: BrowserDocumentViewProps 
               remoteAvailable={available()}
               presented={true}
               sessionKey={value.target.sessionKey}
+              sessionTabs={referencedTabs()}
               fixedTab={tab() ?? undefined}
               resourceBasePath={value.context.resourceBasePath}
               authToken={resolveControlUiAuthToken({
@@ -54,7 +59,7 @@ export function BrowserDocumentContent(props: { value: BrowserDocumentViewProps 
               />
             ) : null}
             {!available() && (connected() || snapshot().lastError) ? (
-              <main class="connect-splash" role="status">
+              <main class="connect-splash" role="status" style="padding-inline: var(--space-4);">
                 <div class="stack">
                   <span>{t(tab() ? "browser.unavailable" : "focus.unsupported")}</span>
                   {value.renderEscape(t("common.back"))}

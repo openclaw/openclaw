@@ -13,8 +13,6 @@ import {
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 
-// The v2026.9.6 publishedPackageFixture (eb377ac59e6c, executor-retained.test.ts)
-// uses this in-anchor schema. Keep its format independent of the current writer.
 function releasedJournal(phase = "publication-complete") {
   const root = fs.realpathSync(dirs.make("released-package-journal-"));
   const installKey = path.join(root, "openclaw");

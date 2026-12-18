@@ -14,11 +14,25 @@ import type {
 import { normalizeLowercaseStringOrEmpty } from "../../packages/normalization-core/src/string-coerce.js";
 import { uniqueStrings } from "../../packages/normalization-core/src/string-normalization.js";
 import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
+import {
+  copyProfileDefaultOrigins,
+  mergeProfileDefaultOrigin,
+} from "../plugins/provider-manifest-defaults.js";
+
+function normalizeManifestProviderRows(
+  params: Parameters<typeof normalizeModelCatalogProviderRows>[0],
+) {
+  return copyProfileDefaultOrigins(
+    normalizeModelCatalogProviderRows(params),
+    params.providerCatalog.models,
+  );
+}
 
 type ManifestModelCatalogPlugin = {
   providerEndpoints?: readonly import("../plugins/manifest-types.js").PluginManifestProviderEndpoint[];
   id: string;
   providers?: readonly string[];
+  contracts?: { readonly decisionProviders?: readonly string[] };
   modelCatalog?: Pick<
     ModelCatalog,
     "providers" | "aliases" | "suppressions" | "discovery" | "runtimeAugment"
@@ -64,7 +78,6 @@ function inferenceForRoute(
   source: Pick<ModelCatalogModel, "inference" | "api" | "baseUrl">,
   target: Pick<ModelCatalogModel, "api" | "baseUrl">,
 ): ModelCatalogModel["inference"] {
-  // Losing a route declaration must not make a decision-only row look like legacy chat.
   return source.inference && !modelTransportRoutesMatch(source, target)
     ? { chat: false }
     : source.inference;
@@ -77,13 +90,6 @@ function mergeRemoteModelWithTrustedTransport(
   remoteProvider: ModelCatalogProvider,
   effectiveProvider: ModelCatalogProvider,
 ): ModelCatalogModel {
-  // Spread keeps an untrusted own `__proto__` key as data instead of invoking
-  // Object.prototype's setter while trusted transport fields win explicitly.
-  // The hosted schema carries no family; the bundled row keeps the exact id's family.
-  // A hosted row published before a manifest gained a fact does not erase it: bundled
-  // `thinkingLevelMap` and compat keys fill only what the hosted row omits. A bundled row that
-  // owns its thinking profile keeps its map over a hosted row published before that ownership,
-  // so the profile and its levels stay one unit.
   const bundledOwnsThinking =
     ownsThinkingProfile(trustedModel?.compat) && !ownsThinkingProfile(remoteModel.compat);
   const merged = {
@@ -91,10 +97,27 @@ function mergeRemoteModelWithTrustedTransport(
     ...(trustedModel?.baseUrl ? { baseUrl: trustedModel.baseUrl } : {}),
     ...(trustedModel?.headers ? { headers: trustedModel.headers } : {}),
     ...(trustedModel?.family ? { family: trustedModel.family } : {}),
+    ...(trustedModel?.contextWindows &&
+    remoteModel.contextWindows === undefined &&
+    remoteModel.contextTokens === undefined &&
+    remoteModel.contextWindow === trustedModel.contextWindow
+      ? {
+          contextWindows: trustedModel.contextWindows,
+          contextWindowDefault: trustedModel.contextWindowDefault,
+        }
+      : {}),
     ...(trustedModel?.thinkingLevelMap && (bundledOwnsThinking || !remoteModel.thinkingLevelMap)
       ? { thinkingLevelMap: trustedModel.thinkingLevelMap }
       : {}),
-    ...(trustedModel?.compat ? { compat: { ...trustedModel.compat, ...remoteModel.compat } } : {}),
+    ...(trustedModel?.compat
+      ? {
+          compat: mergeProfileDefaultOrigin(
+            { ...trustedModel.compat, ...remoteModel.compat },
+            trustedModel.compat,
+            remoteModel.compat,
+          ),
+        }
+      : {}),
   };
   const target = {
     api: merged.api ?? effectiveProvider.api,
@@ -105,7 +128,11 @@ function mergeRemoteModelWithTrustedTransport(
         {
           inference: remoteModel.inference,
           api: remoteModel.api ?? remoteProvider.api ?? trustedProvider.api,
-          baseUrl: remoteModel.baseUrl ?? remoteProvider.baseUrl ?? trustedProvider.baseUrl,
+          baseUrl:
+            remoteModel.baseUrl ??
+            remoteProvider.baseUrl ??
+            trustedModel?.baseUrl ??
+            trustedProvider.baseUrl,
         },
         target,
       )
@@ -189,7 +216,7 @@ export function planManifestModelCatalogRows(params: {
               ...(providerCatalog.headers ? { headers: providerCatalog.headers } : {}),
             }
           : providerCatalog;
-        let rows = normalizeModelCatalogProviderRows({
+        let rows = normalizeManifestProviderRows({
           provider: plannedProvider,
           providerCatalog: {
             ...providerDefaults,
@@ -217,7 +244,7 @@ export function planManifestModelCatalogRows(params: {
         if (remoteProvider && remoteModels.length > 0) {
           const manifestModelsById = new Map(manifestModels.map((model) => [model.id, model]));
           rows = rows.concat(
-            normalizeModelCatalogProviderRows({
+            normalizeManifestProviderRows({
               provider: plannedProvider,
               providerCatalog: {
                 ...providerDefaults,
@@ -234,7 +261,6 @@ export function planManifestModelCatalogRows(params: {
               source: "runtime-refresh",
             }),
           );
-          // Both normalizers return owned sorted arrays; only a real overlay needs merging.
           rows.sort((left, right) => left.id.localeCompare(right.id));
         }
         if (rows.length === 0) {
@@ -272,8 +298,6 @@ export function planManifestModelCatalogRows(params: {
     for (const row of entry.rows) {
       const seen = seenRows.get(row.mergeKey);
       if (seen) {
-        // Conflicting plugin-owned declarations are dropped entirely so no
-        // plugin silently wins another plugin's model ref in the merged catalog.
         if (!conflicts.has(row.mergeKey)) {
           conflicts.set(row.mergeKey, {
             provider: seen.row.provider,
@@ -308,7 +332,11 @@ export function planManifestModelCatalogRows(params: {
 }
 
 function buildOwnedProviderSet(plugin: ManifestModelCatalogPlugin): ReadonlySet<string> {
-  return new Set((plugin.providers ?? []).map(normalizeModelCatalogProviderId).filter(Boolean));
+  return new Set(
+    [...(plugin.providers ?? []), ...(plugin.contracts?.decisionProviders ?? [])]
+      .map(normalizeModelCatalogProviderId)
+      .filter(Boolean),
+  );
 }
 
 export function buildModelCatalogProviderAliasTargets(
@@ -319,7 +347,6 @@ export function buildModelCatalogProviderAliasTargets(
   for (const [rawAlias, alias] of Object.entries(plugin.modelCatalog?.aliases ?? {})) {
     const aliasProvider = normalizeModelCatalogProviderId(rawAlias);
     const targetProvider = normalizeModelCatalogProviderId(alias.provider);
-    // Aliases are honored only when they point at a provider this plugin owns.
     if (!aliasProvider || !targetProvider || !ownedProviders.has(targetProvider)) {
       continue;
     }
@@ -366,8 +393,6 @@ export function planManifestModelCatalogSuppressions(params: {
       if (modelFilter && model !== modelFilter) {
         continue;
       }
-      // Suppressions can affect owned providers and their declared aliases only;
-      // otherwise one plugin could hide another plugin's catalog entries.
       providerRefs ??= buildModelCatalogProviderRefs(plugin);
       if (!providerRefs.has(provider)) {
         continue;

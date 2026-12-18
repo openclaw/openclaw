@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { join } from "node:path";
-import type * as AgentRuntime from "openclaw/plugin-sdk/agent-runtime";
 import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/config-contracts";
+import type * as NativeCommandRegistry from "openclaw/plugin-sdk/native-command-registry";
 import { PLUGIN_COMMAND_DISPATCH } from "openclaw/plugin-sdk/plugin-command-runtime";
 import type {
   OpenClawPluginCommandDefinition,
@@ -48,12 +48,13 @@ import {
   useTelegramHttpFixture,
 } from "./send.telegram-http.test-support.js";
 
-const { loadPreparedModelCatalog } = vi.hoisted(() => ({
-  loadPreparedModelCatalog: vi.fn<typeof AgentRuntime.loadPreparedModelCatalog>(),
+const { loadCommandArgMenuModelCatalog } = vi.hoisted(() => ({
+  loadCommandArgMenuModelCatalog:
+    vi.fn<typeof NativeCommandRegistry.loadCommandArgMenuModelCatalog>(),
 }));
-vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof AgentRuntime>()),
-  loadPreparedModelCatalog,
+vi.mock("openclaw/plugin-sdk/native-command-registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof NativeCommandRegistry>()),
+  loadCommandArgMenuModelCatalog,
 }));
 
 function commandConfig(overrides: Partial<OpenClawConfig> = {}): OpenClawConfig {
@@ -113,10 +114,7 @@ async function dispatchCommand(
 }
 
 beforeEach(() => {
-  loadPreparedModelCatalog.mockReset().mockImplementation(async (params) => {
-    if (!params?.readOnly) {
-      throw new Error("native menus must not start full model discovery");
-    }
+  loadCommandArgMenuModelCatalog.mockReset().mockImplementation(async () => {
     return [
       {
         provider: "native-test",
@@ -238,6 +236,16 @@ describe("Telegram typed command delivery", () => {
 });
 
 describe("Telegram native argument menus", () => {
+  it("dispatches bare ACP to help without an incomplete spawn keyboard", async () => {
+    harness.replySpy.mockResolvedValue({ text: "ACP command help." });
+    await dispatchCommand(commandConfig(), "/acp", 3102);
+    expect(harness.replySpy).toHaveBeenCalled();
+    expectSend({ text: "ACP command help." });
+    expect(apiCalls).not.toHaveBeenCalledWith(
+      "sendMessage",
+      expect.objectContaining({ reply_markup: expect.anything() }),
+    );
+  });
   it("records native menus in the configured store despite a stale default binding", async () => {
     const cfg = commandConfig();
     const sessionKey = "agent:main:main";
@@ -261,6 +269,34 @@ describe("Telegram native argument menus", () => {
       storePath: cfg.session!.store!,
     });
     expect(latest?.text).toContain(sentMenu().text);
+  });
+
+  it("uses the routed agent cutoff in both the /fast status and button", async () => {
+    const cfg = commandConfig({
+      agents: {
+        ownership: "explicit",
+        defaults: {
+          model: "native-test/plain",
+          models: { "native-test/plain": { params: { fastAutoOnSeconds: 30 } } },
+        },
+        entries: {
+          main: {},
+          alpha: {
+            fastModeDefault: "auto",
+            models: { "native-test/plain": { params: { fastAutoOnSeconds: 15 } } },
+          },
+        },
+      },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "default" } }],
+    });
+    await dispatchCommand(cfg, "/fast", 3115, {}, true);
+    const menu = sentMenu();
+    expect(menu.text).toContain("Current fast mode: auto (15 sec)");
+    expect(menu.text).not.toContain("30 sec");
+    expect(menu.reply_markup.inline_keyboard.flat()).toContainEqual({
+      text: "auto (15 sec)",
+      callback_data: "tgcmd:/fast auto",
+    });
   });
 
   it.each(["parent", "off"] as const)(
@@ -501,14 +537,13 @@ describe("Telegram registered plugin delivery", () => {
     const upload = resolveTelegramTestUpload(payload, "document");
     expect(await upload.text()).toBe(content);
     expect(payload.message_thread_id).toBe("77");
-    const previousRequests = http.requests.length;
     mediaUrl = forbidden;
-    await expect(
-      bot.handleUpdate({ update_id: 3211, message: groupCommand("/plug", 77) }),
-    ).rejects.toThrow(/not under an allowed directory/);
-    expect(
-      http.requests.slice(previousRequests).filter(({ method }) => method === "sendDocument"),
-    ).toEqual([]);
+    await bot.handleUpdate({ update_id: 3211, message: groupCommand("/plug", 77) });
+    expect(effects().filter(({ method }) => method === "sendDocument")).toHaveLength(1);
+    expect(effects().at(-1)?.payload).toMatchObject({
+      text: "Workspace report\n⚠️ private.pdf: Delivery failed. Try sending this file again.",
+      message_thread_id: 77,
+    });
   });
 
   it.each(["presentation", "reaction"] as const)(
@@ -604,6 +639,28 @@ describe("Telegram registered plugin delivery", () => {
     },
   );
 
+  it.each([
+    { label: "true", continueAgent: true as const },
+    { label: "a replacement prompt", continueAgent: { prompt: "Recall request: now" } },
+  ])("continues a plugin command with $label as an agent turn", async ({ continueAgent }) => {
+    const handler = vi.fn(async () => ({ continueAgent }));
+    registerCommand(handler, { progress: false });
+
+    await dispatchCommand(pluginConfig(), "/plug now", 3206);
+    await harness.settleUpdates();
+
+    expect(handler).toHaveBeenCalledOnce();
+    expect(harness.replySpy).toHaveBeenCalledOnce();
+    const [ctx, opts] = harness.replySpy.mock.calls[0]!;
+    expect(ctx).toMatchObject({ CommandSource: "native", BodyForAgent: "/plug now" });
+    expect((opts as Record<PropertyKey, unknown>)[PLUGIN_COMMAND_DISPATCH]).toMatchObject({
+      kind: "plugin",
+    });
+    expect(effects().filter(({ method }) => method === "sendMessage")).toEqual([
+      { method: "sendMessage", payload: expect.objectContaining({ text: "Test response" }) },
+    ]);
+  });
+
   it("rejects unmatched arguments outside a forum topic", async () => {
     registerCommand(
       async () => {
@@ -627,6 +684,29 @@ describe("Telegram registered plugin delivery", () => {
     expect([groupChat.id, String(groupChat.id)]).toContain(effects()[0]?.payload.chat_id);
     expect(effects()[0]?.payload).not.toHaveProperty("message_thread_id");
     expect(harness.replySpy).not.toHaveBeenCalled();
+  });
+
+  it("exposes a typed target only after the first command creates its transcript", async () => {
+    const cfg = pluginConfig();
+    const hasTarget: boolean[] = [];
+    registerCommand(
+      async (ctx) => {
+        hasTarget.push(Boolean(ctx.sessionTarget));
+        if (!ctx.sessionTarget) {
+          return { text: "First command" };
+        }
+        const latest = await readLatestAssistantTextByIdentity(ctx.sessionTarget);
+        return { text: `Previous reply was ${latest?.text}` };
+      },
+      { progress: false },
+    );
+    await dispatchCommand(cfg, "/plug", 3207, { message_id: 32107 });
+    await dispatchCommand(cfg, "/plug", 3208, { message_id: 32108 });
+    expect(hasTarget).toEqual([false, true]);
+    expect(effects().map(({ payload }) => payload.text)).toEqual([
+      "First command",
+      "Previous reply was First command",
+    ]);
   });
 
   it("lets a plugin read the persisted forum transcript despite a stale legacy file", async () => {
@@ -655,15 +735,21 @@ describe("Telegram registered plugin delivery", () => {
     }
     registerCommand(
       async (ctx) => {
-        const marker = parseSqliteSessionFileMarker(ctx.sessionFile);
-        if (!marker || !ctx.sessionId || !ctx.sessionKey) {
+        if (!ctx.sessionTarget) {
           return { text: "No usable transcript identity" };
         }
-        const latest = await readLatestAssistantTextByIdentity({
-          ...marker,
-          sessionId: ctx.sessionId,
-          sessionKey: ctx.sessionKey,
+        expect(ctx.sessionTarget).toEqual({
+          agentId: "main",
+          sessionId: "plugin-forum-current-session",
+          sessionKey,
+          storePath: cfg.session!.store!,
         });
+        expect(parseSqliteSessionFileMarker(ctx.sessionFile)).toEqual({
+          agentId: ctx.sessionTarget.agentId,
+          sessionId: ctx.sessionId,
+          storePath: ctx.sessionTarget.storePath,
+        });
+        const latest = await readLatestAssistantTextByIdentity(ctx.sessionTarget);
         return { text: latest?.text ?? "No transcript found" };
       },
       { progress: false },

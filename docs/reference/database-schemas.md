@@ -17,15 +17,15 @@ See [durable process storage](/reference/database-schemas/layout#durable-backgro
 for fields, retention, and upgrade behavior.
 
 For runtime contributors, start with
-[database access in workers](/reference/database-schemas/worker-access): execution
+[database access in workers](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md): execution
 owners, admission once per load, scoped write receipts, memory-only final
 authority guards, and session actors. The
-[migration inventory](/reference/database-schemas/worker-access-inventory)
+[migration inventory](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access-inventory.md)
 records remaining main-thread call sites and the ratchet that prevents growth.
 
 PostgreSQL shared-state generation requires PostgreSQL 16+, preserves lazy feature
 fragments, and keeps engine schema versions in lockstep. See
-[shared-state schema generation](/reference/database-schemas/storage-changes#shared-state-postgresql-schema-generation)
+[shared-state schema generation](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#shared-state-postgresql-schema-generation)
 for catalog equivalence and the portable v22 identity columns.
 
 The Gateway process owns shared and agent databases and their state. Local client
@@ -77,6 +77,19 @@ Gateway lease directly in a read-only worker instead of copying the shared
 database. Fresh or unverifiable owners still prevent startup; Doctor's schema
 repair admission keeps its private snapshot on SQLite. PostgreSQL maintenance
 inspects the lease through an admitted state reader without a file snapshot.
+Synchronous CLI startup diagnostics also read the current lease directly when
+the exact SQLite database has a verified live owner. This bounded read does not
+copy the database. Ordinary artifact-preserving shared-state inspection also
+reads directly and read-only when that database has a verified live owner;
+offline inspection retains private copies to avoid creating or changing sidecars.
+After Doctor's backup boundary admits native maintenance reads, its checks reuse
+that held custody and read shared state directly, including legacy-state discovery
+and transcript inspection. Pre-admission inspection and recovery retain private copies.
+Admitted in-process readers reuse the owner's published path custody without
+filesystem identity polling. Owner loss, release, and maintenance clear that fact;
+CLI and worker readers without local custody still verify the persisted owner.
+Outside admitted maintenance, explicit frozen inspection scopes, including `openclaw update status`, and Doctor's
+schema repair admission still use private snapshots.
 
 Borrowed worker transactions obtain their initial host grant before `BEGIN
 IMMEDIATE`; writes with domain or publication facts still revalidate those facts
@@ -153,23 +166,25 @@ admission and current authority checks.
 Managed writes publish committed facts before their public observers. Private
 receipts distinguish explicit absence from incomplete coverage and preserve known
 commits independently of reply delivery. See
-[committed facts and completeness](/reference/database-schemas/worker-access#committed-facts-and-completeness)
+[committed facts and completeness](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md#committed-facts-and-completeness)
 for ordering, rollback, and the writer families that still retain native guards.
 
-SQLite format, schema-version, integrity, required-index, and table-existence
-validation runs once per physical database per process load. A regular
+SQLite format, schema-version, required-index, and table-existence validation
+runs once per physical database per process load. Startup and runtime opens
+never run integrity scans. A regular
 `<database>.seal` file can carry admitted facts across clean restarts: the owner
 writes it after a successful `TRUNCATE` checkpoint and native close, and unlinks
 it before the next write. Startup reuses it only when its checksum, schema
 identity, device, inode, stable birthtime, size, and nanosecond modification time
 match, journals are absent or empty, and full verification is at most seven days
-old. A hit skips startup snapshot, readiness, schema, and integrity inspection,
-including post-ready scans. The plain checksum-protected write needs no rename
-or fsync protocol; an incomplete seal falls back to full validation.
+old. A hit skips startup snapshot, readiness, and schema inspection. The plain
+checksum-protected write needs no rename or fsync protocol; an incomplete or
+rejected seal falls back to bounded schema admission, and integrity
+verification waits for Doctor or `openclaw doctor --full-integrity-check`.
 
 Admitted physical facts are shared with all workers and handles for the process
 lifetime. Final close retires row caches, write receipts, and pathname bindings;
-explicitly process-lived schema, integrity, and quarantine facts remain with the
+explicitly process-lived schema and quarantine facts remain with the
 physical file descriptor. Reopen reuses them without validation SQL after identifying
 the file. A clean-close seal carries validated facts across process restarts.
 File identity uses volume, inode, and stable
@@ -180,12 +195,13 @@ preparation, do not enter a schema read scope. Actual cached reads retain their
 schema and row-revision admission. Native open and reopen still identify replacement
 files, and creation witnesses retain their physical file check. A replaced or
 restored file needs fresh admission. Migration and repair owners validate their
-changes and publish new facts after successful DDL settlement. Ordinary Doctor
-migrations and repairs default to quick integrity with full checks of affected
-tables. Explicit verification and recovery retain full checks, and observed
-corruption still revokes admission.
+changes and publish new facts after successful DDL settlement. Doctor
+migrations and repairs run quick integrity with full checks of affected tables;
+automatic callers (Gateway startup, systemd activation, and update admission)
+run no integrity scan. Explicit verification and recovery retain full checks,
+and observed corruption still revokes admission.
 Silent corruption with unchanged metadata is outside the seal's guarantee and
-is caught by normal SQLite access or the next full verification. See
+is caught by normal SQLite access or the next explicit verification. See
 [clean-close seal and integrity checks](/reference/database-schemas/integrity-and-recovery#integrity-checks)
 for the crash argument, verification interval, and maintenance behavior.
 
@@ -203,7 +219,7 @@ retains the physical database's completed validation facts for later opens in th
 same process. Explicit retirement closes the host identity descriptor only after
 all sibling native handles have drained, preserving their POSIX locks.
 
-Shared-state commands load their registered domain directly. The remaining command
+Shared-state commands, including sandbox registry reads, load their registered domain directly. The remaining command
 runtime loads only when an operation needs it, so workers serving registered
 operations alone do not retain unrelated command modules. Preparation still
 finishes before synchronous database execution; writer admission and receipts
@@ -215,6 +231,22 @@ When demand returns within five minutes of that retirement, one replacement
 reader stays warm for up to 90 idle seconds to avoid repeated startup work.
 Retirement uses the pool's existing task and native-resource settlement so an
 active read or retained lease is not interrupted.
+
+On Linux, transcript and shared-state SQLite readers sample `/proc/thread-self/io` at entry
+and completion. An operation that incurs at least 64 MiB of kernel-accounted
+storage reads emits one `heavy SQLite reader operation` warning through the
+existing logger, including `operation`, `readBytes`, `elapsedMs`, and worker IDs.
+`workerScript` names the bundled script, and Linux `nativeThreadId`, when available,
+matches the task under `/proc/<pid>/task/`; Node's `threadId` is a separate identity.
+The context retains the last transaction's existing session/row diagnostics,
+the outer `readerOperation`, and the agent ID for transcript workers. Nested
+owners share the outer measurement rather than counting the bytes twice.
+These are physical reads charged to the executing thread across the whole
+operation (including preparation), not logical SQLite bytes or per-file totals;
+page-cache hits contribute zero. Completed and failed operations are measured;
+a forcibly terminated worker cannot report its unfinished operation. Missing
+procfs accounting and non-Linux platforms leave diagnostics unchanged. No
+configuration, persistent counters, or background summary timer is added.
 
 If a shared-state writer worker is lost, its logical leases retire even while
 idle. Retirement joins dispatched commands but does not wait for external
@@ -461,10 +493,9 @@ uncertain outcomes, and service restart reloads it. Active notifications retain
 their current subscription checks and delivery receipts; persisted subscriptions
 and receipt retention are unchanged.
 
-The Gateway does not schedule daily full-database scans. Startup reuses recent
-clean-close seals or performs the required full validation; a seal hit does not
-queue a post-ready verification scan. Doctor and explicit verification retain
-full checks. See [integrity admission and Doctor maintenance](/reference/database-schemas/integrity-and-recovery#integrity-checks)
+The Gateway does not schedule full-database scans. Startup reuses recent
+clean-close seals or takes bounded schema admission; it never runs or queues an
+integrity scan. Doctor and explicit verification retain full checks. See [integrity admission and Doctor maintenance](/reference/database-schemas/integrity-and-recovery#integrity-checks)
 for the seven-day verification interval and operator-requested verification.
 
 Gateway startup and restart checks admit only configured agent database targets.
@@ -487,18 +518,40 @@ fields `stepId`, `code`, and `message` naming the first failure. See
 This page is an index. The reference is documented on focused pages, one per
 reader job. Open the page that matches your task and stay there.
 
-| Page                                                                                           | Read it when                                                                                             |
-| ---------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| [Database engines](/reference/database-engines)                                                | Selecting PostgreSQL, understanding SQLite anchors, or observing statements and worker requests.         |
-| [Database layout](/reference/database-schemas/layout)                                          | The two database roles, their on-disk paths, and the tables behind individual features.                  |
-| [Versioning contract](/reference/database-schemas/versioning)                                  | How schema versions are recorded, when a bump is required, and how updaters cross one.                   |
-| [Per-person and companion storage](/reference/database-schemas/personal-data)                  | Personal GitHub connections, personal model accounts, and Apple companion delivery journals.             |
-| [Storage changes and release preflight](/reference/database-schemas/storage-changes)           | Preparing for another backend, the material-change review checkpoint, and `openclaw database preflight`. |
-| [Database access in workers](/reference/database-schemas/worker-access)                        | Moving runtime reads and writes off the Gateway main thread while preserving their owners.               |
-| [Worker migration inventory](/reference/database-schemas/worker-access-inventory)              | Reproducing the synchronous-access inventory and choosing the next migration.                            |
-| [Agent schema history](/reference/database-schemas/agent-schema-history)                       | Per-agent database schema versions, their changes, and their first releases.                             |
-| [State schema history](/reference/database-schemas/state-schema-history)                       | Shared state database schema versions, their changes, and their first releases.                          |
-| [Integrity, troubleshooting, and recovery](/reference/database-schemas/integrity-and-recovery) | Integrity checks, common database errors, and the supported downgrade recovery path.                     |
+| Page                                                                                                                                               | Read it when                                                                                             |
+| -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| [Database engines](/reference/database-engines)                                                                                                    | Selecting PostgreSQL, understanding SQLite anchors, or observing statements and worker requests.         |
+| [Database layout](/reference/database-schemas/layout)                                                                                              | The two database roles, their on-disk paths, and the tables behind individual features.                  |
+| [Versioning contract](/reference/database-schemas/versioning)                                                                                      | How schema versions are recorded, when a bump is required, and how updaters cross one.                   |
+| [Per-person and companion storage](/reference/database-schemas/personal-data)                                                                      | Personal GitHub connections, personal model accounts, and Apple companion delivery journals.             |
+| [Storage changes and release preflight](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md) | Preparing for another backend, the material-change review checkpoint, and `openclaw database preflight`. |
+| [Database access in workers](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md)              | Moving runtime reads and writes off the Gateway main thread while preserving their owners.               |
+| [Database code change rules](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/code-change-rules.md)          | Changing SQL, database workers, transactions, integrity checks, or DB-backed caches.                     |
+| [Worker migration inventory](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access-inventory.md)    | Reproducing the synchronous-access inventory and choosing the next migration.                            |
+| [Agent schema history](/reference/database-schemas/agent-schema-history)                                                                           | Per-agent database schema versions, their changes, and their first releases.                             |
+| [State schema history](/reference/database-schemas/state-schema-history)                                                                           | Shared state database schema versions, their changes, and their first releases.                          |
+| [Integrity, troubleshooting, and recovery](/reference/database-schemas/integrity-and-recovery)                                                     | Integrity checks, common database errors, and the supported downgrade recovery path.                     |
+
+## Selective session dependency recovery
+
+Use `openclaw database restore-session-dependencies --input <directory> --sha256 <request-sha256>` only while the Gateway is stopped. The command acquires exclusive local state custody and refuses a serving owner. It repairs an existing session's selected skill revision and repository checkpoint without restoring the full database.
+
+The private input directory contains:
+
+- `request.json`: version 1, `sourceSha256`, current canonical `profileId`, `agentId`, `sessionKey`, exact `sessionId`, `skillId`, `skillRevision`, and `workspaceId`.
+- `shared.sqlite`: a closed single-file current-schema capture; no WAL, SHM, or journal companions.
+- `skill-revision/`: the selected immutable library tree, including `SKILL.md`.
+- `workspace.git/`: the selected checkpoint store with its original `refs/openclaw/worker-results/...` ref.
+
+The request checksum selects the request bytes; its source checksum selects the database capture. Skill and checkpoint content must match their recorded content hashes. Existing session IDs and dependency pins must still match. The current profile catalog must already resolve the historical skill owner to the selected canonical profile: the command never imports identities or merges profiles from history.
+
+This command accepts profile-owned, nonremoved skill entries. Team-owned skills, removed entries, and historical fork formats are not silently converted. Mirrored recovery restores checkpoint contents, not optional GitHub publication companion metadata.
+
+For a retained repository, add `retained: { "expectedSha256": "<sha256>" }` to the sealed request and include `expected.sqlite`: a closed current-schema capture of the destination taken while offline. Both images must use the current state schema. The expected image selects complete current environment, placement, and workspace records (or their absence); changed live records refuse repair. The source must have no unfinished workspace result, placement move, or running session tool operation. Its profile must match current configuration.
+
+Retained repair restores exact resource custody, not execution authority. It keeps the original disk receipt and workspace epoch, advances the placement generation, clears turn claims and worker credentials, and sets retained runtime readiness to false. It never recreates node pairing, roles, or grants. Ordinary explicit wake must revalidate the provider receipt, current paired node, and current runtime. A disk-only source may have no checkpoint artifact; it never falls back to a stale mirrored checkpoint. A successful retained repair changes the expected records, so inspect and seal a new destination image before another repair.
+
+Missing skills return as private, disabled entries. Existing permissions, current revisions, credentials, roles, and defaults are never restored or overwritten. Current profile and skill ownership are rechecked before artifact publication and inside the database transaction; a foreign or reassigned owner is refused without publishing new artifacts. Immutable artifacts publish before database pointers; a later database conflict may leave verified, unreachable artifacts, so the same request can be retried. Conflicting rows or checkpoint stores are refused rather than replaced. No setup script or worker is executed.
 
 ## Related
 
@@ -531,13 +584,13 @@ page that now holds the content.
 - <a id="personal-github-connections-and-publication" />[Personal GitHub connections and publication](/reference/database-schemas/personal-data#personal-github-connections-and-publication)
 - <a id="personal-model-accounts" />[Personal model accounts](/reference/database-schemas/personal-data#personal-model-accounts)
 - <a id="apple-companion-delivery-journals" />[Apple companion delivery journals](/reference/database-schemas/personal-data#apple-companion-delivery-journals)
-- <a id="preparing-for-another-database-backend" />[Preparing for another database backend](/reference/database-schemas/storage-changes#preparing-for-another-database-backend)
-- <a id="keep-operations-at-the-owning-store" />[Keep operations at the owning store](/reference/database-schemas/storage-changes#keep-operations-at-the-owning-store)
-- <a id="preserve-the-data-and-concurrency-contracts" />[Preserve the data and concurrency contracts](/reference/database-schemas/storage-changes#preserve-the-data-and-concurrency-contracts)
-- <a id="keep-engine-specific-capabilities-owned" />[Keep engine-specific capabilities owned](/reference/database-schemas/storage-changes#keep-engine-specific-capabilities-owned)
-- <a id="review-checkpoint-for-material-changes" />[Review checkpoint for material changes](/reference/database-schemas/storage-changes#review-checkpoint-for-material-changes)
-- <a id="preflight-a-target-release" />[Preflight a target release](/reference/database-schemas/storage-changes#preflight-a-target-release)
-  - <a id="preflight-an-explicit-agent-copy" />[Preflight an explicit agent copy](/reference/database-schemas/storage-changes#preflight-an-explicit-agent-copy)
+- <a id="preparing-for-another-database-backend" />[Preparing for another database backend](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#preparing-for-another-database-backend)
+- <a id="keep-operations-at-the-owning-store" />[Keep operations at the owning store](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#keep-operations-at-the-owning-store)
+- <a id="preserve-the-data-and-concurrency-contracts" />[Preserve the data and concurrency contracts](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#preserve-the-data-and-concurrency-contracts)
+- <a id="keep-engine-specific-capabilities-owned" />[Keep engine-specific capabilities owned](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#keep-engine-specific-capabilities-owned)
+- <a id="review-checkpoint-for-material-changes" />[Review checkpoint for material changes](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#review-checkpoint-for-material-changes)
+- <a id="preflight-a-target-release" />[Preflight a target release](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#preflight-a-target-release)
+  - <a id="preflight-an-explicit-agent-copy" />[Preflight an explicit agent copy](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#preflight-an-explicit-agent-copy)
 - <a id="agent-schema-history" />[Agent schema history](/reference/database-schemas/agent-schema-history#agent-schema-history)
 - <a id="creator-namespace-migration" />[Creator namespace migration](/reference/database-schemas/agent-schema-history#creator-namespace-migration)
 - <a id="participant-identity-migration" />[Participant identity migration](/reference/database-schemas/agent-schema-history#participant-identity-migration)

@@ -5,7 +5,6 @@ export type PluginInstallTransaction = {
   rollback(): Promise<void>;
 };
 
-/** Private updater facts recorded before a fresh managed npm generation is published. */
 export type PluginCohortInstallObserver = {
   forceFreshGeneration: true;
   deferRecordPublication?: true;
@@ -44,9 +43,7 @@ export function attachPluginInstallTransaction<T extends object>(
   return result;
 }
 
-export function resolvePluginInstallTransaction(
-  result: object,
-): PluginInstallTransaction | undefined {
+function resolvePluginInstallTransaction(result: object): PluginInstallTransaction | undefined {
   return (result as { [PLUGIN_INSTALL_TRANSACTION]?: PluginInstallTransaction })[
     PLUGIN_INSTALL_TRANSACTION
   ];
@@ -103,7 +100,6 @@ export function resolvePluginInstallTransactionRequest(
   ];
 }
 
-/** Keep direct and deferred installs bound to the owner that admitted them. */
 export async function withPluginInstallTransactions<
   T extends { beforePersistentEffect?: () => void | Promise<void> },
   R,
@@ -157,7 +153,6 @@ export async function withPluginInstallTransactions<
     try {
       assertCurrent();
       const pending = callerBeforePersistentEffect?.();
-      // Native callers keep synchronous planning; worker owners await durable authority.
       return pending ? pending.then(prepareEffect, refuse) : prepareEffect();
     } catch (error) {
       return refuse(error);
@@ -187,8 +182,6 @@ export async function withPluginInstallTransactions<
   let result: R;
   try {
     result = await run(owned, assertCurrent, prepareEffect);
-    // Installers may return ordinary failures after a refused mutation. Keep
-    // that refusal sticky, including falsy values, before settling any siblings.
     assertCurrent();
   } catch (error) {
     if (!request && !refusal) {
@@ -202,8 +195,6 @@ export async function withPluginInstallTransactions<
     }
     throw refusal ? refusal.error : error;
   }
-  // The operation may have persisted its index. Cleanup failure must retain
-  // the published package, never roll it back beneath that committed record.
   if (!request) {
     try {
       await settlePluginInstallTransactions(transactions, "commit", undefined, prepareEffect);
@@ -214,11 +205,12 @@ export async function withPluginInstallTransactions<
   return result;
 }
 
-export function retainPluginInstallTransaction(params: object, result: object): void {
+export function retainPluginInstallTransaction(params: object, result: object): boolean {
   const transaction = resolvePluginInstallTransaction(result);
   if (transaction) {
     resolvePluginInstallTransactionRequest(params)?.transactionSink?.push(transaction);
   }
+  return transaction !== undefined;
 }
 
 export function attachPluginInstallOwnerMigrations<T extends object>(
@@ -259,7 +251,6 @@ export async function settlePluginInstallTransactions(
             return transaction[action]();
           })
           .catch((error: unknown) => {
-            // Failed I/O retains the directory owner's retryable rollback progress.
             settlements.delete(transaction);
             throw error;
           });

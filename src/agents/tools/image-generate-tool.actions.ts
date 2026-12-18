@@ -1,5 +1,5 @@
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { ImageGenerationProvider } from "../../image-generation/types.js";
+import type { ImageGenerationProvider } from "../../image-generation/provider-types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
 import {
   buildImageGenerationTaskStatusListDetails,
@@ -16,33 +16,91 @@ import {
   type MediaGenerateActionResult,
 } from "./media-generate-tool-actions-shared.js";
 
+function listProviderImageCapabilities(provider: ImageGenerationProvider) {
+  return [provider.capabilities, ...Object.values(provider.capabilitiesByModel ?? {})];
+}
+
 function summarizeImageGenerationCapabilities(provider: ImageGenerationProvider): string {
   const caps: string[] = [];
-  if (provider.capabilities.edit.enabled) {
-    const modelLimits = Object.values(provider.capabilities.edit.maxInputImagesByModel ?? {})
-      .concat(Object.values(provider.capabilities.edit.maxInputImagesByModelPrefix ?? {}))
-      .filter((value) => Number.isFinite(value));
+  const modelCapabilityOverrides = Object.values(provider.capabilitiesByModel ?? {});
+  const allCapabilities = [provider.capabilities, ...modelCapabilityOverrides];
+  const editCapabilities = allCapabilities.filter((capability) => capability.edit.enabled);
+  if (editCapabilities.length > 0) {
+    const baseEditMax =
+      provider.capabilities.edit.enabled &&
+      typeof provider.capabilities.edit.maxInputImages === "number"
+        ? provider.capabilities.edit.maxInputImages
+        : undefined;
+    const nestedModelLimits = editCapabilities.flatMap((capability) =>
+      Object.values(capability.edit.maxInputImagesByModel ?? {})
+        .concat(Object.values(capability.edit.maxInputImagesByModelPrefix ?? {}))
+        .filter((value) => Number.isFinite(value)),
+    );
+    const overrideEditLimits = modelCapabilityOverrides
+      .filter((capability) => capability.edit.enabled)
+      .map((capability) => capability.edit.maxInputImages)
+      .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
     const declaredLimits = [
-      ...(typeof provider.capabilities.edit.maxInputImages === "number"
-        ? [provider.capabilities.edit.maxInputImages]
-        : []),
-      ...modelLimits,
+      ...(typeof baseEditMax === "number" ? [baseEditMax] : []),
+      ...nestedModelLimits,
+      ...overrideEditLimits,
     ];
     const maxRefs = declaredLimits.length > 0 ? Math.max(...declaredLimits) : undefined;
+    const hasModelSpecificEditLimit =
+      nestedModelLimits.length > 0 ||
+      overrideEditLimits.some((limit) => limit !== baseEditMax) ||
+      modelCapabilityOverrides.some(
+        (capability) => capability.edit.enabled !== provider.capabilities.edit.enabled,
+      );
     caps.push(
-      `editing${typeof maxRefs === "number" ? ` up to ${maxRefs} ref${maxRefs === 1 ? "" : "s"}` : ""}${modelLimits.length > 0 ? " depending on model" : ""}`,
+      `editing${typeof maxRefs === "number" ? ` up to ${maxRefs} ref${maxRefs === 1 ? "" : "s"}` : ""}${hasModelSpecificEditLimit ? " depending on model" : ""}`,
     );
   }
-  const { geometry, output } = provider.capabilities;
-  for (const [label, values, separator] of [
-    ["resolutions", geometry?.resolutions, "/"],
-    ["sizes", geometry?.sizes, ", "],
-    ["aspect ratios", geometry?.aspectRatios, ", "],
-    ["formats", output?.formats, "/"],
-    ["backgrounds", output?.backgrounds, "/"],
+  const { generate, edit, geometry, output } = provider.capabilities;
+  for (const [label, values, byModel, support, separator] of [
+    ["resolutions", geometry?.resolutions, geometry?.resolutionsByModel, "supportsResolution", "/"],
+    ["sizes", geometry?.sizes, geometry?.sizesByModel, "supportsSize", ", "],
+    [
+      "aspect ratios",
+      geometry?.aspectRatios,
+      geometry?.aspectRatiosByModel,
+      "supportsAspectRatio",
+      ", ",
+    ],
+    ["qualities", output?.qualities, output?.qualitiesByModel, undefined, "/"],
+    ["formats", output?.formats, output?.formatsByModel, undefined, "/"],
+    ["backgrounds", output?.backgrounds, output?.backgroundsByModel, undefined, "/"],
   ] as const) {
-    if (values?.length) {
-      caps.push(`${label} ${values.join(separator)}`);
+    const forGenerate = !support || generate[support];
+    const forEdit = edit.enabled && (!support || edit[support]);
+    if (!forGenerate && !forEdit) {
+      continue;
+    }
+    const varies = byModel && Object.keys(byModel).length > 0;
+    if (values?.length || varies) {
+      const scope =
+        edit.enabled && !forEdit ? " (generate only)" : !forGenerate ? " (edit only)" : "";
+      caps.push(
+        `${label}${scope}${values?.length ? " " + values.join(separator) : ""}${varies ? " (varies by model)" : ""}`,
+      );
+    }
+  }
+  // A false entry rejects all three overrides before the usual geometry normalization.
+  for (const [mode, rules] of [
+    ["generate", generate.supportsGeometryByModel],
+    ["edit", edit.enabled ? edit.supportsGeometryByModel : undefined],
+  ] as const) {
+    if (!rules) {
+      continue;
+    }
+    const blocked = Object.keys(rules)
+      .filter((model) => rules[model] === false)
+      .toSorted()
+      .join(", ");
+    if (blocked) {
+      caps.push(
+        `${mode}: no size, aspectRatio or resolution for ${blocked.length <= 256 ? blocked : "some models"}`,
+      );
     }
   }
   return caps.join("; ");
@@ -59,7 +117,12 @@ export async function createImageGenerateListActionResult(params: {
     ...params,
     kind: "image_generation",
     emptyText: "No image-generation providers are registered.",
-    listModes: (provider) => ["generate", ...(provider.capabilities.edit.enabled ? ["edit"] : [])],
+    listModes: (provider) => [
+      "generate",
+      ...(listProviderImageCapabilities(provider).some((capability) => capability.edit.enabled)
+        ? ["edit"]
+        : []),
+    ],
     summarizeCapabilities: summarizeImageGenerationCapabilities,
     formatAuthHint: (provider) =>
       provider.id === "openai"

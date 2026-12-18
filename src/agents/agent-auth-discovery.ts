@@ -1,6 +1,7 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveProviderAuthScope } from "../plugins/provider-auth-scope.js";
+import type { ProviderSyntheticAuthResult } from "../plugins/provider-external-auth.types.js";
 import {
   prepareProviderSyntheticAuthWithPlugin,
   resolveProviderSyntheticAuthWithPlugin,
@@ -30,7 +31,6 @@ type AgentDiscoveryAuthLookupOptions = {
   env?: NodeJS.ProcessEnv;
 };
 
-/** Options for discovering credentials without prompting for secret material. */
 export type DiscoverAuthStorageOptions = {
   ambientCredentials?: Readonly<AgentCredentialMap>;
   externalCli?: ExternalCliAuthDiscovery;
@@ -45,7 +45,7 @@ export type DiscoverAuthStorageOptions = {
 type SyntheticAuth =
   | {
       apiKey?: string;
-      nativeAuth?: { runtime: string; mode: "api-key" | "oauth" | "token" };
+      nativeAuth?: ProviderSyntheticAuthResult["nativeAuth"];
     }
   | undefined;
 type AmbientAgentCredentialOptions = AgentDiscoveryAuthLookupOptions & {
@@ -68,7 +68,6 @@ function resolveAmbientCredentialInputs(
     workspaceDir: options.workspaceDir,
     env,
   });
-  // Mirror env-backed provider auth so discovery sees the providers runtime auth can use.
   for (const provider of listProviderEnvAuthLookupKeys({
     envCandidateMap: candidateMap,
     authEvidenceMap,
@@ -94,8 +93,6 @@ function resolveAmbientCredentialInputs(
       .map(normalizeProviderId)
       .filter(Boolean),
   );
-  // CLI-runtime authentication is a separate authority. Aliased provider
-  // credentials must not suppress or replace native account checks.
   for (const provider of authoritativeSyntheticAuthProviderRefs) {
     delete credentials[provider];
   }
@@ -137,11 +134,6 @@ function syntheticAuthParams(options: AgentDiscoveryAuthLookupOptions, provider:
   };
 }
 
-/**
- * Plugin-owned credentials are instance-bound: they resolve only inside the owning plugin's
- * request scope and must never become transferable discovery facts. Catalog availability
- * resolves them per model in that scope.
- */
 function isPluginOwnedProvider(options: AgentDiscoveryAuthLookupOptions, provider: string) {
   return (
     resolveProviderAuthScope({
@@ -168,7 +160,6 @@ function addSyntheticCredential(
   }
 }
 
-/** Reads prepared workspace/config/env credentials independently of agent-local profiles. */
 export function resolveAmbientAgentCredentialsForDiscovery(
   options: AmbientAgentCredentialOptions = {},
 ): AgentCredentialMap {
@@ -188,7 +179,6 @@ export function resolveAmbientAgentCredentialsForDiscovery(
   return credentials;
 }
 
-/** Prepares external availability before publishing a generation's synchronous auth facts. */
 export async function prepareAmbientAgentCredentialsForDiscovery(
   options: Omit<AmbientAgentCredentialOptions, "resolveSyntheticAuth"> & {
     resolveSyntheticAuth?: (provider: string) => Promise<SyntheticAuth>;
@@ -256,7 +246,6 @@ export async function resolveAgentDiscoveryAuthFacts(
     if (credentials[provider]) {
       continue;
     }
-    // Ambient auth is a lifecycle-owned fallback. Agent-local profiles remain authoritative.
     credentials[provider] = credential;
   }
   return { store, credentials };

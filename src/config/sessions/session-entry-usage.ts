@@ -3,6 +3,7 @@ import {
   hasBillableUsage,
   hasNonzeroUsage,
   type NormalizedUsage,
+  unmeasuredCacheInput,
 } from "../../agents/usage.js";
 import { accountSessionGoalUsage } from "./goals-transitions.js";
 import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "./types.js";
@@ -10,6 +11,7 @@ import { SESSION_TOTAL_TOKENS_VERSION, type SessionEntry } from "./types.js";
 export type SessionEntryUsageUpdate = {
   usage?: NormalizedUsage;
   lastCallUsage?: NormalizedUsage;
+  promptCacheExpiresAt?: number;
   modelSelection: { provider?: string; model?: string };
   agentHarnessId?: string;
   contextTokensUsed?: number;
@@ -27,11 +29,9 @@ export type SessionEntryUsageUpdate = {
   preserveFreshTotalTokensOnStaleUsage?: boolean;
 };
 
-/** Both CLI and reply finalizers publish the same latest-run billing snapshot. */
-export function projectSessionUsageSnapshot(
+export function projectSessionBillingSnapshot(
   usage: NormalizedUsage | undefined,
   estimatedCostUsd: number | undefined,
-  lastCallUsage = usage,
 ): Partial<SessionEntry> {
   if (usage?.usageReport?.state === "unavailable") {
     return {
@@ -40,10 +40,8 @@ export function projectSessionUsageSnapshot(
       outputTokens: undefined,
       cacheRead: undefined,
       cacheWrite: undefined,
+      cacheUnmeasuredInput: undefined,
       estimatedCostUsd: undefined,
-      totalTokens: undefined,
-      totalTokensFresh: false,
-      totalTokensVersion: undefined,
     };
   }
   if (!hasBillableUsage(usage)) {
@@ -55,15 +53,31 @@ export function projectSessionUsageSnapshot(
       ? {
           inputTokens: usage.input ?? 0,
           outputTokens: usage.output ?? 0,
-          cacheRead: lastCallUsage?.cacheRead ?? 0,
-          cacheWrite: lastCallUsage?.cacheWrite ?? 0,
+          cacheRead: usage.cacheRead ?? 0,
+          cacheWrite: usage.cacheWrite ?? 0,
+          // Compute before missing reads are projected as zeroes for session accounting.
+          cacheUnmeasuredInput: unmeasuredCacheInput(usage) || undefined,
         }
       : {}),
     estimatedCostUsd,
   };
 }
 
-/** Apply prepared billing facts to the transaction's current context and Goal state. */
+export function projectSessionUsageSnapshot(
+  usage: NormalizedUsage | undefined,
+  estimatedCostUsd: number | undefined,
+): Partial<SessionEntry> {
+  const snapshot = projectSessionBillingSnapshot(usage, estimatedCostUsd);
+  return snapshot.usageReport?.state === "unavailable"
+    ? {
+        ...snapshot,
+        totalTokens: undefined,
+        totalTokensFresh: false,
+        totalTokensVersion: undefined,
+      }
+    : snapshot;
+}
+
 export function projectSessionEntryUsageUpdate(
   entry: SessionEntry,
   update: SessionEntryUsageUpdate,
@@ -72,7 +86,6 @@ export function projectSessionEntryUsageUpdate(
   const resolvedContextTokens = update.preserveSessionModelState
     ? entry.contextTokens
     : (update.contextTokensUsed ?? entry.contextTokens);
-  // Arrival order owns context freshness; billing stays independent of that observation.
   const totalTokens = update.hasCurrentContextSnapshot
     ? update.currentContextTokens
     : update.hasFreshContextSnapshot
@@ -100,24 +113,25 @@ export function projectSessionEntryUsageUpdate(
     systemPromptReport: update.preserveUserFacingRunState
       ? entry.systemPromptReport
       : (update.systemPromptReport ?? entry.systemPromptReport),
+    promptCacheExpiresAt: update.promptCacheExpiresAt,
     updatedAt,
   };
   if (!update.preserveUserFacingRunState) {
-    Object.assign(
-      patch,
-      projectSessionUsageSnapshot(update.usage, update.estimatedCostUsd, update.lastCallUsage),
-    );
+    Object.assign(patch, projectSessionUsageSnapshot(update.usage, update.estimatedCostUsd));
   }
-  if (totalTokens !== undefined && !update.preserveUserFacingRunState) {
+  const updatesContext = !update.preserveUserFacingRunState || update.hasCurrentContextSnapshot;
+  if (totalTokens !== undefined && updatesContext) {
     patch.totalTokens = totalTokens;
     patch.totalTokensFresh = true;
     patch.totalTokensVersion = SESSION_TOTAL_TOKENS_VERSION;
-    const accountedGoal = accountSessionGoalUsage({ ...entry, ...patch }, updatedAt);
-    if (accountedGoal) {
-      patch.goal = accountedGoal;
+    if (!update.preserveUserFacingRunState) {
+      const accountedGoal = accountSessionGoalUsage({ ...entry, ...patch }, updatedAt);
+      if (accountedGoal) {
+        patch.goal = accountedGoal;
+      }
     }
   } else if (
-    !update.preserveUserFacingRunState &&
+    updatesContext &&
     update.hasContextUpdate &&
     (update.hasCurrentContextSnapshot ||
       update.preserveFreshTotalTokensOnStaleUsage !== true ||

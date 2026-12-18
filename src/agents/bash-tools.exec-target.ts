@@ -1,3 +1,4 @@
+import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { requireValidExecTarget, type ExecTarget } from "../infra/exec-approvals-core.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
@@ -12,14 +13,13 @@ export function resolveRequestedExecTarget(params: { host?: unknown; node?: unkn
   if (params.host != null && host !== "node") {
     throw markToolExecutionNotStarted(
       new Error(
-        `exec node=${JSON.stringify(node)} conflicts with host=${JSON.stringify(params.host)}; omit host or use host="node" to run on this node.`,
+        `exec node=${JSON.stringify(node)} conflicts with host=${JSON.stringify(params.host)}; omit node to run on the configured host, or omit host or use host="node" to run on this node.`,
       ),
     );
   }
   return "node";
 }
 
-/** Returns true when a per-call target override is allowed by configured policy. */
 export function isRequestedExecTargetAllowed(params: {
   configuredTarget: ExecTarget;
   requestedTarget: ExecTarget;
@@ -33,7 +33,6 @@ export function isRequestedExecTargetAllowed(params: {
   );
 }
 
-/** Resolves configured/requested/elevated exec target into an effective host. */
 export function resolveExecTarget(params: {
   configuredTarget?: ExecTarget;
   requestedTarget?: ExecTarget | null;
@@ -52,7 +51,6 @@ export function resolveExecTarget(params: {
       new Error("Elevated execution is unavailable because this session requires a sandbox."),
     );
   }
-  // Session isolation outranks every agent, session, and request-scoped host preference.
   const configuredTarget = sandboxRequired ? "auto" : (params.configuredTarget ?? "auto");
   const requestedTarget =
     params.requestedTarget === "auto" ? null : (params.requestedTarget ?? null);
@@ -102,7 +100,6 @@ export function resolveExecTarget(params: {
   };
 }
 
-// Preparation and execution must interpret elevation identically before host policy runs.
 export function resolveExecElevatedMode(
   defaults: ExecToolDefaults | undefined,
   requested: unknown,
@@ -132,4 +129,24 @@ export function resolveExecHost(
     sandboxAvailable: Boolean(defaults?.sandbox),
     sandboxRequired: defaults?.sandboxRequired,
   }).effectiveHost;
+}
+
+export function canInterruptExec(args: unknown, defaults?: ExecToolDefaults): boolean {
+  try {
+    const params = asNonArrayRecord(args);
+    if (
+      params.background === true ||
+      defaults?.allowBackground === false ||
+      defaults?.processToolAvailabilityRef?.value === false
+    ) {
+      return false;
+    }
+    const host = resolveExecHost(params, defaults);
+    return (
+      host === "gateway" ||
+      (host === "sandbox" && Boolean(defaults?.sandbox?.prepareProcessCleanup))
+    );
+  } catch {
+    return false;
+  }
 }

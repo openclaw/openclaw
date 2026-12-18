@@ -1,0 +1,11 @@
+{"source_path":"extensions/memory-core/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"ru"}
+["memoryPage.memories.fileOpenFailed","Couldn’t open this memory file.","Не удалось открыть этот файл воспоминаний.","2026-11-29T03:18:48.131Z"]
+["memoryPage.memories.fileTooLarge","This memory file is too large to preview.","Этот файл воспоминаний слишком велик для предварительного просмотра.","2026-11-29T03:18:48.131Z"]
+["memoryPage.memories.resultOne","{count} result","{count} результат","2026-11-03T21:11:58.000Z"]
+["memoryPage.memories.searchFailed","Couldn’t search memories.","Не удалось выполнить поиск по воспоминаниям.","2026-11-29T03:18:48.131Z"]
+["memoryPage.overview.activity.phaseHitValue","{light} light · {rem} REM","{light} лёгкий сон · {rem} быстрый сон","2026-11-03T21:11:58.000Z"]
+["memoryPage.overview.activity.promoted","Promoted","Повышено","2026-11-03T21:11:58.000Z"]
+["memoryPage.overview.activity.promotedValue","{today} today · {total} total","{today} сегодня · {total} всего","2026-11-03T21:11:58.000Z"]
+["memoryPage.overview.hero.unavailable","Memory is unavailable","Память недоступна","2026-11-15T22:41:51.639Z"]
+["memoryPage.overview.schedule.guide","Guide","Руководство","2026-11-03T21:11:58.000Z"]
+["memoryPage.overview.schedule.sweep","Sweep","Очистка","2026-11-03T21:11:58.000Z"]

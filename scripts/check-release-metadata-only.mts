@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Validates release metadata-only changed scopes for CI routing.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
@@ -12,11 +11,7 @@ const DEFAULT_GIT_TIMEOUT_MS = 60_000;
 const MAX_GIT_TIMEOUT_MS = 10 * 60_000;
 const GIT_TIMEOUT_ENV = "OPENCLAW_RELEASE_METADATA_GIT_TIMEOUT_MS";
 
-const VERSION_ONLY_TEXT_PATHS = new Set([
-  "apps/android/Config/Version.properties",
-  "apps/android/version.json",
-  "apps/macos/Sources/OpenClaw/Resources/Info.plist",
-]);
+const VERSION_ONLY_TEXT_PATHS = new Set(["apps/macos/Sources/OpenClaw/Resources/Info.plist"]);
 
 function normalizePath(input: string) {
   return input
@@ -126,8 +121,6 @@ function readBlob(ref: string, filePath: string) {
 function readBeforeAfter(args: ReturnType<typeof parseArgs>, filePath: string) {
   const before = readBlob(args.base ?? (args.staged ? "HEAD" : "origin/main"), filePath);
   let after = readBlob(args.staged ? "" : args.head, filePath);
-  // The worktree overlay covers uncommitted edits; an explicit --head SHA is
-  // a request for SHA-exact comparison and must not read the checkout.
   if (!args.staged && args.head === "HEAD" && existsSync(filePath)) {
     after = readBlob("WORKTREE", filePath);
   }

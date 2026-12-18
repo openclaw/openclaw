@@ -1,15 +1,3 @@
-/**
- * Native fs-safe owner census and before/after source-build measurements.
- * node --expose-gc scripts/perf/fs-safe-write-main-thread-measure.mjs
- * Add --inject writeSync --delay-ms 100 for content-write latency, or inject
- * createStagedFile / renameReplace for native creation / atomic publication.
- * --allocations performs a separate inspector sampling pass. --fixture-files
- * 62000 creates ~1.1 GB of synthetic workspace siblings outside the measured loop.
- * No database is created: these file owners do not traverse agent databases.
- * For source comparisons, --package-root selects a built package and
- * --native-binding its matching addon. --fixture reuses a synthetic workspace;
- * the caller owns its cleanup. Run --label A1/B/A2 serially with --warmups 50.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
@@ -20,6 +8,7 @@ import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -111,7 +100,6 @@ const packageRoot = values["package-root"]
   ? path.resolve(values["package-root"])
   : path.dirname(path.dirname(require.resolve("@openclaw/fs-safe")));
 const dist = path.join(packageRoot, "dist");
-// Internal imports instrument only this isolated probe process.
 const { getNativeBinding, __setNativeLoaderForTest } = await import(
   pathToFileURL(path.join(dist, "native.js"))
 );
@@ -177,12 +165,7 @@ try {
       await nextTurn();
       const inspector = new Session();
       if (values.allocations) {
-        inspector.connect();
-        await inspector.post("HeapProfiler.startSampling", {
-          samplingInterval: 4096,
-          includeObjectsCollectedByMajorGC: true,
-          includeObjectsCollectedByMinorGC: true,
-        });
+        await startCollectedHeapSampling(inspector, 4096);
       }
       const sample = { counts: {}, timers: /** @type {Promise<void>[]} */ ([]), lateness: [] };
       const loadBefore = loadavg();
@@ -200,9 +183,7 @@ try {
       let allocatedBytes;
       if (values.allocations) {
         const { profile } = await inspector.post("HeapProfiler.stopSampling");
-        const sum = (node) =>
-          node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-        allocatedBytes = sum(profile.head);
+        allocatedBytes = sumSampledHeapBytes(profile.head);
         inspector.disconnect();
       }
       await Promise.all(sample.timers);

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/boundary-path.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/path-existence.js";
 import { normalizeWindowsPathForComparison } from "../../infra/path-guards.js";
 import type { SandboxFsBridge } from "./fs-bridge.types.js";
 
@@ -19,7 +19,7 @@ function hasSandboxFileIdentity(bridge: SandboxFsBridge): bridge is SandboxFileI
   return SANDBOX_FILE_IDENTITY in bridge;
 }
 
-export async function resolveSandboxFileIdentity(params: {
+async function resolveSandboxFileIdentity(params: {
   bridge: SandboxFsBridge;
   filePath: string;
   cwd?: string;
@@ -32,9 +32,6 @@ export async function resolveSandboxFileIdentity(params: {
       signal: params.signal,
     });
   }
-  // Shipped plugin bridges may predate physical identity support. Normalize
-  // equivalent lexical spellings without claiming to resolve remote aliases;
-  // current bridges supply their own physical identity above.
   const resolved = params.bridge.resolvePath({ filePath: params.filePath, cwd: params.cwd });
   const containerPath = resolved.containerPath;
   return resolved.hostPath

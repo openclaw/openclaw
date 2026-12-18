@@ -1,4 +1,3 @@
-/** Report whether a synchronous assertion completes without throwing. */
 export function assertionSucceeds(assertion: () => void): boolean {
   try {
     assertion();

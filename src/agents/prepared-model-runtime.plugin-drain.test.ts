@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { expect, it } from "vitest";
@@ -56,7 +55,7 @@ it.each(["draining", "replacing"] as const)(
       await start.promise;
       await using nested = scopeLease(
         await acquire(input, {
-          pluginGeneration: parent.pluginGeneration,
+          ...(phase === "replacing" ? { pluginGeneration: parent.pluginGeneration } : {}),
           deriveRuntimePluginSelections: () => [],
         }),
       );
@@ -129,10 +128,12 @@ it("retains callable authority only for the opted-in plugin in a mixed generatio
   const lease = await acquire(input);
   try {
     expect(ordinary.hasRetainedConsumers).toBe(false);
+    expect(ordinary.retainedWorkCount).toBe(0);
     expect(overlapping.hasRetainedConsumers).toBe(true);
     for (const instance of instances) {
       const call = instance.wrap(() => instance.pluginId);
       expect(lease.run(call)).toBe(instance.pluginId);
+      expect(instance.retainedWorkCount).toBe(1);
       instance.quiesce();
       if (instance === ordinary) {
         expect(() => lease.run(call)).toThrow("reloaded or disabled");
@@ -162,7 +163,6 @@ it.each(["call", "consumer"] as const)(
     const acquireAfterStart = async () => {
       await start.promise;
       const pending = acquire(input, { abortSignal: abort.signal });
-      // An immediate refusal must win; entering the reload wait produces this abort instead.
       abort.abort(new Error("Model acquisition waited on its own reload"));
       await using lease = await pending;
       return lease.snapshot;

@@ -40,6 +40,8 @@ fallback chain are tried instead.
 Behavior notes:
 
 - Legacy `tts.<provider>` keys inside plugin config (`openai`, `elevenlabs`, `microsoft`, `edge`) are repaired by `openclaw doctor --fix`; committed config should use `tts.providers.<provider>`.
+- Doctor can rename `voice` to `speakerVoice` for OpenAI and Microsoft, or `voiceId` to `speakerVoiceId` for ElevenLabs. When both keys are present, Doctor keeps both so an environment variable can still select a different voice.
+- If Doctor asks you to review a voice, compare global TTS, the Voice Call defaults and the number's settings before editing. Native calls can use `voice` while ElevenLabs streaming uses `voiceId`. Check both playback paths before removing either value.
 - Core TTS is used when Twilio media streaming is enabled; otherwise calls fall back to provider-native voices.
 - If a Twilio media stream is already active, Voice Call does not fall back to TwiML `<Say>`. If telephony TTS is unavailable in that state, the playback request fails instead of mixing two playback paths.
 - When telephony TTS falls back to a secondary provider, Voice Call logs a warning with the provider chain (`from`, `to`, `attempts`) for debugging.
@@ -129,6 +131,11 @@ but it does **not** prove PSTN/VoIP caller-number ownership. Treat
 `allowFrom` as caller-ID filtering, not strong caller identity.
 </Warning>
 
+The policy applies when a call arrives and again when the Gateway restores
+active calls after a restart. A restored inbound call that the current
+`inboundPolicy` and `allowFrom` no longer admit is hung up instead of resumed.
+Callbacks stay admitted while `callbacks.enabled` still holds.
+
 Auto-responses use the agent system. Tune with `responseModel`,
 `responseSystemPrompt`, and `responseTimeoutMs`.
 
@@ -191,6 +198,7 @@ extracts speech text defensively:
 
 - Ignores payloads marked as reasoning/error content.
 - Parses direct JSON, fenced JSON, or inline `"spoken"` keys.
+- Joins recoverable inline `"spoken"` fields in order. If any declared field cannot be recovered, the whole reply uses the plain-text fallback instead of silently dropping a segment.
 - Falls back to plain text and removes likely planning/meta lead-in paragraphs.
 
 This keeps spoken playback focused on caller-facing text and avoids leaking
@@ -209,6 +217,7 @@ playback state:
 - Barge-in queue clear and auto-response are suppressed only while the initial greeting is actively speaking.
 - If initial playback fails, the call returns to `listening` and the initial message remains queued for retry.
 - Initial playback for Twilio streaming starts on stream connect without extra delay.
+- Without Twilio media streams, conversation greetings and replies finish before listening begins. Speech collection waits up to 120 seconds at a time and renews after silence, within the configured call-duration limit.
 - Barge-in aborts active playback and clears queued-but-not-yet-playing Twilio TTS entries. Cleared entries resolve as skipped, so follow-up response logic can continue without waiting on audio that will never play.
 - Realtime voice conversations use the realtime stream's own opening turn. Voice Call does **not** post a legacy `<Say>` TwiML update for that initial message, so outbound `<Connect><Stream>` sessions stay attached.
 

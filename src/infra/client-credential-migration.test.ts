@@ -38,7 +38,10 @@ import {
 } from "./client-credential-readiness.js";
 import { serializeClientCredentialReceipt } from "./client-credential-receipt.js";
 import { CLIENT_CREDENTIAL_SCHEMA_SQL } from "./client-credential-schema.js";
-import { runClientCredentialOperation } from "./client-credential-store.js";
+import {
+  openClientCredentialCustodyAsync,
+  runClientCredentialOperation,
+} from "./client-credential-store.js";
 import { createLegacyNodeAuthFixture } from "./client-credential-store.test-support.js";
 import { withEngineStoreAdmission } from "./database-engine/admission-scope.js";
 import { withDatabaseEngineSelection } from "./database-engine/context.js";
@@ -138,6 +141,61 @@ function seedIndependent(
 }
 
 describe("local client credential extraction", () => {
+  it("preserves shared credentials when prepared local custody is absent", async () => {
+    await using f = await fixture();
+    const prepared = await openClientCredentialCustodyAsync(f.env, { migration: true });
+    expect(prepared).toBeUndefined();
+    const credentials = f.source.prepare("SELECT * FROM device_identities").all();
+    expect(() =>
+      f.maintenance.run(() =>
+        runSqliteImmediateTransactionSync(f.source, () =>
+          prepareClientCredentialMigration(f.source, {
+            path: f.sourcePath,
+            env: f.env,
+            fromVersion: 25,
+            capture: f.maintenance.capture,
+            custody: prepared ?? null,
+          }),
+        ),
+      ),
+    ).toThrow("Client credential migration could not acquire local custody.");
+    expect(fs.existsSync(resolveClientCredentialStorePath(f.env))).toBe(false);
+    expect(f.source.prepare("SELECT * FROM device_identities").all()).toEqual(credentials);
+    expect(f.source.prepare("SELECT token FROM device_auth_tokens").get()).toEqual({
+      token: "token-original",
+    });
+    f.migrate();
+    using target = openMigrationCredentials(f.env);
+    expect(target.database.prepare("SELECT * FROM device_identities").all()).toEqual(credentials);
+  });
+
+  it("refuses prepared absence when local credentials appear before recovery", async () => {
+    await using f = await fixture();
+    f.migrate();
+    f.source.exec(
+      `UPDATE schema_meta SET schema_version=${CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION}; PRAGMA user_version=${CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION};`,
+    );
+    const pathname = resolveClientCredentialStorePath(f.env);
+    const retainedPath = `${pathname}.retained`;
+    fs.renameSync(pathname, retainedPath);
+    const prepared = await openClientCredentialCustodyAsync(f.env, { migration: true });
+    expect(prepared).toBeUndefined();
+    fs.renameSync(retainedPath, pathname);
+    expect(() =>
+      recoverClientCredentialStore(f.source, {
+        path: f.sourcePath,
+        env: f.env,
+        custody: prepared ?? null,
+      }),
+    ).toThrow("Local credentials are missing; restore the matching client credential backup.");
+    recoverClientCredentialStore(f.source, { path: f.sourcePath, env: f.env });
+    using target = openMigrationCredentials(f.env);
+    expect(target.database.prepare("SELECT token FROM device_auth_tokens").get()).toEqual({
+      token: "token-original",
+    });
+    expect(readClientCredentialReceipt(target.database)?.phase).toBe("complete");
+  });
+
   it.each([false, true])(
     "treats native auth absence as authoritative only when its table existed (table: %s)",
     async (authTablePresent) => {
@@ -292,7 +350,6 @@ describe("local client credential extraction", () => {
         {
           using local = openMigrationCredentials(env);
           const stored = readClientCredentialReceipt(local.database)!;
-          // Older bootstraps persisted only a file binding, including after completion.
           stored.receipt.source = null;
           writeClientCredentialReceipt(local.database, stored.receipt, phase);
         }
@@ -307,7 +364,6 @@ describe("local client credential extraction", () => {
             phase: "complete",
             receipt: { source: { kind: "canonical", engine: "sqlite" } },
           });
-          // An unproven older receipt must still reject replacement before enrichment.
           stored.receipt.source = null;
           writeClientCredentialReceipt(local.database, stored.receipt, phase);
         }
@@ -340,7 +396,6 @@ describe("local client credential extraction", () => {
   );
 
   it("migrates large credential stores without losing identities, tokens, or gateway scopes", async () => {
-    // Each table exceeds SQLite's 32766-parameter limit when copied in one INSERT.
     const rowCount = 7_000;
     await using f = await fixture(false, rowCount);
     const snapshots = [
@@ -521,7 +576,6 @@ it("checks the Swift receipt fixture against actual canonical migration output",
   const actual = readClientCredentialReceipt(target.database)!;
   expect(actual.receipt.source!.generation).toBe(f.maintenance.capture.generation);
   expect(actual.receipt.source!.generation).toMatch(/^[a-f0-9]{64}$/u);
-  // Physical backup bytes vary across SQLite builds; keep the logical source hash exact.
   actual.receipt.source!.generation = "0".repeat(64);
   actual.receipt.sharedFile = { path: "/fixture/state/openclaw.sqlite", dev: "1", ino: "2" };
   actual.receipt.source!.identity = "/fixture/state/openclaw.sqlite:123";
@@ -698,7 +752,6 @@ it("rebuilds large changed native sources without reimporting revoked JSON crede
 
 it("decrypts a pre-cutover public-session token with the exactly migrated identity", async () => {
   await using f = await fixture();
-  // Minted by the v1 codec with the fixture's RFC 8032 private seed before storage cutover.
   const token =
     "v1.BwcHBwcHBwcHBwcHwqVwqlDFAwNPJ4TDoOKwRBzmmVH2zD4hlWSM9INXdYUuW35wvupzTDJq6OCFmLkD2varXqKRCJOHZq6zmCs_5a138mgvyTNU00swEQPLnTdZ5VEr2n-115k4EmS30yAm0EtylQ6rpbzjqNtSCCySwtnlYtDQrzcc-uV3cucEmEgsYpLSIf4qFVHiP0Ohc6JxVSv1xofWUQBR29jEQWdv9PyiJix1YE7n4vNCcEZA";
   f.migrate();

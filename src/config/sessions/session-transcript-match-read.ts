@@ -16,15 +16,25 @@ import {
   readActiveTranscriptEntryAnchorFromProjection,
   readActiveTranscriptEntryAnchorInTransaction,
 } from "./session-accessor.sqlite-transcript-anchor.js";
+import { readIdempotencyKeyOwner } from "./session-accessor.sqlite-transcript-identity.js";
+import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import type { SessionTranscriptEventMatchRequest } from "./session-transcript-worker-read.types.js";
 
-/** Select one record inside the caller's existing SQLite snapshot. */
 export function findTranscriptEventMatchingInDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   request: SessionTranscriptEventMatchRequest,
 ): { event: TranscriptEvent } | undefined {
   const { target, match } = request;
+  if (
+    match.kind === "idempotency" &&
+    match.key.length > 0 &&
+    match.key === match.key.trim() &&
+    !readIdempotencyKeyOwner(database, target.sessionId, match.key)
+  ) {
+    assertSessionTranscriptHot(database.db, target.sessionId);
+    return undefined;
+  }
   const matchesVisibleFinal =
     match.kind === "visible-final"
       ? createVisibleAssistantResultEventMatcher(match.runId)

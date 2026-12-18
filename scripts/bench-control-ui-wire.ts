@@ -1,9 +1,6 @@
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, createPublicKey } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
-// Real-Gateway wire benchmark. Run with node --import ./scripts/tsx.mjs.
-// Example: --bundle-dir dist/control-ui --pairs 10 --profile remote --output /absolute/proof
-// --compare-source-dir interleaves the frozen source and this checkout; same source is A/A.
 import { createWriteStream } from "node:fs";
 import {
   mkdir,
@@ -49,6 +46,7 @@ const { values } = parseArgs({
     pairs: { type: "string", default: "1" },
     profile: { type: "string", default: "local" },
     auth: { type: "string", default: "none" },
+    "history-format": { type: "string", default: "plain" },
     port: { type: "string" },
     worker: { type: "boolean", default: false },
     "controlled-worker": { type: "boolean", default: false },
@@ -64,10 +62,11 @@ if (
   !values.output ||
   !["local", "remote", "mobile"].includes(values.profile) ||
   !["none", "token"].includes(values.auth) ||
+  !["plain", "markdown"].includes(values["history-format"]) ||
   !["silent", "online", "visible"].includes(values["reconnect-trigger"])
 ) {
   throw new Error(
-    "Required: --bundle-dir <built UI> --output <directory> [--profile local|remote|mobile] [--auth none|token] [--pairs N] [--extended-flows] [--reconnect-trigger silent|online|visible] [--compare-source-dir <checkout>] [--compare-bundle-dir <base UI>]",
+    "Required: --bundle-dir <built UI> --output <directory> [--profile local|remote|mobile] [--auth none|token] [--history-format plain|markdown] [--pairs N] [--extended-flows] [--reconnect-trigger silent|online|visible] [--compare-source-dir <checkout>] [--compare-bundle-dir <base UI>]",
   );
 }
 if (values["compare-bundle-dir"] && !values["compare-source-dir"]) {
@@ -86,9 +85,7 @@ let outputInsideRepository = false;
 try {
   execFileSync("git", ["-C", output, "rev-parse", "--show-toplevel"], { stdio: "ignore" });
   outputInsideRepository = true;
-} catch {
-  /* A proof root must be outside repository discovery. */
-}
+} catch {}
 if (outputInsideRepository) {
   throw new Error(
     "--output must be outside every Git repository so synthetic workspace discovery stays synthetic",
@@ -124,8 +121,6 @@ type WireFrame = {
   streamEnd: number;
 };
 
-// Observe RFC6455 bytes before forwarding. CDP exposes decompressed messages, so its
-// payload length cannot establish whether permessage-deflate saves wire bytes.
 function frameReader(
   direction: WireFrame["direction"],
   connection: number,
@@ -150,7 +145,6 @@ function frameReader(
       if (direction === "sent") {
         const [method, target] = header.split("\r\n", 1)[0]!.split(" ");
         if (method && target) {
-          // Path only: authentication headers and query values never enter evidence.
           requests.set(connection, {
             method,
             pathname: new URL(target, "http://localhost").pathname,
@@ -160,7 +154,6 @@ function frameReader(
       upgraded = /upgrade:\s*websocket/iu.test(header);
       headers = false;
       if (!upgraded) {
-        // Browser HTTP traffic here is GET-only; keep observing reused connections.
         headers = direction === "sent" && header.startsWith("GET ");
         pending = Buffer.alloc(0);
         return;
@@ -296,8 +289,6 @@ async function startProxy(upstreamPort: number, listenPort: number) {
       return;
     }
     const upstream = connect({ port: upstreamPort, host: "127.0.0.1", allowHalfOpen: true });
-    // The profile supplies latency/bandwidth; loopback delayed ACKs must not add
-    // a second, platform-dependent queue to interactive WebSocket traffic.
     client.setNoDelay(!values["proxy-nagle"]);
     upstream.setNoDelay(!values["proxy-nagle"]);
     sockets.add(client);
@@ -483,11 +474,12 @@ async function observeReconnect(page: Page) {
   }
 }
 
-function installReadiness() {
+function installReadiness(richHistory = false) {
   type Readiness = {
     startMs: number;
     transcriptMs: number | null;
     transcriptVisibleMs: number | null;
+    richTextMs: number | null;
     composerMs: number | null;
     newSessionMs: number | null;
     pageMs: number | null;
@@ -496,6 +488,7 @@ function installReadiness() {
     startMs: 0,
     transcriptMs: null,
     transcriptVisibleMs: null,
+    richTextMs: null,
     composerMs: null,
     newSessionMs: null,
     pageMs: null,
@@ -517,7 +510,34 @@ function installReadiness() {
     if (transcript && transcript.textContent?.trim()) {
       state.transcriptVisibleMs ??= performance.now() - state.startMs;
     }
-    if (recovered && correctPane && Reflect.get(pane, "transcriptReady") === true && transcript) {
+    const expectedEntry = expectedKey?.endsWith("wire-fixture-b")
+      ? "synthetic-wire-1-119"
+      : "synthetic-wire-0-119";
+    const richRow = pane?.querySelector(`[data-entry-id="${expectedEntry}"]`);
+    const richHeading = richRow?.querySelector(".chat-text h2");
+    const richStrong = richRow?.querySelector(".chat-text strong");
+    const richCode = richRow?.querySelector(".chat-text code");
+    const richCell = richRow?.querySelector(".chat-text table td");
+    const richReady =
+      !richHistory ||
+      (richHeading?.checkVisibility() &&
+        richHeading.textContent === "Synthetic result" &&
+        richStrong?.checkVisibility() &&
+        richStrong.textContent === "Measured behavior" &&
+        richCode?.checkVisibility() &&
+        richCode.textContent === "inline code" &&
+        richCell?.checkVisibility() &&
+        richCell.textContent === "Rendering");
+    if (richHistory && correctPane && richReady) {
+      state.richTextMs ??= performance.now() - state.startMs;
+    }
+    if (
+      recovered &&
+      correctPane &&
+      Reflect.get(pane, "transcriptReady") === true &&
+      transcript &&
+      richReady
+    ) {
       state.transcriptMs ??= performance.now() - state.startMs;
     }
     const composer =
@@ -563,6 +583,7 @@ function installReadiness() {
       state.startMs = performance.now();
       state.transcriptMs = null;
       state.transcriptVisibleMs = null;
+      state.richTextMs = null;
       state.composerMs = null;
       state.newSessionMs = null;
       state.pageMs = null;
@@ -583,7 +604,6 @@ async function runWorker() {
   for (const name of ["home", "workspace", "tmp"]) {
     await mkdir(path.join(stateRoot, name));
   }
-  // Bind before runtime imports: resolvers must never discover the operator's state.
   process.env.OPENCLAW_STATE_DIR = stateRoot;
   process.env.OPENCLAW_HOME = path.join(stateRoot, "home");
   process.env.OPENCLAW_CONFIG_PATH = path.join(stateRoot, "openclaw.json");
@@ -596,7 +616,6 @@ async function runWorker() {
     path.dirname(fileURLToPath(import.meta.url)),
     "../tsconfig.json",
   );
-  // Provider credentials and caller customization cannot affect this fixture.
   const inheritedPath = process.env.PATH;
   const inheritedBrowser = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
   const inheritedBrowsers = process.env.PLAYWRIGHT_BROWSERS_PATH;
@@ -688,7 +707,6 @@ async function runWorker() {
     import("../src/config/sessions/session-accessor.sqlite-transcript-store.js"),
   ]);
   const fixtureNow = Date.now();
-  // Exclusive offline seed uses the existing atomic owners; Gateway opens only after close.
   runOpenClawAgentWriteTransaction(
     (database) => {
       for (const [index, sessionKey] of sessionKeys.entries()) {
@@ -731,7 +749,11 @@ async function runWorker() {
               content: [
                 {
                   type: "text",
-                  text: `Synthetic session ${index + 1}, message ${row + 1}. ${"A reproducible transcript measures the real Gateway path and browser readiness. ".repeat(row % 2 ? 20 : 3)}`,
+                  text:
+                    (values["history-format"] === "markdown" && row % 2
+                      ? "## Synthetic result\n\n**Measured behavior** with `inline code`.\n\n- Preserve the transcript.\n- Keep the composer ready.\n\n| Check | Result |\n| --- | --- |\n| Rendering | Ready |\n\n"
+                      : "") +
+                    `Synthetic session ${index + 1}, message ${row + 1}. ${"A reproducible transcript measures the real Gateway path and browser readiness. ".repeat(row % 2 ? 20 : 3)}`,
                 },
               ],
             },
@@ -758,7 +780,6 @@ async function runWorker() {
   const owner = await ensureCanonicalGatewayOwnerProfile("Synthetic benchmark operator", {
     env: process.env,
   });
-  // An explicit fixture avatar prevents the platform account-photo fallback.
   await setCanonicalUserProfileAvatar(
     owner.id,
     Buffer.from(
@@ -803,7 +824,6 @@ async function runWorker() {
         values.auth === "token"
           ? `openclaw.control.bootRecord.v1:${gatewayCredentialScope(gatewayUrl.href)}`
           : undefined;
-      // A deterministic, task-only browser key proves the real pairing/signature path.
       const seed = createHash("sha256").update("openclaw-wire-benchmark-synthetic-device").digest();
       const privateKey = createPrivateKey({
         key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]),
@@ -877,13 +897,11 @@ async function runWorker() {
               throw new Error(`Expected sample command ${pair + 1}`);
             }
           }
-          // A closed context has no remaining sample to attribute these frames to.
           proxy.frames.length = 0;
           proxy.packets.length = 0;
           gatewayTimeline.length = 0;
           const sampleOutput = path.join(output, String(pair + 1).padStart(2, "0"));
           await mkdir(sampleOutput, { recursive: true });
-          // Native visibility requires a default context without Playwright's focus override.
           const observation = browser
             ? undefined
             : await launchTalkObservationBrowser(sampleOutput, false);
@@ -914,7 +932,7 @@ async function runWorker() {
             await page.setViewportSize({ width: 1440, height: 1000 });
           }
           await page.addInitScript({
-            content: `const __name = (fn) => fn; (${installReadiness.toString()})();`,
+            content: `const __name = (fn) => fn; (${installReadiness.toString()})(${values["history-format"] === "markdown"});`,
           });
           if (values.timeline) {
             await page.addInitScript(() => {
@@ -1203,9 +1221,7 @@ async function runWorker() {
                     })(),
                   };
                 }
-              } catch {
-                /* Payload contents never enter the report. */
-              }
+              } catch {}
               decoded.push({
                 direction,
                 atMs: performance.now(),
@@ -1225,8 +1241,6 @@ async function runWorker() {
             kind: ReadinessKind = "chat",
             readDetails?: () => Promise<Record<string, unknown>>,
           ) {
-            // A fresh inspector agent owns counters for this action even when Chrome
-            // keeps the renderer for a navigation; a retained agent accumulates them.
             const performanceSession = await context.newCDPSession(page);
             await performanceSession.send("Performance.enable", { timeDomain: "threadTicks" });
             const traceEvents: unknown[] = [];
@@ -1299,7 +1313,6 @@ async function runWorker() {
                 readiness.transcriptVisibleMs === null
                   ? null
                   : actionBrowserStartMs + readiness.transcriptVisibleMs;
-              // Retain a bounded post-ready tail so queued bytes are not mistaken for delivery.
               await page.waitForTimeout(750);
               const httpSettled = await page
                 .waitForLoadState("networkidle", { timeout: 5_000 })
@@ -1334,7 +1347,6 @@ async function runWorker() {
                 }
                 arrivals.set(frame, event);
               }
-              // Include work requested before this action but delivered during its interval.
               const frames = proxy.frames
                 .filter((frame) => frame.atMs >= startedAtMs || arrivals.has(frame))
                 .map((frame) => {
@@ -1589,8 +1601,6 @@ async function runWorker() {
             await capture("cold-chat", () =>
               page.goto(entryUrl, { waitUntil: "domcontentloaded" }),
             );
-            // Persistence is deferred beyond paint; token auth also needs its real boot receipt.
-            // Loaded hosts can delay the boot receipt behind catalog reads; setup is unmeasured.
             const snapshotDeadline = Date.now() + 60_000;
             for (;;) {
               const persisted = await page.evaluate(
@@ -1675,7 +1685,6 @@ async function runWorker() {
               },
               "new-session",
             );
-            // Return to the cached first pane before measuring a first visit to session B.
             await page.evaluate(
               (pathname) => window.openclawControlUi?.navigate("chat", { pathname }),
               controlUiSessionPath(sessionKeys[0]!),
@@ -1722,7 +1731,6 @@ async function runWorker() {
                 async () => {
                   await page.evaluate(() => {
                     Reflect.get(window, "__wireReadiness").reset(undefined, "settings");
-                    // Desktop /settings redirects to chat; Appearance is the default Settings page.
                     window.openclawControlUi?.navigate("appearance");
                   });
                 },
@@ -1736,7 +1744,6 @@ async function runWorker() {
                 const state = Reflect.get(window, "__wireReadiness").state;
                 return state.transcriptMs !== null && state.composerMs !== null;
               });
-              // Route visits may retain Dashboard; reconnect compares the same chat layout.
               const activePane = page.locator(".chat-pane-cache__pane--active");
               const closeDashboard = activePane.getByRole("button", {
                 name: "Close Dashboard",
@@ -1781,7 +1788,6 @@ async function runWorker() {
                 if (values["reconnect-trigger"] === "online") {
                   await context.setOffline(true);
                 } else if (values["reconnect-trigger"] === "visible") {
-                  // Disable Playwright's focus override; require an actual hidden document.
                   await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: false });
                   const { windowId } = await cdp.send("Browser.getWindowForTarget");
                   reconnectWindowId = windowId;
@@ -1896,7 +1902,12 @@ async function runWorker() {
                   revision,
                   dirty,
                   bundle,
-                  fixture: { sessions: 2, messagesEach: 120, auth: values.auth },
+                  fixture: {
+                    sessions: 2,
+                    messagesEach: 120,
+                    auth: values.auth,
+                    historyFormat: values["history-format"],
+                  },
                   measurement:
                     "Real Gateway. Synthetic offline-owned state. TCP proxy measures RFC6455 headers/payloads before delivery. HTTP bytes and wire-request counts are page-observed lower bounds: encodedDataLength includes response headers, but underlying service-worker fetches are not captured. Service-worker delivery is recorded separately and does not itself prove a cache hit. Network profile describes shared bandwidth per direction and one-way application-stream latency; no simulated packet loss/congestion or TCP handshake latency. Readiness is first animation frame with visible enabled selectors; reconnect additionally requires a fresh handshake and roster. Reconnect timing starts at link restoration, excluding the separately reported outage. Board is the session Dashboard face with an empty Board; Settings is Appearance. Screenshots are outside the timed interval.",
                   samples,
@@ -1942,7 +1953,6 @@ async function runWorker() {
             );
           }
         }
-        // Keep shutdown work out of the other source's final measured sample.
         if (commandIterator && !(await commandIterator.next()).done) {
           throw new Error("Expected end of controlled worker input after final sample");
         }
@@ -1961,7 +1971,6 @@ async function runWorker() {
 }
 
 if (values.worker) {
-  // Snapshot staging requires a private temp ancestor; proof/state can stay on an external disk.
   const cacheRoot = await mkdtemp(path.join(tmpdir(), "openclaw-wire-cache-"));
   process.env.XDG_CACHE_HOME = cacheRoot;
   try {
@@ -1994,7 +2003,6 @@ if (values.worker) {
   }
   const reports: unknown[] = [];
   if (otherSource && otherSource !== ownSource) {
-    // A task-owned baseline checkout runs identical instrumentation against its source.
     for (const relative of [
       "scripts/bench-control-ui-wire.ts",
       "scripts/lib/control-ui-wire-link.ts",
@@ -2072,6 +2080,8 @@ if (values.worker) {
       values.profile,
       "--auth",
       values.auth,
+      "--history-format",
+      values["history-format"],
       "--reconnect-trigger",
       values["reconnect-trigger"],
       "--output",
@@ -2144,7 +2154,6 @@ if (values.worker) {
         resolve(exitCode);
       });
     });
-    // Readiness can fail before the caller starts waiting for process completion.
     void completion.catch(() => {});
     child.stdin?.on("error", fail);
     const notices = controlled

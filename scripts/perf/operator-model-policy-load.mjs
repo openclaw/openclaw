@@ -1,20 +1,3 @@
-// Restricted-model-role load against an isolated built Gateway, with synthetic state only.
-// Prepare each side with the same seed/time, never reuse a previously measured fixture:
-// node --import ./scripts/tsx.mjs scripts/perf/team-shape-fixture.ts --state-dir .local/policy-base \
-//   --sessions 10000 --runs 8000 --settled-runs --transcript-mib 8 --approvals 100 --cron 10 \
-//   --projects 0 --seed 1716 --now 1791892800000 --port 41736
-// Run from the checkout root after pnpm build (or the canonical build:runtime for later sides):
-// node --import ./scripts/tsx.mjs scripts/perf/operator-model-policy-load.mjs \
-//   --state-dir .local/policy-base --entry dist/entry.js --seconds 600 --port 41736 --clients 64
-// Optional --start-file waits after setup; create that task-owned file when other checks finish.
-// Shorter --seconds is a setup smoke only. Landing evidence needs >=600s and >=10000 sessions.
-// The untraced window reports main-thread CPU, GC seconds/minute and per-kind pause counts,
-// event-loop p99/count/max, sessions.list p95/p99/count/max, and per-minute RSS/main heap.
-// A separate 30s allocation-sampling pass (including collected objects) and 30s CPU profile
-// follow under the same ongoing workload. Use untraced results for latency/GC decisions.
-// The role has 64 aliases/3 fallback aliases; 40 plugins, 64 clients, 4 concurrent mock tool turns,
-// list/sidebar/search/history reads and label churn prove the real auth/presentation path.
-// Only the runner's children, loopback ports, HOME, workspace and fixture state are used.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -73,7 +56,7 @@ for (const reservedPort of [port, port + 1]) {
   });
 }
 const output = path.join(root, "model-policy-load");
-mkdirSync(output); // Refuse previous runs and never reuse their mutated fixture.
+mkdirSync(output);
 const artifactDir = path.dirname(path.resolve(values.entry));
 const artifacts = Object.fromEntries(
   readdirSync(artifactDir)
@@ -91,7 +74,6 @@ const identity = "model-policy-load@example.invalid",
   origin = "https://model-policy-load.example.invalid";
 const scopes = ["operator.admin", "operator.read", "operator.write"];
 const cfg = JSON.parse(readFileSync(path.join(root, "openclaw.json"), "utf8"));
-// Git discovery must stop at the synthetic workspace instead of ascending into this checkout.
 const workspace = cfg.agents.entries.main.workspace;
 const initialized = spawnSync(
   "git",
@@ -118,13 +100,16 @@ for (let index = 0; index < 64; index++) {
 }
 cfg.agents.defaults.model.fallbacks = ["fixture-alias-0", "fixture-alias-1", "fixture-alias-2"];
 cfg.agents.ownership = "explicit";
-cfg.skills = { workshop: { autonomous: { mode: "off" } } };
 cfg.plugins = {
   enabled: true,
   allow: ["openai"],
   slots: { memory: "none" },
-  entries: { browser: { enabled: false } },
+  entries: {
+    browser: { enabled: false },
+    "skill-workshop": { config: { autonomous: { mode: "off" } } },
+  },
 };
+cfg.meta = { ...cfg.meta, migrations: { ...cfg.meta?.migrations, skillWorkshopPlugin: true } };
 cfg.gateway = {
   ...cfg.gateway,
   trustedProxies: ["127.0.0.1", "::1"],
@@ -321,7 +306,6 @@ try {
     buildGatewayBenchChildArgs(
       path.resolve(values.entry),
       port,
-      // Native type stripping keeps built package imports out of tsconfig source aliases.
       ["--import", path.resolve("scripts/lib/gateway-bench-profile-preload.ts")],
       "trusted-proxy",
     ),
@@ -400,7 +384,6 @@ try {
     });
   const repeat = async (interval, fn) => {
     let index = 0;
-    // The duration and failure handlers stop this workload while it awaits RPCs.
     for (;;) {
       if (!active) {
         break;

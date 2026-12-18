@@ -18,14 +18,14 @@ scenario:
   docsRefs:
     - docs/plugins/plugin-inventory.md
     - docs/cli/plugins.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - scripts/e2e/bundled-plugin-install-uninstall-docker.sh
     - scripts/e2e/lib/bundled-plugin-install-uninstall/sweep.sh
     - scripts/e2e/lib/bundled-plugin-install-uninstall/probe.mjs
     - scripts/e2e/lib/bundled-plugin-install-uninstall/runtime-smoke.mjs
     - test/e2e/qa-lab/runtime/docker-e2e-lane.ts
-    - test/scripts/bundled-plugin-install-uninstall-probe.test.ts
+    - test/scripts/plugin-gateway-gauntlet.test.ts
   execution:
     kind: script
     path: test/e2e/qa-lab/runtime/docker-e2e-lane.ts

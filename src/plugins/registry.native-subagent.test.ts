@@ -83,7 +83,6 @@ describe("plugin native subagent admission", () => {
     });
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ pluginId: "controller" }));
     expect(backend.list).toHaveBeenCalledWith({ status: "running" });
-    // The host listing runs under the calling plugin's runtime scope.
     expect(scopedPluginIds).toEqual(["controller"]);
   });
 
@@ -115,7 +114,6 @@ describe("plugin native subagent admission", () => {
         },
         () => invoke(),
       );
-      // A call rejected before preparation must fail here, not wait for preparation.
       await Promise.race([entered.promise, pending]);
       revokePluginRecord(builder.registry, record);
       resume.resolve(backend);

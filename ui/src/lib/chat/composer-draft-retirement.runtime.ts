@@ -26,7 +26,6 @@ export async function retireDeletedComposerDrafts(
             resolve();
           }
         };
-        // Await recovery authority or connection retirement before deleting persisted drafts.
         unsubscribe = context.gateway.subscribe(onReady);
         onReady();
       }).finally(() => {
@@ -63,6 +62,10 @@ export async function retireDeletedComposerDrafts(
       throw new Error("Draft storage cleanup failed");
     }
   } catch {
-    showToast({ message: t("sessionsView.draftCleanupFailed") });
+    showToast({
+      placement: "top-right",
+      severity: "warning",
+      message: t("sessionsView.draftCleanupFailed"),
+    });
   }
 }

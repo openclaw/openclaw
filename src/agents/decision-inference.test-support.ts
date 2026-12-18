@@ -15,12 +15,15 @@ import { markTrustedOtelDiagnosticListener } from "../infra/diagnostic-otel-list
 import { withServer } from "../plugin-sdk/test-helpers/http-test-server.js";
 import { loadAndActivateRootPluginRegistry } from "../plugins/loader.js";
 import { resetPluginLoaderTestStateForTest } from "../plugins/loader.test-fixtures.js";
+import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import {
   createColdPluginFixture,
   createColdPluginHermeticEnv,
 } from "../plugins/test-helpers/cold-plugin-fixtures.js";
-import { resolveAgentDir, resolveDefaultAgentId } from "./agent-scope.js";
+import { resolveAgentDir, resolveAgentWorkspaceDir, resolveDefaultAgentId } from "./agent-scope.js";
+import { prepareOpenClawModelProfiles } from "./model-profile.js";
+import type { PreparedTaskModelProfile } from "./model-profile.types.js";
 import { acquireAgentRunPreparedModelRuntime } from "./prepared-model-runtime.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 
@@ -104,15 +107,51 @@ export async function activateDecisionRegistry(
   return registry;
 }
 
-export function prepareDecisionRuntime(config: OpenClawConfig, provider: string, modelId: string) {
-  const agentId = resolveDefaultAgentId(config);
+export async function warmRegisteredDecisionProvider(
+  registry: Awaited<ReturnType<typeof activateDecisionRegistry>>,
+  provider: string,
+) {
+  const entry = registry.decisionProviders.find(({ host }) => host.provider.id === provider);
+  const evaluator = entry?.host.provider;
+  const record = registry.plugins.find((plugin) => plugin.id === entry?.pluginId);
+  const instance = record && getPluginInstance(record);
+  if (!instance || evaluator?.contractVersion !== 2) {
+    throw new Error(`Decision fixture did not activate ${provider}`);
+  }
+  await expect(
+    instance.runInRegistry(registry, () =>
+      evaluator.evaluate(
+        {
+          state: { type: "text", text: "Fixture setup" },
+          questions: { ready: { type: "boolean" } },
+        },
+        {
+          model: { id: "fixture-unsupported", name: "Fixture setup", provider },
+          config: {},
+          auth: { mode: "api-key" },
+          signal: new AbortController().signal,
+          deadlineMonotonicMs: Number.POSITIVE_INFINITY,
+          isAdmissible: () => false,
+        },
+      ),
+    ),
+  ).resolves.toEqual(unavailable("unsupported-input"));
+}
+
+export function prepareDecisionRuntime(
+  config: OpenClawConfig,
+  provider: string,
+  modelId: string,
+  agentId = resolveDefaultAgentId(config),
+) {
   return acquireAgentRunPreparedModelRuntime(
     {
       config,
       agentId,
       agentDir: resolveAgentDir(config, agentId),
-      workspaceDir: config.agents?.defaults?.workspace,
+      workspaceDir: resolveAgentWorkspaceDir(config, agentId),
       loadRuntimePlugins: true,
+      runtimePluginPurpose: "isolated-completion",
       runtimePluginSelections: [{ provider, modelId, agentId }],
     },
     { catalogMode: "static" },
@@ -120,6 +159,50 @@ export function prepareDecisionRuntime(config: OpenClawConfig, provider: string,
 }
 
 export const unavailable = (reason: string) => ({ status: "unavailable", reason });
+
+export function decisionProfiles(
+  behavior: NonNullable<PreparedTaskModelProfile<"decision">["behavior"]>,
+  {
+    provider = "decision-prepared-fixture",
+    modelId = "native",
+    wireModelId,
+  }: { provider?: string; modelId?: string; wireModelId?: string } = {},
+) {
+  const base = {
+    apiVersion: "agentprofiles.io/v2",
+    kind: "AgentProfile",
+    metadata: { namespace: "openclaw", name: "base" },
+    spec: { common: { behavior: { chat: { defaults: { reasoning: { level: "high" } } } } } },
+  };
+  return prepareOpenClawModelProfiles(
+    {
+      schemaVersion: 2,
+      profiles: [
+        base,
+        {
+          ...base,
+          metadata: { namespace: "fixture", name: "defaults" },
+          extends: "openclaw/base",
+          spec: { common: { behavior: { decision: behavior } } },
+        },
+        {
+          ...base,
+          metadata: { namespace: "fixture", name: "decision" },
+          extends: "fixture/defaults",
+          appliesTo: {
+            providers: [provider],
+            ...(wireModelId ? { modelIds: [{ exact: wireModelId }] } : {}),
+            tasks: ["decision"],
+            runtimes: ["embedded"],
+          },
+          spec: {},
+        },
+      ],
+      bindings: [{ selector: { canonicalModelId: modelId }, profileId: "fixture/decision" }],
+    },
+    { fallbackProfileId: "openclaw/base" },
+  );
+}
 
 export function decisionOptions(
   overrides: Partial<DecisionEvaluateOptionsV2> = {},
@@ -181,7 +264,6 @@ export function withDecisionServer(
           headers.set(name, value);
         }
       }
-      // Count physical dispatch before body completion, including aborted requests.
       const captured: DecisionRequest = {
         url: `http://${request.headers.host}${request.url}`,
         headers,

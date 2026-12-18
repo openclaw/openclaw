@@ -1,4 +1,3 @@
-// Run the producer's parallel source checks with one full compiled-worker owner.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +11,6 @@ import { getVitestWorkerDescriptor } from "./lib/vitest-worker-descriptor.mts";
 import { createVitestWorkerRun } from "./lib/vitest-worker-run.mts";
 
 async function runBuiltSourceVerifiers(env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  // The caller retains the independent path when compiler environments differ.
   if (env.CHANNEL_NODE_OPTIONS !== "--max-old-space-size=8192") {
     throw new Error("Shared built source verifiers require matching compiler Node options");
   }
@@ -45,7 +43,6 @@ async function runBuiltSourceVerifiers(env: NodeJS.ProcessEnv = process.env): Pr
       OPENCLAW_VITEST_MAX_WORKERS: check.maxWorkers,
     }),
   }));
-  // Tests retain their individual limits; only compiler preparation shares the intersection.
   const compilerEnv = resolveSharedVitestCompilerEnv(checks.map((check) => check.env));
   const workers = createVitestWorkerRun(compilerEnv, getVitestWorkerDescriptor(), "full");
   process.on("SIGINT", onSignal);
@@ -53,48 +50,35 @@ async function runBuiltSourceVerifiers(env: NodeJS.ProcessEnv = process.env): Pr
   const run = async (check: (typeof checks)[number]) => {
     const logPath = path.join(runnerTemp, `${check.name}.log`);
     const log = fs.openSync(logPath, "w");
-    const completion = Promise.withResolvers<number>();
-    let borrower: Promise<number> | undefined;
     try {
-      const code = await runManagedCommand({
-        bin: process.execPath,
-        args: [
-          fileURLToPath(new URL("./lib/vitest-worker-bootstrap.mts", import.meta.url)),
-          workers.descriptor.directory,
-          "scripts/run-vitest.mjs",
-          "run",
-          "--config",
-          check.config,
-        ],
-        env: {
-          ...check.env,
-          OPENCLAW_VITEST_FS_MODULE_CACHE_PATH: path.join(
-            runnerTemp,
-            "vitest-module-cache",
-            check.name,
-          ),
-        },
-        stdio: ["inherit", log, log, "ipc"],
-        onReady(child) {
-          borrower = workers.borrow(child, completion.promise);
-        },
-        onSignal,
-        requireProcessTreeExit: true,
-        waitForCleanupRelease: true,
-      });
-      completion.resolve(code);
-      return code;
-    } catch (error) {
-      if (borrower) {
-        completion.reject(error);
-      }
-      throw error;
+      return await workers.withBorrower((onReady) =>
+        runManagedCommand({
+          bin: process.execPath,
+          args: [
+            fileURLToPath(new URL("./lib/vitest-worker-bootstrap.mts", import.meta.url)),
+            workers.descriptor.directory,
+            "scripts/run-vitest.mjs",
+            "run",
+            "--config",
+            check.config,
+          ],
+          env: {
+            ...check.env,
+            OPENCLAW_VITEST_FS_MODULE_CACHE_PATH: path.join(
+              runnerTemp,
+              "vitest-module-cache",
+              check.name,
+            ),
+          },
+          stdio: ["inherit", log, log, "ipc"],
+          onReady,
+          onSignal,
+          requireProcessTreeExit: true,
+          waitForCleanupRelease: true,
+        }),
+      );
     } finally {
-      try {
-        await borrower;
-      } finally {
-        fs.closeSync(log);
-      }
+      fs.closeSync(log);
     }
   };
 

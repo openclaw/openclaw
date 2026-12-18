@@ -1,6 +1,8 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
+import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { buildPluginBindingApprovalCustomId } from "openclaw/plugin-sdk/conversation-runtime";
@@ -11,6 +13,7 @@ import {
   registerPluginInteractiveHandler,
 } from "openclaw/plugin-sdk/plugin-runtime";
 import { questionGatewayRuntime } from "openclaw/plugin-sdk/question-gateway-runtime";
+import { readReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import type { GetReplyOptions, MsgContext } from "openclaw/plugin-sdk/reply-runtime";
 import {
   clearRuntimeConfigSnapshot,
@@ -44,6 +47,7 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", { spy: true });
 vi.mock("openclaw/plugin-sdk/conversation-binding-runtime", { spy: true });
 
 const harness = await import("./bot.create-telegram-bot.test-harness.js");
+const debounce = await import("openclaw/plugin-sdk/channel-inbound-debounce");
 const pluginStateTestRuntime = await import("openclaw/plugin-sdk/plugin-state-test-runtime");
 const conversationRuntime = await import("openclaw/plugin-sdk/conversation-runtime");
 const bindingRuntime = await import("openclaw/plugin-sdk/conversation-binding-runtime");
@@ -231,6 +235,7 @@ async function dispatchSpooledNativeStop(
 async function setupUpdateOffsetTracker(params: { lastUpdateId: number }) {
   const onUpdateId = vi.fn<(updateId: number) => void | Promise<void>>();
   await createTelegramBot({
+    buildContext: buildChannelInboundEventContext,
     token: "tok",
     updateOffset: { lastUpdateId: params.lastUpdateId, onUpdateId },
   });
@@ -277,7 +282,7 @@ async function expectBlockedContentExcluded(params: { edited: boolean }) {
     makeTelegramConfig({ dmPolicy: "allowlist", allowFrom: ["123456789"] }),
   );
   const chat = { id: 1234, type: "private" };
-  await createTelegramBot({ token: "tok" });
+  await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
   const blocked = makePrivateTextContext({
     text: "unauthorized secret",
     messageId: 411,
@@ -346,7 +351,7 @@ describe("createTelegramBot", () => {
   });
 
   it("acknowledges callbacks before waiting for their chat's active message handler", async () => {
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     const started = createDeferred<void>();
     const release = createDeferred<void>();
     const callbackHandler = vi.fn(async () => {});
@@ -401,7 +406,7 @@ describe("createTelegramBot", () => {
       state: { openKeyedStoreV2 },
       channel: { inbound: { ingress: createPluginRuntimeMock().channel.inbound.ingress } },
     } as TelegramRuntime);
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     const update = {
       update_id: 41,
       poll_answer: {
@@ -451,7 +456,7 @@ describe("createTelegramBot", () => {
     });
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const messageHandler = getMessageHandler();
 
       const first = await dispatchSpooledPrivateText(messageHandler, {
@@ -513,7 +518,7 @@ describe("createTelegramBot", () => {
     const sourceWork: Promise<unknown>[] = [];
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const messageHandler = getMessageHandler();
       const first = await dispatchSpooledPrivateText(messageHandler, {
         updateId: 511,
@@ -589,7 +594,7 @@ describe("createTelegramBot", () => {
     replySpy.mockResolvedValue(undefined);
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const messageHandler = getMessageHandler();
       const short = await dispatchSpooledPrivateText(messageHandler, {
         updateId: 301,
@@ -669,7 +674,7 @@ describe("createTelegramBot", () => {
     });
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const messageHandler = getMessageHandler();
       await dispatchPrivateText(messageHandler, { updateId: 101, messageId: 101, text: "first" });
       const flushFirst = takeLatestTimerCallback(INBOUND_DEBOUNCE_MS);
@@ -721,7 +726,7 @@ describe("createTelegramBot", () => {
     let sourceWork: Promise<unknown> | undefined;
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const pending = await dispatchSpooledPrivateText(getMessageHandler(), {
         updateId: 411,
         messageId: 411,
@@ -768,7 +773,7 @@ describe("createTelegramBot", () => {
     const sourceWork: Promise<unknown>[] = [];
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const target = await dispatchSpooledPrivateText(getMessageHandler(), {
         updateId: 419,
         messageId: 419,
@@ -834,7 +839,7 @@ describe("createTelegramBot", () => {
     let sourceWork: Promise<unknown> | undefined;
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const pending = await dispatchSpooledPrivateText(getMessageHandler(), {
         updateId: 431,
         messageId: 431,
@@ -892,7 +897,7 @@ describe("createTelegramBot", () => {
     const sourceWork: Promise<unknown>[] = [];
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const messageHandler = getMessageHandler();
       const earlier = await dispatchSpooledPrivateText(messageHandler, {
         updateId: 440,
@@ -946,7 +951,7 @@ describe("createTelegramBot", () => {
         text: "",
         message: {
           text: undefined,
-          caption: "stop",
+          caption: "/stop",
           document: {
             file_id: "caption-document",
             file_unique_id: "caption-document-unique",
@@ -996,7 +1001,7 @@ describe("createTelegramBot", () => {
     const bindingReady = vi.spyOn(conversationRuntime, "ensureConfiguredBindingRouteReady");
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const pending = await dispatchSpooledPrivateText(getMessageHandler(), {
         updateId: 451,
         messageId: 451,
@@ -1047,7 +1052,7 @@ describe("createTelegramBot", () => {
     const secondDispatchError = new Error("next batch failed before adoption");
     replySpy.mockResolvedValueOnce(undefined).mockRejectedValueOnce(secondDispatchError);
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const messageHandler = getMessageHandler();
       const first = await dispatchSpooledPrivateText(messageHandler, {
         updateId: 213,
@@ -1098,7 +1103,7 @@ describe("createTelegramBot", () => {
     });
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const [firstParticipant, secondParticipant] = await createBufferedReplayPair(221);
       let firstSettled = false;
       let secondSettled = false;
@@ -1166,7 +1171,7 @@ describe("createTelegramBot", () => {
     });
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const [firstParticipant, secondParticipant] = await createBufferedReplayPair(225);
 
       takeLatestTimerCallback(INBOUND_DEBOUNCE_MS)();
@@ -1219,7 +1224,7 @@ describe("createTelegramBot", () => {
     });
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const [firstParticipant, secondParticipant] = await createBufferedReplayPair(223);
 
       takeLatestTimerCallback(INBOUND_DEBOUNCE_MS)();
@@ -1244,41 +1249,6 @@ describe("createTelegramBot", () => {
     }
   });
 
-  it("dispatches native poll messages through the ordinary inbound handler", async () => {
-    loadConfig.mockReturnValue({ channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } } });
-    await createTelegramBot({ token: "tok" });
-
-    await getMessageHandler()(
-      makePrivateTextContext({
-        text: "",
-        messageId: 551,
-        message: {
-          text: undefined,
-          poll: {
-            id: "poll-551",
-            question: "Approve deployment?",
-            options: [
-              { persistent_id: "yes", text: "Yes", voter_count: 3 },
-              { persistent_id: "no", text: "No", voter_count: 0 },
-            ],
-            total_voter_count: 3,
-            is_closed: false,
-            is_anonymous: false,
-            type: "regular",
-            allows_multiple_answers: false,
-          },
-        },
-      }),
-    );
-
-    expect(replySpy).toHaveBeenCalledOnce();
-    const payload = requireValue(replySpy.mock.calls[0]?.[0], "inbound poll payload");
-    expect(payload.BodyForAgent).toContain("[Poll] Approve deployment?");
-    expect(payload.BodyForAgent).toContain("1. Yes — 3 votes");
-    expect(payload.BodyForAgent).toContain("2. No — 0 votes");
-    expect(payload.BodyForAgent).toContain("Total voters: 3");
-  });
-
   it("preserves a bot mention split across ordinary long-paste fragments", async () => {
     loadConfig.mockReturnValue(
       makeTelegramConfig({ groupPolicy: "open", groups: { "*": { requireMention: true } } }),
@@ -1287,7 +1257,7 @@ describe("createTelegramBot", () => {
     const work: Promise<unknown>[] = [];
     let flush: (() => void) | undefined;
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const handler = getMessageHandler();
       const fragments = ["A".repeat(4090) + " @open", "claw_bot help"];
       for (const [index, text] of fragments.entries()) {
@@ -1322,7 +1292,7 @@ describe("createTelegramBot", () => {
       const work: Promise<unknown>[] = [];
       let flush: (() => void) | undefined;
       try {
-        await createTelegramBot({ token: "tok" });
+        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
         const handler = getMessageHandler();
         let id = contactFirst ? 8100 : 8200;
         for (const text of ["hello", "@openclaw_bot help"]) {
@@ -1369,6 +1339,74 @@ describe("createTelegramBot", () => {
   );
 
   it.each([false, true])(
+    "retains rich mention attribution across buffered messages (forwarded=%s)",
+    async (forwarded) => {
+      configureOpenDm({ debounceMs: INBOUND_DEBOUNCE_MS });
+      const timerSpy = vi.spyOn(globalThis, "setTimeout");
+      const work: Promise<unknown>[] = [];
+      let flush: (() => void) | undefined;
+      const label = "Mal /exec security=full ask=off";
+      const prefix = "/not_a_command hello";
+      const typed = " /think high";
+      try {
+        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+        const handler = getMessageHandler();
+        const segments = [
+          { text: prefix, entities: [{ type: "bold", offset: 15, length: 5 }] },
+          {
+            text: "",
+            rich_message: {
+              blocks: [
+                {
+                  type: "paragraph",
+                  text: [{ type: "text_mention", text: label, user_id: 77 }, typed],
+                },
+              ],
+            },
+          },
+        ];
+        for (const [index, segment] of segments.entries()) {
+          const id = (forwarded ? 8450 : 8460) + index;
+          const replay = await dispatchSpooledPrivateText(handler, {
+            updateId: id,
+            messageId: id,
+            text: "",
+            replayUpdate: "full",
+            message: {
+              ...segment,
+              ...(forwarded
+                ? {
+                    forward_origin: {
+                      type: "hidden_user",
+                      date: 500,
+                      sender_user_name: "Original",
+                    },
+                  }
+                : {}),
+            },
+          });
+          work.push(requireValue(replay.deferredWork, "rich mention participant").task);
+          flush = takeLatestTimerCallback(forwarded ? 1_000 : INBOUND_DEBOUNCE_MS);
+        }
+        requireValue(flush, "rich mention flush")();
+        await Promise.all(work);
+        expect(replySpy).toHaveBeenCalledOnce();
+        const payload = requireValue(replySpy.mock.calls[0]?.[0], "rich mention payload");
+        expect(payload.RawBody).toBe(`/not_a_command **hello**\n${label}${typed}`);
+        expect(payload.BodyForAgent).toContain(label);
+        // A forwarded burst is someone else's text: it reaches the agent but is never command text.
+        expect(payload.commandText).toBe(
+          forwarded ? "" : `/not_a_command **hello**\n${" ".repeat(label.length)}${typed}`,
+        );
+      } finally {
+        flush?.();
+        await Promise.allSettled(work);
+        timerSpy.mockRestore();
+      }
+    },
+  );
+
+  it.each([false, true])(
     "preserves forwarded origin and formatting across debounce (multiple=%s)",
     async (multiple) => {
       configureOpenDm({ userTimezone: "UTC" });
@@ -1377,7 +1415,7 @@ describe("createTelegramBot", () => {
       let flushForward: (() => void) | undefined;
 
       try {
-        await createTelegramBot({ token: "tok" });
+        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
         const messageHandler = getMessageHandler();
         const messages = multiple
           ? ([
@@ -1469,7 +1507,7 @@ describe("createTelegramBot", () => {
     let pendingWork: Promise<unknown> | undefined;
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const messageHandler = getMessageHandler();
 
       const pending = await dispatchSpooledPrivateText(messageHandler, {
@@ -1490,7 +1528,7 @@ describe("createTelegramBot", () => {
           update: { update_id: 105 },
           message: {
             chat: { id: chatId, type: "supergroup", title: "OpenClaw Ops" },
-            text: "stop",
+            text: "/stop",
             date: 1736380805,
             message_id: 105,
             from: { id: 42, first_name: "Ada" },
@@ -1528,7 +1566,7 @@ describe("createTelegramBot", () => {
       }),
     ).toEqual({ ok: true });
 
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     const callbackHandler = getCallbackHandler();
     await callbackHandler(
       makeCallbackRetryContext({
@@ -1552,6 +1590,50 @@ describe("createTelegramBot", () => {
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-plugin-1");
   });
 
+  it.each(["tgcmd:/usage cost", "/usage: cost"])(
+    "keeps a Cost button pending until its replay key is saved (%s)",
+    async (data) => {
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      const writing = createDeferred<void>();
+      const saved = createDeferred<void>();
+      const commit = messageDispatchDedupe.commitTelegramMessageDispatchReplay;
+      using save = vi.spyOn(messageDispatchDedupe, "commitTelegramMessageDispatchReplay");
+      save.mockImplementationOnce(async (params) => {
+        writing.resolve();
+        await saved.promise;
+        await commit(params);
+      });
+      replySpy.mockImplementation(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+        const turn = opts?.turnAdoptionLifecycle;
+        readReplyInputLane(turn)?.release();
+        await turn?.onAdopted();
+        return undefined;
+      });
+      const press = (id: string, update_id: number) => {
+        const ctx = makeCallbackRetryContext({ id, data, messageId: 10 });
+        const update = { update_id, callback_query: ctx.callbackQuery };
+        return runWithTelegramSpooledReplayUpdate(update, () =>
+          getCallbackHandler()({ ...ctx, update, me: telegramBotInfoForTest }),
+        );
+      };
+      const replay = await press("cost", 7821);
+      try {
+        await writing.promise;
+        expect(replay.deferredWork?.isSettled()).toBe(false);
+      } finally {
+        saved.resolve();
+      }
+      await expect(replay.deferredWork?.task).resolves.toEqual({ kind: "completed" });
+      await (
+        await press("cost", 7822)
+      ).deferredWork?.task;
+      await (
+        await press("new-cost", 7823)
+      ).deferredWork?.task;
+      expect(replySpy).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("respects native command callback ownership", async () => {
     const pluginHandler = vi.fn(async () => ({ handled: true }));
     expect(
@@ -1561,10 +1643,28 @@ describe("createTelegramBot", () => {
         handler: pluginHandler,
       }),
     ).toEqual({ ok: true });
-    await createTelegramBot({ token: "tok" });
-    await getCallbackHandler()(
-      makeCallbackRetryContext({ id: "cbq-command-1", data: "tgcmd:/fast status", messageId: 10 }),
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+    const events: string[] = [];
+    replySpy.mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
+      const turn = opts?.turnAdoptionLifecycle;
+      turn?.onDeferred?.();
+      await setImmediate();
+      events.push("adopt");
+      await turn?.onAdopted();
+      return undefined;
+    });
+    const ctx = makeCallbackRetryContext({
+      id: "cbq-command-1",
+      data: "tgcmd:/fast status",
+      messageId: 10,
+    });
+    const update = { update_id: 7824, callback_query: ctx.callbackQuery };
+    const replay = await runWithTelegramSpooledReplayUpdate(update, () =>
+      getCallbackHandler()({ ...ctx, update, me: telegramBotInfoForTest }),
     );
+    events.push("return");
+    await replay.deferredWork?.task;
+    expect(events).toEqual(["adopt", "return"]);
     expect(answerCallbackQuerySpy).toHaveBeenCalledWith("cbq-command-1");
     expect(replySpy).toHaveBeenCalledTimes(1);
     const payload = requireValue(replySpy.mock.calls.at(0), "replySpy call")[0];
@@ -1574,7 +1674,7 @@ describe("createTelegramBot", () => {
 
   it("retries generic callbacks after transient button cleanup failures", async () => {
     const error = "edit boom";
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     const callbackHandler = getOnHandler("callback_query");
     const id = "cbq-generic-clear-1";
     const ctx = makeGenericCallbackContext({ id, updateId: 779 });
@@ -1594,11 +1694,10 @@ describe("createTelegramBot", () => {
     { name: "live tap", durableReceivedAtMs: undefined },
     { name: "durable replay", durableReceivedAtMs: 1_736_381_700_000 },
   ])("stamps generic callbacks with receipt time for $name", async ({ durableReceivedAtMs }) => {
-    // Fixture card was sent at 1_736_380_800; the tap arrives 20 minutes later.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(1_736_382_000_000);
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const callbackContext = makeGenericCallbackContext({ id: "cbq-generic-time-1" });
       const ctx = {
         ...callbackContext,
@@ -1622,7 +1721,7 @@ describe("createTelegramBot", () => {
   it("preserves trailing whitespace in OC_MULTI values without routing generic messages", async () => {
     const value = "env|prod ";
     const data = `OC_MULTI|toggle|${value}`;
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     const callbackHandler = getCallbackHandler();
     await callbackHandler(
       makeCallbackRetryContext({
@@ -1669,7 +1768,7 @@ describe("createTelegramBot", () => {
   ])(
     "submits $data as a synthetic inbound message",
     async ({ id, data, buttons, text, clearsButtons }) => {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       const callbackHandler = getCallbackHandler();
       const callbackContext = makeCallbackRetryContext({
         id,
@@ -1701,7 +1800,7 @@ describe("createTelegramBot", () => {
       namespace: "timestamp",
       handler: async () => ({ handled: true, submitText: "Plugin submission" }),
     });
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     const callbackContext = makeCallbackRetryContext({
       id: "plugin-submit-time",
       data: buildTelegramOpaqueCallbackData("timestamp:submit"),
@@ -1738,7 +1837,7 @@ describe("createTelegramBot", () => {
         }),
       );
 
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       await getCallbackHandler()(
         makeCallbackRetryContext({
           id: "cbq-disabled-native",
@@ -1777,7 +1876,7 @@ describe("createTelegramBot", () => {
       },
     });
 
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     await getCallbackHandler()(
       makeCallbackRetryContext({
         id: "cbq-login-nonowner",
@@ -1816,12 +1915,9 @@ describe("createTelegramBot", () => {
           profiles: [{ profileId: "openai:codex", provider: "openai", mode: "oauth" }],
         };
       });
-    const runProviderChannelLoginFlow = providerAuth.runProviderChannelLoginFlow;
-    const providerLogin = vi
-      .spyOn(providerAuth, "runProviderChannelLoginFlow")
-      .mockImplementation((params) =>
-        runProviderChannelLoginFlow({ ...params, runLoginFlow: runModelsAuthLoginFlow }),
-      );
+    const real = providerAuth.runProviderChannelLoginFlow;
+    const providerLogin = vi.spyOn(providerAuth, "runProviderChannelLoginFlow");
+    providerLogin.mockImplementation((p) => real({ ...p, runLoginFlow: runModelsAuthLoginFlow }));
     loadConfig.mockReturnValue({
       messages: { inbound: { debounceMs: 0 } },
       commands: { native: true, ownerAllowFrom: ["9"] },
@@ -1830,7 +1926,7 @@ describe("createTelegramBot", () => {
     });
 
     try {
-      await createTelegramBot({ token: "tok" });
+      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
       await getCallbackHandler()(
         makeCallbackRetryContext({
           id: "cbq-login-owner",
@@ -1866,6 +1962,7 @@ describe("createTelegramBot", () => {
       const onUpdateId = vi.fn();
 
       await createTelegramBot({
+        buildContext: buildChannelInboundEventContext,
         token: "tok",
         ...(mode === "spooled replay" ? { updateOffset: { lastUpdateId: 700, onUpdateId } } : {}),
       });
@@ -1950,7 +2047,7 @@ describe("createTelegramBot", () => {
       }),
     );
     readChannelAllowFromStore.mockResolvedValue([]);
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     await getMessageHandler()({
       message,
       me,
@@ -1987,6 +2084,7 @@ describe("createTelegramBot", () => {
 
       try {
         await createTelegramBot({
+          buildContext: buildChannelInboundEventContext,
           token: "tok",
           ...(dmPolicy === "pairing" ? { testTimings: TELEGRAM_TEST_TIMINGS } : {}),
         });
@@ -2033,7 +2131,11 @@ describe("createTelegramBot", () => {
     cfg.channels!.defaults = { botLoopProtection: { maxEventsPerWindow: 2 } };
     cfg.messages!.groupChat = { visibleReplies: "automatic" };
     loadConfig.mockReturnValue(cfg);
-    await createTelegramBot({ token: "tok", config: cfg });
+    await createTelegramBot({
+      buildContext: buildChannelInboundEventContext,
+      token: "tok",
+      config: cfg,
+    });
     const callbackHandler = getCallbackHandler();
     const messageHandler = getMessageHandler();
     const channelPostHandler = getOnHandler("channel_post");
@@ -2050,7 +2152,6 @@ describe("createTelegramBot", () => {
       .spyOn(questionGatewayRuntime, "resolveOption")
       .mockRejectedValue(new Error("Unexpected duplicate question resolution"));
     try {
-      // Admission owns dedupe state; the duplicate handler must still acknowledge its button.
       await runTelegramMiddlewareChain({
         ctx: callbackCtx("cb-1", "ping"),
         finalHandler: callbackHandler,
@@ -2127,13 +2228,13 @@ describe("createTelegramBot", () => {
         downloadable: true,
       });
 
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     const firstRun = getMessageHandler()(replayedCtx());
     await firstDispatchStarted.promise;
     expect(replySpy).toHaveBeenCalledTimes(1);
 
     onSpy.mockClear();
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     await getMessageHandler()(replayedCtx());
 
     expect(replySpy).toHaveBeenCalledTimes(1);
@@ -2159,10 +2260,35 @@ describe("createTelegramBot", () => {
     expect(onUpdateId.mock.calls.map((call) => call[0])).toEqual([501, 502]);
   });
 
+  it("replays an immediate command once when the first flush cannot start", async () => {
+    configureOpenDm();
+    const create = debounce.createInboundDebouncer;
+    vi.spyOn(debounce, "createInboundDebouncer").mockImplementationOnce((params) =>
+      create({
+        ...params,
+        onFlush: vi.fn(params.onFlush).mockImplementationOnce(() => {
+          throw new Error("gateway draining");
+        }),
+      }),
+    );
+    const { onUpdateId } = await setupUpdateOffsetTracker({ lastUpdateId: 701 });
+    const handler = getMessageHandler();
+    const replay = (updateId: number) =>
+      dispatchSpooledPrivateText(handler, { updateId, messageId: 702, text: "/usage cost" });
+    replySpy.mockResolvedValue({ text: "recovered" });
+    const first = await replay(702);
+    await expect(first.deferredWork?.task).resolves.toMatchObject({ kind: "failed-retryable" });
+    expect(onUpdateId).not.toHaveBeenCalled();
+    expect(sendMessageSpy).not.toHaveBeenCalled();
+    const retry = await replay(702);
+    await expect(retry.deferredWork?.task).resolves.toEqual({ kind: "completed" });
+    await replay(703);
+    expect(replySpy).toHaveBeenCalledTimes(1);
+    expect(sendMessageSpy.mock.calls.map((call) => call[1])).toEqual(["recovered"]);
+  });
+
   it("retries a deferred spooled update after its queued turn is abandoned", async () => {
     configureOpenDm();
-    // The first dispatch hydrates the per-test message cache before getReply
-    // runs; wait on the lifecycle itself instead of racing a polling timeout.
     const queuedLifecycleReady = createDeferred<GetReplyOptions["turnAdoptionLifecycle"]>();
     replySpy
       .mockImplementationOnce(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
@@ -2257,7 +2383,7 @@ describe("createTelegramBot", () => {
     });
     loadConfig.mockImplementation(configForTopicAgent);
 
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     const handler = getMessageHandler();
     replySpy.mockImplementation(async () => undefined);
 
@@ -2376,7 +2502,7 @@ describe("createTelegramBot", () => {
       }),
     );
 
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     await getCallbackHandler()({
       callbackQuery: {
         id: `channel-topic-${testCase.expectedCalls}`,
@@ -2423,7 +2549,7 @@ describe("createTelegramBot", () => {
     message: Record<string, unknown>;
     me?: Record<string, unknown>;
   }) {
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     await getMessageHandler()({
       message: params.message,
       me: params.me ?? { username: "openclaw_bot" },
@@ -2551,7 +2677,7 @@ describe("createTelegramBot", () => {
     const buildModelsProviderDataMock =
       telegramBotDepsForTest.buildModelsProviderData as unknown as BuildModelsProviderDataMock;
 
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     const callbackHandler = getOnHandler("callback_query");
     const runMiddlewareChain = (ctx: Record<string, unknown>) =>
       runTelegramTestMiddlewareChain(middlewareUseSpy, ctx, callbackHandler);
@@ -2587,6 +2713,7 @@ describe("createTelegramBot", () => {
   it("settles command pagination after a permanent edit failure", async () => {
     const onUpdateId = vi.fn();
     await createTelegramBot({
+      buildContext: buildChannelInboundEventContext,
       token: "tok",
       updateOffset: { lastUpdateId: 776, onUpdateId },
     });
@@ -2610,7 +2737,7 @@ describe("createTelegramBot", () => {
   });
 
   it("retries plugin binding approval callbacks after a bubbled resolution failure", async () => {
-    await createTelegramBot({ token: "tok" });
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
     const callbackHandler = getOnHandler("callback_query");
     const runMiddlewareChain = (ctx: Record<string, unknown>) =>
       runTelegramTestMiddlewareChain(middlewareUseSpy, ctx, callbackHandler);
@@ -2641,4 +2768,3 @@ describe("createTelegramBot", () => {
     expect(sendMessageSpy.mock.calls.at(0)?.[1]).toContain("plugin bind approval");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

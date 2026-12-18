@@ -12,8 +12,10 @@ title: "Memory wiki"
 navigable wiki: pages built from saved data, structured claims with evidence,
 provenance, dashboards, and machine-readable digests.
 
-It does not replace the active memory plugin. Recall, promotion, indexing, and
-dreaming stay owned by the configured memory plugin (`memory-core`, Honcho,
+In native mode, generated link labels display page titles literally, including
+Markdown markers, HTML-like text, and entity names such as `&amp;`.
+
+It does not replace the active memory plugin. Recall and indexing stay owned by the configured memory plugin (`memory-core`, Honcho,
 and others). `memory-wiki` sits beside it and compiles
 knowledge into a maintained wiki layer.
 
@@ -28,7 +30,7 @@ it to use the runtime integration. See [Apply changes and inspect](/plugins/mana
 
 | Layer                | Owns                                                                              |
 | -------------------- | --------------------------------------------------------------------------------- |
-| Active memory plugin | Recall, semantic search, promotion, dreaming, memory runtime                      |
+| Active memory plugin | Recall, semantic search, memory runtime                                           |
 | `memory-wiki`        | Compiled wiki pages, provenance-rich syntheses, dashboards, wiki search/get/apply |
 
 Practical rule:
@@ -50,6 +52,10 @@ then confirm the active memory plugin supports public artifacts.
 - `isolated` (default): own vault, own sources, no dependency on the active memory plugin. Use this for a self-contained curated knowledge store.
 - `bridge`: reads public memory artifacts and event logs from the active memory plugin through public plugin SDK interfaces. Use this to compile the memory plugin's exported artifacts without reaching into private plugin internals.
 - `unsafe-local`: explicit same-machine escape hatch for local private paths. Intentionally experimental and non-portable; use only when you understand the trust boundary and specifically need local filesystem access bridge mode cannot provide.
+
+Bridge imports read regular files within each provider's workspace and skip
+symlinked source paths. Use `unsafe-local` for explicit local paths outside that
+boundary.
 
 Bridge and unsafe-local source files must contain valid UTF-8. If a changed
 source contains malformed bytes, its import fails without replacing its existing
@@ -73,7 +79,7 @@ Bridge mode can index, per `bridge.*` config toggle:
 
 - exported memory artifacts (`indexMemoryRoot`)
 - daily notes (`indexDailyNotes`)
-- dream reports (`indexDreamReports`)
+- historical dream reports (`indexDreamReports`)
 - memory event logs (`followMemoryEvents`)
 
 When bridge mode is active and `bridge.readMemoryArtifacts` is enabled,
@@ -248,6 +254,9 @@ When automatic compilation is enabled, source synchronization for status and
 wiki tools checks for a valid externally published cache before rebuilding a
 missing in-process snapshot. An unchanged vault reuses that publication;
 changed imports, missing indexes, or an invalid cache still require compilation.
+Explicit compilation retains a valid cached publication when both the source
+identity and compiled output are unchanged. Changed sources or output, missing
+rows, and corrupt rows still produce a replacement publication.
 ChatGPT import rollback records post-import edits before compile and keeps
 their recovery paths in plugin state, so an interrupted rollback can reconcile
 the recovery directory and report the same preserved pages on retry. Target
@@ -280,6 +289,22 @@ When `render.createDashboards` is enabled, compile maintains dashboards under
 | `reports/relationship-graph.md`     | structured relationship edges                      |
 | `reports/provenance-coverage.md`    | evidence class coverage                            |
 | `reports/privacy-review.md`         | non-public privacy tiers needing review before use |
+
+To rebuild a missing dashboard, run `openclaw wiki compile` with
+`render.createDashboards` enabled. This recreates generated content, not notes
+or metadata from the deleted file.
+
+On these reports, compile sets `pageType`, `id`, and `title`. It keeps a nonblank
+string `status` or uses `active`, and sets `updatedAt` when it rewrites the file.
+In ordinary YAML frontmatter with string keys at the top level, compile keeps
+the fields you add, their order, comments, and numeric spellings such as `007`
+and `1.10`. Compile can still normalize spacing and rewrite a report whose
+generated content hasn't changed.
+
+If a valid mapping contains an anchor, an alias, an explicit YAML tag, or a
+non-string top-level key, compile writes the block from its parsed values
+instead. Comments and numeric spellings can be lost, and large numeric IDs can
+be rounded. Quote IDs that must keep every digit.
 
 ## Search and retrieval
 
@@ -342,8 +367,14 @@ plugin supports corpus selection.
 
 ## Browsing the wiki in the Control UI
 
+With Knowledge selected as the memory engine, open **Agents → Memory → Memory wiki**.
+Select **Browse Knowledge** or enter a keyword in **Search Knowledge records**.
+Both actions open the [Knowledge reader](/plugins/knowledge/control-ui) for
+the selected agent under your existing access. You do not need to import the
+records, compile the wiki, or change `search.corpus`.
+
 The [Control UI](/web/control-ui) can browse the compiled wiki directly: open
-the Memory page, then **Dreams → Diary → Memory Wiki**. The tab clusters
+the agent’s **Memory** tab, then **Memory wiki**. The tab clusters
 synthesis, entity, and concept pages — plus source and report pages that
 carry claims, open questions, or contradictions — with per-page counts and a
 full-vault page breakdown, and opens full page content inline. Raw sources
@@ -377,6 +408,12 @@ supplements.
 
 ## Configuration
 
+If your config still contains `ingest.maxConcurrentJobs`, `ingest.allowUrlIngest`,
+`render.preserveHumanBlocks`, or `obsidian.openAfterWrites`, run `openclaw doctor --fix`.
+Doctor backs up the config and removes those settings. Ingest still reads local
+files, writes to the same vault still wait for each other, regeneration keeps
+handwritten notes, and writing a page does not open Obsidian.
+
 Put config under `plugins.entries.memory-wiki.config`:
 
 ```json5
@@ -396,7 +433,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             enabled: true,
             useOfficialCli: true,
             vaultName: "OpenClaw Wiki",
-            openAfterWrites: false,
           },
           bridge: {
             enabled: false,
@@ -412,8 +448,6 @@ Put config under `plugins.entries.memory-wiki.config`:
           },
           ingest: {
             autoCompile: true,
-            maxConcurrentJobs: 1,
-            allowUrlIngest: true,
           },
           search: {
             backend: "shared",
@@ -423,7 +457,6 @@ Put config under `plugins.entries.memory-wiki.config`:
             includeCompiledDigestPrompt: false,
           },
           render: {
-            preserveHumanBlocks: true,
             createBacklinks: true,
             createDashboards: true,
           },
@@ -628,7 +661,7 @@ or keep an Obsidian-operated wiki in global scope.
 
 <Steps>
 <Step title="Keep the active memory plugin for recall">
-Recall, promotion, and dreaming stay owned by the configured memory backend.
+Recall and search stay owned by the configured memory backend.
 </Step>
 <Step title="Enable memory-wiki">
 Start with `isolated` mode unless you explicitly want bridge mode.
@@ -638,6 +671,14 @@ Prefer these over `memory_search` when you want wiki-specific ranking or page-le
 </Step>
 <Step title="Use wiki_apply for narrow syntheses or metadata updates">
 Avoid hand-editing managed generated blocks.
+
+For `update_metadata`, supplied `claims`, `questions`, `contradictions`, and
+`sourceIds` replace the complete stored list; they do not append or merge. Read
+with `wiki_get` first and include every entry you want to retain. Omit a list to
+preserve it, or pass `[]` to clear it. Empty `sourceIds` remains `[]`; clearing the
+other three lists removes their frontmatter keys. Successful results include
+`metadataListChanges` with `before`/`after` counts for each supplied list and a
+visible replacement summary, including reductions.
 </Step>
 <Step title="Run wiki_lint after meaningful changes">
 Catches contradictions, open questions, and provenance gaps.

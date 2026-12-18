@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expectBytesEqual } from "../../test/helpers/file-snapshots.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { writeFixtureJsonSync } from "../cli/cli-fixtures.test-support.js";
 import { automaticallyCleanUpdateRecovery } from "../cli/update-cli/automatic-cleanup.js";
@@ -32,20 +33,28 @@ import {
   getUpdateRun,
   recordUpdateRunPhase,
   recordUpdateRunStep,
+  recordUpdateRunVerification,
 } from "../infra/update-run-ledger.js";
 import type { UpdateRunPhase, UpdateRunRecord } from "../infra/update-run-record.js";
+import { updateRunWarningMessages } from "../infra/update-run-step.js";
 import * as updateRunWrites from "../infra/update-run-write.async.js";
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { defaultRuntime } from "../runtime.js";
 import { closeOpenClawStateDatabaseAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.js";
 import {
   completeDoctorMigrationBackups,
   recordDoctorMigrationBackups,
 } from "./doctor-migration-backup-artifacts.js";
+import { inspectSessionSqliteRecovery } from "./doctor-session-sqlite-recovery-inventory.js";
+import { retireSessionSqliteRecovery } from "./doctor-session-sqlite-retirement.js";
 import { useDoctorSessionSqliteTestFixture } from "./doctor-session-sqlite.test-support.js";
 import { withDoctorSqliteMaintenanceLock } from "./doctor-sqlite-maintenance-lock.js";
+import { cleanupCompletedUpdateRecovery } from "./update-automatic-cleanup.js";
+import {
+  cleanupUpdateCleanupTestState,
+  prepareUpdateCleanupTestState,
+} from "./update-cleanup.test-support.js";
 import { createMissingConfigRecoveryManifest } from "./update-recovery-manifest.test-support.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -54,31 +63,13 @@ let env: NodeJS.ProcessEnv;
 let stateDir: string;
 let now: number;
 beforeEach(() => {
-  const home = fs.realpathSync(dirs.make("automatic-recovery-cleanup-"));
-  stateDir = path.join(home, "state");
-  fs.mkdirSync(stateDir);
-  for (const [key, value] of Object.entries({
-    HOME: home,
-    OPENCLAW_HOME: "",
-    OPENCLAW_PROFILE: "",
-    OPENCLAW_STATE_DIR: stateDir,
-    OPENCLAW_CONFIG_PATH: path.join(stateDir, "openclaw.json"),
-  })) {
-    vi.stubEnv(key, value);
-  }
-  fs.writeFileSync(process.env.OPENCLAW_CONFIG_PATH!, "{}\n");
-  env = { ...process.env };
+  ({ stateDir, env } = prepareUpdateCleanupTestState(dirs.make("automatic-recovery-cleanup-")));
   now = Date.now();
   vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
   vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
 });
-afterEach(async () => {
-  await cleanupSessionStateForTest();
-  await closeOpenClawStateDatabaseAsync();
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(cleanupUpdateCleanupTestState);
 
 function capture(runId: string, doctor = false, age = 0) {
   const directory = path.join(resolveUpdateCaptureRoot(stateDir), runId);
@@ -136,24 +127,56 @@ async function fail(runId: string, at: number) {
   expect(getUpdateRun(runId, { env })?.status).toBe("failed");
   return result;
 }
+function verifyHealthy(runId: string) {
+  const ready = { serviceRunning: true, versionMatch: true, settled: true, readyz: true };
+  recordUpdateRunVerification(
+    runId,
+    { ...ready, channelsReady: true, coreReady: true, pluginErrors: [] },
+    { env },
+  );
+}
 async function recoveryFixture() {
   const fixture = await createVerifiedRecoveryStore();
   env = fixture.store.env;
   stateDir = fixture.store.stateDir;
   return fixture;
 }
-function originalBytes(fixture: Awaited<ReturnType<typeof recoveryFixture>>) {
+type RecoveryFixture = Awaited<ReturnType<typeof recoveryFixture>>;
+function acquireCurrentGateway() {
+  return acquireGatewayStateOwner({
+    databasePath: resolveOpenClawStateSqlitePath(env),
+    payload: {
+      pid: process.pid,
+      createdAt: new Date().toISOString(),
+      configPath: env.OPENCLAW_CONFIG_PATH!,
+      role: "gateway",
+      processNamespace: readGatewayLockProcessNamespace(),
+    },
+  });
+}
+function hasPendingClaim(fixture: RecoveryFixture) {
+  return fixture.target.completedMoves.some((move) => {
+    const disposal = readSessionSqliteMigrationManifest(
+      fixture.manifestPath,
+    )!.targets[0]!.completedMoves.find((current) => current.archivePath === move.archivePath)
+      ?.artifact?.disposal;
+    return disposal?.state === "pending-disposal" && fs.existsSync(disposal.claimPath);
+  });
+}
+function originalBytes(fixture: RecoveryFixture, kind?: "protected" | "retirable") {
   return new Map(
-    fixture.target.completedMoves.map((move) => [
-      move.archivePath,
-      fs.readFileSync(move.archivePath),
-    ]),
+    fixture.target.completedMoves
+      .filter((move) => {
+        const protectedMove = move.artifact?.classification === "protected";
+        return kind === undefined || protectedMove === (kind === "protected");
+      })
+      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
   );
 }
 function expectOriginals(originals: Map<string, Buffer>) {
   for (const [file, contents] of originals) {
     expect(fs.existsSync(file), file).toBe(true);
-    expect(fs.readFileSync(file)).toEqual(contents);
+    expectBytesEqual(fs.readFileSync(file), contents, file);
   }
 }
 function warning(detail: string) {
@@ -181,7 +204,8 @@ async function migrationOriginal(deviceChanged = false) {
   const shared = resolveOpenClawStateSqlitePath(env);
   const source = deviceChanged ? path.join(stateDir, "destination.sqlite") : shared;
   if (deviceChanged) {
-    fs.copyFileSync(shared, source);
+    using database = new DatabaseSync(source);
+    database.exec("CREATE TABLE migrated(value TEXT); INSERT INTO migrated VALUES ('migrated')");
   }
   const backupId = randomUUID();
   const backup = `${source}.pre-startup-migration-${backupId}.bak`;
@@ -202,54 +226,134 @@ async function migrationOriginal(deviceChanged = false) {
   );
   if (deviceChanged) {
     const manifest = readSessionSqliteMigrationManifest(manifestPath)!;
-    const identity = manifest.targets[0]!.databaseIdentity!;
-    identity.dev = String(BigInt(identity.dev) + 1n);
+    const target = manifest.targets[0]!;
+    for (const identity of [
+      target.databaseIdentity!,
+      ...[...target.plannedMoves, ...target.completedMoves].map((move) => move.artifact!.identity),
+    ]) {
+      identity.dev = String(BigInt(identity.dev) + 1n);
+    }
     writeSessionSqliteMigrationManifest({ manifestPath, manifest });
   }
   return { backup, source, manifestPath };
 }
+function writeAfterReboot(source: string) {
+  using database = new DatabaseSync(source);
+  database.exec("CREATE TABLE after_reboot(value TEXT); INSERT INTO after_reboot VALUES ('later')");
+}
+function interruptDisposal(
+  manifestPath: string,
+  backup: string,
+  phase: "intent" | "unlink-pending",
+) {
+  const manifest = readSessionSqliteMigrationManifest(manifestPath)!;
+  const target = manifest.targets[0]!;
+  const claimPath = path.join(path.dirname(backup), `.cleanup-${randomUUID()}`);
+  for (const move of [...target.plannedMoves, ...target.completedMoves]) {
+    move.artifact!.disposal = {
+      state: "pending-disposal",
+      intendedAt: new Date(now).toISOString(),
+      phase,
+      claimPath,
+    };
+  }
+  writeSessionSqliteMigrationManifest({ manifestPath, manifest });
+  fs.renameSync(backup, claimPath);
+  return claimPath;
+}
+async function cleanUp() {
+  await closeOpenClawStateDatabaseAsync();
+  const report = await retireSessionSqliteRecovery({
+    env,
+    preview: await inspectSessionSqliteRecovery({ cfg: {}, env }),
+    readConfig: async () => ({}),
+    confirm: async () => true,
+  });
+  return Object.assign((file: string) => report.artifacts.find((item) => item.path === file), {
+    report,
+  });
+}
 
-it.each([false, true])(
-  "verifies remounted recovery before retirement (different content: %s)",
-  async (differentContent) => {
-    const { runId: failed, directory: failedCapture } = failedRun(now - 240_000, [
-      "staging",
-      "validating",
-      "activating",
-    ]);
-    finishUpdateRun(failed, { status: "failed" }, { env });
-    const { runId: first, directory: firstCapture } = capturedRun(now - 120_000);
+it("retires remounted recovery after its Gateway writes the destination", async () => {
+  const { runId: failed, directory: failedCapture } = failedRun(now - 240_000, [
+    "staging",
+    "validating",
+    "activating",
+  ]);
+  finishUpdateRun(failed, { status: "failed" }, { env });
+  const { runId: first, directory: firstCapture } = capturedRun(now - 120_000);
+  const { backup, source, manifestPath } = await migrationOriginal(true);
+  writeAfterReboot(source);
+  await complete(first, now + 1_000);
+  expect(fs.existsSync(firstCapture)).toBe(true);
+  expect(fs.existsSync(backup)).toBe(true);
+  const doctors = [5, 4, 3, 2, 1].map((age) => capture(`doctor-${randomUUID()}`, true, age));
+  const orphan = capture("unmanifested");
+  const { runId: second, directory: secondCapture } = capturedRun(now + 60_000);
+  const result = await complete(second, now + 61_000);
+  expect(result.steps.at(-1)?.advisory).toBeUndefined();
+  const target = readSessionSqliteMigrationManifest(manifestPath)!.targets[0]!;
+  const live = fs.statSync(source, { bigint: true });
+  expect(target.databaseIdentity).toMatchObject({ dev: String(live.dev), ino: String(live.ino) });
+  expect(target.completedMoves[0]!.artifact!.disposal.state).toBe("disposed");
+  expect(fs.existsSync(firstCapture)).toBe(false);
+  expect(fs.existsSync(backup)).toBe(false);
+  expect([secondCapture, failedCapture, orphan].map(fs.existsSync)).toEqual([true, true, true]);
+  expect(doctors.map(fs.existsSync)).toEqual([false, false, false, false, true]);
+});
+
+it.each(["archive", "interrupted claim"] as const)(
+  "manual cleanup retires a pre-reboot original from its %s",
+  async (witness) => {
     const { backup, source, manifestPath } = await migrationOriginal(true);
-    const original = fs.readFileSync(backup);
-    if (differentContent) {
-      using database = new DatabaseSync(source);
-      database.exec(
-        "CREATE TABLE foreign_volume(value TEXT); INSERT INTO foreign_volume VALUES ('other volume')",
-      );
-    }
-    await complete(first, now + 1_000);
-    expect(fs.existsSync(firstCapture)).toBe(true);
-    expect(fs.existsSync(backup)).toBe(true);
-    const doctors = [5, 4, 3, 2, 1].map((age) => capture(`doctor-${randomUUID()}`, true, age));
-    const orphan = capture("unmanifested");
-    const { runId: second, directory: secondCapture } = capturedRun(now + 60_000);
-    const result = await complete(second, now + 61_000);
-    const identity =
-      readSessionSqliteMigrationManifest(manifestPath)!.targets[0]!.databaseIdentity!;
-    expect(identity.ino).toBe(String(fs.statSync(source, { bigint: true }).ino));
-    if (differentContent) {
-      expect(result.steps.at(-1)?.advisory?.message).toContain("destination device changed");
-      expect(fs.readFileSync(backup)).toEqual(original);
-    } else {
-      expect(identity.dev).toBe(String(fs.statSync(source, { bigint: true }).dev));
-      expect(identity.sha256).toBe(createHash("sha256").update(original).digest("hex"));
-    }
-    expect(fs.existsSync(firstCapture)).toBe(false);
-    expect(fs.existsSync(backup)).toBe(differentContent);
-    expect([secondCapture, failedCapture, orphan].map(fs.existsSync)).toEqual([true, true, true]);
-    expect(doctors.map(fs.existsSync)).toEqual([false, false, true, true, true]);
+    writeAfterReboot(source);
+    const retained =
+      witness === "archive" ? backup : interruptDisposal(manifestPath, backup, "intent");
+    finishUpdateRun(start(now + 60_000), { status: "succeeded" }, { env });
+    const item = (await cleanUp())(backup);
+    expect(item, item?.detail).toMatchObject({ outcome: "removed" });
+    expect(fs.existsSync(retained)).toBe(false);
+    const target = readSessionSqliteMigrationManifest(manifestPath)!.targets[0]!;
+    expect(target.databaseIdentity!.dev).toBe(String(fs.statSync(source, { bigint: true }).dev));
+    expect(target.completedMoves[0]!.artifact!.disposal.state).toBe("disposed");
+    using database = new DatabaseSync(source, { readOnly: true });
+    expect(database.prepare("SELECT value FROM after_reboot").get()).toEqual({ value: "later" });
   },
 );
+
+it("keeps a pre-reboot original when its destination was restored as a new file", async () => {
+  const { backup, source, manifestPath } = await migrationOriginal(true);
+  const original = fs.readFileSync(backup);
+  fs.copyFileSync(source, `${source}.restored`);
+  fs.renameSync(`${source}.restored`, source);
+  finishUpdateRun(start(now + 60_000), { status: "succeeded" }, { env });
+  expect((await cleanUp())(backup)).toMatchObject({
+    outcome: "protected",
+    reason: "destination-replaced",
+  });
+  expectBytesEqual(fs.readFileSync(backup), original, backup);
+  const recorded = readSessionSqliteMigrationManifest(manifestPath)!.targets[0]!.databaseIdentity!;
+  expect(recorded.dev).not.toBe(String(fs.statSync(source, { bigint: true }).dev));
+});
+
+it("keeps an original when its destination reports another volume than the original beside it", async () => {
+  const { backup, source } = await migrationOriginal(true);
+  const original = fs.readFileSync(backup);
+  writeAfterReboot(source);
+  const lstat = fs.lstatSync;
+  using foreignVolume = vi.spyOn(fs, "lstatSync");
+  foreignVolume.mockImplementation(((file: fs.PathLike, options?: fs.StatOptions) => {
+    const stat = lstat(file, options);
+    if (file === source && stat && options?.bigint) {
+      Object.defineProperty(stat, "dev", { value: (stat as fs.BigIntStats).dev + 2n });
+    }
+    return stat;
+  }) as typeof fs.lstatSync);
+  const { runId } = capturedRun(now + 60_000);
+  const result = await complete(runId, now + 61_000);
+  expect(result.steps.at(-1)?.advisory?.message).toContain("destination-verification-failed");
+  expectBytesEqual(fs.readFileSync(backup), original, backup);
+});
 
 it.each([true, false])(
   "keeps success and reports an actual retirement failure consistently (JSON: %s)",
@@ -278,8 +382,10 @@ it.each([true, false])(
       expect(output.run.steps).toContainEqual(warning("injected retirement failure"));
     } else {
       const printed = vi.mocked(defaultRuntime.log).mock.calls.flat().join("\n");
-      expect(printed).toContain("OpenClaw updated; 1 warning needs attention");
+      expect(printed).toContain("✅ OpenClaw updated.");
       expect(printed).toContain("injected retirement failure");
+      expect(printed).toContain("The update outcome is unchanged and the next update retries");
+      expect(printed).toContain("openclaw update cleanup --dry-run");
     }
     expect(getUpdateRun(second, { env })?.steps).toContainEqual(
       warning("injected retirement failure"),
@@ -296,8 +402,6 @@ it("runs retirement in the owning Gateway worker while retaining pending recover
     clock.mockReturnValue(now + 61_000);
     finishUpdateRun(second, { status: "succeeded" }, { env });
   }
-  // Persist an actual pending recovery record after terminal history, as on
-  // a restart observing old unresolved work. It must never release its capture.
   const runtime = { root: stateDir, nodePath: process.execPath, version: "1.0.0", buildId: null };
   createRetainedUpdateRecovery({ runId: pending, from: runtime, to: runtime }, { env });
   await closeOpenClawStateDatabaseAsync();
@@ -328,16 +432,8 @@ it("runs retirement in the owning Gateway worker while retaining pending recover
 
 it("allows its current Gateway owner to mutate a recovery destination during retirement", async () => {
   const fixture = await recoveryFixture();
-  const originals = new Map(
-    fixture.target.completedMoves
-      .filter((move) => move.artifact?.classification !== "protected")
-      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-  );
-  const protectedOriginals = new Map(
-    fixture.target.completedMoves
-      .filter((move) => move.artifact?.classification === "protected")
-      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-  );
+  const originals = originalBytes(fixture, "retirable");
+  const protectedOriginals = originalBytes(fixture, "protected");
   fs.writeFileSync(
     fixture.store.configPath,
     `${JSON.stringify({ agents: { defaults: { workspace: "/existing-workspace" } } })}\n`,
@@ -354,26 +450,11 @@ it("allows its current Gateway owner to mutate a recovery destination during ret
   }
   const { runId } = capturedRun(now, "succeeded");
   await closeOpenClawStateDatabaseAsync();
-  const owner = acquireGatewayStateOwner({
-    databasePath: resolveOpenClawStateSqlitePath(env),
-    payload: {
-      pid: process.pid,
-      createdAt: new Date().toISOString(),
-      configPath: env.OPENCLAW_CONFIG_PATH!,
-      role: "gateway",
-      processNamespace: readGatewayLockProcessNamespace(),
-    },
-  });
+  const owner = acquireCurrentGateway();
   let mutated = false;
   try {
     const result = await cleanupGatewayUpdateRecovery(runId, env, () => {
-      const claimed = fixture.target.completedMoves.some((move) => {
-        const disposal = readSessionSqliteMigrationManifest(
-          fixture.manifestPath,
-        )!.targets[0]!.completedMoves.find((current) => current.archivePath === move.archivePath)
-          ?.artifact?.disposal;
-        return disposal?.state === "pending-disposal" && fs.existsSync(disposal.claimPath);
-      });
+      const claimed = hasPendingClaim(fixture);
       if (!mutated && claimed) {
         using database = new DatabaseSync(fixture.target.sqlitePath);
         database.exec(
@@ -388,9 +469,9 @@ it("allows its current Gateway owner to mutate a recovery destination during ret
       expect(fs.existsSync(file), file).toBe(false);
     }
     for (const [file, contents] of protectedOriginals) {
-      expect(fs.readFileSync(file), file).toEqual(contents);
+      expectBytesEqual(fs.readFileSync(file), contents, file);
     }
-    expect(fs.readFileSync(fixture.store.configPath)).toEqual(configBefore);
+    expectBytesEqual(fs.readFileSync(fixture.store.configPath), configBefore, "Gateway config");
     using database = new DatabaseSync(fixture.target.sqlitePath, { readOnly: true });
     expect(database.prepare("SELECT * FROM session_nodes ORDER BY session_key").all()).toEqual(
       sessionsBefore,
@@ -406,35 +487,46 @@ it("allows its current Gateway owner to mutate a recovery destination during ret
   }
 });
 
-it("stops owned retirement when its recovery destination file is replaced", async () => {
+it("keeps retiring when its current Gateway owner writes during a destination check", async () => {
   const fixture = await recoveryFixture();
-  const originals = new Map(
-    fixture.target.completedMoves
-      .filter((move) => move.artifact?.classification !== "protected")
-      .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-  );
+  const originals = fixture.target.completedMoves
+    .filter((move) => move.artifact?.classification !== "protected")
+    .map((move) => move.archivePath);
   const { runId } = capturedRun(now, "succeeded");
   await closeOpenClawStateDatabaseAsync();
-  const owner = acquireGatewayStateOwner({
-    databasePath: resolveOpenClawStateSqlitePath(env),
-    payload: {
-      pid: process.pid,
-      createdAt: new Date().toISOString(),
-      configPath: env.OPENCLAW_CONFIG_PATH!,
-      role: "gateway",
-      processNamespace: readGatewayLockProcessNamespace(),
-    },
-  });
+  const owner = acquireCurrentGateway();
+  const lstat = fs.lstatSync;
+  let writes = 0;
+  vi.spyOn(fs, "lstatSync").mockImplementation(((file: fs.PathLike, options?: fs.StatOptions) => {
+    const stat = lstat(file, options);
+    if (file === fixture.target.sqlitePath && options?.bigint) {
+      using database = new DatabaseSync(fixture.target.sqlitePath);
+      database.exec(`CREATE TABLE live_gateway_write_${++writes}(value TEXT)`);
+    }
+    return stat;
+  }) as typeof fs.lstatSync);
+  try {
+    const result = await cleanupCompletedUpdateRecovery(runId, env, () => {});
+    expect(writes).toBeGreaterThan(1);
+    expect(result?.advisory).toBeUndefined();
+    for (const file of originals) {
+      expect(fs.existsSync(file), file).toBe(false);
+    }
+  } finally {
+    owner.release();
+  }
+});
+
+it("stops owned retirement when its recovery destination file is replaced", async () => {
+  const fixture = await recoveryFixture();
+  const originals = originalBytes(fixture, "retirable");
+  const { runId } = capturedRun(now, "succeeded");
+  await closeOpenClawStateDatabaseAsync();
+  const owner = acquireCurrentGateway();
   let replaced = false;
   try {
     const result = await cleanupGatewayUpdateRecovery(runId, env, () => {
-      const claimed = fixture.target.completedMoves.some((move) => {
-        const disposal = readSessionSqliteMigrationManifest(
-          fixture.manifestPath,
-        )!.targets[0]!.completedMoves.find((current) => current.archivePath === move.archivePath)
-          ?.artifact?.disposal;
-        return disposal?.state === "pending-disposal" && fs.existsSync(disposal.claimPath);
-      });
+      const claimed = hasPendingClaim(fixture);
       if (!replaced && claimed) {
         const replacement = `${fixture.target.sqlitePath}.replacement`;
         fs.copyFileSync(fixture.target.sqlitePath, replacement);
@@ -455,7 +547,7 @@ it("stops owned retirement when its recovery destination file is replaced", asyn
           ? disposal.claimPath
           : undefined;
       expect(retained, file).toBeDefined();
-      expect(fs.readFileSync(retained!)).toEqual(contents);
+      expectBytesEqual(fs.readFileSync(retained!), contents, file);
     }
   } finally {
     owner.release();
@@ -466,27 +558,12 @@ it.each(["before-first-effect", "claim-publication", "first-unlink"] as const)(
   "stops migration-original retirement when its physical owner is replaced after %s",
   async (phase) => {
     const fixture = await recoveryFixture();
-    const originals = new Map(
-      fixture.target.completedMoves
-        .filter((move) => move.artifact?.classification !== "protected")
-        .map((move) => [move.archivePath, fs.readFileSync(move.archivePath)]),
-    );
+    const originals = originalBytes(fixture, "retirable");
     expect(originals.size).toBe(2);
     const { runId, directory: current } = capturedRun(now, "succeeded");
     await closeOpenClawStateDatabaseAsync();
-    const acquire = () =>
-      acquireGatewayStateOwner({
-        databasePath: resolveOpenClawStateSqlitePath(env),
-        payload: {
-          pid: process.pid,
-          createdAt: new Date().toISOString(),
-          configPath: env.OPENCLAW_CONFIG_PATH!,
-          role: "gateway",
-          processNamespace: readGatewayLockProcessNamespace(),
-        },
-      });
-    const originalOwner = acquire();
-    let successor: ReturnType<typeof acquire> | undefined;
+    const originalOwner = acquireCurrentGateway();
+    let successor: ReturnType<typeof acquireCurrentGateway> | undefined;
     const moves = () =>
       readSessionSqliteMigrationManifest(fixture.manifestPath)!.targets[0]!.completedMoves.filter(
         (move) => originals.has(move.archivePath),
@@ -503,8 +580,6 @@ it.each(["before-first-effect", "claim-publication", "first-unlink"] as const)(
       });
     try {
       const result = await cleanupGatewayUpdateRecovery(runId, env, () => {
-        // Observe real worker effects, then replace the real physical owner.
-        // Production host admission still decides whether the next effect is allowed.
         const reached =
           phase === "before-first-effect" ||
           (phase === "claim-publication"
@@ -516,7 +591,7 @@ it.each(["before-first-effect", "claim-publication", "first-unlink"] as const)(
             : remaining().length < originals.size);
         if (!successor && reached) {
           originalOwner.release();
-          successor = acquire();
+          successor = acquireCurrentGateway();
         }
       });
       expect(successor, JSON.stringify(result)).toBeDefined();
@@ -526,14 +601,13 @@ it.each(["before-first-effect", "claim-publication", "first-unlink"] as const)(
       const retained = remaining();
       expect(retained).toHaveLength(phase === "first-unlink" ? 1 : 2);
       for (const { original, retained: file } of retained) {
-        expect(fs.readFileSync(file)).toEqual(originals.get(original));
+        expectBytesEqual(fs.readFileSync(file), originals.get(original)!, file);
       }
       if (phase !== "first-unlink") {
         expectOriginals(originals);
       }
       expect(fs.existsSync(current)).toBe(true);
       expect(getUpdateRun(runId, { env })?.status).toBe("succeeded");
-      // Durable partial-disposal receipts remain retryable by the successor owner.
       const retried = await cleanupGatewayUpdateRecovery(runId, env);
       expect(retried?.advisory).toBeUndefined();
       expect(remaining()).toEqual([]);
@@ -579,8 +653,10 @@ it("does not retire artifacts when another process owns live state", async () =>
         throw new Error("Foreign owner exited before acquiring its lock");
       }),
     ]);
+    vi.spyOn(performance, "now").mockReturnValueOnce(5).mockReturnValue(29);
     const result = await automaticallyCleanUpdateRecovery(second, env);
     expect(result?.advisory?.message).toMatch(/owner|ownership|Gateway/);
+    expect(result?.durationMs).toBe(24);
     expect(fs.existsSync(original)).toBe(true);
     expect(getUpdateRun(second, { env })?.status).toBe("succeeded");
   } finally {
@@ -598,8 +674,6 @@ it.each(["legacy-store", "transcript"] as const)(
   async (unverifiedKind) => {
     const fixture = await recoveryFixture();
     const originals = originalBytes(fixture);
-    // A supported historical receipt can lack proof for only part of a connected
-    // recovery set. Deferring that verification must also retain its dependencies.
     for (const move of [...fixture.target.plannedMoves, ...fixture.target.completedMoves]) {
       if (move.kind === unverifiedKind) {
         delete move.artifact;
@@ -621,10 +695,10 @@ it("retires a failed update's own capture only when it never activated", async (
   const activated = failedRun(now, ["staging", "validating", "activating"]);
   const activatedResult = await fail(activated.runId, now + 1_000);
   expect(activatedResult.steps.map((step) => step.name)).not.toContain("recovery-artifact-cleanup");
+  expect(fs.existsSync(activated.directory)).toBe(true);
   const unactivated = failedRun(now + 2_000, ["staging", "validating"]);
   const result = await fail(unactivated.runId, now + 3_000);
   expect(fs.existsSync(unactivated.directory)).toBe(false);
-  // Neither the earlier activated failure nor the latest success becomes superseded.
   expect([activated.directory, succeededCapture].map(fs.existsSync)).toEqual([true, true]);
   const cleanup = result.steps.find((step) => step.name === "recovery-artifact-cleanup");
   expect(cleanup).toMatchObject({ exitCode: 0 });
@@ -636,11 +710,33 @@ it("retires a failed update's own capture only when it never activated", async (
   );
 });
 
+it.each([true, false])(
+  "retires an update's own copies once its Gateway is verified healthy (verified: %s)",
+  async (verified) => {
+    const runId = start(now - 1_000);
+    const directory = capture(runId);
+    const { backup } = await migrationOriginal();
+    if (verified) {
+      verifyHealthy(runId);
+    }
+    const result = await complete(runId, now + 60_000);
+    expect([directory, backup].map(fs.existsSync)).toEqual([!verified, !verified]);
+    const cleanup = result.steps.at(-1);
+    expect(cleanup).toMatchObject({ name: "recovery-artifact-cleanup", exitCode: 0 });
+    expect(cleanup?.advisory).toBeUndefined();
+  },
+);
+
 it("keeps the triggering update's capture when the wall clock moves backward", async () => {
   const { runId, directory: current } = capturedRun(now + 60_000);
   const result = await complete(runId, now);
   expect(fs.existsSync(current)).toBe(true);
   expect(result.steps.at(-1)?.advisory?.message).toContain("triggering update");
+  expect(
+    getUpdateRun(runId, { env })?.steps.find(
+      (step) => step.step === "diagnostic:recovery-artifact-cleanup",
+    )?.detail,
+  ).toBe("Update backup cleanup did not finish on its latest attempt; see its warning.");
 });
 
 it.each([true, false])(
@@ -683,7 +779,6 @@ it.each([true, false])(
     await complete(second, now + 61_000);
     expectOriginals(originals);
     expect(fs.existsSync(backup)).toBe(true);
-    // Capture eligibility is independent of deferred session-original dependencies.
     expect(fs.existsSync(oldCapture)).toBe(false);
   },
 );
@@ -725,3 +820,122 @@ it("keeps Gateway completion warnings visible when cleanup diagnostics cannot be
     await lock?.release();
   }
 });
+
+it.each(["intent", "unlink-pending", "retained"] as const)(
+  "records a pre-reboot original that is already gone under a %s receipt",
+  async (state) => {
+    const { backup, source, manifestPath } = await migrationOriginal(true);
+    writeAfterReboot(source);
+    fs.unlinkSync(state === "retained" ? backup : interruptDisposal(manifestPath, backup, state));
+    finishUpdateRun(start(now + 60_000), { status: "succeeded" }, { env });
+    const cleanup = await cleanUp();
+    const target = readSessionSqliteMigrationManifest(manifestPath)!.targets[0]!;
+    if (state === "retained") {
+      expect(cleanup.report.missingOriginals).toBe(1);
+      expect(target.completedMoves[0]!.artifact!.disposal.state).toBe("retained");
+    } else {
+      expect(cleanup(backup)).toMatchObject({
+        outcome: "disposed",
+        reason: "completed-interrupted-disposal",
+      });
+      expect(target.completedMoves[0]!.artifact!.disposal.state).toBe("disposed");
+    }
+  },
+);
+
+it("retires an already-current run's own capture when that run ends", async () => {
+  const { runId, directory } = capturedRun(now);
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(now + 1_000);
+  vi.mocked(defaultRuntime.log).mockClear();
+  const emit = await prepareUpdateCommandTerminalResult(
+    { opts: { json: false, run: { runId, env } } },
+    { status: "skipped", mode: "git", reason: "already-current", steps: [], durationMs: 1 },
+    { rolledBack: false },
+  );
+  const result = await emit();
+  expect(getUpdateRun(runId, { env })?.status).toBe("skipped");
+  expect(fs.existsSync(directory)).toBe(false);
+  const summary = result.steps.at(-1)?.diagnostics?.[0];
+  expect(summary).toContain("removed 1 item");
+  expect(vi.mocked(defaultRuntime.log).mock.calls.flat()).toContain(summary);
+});
+
+it.each([false, true])(
+  "settles late Gateway cleanup warnings (receipt write fails: %s)",
+  async (writeFails) => {
+    const { runId: failed, directory: failedCapture } = capturedRun(now - 240_000);
+    {
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(now - 200_000);
+      finishUpdateRun(failed, { status: "rolled-back" }, { env });
+    }
+    const { runId, directory } = capturedRun(now);
+    const unreadable = path.join(resolveSessionSqliteMigrationRunsDir(env), "unreadable.json");
+    fs.mkdirSync(path.dirname(unreadable), { recursive: true });
+    fs.writeFileSync(unreadable, "{");
+    recordUpdateRunStep(
+      runId,
+      { step: "warning:unrelated", status: "completed", detail: "other warning" },
+      { env },
+    );
+    const first = (await complete(runId, now + 1_000)).steps.at(-1);
+    expect(first?.advisory?.message).toContain("unreadable-manifest");
+    expect([failedCapture, directory].map(fs.existsSync)).toEqual([true, true]);
+    fs.unlinkSync(unreadable);
+    {
+      using clock = vi.spyOn(Date, "now");
+      clock.mockReturnValue(now + 30_000);
+      verifyHealthy(runId);
+    }
+    await closeOpenClawStateDatabaseAsync();
+    const lock = await acquireGatewayLock({ env, role: "gateway", allowInTests: true });
+    expect(lock).toBeTruthy();
+    using receiptWrite = vi.spyOn(updateRunWrites, "recordUpdateRunStepAsync");
+    if (writeFails) {
+      receiptWrite.mockRejectedValue(new Error("receipt write unavailable"));
+    }
+    let completed: UpdateRunRecord | undefined;
+    try {
+      completed = await finalizeRestartUpdateRun({
+        kind: "update",
+        status: "ok",
+        ts: now + 30_000,
+        stats: { runId },
+      });
+    } finally {
+      await lock?.release();
+    }
+    expect(completed?.status).toBe("succeeded");
+    const warnings = updateRunWarningMessages(completed!.steps);
+    expect(warnings).toContain("other warning");
+    expect(warnings.join("\n")).not.toContain("unreadable-manifest");
+    expect([failedCapture, directory].map(fs.existsSync)).toEqual([false, false]);
+    if (writeFails) {
+      expect(completed?.steps).toContainEqual(warning("receipt write unavailable"));
+      expect(getUpdateRun(runId, { env })?.steps).toContainEqual(warning("unreadable-manifest"));
+      return;
+    }
+    expect(warnings).toEqual(["other warning"]);
+    const report = getUpdateRun(runId, { env })!.steps.filter((step) =>
+      step.step.includes("recovery-artifact-cleanup"),
+    );
+    expect(report.map((step) => step.step).toSorted()).toEqual([
+      "diagnostic:recovery-artifact-cleanup",
+      "recovery-artifact-cleanup",
+      "warning:recovery-artifact-cleanup",
+    ]);
+    expect(report.find((step) => step.step.startsWith("diagnostic:"))?.detail).toBe(
+      completed?.steps.find((step) => step.step === "diagnostic:recovery-artifact-cleanup")?.detail,
+    );
+    expect(report.find((step) => step.step.startsWith("warning:"))).toMatchObject({
+      status: "skipped",
+    });
+    expect(report.find((step) => step.step.startsWith("warning:"))?.detail).toBeUndefined();
+    expect(
+      completed?.steps.some(
+        (step) => step.detail === "An earlier cleanup warning was resolved by a later cleanup.",
+      ),
+    ).toBe(true);
+  },
+);

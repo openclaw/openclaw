@@ -1,10 +1,3 @@
-/**
- * Owner benchmark: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/session-tool-pin-measure.ts [--iterations 2000] [--samples 5]
- * Run the same script against base and candidate. Each operation pins 40 tools;
- * fixtures/publications/restoration stay outside measurement. Timing is untraced;
- * allocation sampling is a separate pass retaining collected minor/major objects.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -13,7 +6,8 @@ import { publishRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import {
-  persistSessionToolSurface,
+  persistSessionSystemPrompt,
+  prepareSessionSystemPrompt,
   prepareSessionToolSurface,
   retainEmbeddedSessionPromptState,
 } from "../../src/agents/embedded-agent-runner/session-prompt-state.js";
@@ -85,7 +79,13 @@ async function fixture(kind: "published" | "restored" | "unpublished") {
       tools: selected,
     });
   prepare(pinned);
-  await persistSessionToolSurface(lease.state, async (customType, data) => {
+  prepareSessionSystemPrompt({
+    state: lease.state,
+    routeKey: "synthetic-route",
+    systemPrompt: "synthetic prompt",
+    entries,
+  }).commit();
+  await persistSessionSystemPrompt(lease.state, async (customType, data) => {
     entries.push({
       type: "custom",
       customType,

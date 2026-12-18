@@ -2,7 +2,7 @@ import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { waitForLayoutSettled } from "../pages/chat/chat-layout.browser.test-support.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/scroll.ts";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/components/chat-transcript-scroll-events.ts";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import {
   chatMessage,
@@ -113,6 +113,27 @@ suite.define(() => {
           ]);
           await pill.getByText("1/3", { exact: true }).waitFor();
           await settleLayout();
+          const glyphs = await pill.locator(".activity-pill__leading").evaluate((leading) =>
+            [...leading.querySelectorAll("svg, .activity-pill__spinner")].map((glyph) => {
+              const { left, right, top, bottom } = glyph.getBoundingClientRect();
+              return { left, right, top, bottom };
+            }),
+          );
+          expect(glyphs.length, "progress retains a visible status icon").toBeGreaterThan(0);
+          expect(
+            glyphs.every((glyph, index) =>
+              glyphs
+                .slice(index + 1)
+                .every(
+                  (other) =>
+                    glyph.right <= other.left ||
+                    other.right <= glyph.left ||
+                    glyph.bottom <= other.top ||
+                    other.bottom <= glyph.top,
+                ),
+            ),
+            "progress status glyphs do not overlap",
+          ).toBe(true);
           await capture(page, `${width}-pills`);
           const button = (await latest.boundingBox())!;
           const activity = (await pill.boundingBox())!;

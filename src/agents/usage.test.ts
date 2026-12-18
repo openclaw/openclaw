@@ -168,9 +168,41 @@ it.each([
       lastCallUsage: { input: 1, output: 3, cacheRead: 2, total: 6 },
       usage: { input: 10, output: 30, cacheRead: 20, total: 60 },
     },
-    3,
+    6,
   ],
-  ["explicit context", { usage: { input: 1, contextUsage } }, 10],
+  ["explicit context", { usage: { input: 1, contextUsage } }, 12],
+  [
+    "measured zero before cumulative usage",
+    {
+      lastCallUsage: { input: 0, output: 0, total: 0, usageReport: { state: "available" } },
+      usage: { input: 42_000 },
+    },
+    0,
+  ],
+  ["unmarked zero", { lastCallUsage: { input: 0, output: 0, total: 0 } }, undefined],
+  [
+    "missing input and output",
+    { lastCallUsage: { total: 0, usageReport: { state: "available" } } },
+    undefined,
+  ],
+  [
+    "unavailable context despite measured zero billing",
+    {
+      lastCallUsage: {
+        input: 0,
+        output: 0,
+        total: 0,
+        usageReport: { state: "available" },
+        contextUsage: { state: "unavailable" },
+      },
+    },
+    undefined,
+  ],
+  [
+    "measured empty context",
+    { lastCallUsage: { contextUsage: { state: "available", promptTokens: 0, totalTokens: 0 } } },
+    0,
+  ],
   [
     "unavailable context",
     { usage: { input: 1, contextUsage: { state: "unavailable" } } },

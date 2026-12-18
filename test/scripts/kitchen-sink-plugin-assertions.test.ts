@@ -15,6 +15,7 @@ import { afterEach, expect, it } from "vitest";
 import { runManagedCommand } from "../../scripts/lib/managed-child-process.mts";
 import { withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { writeJsonFile as writeJson } from "../helpers/temp-repo.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const ASSERTIONS_SCRIPT = "scripts/e2e/lib/kitchen-sink-plugin/assertions.mjs";
@@ -28,7 +29,6 @@ const REQUIRED_FULL_DIAGNOSTIC_CANARIES = [
   "session scheduler job registration requires unique id, sessionKey, and kind",
 ];
 const WORKER_PROBE_DIAGNOSTIC = "worker provider registration missing method: resolveAllocation";
-// A concrete synchronized probe report, not an inventory parsed from the checker.
 const SYNCHRONIZED_FULL_DIAGNOSTICS = [
   ...REQUIRED_FULL_DIAGNOSTIC_CANARIES,
   "cli registration missing explicit commands metadata",
@@ -49,11 +49,6 @@ const SYNCHRONIZED_FULL_DIAGNOSTICS = [
   "tool metadata registration missing toolName",
   WORKER_PROBE_DIAGNOSTIC,
 ];
-
-function writeJson(filePath: string, value: unknown) {
-  mkdirSync(path.dirname(filePath), { recursive: true });
-  writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`);
-}
 
 function fullSurfaceInspectPayload(pluginId = "openclaw-kitchen-sink-fixture") {
   const diagnostics: Array<{ level: string; message: string }> = [];
@@ -231,7 +226,6 @@ async function runManagedSweep(script: string, env: NodeJS.ProcessEnv, signal: A
   try {
     return { status: await withinTest(command, signal), ...captured };
   } finally {
-    // The managed owner joins the shell tree after cancellation before temp files are removed.
     await command.catch(() => {});
   }
 }

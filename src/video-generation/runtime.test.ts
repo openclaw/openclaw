@@ -1,12 +1,11 @@
 import { expect, it } from "vitest";
 import type { AgentToolModelConfig } from "../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../config/types.js";
+import type { VideoGenerationProvider, VideoGenerationRequest } from "./provider-types.js";
 import { generateVideo, type GenerateVideoParams } from "./runtime.js";
 import type {
   GeneratedVideoAsset,
-  VideoGenerationProvider,
   VideoGenerationProviderCapabilities as Capabilities,
-  VideoGenerationRequest,
 } from "./types.js";
 type Rejection = [Partial<GenerateVideoParams>, Capabilities, RegExp | string, Capabilities?];
 
@@ -20,6 +19,11 @@ const runtimeDeps = {
 const inputImages = [1, 2].map((n) => ({ url: `https://example.com/${n}.png` }));
 const inputVideos = [{ url: "https://example.com/reference.mp4" }];
 const inputAudios = [{ url: "https://example.com/reference.mp3", role: "reference_audio" }];
+const inputVideoPair = [...inputVideos, { url: "https://example.com/second.mp4" }];
+const inputAudioPair = [
+  ...inputAudios,
+  { url: "https://example.com/second.mp3", role: "reference_audio" },
+];
 
 function runGenerateVideo(params: Partial<GenerateVideoParams> = {}) {
   return generateVideo(
@@ -88,6 +92,63 @@ function useCapturingProvider(
   providers = [provider];
   return requests;
 }
+
+it("reports an ignored size when the model accepts the requested ratio directly", async () => {
+  const requests = useCapturingProvider({
+    capabilities: { generate: { supportsAspectRatio: true, aspectRatios: ["16:9", "9:16"] } },
+  });
+  const result = await runGenerateVideo({ size: "1280x720", aspectRatio: "9:16" });
+  expect(requests[0]).toMatchObject({ size: undefined, aspectRatio: "9:16" });
+  expect(result.ignoredOverrides).toEqual([{ key: "size", value: "1280x720" }]);
+  expect(result.normalization).toBeUndefined();
+  expect(result.metadata).toEqual({});
+});
+
+it.each([undefined, 7])(
+  "resolves %s seconds and duration hints independently on fallback",
+  async (durationSeconds) => {
+    const hint = Symbol.for("openclaw.videoGeneration.supportedDurations");
+    const requests: VideoGenerationRequest[] = [];
+    providers = [
+      {
+        id: "video-plugin",
+        capabilities: {
+          generate: {
+            supportedDurationSecondsByModel: { first: [4, 8] },
+          },
+        },
+        async generateVideo(req) {
+          requests.push(req);
+          if (req.model === "first") {
+            throw new Error("primary unavailable");
+          }
+          return videoResult(req.model);
+        },
+      },
+    ];
+
+    const result = await runGenerateVideo({
+      cfg: videoConfig({
+        primary: "video-plugin/first",
+        fallbacks: ["video-plugin/second"],
+      }),
+      durationSeconds,
+      autoProviderFallback: false,
+    });
+
+    expectSkipped(result, "video-plugin", /primary unavailable/);
+    expect(result.model).toBe("second");
+    expect(requests.map((req) => req.model)).toEqual(["first", "second"]);
+    expect(requests[0]).not.toBe(requests[1]);
+    expect(requests.map((req) => req.durationSeconds)).toEqual([
+      durationSeconds === undefined ? undefined : 8,
+      durationSeconds,
+    ]);
+    expect(Reflect.get(requests[0]!, hint)).toEqual([4, 8]);
+    expect(Object.hasOwn(requests[1]!, hint)).toBe(false);
+    expect(result.normalization).toBeUndefined();
+  },
+);
 
 it("falls through when a video provider returns an empty buffer", async () => {
   providers = [
@@ -190,7 +251,7 @@ it.each<Rejection>([
   [
     { inputVideos },
     { videoToVideo: { enabled: true, maxInputVideos: 1 } },
-    /does not support reference video inputs/,
+    /does not support reference videos/,
     { videoToVideo: { enabled: false } },
   ],
   [
@@ -249,9 +310,156 @@ it("forwards mixed image, video, and audio references when explicitly supported"
   expect(requests[0]).toMatchObject(references);
 });
 
+it.each([
+  { images: 2, videos: 2, audios: 2, firstOverflow: "image" },
+  { images: 1, videos: 2, audios: 2, firstOverflow: "video" },
+  { images: 1, videos: 1, audios: 2, firstOverflow: "audio" },
+  { images: 1, videos: 1, audios: 1, firstOverflow: undefined },
+])(
+  "checks limits for $images image, $videos video, and $audios audio references",
+  async ({ images, videos, audios, firstOverflow }) => {
+    const requests = useCapturingProvider({
+      capabilities: {
+        videoToVideo: { enabled: true, maxInputImages: 1, maxInputVideos: 1, maxInputAudios: 1 },
+      },
+    });
+    const references = {
+      inputImages: inputImages.slice(0, images),
+      inputVideos: inputVideoPair.slice(0, videos),
+      inputAudios: inputAudioPair.slice(0, audios),
+    };
+
+    const result = runGenerateVideo(references);
+    if (firstOverflow) {
+      await expect(result).rejects.toThrow(
+        `supports at most 1 reference ${firstOverflow}(s), 2 requested; skipping`,
+      );
+      expect(requests).toHaveLength(0);
+      return;
+    }
+
+    await result;
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject(references);
+  },
+);
+
+const referenceInputs = {
+  image: {
+    single: { inputImages: inputImages.slice(0, 1) },
+    pair: { inputImages },
+  },
+  video: { single: { inputVideos }, pair: { inputVideos: inputVideoPair } },
+  audio: { single: { inputAudios }, pair: { inputAudios: inputAudioPair } },
+};
+type ReferenceLimitCase = [kind: keyof typeof referenceInputs, policy: string, caps: Capabilities];
+
+it.each<ReferenceLimitCase>([
+  ["image", "provider fallback", { maxInputImages: 1, imageToVideo: { enabled: true } }],
+  ["video", "provider fallback", { maxInputVideos: 1, videoToVideo: { enabled: true } }],
+  ["audio", "provider fallback", { maxInputAudios: 1 }],
+  [
+    "image",
+    "mode override",
+    { maxInputImages: 2, imageToVideo: { enabled: true, maxInputImages: 1 } },
+  ],
+  [
+    "video",
+    "mode override",
+    { maxInputVideos: 2, videoToVideo: { enabled: true, maxInputVideos: 1 } },
+  ],
+  ["audio", "mode override", { maxInputAudios: 2, generate: { maxInputAudios: 1 } }],
+])("enforces the %s reference limit from %s", async (kind, _policy, capabilities) => {
+  const requests = useCapturingProvider({ capabilities });
+  const { single, pair } = referenceInputs[kind];
+
+  await expect(runGenerateVideo(pair)).rejects.toThrow(
+    `supports at most 1 reference ${kind}(s), 2 requested; skipping`,
+  );
+  expect(requests).toHaveLength(0);
+
+  await runGenerateVideo(single);
+  expect(requests).toEqual([expect.objectContaining(single)]);
+});
+
+it.each<ReferenceLimitCase>([
+  [
+    "image",
+    "explicit mode zero",
+    { maxInputImages: 1, imageToVideo: { enabled: true, maxInputImages: 0 } },
+  ],
+  [
+    "video",
+    "explicit mode zero",
+    { maxInputVideos: 1, videoToVideo: { enabled: true, maxInputVideos: 0 } },
+  ],
+  ["audio", "explicit mode zero", { maxInputAudios: 1, generate: { maxInputAudios: 0 } }],
+  ["image", "missing limit", { imageToVideo: { enabled: true } }],
+  ["video", "missing limit", { videoToVideo: { enabled: true } }],
+])("rejects %s references with %s before dispatch", async (kind, _policy, capabilities) => {
+  const requests = useCapturingProvider({ capabilities });
+  await expect(runGenerateVideo(referenceInputs[kind].single)).rejects.toThrow(
+    `does not support reference ${kind} inputs; skipping to avoid silent ${kind} drop`,
+  );
+  expect(requests).toHaveLength(0);
+});
+
 it("rejects provider results that contain undeliverable assets", async () => {
   providers = [assetProvider("video-plugin", [{ mimeType: "video/mp4" }])];
   await expect(runGenerateVideo({})).rejects.toThrow(/neither buffer nor url is set/);
+});
+
+it.each([{ supportedImageRoles: [] }, { supportedImageRoles: ["first_frame"] }])(
+  "refuses an unsupported last frame with roles $supportedImageRoles before provider I/O",
+  async ({ supportedImageRoles }) => {
+    const requests = useCapturingProvider({
+      capabilities: { imageToVideo: { enabled: true, maxInputImages: 1, supportedImageRoles } },
+    });
+    await expect(
+      runGenerateVideo({ inputImages: [{ ...inputImages[0], role: "last_frame" }] }),
+    ).rejects.toThrow(/does not support image role last_frame/u);
+    expect(requests).toEqual([]);
+  },
+);
+
+it.each([
+  [" LAST_FRAME ", "last_frame"],
+  ["customImageRole", "customImageRole"],
+])("preserves role %s only on a capable fallback model", async (role, supportedRole) => {
+  const requests = useCapturingProvider({
+    capabilities: {
+      imageToVideo: { enabled: true, maxInputImages: 1, supportedImageRoles: [supportedRole] },
+    },
+    resolveModelCapabilities: ({ model }) => ({
+      imageToVideo: {
+        enabled: true,
+        supportedImageRoles: model === "supported" ? [supportedRole] : [],
+      },
+    }),
+  });
+  const result = await runGenerateVideo({
+    cfg: videoConfig({
+      primary: "video-plugin/unsupported",
+      fallbacks: ["video-plugin/supported"],
+    }),
+    inputImages: [{ ...inputImages[0], role }],
+  });
+  expectSkipped(result, "video-plugin", /does not support image role/u);
+  expect(requests).toEqual([
+    expect.objectContaining({
+      model: "supported",
+      inputImages: [{ ...inputImages[0], role: supportedRole }],
+    }),
+  ]);
+});
+
+it("preserves role pass-through for third-party providers without a declaration", async () => {
+  const requests = useCapturingProvider({
+    capabilities: { imageToVideo: { enabled: true, maxInputImages: 1 } },
+  });
+  const images = [{ ...inputImages[0], role: " LAST_FRAME " }];
+  await runGenerateVideo({ inputImages: images });
+  expect(requests[0]?.inputImages).toEqual(images);
 });
 
 it.each([

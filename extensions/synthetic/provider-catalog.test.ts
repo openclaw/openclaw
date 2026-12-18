@@ -77,13 +77,34 @@ it("discovers new models and refreshes known metadata without changing the infer
           compat: { supportsTools: true },
         },
         { id: "hf:zai-org/GLM-5.2", input: ["text"], contextWindow: 262144, maxTokens: 65536 },
-        { id: "syn:small:vision", reasoning: false, input: ["text", "image"], maxTokens: 8192 },
+        { id: "syn:small:vision", reasoning: false, input: ["text", "image"], maxTokens: 32_768 },
       ],
     },
   });
   const request = fetchGuard.mock.calls[0]?.[0];
   expect(request.url).toBe(endpoint);
   expect(new Headers(request.init.headers).get("authorization")).toBe("Bearer fixture-key");
+});
+
+it("respects non-chat declarations and disabled entries even with text output", async () => {
+  respond([
+    { ...liveModel, id: "rank", task: "reranking" },
+    { ...liveModel, id: "unavailable", available: false },
+    { ...liveModel, id: "excluded", inference: { chat: false } },
+    { ...liveModel, id: "mixed", task: "reranking", supported_endpoints: ["/chat/completions"] },
+    { ...liveModel, id: "mixed", enabled: false },
+  ]);
+  const result = await provider.catalog?.run(context);
+  expect(result).not.toHaveProperty("provider.models.1.inference.chat", false);
+  expect(result).toMatchObject({
+    provider: {
+      models: [
+        { id: "excluded", inference: { chat: false } },
+        { id: "mixed", contextWindow: 262144, compat: { supportsTools: true } },
+        { id: "rank", inference: { chat: false } },
+      ],
+    },
+  });
 });
 
 it("does not substitute seeds for unusable discovery metadata", async () => {

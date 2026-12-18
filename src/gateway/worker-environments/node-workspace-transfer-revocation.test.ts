@@ -102,12 +102,11 @@ it.each([
   const token = service.prepareUpload("environment", snapshot.manifestRef);
   const reached = createDeferred();
   const release = createDeferred();
-  const finished = createDeferred();
+  let handler: ReturnType<typeof handleRequest> | undefined;
   if (boundary === "after body") {
     const realpath = fs.realpath.bind(fs);
     vi.spyOn(fs, "realpath").mockImplementation(async (...args) => {
       if (typeof args[0] === "string" && path.basename(args[0]).startsWith("upload-")) {
-        // Staged-manifest verification happens after the reader consumes EOF.
         reached.resolve();
         await release.promise;
         if (cancellation === "discard-and-fail") {
@@ -127,14 +126,14 @@ it.each([
   const callback = createNodeWorkspaceTransferHttpCallback(service);
   const server = createServer((req, res) => {
     incoming = req;
-    void handleRequest(req, res, async (request) => {
+    handler = handleRequest(req, res, async (request) => {
       const authorized = await callback(request);
       if (boundary === "before handler") {
         reached.resolve();
         await release.promise;
       }
       return authorized;
-    }).finally(() => finished.resolve());
+    });
   });
   const address = await listen(server);
   const raw = Buffer.from(snapshot.rawManifest);
@@ -191,7 +190,7 @@ it.each([
       expect(cleanupSettled, "cleanup must join blocked staging validation").toBe(false);
     }
     release.resolve();
-    await finished.promise;
+    await handler;
     if (cancellation === "discard-and-fail") {
       await expect(
         cleanup?.catch((error: unknown) => {
@@ -227,7 +226,7 @@ it.each([
     release.resolve();
     server.closeAllConnections();
     await request;
-    await finished.promise;
+    await handler;
     await cleanup?.catch(() => undefined);
     await closeServer(server);
     await service.closeAll().catch((error: unknown) => {
@@ -363,7 +362,6 @@ it.each([
             if (reached || relativePath !== fresh || !stageBoundary) {
               return;
             }
-            // Native copying may fill the stage before this mutation fence observes it.
             const stageExists = fsSync
               .readdirSync(path.join(workspaceDir, directory))
               .some((name) => name.startsWith(".fs-safe-"));
@@ -400,7 +398,6 @@ it.each([
         manifestRef: prepared.snapshot.manifestRef,
         attachments: true,
       },
-      // At blob admission only the Gateway stream receives cancellation.
       signal: boundary === "blob-admitted" ? undefined : controller.signal,
     }).then(
       () => "completed",
@@ -554,9 +551,7 @@ it("a permanent store revocation fences an in-flight blob response end to end", 
         }
         bytes += value.byteLength;
       }
-    } catch {
-      // The fenced response is destroyed mid-body; the client read may reject.
-    }
+    } catch {}
     expect(bytes).toBeLessThan(payload.byteLength);
     expect(service.isAuthorizationCurrent(authorization)).toBe(false);
     expect(service.authorize({ route, token })).toBeUndefined();

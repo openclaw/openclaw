@@ -198,6 +198,159 @@ function expectBroadcastPlan(
 }
 
 describe("messageCommand", () => {
+  it.each(["sent", "suppressed"] as const)(
+    "reports a %s Gateway-owned send through the existing CLI output",
+    async (deliveryStatus) => {
+      const receipt = {
+        channel: "matrix",
+        to: "room:!example:matrix.test",
+        via: "direct",
+        mediaUrl: null,
+        deliveryStatus,
+        ...(deliveryStatus === "sent"
+          ? { result: { channel: "matrix", messageId: "$send" } }
+          : { suppressionReason: "cancelled_by_message_sending_hook" }),
+      };
+      const requestOwner = vi.fn().mockResolvedValue(receipt);
+      await messageCommand(
+        {
+          action: "send",
+          channel: "matrix",
+          accountId: "secondary",
+          target: receipt.to,
+          message: "hi",
+          mediaUrls: ["./image.png", "https://example.test/image.png"],
+          json: true,
+        },
+        makeDeps(),
+        runtime,
+        { config: {}, requestOwner },
+      );
+      expect(requestOwner).toHaveBeenCalledExactlyOnceWith("message.action", {
+        channel: "matrix",
+        action: "send",
+        agentId: "main",
+        accountId: "secondary",
+        conversationReadOrigin: "direct-operator",
+        params: expect.objectContaining({
+          target: receipt.to,
+          accountId: "secondary",
+          mediaUrls: [expect.stringMatching(/[/\\]image\.png$/), "https://example.test/image.png"],
+        }),
+        idempotencyKey: expect.any(String),
+      });
+      expect(runMessageActionMock).not.toHaveBeenCalled();
+      expect(resolveCommandConfigWithSecrets).not.toHaveBeenCalled();
+      expect(jsonOutput()).toMatchObject({
+        channel: "matrix",
+        action: "send",
+        handledBy: "core",
+        payload: receipt,
+        ...(deliveryStatus === "sent"
+          ? { messageId: "$send" }
+          : { ok: false, deliveryStatus: "suppressed" }),
+      });
+    },
+  );
+
+  it("preserves a confirmed partial receipt from the selected Gateway", async () => {
+    const cause = Object.assign(new Error("second attachment rejected"), {
+      name: "GatewayClientRequestError",
+      details: { partialDelivery: { messageIds: ["$first"], visibleReplySent: true } },
+    });
+    const requestOwner = vi.fn().mockRejectedValue(new Error("Gateway send failed", { cause }));
+    await messageCommand(
+      { action: "send", channel: "matrix", target: "room:!example:matrix.test", json: true },
+      makeDeps(),
+      runtime,
+      { config: {}, requestOwner },
+    );
+    expect(requestOwner).toHaveBeenCalledOnce();
+    expect(runMessageActionMock).not.toHaveBeenCalled();
+    expect(jsonOutput()).toMatchObject({
+      ok: false,
+      deliveryStatus: "partial_failed",
+      sentBeforeError: true,
+      messageId: "$first",
+    });
+  });
+
+  it("infers the channel from the Gateway configuration and forwards the explicit account", async () => {
+    const requestOwner = vi
+      .fn()
+      .mockResolvedValueOnce({
+        channelAccounts: {
+          matrix: [{ accountId: "main", configured: true, enabled: true }],
+          slack: [{ accountId: "disabled", configured: true, enabled: false }],
+        },
+      })
+      .mockRejectedValueOnce(new Error("Invalid account ID"));
+    await expect(
+      messageCommand(
+        { action: "send", accountId: "///", target: "room:!example:matrix.test", json: true },
+        makeDeps(),
+        runtime,
+        { config: {}, requestOwner },
+      ),
+    ).rejects.toThrow("Invalid account ID");
+    expect(requestOwner).toHaveBeenNthCalledWith(1, "channels.status", {});
+    expect(requestOwner).toHaveBeenNthCalledWith(
+      2,
+      "message.action",
+      expect.objectContaining({
+        channel: "matrix",
+        accountId: "///",
+        params: expect.objectContaining({ accountId: "///" }),
+      }),
+    );
+    expect(runMessageActionMock).not.toHaveBeenCalled();
+  });
+
+  it.each(["telegram", "discord"])(
+    "checks the Gateway's implicit %s destination before sending",
+    async (channel) => {
+      const requestOwner = vi
+        .fn()
+        .mockResolvedValueOnce({
+          channelAccounts: { [channel]: [{ accountId: "main", configured: true, enabled: true }] },
+        })
+        .mockResolvedValueOnce({ messageId: "sent" });
+      const result = messageCommand(
+        { action: "send", target: "123456", message: "hi", json: true },
+        makeDeps(),
+        runtime,
+        { config: {}, requestOwner, allowedChannels: ["telegram"] },
+      );
+      if (channel === "telegram") {
+        await result;
+        expect(requestOwner).toHaveBeenNthCalledWith(
+          2,
+          "message.action",
+          expect.objectContaining({ channel }),
+        );
+      } else {
+        await expect(result).rejects.toThrow("Gateway selected a different channel");
+        expect(requestOwner).toHaveBeenCalledExactlyOnceWith("channels.status", {});
+      }
+      expect(runMessageActionMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("surfaces an uncertain Gateway result without attempting a direct send", async () => {
+    const failure = new Error("Gateway outcome unknown");
+    const requestOwner = vi.fn().mockRejectedValue(failure);
+    await expect(
+      messageCommand(
+        { action: "send", channel: "matrix", target: "room:!example:matrix.test", json: true },
+        makeDeps(),
+        runtime,
+        { config: {}, requestOwner },
+      ),
+    ).rejects.toBe(failure);
+    expect(requestOwner).toHaveBeenCalledOnce();
+    expect(runMessageActionMock).not.toHaveBeenCalled();
+  });
+
   it("includes aggregate broadcast failure and every target row in JSON output", async () => {
     const results: Extract<MessageActionResult, { kind: "broadcast" }>["payload"]["results"] = [
       { channel: "telegram", to: "123", ok: true },
@@ -235,6 +388,25 @@ describe("messageCommand", () => {
       expect(runMessageActionMock).not.toHaveBeenCalled();
     },
   );
+
+  it("validates the enabled channel's local account before a delegated send", async () => {
+    const plugin = createAccountPlugin("telegram", ["main"]);
+    plugin.outbound = { deliveryMode: "gateway", sendText: vi.fn() };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]));
+    testConfig = { gateway: { mode: "remote" }, channels: { telegram: { enabled: true } } };
+
+    await expect(runMessageCommand({ accountId: "remote-only" })).rejects.toThrow(
+      'Unknown account "remote-only" for channel telegram.',
+    );
+    expect(resolveCommandConfigWithSecrets).not.toHaveBeenCalled();
+    expect(runMessageActionMock).not.toHaveBeenCalled();
+
+    await runMessageCommand({ accountId: "main" });
+    expect(readOnlyMessageActionCall().params).toMatchObject({
+      channel: "telegram",
+      accountId: "main",
+    });
+  });
 
   it("scopes unqualified broadcast secrets to channels accepting the explicit account", async () => {
     const slackPlugin = createAccountPlugin("slack", ["shared"]);
@@ -374,19 +546,17 @@ describe("messageCommand", () => {
     expect(readOnlyMessageActionCall().agentId).toBe("ops");
   });
 
-  it("normalizes poll actions and sender ownership before dispatch", async () => {
+  it("normalizes poll actions before dispatch", async () => {
     await runMessageCommand({
       action: "poll",
       channel: "telegram",
       target: "123456789",
       pollQuestion: "Ship it?",
       pollOption: ["Yes", "No"],
-      senderIsOwner: false,
     });
 
     const actionCall = readOnlyMessageActionCall();
     expect(actionCall.action).toBe("poll");
-    expect(actionCall.senderIsOwner).toBe(false);
     expect(actionCall.params.channel).toBe("telegram");
     expect(actionCall.params.target).toBe("123456789");
     expect(actionCall.params.pollQuestion).toBe("Ship it?");

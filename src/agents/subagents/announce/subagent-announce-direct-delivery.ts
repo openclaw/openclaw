@@ -1,11 +1,16 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
-import { completionRequiresMessageToolDelivery } from "../../../auto-reply/reply/completion-delivery-policy.js";
+import { resolveQueueSettings } from "../../../auto-reply/reply/queue.js";
+import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
+import { getRuntimeConfig as getSubagentAnnounceRuntimeConfig } from "../../../config/config.js";
 import { bindInProcessSessionRun } from "../../../gateway/in-process-session-run.js";
+import { resolveExternalBestEffortDeliveryTarget } from "../../../infra/outbound/best-effort-delivery.js";
 import { stringifyRouteThreadId } from "../../../plugin-sdk/channel-route.js";
+import { getPluginRuntimeGatewayRequestScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   INTERNAL_PROVENANCE_SOURCE_CHANNEL,
   isAgentMediatedCompletionSourceTool,
 } from "../../../sessions/input-provenance.js";
+import { waitForReplyOperationBackend } from "../../../sessions/session-controller.state.js";
 import {
   submitSessionControllerSteer,
   type SessionControllerSteerResult,
@@ -16,12 +21,10 @@ import {
   isGatewayMessageChannel,
   normalizeMessageChannel,
 } from "../../../utils/message-channel.js";
-import { resolveEmbeddedRunAbandonment } from "../../embedded-agent-runner/runs.js";
-import { isReplaySafeTranscriptConflict } from "../../embedded-agent-runner/transcript-conflict.js";
 import {
-  hasFailedSubagentNoOutputCompletion,
-  hasVisibleCompletionResult,
-} from "../../internal-event-contract.js";
+  isEmbeddedAgentRunHandleActive,
+  resolveEmbeddedRunAbandonment,
+} from "../../embedded-agent-runner/runs.js";
 import { buildAgentInternalEventContext } from "../../internal-events.js";
 import {
   RUNTIME_EVENT_USER_PROMPT,
@@ -31,55 +34,51 @@ import {
   resolveCommandReplyExpectation,
   resolveCompletionInputReplyExpectation,
 } from "../../reply-completion.js";
+import { readRetainedRequesterToolCaller } from "../../tools/gateway-caller-context.js";
+import { readFollowupSuccessor } from "../completion/session-followup-completion.js";
 import {
   deliverCompletionDirect,
-  isDirectMessageDeliveryTarget,
   runAnnounceAgentCall,
 } from "./subagent-announce-completion-delivery.js";
 import {
   hasAnnounceSendEvidence,
-  isIncompleteAnnounceAgentResultError,
-  isPermanentAnnounceDeliveryError,
   resolveSubagentAnnounceTimeoutMs,
   SourceOwnerChangedError,
   summarizeDeliveryError,
 } from "./subagent-announce-delivery-retry.js";
 import {
-  getSubagentAnnounceRuntimeConfig,
   getSubagentRequesterSessionActivity as resolveRequesterSessionActivity,
   loadRequesterSessionEntry,
-  resolveExternalBestEffortDeliveryTarget,
-  resolveQueueSettings,
   withSubagentRequesterDelivery,
 } from "./subagent-announce-delivery.runtime.js";
-import { createDirectAnnounceResponseClassifier } from "./subagent-announce-direct-response.js";
 import {
-  sourceOwnerChangedResult,
-  type SubagentAnnounceDeliveryResult,
-  type SubagentAnnounceDirectParams,
+  createDirectAnnounceResponseClassifier,
+  executeAnnounceResponseDecision,
+} from "./subagent-announce-direct-response.js";
+import type {
+  SubagentAnnounceDeliveryResult,
+  SubagentAnnounceDirectParams,
 } from "./subagent-announce-dispatch.js";
-import { resolveExactSubagentCompletionEvent } from "./subagent-announce-handoff.js";
+import {
+  planDirectAnnounceDelivery,
+  resolveFailedAnnounceResponse,
+} from "./subagent-announce-obligation.js";
 import { resolveCompletionDeliveryOrigins } from "./subagent-announce-origin.js";
 import { resolveRequesterStoreKey } from "./subagent-requester-store-key.js";
 
-/** Another owner (a yielded requester or an idle cron turn) settles this completion. */
 function completionHandoffPendingResult(): SubagentAnnounceDeliveryResult {
-  return {
-    delivered: false,
-    path: "none",
-    reason: "completion_handoff_pending",
-    terminal: true,
-    disposition: "intentional_non_delivery",
-  };
+  return { delivered: false, path: "none", reason: "completion_handoff_pending" };
 }
 
 export async function sendSubagentAnnounceDirectly(
   params: SubagentAnnounceDirectParams,
 ): Promise<SubagentAnnounceDeliveryResult> {
-  return withSubagentRequesterDelivery(
-    params.targetRequesterSessionKey,
-    params,
-    sendSubagentAnnounceDirectlyBound,
+  return runOutsideAdmittedTurnScopes(() =>
+    withSubagentRequesterDelivery(
+      params.targetRequesterSessionKey,
+      params,
+      sendSubagentAnnounceDirectlyBound,
+    ),
   );
 }
 
@@ -87,9 +86,12 @@ async function sendSubagentAnnounceDirectlyBound(
   params: Parameters<typeof sendSubagentAnnounceDirectly>[0],
 ): ReturnType<typeof sendSubagentAnnounceDirectly> {
   if (params.signal?.aborted) {
-    return { delivered: false, path: "none" };
+    return { delivered: false, path: "none", error: summarizeDeliveryError(params.signal.reason) };
   }
   const parentOnly = params.completionTarget === "parent";
+  const sourceToolId =
+    normalizeOptionalLowercaseString(params.sourceTool) ??
+    (params.expectsCompletionMessage ? "subagent_announce" : "");
   const cfg = getSubagentAnnounceRuntimeConfig();
   const announceTimeoutMs = resolveSubagentAnnounceTimeoutMs(cfg);
   const runtimeContextFragments = buildAgentInternalEventContext(params.internalEvents);
@@ -102,9 +104,8 @@ async function sendSubagentAnnounceDirectlyBound(
     params.targetRequesterSessionKey,
     params.requesterAgentId,
   );
+  const requesterToolCaller = readRetainedRequesterToolCaller();
   try {
-    // A partial completion origin must retain the target from the requester's
-    // recorded delivery context or the generated reply becomes undeliverable.
     const { requesterSessionOrigin, effectiveDirectOrigin } =
       resolveCompletionDeliveryOrigins(params);
     const sessionOnlyOrigin = effectiveDirectOrigin?.channel
@@ -116,10 +117,20 @@ async function sendSubagentAnnounceDirectlyBound(
     );
     const requesterEntry = requester.entry;
     const requesterAgentId = requester.agentId;
+    const operatorAuthority =
+      getPluginRuntimeGatewayRequestScope()?.client?.internal?.operatorRunAuthority;
+    const participating = operatorAuthority?.participationCeiling !== undefined;
+    if (participating) {
+      operatorAuthority.signal?.throwIfAborted();
+    }
     const requesterSessionId = requesterEntry?.sessionId;
     const requesterLifecycleRevision = requesterEntry?.lifecycleRevision;
+    const retainedReplyMode = readFollowupSuccessor(
+      params.directIdempotencyKey,
+      canonicalRequesterSessionKey,
+    )?.owner.request.getSourceReplyDeliveryMode?.();
     const deliveryTarget =
-      !parentOnly && !params.requesterIsSubagent
+      !parentOnly && !retainedReplyMode && !params.requesterIsSubagent
         ? resolveExternalBestEffortDeliveryTarget(effectiveDirectOrigin ?? {})
         : { deliver: false };
     const normalizedSessionOnlyOriginChannel = !params.requesterIsSubagent
@@ -130,75 +141,43 @@ async function sendSubagentAnnounceDirectlyBound(
       isGatewayMessageChannel(normalizedSessionOnlyOriginChannel)
         ? normalizedSessionOnlyOriginChannel
         : undefined;
-    const sourceToolId =
-      normalizeOptionalLowercaseString(params.sourceTool) ??
-      (params.expectsCompletionMessage ? "subagent_announce" : "");
-    const isSubagentCompletion = sourceToolId === "subagent_announce";
-    const trustedCompletionEvent = resolveExactSubagentCompletionEvent({
-      inputProvenance: {
-        kind: "inter_session",
-        sourceSessionKey: params.sourceSessionKey,
-        sourceTool: sourceToolId,
-      },
-      internalEvents: params.internalEvents,
+    const {
+      isSubagentCompletion,
+      trustedCompletionEvent,
+      hasRequiredSubagentNoOutputCompletion,
+      hasSuccessfulTrustedSubagentNoOutputCompletion,
+      subagentDirectMessageCompletionRequiresMessageTool,
+      requiresMessageToolDelivery,
+      completionSourceReplyDeliveryMode,
+      shouldDeliverAgentFinal,
+    } = planDirectAnnounceDelivery(params, {
+      cfg,
+      sourceToolId,
+      canonicalRequesterSessionKey,
+      requesterEntry,
+      requesterSessionOrigin,
+      effectiveDirectOrigin,
+      deliveryTarget,
+      participating,
     });
-    const hasFailedTrustedSubagentCompletion =
-      trustedCompletionEvent !== undefined && trustedCompletionEvent.status !== "ok";
-    const hasRequiredSubagentNoOutputCompletion =
-      params.expectsCompletionMessage &&
-      isSubagentCompletion &&
-      ((trustedCompletionEvent !== undefined &&
-        !hasVisibleCompletionResult(trustedCompletionEvent)) ||
-        hasFailedSubagentNoOutputCompletion(params.internalEvents));
-    const hasSuccessfulTrustedSubagentNoOutputCompletion =
-      hasRequiredSubagentNoOutputCompletion && trustedCompletionEvent?.status === "ok";
-    const textCompletionDirectDeliveryKind = hasFailedTrustedSubagentCompletion
-      ? "failed_notice"
-      : "completed_result";
     const agentMediatedCompletion =
       params.expectsCompletionMessage && isAgentMediatedCompletionSourceTool(sourceToolId);
-    const completionRouteRequiresMessageToolDelivery =
-      !parentOnly &&
+    const ordinaryCronCompletion =
       params.expectsCompletionMessage &&
-      completionRequiresMessageToolDelivery({
-        cfg,
-        requesterSessionKey: params.requesterSessionKey,
-        targetRequesterSessionKey: canonicalRequesterSessionKey,
-        requesterEntry,
-        directOrigin: effectiveDirectOrigin,
-        requesterSessionOrigin,
-      });
-    const subagentDirectMessageCompletionRequiresMessageTool =
-      params.expectsCompletionMessage &&
-      isSubagentCompletion &&
-      deliveryTarget.deliver &&
-      isDirectMessageDeliveryTarget(deliveryTarget, canonicalRequesterSessionKey);
-    const requiresMessageToolDelivery =
-      completionRouteRequiresMessageToolDelivery ||
-      subagentDirectMessageCompletionRequiresMessageTool;
+      !agentMediatedCompletion &&
+      isCronRunSessionKey(canonicalRequesterSessionKey);
     const requesterActivity = resolveRequesterSessionActivity(
       params.targetRequesterSessionKey,
       requester,
     );
-    // Settlement and private findings bind to the captured requester incarnation,
-    // including a visible continuation after the spawning turn has yielded.
     const requesterSessionBound =
-      parentOnly ||
-      ((sourceToolId === "subagent_settle" || agentMediatedCompletion) &&
-        params.completionRequesterSessionId !== undefined);
-    if (
-      requesterSessionBound &&
-      (!params.completionRequesterSessionId ||
-        requesterActivity.sessionId !== params.completionRequesterSessionId ||
-        requesterEntry?.lifecycleRevision !== params.completionRequesterLifecycleRevision)
-    ) {
+      parentOnly || sourceToolId === "subagent_settle" || agentMediatedCompletion;
+    if (requesterSessionBound && !requesterActivity.sessionId) {
       return {
         delivered: false,
         path: "none",
         reason: "completion_handoff_unavailable",
-        error: "completion requester session is unavailable or replaced",
-        terminal: true,
-        disposition: "intentional_non_delivery",
+        error: "completion requester session is unavailable",
       };
     }
     const requesterAbandonment = params.expectsCompletionMessage
@@ -222,24 +201,23 @@ async function sendSubagentAnnounceDirectlyBound(
     const isCompletionAdmissionAllowed = () =>
       isCompletionDeliveryAllowed() && params.isSourceSessionAdmissionAllowed?.() !== false;
     if (!isCompletionAdmissionAllowed()) {
-      // sessions_yield owns the post-turn synthesis. Starting or steering a
-      // requester turn here would replay the original fanout during handoff.
       return completionHandoffPendingResult();
     }
-    const tryTextCompletionDirectDelivery = (
-      contentKind: "completed_result" | "failed_notice" = textCompletionDirectDeliveryKind,
-      agentResult?: { payloads?: unknown },
-    ) => {
+    const tryTextCompletionDirectDelivery = (agentResult?: { payloads?: unknown }) => {
       return deliverCompletionDirect({
         cfg,
         requesterSessionKey: canonicalRequesterSessionKey,
+        runtimePolicySessionKey:
+          requesterToolCaller?.sessionKey === canonicalRequesterSessionKey
+            ? requesterToolCaller.runtimePolicySessionKey
+            : undefined,
+        sourceSessionKey: params.sourceSessionKey,
+        sourceAgentId: params.sourceAgentId,
         requesterSessionId,
-        requesterLifecycleRevision,
         requesterAgentId: params.requesterAgentId,
         directIdempotencyKey: params.directIdempotencyKey,
         deliveryTarget,
         internalEvents: params.internalEvents,
-        contentKind,
         agentResult,
         signal: params.signal,
         onDeliveryResult: params.onDeliveryResult,
@@ -247,15 +225,6 @@ async function sendSubagentAnnounceDirectlyBound(
         isSourceSessionEffectsAllowed: isCompletionDeliveryAllowed,
       });
     };
-    // A private settle turn never delivers; automatic only keeps a tool-only mode from
-    // suppressing its internal final. A deliverable yielded turn omits the mode so the
-    // conversation's configured reply policy decides, as for any other requester turn.
-    const completionSourceReplyDeliveryMode = parentOnly
-      ? "automatic"
-      : requiresMessageToolDelivery
-        ? "message_tool_only"
-        : undefined;
-    const shouldDeliverAgentFinal = deliveryTarget.deliver && !requiresMessageToolDelivery;
     const requesterQueueSettings = resolveQueueSettings({
       cfg,
       channel:
@@ -264,9 +233,8 @@ async function sendSubagentAnnounceDirectlyBound(
         params.directOrigin?.channel,
       sessionEntry: requesterEntry,
     });
-    // A public completion steers once into the requester's running turn. Ordinary
-    // rejection leaves its input queued for the dispatch below.
     if (
+      !participating &&
       !parentOnly &&
       !params.requireDirectDelivery &&
       params.expectsCompletionMessage &&
@@ -274,10 +242,22 @@ async function sendSubagentAnnounceDirectlyBound(
     ) {
       let steer: SessionControllerSteerResult;
       try {
+        const requesterOperation = params.controllerInput.mailbox.owner.active;
+        const cronAwaitingCompletionHandoff =
+          ordinaryCronCompletion &&
+          (!requesterActivity.sessionId ||
+            !isEmbeddedAgentRunHandleActive(requesterActivity.sessionId));
+        if (requesterOperation && !cronAwaitingCompletionHandoff) {
+          await waitForReplyOperationBackend(
+            requesterOperation,
+            params.signal
+              ? AbortSignal.any([params.signal, params.controllerInput.abortSignal])
+              : params.controllerInput.abortSignal,
+          );
+        }
         steer = await submitSessionControllerSteer({
           input: params.controllerInput,
           text: turnMessage,
-          // A completion must never abort its requester over an unconfirmed commit.
           abortOnUnconfirmedTranscript: false,
           options: {
             deliveryTimeoutMs: announceTimeoutMs,
@@ -285,7 +265,6 @@ async function sendSubagentAnnounceDirectlyBound(
             ...(completionSourceReplyDeliveryMode
               ? { sourceReplyDeliveryMode: completionSourceReplyDeliveryMode }
               : {}),
-            // Subagent inputs ignore the session queue mode except its debounce.
             ...(requesterQueueSettings.debounceMs !== undefined
               ? { debounceMs: requesterQueueSettings.debounceMs }
               : {}),
@@ -314,43 +293,38 @@ async function sendSubagentAnnounceDirectlyBound(
         });
       } catch (error) {
         if (error instanceof SourceOwnerChangedError) {
-          return sourceOwnerChangedResult();
+          return { delivered: false, path: "none", reason: "source_owner_changed" };
         }
         throw error;
-      }
-      // Steering consumes admission; its result remains valid while the delivery owner is current.
-      if (!isCompletionDeliveryAllowed()) {
-        return sourceOwnerChangedResult();
       }
       if (steer.status === "accepted") {
         return { delivered: true, path: "steered" };
       }
+      if (!isCompletionDeliveryAllowed()) {
+        return { delivered: false, path: "none", reason: "source_owner_changed" };
+      }
       if (steer.status === "indeterminate") {
-        // The input was consumed without a confirmed commit; it is never replayed.
-        return {
-          delivered: false,
-          path: "steered",
-          error: steer.errorMessage,
-          disposition: "ambiguous",
-        };
+        return { delivered: false, path: "steered", error: steer.errorMessage };
       }
       if (!isCompletionAdmissionAllowed()) {
-        return sourceOwnerChangedResult();
+        return { delivered: false, path: "none", reason: "source_owner_changed" };
       }
     }
-    if (
-      params.expectsCompletionMessage &&
-      isCronRunSessionKey(canonicalRequesterSessionKey) &&
-      !resolveRequesterSessionActivity(
+    if (ordinaryCronCompletion) {
+      const { sessionId } = resolveRequesterSessionActivity(
         params.targetRequesterSessionKey,
         await loadRequesterSessionEntry(params.targetRequesterSessionKey, params.requesterAgentId),
-      ).isActive &&
-      !agentMediatedCompletion
-    ) {
-      return completionHandoffPendingResult();
+      );
+      if (!sessionId || !isEmbeddedAgentRunHandleActive(sessionId)) {
+        return completionHandoffPendingResult();
+      }
     }
     if (params.signal?.aborted) {
-      return { delivered: false, path: "none" };
+      return {
+        delivered: false,
+        path: "none",
+        error: summarizeDeliveryError(params.signal.reason),
+      };
     }
     const directAgentOrigin = shouldDeliverAgentFinal
       ? deliveryTarget
@@ -358,7 +332,6 @@ async function sendSubagentAnnounceDirectlyBound(
         ? sessionOnlyOrigin
         : undefined;
     const inputReplyExpectation = resolveCompletionInputReplyExpectation(sourceToolId, params);
-    // Settle execution and receipt classification share the owner's reply obligation.
     const replyExpectation =
       sourceToolId === "subagent_settle"
         ? inputReplyExpectation
@@ -374,8 +347,7 @@ async function sendSubagentAnnounceDirectlyBound(
               inputProvenance: { kind: "inter_session" },
             },
           });
-    // A private completion gets its own serialized turn. Steering into a public
-    // turn would inherit that turn's delivery policy and expose child output.
+    const directReplyMode = retainedReplyMode ?? completionSourceReplyDeliveryMode;
     let directAgentParams: Record<string, unknown> = {
       sessionKey: canonicalRequesterSessionKey,
       ...(requesterAgentId ? { agentId: requesterAgentId } : {}),
@@ -384,6 +356,7 @@ async function sendSubagentAnnounceDirectlyBound(
       bestEffortDeliver: params.bestEffortDeliver,
       internalEvents: params.internalEvents,
       channel: shouldDeliverAgentFinal ? deliveryTarget.channel : sessionOnlyOriginChannel,
+      ...(params.inputAttachments?.length ? { attachments: params.inputAttachments } : {}),
       accountId: directAgentOrigin?.accountId,
       to: directAgentOrigin?.to,
       threadId: stringifyRouteThreadId(directAgentOrigin?.threadId),
@@ -393,31 +366,31 @@ async function sendSubagentAnnounceDirectlyBound(
         sourceChannel: INTERNAL_PROVENANCE_SOURCE_CHANNEL,
         sourceTool: params.sourceTool ?? "subagent_announce",
       },
-      ...(completionSourceReplyDeliveryMode
-        ? { sourceReplyDeliveryMode: completionSourceReplyDeliveryMode }
-        : {}),
+      ...(directReplyMode ? { sourceReplyDeliveryMode: directReplyMode } : {}),
       idempotencyKey: params.directIdempotencyKey,
     };
-    // Public completions bind the selected requester, including a nested fallback.
-    // Private and settle completions keep their captured incarnation checked above.
     const boundRequesterSessionId = requesterSessionBound
-      ? params.completionRequesterSessionId
+      ? requesterActivity.sessionId
       : isSubagentCompletion
         ? requesterSessionId
         : undefined;
-    if (boundRequesterSessionId) {
-      directAgentParams = bindInProcessSessionRun(directAgentParams, {
-        sessionKey: canonicalRequesterSessionKey,
-        sessionId: boundRequesterSessionId,
-        lifecycleRevision:
-          (requesterSessionBound
-            ? params.completionRequesterLifecycleRevision
-            : requesterLifecycleRevision) ?? null,
-        runId: params.directIdempotencyKey,
-      });
+    const requesterRun = boundRequesterSessionId
+      ? {
+          sessionKey: canonicalRequesterSessionKey,
+          sessionId: boundRequesterSessionId,
+          lifecycleRevision: requesterLifecycleRevision ?? null,
+          runId: params.directIdempotencyKey,
+        }
+      : undefined;
+    if (requesterRun) {
+      directAgentParams = bindInProcessSessionRun(directAgentParams, requesterRun);
     }
     const classifyResponse = createDirectAnnounceResponseClassifier({
       params,
+      boundReview:
+        params.requesterIsSubagent && trustedCompletionEvent?.status === "ok"
+          ? requesterRun
+          : undefined,
       parentOnly,
       requesterSessionBound,
       replyExpectation,
@@ -430,7 +403,6 @@ async function sendSubagentAnnounceDirectlyBound(
       subagentDirectMessageCompletionRequiresMessageTool,
       effectiveDirectOrigin,
       requesterSessionOrigin,
-      textCompletionDirectDeliveryKind,
       tryTextCompletionDirectDelivery,
     });
     let directAnnounceResponse: unknown;
@@ -440,10 +412,11 @@ async function sendSubagentAnnounceDirectlyBound(
         throw new SourceOwnerChangedError();
       }
       directAnnounceResponse = await runAnnounceAgentCall({
+        agentToolCaller: requesterToolCaller,
         agentParams: directAgentParams,
+        subagentCompletions: params.subagentCompletions,
         controllerInput: params.controllerInput,
         replyExpectation: inputReplyExpectation,
-        // A resumed parent has no inbound channel dispatcher to keep activity visible.
         typing:
           sourceToolId === "subagent_settle" &&
           shouldDeliverAgentFinal &&
@@ -466,8 +439,7 @@ async function sendSubagentAnnounceDirectlyBound(
               params.settleWakeSourceSessionKeys?.length &&
               params.isSourceSessionEffectsAllowed)) &&
           params.sourceSessionKey &&
-          requesterActivity.sessionId &&
-          params.isSourceSessionEffectsAllowed?.() !== false
+          requesterActivity.sessionId
             ? {
                 sourceSessionKey: params.sourceSessionKey,
                 ...(trustedCompletionEvent?.childSessionId
@@ -475,11 +447,13 @@ async function sendSubagentAnnounceDirectlyBound(
                   : {}),
                 targetSessionKey: canonicalRequesterSessionKey,
                 targetSessionId: requesterActivity.sessionId,
+                oneShotSourceRevision: params.oneShotSourceRevision,
                 idempotencyKey: params.directIdempotencyKey,
                 ...(sourceToolId === "subagent_settle" && params.settleWakeSourceSessionKeys
                   ? {
                       settleBatch: {
                         sourceSessionKeys: params.settleWakeSourceSessionKeys,
+                        requesterCwd: params.requesterCwd,
                         isCurrent: isCompletionDeliveryAllowed,
                         receiptAdmission: params.sourceReceiptAdmission,
                       },
@@ -497,7 +471,6 @@ async function sendSubagentAnnounceDirectlyBound(
               dispatchPrepared = true;
             }
           : undefined,
-        // Private delivery waits in the requester mailbox without an admission deadline.
         timeoutMs: parentOnly && isSubagentCompletion ? undefined : announceTimeoutMs,
         isExecutionAllowed: isCompletionDeliveryAllowed,
         isSourceSessionAdmissionAllowed:
@@ -505,70 +478,42 @@ async function sendSubagentAnnounceDirectlyBound(
         resolveGatewayContext: params.resolveGatewayContext,
       });
       if (!isCompletionDeliveryAllowed()) {
-        return sourceOwnerChangedResult();
+        return { delivered: false, path: "none", reason: "source_owner_changed" };
       }
     } catch (err) {
       if (!dispatchPrepared) {
         throw err;
       }
       if (err instanceof SourceOwnerChangedError) {
-        return sourceOwnerChangedResult();
+        return { delivered: false, path: "none", reason: "source_owner_changed" };
       }
       if (hasAnnounceSendEvidence(err)) {
         throw err;
       }
-      if (params.signal?.aborted) {
-        return { delivered: false, path: "none" };
+      const decision = resolveFailedAnnounceResponse(
+        {
+          params,
+          shouldDeliverAgentFinal,
+          subagentDirectMessageCompletionRequiresMessageTool,
+          isSubagentCompletion,
+        },
+        err,
+      );
+      directFailure = await executeAnnounceResponseDecision(
+        decision,
+        tryTextCompletionDirectDelivery,
+      );
+      if (!("action" in decision) || directFailure === decision.unavailable) {
+        params.onDeliveryError?.(err);
       }
-      const directCompletionFallbackKind = hasFailedTrustedSubagentCompletion
-        ? "failed_notice"
-        : isIncompleteAnnounceAgentResultError(err)
-          ? "completed_result"
-          : undefined;
-      if (
-        params.expectsCompletionMessage &&
-        (shouldDeliverAgentFinal || subagentDirectMessageCompletionRequiresMessageTool) &&
-        isSubagentCompletion &&
-        directCompletionFallbackKind
-      ) {
-        const textDelivery = await tryTextCompletionDirectDelivery(directCompletionFallbackKind);
-        if (textDelivery) {
-          return textDelivery;
-        }
-      }
-      params.onDeliveryError?.(err);
-      const retryTranscriptConflict =
-        sourceToolId === "subagent_settle" && isReplaySafeTranscriptConflict(err);
-      directFailure = {
-        delivered: false,
-        path: "direct",
-        ...(retryTranscriptConflict ? { reason: "requester_transcript_conflict" as const } : {}),
-        error: summarizeDeliveryError(err),
-        disposition:
-          !retryTranscriptConflict && isPermanentAnnounceDeliveryError(err)
-            ? "permanent_failure"
-            : "retryable",
-      };
     }
 
-    const classified = directFailure ?? classifyResponse(directAnnounceResponse);
-    return classified instanceof Promise ? await classified : classified;
+    return await (directFailure ?? classifyResponse(directAnnounceResponse));
   } catch (err) {
-    // A failed dispatch receipt has not admitted any delivery; its owner retries preparation.
     if (!dispatchPrepared) {
       throw err;
     }
     params.onDeliveryError?.(err);
-    const disposition = hasAnnounceSendEvidence(err)
-      ? "ambiguous"
-      : isPermanentAnnounceDeliveryError(err)
-        ? "permanent_failure"
-        : "retryable";
-    return {
-      delivered: false,
-      path: "direct",
-      error: summarizeDeliveryError(err),
-      disposition,
-    };
+    return { delivered: false, path: "direct", error: summarizeDeliveryError(err) };
   }
 }

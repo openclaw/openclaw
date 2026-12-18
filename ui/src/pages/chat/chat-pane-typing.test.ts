@@ -140,7 +140,6 @@ describe("chat pane typing presence", () => {
       return true;
     };
     state.chatHasAutoScrolled = true;
-    state.chatUserNearBottom = true;
     scheduleCommittedChatScroll(state, false, true, { source: "manual" });
     const typing = typingEvent(state.sessionKey, {
       sessionId: "typing-scroll",
@@ -153,8 +152,6 @@ describe("chat pane typing presence", () => {
     extent += 83;
     vi.advanceTimersToNextFrame();
     expect(scrollport.scrollTop).toBe(1500);
-    // Smooth sends wait through layout measurement; a peer update during
-    // that frame must not cancel the reader’s pending manual command.
     pane.handleSessionTypingEvent({
       ...typing,
       actor: { type: "human", id: "second-writer", label: "Second writer" },
@@ -329,7 +326,7 @@ describe("chat pane typing presence", () => {
     const bob = { id: "bob", label: "Bob" };
     render([alice, bob]);
     expect(text(".agent-chat__typing-preview-label")?.trim()).toBe("Alice");
-    expect(text(".chat-group--typing .chat-group-footer")).toContain("is typing...");
+    expect(text(".chat-group--typing .chat-group-footer")).toContain("is typing…");
     expect(all(".chat-group.user.chat-group--peer")).toHaveLength(2);
     expect(query(".agent-chat__typing-group")).toBeNull();
     expect(
@@ -421,7 +418,7 @@ describe("chat pane typing presence", () => {
     expect(all(".agent-chat__typing-person")).toHaveLength(1);
     render(pane.collaboration.typingViews, "none", pane.collaboration.typingOverflow);
     expect(query(".agent-chat__typing-overflow")?.getAttribute("title")).toBe(
-      "Peer 7 — is typing...",
+      "Peer 7 — is typing…",
     );
     expect(all("[role=img]")).toHaveLength(0);
     pane.handleSessionTypingEvent(event(7, false));
@@ -453,8 +450,6 @@ describe("chat pane typing presence", () => {
     render.mockClear();
     vi.advanceTimersByTime(10_000);
     flush();
-    // The active-only overflow vanishes in bounded updates even though the
-    // first two preview drafts remain retained for their own idle deadline.
     expect(render.mock.calls.length).toBeLessThan(12);
     expect(pane.collaboration.typingViews).toHaveLength(2);
     expect(pane.collaboration.typingOverflow).toBeUndefined();
@@ -471,7 +466,6 @@ describe("chat pane typing presence", () => {
     ]);
     expect(pane.collaboration.typingOverflow).toBeUndefined();
     expect(vi.getTimerCount()).toBe(1);
-    // A boolean-only actor has its own 2.5s deadline, not the draft deadline.
     pane.handleSessionTypingEvent({ ...event(1000), preview: undefined });
     vi.advanceTimersByTime(2_500);
     expect([...pane.typingActors.keys()]).toEqual(["peer-999"]);

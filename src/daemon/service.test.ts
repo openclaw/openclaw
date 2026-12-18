@@ -235,7 +235,6 @@ describe("readGatewayServiceState", () => {
           errorCode: "ENOENT",
         });
         if (node) {
-          // Only the fixture HOME contains definitions; no native manager is contacted.
           const access = fs.access;
           vi.spyOn(fs, "access").mockImplementation(async (target, mode) => {
             if (!String(target).startsWith(`${home}${path.sep}`)) {
@@ -246,6 +245,7 @@ describe("readGatewayServiceState", () => {
           vi.spyOn(fs, "readdir").mockResolvedValue([]);
         }
         const lstat = fs.lstat;
+        const directory = await lstat(home);
         vi.spyOn(fs, "lstat").mockImplementation(async (target, options) => {
           const name = String(target);
           if (node && !name.startsWith(`${home}${path.sep}`)) {
@@ -254,7 +254,12 @@ describe("readGatewayServiceState", () => {
           if (condition === "unreadable" && name === unit) {
             throw Object.assign(new Error("permission denied"), { code: "EACCES" });
           }
-          // The host may run systemd; this fixture models a separate managerless namespace.
+          if (name === "/run/systemd/system") {
+            if (condition === "absent" || portUsage) {
+              throw Object.assign(new Error("missing"), { code: "ENOENT" });
+            }
+            return directory;
+          }
           if (name === "/run/systemd" || /^\/run\/user\/\d+\/systemd$/.test(name)) {
             throw Object.assign(new Error("missing"), { code: "ENOENT" });
           }

@@ -16,6 +16,7 @@ import { resolveRuntimeWorkerUrl } from "openclaw/plugin-sdk/process-runtime";
 import {
   openOpenClawAgentSqliteWorkerStoreV2,
   openNodeSqliteDatabase,
+  retireSqliteDatabaseAdmissionForPath,
   runSqliteImmediateTransactionSync,
   tableExists as admittedTableExists,
 } from "openclaw/plugin-sdk/sqlite-runtime";
@@ -64,7 +65,6 @@ function hasSqliteVecExtension(db: DatabaseSync): boolean {
   }
 }
 
-/** PostgreSQL reset borrows the existing agent owner without creating a missing index. */
 export async function resetPostgresMemoryDatabase(params: {
   agentId: string;
   dbPath: string;
@@ -108,7 +108,6 @@ export async function resetPostgresMemoryDatabase(params: {
   }
 }
 
-/** Reset derived content without replacing the shared agent database or its schema. */
 export async function resetMemoryDatabase(params: {
   targetDb: DatabaseSync;
   dbPath: string;
@@ -154,8 +153,6 @@ export async function resetMemoryDatabase(params: {
                 // SAFETY: SQLite's catalog has text type/name/sql; the query excludes null SQL.
                 .all(table) as Array<{ type: string; name: string; sql: string }>,
           );
-          // Drop triggers before their targets; recreate every table before its indexes/triggers.
-          // Keeping exact FTS/vector definitions also protects already-open manager handles.
           for (const entry of schema.filter((candidate) => candidate.type === "trigger")) {
             db.exec(`DROP TRIGGER "${entry.name.replaceAll('"', '""')}"`);
           }
@@ -167,7 +164,6 @@ export async function resetMemoryDatabase(params: {
               db.exec(entry.sql);
             }
           }
-          // Missing metadata requests a rebuild; never reuse an old revision (ABA).
           db.prepare(`INSERT INTO ${MEMORY_INDEX_STATE_TABLE} (id, revision) VALUES (?, ?)`).run(
             MEMORY_INDEX_STATE_ID,
             revision + 1,
@@ -181,14 +177,13 @@ export async function resetMemoryDatabase(params: {
   }
 }
 
-/** Remove one closed shadow memory database and its journal-mode sidecars. */
 export async function removeMemoryDatabaseFiles(dbPath: string): Promise<void> {
+  retireSqliteDatabaseAdmissionForPath(dbPath);
   for (const suffix of MEMORY_DATABASE_FILE_SUFFIXES) {
     await fs.rm(`${dbPath}${suffix}`, { force: true });
   }
 }
 
-/** Remove crash-left shadows while the caller owns the reindex lease. */
 export async function cleanupAgedMemoryReindexTempFiles(dbPath: string): Promise<void> {
   const nowMs = Date.now();
   if (!(await isRegularFile(dbPath))) {
@@ -270,7 +265,6 @@ function openUninitializedMemoryDatabase(allowExtension: boolean) {
   return { db: database, release: () => database.close(), hasIndex: false };
 }
 
-/** Open an existing memory index through the agent database query-only owner. */
 export function openMemoryDatabaseReadOnlyAtPath(
   dbPath: string,
   allowExtension: boolean,

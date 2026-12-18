@@ -98,6 +98,11 @@ export function createWorkerWorkspaceRecoveryPreparer(options: {
       { assertCurrent: assertOwnerCurrent, authorize: assertOwnerCurrent },
     );
     if (memory) {
+      const assertRoutingCurrent = captureSessionMutationRouting(
+        options.getConfig(),
+        () => new WorkerDispatchTargetChangedError("Workspace recovery session owner changed"),
+        [{ ...identity, preserveQualifiedAddress: true }],
+      );
       const transcriptTarget = {
         ...captureSessionTranscriptTargetBinding({ ...identity, storePath: memory.path }),
         expectedLifecycleRevision: entry.lifecycleRevision,
@@ -105,10 +110,13 @@ export function createWorkerWorkspaceRecoveryPreparer(options: {
       };
       const assertCurrent = () => {
         assertOwnerCurrent();
-        resolved.assertCurrent(options.getConfig());
+        assertRoutingCurrent(options.getConfig());
+        const current = readCapturedSessionActorEntry(memory, identity.sessionKey);
         if (
-          readCapturedSessionActorEntry(memory, identity.sessionKey)?.activeWriterRunId !==
-          entry.activeWriterRunId
+          current?.sessionId !== identity.sessionId ||
+          current.lifecycleRevision !== entry.lifecycleRevision ||
+          current.archivedAt !== entry.archivedAt ||
+          current.activeWriterRunId !== entry.activeWriterRunId
         ) {
           throw new WorkerDispatchTargetChangedError("Workspace recovery writer changed");
         }
@@ -156,7 +164,6 @@ export function createWorkerWorkspaceRecoveryPreparer(options: {
     );
     const assertCurrent = composeSessionSourceAssertion([source], (assertSources) => {
       assertOwnerCurrent();
-      // Recovery may commit its own repository-to-worktree binding while retaining this session writer.
       assertSources();
     });
     assertCurrent();
@@ -258,7 +265,6 @@ export async function runWorkerPlacementSessionBarrier<T>(params: {
   });
 }
 
-/** Keep canonical session identity and its durable workspace owner in one lifecycle fence. */
 export async function resolveWorkerPlacementSessionTarget(params: {
   sessionRuntime: WorkerPlacementSessionRuntime;
   config: OpenClawConfig;

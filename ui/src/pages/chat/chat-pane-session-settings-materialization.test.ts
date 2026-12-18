@@ -121,8 +121,6 @@ it.each([
       });
       expect(patch.mock.calls[0]?.[1]).not.toHaveProperty("expectedSessionId");
 
-      // The first receipt can trail row publication. A failed predecessor proves
-      // no identity; an acknowledged A also cannot authorize a later replacement B.
       rows.splice(0, rows.length, source === "preceding write" ? materialized : unrelated);
       await sessions.refresh({ agentId: "main", force: true });
       expect(selectedChatSessionRow(pane.state)).toMatchObject(rows[0]!);
@@ -282,7 +280,6 @@ it.each(["unbound", "materialized"] as const)(
         });
         managedRead = sessions.refreshList({ ...query, force: true });
         await managedRead;
-        // Projecting into one list must not retire another consumer's pending preview.
         expect(managedFrame).toMatchObject({
           thinkingLevel: "medium",
           preview: "medium",
@@ -301,6 +298,7 @@ it.each(["unbound", "materialized"] as const)(
       const controls = renderChatPaneComposerControls({
         state: pane.state,
         selectedSession: selectedChatSessionRow(pane.state),
+        cachedSessionStatePending: false,
         agentDefaultModel: undefined,
         modelAccess: access.model,
         effortAccess: access.effort,
@@ -361,8 +359,6 @@ it.each([
       kind: "direct",
       updatedAt: 1,
     };
-    // The Gateway acknowledges a physical row that is still outside the UI's
-    // observed roster. Neither history nor list reads invent its publication.
     const rows: GatewaySessionRow[] = initialState === "placeholder" ? [placeholder] : [];
     const firstReceipt = {
       ok: true,
@@ -472,13 +468,11 @@ it.each([
           });
         }
         await expect(operation).resolves.toBe(!rejected);
-        // Releasing one field must retain the independently queued fields.
         expect.soft(sessions.settingsPreview(key, "main")).toEqual(remainingPreviews[index]);
         expect(selectedChatSessionRow(pane.state)?.sessionId).toBeUndefined();
         if (outcome === "success") {
           expect(pane.state.chatError).toBeNull();
         } else {
-          // A later speed or context choice does not supersede the rejected reasoning choice.
           const failedIndex = outcome === "reasoning rejection" ? 0 : index;
           expect(pane.state.chatError).toContain(
             `Synthetic queued setting ${failedIndex} rejection`,

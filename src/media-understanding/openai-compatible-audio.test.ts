@@ -25,7 +25,10 @@ function transcribe(fetchFn: typeof fetch, overrides: Partial<AudioParams> = {})
 
 describe("transcribeOpenAiCompatibleAudio", () => {
   it.each([
-    { baseUrl: undefined, attribution: ["openclaw", VERSION, `openclaw/${VERSION}`] },
+    {
+      baseUrl: undefined,
+      attribution: ["openclaw", VERSION.split(/[-+]/u, 1)[0], `openclaw/${VERSION}`],
+    },
     { baseUrl: "https://proxy.example.com/v1", attribution: [null, null, null] },
   ])(
     "limits hidden attribution headers to the native host (baseUrl=$baseUrl)",
@@ -73,6 +76,7 @@ describe("transcribeOpenAiCompatibleAudio", () => {
     expect(form).toBeInstanceOf(FormData);
     expect((form as FormData).get("language")).toBe(language ?? null);
     expect((form as FormData).get("prompt")).toBeNull();
+    expect((form as FormData).has("response_format")).toBe(false);
   });
 
   it("rejects non-object successful transcription JSON with a stable provider error", async () => {

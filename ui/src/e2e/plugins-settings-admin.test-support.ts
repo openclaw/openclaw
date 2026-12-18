@@ -1,9 +1,20 @@
+import { createPluginDeclaredSurface } from "../../../test/helpers/plugin-declared-surface.ts";
 import type {
   PluginCatalogItem,
   PluginListResult,
   PluginsInspectResult,
 } from "../lib/plugins/index.ts";
-import { createPluginDeclaredSurface } from "../test-helpers/plugins-e2e-fixtures.test-support.ts";
+
+export const pluginMethods = [
+  "config.get",
+  "config.patch",
+  "config.schema",
+  "config.set",
+  "plugins.inspect",
+  "plugins.list",
+  "plugins.setEnabled",
+  "plugins.uninstall",
+];
 
 export const workboard = {
   id: "workboard",
@@ -131,7 +142,7 @@ export const config = {
     entries: {
       workboard: {
         enabled: true,
-        hooks: { allowPromptInjection: false },
+        hooks: { allowPromptModification: false },
         config: {
           workspaceLabel: "Planning",
           refreshMinutes: 15,
@@ -195,7 +206,7 @@ export const configMocks = {
                       type: "object",
                       additionalProperties: false,
                       properties: {
-                        allowPromptInjection: { type: "boolean", title: "Allow prompt changes" },
+                        allowPromptModification: { type: "boolean", title: "Allow prompt changes" },
                         allowConversationAccess: {
                           type: "boolean",
                           title: "Read conversation context",

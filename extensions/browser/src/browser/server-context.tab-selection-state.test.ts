@@ -25,6 +25,7 @@ import {
   type VolatileSessionTab,
 } from "./session-tab-process-state.js";
 import * as sessionTabStore from "./session-tab-store.js";
+import * as sessionTabTracking from "./session-tab-tracking.js";
 
 afterEach(async () => {
   const { closePlaywrightBrowserConnection } = await import("./pw-session.js");
@@ -168,8 +169,6 @@ async function labeled() {
   return harness;
 }
 
-// Chrome answers /json/close with 200 "Target is closing" when the close is only
-// requested. The target leaves /json/list after `listsBeforeGone` further reads.
 function closingTab(listsBeforeGone: number) {
   let closeRequested = false;
   let listsSinceClose = 0;
@@ -281,7 +280,12 @@ describe("browser tab selection and ownership", () => {
       ).resolves.toEqual({
         targetId: "UNSETTLED",
         title: transport === "CDP" ? "" : "UNSETTLED",
-        ...(transport === "HTTP" ? { wsUrl: "ws://127.0.0.1:18800/devtools/page/UNSETTLED" } : {}),
+        ...(transport === "HTTP"
+          ? {
+              wsUrl: "ws://127.0.0.1:18800/devtools/page/UNSETTLED",
+              wsLookup: expect.any(Function),
+            }
+          : {}),
         url: "https://example.com",
         type: "page",
         ownership: { status: "non-durable", reason: "browser-identity-lookup-failed" },
@@ -317,9 +321,6 @@ describe("browser tab selection and ownership", () => {
     });
     expect(runtime.lastTargetId).toBe("NEW");
     await cleanup.promise;
-    // Chrome lists targets most-recently-activated first, so the eviction
-    // walks from the stale end: OLD1 is dashboard-retained, OLD8 is the
-    // least recently used of the rest, and the fresh NEW tab is kept.
     expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD8"]);
   });
 
@@ -334,9 +335,6 @@ describe("browser tab selection and ownership", () => {
     );
     await openclaw.openTab("http://127.0.0.1:3009");
     await cleanup.promise;
-    // OLD1 is dashboard-retained; among the rest OLD2 carries the oldest
-    // recorded activity, so it is evicted even though OLD8 sits last in the
-    // CDP listing. Losing the activity read would close OLD8 instead.
     expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD2"]);
   });
 
@@ -351,9 +349,64 @@ describe("browser tab selection and ownership", () => {
     );
     await openclaw.openTab("http://127.0.0.1:3009");
     await cleanup.promise;
-    // OLD2 and OLD3 carry no recorded activity, so OLD3 (ahead of OLD2 in the
-    // reversed CDP listing) is evicted before any tracked tab.
     expect(closed).toEqual(["http://127.0.0.1:18800/json/close/OLD3"]);
+  });
+
+  it.each([
+    {
+      name: "aliased durable activity",
+      profile: "chrome",
+      aliases: ["openclaw"],
+      expected: "OLD2",
+    },
+    { name: "unrelated durable activity", profile: "other", aliases: ["work"], expected: "OLD8" },
+    {
+      name: "released dashboard activity",
+      profile: "openclaw",
+      dashboard: "released",
+      expected: "OLD8",
+    },
+    {
+      name: "active aliased dashboard",
+      profile: "chrome",
+      aliases: ["openclaw"],
+      dashboard: "active",
+      expected: "OLD2",
+    },
+    {
+      name: "stopping aliased dashboard",
+      profile: "chrome",
+      aliases: ["openclaw"],
+      dashboard: "stopping",
+      expected: "OLD2",
+    },
+  ] as const)("preserves page ownership when evicting with $name", async (scenario) => {
+    const record = {
+      ...retainedDashboardRecord("OLD8"),
+      kind: "durable" as const,
+      profile: scenario.profile,
+      profileAliases: scenario.aliases ? [...scenario.aliases] : undefined,
+      lastUsedAt: scenario.dashboard && scenario.dashboard !== "released" ? 0 : 9_000,
+      dashboard: scenario.dashboard
+        ? { ...retainedDashboardRecord("OLD8").dashboard!, state: scenario.dashboard }
+        : undefined,
+    };
+    vi.spyOn(sessionTabTracking, "readDurableTabs").mockResolvedValue([record]);
+    const { openclaw, closed, cleanup } = setupManagedTabEviction(() =>
+      seedVolatileTabActivity(
+        Array.from({ length: 6 }, (_, index) => ({
+          targetId: `OLD${index + 2}`,
+          lastUsedAt: 2_000 + index,
+        })),
+      ),
+    );
+    vi.mocked(sessionTabStore.readBrowserDashboardTabs).mockResolvedValue([
+      retainedDashboardRecord("OLD1"),
+      ...(record.dashboard ? [record] : []),
+    ]);
+    await openclaw.openTab("http://127.0.0.1:3009");
+    await cleanup.promise;
+    expect(closed).toEqual([`http://127.0.0.1:18800/json/close/${scenario.expected}`]);
   });
 
   it("does not block opening on an ordinary managed-tab cleanup close", async () => {
@@ -424,12 +477,25 @@ describe("browser tab selection and ownership", () => {
     });
     expect(runtime.lastTargetId).toBe("NEW");
     expect(committed).toHaveBeenCalledWith(
-      expect.objectContaining({ requestedUrl: "https://example.com" }),
+      expect.objectContaining({
+        requestedUrl: "https://example.com",
+        cdpPolicy: { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
+      }),
     );
     const endpoint = "http://127.0.0.1:18800/json/new?https%3A%2F%2Fexample.com";
     expect(fetchJson.mock.calls.slice(0, 2)).toEqual([
-      [endpoint, CDP_JSON_NEW_TIMEOUT_MS, { method: "PUT" }, undefined],
-      [endpoint, CDP_JSON_NEW_TIMEOUT_MS, undefined, undefined],
+      [
+        endpoint,
+        CDP_JSON_NEW_TIMEOUT_MS,
+        { method: "PUT" },
+        { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
+      ],
+      [
+        endpoint,
+        CDP_JSON_NEW_TIMEOUT_MS,
+        undefined,
+        { allowPrivateNetwork: true, allowedHostnames: ["127.0.0.1"] },
+      ],
     ]);
   });
 

@@ -105,7 +105,7 @@ it.each([
       "fetch",
       vi.fn(async (input: RequestInfo | URL) =>
         input === endpoint
-          ? Response.json({ data: [{ id: "proxy-model" }] })
+          ? Response.json({ data: [{ id: "proxy-model", object: "model", mode: "chat" }] })
           : new Response("Not Found", { status: 404 }),
       ),
     );
@@ -121,12 +121,46 @@ it.each([
       resolveProviderApiKey: () => ({ apiKey: "LITELLM_API_KEY", discoveryApiKey: "sk-test" }),
       resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
     });
-    expect(result).toMatchObject({
-      provider: { models: [expect.objectContaining({ id: "proxy-model" })] },
-      outcomes: [{ provider: "litellm", status: "ready" }],
-    });
+    expect(result).toMatchObject({ outcomes: [{ provider: "litellm", status: "ready" }] });
+    const rows = result && "provider" in result ? result.provider.models : [];
+    expect(rows.map((m) => [m.id, m.inference?.chat])).toEqual([["proxy-model", undefined]]);
   },
 );
+
+it("uses advertised deployment limits even for the static starter ID", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json({
+        data: [
+          {
+            id: DEFAULT_MODEL.id,
+            mode: "chat",
+            parameterCount: 7_000_000_000,
+            max_input_tokens: 16384,
+            max_output_tokens: 4096,
+          },
+          { id: "proxy-embed", mode: "embedding" },
+        ],
+      }),
+    ),
+  );
+  const result = await runProviderCatalog({
+    provider: provider(),
+    config: {},
+    env: {},
+    resolveProviderApiKey: () => ({ apiKey: "LITELLM_API_KEY", discoveryApiKey: "sk-test" }),
+    resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+  });
+  const models = result && "provider" in result ? result.provider.models : [];
+  expect(models).toContainEqual({
+    ...DEFAULT_MODEL,
+    contextWindow: 16384,
+    maxTokens: 4096,
+    parameterCount: 7_000_000_000,
+  });
+  expect(models.find(({ id }) => id === "proxy-embed")?.inference?.chat).toBe(false);
+});
 
 it.each([
   [PROXY_URL, [], {}],

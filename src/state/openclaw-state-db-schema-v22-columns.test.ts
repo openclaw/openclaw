@@ -9,7 +9,7 @@ import { bindAcpSessionIdentity } from "../acp/runtime/session-meta-write.kernel
 import { createUnattributedExecutionContext } from "../audit/execution-decision-facts.test-support.js";
 import { presentExecutionDecisionReceiptsInDatabase } from "../audit/execution-decision-receipts.js";
 import type { SessionAcpIdentity } from "../config/sessions/types.js";
-import { listWorkshopChangesInDatabase } from "../skills/workshop/changes.kernel.js";
+import { listWorkshopChangesInDatabase } from "../skills/workshop-changes/changes.kernel.js";
 import { OPENCLAW_STATE_SCHEMA_VERSION } from "./openclaw-state-db-contract.js";
 import {
   migratePortableIdentityColumnsV22,
@@ -99,7 +99,6 @@ it("matches string-only writer promotion with the v22 SQL backfill", () => {
   const insert = db.prepare("INSERT INTO acp_sessions VALUES (?, ?)");
   const rows = values.map((value, index) => {
     const identity: SessionAcpIdentity = { state: "resolved", source: "ensure", lastUpdatedAt: 1 };
-    // Exercise the writer's runtime type guard with non-string field values.
     Object.assign(identity, { agentSessionId: value, acpxSessionId: value });
     const { identity_json, ...promoted } = bindAcpSessionIdentity(identity);
     const key = String(index);
@@ -153,7 +152,6 @@ describe("v21 upgrade preserves portable cursor and resume identities", () => {
     db.exec(withLegacyStateWriteIndexes(withLegacyStateHeadLayout(OPENCLAW_STATE_SCHEMA_SQL)));
     restorePreTemplateStateIdentifiersForTest(db);
     addPreCutoverClientCredentialTablesForTest(db);
-    // Reconstruct exactly the columns and indexes changed by v22; all other contracts stay current.
     for (const table of STATE_CURSOR_TABLES_V22) {
       const index =
         table === "operator_approvals"
@@ -230,6 +228,7 @@ describe("v21 upgrade preserves portable cursor and resume identities", () => {
           "exec_approvals_config",
           ...STATE_CURSOR_TABLES_V22,
           ...stateTemplateNamesMigration.tables,
+          "worker_environments",
         ],
         () =>
           withStateMigrationBackupForTest(options, () => {

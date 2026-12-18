@@ -1,4 +1,6 @@
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
+import { hasOperatorSelfReadAccess } from "../../../app/operator-access.ts";
+import { t } from "../../../i18n/index.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
 import { readWorkspaceFileText } from "./chat-session-workspace-file-content.ts";
 import {
@@ -8,17 +10,31 @@ import {
   trackSessionCheckoutSidebar,
 } from "./chat-session-workspace-state.ts";
 import type { SessionWorkspaceHost } from "./chat-session-workspace-types.ts";
-import type { SessionWorkspacePreview, SidebarContent } from "./chat-sidebar-content-types.ts";
+import type {
+  SessionWorkspacePreview,
+  SidebarContent,
+  SidebarSelection,
+} from "./chat-sidebar-content-types.ts";
 
 export function resolveSessionWorkspaceDiff(
   state: SessionWorkspaceHost,
   openFile: (path: string) => Promise<SessionWorkspacePreview | undefined> | undefined,
   canEditFile: (path: string) => Promise<boolean>,
-): SidebarContent | null {
+): SidebarSelection | null {
   const workspace = getSessionWorkspace(state);
   const client = state.client;
   if (isGatewayMethodAdvertised(state, "sessions.diff") !== true || !client) {
     return null;
+  }
+  const reason = state.sessionWorkspaceReadDisabledReason;
+  if (reason === undefined || !hasOperatorSelfReadAccess(state.hello?.auth ?? null)) {
+    return null;
+  }
+  if (reason) {
+    return { kind: "unavailable", message: reason, permission: true };
+  }
+  if (state.sessionWorktreeRemoved) {
+    return { kind: "unavailable", message: t("chat.composer.workspaceRemoved") };
   }
   if (workspace.diffContent) {
     return workspace.diffContent;
@@ -31,10 +47,19 @@ export function resolveSessionWorkspaceDiff(
   const uncommittedLoads = new Map<boolean, Promise<SessionsDiffResult>>();
   const content: Extract<SidebarContent, { kind: "session-diff" }> = {
     kind: "session-diff",
-    // Checkout retirement replaces this identity; ordinary refreshes retain it.
     owner: workspace,
     load: (scope, options) => {
-      // Counts and patch readers share only matching work; refresh revalidates native state.
+      const currentReason = state.sessionWorkspaceReadDisabledReason;
+      if (currentReason !== null || !hasOperatorSelfReadAccess(state.hello?.auth ?? null)) {
+        return Promise.reject(new Error(currentReason ?? t("chat.detailPanel.unavailable")));
+      }
+      if (
+        state.sessionWorktreeRemoved ||
+        !isCurrentSessionWorkspace(state, workspace) ||
+        workspace.diffContent?.load !== content.load
+      ) {
+        return Promise.reject(new Error(t("chat.detailPanel.unavailable")));
+      }
       const summaryOnly = options?.summaryOnly === true;
       const pending = scope.scope === "uncommitted" && uncommittedLoads.get(summaryOnly);
       if (pending && !options?.refresh) {
@@ -78,8 +103,7 @@ export function resolveSessionWorkspaceDiff(
           !active ||
           !state.connected ||
           !isCurrentSessionWorkspace(state, workspace) ||
-          current?.kind !== "session-diff" ||
-          current.load !== content.load
+          current?.load !== content.load
         ) {
           return;
         }
@@ -88,9 +112,7 @@ export function resolveSessionWorkspaceDiff(
           if (active && result.computing) {
             timer = setTimeout(() => void refresh(), 500);
           }
-        } catch {
-          // A later visible demand retries errors; only computing responses poll.
-        }
+        } catch {}
       };
       void refresh();
       return () => {
@@ -104,8 +126,9 @@ export function resolveSessionWorkspaceDiff(
         owner !== workspace ||
         result.computing ||
         scope.scope !== "uncommitted" ||
+        state.sessionWorktreeRemoved ||
         !isCurrentSessionWorkspace(state, workspace) ||
-        current?.kind !== "session-diff" ||
+        !current ||
         current.load !== content.load ||
         current.uncommitted === result
       ) {

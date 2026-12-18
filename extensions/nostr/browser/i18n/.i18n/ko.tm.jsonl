@@ -1,0 +1,12 @@
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"ko"}
+["channels.nostr.hideAdvanced","Hide advanced","고급 설정 숨기기","2026-11-29T03:01:03.687Z"]
+["channels.nostr.importFromRelays","Import from relays","릴레이에서 가져오기","2026-11-29T03:01:03.687Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:01:03.687Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","OpenClaw가 프로필을 가져왔는지 확인할 수 없습니다.","2026-11-29T03:01:03.687Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","프로필 업데이트가 너무 많습니다. 1분 후에 다시 시도하세요.","2026-11-29T03:01:03.687Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","OpenClaw가 프로필을 저장했는지 확인할 수 없습니다.","2026-11-29T03:01:03.687Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","프로필을 저장할 수 없습니다. 프로필 항목을 확인하세요.","2026-11-29T03:01:03.687Z"]
+["channels.nostr.publicKey","Public key","공개 키","2026-11-29T03:01:03.687Z"]
+["channels.nostr.saveAndPublish","Save and publish","저장 및 게시","2026-11-29T03:01:03.687Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","프로필을 추가하거나 수정하려면 Nostr를 설정하세요.","2026-11-15T22:10:59.336Z"]
+["channels.nostr.showAdvanced","Show advanced","고급 설정 표시","2026-11-29T03:01:03.687Z"]
