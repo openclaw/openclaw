@@ -418,6 +418,111 @@ describe("telegram thread bindings", () => {
     );
   });
 
+  it.each([
+    ["private endpoint", "456:topic:77", "https://api.telegram.org/test", "123456:original"],
+    ["forum endpoint", "-1001:topic:77", "https://api.telegram.org/test", "123456:original"],
+    ["private bot", "456:topic:77", "https://api.telegram.org", "654321:replacement"],
+  ])(
+    "keeps independent bindings at the same address across a changed %s",
+    async (_kind, address, apiRoot, botToken) => {
+      installThreadBindingStore(fixture.store, true);
+      const accountId = "default";
+      const open = (root = "https://API.Telegram.org:443/", token = "123456:renewed") =>
+        createManager({
+          accountId,
+          cfg: { channels: { telegram: { apiRoot: root, botToken: token } } },
+        });
+      const attach = (target: string) =>
+        bind(accountId, target, {
+          conversation: conversationFor(accountId, address),
+          placement: "current",
+          targetKind: "session",
+        });
+      const first = "agent:main:first";
+      const second = "agent:main:second";
+      const original = await open();
+      await attach(first);
+      const saved = await storedBindings();
+      await original.stop();
+
+      const next = await open(apiRoot, botToken);
+      expect(next.getByConversationId(address)).toBeUndefined();
+      await attach(second);
+      await next.touchConversation(address, 41);
+      next.updateConversationSync(address, (binding) => ({ ...binding, lastActivityAt: 42 }));
+      expect.soft(await storedBindings()).toContainEqual(saved[0]);
+      expect.soft(await storedBindings()).toHaveLength(2);
+      await next.stop();
+
+      const restored = await open();
+      expect.soft(restored.getByConversationId(address)?.targetSessionKey).toBe(first);
+      await restored.stop();
+      const reopened = await open(apiRoot + "/", botToken);
+      expect(reopened.getByConversationId(address)).toMatchObject({
+        targetSessionKey: second,
+        lastActivityAt: 42,
+      });
+      await reopened.unbindConversation({ conversationId: address });
+      expect(await storedBindings()).toEqual(saved);
+      await reopened.stop();
+    },
+  );
+
+  it("removes hidden endpoint bindings only when the target session ends", async () => {
+    const accountId = "default";
+    const address = "456:topic:77";
+    const open = (apiRoot?: string) =>
+      createManager({
+        accountId,
+        cfg: { channels: { telegram: { apiRoot, botToken: "123456:fixture" } } },
+      });
+    const service = getSessionBindingService();
+    const source = await open();
+    const targetSessionKey = "agent:main:archived";
+    await bind(accountId, targetSessionKey, {
+      conversation: conversationFor(accountId, address),
+      placement: "current",
+      targetKind: "session",
+    });
+    await source.stop();
+    const other = await open("https://api.telegram.org/test");
+    expect(other.listBindings()).toEqual([]);
+    expect(await service.unbind({ targetSessionKey, reason: "session-reset" })).toHaveLength(1);
+    expect(await service.unbind({ targetSessionKey, reason: "session-reset" })).toEqual([]);
+    expect(await storedBindings()).toEqual([]);
+    await other.stop();
+    expect((await open()).getByConversationId(address)).toBeUndefined();
+  });
+
+  it("does not revive an upgraded binding after an explicit rebind and detach", async () => {
+    const accountId = "default";
+    const conversationId = "-1001:topic:77";
+    const legacy = {
+      accountId,
+      conversationId,
+      targetKind: "session" as const,
+      targetSessionKey: "agent:main:earlier",
+      boundAt: 1,
+      lastActivityAt: 1,
+    };
+    await fixture.store.register(resolveStoredBindingKey(legacy), legacy);
+    const original = await createManager({ accountId });
+    expect(original.getByConversationId(conversationId)).toMatchObject(legacy);
+    await bind(accountId, "agent:main:current", {
+      conversation: conversationFor(accountId, conversationId),
+      placement: "current",
+      targetKind: "session",
+    });
+    expect(await storedBindings()).toMatchObject([
+      { topicEndpoint: "telegram", targetSessionKey: "agent:main:current" },
+    ]);
+    await original.unbindConversation({ conversationId });
+    await original.stop();
+    expect(
+      (await createManager({ accountId })).getByConversationId(conversationId),
+    ).toBeUndefined();
+  });
+
   it("records the private bot at bind time independently of caller metadata", async () => {
     const accountId = "default";
     const conversationId = "456:topic:77";

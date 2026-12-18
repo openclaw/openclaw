@@ -54,7 +54,7 @@ type TopicDetails = Omit<
   TopicEntry,
   "updatedAt" | "contentRevision" | "topicEndpoint" | "botUserId" | "observedByBotId"
 >;
-type CachedTopic = TopicEntry & { retired?: true };
+type CachedTopic = TopicEntry & { retiredOn?: string[] };
 type TopicNameStore = Map<string, CachedTopic>;
 
 type AccountTopicScope = {
@@ -255,34 +255,53 @@ function nextUpdatedAt(state: TopicNameStoreState): number {
   return state.lastUpdatedAt;
 }
 
+// Older private names have no endpoint attribution. Hide only the revision
+// retired on this endpoint, even if several roots share the cache.
+function retiredHere(entry: CachedTopic, scope?: TelegramTopicCacheScope) {
+  return (
+    entry.retiredOn?.some(
+      (endpoint) => typeof scope !== "object" || endpoint === scope.topicEndpoint,
+    ) ?? false
+  );
+}
+
+function retireForEndpoint(row: CachedTopic, endpoint: string): CachedTopic {
+  return { ...row, retiredOn: [...(row.retiredOn ?? []), endpoint] };
+}
+
 function unattributed(entry: CachedTopic | undefined) {
-  return entry !== undefined && !entry.retired && entry.botUserId === undefined;
+  return entry !== undefined && entry.botUserId === undefined;
 }
 
-function hasUnattributedTopic(store: TopicNameStore, chatId: string) {
-  const prefix = cacheKey(chatId, "");
-  for (const [key, entry] of store) {
-    if (key.startsWith(prefix) && unattributed(entry)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-async function retirePendingTopics(
+async function pendingRetirements(
   state: Pick<TopicNameStoreState, "store" | "cacheId">,
   scope: TelegramTopicCacheScope | undefined,
   chatId: string,
   key?: string,
 ) {
   if (typeof scope !== "object" || chatId.startsWith("-")) {
-    return;
+    return undefined;
   }
-  if (key ? !unattributed(state.store.get(key)) : !hasUnattributedTopic(state.store, chatId)) {
-    return;
+  const pending = (entry?: CachedTopic) =>
+    entry && unattributed(entry) && !retiredHere(entry, scope) && sameTopicEndpoint(entry, scope);
+  const hasPending = () => {
+    if (key) {
+      return pending(state.store.get(key));
+    }
+    const prefix = cacheKey(chatId, "");
+    for (const [id, entry] of state.store) {
+      if (id.startsWith(prefix) && pending(entry)) {
+        return true;
+      }
+    }
+    return false;
+  };
+  if (!hasPending()) {
+    return undefined;
   }
-  // The deletion receipt commits before cache cleanup. On restart a replacement
-  // bot must not inherit the old name if the cache write never completed.
+  // A receipt can commit before cleanup. Never publish a pending decision
+  // into the shared cache, where it would also suppress other API roots.
+  const hidden = new Set<string>();
   for await (const saved of pendingTelegramTopicRetirements(
     scope.accountId,
     chatId,
@@ -291,16 +310,15 @@ async function retirePendingTopics(
   )) {
     const id = cacheKey(chatId, saved.threadId);
     const entry = state.store.get(id);
+    if (!pending(entry)) {
+      continue;
+    }
     const revision = contentRevision(entry);
-    if (
-      entry &&
-      sameTopicEndpoint(entry, scope) &&
-      unattributed(entry) &&
-      (revision === saved.stored || revision === saved.memory)
-    ) {
-      state.store.set(id, { ...entry, retired: true });
+    if ("unverified" in saved || revision === saved.stored || revision === saved.memory) {
+      hidden.add(id);
     }
   }
+  return hidden;
 }
 
 function topicObservationOwner(entry?: TopicEntry) {
@@ -316,7 +334,7 @@ function sameTopicEndpoint(entry: TopicEntry, scope?: TelegramTopicCacheScope) {
 }
 
 function topicForBot(entry: CachedTopic | undefined, scope?: TelegramTopicCacheScope) {
-  if (entry && (entry.retired || !sameTopicEndpoint(entry, scope))) {
+  if (entry && (retiredHere(entry, scope) || !sameTopicEndpoint(entry, scope))) {
     return undefined;
   }
   const botUserId = typeof scope === "object" ? scope.botUserId : undefined;
@@ -336,9 +354,9 @@ export async function updateTopicMetadata(
     const key = cacheKey(chatId, threadId, observation === "direct-messages");
     const direct = !String(chatId).startsWith("-");
     const botUserId = direct && typeof scope === "object" ? scope.botUserId : undefined;
-    await retirePendingTopics(state, scope, String(chatId), key);
+    const hidden = await pendingRetirements(state, scope, String(chatId), key);
     const previous = state.store.get(key);
-    const existing = topicForBot(previous, scope);
+    const existing = hidden?.has(key) ? undefined : topicForBot(previous, scope);
     const writesDetails = Object.keys(patch).length > 0;
     // A confirmed observation can start an unnamed record for the replacement.
     // Passive reads and late generated labels must leave the other bot's row alone.
@@ -452,7 +470,10 @@ export async function readTelegramSessionTopic(
       }
       store = new Map([[key, entry]]);
     }
-    await retirePendingTopics({ store, cacheId: scope.cacheId }, scope, chatId, key);
+    const hidden = await pendingRetirements({ store, cacheId: scope.cacheId }, scope, chatId, key);
+    if (hidden?.has(key)) {
+      return undefined;
+    }
   } catch {
     logVerbose("telegram: current topic metadata unavailable");
     return undefined;
@@ -473,10 +494,10 @@ export async function readTelegramTopicSnapshot(
   }
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
-  await retirePendingTopics(state, scope, chatId);
+  const hidden = await pendingRetirements(state, scope, chatId);
   const prefix = cacheKey(chatId, "", kind === "direct-messages");
   for (const [key, entry] of state.store) {
-    if (!key.startsWith(prefix) || !topicForBot(entry, scope)) {
+    if (!key.startsWith(prefix) || hidden?.has(key) || !topicForBot(entry, scope)) {
       continue;
     }
     const topicId = Number(key.slice(prefix.length));
@@ -580,7 +601,7 @@ export async function forgetTelegramTopic(
       // Forum names and creators can share storage with another Bot API.
       // A private cleanup must also match the exact pre-delete observation.
       const matches = (row: CachedTopic, inMemory: boolean) => {
-        if (row.retired) {
+        if (row.retiredOn?.includes(endpoint)) {
           return false;
         }
         if (!snapshot) {
@@ -606,7 +627,7 @@ export async function forgetTelegramTopic(
             key,
             current.comparison,
             retire(row)
-              ? { operation: "update", action: "set", value: { ...row, retired: true } }
+              ? { operation: "update", action: "set", value: retireForEndpoint(row, endpoint) }
               : { operation: "delete", action: "delete" },
           );
           if (result.status === "conflict") {
@@ -617,7 +638,7 @@ export async function forgetTelegramTopic(
       const cached = state.store.get(key);
       if (cached && matches(cached, true)) {
         if (retire(cached)) {
-          state.store.set(key, { ...cached, retired: true });
+          state.store.set(key, retireForEndpoint(cached, endpoint));
         } else {
           state.store.delete(key);
         }

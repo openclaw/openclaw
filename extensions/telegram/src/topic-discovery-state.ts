@@ -56,10 +56,7 @@ function validCleanup(cleanup: unknown, direct: boolean): cleanup is TelegramTop
 
 // Only an absent key allows another delete. The store decodes JSON without
 // checking its shape, so validate every row before using it as a receipt.
-export function telegramTopicDeletionReceipt(
-  key: string,
-  value: unknown,
-): DeletionReceipt | undefined {
+function parseDeletionReceipt(key: string, value: unknown): DeletionReceipt | undefined | null {
   if (value === undefined) {
     return undefined;
   }
@@ -81,7 +78,15 @@ export function telegramTopicDeletionReceipt(
       }
     }
   }
-  throw new Error("Check the saved Telegram deletion record before retrying local cleanup.");
+  return null;
+}
+
+export function telegramTopicDeletionReceipt(key: string, value: unknown) {
+  const receipt = parseDeletionReceipt(key, value);
+  if (receipt === null) {
+    throw new Error("Check the saved Telegram deletion record before retrying local cleanup.");
+  }
+  return receipt;
 }
 
 export function openTelegramTopicProgress(assertCurrent?: () => void) {
@@ -158,21 +163,34 @@ export async function readDeletedTelegramTopics(
   candidates?: readonly number[],
 ) {
   const deleted = new Set<number>();
+  const unverified = new Set<number>();
   const direct = !chatId.startsWith("-");
   const botUserId = direct ? resolveTelegramAccountBotId(cfg, accountId, "inspect") : undefined;
   if (direct && !botUserId) {
-    return { deleted, botUserId };
+    return { deleted, unverified, botUserId };
   }
   const apiRoot = mergeTelegramAccountConfig(cfg, accountId).apiRoot;
   const prefix = deletionPrefix(accountId, chatId, botUserId, apiRoot);
   if (candidates) {
-    const receipts = await readTelegramTopicDeletions(candidates.map((id) => prefix + id));
-    return { deleted: new Set(candidates.filter((id) => receipts.has(prefix + id))), botUserId };
+    const unknown = new Set<string>();
+    const receipts = await readTelegramTopicDeletions(
+      candidates.map((id) => prefix + id),
+      undefined,
+      unknown,
+    );
+    for (const id of candidates) {
+      if (unknown.has(prefix + id)) {
+        unverified.add(id);
+      } else if (receipts.has(prefix + id)) {
+        deleted.add(id);
+      }
+    }
+  } else {
+    for await (const { key, value } of deletionEntries(prefix)) {
+      (value === null ? unverified : deleted).add(Number(key.slice(prefix.length)));
+    }
   }
-  for await (const { key } of deletionEntries(prefix)) {
-    deleted.add(Number(key.slice(prefix.length)));
-  }
-  return { deleted, botUserId };
+  return { deleted, unverified, botUserId };
 }
 
 export async function* pendingTelegramTopicRetirements(
@@ -183,6 +201,10 @@ export async function* pendingTelegramTopicRetirements(
 ) {
   const prefix = deletionPrefix(accountId, chatId, undefined, apiRoot);
   for await (const { key, value } of deletionEntries(prefix)) {
+    if (value === null) {
+      yield { threadId: key.slice(key.lastIndexOf(".") + 1), unverified: true as const };
+      continue;
+    }
     if (value === true || !("cleanup" in value)) {
       continue;
     }
@@ -207,8 +229,10 @@ async function* deletionEntries(prefix: string) {
     });
     for (const entry of page) {
       cursor = entry.key;
-      const value = telegramTopicDeletionReceipt(entry.key, entry.value);
-      if (value) {
+      // A decoded but damaged row still identifies the address to withhold.
+      // Failure to read the range itself must still abort the lookup.
+      const value = parseDeletionReceipt(entry.key, entry.value);
+      if (value !== undefined) {
         yield { key: entry.key, value };
       }
     }

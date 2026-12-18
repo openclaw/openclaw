@@ -45,8 +45,13 @@ async function excludeDeleted(params: DirectoryConfigParams, chatId: string, ids
   const accountId = params.accountId?.trim()
     ? normalizeAccountId(params.accountId)
     : resolveDefaultTelegramAccountSelection(params.cfg).accountId;
-  const { deleted } = await readDeletedTelegramTopics(accountId, chatId, params.cfg, ids);
-  return ids.filter((id) => !deleted.has(id));
+  const { deleted, unverified } = await readDeletedTelegramTopics(
+    accountId,
+    chatId,
+    params.cfg,
+    ids,
+  );
+  return ids.filter((id) => !deleted.has(id) && !unverified.has(id));
 }
 
 function topicQuery(params: DirectoryConfigParams) {
