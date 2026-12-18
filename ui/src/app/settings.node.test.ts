@@ -19,6 +19,7 @@ import { isNativeMobileHost, setNativeControlHost } from "./native-web-chrome.ts
 import { applyServerUiPrefs, resolveServerUiPrefState } from "./server-prefs-reconcile.ts";
 import { resetServerUiPrefsSync } from "./server-prefs.ts";
 import { backgroundPreferenceStorageKey, saveBackgroundPreference } from "./settings-background.ts";
+import { writeSettings as saveSettings } from "./settings-storage.ts";
 import {
   loadGatewaySessionSelection,
   loadLocalUserIdentity,
@@ -27,7 +28,6 @@ import {
   patchSettings,
   persistSessionToken,
   resolvePageGatewaySettings,
-  saveSettings,
 } from "./settings.ts";
 import { resolveApplicationStartupSettings } from "./startup-settings.ts";
 

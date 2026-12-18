@@ -20,7 +20,7 @@ import {
   loadGatewaySessionSelection,
   loadSettings,
   resolvePageGatewaySettings,
-  saveSettings,
+  writeSettings,
 } from "./settings-storage.ts";
 import {
   normalizeLegacyTerminalViewLocation,
@@ -98,7 +98,7 @@ export function prepareApplicationStartup() {
     history.replace(startup.location);
   }
   if (startup.changed && !documentMode) {
-    saveSettings(settings);
+    writeSettings(settings);
   }
   const applicationLocation = normalizeLegacyTerminalViewLocation(startup.location, basePath);
   if (applicationLocation !== startup.location) {

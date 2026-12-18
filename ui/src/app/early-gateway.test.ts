@@ -25,7 +25,8 @@ import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { bootstrapApplication } from "./bootstrap.ts";
 import { startEarlyApplicationGateway, type EarlyApplicationGateway } from "./early-gateway.ts";
 import * as gatewayCredentials from "./gateway-store.credentials.ts";
-import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
+import { writeSettings as saveSettings } from "./settings-storage.ts";
+import { loadSettings, persistSessionToken } from "./settings.ts";
 
 const mainRuntime = vi.hoisted(() => ({ startControlUi: vi.fn<typeof startControlUi>() }));
 // mock-isolation: Observe entrypoint handoff without mounting the full application.

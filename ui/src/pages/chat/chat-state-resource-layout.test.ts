@@ -1,6 +1,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { loadSettings, saveSettings } from "../../app/settings.ts";
+import { writeSettings as saveSettings } from "../../app/settings-storage.ts";
+import { loadSettings } from "../../app/settings.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
 import { createChatPageStateContext } from "./chat-state-context.test-support.ts";

@@ -6,7 +6,8 @@ import { createStorageMock } from "../test-helpers/storage.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
 import { setNativeControlHost } from "./native-web-chrome.ts";
 import { resetServerUiPrefsSync } from "./server-prefs.ts";
-import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
+import { writeSettings as saveSettings } from "./settings-storage.ts";
+import { loadSettings, persistSessionToken } from "./settings.ts";
 
 let runtime: ApplicationRuntime | undefined;
 const originalUrl = window.location.href;

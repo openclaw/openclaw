@@ -7,7 +7,8 @@ import { restoreMocksAndGlobals } from "../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { makeBootRecord as bootRecord, makeBootRoster } from "./bootstrap.test-support.ts";
 import { bootstrapApplication } from "./bootstrap.ts";
-import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
+import { writeSettings as saveSettings } from "./settings-storage.ts";
+import { loadSettings, persistSessionToken } from "./settings.ts";
 
 const BOOT_RECORD_PREFIX = "openclaw.control.bootRecord.v1:";
 

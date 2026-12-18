@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentsListResult } from "../api/types.ts";
 import { installSettingsStorageLifecycle, setTestLocation } from "../test-helpers/settings-node.ts";
 import { createAgentSelectionCapability, selectApplicationSession } from "./agent-selection.ts";
-import { loadSettings, saveSettings, type UiSettings } from "./settings.ts";
+import { writeSettings as saveSettings } from "./settings-storage.ts";
+import { loadSettings, type UiSettings } from "./settings.ts";
 
 function publisher<T>(initial: T) {
   let value = initial;

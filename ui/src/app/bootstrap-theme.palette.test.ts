@@ -6,7 +6,8 @@ import { collectMcpAppStyleVariables } from "../components/mcp-app-theme.ts";
 import { projectTheme } from "../lib/reactive/theme.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
 import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
-import { loadSettings, patchSettings, saveSettings } from "./settings.ts";
+import { writeSettings as saveSettings } from "./settings-storage.ts";
+import { loadSettings, patchSettings } from "./settings.ts";
 
 const disposals: Array<() => void> = [];
 let theme: ReturnType<typeof createApplicationTheme>;

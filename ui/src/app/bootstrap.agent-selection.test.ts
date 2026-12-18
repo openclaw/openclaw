@@ -5,10 +5,10 @@ import type { AgentsListResult } from "../api/types.ts";
 import { resolveInitialApplicationLocation } from "./bootstrap-location.ts";
 import { makeLocation, makeRoutingGateway } from "./bootstrap.test-support.ts";
 import { bootstrapApplication } from "./bootstrap.ts";
+import { writeSettings as saveSettings } from "./settings-storage.ts";
 import {
   loadGatewaySessionSelection,
   loadSettings,
-  saveSettings,
   setSettingsChangeListener,
 } from "./settings.ts";
 

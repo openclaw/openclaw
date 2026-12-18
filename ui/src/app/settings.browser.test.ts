@@ -1,7 +1,8 @@
 import { beforeEach, expect, it } from "vitest";
 import { isChatBubbleMode, setChatBubbleMode } from "../pages/chat/chat-bubble-mode.ts";
 import { normalizeChatMessageMaxWidth } from "./settings-contract.ts";
-import { loadSettings, saveSettings, settingsKeyForGateway } from "./settings.ts";
+import { writeSettings as saveSettings } from "./settings-storage.ts";
+import { loadSettings, settingsKeyForGateway } from "./settings.ts";
 
 beforeEach(({ onTestFinished }) => {
   const initial = loadSettings();

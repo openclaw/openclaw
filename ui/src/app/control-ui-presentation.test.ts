@@ -11,7 +11,8 @@ import {
   syncControlUiSystemChrome,
 } from "./control-ui-presentation.ts";
 import { createGatewayStoreTestStore } from "./gateway-store.test-support.ts";
-import { loadSettings, patchSettings, saveSettings } from "./settings.ts";
+import { writeSettings as saveSettings } from "./settings-storage.ts";
+import { loadSettings, patchSettings } from "./settings.ts";
 
 afterEach(() => {
   applyControlUiAccent();

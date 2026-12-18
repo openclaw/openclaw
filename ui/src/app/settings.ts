@@ -12,7 +12,7 @@ import {
   readSettingsForGateway,
   settingsKeyForGateway,
   bindUiPreferences as bindPreferences,
-  saveSettings as writeSettings,
+  writeSettings,
   type UiSettings,
 } from "./settings-storage.ts";
 import { normalizeLocalUserIdentity, type LocalUserIdentity } from "./user-identity.ts";
@@ -162,7 +162,7 @@ export function setDictationAudioEnabled(enabled: boolean) {
   return loadSettings();
 }
 
-export function saveSettings(
+function saveSettings(
   next: UiSettings,
   options: {
     selectGateway?: boolean;

@@ -8,7 +8,8 @@ import { createConnectionBootstrapCoordinator } from "../../app/connection-boots
 import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { createGatewayStoreTestStore } from "../../app/gateway-store.test-support.ts";
-import { loadSettings, patchSettings, saveSettings } from "../../app/settings.ts";
+import { writeSettings as saveSettings } from "../../app/settings-storage.ts";
+import { loadSettings, patchSettings } from "../../app/settings.ts";
 import {
   acquireBoardProviderForSession,
   createNullBoardProvider,

@@ -520,7 +520,7 @@ export function loadUiPreferences(
   }
 }
 
-export function saveSettings(
+export function writeSettings(
   next: UiSettings,
   options: {
     selectGateway?: boolean;

@@ -22,7 +22,8 @@ import {
   GATEWAY_STORE_TEST_HELLO as HELLO,
   stubGatewayStoreTestGlobals,
 } from "./gateway-store.test-support.ts";
-import { loadSettings, persistSessionToken, saveSettings } from "./settings.ts";
+import { writeSettings as saveSettings } from "./settings-storage.ts";
+import { loadSettings, persistSessionToken } from "./settings.ts";
 import { resolveApplicationStartupSettings } from "./startup-settings.ts";
 
 const RELOAD_GUARD_KEY = "openclaw.controlUi.staleChunkReloadBuildId";

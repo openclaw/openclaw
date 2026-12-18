@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, vi } from "vitest";
-import { loadSettings, saveSettings, type UiSettings } from "../app/settings.ts";
+import { writeSettings as saveSettings } from "../app/settings-storage.ts";
+import { loadSettings, type UiSettings } from "../app/settings.ts";
 import { createStorageMock } from "./storage.ts";
 
 export function setTestLocation(params: { protocol: string; host: string; pathname: string }) {

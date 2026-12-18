@@ -14,7 +14,8 @@ import { makeLocation, makeRoutingGateway } from "./bootstrap.test-support.ts";
 import { bootstrapApplication as createApplication } from "./bootstrap.ts";
 import type { ApplicationContext } from "./context.ts";
 import * as gatewayStore from "./gateway-store.ts";
-import { loadSettings, saveSettings } from "./settings.ts";
+import { writeSettings as saveSettings } from "./settings-storage.ts";
+import { loadSettings } from "./settings.ts";
 
 const STARTUP_STEP_WAIT = { timeout: 15_000 };
 let activeRuntime: ReturnType<typeof createApplication> | undefined;
