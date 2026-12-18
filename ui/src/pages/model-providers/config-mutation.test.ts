@@ -47,7 +47,7 @@ it.each([
     statuses.map((status, index) => ({
       provider: `route-${index}`,
       status,
-      ...(status === "auth" || status === "billing" ? { error: "Account unavailable." } : {}),
+      ...(status === "auth" ? { error: "Account unavailable." } : {}),
       results: [{ label: "Account", status }],
     })),
   );
