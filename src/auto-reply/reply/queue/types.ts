@@ -6,6 +6,7 @@ import type {
 } from "../../../sessions/session-controller.contracts.js";
 import type { GetReplyOptions, SourceReplyDeliveryMode } from "../../get-reply-options.types.js";
 import type { HistoryEntry } from "../history.types.js";
+import type { createReplyTurnRotationEvidence } from "../reply-turn-rotation.js";
 
 export type { FollowupRun } from "../../../sessions/session-controller.contracts.js";
 export type {
@@ -79,6 +80,7 @@ export function bindQueuedGroupHistory(
 }
 
 export type InternalFollowupRun = FollowupRun & {
+  queuedRotationEvidence?: () => ReturnType<typeof createReplyTurnRotationEvidence>;
   pendingGroupHistory?: QueuedGroupHistory;
   run: FollowupRun["run"] & { preparedModelProfile?: PreparedCandidateModelProfile };
   originatingDeliveryTo?: string;
