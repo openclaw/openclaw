@@ -458,6 +458,7 @@ for (const { sourcePath, enabled, extraPaths, sandbox, remote } of [
       const checkpoints = new Map<string, unknown>();
       const checkedFiles = new Set<string>();
       let denyRemoteRead = false;
+      let removeDiscoveredChild = false;
       if (remote) {
         const unexpected = async () => {
           throw new Error("Unexpected remote workspace operation");
@@ -511,7 +512,31 @@ for (const { sourcePath, enabled, extraPaths, sandbox, remote } of [
                 workspaceDir: sandboxCwd,
                 installedSkillRoots: {},
                 run: async ({ argv, input }: { argv: readonly string[]; input?: string }) => {
-                  const command = spawnSync(argv[0]!, argv.slice(1), {
+                  const args = argv.slice(1);
+                  if (
+                    removeDiscoveredChild &&
+                    argv[0] === "python3" &&
+                    argv[3] === path.dirname(path.join(workspace, file.path)) &&
+                    argv[4] === "1"
+                  ) {
+                    args.splice(
+                      1,
+                      0,
+                      `import os, sys
+from contextlib import contextmanager
+script = sys.argv.pop(1)
+scan = os.scandir
+@contextmanager
+def disappearing(target):
+    with scan(target) as directory:
+        entries = list(directory)
+    os.unlink(os.path.join(target, "transient.tmp"))
+    yield iter(entries)
+os.scandir = disappearing
+exec(script)`,
+                    );
+                  }
+                  const command = spawnSync(argv[0]!, args, {
                     cwd: sandboxCwd,
                     input,
                     encoding: "utf8",
@@ -562,6 +587,15 @@ for (const { sourcePath, enabled, extraPaths, sandbox, remote } of [
       });
       const check = { operation: "check" } as const;
       expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
+      if (sandbox) {
+        await writeFile(
+          path.join(path.dirname(path.join(workspace, file.path)), "transient.tmp"),
+          "Temporary editor file.",
+        );
+        removeDiscoveredChild = true;
+        await expect(f.service.memory_import_progress(check, f.tool)).rejects.toThrow();
+        removeDiscoveredChild = false;
+      }
       await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
         files: [file],
         completed: [],

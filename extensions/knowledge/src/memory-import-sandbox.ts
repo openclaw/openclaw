@@ -28,12 +28,12 @@ async function inspectEntries(
 target, depth = sys.argv[1:]
 try:
     mode = os.lstat(target).st_mode
-    entries = [("", mode)]
-    if depth == "1" and stat.S_ISDIR(mode):
-        with os.scandir(target) as directory:
-            entries.extend((entry.name, entry.stat(follow_symlinks=False).st_mode) for entry in directory)
 except (FileNotFoundError, NotADirectoryError):
     sys.exit(3)
+entries = [("", mode)]
+if depth == "1" and stat.S_ISDIR(mode):
+    with os.scandir(target) as directory:
+        entries.extend((entry.name, entry.stat(follow_symlinks=False).st_mode) for entry in directory)
 for name, mode in entries:
     kind = "f" if stat.S_ISREG(mode) else "d" if stat.S_ISDIR(mode) else "l" if stat.S_ISLNK(mode) else "o"
     sys.stdout.write(kind + "\\0" + name + "\\0")`,
