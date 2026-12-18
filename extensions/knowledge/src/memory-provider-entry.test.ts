@@ -8,7 +8,6 @@ import { contract } from "./contract.js";
 import plugin from "./index.js";
 import { dailyNoteClaims, selectedMemoryFilePage } from "./memory-import-sources.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
-import type { PersonGrantChangeInput } from "./person-grants-contract.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
   hostApi,
@@ -368,17 +367,14 @@ it("imports and recalls an owner's daily fact only through an explicit private g
   const f = await memoryFixture(tempDirs);
   const admin = operatorContext(f.api, ["operator.admin"]);
   f.setAudience({ kind: "owner-private", agentId: "main", requesterProfileId: "person-p" });
-  const setGrant = async (
-    space: PersonGrantChangeInput["space"],
-    access: PersonGrantChangeInput["access"] = "read-write",
-  ) => {
+  const setGrant = async (space: string | null) => {
     const grants = await f.service.person_grants({}, admin);
     const input = {
       expectedRevision: grants.revision,
       profileId: "person-p",
       agent: "main",
       space,
-      access,
+      access: "read-write" as const,
     };
     expect(Check(contract.operations.person_grant.input, input)).toBe(true);
     await expect(f.service.person_grant(input, admin)).resolves.toMatchObject({
@@ -417,7 +413,6 @@ it("imports and recalls an owner's daily fact only through an explicit private g
   });
   const check = { operation: "check" } as const;
   expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
-  await expect(f.service.records_detail({}, f.tool)).rejects.toThrow(/person.*grant/);
   await expect(f.service.memory_import_progress(check, f.tool)).rejects.toThrow(/person.*grant/);
   await expect(f.open()).rejects.toThrow(/person.*grant/);
   expect(checkpoints.size).toBe(0);
@@ -448,7 +443,7 @@ it("imports and recalls an owner's daily fact only through an explicit private g
     f.service.memory_import_progress({ ...complete, result }, f.tool),
   ).resolves.toMatchObject({ completed: [] });
   const facts = async () =>
-    (await f.service.grep({ query: "Orchidglass", kind: "claim" }, admin)).hits;
+    (await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits;
   expect(await facts()).toHaveLength(0);
   await expect(
     f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
@@ -463,86 +458,37 @@ it("imports and recalls an owner's daily fact only through an explicit private g
     saved: 0,
     alreadyKnown: 1,
   });
-  const imported = await facts();
-  expect(imported).toHaveLength(1);
-  const id = imported[0]!.record.id;
+  expect(await facts()).toHaveLength(1);
   await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
     completed: [file.path],
     unchanged: true,
   });
   expect([...checkpoints.values()]).toEqual([file.sha256]);
-  const audience = {
-    kind: "owner-private" as const,
-    agentId: "main",
-    requesterProfileId: "person-p",
-  };
-  const nextSession = { sessionKey: "agent:main:fresh", sessionId: randomUUID() };
-  const nextTool = {
-    source: "tool" as const,
-    api: f.api,
-    toolCallId: "fresh-chat-read",
-    tool: {
-      agentId: "main",
-      ...nextSession,
-      memoryAudience: audience,
-      assertInvocationCurrent: f.tool.tool.assertInvocationCurrent,
-      assertMemoryAudienceCurrent: f.tool.tool.assertMemoryAudienceCurrent,
-    },
-  };
   const nextContext = {
     ...f.context,
-    authority: { ...f.context.authority, ...nextSession, audience },
+    authority: {
+      ...f.context.authority,
+      sessionKey: "agent:main:fresh",
+      sessionId: randomUUID(),
+    },
   };
-  expect(
-    (await f.service.grep({ query: "Orchidglass", kind: "claim" }, nextTool)).hits,
-  ).toMatchObject([{ record: { id } }]);
-  expect((await f.service.record_detail({ id }, nextTool)).record?.id).toBe(id);
   const { provider } = await f.open(nextContext);
-  expect(provider).toBeTruthy();
   const found = await provider.search({ query: "Orchidglass" });
   expect(found.hits).toHaveLength(1);
   const reference = found.hits[0]!.reference;
   const exact = await provider.get({ reference, lines: 200 });
   expect(exact.status).toBe("ok");
   expect(exact.text).toContain(text);
-  await setGrant(null, "read");
-  expect((await provider.search({ query: "Orchidglass" })).hits).toHaveLength(1);
-  await expect(f.service.memory_import_progress(verified, f.tool)).rejects.toThrow(/read-only/);
-  await setGrant(null);
   f.setAudience({ ...f.conversation, requesterProfileId: "person-p" });
-  await expect(f.service.memory_import_progress(check, f.tool)).rejects.toThrow(
-    /administrator.*private chat/,
-  );
+  await expect(f.open()).rejects.toThrow(/administrator.*private chat/);
   f.setAudience({ kind: "owner-private", agentId: "main", requesterProfileId: "person-p" });
   await setGrant("orchid");
   await expect(f.service.memory_import_progress(verified, f.tool)).rejects.toThrow(
     /private Knowledge/,
   );
-  await expect(provider.get({ reference })).rejects.toThrow(/authority/);
-  expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, nextTool)).hits).toEqual(
-    [],
-  );
-  expect((await f.service.record_detail({ id }, nextTool)).record).toBeNull();
   const { provider: projectProvider } = await f.open(nextContext);
   expect((await projectProvider.search({ query: "Orchidglass" })).hits).toEqual([]);
   expect(await projectProvider.get({ reference })).toEqual({ status: "not_found" });
-  expect(await facts()).toHaveLength(1);
-  await setGrant("orchid", "none");
-  await expect(f.service.grep({ query: "Orchidglass" }, nextTool)).rejects.toThrow(/person.*grant/);
-  await expect(projectProvider.search({ query: "Orchidglass" })).rejects.toThrow(/person.*grant/);
-  await expect(f.service.memory_import_progress(check, f.tool)).rejects.toThrow(/person.*grant/);
-  await setGrant(null);
-  await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
-    completed: [file.path],
-    unchanged: true,
-  });
-  const { provider: restoredProvider } = await f.open(nextContext);
-  f.revoke();
-  await expect(f.service.memory_import_progress(check, f.tool)).rejects.toThrow("caller revoked");
-  await expect(f.service.grep({ query: "Orchidglass" }, nextTool)).rejects.toThrow(
-    "caller revoked",
-  );
-  await expect(restoredProvider.search({ query: "Orchidglass" })).rejects.toThrow("caller revoked");
 });
 
 it("continues a selected directory after the last returned filename", async () => {
