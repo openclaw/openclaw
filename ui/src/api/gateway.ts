@@ -45,6 +45,7 @@ import {
   type GatewayHelloOk,
 } from "./gateway-connect-plan.ts";
 import { resolveMaxInboundSilenceMs } from "./gateway-heartbeat-policy.ts";
+import { traceGatewayRequest } from "./gateway-request-trace.ts";
 import { requestTalkCatalog } from "./gateway-talk-catalog.ts";
 export type { EventFrame as GatewayEventFrame } from "@openclaw/gateway-client/browser";
 export { GatewayRequestError, resolveGatewayErrorDetailCode };
@@ -253,6 +254,7 @@ export class GatewayBrowserClient {
         }
         this.opts.onRequestTiming?.(timing);
       },
+      traceRequest: traceGatewayRequest,
       onTiming: ({ phase }) => {
         if (phase === "request-sent") {
           this.connectDispatch.resolve(true);

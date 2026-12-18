@@ -18,7 +18,7 @@ function safeProfile(bin: string) {
 function readGeneratedDocBlock(name: string): string {
   const startMarker = `[//]: # "SAFE_BIN_${name}:START"`;
   const endMarker = `[//]: # "SAFE_BIN_${name}:END"`;
-  const docs = fs.readFileSync(path.resolve("docs/tools/exec-approvals-advanced.md"), "utf8");
+  const docs = fs.readFileSync(path.resolve("docs/tools/exec-approvals.md"), "utf8");
   const start = docs.indexOf(startMarker);
   const end = docs.indexOf(endMarker);
   expect(start).toBeGreaterThanOrEqual(0);
