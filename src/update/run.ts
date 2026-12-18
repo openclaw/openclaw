@@ -315,7 +315,7 @@ export async function prepareUpdate(params: {
           return await fail("missing-tool", refusal.message, refusal.detail);
         }
       }
-      const releases = path.join(prefix, "releases") + path.sep;
+      const releases = path.join(await fs.realpath(prefix), "releases") + path.sep;
       const globalPackage = targetKind === "package" && !runningRoot.startsWith(releases);
       const firstSwitch = params.firstDevSwitch;
       if (firstSwitch) {

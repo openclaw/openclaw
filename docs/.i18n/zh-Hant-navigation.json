@@ -23,12 +23,7 @@
         },
         {
           "group": "初次使用",
-          "pages": [
-            "zh-TW/start/getting-started",
-            "zh-TW/start/onboarding-overview",
-            "zh-TW/start/wizard",
-            "zh-TW/start/onboarding"
-          ]
+          "pages": ["zh-TW/start/getting-started", "zh-TW/start/onboarding"]
         },
         {
           "group": "設定指南與參考",
@@ -1409,7 +1404,6 @@
                 "zh-TW/web/control-ui/chat",
                 "zh-TW/web/control-ui/panels",
                 "zh-TW/web/control-ui/settings",
-                "zh-TW/web/control-ui/feature-reference",
                 "zh-TW/web/control-ui/offline-and-reconnect",
                 "zh-TW/web/control-ui/security-model",
                 "zh-TW/web/control-ui/development"

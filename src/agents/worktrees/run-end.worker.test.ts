@@ -10,6 +10,7 @@ import { formatErrorMessageWithCode } from "../../infra/errors.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import { SQLITE_WORKER_MAX_MESSAGE_BYTES } from "../../infra/sqlite-worker-contract.js";
 import * as admissions from "../../infra/sqlite-worker-operation-admission.js";
+import { holdForeignWriter } from "../../infra/sqlite-worker-shared-state-admission.test-support.js";
 import { getWorkerMessageMetrics } from "../../infra/worker-message-metrics.js";
 import { removeSessionWorktree } from "../../sessions/session-worktree-lifecycle.js";
 import { withExistingOpenClawStateSchema } from "../../state/openclaw-state-db-schema-policy.js";
@@ -173,6 +174,29 @@ async function fixture() {
     rows: (query: string) => database.db.prepare(query).all(),
   };
 }
+
+it("rechecks admission before retrying a busy run lease and commits once", async () => {
+  const { context, lease, rows } = await fixture();
+  const blocker = holdForeignWriter(context);
+  const stages: string[] = [];
+  const admission = interceptAdmission((request, admit) => {
+    stages.push(request.stage);
+    if (stages.length === 2 && request.stage === "transaction") {
+      blocker.release();
+    }
+    admit();
+  });
+  try {
+    await lease("after-contention");
+  } finally {
+    admission.mockRestore();
+    blocker.close();
+  }
+  expect(stages).toEqual(["transaction", "transaction", "commit"]);
+  expect(rows("SELECT lease_key FROM state_leases WHERE scope = 'worktree-run:synthetic'")).toEqual(
+    [{ lease_key: "after-contention" }],
+  );
+});
 
 it.each(["workspace", "state"] as const)(
   "refuses retargeted %s aliases in the registry worker without main-thread filesystem checks",
