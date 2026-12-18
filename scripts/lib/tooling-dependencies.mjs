@@ -12,7 +12,7 @@ import {
 import module, { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { resolveConfiguredModulesDir } from "./tsx-cli-shim.mjs";
+import { resolveConfiguredModulesDir } from "./local-check-runtime.mts";
 
 const sharedPrefix = "shared-pr-tooling-";
 // Present only in installs this resolver published; its mtime records the last use.

@@ -420,10 +420,14 @@ if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo
 
 const fixtureAuthor = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"];
 
-it.skipIf(process.platform === "win32")(
-  "reuses the loose merge result when rebase checks its cached object directory",
-  () =>
-    withHistoryFixture(async ({ root, file, git, reader }) => {
+it.skipIf(process.platform === "win32").each([
+  { operation: "rebase", remoteFile: false },
+  { operation: "merge", remoteFile: false },
+  { operation: "merge", remoteFile: true },
+])(
+  "reuses the loose merge result during $operation (missing upstream file: $remoteFile)",
+  ({ operation, remoteFile }) =>
+    withHistoryFixture(async ({ root, file, git, reader, origin }) => {
       const { linked, invoke, requests } = await reader();
       const initial = git(linked, ["rev-parse", "HEAD"]).trim();
       const target = path.join(linked, file);
@@ -434,20 +438,51 @@ it.skipIf(process.platform === "win32")(
       expect(bucket(topic)).toBe(bucket(topic + tail));
 
       await fs.appendFile(target, tail);
-      git(linked, [...fixtureAuthor, "commit", "-am", "upstream"]);
-      const upstream = git(linked, ["rev-parse", "HEAD"]).trim();
-      git(linked, ["checkout", "--detach", initial]);
+      git(linked, ["add", "--", file]);
+      const missing = remoteFile
+        ? git(origin, ["rev-parse", "HEAD~2:other.txt"]).trim()
+        : undefined;
+      if (missing) {
+        git(linked, ["update-index", "--add", "--cacheinfo", `100644,${missing},remote.txt`]);
+      }
+      // Otherwise write-tree hydrates the promised file before the merge starts.
+      const tree = git(linked, ["write-tree", "--missing-ok"]).trim();
+      const upstream = git(linked, [
+        ...fixtureAuthor,
+        "commit-tree",
+        tree,
+        "-p",
+        initial,
+        "-m",
+        "upstream",
+      ]).trim();
+      git(linked, ["read-tree", "HEAD"]);
       await fs.writeFile(target, topic);
       git(linked, [...fixtureAuthor, "commit", "-am", "topic"]);
 
-      const trace = path.join(root, "rebase.trace");
-      const result = await invoke([...fixtureAuthor, "rebase", upstream], linked, {
+      const topicHead = git(linked, ["rev-parse", "HEAD"]).trim();
+      const trace = path.join(root, operation + ".trace");
+      const args = operation === "merge" ? ["merge", "--no-ff", "--no-commit"] : ["rebase"];
+      const result = await invoke([...fixtureAuthor, ...args, upstream], linked, {
         GIT_TRACE2_EVENT: trace,
       });
       expect(result.code, result.stderr).toBe(0);
-      expect(git(linked, ["rev-parse", "HEAD^"]).trim()).toBe(upstream);
-      expect(git(linked, ["show", "HEAD:" + file])).toBe(topic + tail);
-      expect(await requests()).toEqual([]);
+      if (operation === "merge") {
+        expect(git(linked, ["rev-parse", "HEAD"]).trim()).toBe(topicHead);
+        expect(git(linked, ["rev-parse", "MERGE_HEAD"]).trim()).toBe(upstream);
+        expect(git(linked, ["show", ":" + file])).toBe(topic + tail);
+      } else {
+        expect(git(linked, ["rev-parse", "HEAD^"]).trim()).toBe(upstream);
+        expect(git(linked, ["show", "HEAD:" + file])).toBe(topic + tail);
+      }
+      expect(await fs.readFile(target, "utf8")).toBe(topic + tail);
+      expect(await requests()).toEqual(missing ? [missing] : []);
+      if (missing) {
+        expect(git(linked, ["rev-parse", ":remote.txt"]).trim()).toBe(missing);
+        expect(await fs.readFile(path.join(linked, "remote.txt"), "utf8")).toBe(
+          git(origin, ["show", "HEAD~2:other.txt"]),
+        );
+      }
       const events = await fs.readFile(trace, "utf8");
       expect(events.includes("--exclude-promisor-objects")).toBe(false);
     }),

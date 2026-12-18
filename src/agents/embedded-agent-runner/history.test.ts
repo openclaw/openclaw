@@ -208,7 +208,6 @@ it("account-scoped limits change the retained transcript without affecting other
     ).filter((message) => message.role === "user").length;
   const accountTurns = retained("work-team");
   const rootTurns = retained("other-account");
-  expect(accountTurns).toBeLessThan(40);
   expect(accountTurns).toBeLessThanOrEqual(3);
   expect(rootTurns).toBeGreaterThan(accountTurns);
   expect(rootTurns).toBeLessThanOrEqual(30);
