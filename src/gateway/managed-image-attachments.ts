@@ -633,12 +633,12 @@ async function readManagedOutgoingAttachmentIndex(
         mode: "probe-active-ids",
         messageIds: requestedIds,
       });
-      scheduled.assertCurrent();
       collect(candidates.messages);
       if ([...scheduled.records.keys()].every((ref) => index.has(ref))) {
         return index;
       }
       // A partial match can never authorize deletion. Check the usual source pages again.
+      scheduled.assertCurrent();
       index.clear();
     }
     for (let start = 0; start < requestedIds.length; start += SOURCE_PAGE_MAX_MESSAGES) {
