@@ -10,8 +10,12 @@ import { setupTelegramTopicCacheForTest } from "./runtime-state.test-support.js"
 import { getTelegramRuntime } from "./runtime.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import {
+  forgetTelegramTopic,
   getTopicMetadata,
+  observeTelegramTopicForDeletion,
+  readTelegramSessionTopic,
   readTelegramTopicSnapshot,
+  recordTopicCreation,
   resolveTelegramAccountTopicCacheScope,
   resolveTelegramTopicNameCacheScope,
   updateTopicMetadata,
@@ -141,6 +145,58 @@ describe("topic-name-cache", () => {
       open.mockRestore();
     }
   });
+
+  it.each(["forum", "dm"] as const)(
+    "keeps %s topic owners independent across root changes, restart and deletion replay",
+    async (kind) => {
+      const forum = kind === "forum";
+      const chat = forum ? "-100123" : "456";
+      const owner = (apiRoot: string, botUserId: number) =>
+        resolveTelegramTopicNameCacheScope({
+          cfg: { channels: { telegram: { apiRoot } } },
+          ownerAgentId: "main",
+          accountId: "work",
+          botUserId,
+        });
+      const first = owner("https://api.telegram.org", 123456);
+      const other = owner("https://example.org/test", 123456);
+      const rotated = owner("https://api.telegram.org/", 654321);
+      await recordTopicCreation(chat, 77, { name: "First", creatorUserId: 7 }, first, "outbound");
+      await recordTopicCreation(chat, 77, { name: "Other", creatorUserId: 8 }, other, "outbound");
+      if (!forum) {
+        await recordTopicCreation(
+          chat,
+          77,
+          { name: "Rotated", creatorUserId: 9 },
+          rotated,
+          "outbound",
+        );
+      }
+      const read = async (scope: typeof first, name: string, creatorUserId: number) => {
+        const details = { name, observedAt: expect.any(Number) };
+        expect(await readTelegramSessionTopic(chat, 77, scope, kind)).toMatchObject(details);
+        expect((await readTelegramTopicSnapshot(chat, scope, kind)).get(77)).toMatchObject(details);
+        expect(await getTopicMetadata(chat, 77, scope)).toMatchObject({
+          ...details,
+          creatorUserId,
+        });
+      };
+      await read(first, "First", 7);
+      await read(rotated, forum ? "First" : "Rotated", forum ? 7 : 9);
+      resetTelegramTopicNameCacheForTest();
+      await read(other, "Other", 8);
+      const captured = await observeTelegramTopicForDeletion(chat, 77, other);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await forgetTelegramTopic(chat, 77, captured, other.topicEndpoint, other.botUserId);
+        resetTelegramTopicNameCacheForTest();
+        expect(await readTelegramSessionTopic(chat, 77, other, kind)).toBeUndefined();
+        expect((await readTelegramTopicSnapshot(chat, other, kind)).has(77)).toBe(false);
+        expect(await getTopicMetadata(chat, 77, other)).toBeUndefined();
+        await read(first, "First", 7);
+        await read(rotated, forum ? "First" : "Rotated", forum ? 7 : 9);
+      }
+    },
+  );
 
   it("isolates a failed private observation from the previous bot and retries cleanly", async () => {
     const original = resolveTelegramTopicNameCacheScope({

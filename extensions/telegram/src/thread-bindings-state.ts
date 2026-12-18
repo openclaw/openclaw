@@ -6,8 +6,7 @@ import { mergeTelegramAccountConfig } from "./account-config.js";
 import { telegramApiEndpointId } from "./api-root.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 import { persistBindingMutation } from "./thread-bindings-persistence.js";
-import { resolveBindingKey } from "./thread-bindings-session.js";
-import { sanitizeStoredBinding } from "./thread-bindings-store.js";
+import { resolveStoredBindingKey, sanitizeStoredBinding } from "./thread-bindings-store.js";
 import type {
   TelegramThreadBindingManager,
   TelegramThreadBindingRecord,
@@ -107,9 +106,13 @@ export function finishBindingMutationScope(manager: TelegramThreadBindingManager
   getThreadBindingsState().pendingMutations.delete(manager);
 }
 
-export function pendingBindingValue(manager: TelegramThreadBindingManager, conversationId: string) {
-  return getThreadBindingsState().pendingMutations.get(manager)?.get(conversationId)
-    ?.preparedValueJson;
+export function pendingBindingValue(
+  manager: TelegramThreadBindingManager,
+  binding: TelegramThreadBindingRecord,
+) {
+  return getThreadBindingsState()
+    .pendingMutations.get(manager)
+    ?.get(resolveStoredBindingKey(binding))?.preparedValueJson;
 }
 
 export function* configuredBindingPeersForAccount(cfg: OpenClawConfig, accountId: string) {
@@ -155,34 +158,43 @@ export function listBindingsForAccount(
 ): TelegramThreadBindingRecord[] {
   let owner = initialOwner;
   let endpoint: string | undefined;
-  return [...getThreadBindingsState().bindingsByAccountConversation.values()].filter((entry) => {
-    if (entry.accountId !== accountId) {
-      return false;
-    }
-    if (!cfg) {
-      return true;
-    }
+  const rows = [...getThreadBindingsState().bindingsByAccountConversation.values()].filter(
+    (entry) => entry.accountId === accountId,
+  );
+  if (!cfg) {
+    return rows;
+  }
+  const active = new Map<string, TelegramThreadBindingRecord>();
+  for (const entry of rows) {
     if (entry.botUserId !== undefined) {
       owner ??= { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") };
     }
     if (entry.topicEndpoint !== undefined) {
       endpoint ??= telegramApiEndpointId(mergeTelegramAccountConfig(cfg, accountId).apiRoot);
     }
-    return selectActiveTelegramBinding(cfg, entry, owner, endpoint) !== undefined;
-  });
+    // An exact route wins over an older unscoped record regardless of SQLite row order.
+    if (
+      (entry.topicEndpoint || !active.has(entry.conversationId)) &&
+      selectActiveTelegramBinding(cfg, entry, owner, endpoint)
+    ) {
+      active.set(entry.conversationId, entry);
+    }
+  }
+  return [...active.values()];
 }
 
 export function captureBindingMutation(
   manager: TelegramThreadBindingManager,
   runtime: TelegramRuntime,
-  conversationId: string,
+  identity: TelegramThreadBindingRecord,
 ) {
   const state = getThreadBindingsState();
-  const key = resolveBindingKey({ accountId: manager.accountId, conversationId });
+  const { conversationId } = identity;
+  const key = resolveStoredBindingKey(identity);
   const previous = state.bindingsByAccountConversation.get(key);
   const pending = state.pendingMutations.get(manager) ?? new Map<string, PendingBindingMutation>();
   const receipt: PendingBindingMutation = {};
-  pending.set(conversationId, receipt);
+  pending.set(key, receipt);
   state.pendingMutations.set(manager, pending);
   const isCurrent = () =>
     state.managersByAccountId.get(manager.accountId) === manager &&
@@ -216,7 +228,7 @@ export function captureBindingMutation(
           state.bindingsByAccountConversation.delete(key);
         }
       } finally {
-        pending.delete(conversationId);
+        pending.delete(key);
       }
     },
     async commit(

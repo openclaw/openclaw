@@ -395,7 +395,7 @@ export async function deleteForumTopicTelegram(
     retireTelegramForumBindings(key);
   }
   try {
-    await forgetTelegramTopic(chatId, threadId, cleanup.cache, endpoint);
+    await forgetTelegramTopic(chatId, threadId, cleanup.cache, endpoint, userId);
   } catch {
     warnings.push("The cached topic name could not be cleared. Check local storage.");
   }

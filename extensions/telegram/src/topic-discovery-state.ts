@@ -6,9 +6,11 @@ import { telegramApiEndpointId } from "./api-root.js";
 import { getTelegramRuntime } from "./runtime.js";
 import { resolveTelegramAccountBotId } from "./token.js";
 
+export type TopicRevisions = { stored: string | null; memory: string | null };
+
 export type TelegramTopicCacheObservation = {
   cacheId: string;
-  privateTopic?: { stored: string | null; memory: string | null };
+  privateTopic?: TopicRevisions & { owned?: TopicRevisions };
 };
 
 export type TelegramTopicCleanup = {
@@ -33,7 +35,11 @@ function validCacheObservation(value: unknown, direct: boolean) {
   }
   const revision = (v: unknown) => v === null || (typeof v === "string" && v.length > 0);
   const saved = value.privateTopic;
-  return isRecord(saved) && revision(saved.memory) && revision(saved.stored);
+  const revisions = (pair: unknown) =>
+    isRecord(pair) && revision(pair.memory) && revision(pair.stored);
+  return (
+    isRecord(saved) && revisions(saved) && (saved.owned === undefined || revisions(saved.owned))
+  );
 }
 
 function validCleanup(cleanup: unknown, direct: boolean): cleanup is TelegramTopicCleanup {
