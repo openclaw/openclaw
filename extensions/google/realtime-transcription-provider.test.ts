@@ -28,6 +28,7 @@ function createScenario(providerConfig: Record<string, unknown> = { apiKey: "fix
     onPartial: vi.fn(),
     onTranscript: vi.fn(),
     onSpeechStart: vi.fn(),
+    onClose: vi.fn(),
     onError: vi.fn<(error: Error) => void>(),
   };
   provider.createSession({ cfg: {}, providerConfig, ...callbacks });
@@ -165,6 +166,19 @@ it("drains every confirmed utterance when the caller stops mid-sentence", () => 
   expect(onTranscript.mock.calls).toEqual([["Allume la lumière."], ["Merci."]]);
   vi.advanceTimersByTime(2_500);
   expect(transport.closeNow).toHaveBeenCalledOnce();
+});
+
+it("reports unfinished speech before forwarding a normal peer close", () => {
+  vi.useFakeTimers();
+  const { options, transport, receive, onError, onClose } = createScenario();
+  receive({ setupComplete: {} }, activity("ACTIVITY_START"), interim("Wait"));
+  options.onClose?.(transport);
+  options.callbacks.onClose?.();
+  vi.runAllTimers();
+  expect(onError).toHaveBeenCalledOnce();
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(onError).toHaveBeenCalledBefore(onClose);
+  expect(transport.closeNow).not.toHaveBeenCalled();
 });
 
 it("reports a missing second confirmation instead of silently completing", () => {

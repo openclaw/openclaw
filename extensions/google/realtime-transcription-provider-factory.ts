@@ -95,6 +95,17 @@ export function buildGoogleRealtimeTranscriptionProvider({
       let pendingUtterances = 0;
       let finalizeTimer: ReturnType<typeof setTimeout> | undefined;
 
+      const reportUnconfirmedSpeech = () => {
+        if (pendingUtterances > 0) {
+          pendingUtterances = 0;
+          req.onError?.(
+            new Error(
+              "Google did not confirm all speech before closing. Retry the missing segment.",
+            ),
+          );
+        }
+      };
+
       const finish = (transport: RealtimeTranscriptionWebSocketTransport) => {
         clearTimeout(finalizeTimer);
         finalizeTimer = undefined;
@@ -114,6 +125,7 @@ export function buildGoogleRealtimeTranscriptionProvider({
             normalizeOptionalString(event.error.message) ?? "Gemini Live transcription error",
           );
           if (ending || transport.isReady()) {
+            pendingUtterances = 0;
             req.onError?.(error);
             if (ending) {
               finish(transport);
@@ -143,7 +155,17 @@ export function buildGoogleRealtimeTranscriptionProvider({
 
       return createRealtimeTranscriptionWebSocketSession<GoogleLiveTranscriptionEvent>({
         providerId: "google",
-        callbacks: req,
+        callbacks: {
+          ...req,
+          onClose: () => {
+            clearTimeout(finalizeTimer);
+            try {
+              reportUnconfirmedSpeech();
+            } finally {
+              req.onClose?.();
+            }
+          },
+        },
         url: GOOGLE_LIVE_URL,
         headers: async () => {
           if (model !== GOOGLE_REALTIME_TRANSCRIPTION_DEFAULT_MODEL) {
@@ -189,13 +211,7 @@ export function buildGoogleRealtimeTranscriptionProvider({
           transport.sendJson({ realtimeInput: { audioStreamEnd: true } });
           finalizeTimer = setTimeout(() => {
             try {
-              if (pendingUtterances > 0) {
-                req.onError?.(
-                  new Error(
-                    "Google did not confirm all speech before closing. Retry the missing segment.",
-                  ),
-                );
-              }
+              reportUnconfirmedSpeech();
             } finally {
               finish(transport);
             }
