@@ -327,7 +327,10 @@ struct ChatProTab: View {
                 if let viewModel { ChatShareSheet(viewModel: viewModel) }
             }
             .sheet(item: self.$sideChat) { visit in
-                ChatSideChatSheet(visit: visit, assistantName: self.agentDisplayName, options: self.chatTraceDisplayOptions)
+                ChatSideChatSheet(
+                    visit: visit,
+                    assistantName: self.agentDisplayName,
+                    options: self.chatTraceDisplayOptions)
             }
             .onChange(of: self.appModel.operatorAuthorityGeneration) { _, _ in
                 self.sideChat = nil
