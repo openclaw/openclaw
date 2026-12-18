@@ -11,6 +11,7 @@ import {
   WORKBOARD_EXECUTION_STATUSES,
   WORKBOARD_LINK_TYPES,
   WORKBOARD_NOTIFICATION_KINDS,
+  WORKBOARD_OPERATOR_ASK_KINDS,
   WORKBOARD_PROOF_STATUSES,
   WORKBOARD_STATUSES,
   WORKBOARD_WORKER_STATES,
@@ -103,6 +104,7 @@ const automationSchema = sparseObject({
   lastDispatchAt: automationNumberSchema,
   wakeSessionKey: optionalStringSchema,
   ask: optionalStringSchema,
+  askKind: z.enum(WORKBOARD_OPERATOR_ASK_KINDS).optional().catch(undefined),
 })
   .transform((value) => (Object.keys(value).length ? value : undefined))
   .optional()

@@ -3,6 +3,7 @@ import { render } from "@solidjs/web";
 import type { ControlUiAccessory, ControlUiHost } from "openclaw/plugin-sdk/control-ui";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { workboardOperatorAskKind } from "../src/workboard-operator-ask.ts";
 import { icons } from "./components/icons.tsx";
 import { t } from "./i18n/index.ts";
 import { workboardCardBoardId } from "./lib/workboard/board-filter.ts";
@@ -17,8 +18,8 @@ let listSequence = 0;
 
 function tier(card: WorkboardCard): (typeof TIERS)[number] {
   if (card.status === "blocked") {
-    return card.metadata?.automation?.ask ||
-      card.labels.some((label) => label.toLowerCase() === "decision")
+    const ask = workboardOperatorAskKind(card);
+    return ask === "decision" || ask === "input" || (!ask && card.metadata?.automation?.ask)
       ? "decision"
       : "blocked";
   }

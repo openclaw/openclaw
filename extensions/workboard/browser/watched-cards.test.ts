@@ -142,6 +142,21 @@ it("summarizes one watched card, opens it in one click, and expands to its row",
   expect(view.text(".workboard-watched-pin__row-meta")).toBe("Review · main");
 });
 
+it("ranks a blocked card by its stored ask kind", async () => {
+  const blocked = (id: string, updatedAt: number, automation: object) =>
+    watchedCard({ id, title: id, status: "blocked", updatedAt, metadata: { automation } });
+  const view = setup([
+    blocked("plain", base + 3, {}),
+    blocked("external", base + 2, { ask: "Waiting on the vendor", askKind: "external" }),
+    blocked("input", base + 1, { askKind: "input" }),
+  ]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.text(".workboard-watched-pin__meta")).toBe("1 awaiting decision · 2 blocked");
+  view.toggle().click();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(view.rows()).toEqual(["input", "plain", "external"]);
+});
+
 it("orders watched cards by urgency, follows live changes, and remembers expansion", async () => {
   const running = watchedCard({ id: "running", title: "Running", status: "running" });
   const cards = [
