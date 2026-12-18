@@ -143,7 +143,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     agentDir?: string;
     authStore?: AuthProfileStore;
     modelOverride?: string;
-    autoProviderFallback?: CapabilityModelCandidatesParams["autoProviderFallback"];
+    autoProviderFallback?: boolean;
   };
   capability: "image" | "music" | "video";
   listProviders: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
@@ -162,7 +162,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     ...params.request,
     modelConfig: params.request.cfg.agents?.defaults?.mediaModels?.[params.capability],
     parseModelRef: parseGenerationModelRef,
-    requireUniqueProvider: params.capability === "video",
+    capability: params.capability,
     listProviders: params.listProviders,
   });
   if (candidates.length === 0) {
@@ -301,8 +301,8 @@ type CapabilityModelCandidatesParams = {
   parseModelRef: (raw: string | undefined) => ParsedProviderModelRef | null;
   agentDir?: string;
   listProviders?: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
-  autoProviderFallback?: boolean | "when-unconfigured";
-  requireUniqueProvider?: boolean;
+  autoProviderFallback?: boolean;
+  capability?: "image" | "music" | "video";
 };
 
 function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParams): {
@@ -327,7 +327,7 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     }
     return resolveCapabilityModelRefForProviders({
       raw: trimmed,
-      requireUniqueProvider: params.requireUniqueProvider,
+      requireUniqueProvider: params.capability === "video",
       providers: getProviders(),
       parseModelRef: params.parseModelRef,
     });
@@ -357,25 +357,24 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
 
   const primary = resolveAgentModelPrimaryValue(params.modelConfig);
   const fallbacks = resolveAgentModelFallbackValues(params.modelConfig);
-  const resolveNames = params.autoProviderFallback !== false;
+  const video = params.capability === "video";
+  const resolveNames = video || params.autoProviderFallback !== false;
   add(primary, resolveNames);
   for (const fallback of fallbacks) {
     add(fallback, resolveNames);
   }
-  const configuredOnly =
-    params.autoProviderFallback === "when-unconfigured"
-      ? (primary ?? fallbacks.find((entry) => entry.trim().length > 0))
-      : undefined;
-  if (configuredOnly && candidates.length === 0) {
+  const configured = primary ?? fallbacks.find((entry) => entry.trim().length > 0);
+  const allowAuto = params.autoProviderFallback ?? !(video && configured);
+  if (video && !allowAuto && configured && candidates.length === 0) {
     throw new Error(
-      `Unknown configured model: ${configuredOnly}. Use a provider/model reference or a model listed by a provider.`,
+      `Unknown configured model: ${configured}. Use a provider/model reference or a model listed by a provider.`,
     );
   }
   return {
     candidates,
     add,
     fallbackParams:
-      resolveNames && !configuredOnly && params.listProviders
+      allowAuto && params.listProviders
         ? { cfg: params.cfg, agentDir: params.agentDir, listProviders: () => getProviders() }
         : undefined,
   };

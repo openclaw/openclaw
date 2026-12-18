@@ -98,6 +98,15 @@ it("requires a unique saved or requested name even without a configured primary"
   providers.push(rejectingProvider("other", { models: ["shared"] }));
   for (const params of [
     { cfg: videoConfig("shared") },
+    {
+      cfg: videoConfig({ primary: "shared", fallbacks: ["video-plugin/other"] }),
+      autoProviderFallback: false,
+    },
+    {
+      cfg: videoConfig({ primary: "video-plugin/other", fallbacks: ["shared"] }),
+      autoProviderFallback: false,
+    },
+    { cfg: videoConfig("shared"), autoProviderFallback: true },
     { cfg: {}, modelOverride: "shared" },
     { cfg: {}, modelOverride: "shared", autoProviderFallback: false },
     { cfg: {}, modelOverride: "shared", autoProviderFallback: true },
