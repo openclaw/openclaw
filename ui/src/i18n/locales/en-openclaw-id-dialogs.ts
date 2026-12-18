@@ -45,6 +45,7 @@ const enOpenClawIdDialogs = {
     resetDone: "Remote access reset",
     resetEnroll:
       "Set up a device again with your new recovery kit. Then invite members and approve devices and nodes again.",
+    automationRecreate: "Recreate this automation",
     automationWasOn: "Previously on",
     automationWasOff: "Previously off",
     automationsRestore: "Turn all back on",

@@ -20,6 +20,7 @@ export function AutomationResetReview(props: { gateway: ApplicationGateway }) {
   const owner = () => automationRecovery(props.gateway);
   const state = () => projectRecovery(owner()).read();
   const count = () => state().jobs.length;
+  const canRestore = () => state().jobs.some((job) => !job.recreate);
   const restore = () =>
     owner().restore((signal) =>
       showConfirmDialog({
@@ -89,30 +90,34 @@ export function AutomationResetReview(props: { gateway: ApplicationGateway }) {
               count: String(count()),
             })}
           >
-            {t("openclawId.automationsExplain")}
+            <Show when={canRestore()}>{t("openclawId.automationsExplain")}</Show>
             <ul data-test-id="automation-reset-jobs">
               <For each={state().jobs} keyed={(job) => job.id}>
                 {(job) => (
                   <li>
                     <strong>{job().name}</strong> —{" "}
                     {t(
-                      job().wasEnabled
-                        ? "openclawId.automationWasOn"
-                        : "openclawId.automationWasOff",
+                      job().recreate
+                        ? "openclawId.automationRecreate"
+                        : job().wasEnabled
+                          ? "openclawId.automationWasOn"
+                          : "openclawId.automationWasOff",
                     )}
                   </li>
                 )}
               </For>
             </ul>
-            <button
-              type="button"
-              class="btn primary"
-              data-test-id="automation-reset-restore"
-              disabled={state().busy || state().error === "load"}
-              onClick={() => void restore()}
-            >
-              {t("openclawId.automationsRestore")}
-            </button>
+            <Show when={canRestore()}>
+              <button
+                type="button"
+                class="btn primary"
+                data-test-id="automation-reset-restore"
+                disabled={state().busy || state().error === "load"}
+                onClick={() => void restore()}
+              >
+                {t("openclawId.automationsRestore")}
+              </button>
+            </Show>
           </InlineAlert>
         </Show>
       </section>

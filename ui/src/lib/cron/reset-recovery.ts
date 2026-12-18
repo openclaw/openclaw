@@ -9,6 +9,7 @@ type SuspendedAutomation = {
   revision: string;
   name: string;
   wasEnabled: boolean;
+  recreate?: true;
 };
 
 type Reauthorization = {
@@ -147,14 +148,14 @@ function createRecovery(gateway: ApplicationGateway) {
       publish({ ...state, result: undefined });
     },
     async restore(confirm: (signal: AbortSignal) => Promise<boolean>) {
-      const { jobs } = state;
+      const jobs = state.jobs.filter((job) => !job.recreate);
       if (!client || !jobs.length || state.busy || state.error === "load" || !current(generation)) {
         return;
       }
       const request = ++generation;
       const controller = new AbortController();
       confirmation = controller;
-      publish({ jobs, busy: true });
+      publish({ jobs: state.jobs, busy: true });
       try {
         if (!(await confirm(controller.signal)) || !current(request)) {
           return;
@@ -166,7 +167,7 @@ function createRecovery(gateway: ApplicationGateway) {
           const names = new Map(jobs.map(({ id, name }) => [id, name]));
           const enabled = restored.filter((job) => job.enabled).length;
           publish({
-            jobs: [],
+            jobs: state.jobs.filter((job) => job.recreate),
             busy: true,
             result: {
               enabled,

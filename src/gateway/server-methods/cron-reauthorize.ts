@@ -2,7 +2,10 @@ import { z } from "zod";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
-import { suspendedCronProfile } from "../../cron/service/openclaw-id-impact.js";
+import {
+  requiresCronRecreation,
+  suspendedCronProfile,
+} from "../../cron/service/openclaw-id-impact.js";
 import type {
   CronReauthorization,
   CronReauthorizationResult,
@@ -73,6 +76,7 @@ export const cronListSuspendedHandler: GatewayRequestHandler = async (request) =
             revision: resolveCronJobConfigRevision(job),
             name: job.displayName || job.name,
             wasEnabled: job.openClawIdSuspension.wasEnabled,
+            ...(requiresCronRecreation(job) ? { recreate: true } : {}),
           },
         ]
       : [],

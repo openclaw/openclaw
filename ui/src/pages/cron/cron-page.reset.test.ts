@@ -101,6 +101,38 @@ it("shares the owner review with attention, confirms the exact revisions and rep
   }
 });
 
+it("keeps sandbox streams out of bulk restore and asks the owner to recreate them", async () => {
+  const sandbox = {
+    id: "stream",
+    name: "Build monitor",
+    revision: "rev4",
+    wasEnabled: true,
+    recreate: true,
+  };
+  let remaining = [jobs[0]!, sandbox];
+  const request = cronRpc({
+    "cron.listSuspended": () => ({ jobs: remaining }),
+    "cron.reauthorize": () => {
+      remaining = [sandbox];
+      return { restored: [{ id: "one", enabled: true }], skipped: [] };
+    },
+  });
+  const { page } = mountCronPage(request);
+  await shown(review);
+  expect(page.querySelector(review)?.textContent).toContain(
+    "Build monitor — Recreate this automation",
+  );
+  expect(page.querySelector(`${review} a`)).toBeNull();
+  click(restore);
+  await shown(confirm);
+  click(confirm);
+  await waitForSolid(() => expect(page.querySelector(restore)).toBeNull());
+  expect(request.mock.calls.filter(([method]) => method === "cron.reauthorize")).toEqual([
+    ["cron.reauthorize", { jobs: [{ id: "one", revision: "rev1" }] }],
+  ]);
+  expect(page.querySelector(review)?.textContent).toBe("Build monitor — Recreate this automation");
+});
+
 it("retires the review and its pending confirmation on access loss", async () => {
   const request = cronRpc({ "cron.listSuspended": () => ({ jobs }) });
   const { gateway, page } = mountCronPage(request);
