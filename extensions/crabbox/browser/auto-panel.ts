@@ -15,11 +15,6 @@ export type ToolActivity = Conversation & {
   state: "running" | "finished" | "failed";
 };
 type Activity = ToolActivity & { call: string; run: string };
-type PlacementLookup = {
-  run: string;
-  generation: Generation;
-  response: Promise<unknown>;
-};
 type Generation = Pick<Conversation, "sessionId" | "lifecycleRevision">;
 function sameGeneration(a: Generation, b: Generation) {
   return (
@@ -61,9 +56,9 @@ export function watchCrabboxCalls(
 ) {
   const handled = new Map<string, Generation>();
   const presentations = new Map<string, Set<Generation>>();
-  const candidates = new Map<Activity, PlacementLookup>();
+  const candidates = new Map<Activity, Promise<unknown>>();
   let accepted: Activity | undefined;
-  let resolution: PlacementLookup | undefined;
+  let inactive: { run: string; generation: Generation } | undefined;
   function wasHandled(run: string, generation: Generation) {
     const previous = handled.get(run);
     return previous !== undefined && sameGeneration(previous, generation);
@@ -93,6 +88,25 @@ export function watchCrabboxCalls(
         presentations.delete(oldest.value);
       }
     }
+  }
+  function focusDecision(run: string, known: Generation) {
+    const claims = presentations.get(run);
+    if (!claims) {
+      return "clear";
+    }
+    for (const claim of claims) {
+      if (matchesKnown(claim, known)) {
+        return "preserve";
+      }
+      if (!sameGeneration(claim, known)) {
+        claims.delete(claim);
+      }
+    }
+    if (claims.size > 0) {
+      return "pending";
+    }
+    presentations.delete(run);
+    return "clear";
   }
   function preserveFocus(run: string, generation: Generation) {
     remember(run, generation);
@@ -220,43 +234,47 @@ export function watchCrabboxCalls(
       state: "running",
     };
     const explicit = names.has(name);
-    const claims = [...(presentations.get(run) ?? [])];
-    if (claims.some((claim) => matchesKnown(claim, roster))) {
+    const focus = focusDecision(run, roster);
+    if (focus === "preserve") {
       preserveFocus(run, roster);
       return;
     }
-    const pending = claims.some((claim) => sameGeneration(claim, roster));
-    if ((active(placement) || explicit) && !verifyIdentity && !pending) {
+    if ((active(placement) || explicit) && !verifyIdentity && focus === "clear") {
       show(item);
       return;
     }
-    if ((placement && !active(placement) && !explicit) || !lookup || wasHandled(run, generation)) {
+    if (
+      !lookup ||
+      (!explicit &&
+        !active(placement) &&
+        (placement ||
+          wasHandled(run, generation) ||
+          (inactive?.run === run &&
+            sameGeneration(inactive.generation, generation) &&
+            focus === "clear" &&
+            !verifyIdentity)))
+    ) {
       return;
     }
-    let check =
+    const response =
       [...candidates].find(
         ([other]) => other.run === run && sameGeneration(other, generation),
-      )?.[1] ?? resolution;
-    if (check?.run !== run || !sameGeneration(check.generation, generation)) {
-      check = { run, generation, response: lookup(sessionKey) };
-      resolution = check;
-    }
-    candidates.set(item, check);
+      )?.[1] ?? lookup(sessionKey);
+    candidates.set(item, response);
     if (candidates.size > trackingLimit) {
       const oldest = candidates.keys().next();
       if (!oldest.done) {
         candidates.delete(oldest.value);
       }
     }
-    const { response } = check;
-    void response
-      .then((value) => {
+    async function settle(request: Promise<unknown>) {
+      try {
+        const value = await request;
         if (!candidates.has(item) || !record(value) || !record(value.session)) {
           return;
         }
         const view = current();
         const resolved = value.session;
-        const matches = (scope: Generation) => matchesKnown(scope, resolved);
         if (
           view.sessionKey !== sessionKey ||
           view.agentId !== agentId ||
@@ -264,33 +282,31 @@ export function watchCrabboxCalls(
           !view.visible ||
           (resolved.key !== undefined && resolved.key !== sessionKey) ||
           (resolved.agentId !== undefined && resolved.agentId !== agentId) ||
-          !matches(view) ||
-          !matches(item)
+          !matchesKnown(view, resolved) ||
+          !matchesKnown(item, resolved)
         ) {
           return;
         }
-        if (explicit || active(view.placement ?? resolved.placement)) {
-          if (
-            typeof resolved.sessionId === "string" &&
-            typeof resolved.lifecycleRevision === "string"
-          ) {
-            item.sessionId = resolved.sessionId;
-            item.lifecycleRevision = resolved.lifecycleRevision;
-          }
-          if ([...(presentations.get(run) ?? [])].some(matches)) {
-            preserveFocus(run, item);
-            return;
-          }
+        if (!explicit && !active(view.placement ?? resolved.placement)) {
+          inactive = { run, generation };
+          return;
+        }
+        if (typeof resolved.sessionId === "string") {
+          item.sessionId = resolved.sessionId;
+        }
+        if (typeof resolved.lifecycleRevision === "string") {
+          item.lifecycleRevision = resolved.lifecycleRevision;
+        }
+        const decision = focusDecision(run, item);
+        if (decision === "preserve") {
+          preserveFocus(run, item);
+        } else if (decision === "clear") {
           show(item);
         }
-      })
-      .catch(() => {
-        if (resolution === check) {
-          resolution = undefined;
-        }
-      })
-      .finally(() => {
+      } finally {
         candidates.delete(item);
-      });
+      }
+    }
+    void settle(response).catch(() => {});
   };
 }

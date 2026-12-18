@@ -449,6 +449,63 @@ describe("automatic Crabbox panel", () => {
       }
     },
   );
+  it("rechecks unresolved focus after an inactive lookup settles while off roster", async () => {
+    const { current, open, tool } = setup();
+    const first = Promise.withResolvers<unknown>();
+    const read = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({
+        session: {
+          sessionId: "current",
+          lifecycleRevision: "active",
+          placement: { providerId: "crabbox", state: "active" },
+        },
+      });
+    const notify = vi.fn();
+    const receive = watchCrabboxCalls(() => current, open, notify, read);
+    receive(tool("exec", "worker"));
+    receive({ ...tool("crabbox", "desktop", { presentation: "desktop" }), sessionId: "current" });
+    first.resolve({
+      session: {
+        sessionId: "retired",
+        lifecycleRevision: "old",
+        placement: { providerId: "other", state: "idle" },
+      },
+    });
+    await first.promise;
+    receive(tool("crabbox_run", "worker"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(open).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  });
+  it("reports the next explicit call and completion after rejecting an old presentation", async () => {
+    const { current, open, tool } = setup();
+    const read = vi.fn(async () => ({
+      session: {
+        sessionId: "current",
+        lifecycleRevision: "active",
+        placement: { providerId: "crabbox", state: "active" },
+      },
+    }));
+    const notify = vi.fn();
+    const receive = watchCrabboxCalls(() => current, open, notify, read);
+    receive(tool("exec", "worker"));
+    receive({ ...tool("crabbox", "desktop", { presentation: "desktop" }), sessionId: "retired" });
+    await Promise.resolve();
+    await Promise.resolve();
+    const next = tool("crabbox_run", "worker");
+    receive(next);
+    receive({ ...next, data: { ...next.data, phase: "result" } });
+    expect(notify.mock.calls.map(([item]) => [item.name, item.state])).toEqual([
+      ["exec", "running"],
+      ["crabbox_run", "running"],
+      ["crabbox_run", "finished"],
+    ]);
+    expect(open).toHaveBeenCalledTimes(1);
+  });
   it("does not steal focus from desktop or portal presentation", () => {
     const { current, receive, open, tool } = setup();
     current.placement = { providerId: "crabbox", state: "active" };
