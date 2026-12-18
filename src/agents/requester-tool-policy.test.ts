@@ -13,6 +13,11 @@ import { resolvePluginHarnessToolPolicies } from "./harness/execution-environmen
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
 import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
+import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
+import {
+  attachToolAllowlistIntersection,
+  attachToolExecutionAllowlist,
+} from "./tool-policy-shared.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
 describe("resolveRequesterToolPolicies", () => {
@@ -435,6 +440,56 @@ describe("resolveRequesterToolPolicies", () => {
     expect(capped.groupPolicy).toEqual({ deny: ["exec"] });
     expect(capped.senderPolicy).toEqual(today.senderPolicy);
     expect(cappedGroup.groupPolicy).toEqual({ deny: ["read", "exec"] });
+  });
+
+  it("treats an empty allowlist as no limit when a requesting group caps a run", async () => {
+    const cfg = config({
+      channels: {
+        telegram: {
+          groups: {
+            "-100500": { tools: { allow: ["read"] } },
+            dev: { tools: { allow: [], deny: ["write"] } },
+          },
+        },
+      },
+    });
+    const capped = await resolvePolicy({
+      config: cfg,
+      sessionKey: "agent:main:telegram:group:dev",
+      messageProvider: "telegram",
+      toolPolicyCeilingOrigin: {
+        sessionKey: "agent:main:telegram:group:-100500",
+        messageProvider: "telegram",
+        chatType: "group",
+        groupId: "-100500",
+      },
+    });
+
+    expect(isToolAllowedByPolicyName("read", capped.groupPolicy)).toBe(true);
+    expect(isToolAllowedByPolicyName("write", capped.groupPolicy)).toBe(false);
+    expect(isToolAllowedByPolicyName("exec", capped.groupPolicy)).toBe(false);
+  });
+
+  it.each([
+    ["execution", attachToolExecutionAllowlist([])],
+    ["intersection", attachToolAllowlistIntersection(["read"], [["read"], []])],
+  ] as const)("preserves an empty %s restriction under a group ceiling", async (_, allow) => {
+    const capped = await resolvePolicy({
+      config: config({
+        channels: { telegram: { groups: { dev: { tools: { allow: ["read"] } } } } },
+      }),
+      sessionKey: "agent:main:voice:15550001111",
+      messageProvider: "voice",
+      conversationPolicy: { allow },
+      toolPolicyCeilingOrigin: {
+        sessionKey: "agent:main:telegram:group:dev",
+        messageProvider: "telegram",
+        chatType: "group",
+        groupId: "dev",
+      },
+    });
+    expect(isToolAllowedByPolicyName("read", capped.groupPolicy)).toBe(false);
+    expect(isToolAllowedByPolicyName("exec", capped.groupPolicy)).toBe(false);
   });
 
   it("does not re-resolve group sender policy for a verified child", async () => {
