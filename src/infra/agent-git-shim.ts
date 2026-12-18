@@ -372,6 +372,9 @@ EOF
         resolve_fetch_path "$@" || return 1
         if is_fetch_bundle "$@"; then
           [ "$remote" != "$bundle_remote" ] || bundle_fetch=1
+          if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -z "$fetch_stdin" ]; then
+            ref_walk=bundle
+          fi
           continue
         fi
         case $remote in -*)
@@ -1231,9 +1234,11 @@ if ! is_probe "$@"; then
     while [ "$tail_count" -gt 0 ]; do
       set -- "$@" "$1"; shift; tail_count=$((tail_count - 1))
     done
-    exec "$git" "$@"
   fi
-  if [ "$ref_walk" = 1 ]; then
+  if [ "$ref_walk" = bundle ]; then
+    ${SHARED_PACK_DEFAULTS}
+    pace_shared_walk "$@"
+  elif [ "$ref_walk" = 1 ]; then
     if [ "$command" = fetch ] || { query_repository blobless "$@" && query_repository shared "$@"; }; then
       pace_shared_walk "$@"
     fi

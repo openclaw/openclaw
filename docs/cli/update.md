@@ -96,6 +96,8 @@ service Node.
 `openclaw update --tag v2026.12.7` on a Git checkout selects that release tag
 (the `v` is optional). A missing tag stops the update. To prepare an exact
 commit without a tracking branch, run `openclaw update --sha <commit> --no-restart`.
+`--sha` cannot be combined with `--channel stable` or `--channel beta`; the
+update and its `--dry-run` stop before any change.
 
 <Note>
 In Nix mode (`OPENCLAW_NIX_MODE=1`), mutating `openclaw update` runs are disabled. Update the Nix source or flake input instead; for nix-openclaw, use the [Quick Start](https://github.com/openclaw/nix-openclaw#quick-start). `openclaw update status` and `openclaw update --dry-run` still work.
