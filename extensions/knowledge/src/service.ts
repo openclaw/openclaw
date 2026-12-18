@@ -518,9 +518,7 @@ export function createKnowledgeService(
                   }
                 }
                 const pendingKey = key(path + ":pending-dates");
-                const prior = path.startsWith("memory/")
-                  ? await progress.lookup(pendingKey)
-                  : undefined;
+                const prior = await progress.lookup(pendingKey);
                 const sourceHash = source?.sha256;
                 const current =
                   typeof prior === "object" &&
@@ -577,10 +575,7 @@ export function createKnowledgeService(
                     );
                   }
                 }
-                if (
-                  pending.length ||
-                  (finishing.operation === "save" && path.startsWith("memory/"))
-                ) {
+                if (pending.length || finishing.operation === "save") {
                   await progress.register(pendingKey, {
                     ...(sourceHash && { sourceHash }),
                     pendingDates: pending,

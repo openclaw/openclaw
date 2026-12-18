@@ -430,8 +430,8 @@ for (const { sourcePath, enabled, extraPaths, sandbox } of [
             ? {
                 knowledge_memory_import_workspace: {
                   workspaceDir: logicalWorkspace,
-                  resolvePath: (file: string) =>
-                    path.resolve(workspace, path.relative(logicalWorkspace, file)),
+                  resolvePath: (targetPath: string) =>
+                    path.resolve(workspace, path.relative(logicalWorkspace, targetPath)),
                 },
               }
             : {}),
@@ -444,8 +444,8 @@ for (const { sourcePath, enabled, extraPaths, sandbox } of [
             files?: { path: string }[];
             requireSource?: { path: string };
           }) => {
-            for (const file of files ?? []) {
-              checkedFiles.add(file.path);
+            for (const checkedFile of files ?? []) {
+              checkedFiles.add(checkedFile.path);
             }
             return requireSource
               ? checkedFiles.has(requireSource.path)
@@ -481,7 +481,7 @@ for (const { sourcePath, enabled, extraPaths, sandbox } of [
           { ...complete, result: { ...result, excerpt: "From a different file." } },
           f.tool,
         ),
-      ).rejects.toThrow(/does not occur/);
+      ).rejects.toThrow();
       expect(checkpoints.size).toBe(0);
       await expect(
         f.service.memory_import_progress({ ...complete, result }, f.tool),

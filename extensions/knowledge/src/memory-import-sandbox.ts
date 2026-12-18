@@ -114,7 +114,7 @@ export function createSandboxMemoryDiscovery(
       if (entries[0]?.kind !== "d") {
         throw Object.assign(new Error(`Not a memory directory: ${directory}`), { code: "ENOTDIR" });
       }
-      return entries.slice(1).map((entry) => ({ name: entry.name, ...metadata(entry) }));
+      return entries.slice(1).map((entry) => Object.assign(metadata(entry), { name: entry.name }));
     },
     async realpaths(filePaths) {
       const canonical: string[] = [];
