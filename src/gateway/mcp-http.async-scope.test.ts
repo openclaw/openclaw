@@ -9,6 +9,7 @@ import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
 } from "../agents/cron-creator-authority-context.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   getGatewayToolCallerIdentity as getToolCaller,
   withGatewayToolCallerIdentity as withToolCaller,
@@ -265,13 +266,11 @@ it("keeps each CLI grant's own ceiling for an admin dispatch after a write-only 
 });
 
 it("joins accepted tool cleanup without closing a replacement listener", async () => {
-  const releaseCleanup = createDeferred();
-  const cleanupStarted = createDeferred();
+  const cleanupGate = createEnteredGate();
   let cleanup: Promise<unknown> | undefined;
   execute.mockImplementationOnce(() => {
     cleanup = trackAsyncWork(async () => {
-      cleanupStarted.resolve();
-      await releaseCleanup.promise;
+      await cleanupGate.hold();
       return trackAsyncWork(() => completed);
     });
     return completed;
@@ -281,19 +280,19 @@ it("joins accepted tool cleanup without closing a replacement listener", async (
   let closing: Promise<void> | undefined;
   try {
     expect(await callTool()).toMatchObject({ result: { isError: false } });
-    await cleanupStarted.promise;
+    await cleanupGate.entered;
     closing = closeMcpLoopbackServer().then(() => {
       closed = true;
     });
     await ensureMcpLoopbackServer();
     expect(await callTool()).toMatchObject({ result: { isError: false } });
     expect(closed).toBe(false);
-    releaseCleanup.resolve();
+    cleanupGate.release();
     await closing;
     await expect(cleanup).resolves.toEqual(completed);
     expect(await callTool()).toMatchObject({ result: { isError: false } });
   } finally {
-    releaseCleanup.resolve();
+    cleanupGate.release();
     await cleanup;
     await closing;
   }
@@ -361,15 +360,13 @@ describe("MCP HTTP keepalive", () => {
   it.each(["success", "serialization-error", "notification"])(
     "keeps pending calls alive without writing notification bodies: %s",
     async (outcome) => {
-      const entered = createDeferred();
-      const release = createDeferred();
+      const enteredGate = createEnteredGate();
       const block = {
         ...heartbeatResult.content[0],
         ...(outcome === "serialization-error" ? { _meta: { invalid: 1n } } : {}),
       };
       execute.mockImplementation(async () => {
-        entered.resolve();
-        await release.promise;
+        await enteredGate.hold();
         return { content: [block] };
       });
       const serverTimers = vi.getTimerCount();
@@ -377,11 +374,11 @@ describe("MCP HTTP keepalive", () => {
       const responsePromise = send("POST", outcome === "notification" ? notification : toolCall);
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       try {
-        await within(entered.promise);
+        await within(enteredGate.entered);
         if (outcome === "notification") {
           expect(vi.getTimerCount()).toBe(serverTimers);
           await vi.advanceTimersByTimeAsync(60_000);
-          release.resolve();
+          enteredGate.release();
           const response = await within(responsePromise);
           expect(response.status).toBe(202);
           expect(response.headers.get("connection")).toBe("close");
@@ -400,7 +397,7 @@ describe("MCP HTTP keepalive", () => {
         await vi.advanceTimersByTimeAsync(30_000);
         body += await readText(reader);
         expect(body.trim()).toBe("");
-        release.resolve();
+        enteredGate.release();
         const activeReader = reader;
         body += await drain(() => within(activeReader.read()));
         expect(JSON.parse(body)).toEqual({
@@ -413,7 +410,7 @@ describe("MCP HTTP keepalive", () => {
         expect(execute).toHaveBeenCalledOnce();
         expect(vi.getTimerCount()).toBe(serverTimers);
       } finally {
-        release.resolve();
+        enteredGate.release();
         if (reader) {
           await reader.cancel();
         } else if (outcome !== "notification") {
