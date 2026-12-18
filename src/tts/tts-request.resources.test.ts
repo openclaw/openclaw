@@ -3,6 +3,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
+import { createTtsTool } from "../agents/tools/tts-tool.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -25,6 +26,7 @@ import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-reque
 import { createPluginRuntime } from "../plugins/runtime/index.js";
 import { retainCommandProcessCleanup } from "../process/exec-spawn.js";
 import { runExec } from "../process/exec.js";
+import { waitForGatewayRootWorkIdle } from "../process/gateway-work-admission.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -418,16 +420,20 @@ describe.each([
   );
   it.each(
     surface === "buffered speech"
-      ? ["async", "process", "abort", "helper", "abort-helper"]
+      ? ["async", "process", "abort", "helper", "abort-helper", "tool-process"]
       : ["async"],
   )("joins %s cleanup before closing SQLite", async (owner) => {
     const fixture = createFixture();
     const controller = new AbortController();
     const reason = new Error("speech stopped with cleanup pending");
     const cancelled = owner === "process" || owner === "abort" || owner === "abort-helper";
+    const trackedOwner = owner === "tool-process" ? "process" : owner;
     fixture.state.callbacks.trackTail =
-      owner === "process" || owner === "abort" || owner === "helper" || owner === "abort-helper"
-        ? owner
+      trackedOwner === "process" ||
+      trackedOwner === "abort" ||
+      trackedOwner === "helper" ||
+      trackedOwner === "abort-helper"
+        ? trackedOwner
         : true;
     fixture.state.prepareResume.resolve();
     if (!cancelled) {
@@ -435,8 +441,10 @@ describe.each([
     }
     await withFixtures([fixture], async () => {
       let settled = false;
-      const pending = settle(
-        fixture.run(owner === "async" ? {} : { signal: controller.signal }),
+      const pending = settle<unknown>(
+        owner === "tool-process"
+          ? createTtsTool({ config: fixture.cfg }).execute("speech", { text: "native speech" })
+          : fixture.run(owner === "async" ? {} : { signal: controller.signal }),
       ).then((result) => {
         settled = true;
         return result;
@@ -457,7 +465,11 @@ describe.each([
           expect(result.error).toBe(reason);
         } else {
           expect(result.error).toBeUndefined();
-          expect(result.value?.success).toBe(true);
+          expect(result.value).toMatchObject(
+            owner === "tool-process"
+              ? { details: { audioPath: expect.any(String) } }
+              : { success: true },
+          );
         }
         if (owner === "helper" || owner === "abort-helper") {
           expect(fixture.state.cleanupOutput).toBe("cleanup complete");
@@ -471,6 +483,9 @@ describe.each([
         fixture.resume();
         await pending;
         await Promise.all(fixture.state.tails);
+        if (owner === "tool-process") {
+          await waitForGatewayRootWorkIdle({});
+        }
       }
     });
   });
