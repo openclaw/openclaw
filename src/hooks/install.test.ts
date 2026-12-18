@@ -73,6 +73,14 @@ function expectFailure(result: Awaited<ReturnType<InstallHooksFromPath>>, snippe
   expect(result.error).toContain(snippet);
 }
 
+it("refuses a staging parent inside the hook source before creating it", async () => {
+  const { pkgDir } = makePackage();
+  const hooksDir = path.join(pkgDir, "state", "hooks");
+  const result = await installHooksFromPath({ path: pkgDir, hooksDir, mode: "update" });
+  expectFailure(result, "where the install is staged");
+  expect(fs.existsSync(path.join(pkgDir, "state"))).toBe(false);
+});
+
 function pathFixture(pkgDir = makeTempDir()) {
   const hooksDir = path.join(makeTempDir(), "hooks");
   return {

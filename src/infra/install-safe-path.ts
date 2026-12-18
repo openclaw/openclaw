@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolvePathViaExistingAncestorSync } from "./boundary-path.js";
+import { isPathInside } from "./path-guards.js";
 
 export {
   assertCanonicalPathWithinBase,
@@ -7,6 +9,23 @@ export {
   safeDirName,
   safePathSegmentHashed,
 } from "@openclaw/fs-safe/advanced";
+
+// Both target discovery and the transaction can create the staging parent.
+export function describeInstallStagingOverlap(
+  sourceDir: string | undefined,
+  parent: string,
+): string | undefined {
+  if (
+    sourceDir !== undefined &&
+    isPathInside(
+      resolvePathViaExistingAncestorSync(sourceDir),
+      resolvePathViaExistingAncestorSync(parent),
+    )
+  ) {
+    return `source ${sourceDir} contains ${parent}, where the install is staged`;
+  }
+  return undefined;
+}
 
 export function unscopedPackageName(name: string): string {
   const trimmed = name.trim();
