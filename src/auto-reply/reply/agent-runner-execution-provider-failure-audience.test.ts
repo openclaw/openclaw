@@ -711,9 +711,7 @@ describe("ACP agent response audience", () => {
 
   it.each([
     { direct: false, group: true, history: false },
-    { direct: true, group: true, history: true },
-    { direct: true, group: false, history: false },
-    { direct: false, group: false, history: true },
+    { direct: true, group: false, history: true },
   ])("renders resolved unclassified native detail for the group only: %j", async (details) => {
     const secret = "sk-abcdefghijklmnopqrstuvwxyz123456";
     const error = new AcpRuntimeError(
@@ -740,25 +738,6 @@ describe("ACP agent response audience", () => {
     expect(JSON.stringify(terminal)).not.toContain(secret);
   });
 
-  it("keeps earlier answer and tool-warning siblings beside a resolved native failure", async () => {
-    const answer = { text: "Earlier operation finished." };
-    const warning = setReplyPayloadMetadata(
-      { isError: true, text: "⚠️ Tool returned HTTP 503" },
-      { nonTerminalToolErrorWarning: true },
-    );
-    const { terminal } = await returnedNativeFailure(
-      new AcpRuntimeError("ACP_TURN_FAILED", "429 PRIVATE_HOST_DIAGNOSTIC", {
-        agentResponse: { code: -32603, message: "Internal error: Request denied." },
-      }),
-      member,
-      { direct: false, group: true, history: false },
-      [answer, warning],
-    );
-    expect(terminal.text).toContain("Error details: Request denied.");
-    expect(answer.text).toBe("Earlier operation finished.");
-    expect(warning.text).toBe("⚠️ Tool returned HTTP 503");
-  });
-
   async function normalizeFailures(...errors: Error[]): Promise<FailoverError> {
     const run = vi.fn(async (_provider: string, model: string) => {
       const error = errors[Number(model.slice("attempt-".length))];
@@ -767,7 +746,6 @@ describe("ACP agent response audience", () => {
       }
       throw error;
     });
-    const observed: unknown[] = [];
     let failure: unknown;
     try {
       await runWithModelFallback({
@@ -779,21 +757,11 @@ describe("ACP agent response audience", () => {
         manifestPlugins: [],
         skipAuthProfileRuntime: true,
         run,
-        onError: ({ error }) => {
-          observed.push(error);
-        },
       });
     } catch (error) {
       failure = error;
     }
     expect(run).toHaveBeenCalledTimes(errors.length);
-    expect(observed).toHaveLength(errors.length);
-    observed.forEach((error, index) => {
-      expect(error).toMatchObject({
-        name: "FailoverError",
-        rawError: errors[index]?.message,
-      });
-    });
     if (!(failure instanceof FailoverError)) {
       throw new Error("Expected the real fallback runner to normalize the failure", {
         cause: failure,
@@ -803,10 +771,6 @@ describe("ACP agent response audience", () => {
     if (!enriched) {
       throw new Error("Expected normalized failure enrichment");
     }
-    expect(enriched).not.toBe(failure);
-    expect(enriched.reason).toBe(failure.reason);
-    expect(enriched.rawError).toBe(failure.rawError);
-    expect(enriched.cause).toBe(failure.cause);
     return enriched;
   }
 

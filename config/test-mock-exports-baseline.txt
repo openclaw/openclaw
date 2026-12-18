@@ -1951,7 +1951,6 @@
 ["src/auto-reply/reply/agent-runner-execution.test-support.ts","../../agents/agent-bundle-mcp-manager-cleanup.js","b7fa6ccd435c860460240f0bf16699ae101118ffb798191ce46370a886446ae9",1]
 ["src/auto-reply/reply/agent-runner-execution.test-support.ts","../../agents/cli-runner.js","d42f1fd367da06da8b4c1a4389fc7016baa6bbf9263092366b8b0ec151dcb6bc",1]
 ["src/auto-reply/reply/agent-runner-execution.test-support.ts","../../agents/embedded-agent.js","3d1cbf52b8560bb73af65ab08e815147f0170deaf62099faf4a8e524202d3695",1]
-["src/auto-reply/reply/agent-runner-execution.test-support.ts","../../agents/model-fallback-attempt.js","69b4ee12bd76eeff3aec2c011f9a00c4c4aa578996097c3a355f9b727f61a540",1]
 ["src/auto-reply/reply/agent-runner-execution.test-support.ts","../../infra/message-tool-run-outcome-store.js","3eff11c166fefd8f1031d747c8847a2efe4011125abf1cba6112a6d14036b308",1]
 ["src/auto-reply/reply/agent-runner-execution.test-support.ts","./current-turn-images.js","f71a6c78170b958ebbca450d6bd9f98d9e56ef15d52806134ec503ac2e0f0277",1]
 ["src/auto-reply/reply/agent-runner-memory.accounting.test.ts","../../agents/embedded-agent-runner/run-entry.js","706c5c98d2a7d97fc8680551fd29fea15ae8399ec36942f7cac598fc27c92319",1]

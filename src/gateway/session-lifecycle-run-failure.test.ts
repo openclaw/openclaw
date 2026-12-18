@@ -161,37 +161,25 @@ async function settleFailureResult(params: {
   fallbackExhausted?: boolean;
 }) {
   const { result, route, config, requested, latest, fallbackExhausted = true } = params;
-  const terminal = buildRunEntryTerminal({
-    result,
-    outcome: resolveRunEntryTerminalOutcome({ result, fallbackExhausted }),
-    behavior:
-      route === "command-rpc"
-        ? { kind: route, hasCommittedSideEffect: () => false }
-        : {
-            kind: route,
-            readDeliveryEvidence: () => ({
-              hasRetryBlockedDelivery: false,
-              hasDirectlySentBlockReply: false,
-              hasBlockReplyPipelineOutput: false,
-            }),
-          },
-    runId,
-    sessionId: target.sessionId,
-    requested,
-  });
   const { h, deliver, persisted } = terminalHarness(runId);
-  const commandEvents: Pick<AgentEventPayload, "stream" | "data">[] = [];
   if (route === "command-rpc") {
-    emitCommandResult(
-      result,
-      runId,
-      (terminalEvent) => {
-        commandEvents.push(terminalEvent);
-        deliver(terminalEvent);
-      },
-      fallbackExhausted,
-    );
+    emitCommandResult(result, runId, deliver, fallbackExhausted);
   } else {
+    const terminal = buildRunEntryTerminal({
+      result,
+      outcome: resolveRunEntryTerminalOutcome({ result, fallbackExhausted }),
+      behavior: {
+        kind: route,
+        readDeliveryEvidence: () => ({
+          hasRetryBlockedDelivery: false,
+          hasDirectlySentBlockReply: false,
+          hasBlockReplyPipelineOutput: false,
+        }),
+      },
+      runId,
+      sessionId: target.sessionId,
+      requested,
+    });
     const backstop = createAgentLifecycleTerminalBackstop({
       runId,
       sessionKey: target.sessionKey,
@@ -228,7 +216,7 @@ async function settleFailureResult(params: {
     expect(settled).toMatchObject({ kind: "completed", terminalRunFailed: true });
   }
   await persisted();
-  return { ...h, commandEvents };
+  return h;
 }
 
 describe("durable pre-reply run failure", () => {
@@ -238,6 +226,8 @@ describe("durable pre-reply run failure", () => {
       message: "Internal error: 404 This model is no longer available to new users.",
       title: "This model was not found.",
       history: false,
+      route: "command-rpc",
+      fallbackExhausted: true,
     },
     {
       reason: "route_unavailable",
@@ -245,110 +235,107 @@ describe("durable pre-reply run failure", () => {
         "Internal error: model requires more system memory (10.2 GiB) than is available (5.1 GiB). models/retired-model https://provider.invalid/retired",
       title: "Model unavailable",
       history: true,
+      route: "command-rpc",
+      fallbackExhausted: false,
     },
-  ])(
+    {
+      reason: "model_not_found",
+      message: "Internal error: 404 This model is no longer available to new users.",
+      title: "This model was not found.",
+      history: false,
+      route: "channel-delivery",
+      fallbackExhausted: true,
+    },
+  ] as const)(
     "keeps a classified native $reason actionable through settlement and history",
-    async ({ reason, message, title, history }) => {
-      for (const { route, fallbackExhausted } of [
-        { route: "command-rpc", fallbackExhausted: false },
-        { route: "command-rpc", fallbackExhausted: true },
-        { route: "channel-delivery", fallbackExhausted: true },
-      ] as const) {
-        await withOpenClawTestState({ scenario: "minimal" }, async () => {
-          const config = {
-            messages: { providerErrorDetails: { direct: !history, group: history, history } },
-          };
-          setRuntimeConfigSnapshot(config);
-          await seed();
-          const requested = { provider: "fixture-native", model: "retired-model" };
-          const failure = new AcpRuntimeError("ACP_TURN_FAILED", "401 PRIVATE_WRAPPER_DIAGNOSTIC", {
-            agentResponse: { message, code: -32603 },
-          });
-          const input = makeTerminalInput({
-            assistant: undefined,
-            runParams: { ...target, runId, config },
-            activeErrorContext: requested,
-            attemptOverrides: {
-              terminal: { kind: "failed", source: "prompt", error: failure },
-              replayMetadata: { hadPotentialSideEffects: false, replaySafe: false },
-            },
-          });
-          const resolved = await resolveEmbeddedRunTerminal(input);
-          assert(resolved.action === "complete");
-          expect(resolved.result.meta.error).toMatchObject({
-            reason,
-            fallbackSafe: false,
-            message: failure.message,
-          });
-          expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
-          const selected = resolved.result.payloads?.find((payload) => payload.isError);
-          assert(selected);
-          const cause = { ...requested, failoverReason: reason };
-          expect(selected.failure).toBeUndefined();
-          expect(getReplyPayloadMetadata(selected)?.providerFailure?.cause).toEqual(cause);
-          expect(normalizeReplyPayloadOutcome(selected)).toMatchObject({
-            kind: "deliver",
-            payload: selected,
-          });
-          const latest = { provider: "fallback-provider", model: "fallback-model" };
-          const result = mergeEmbeddedAgentRunResultForModelFallbackExhaustion({
-            preferredResult: resolved.result,
-            latestResult: {
-              meta: {
-                durationMs: 1,
-                agentMeta: { sessionId: target.sessionId, ...latest },
-                error: { kind: "incomplete_turn", message: "503 PRIVATE_FALLBACK_DIAGNOSTIC" },
-              },
-            },
-          });
-          expect(result.meta.agentMeta).toMatchObject(latest);
-          const h = await settleFailureResult({
-            result,
-            route,
-            config,
-            requested,
-            latest,
-            fallbackExhausted,
-          });
-          if (route === "command-rpc") {
-            expect(h.commandEvents.at(-1)?.data.summaryAsTitle).toBeUndefined();
-            if (!fallbackExhausted) {
-              expect(h.commandEvents.at(-1)?.data.error).toBe(failure.message);
-            }
-          }
-          const live = h.chat().at(-1)?.[1];
-          expect(live).toMatchObject({ state: "error", errorDetail: cause });
-          expect(readProviderRunFailurePresentation(live?.errorDetail)).toMatchObject({
-            title,
-            recoveries: ["choose_model"],
-          });
-          const visible = projectChatDisplayMessages(
-            await readSessionMessagesAsync(target, {
-              mode: "full",
-              reason: "classified native failure",
-            }),
-          );
-          expect(visible.at(-1)).toMatchObject({
-            openclawRunError: { cause, presentation: { title, recoveries: ["choose_model"] } },
-          });
-          const saved = await reports();
-          expect(saved).toMatchObject([
-            { details: { cause, presentation: { title, recoveries: ["choose_model"] } } },
-          ]);
-          if (route === "command-rpc" && !fallbackExhausted && history) {
-            expect(saved).toMatchObject([{ details: { error: failure.message } }]);
-          }
-          expect(
-            JSON.stringify([
-              selected,
-              live,
-              h.agent(),
-              visible,
-              saved.map((record) => record.content),
-            ]),
-          ).not.toMatch(/unexpected|try again|PRIVATE_|models\/|\[path\]|\[url\]|Error details:/i);
+    async ({ reason, message, title, history, route, fallbackExhausted }) => {
+      await withOpenClawTestState({ scenario: "minimal" }, async () => {
+        const config = {
+          messages: { providerErrorDetails: { direct: !history, group: history, history } },
+        };
+        setRuntimeConfigSnapshot(config);
+        await seed();
+        const requested = { provider: "fixture-native", model: "retired-model" };
+        const failure = new AcpRuntimeError("ACP_TURN_FAILED", "401 PRIVATE_WRAPPER_DIAGNOSTIC", {
+          agentResponse: { message, code: -32603 },
         });
-      }
+        const input = makeTerminalInput({
+          assistant: undefined,
+          runParams: { ...target, runId, config },
+          activeErrorContext: requested,
+          attemptOverrides: {
+            terminal: { kind: "failed", source: "prompt", error: failure },
+            replayMetadata: { hadPotentialSideEffects: false, replaySafe: false },
+          },
+        });
+        const resolved = await resolveEmbeddedRunTerminal(input);
+        assert(resolved.action === "complete");
+        expect(resolved.result.meta.error).toMatchObject({
+          reason,
+          fallbackSafe: false,
+          message: failure.message,
+        });
+        expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
+        const selected = resolved.result.payloads?.find((payload) => payload.isError);
+        assert(selected);
+        const cause = { ...requested, failoverReason: reason };
+        expect(selected.failure).toBeUndefined();
+        expect(getReplyPayloadMetadata(selected)?.providerFailure?.cause).toEqual(cause);
+        const latest = { provider: "fallback-provider", model: "fallback-model" };
+        const result = mergeEmbeddedAgentRunResultForModelFallbackExhaustion({
+          preferredResult: resolved.result,
+          latestResult: {
+            meta: {
+              durationMs: 1,
+              agentMeta: { sessionId: target.sessionId, ...latest },
+              error: { kind: "incomplete_turn", message: "503 PRIVATE_FALLBACK_DIAGNOSTIC" },
+            },
+          },
+        });
+        expect(result.meta.agentMeta).toMatchObject(latest);
+        const h = await settleFailureResult({
+          result,
+          route,
+          config,
+          requested,
+          latest,
+          fallbackExhausted,
+        });
+        const live = h.chat().at(-1)?.[1];
+        expect(live).toMatchObject({ state: "error", errorDetail: cause });
+        expect(readProviderRunFailurePresentation(live?.errorDetail)).toMatchObject({
+          title,
+          recoveries: ["choose_model"],
+        });
+        const visible = projectChatDisplayMessages(
+          await readSessionMessagesAsync(target, {
+            mode: "full",
+            reason: "classified native failure",
+          }),
+        );
+        expect(visible.at(-1)).toMatchObject({
+          openclawRunError: { cause, presentation: { title, recoveries: ["choose_model"] } },
+        });
+        const saved = (await reports()).map((record) => {
+          assert(isRecord(record));
+          return record;
+        });
+        expect(saved).toMatchObject([
+          { details: { cause, presentation: { title, recoveries: ["choose_model"] } } },
+        ]);
+        if (route === "command-rpc" && !fallbackExhausted && history) {
+          expect(saved).toMatchObject([{ details: { error: failure.message } }]);
+        }
+        expect(
+          JSON.stringify([
+            selected,
+            live,
+            h.agent(),
+            visible,
+            saved.map((record) => record.content),
+          ]),
+        ).not.toMatch(/unexpected|try again|PRIVATE_|models\/|\[path\]|\[url\]|Error details:/i);
+      });
     },
   );
 

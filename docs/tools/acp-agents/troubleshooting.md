@@ -47,12 +47,9 @@ instead of repeating `/new`. See
 </Note>
 
 Known provider failures include recovery guidance even when the harness returns
-no assistant reply. When the backend identifies an error response from the agent,
-the failure notice can include its sanitized reason under **Error details**.
-The existing `messages.providerErrorDetails` audience settings apply; groups and
-channels hide these details by default. Unrecognized failures keep a generic
-message; host diagnostics stay in the logs. If a warning says tool actions may
-have already run, check their results before retrying.
+no assistant reply. Unrecognized failures keep a generic message; raw provider
+diagnostics stay in the logs. If a warning says tool actions may have already
+run, check their results before retrying.
 
 ## Oversized harness messages
 

@@ -166,7 +166,9 @@ export async function handleAgentExecutionError(params: {
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
-    const originalText = payload.text;
+    const errorNotice = summaryAsTitle
+      ? payload.text
+      : appendFailoverErrorDetail(payload.text, err);
     if (!summaryAsTitle) {
       payload.text = appendAudienceFailureDetail(
         payload.text,
@@ -175,9 +177,6 @@ export async function handleAgentExecutionError(params: {
         params.runtimeConfig,
       );
     }
-    const errorNotice = summaryAsTitle
-      ? payload.text
-      : appendFailoverErrorDetail(originalText, err);
     takePendingLifecycleTerminal().emit("error", err, {
       ...(!isGenericRunnerFailure && {
         errorNotice,

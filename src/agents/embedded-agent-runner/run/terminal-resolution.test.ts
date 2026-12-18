@@ -1,4 +1,3 @@
-import { AcpRuntimeError } from "@openclaw/acp-core/runtime/errors";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import {
@@ -14,8 +13,6 @@ import { resolveCronPayloadOutcome } from "../../../cron/isolated-agent/helpers.
 import { decodePostgresError } from "../../../infra/postgres-sync/protocol.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
-import { POSSIBLE_TOOL_SIDE_EFFECTS_NOTE } from "../../../shared/assistant-error-format.js";
-import { stripProviderErrorDetails } from "../../../shared/provider-run-failure-presentation.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { FailoverError, resolveFailoverReasonFromError } from "../../failover-error.js";
@@ -509,31 +506,11 @@ describe("terminal resolution", () => {
     expect(resolved.result.payloads?.find((reply) => reply.isError)?.failure).toBeUndefined();
   });
 
-  it.each(["empty", "reasoning", "cleanup", "acp-json", "acp-plain", "acp-side-effects"])(
+  it.each(["empty", "reasoning", "cleanup"])(
     "preserves a failed harness turn instead of retrying its %s output",
     async (output) => {
-      const agentMessage = output.startsWith("acp-")
-        ? output === "acp-plain"
-          ? "Internal error: Request denied for this action."
-          : "Internal error: " +
-            JSON.stringify({
-              error: {
-                code: 404,
-                message:
-                  "This model models/gemini-2.5-flash-lite is no longer available to new users. Please update your code to use a newer model.",
-                status: "NOT_FOUND",
-              },
-            })
-        : undefined;
-      const error = agentMessage
-        ? new AcpRuntimeError(
-            "ACP_TURN_FAILED",
-            output === "acp-plain" ? "HOST_DIAGNOSTIC" : agentMessage,
-            { agentResponse: { message: agentMessage, code: -32603 } },
-          )
-        : new Error("Provider failed while a tool was pending");
-      const cleanupFailed = output === "cleanup";
-      const hadPotentialSideEffects = cleanupFailed || output === "acp-side-effects";
+      const error = new Error("Provider failed while a tool was pending");
+      const cleanupFailed = output !== "empty" && output !== "reasoning";
       const partialText = "The first operation finished.";
       const assistant =
         output === "reasoning"
@@ -548,7 +525,7 @@ describe("terminal resolution", () => {
           ? { toolName: "exec", error: "Tool execution aborted" }
           : undefined,
         toolMetas: cleanupFailed ? [{ toolName: "exec", isError: true, replaySafe: false }] : [],
-        replayMetadata: { hadPotentialSideEffects, replaySafe: false },
+        replayMetadata: { hadPotentialSideEffects: cleanupFailed, replaySafe: false },
       });
       const onSuccessfulAuthProfile = vi.fn();
       const input = makeTerminalInput({
@@ -580,25 +557,6 @@ describe("terminal resolution", () => {
         if (cleanupFailed) {
           expect(resolved.result.payloads ?? []).toEqual(payloads ?? []);
           expect(resolved.result.messagingToolSentTexts).toEqual(attempt.messagingToolSentTexts);
-        }
-        if (agentMessage) {
-          const text = resolved.result.payloads?.find((payload) => payload.isError)?.text;
-          if (output === "acp-plain") {
-            expect(text).toContain("Error details:");
-            expect(text).toContain("Request denied");
-          } else {
-            expect(text).toContain("Choose another model");
-            expect(text).not.toMatch(/Error details:|no longer available|\[path\]|\[url\]/);
-          }
-          expect(text).not.toContain("HOST_DIAGNOSTIC");
-          expect(resolved.result.meta.error?.notice).toBe(text);
-          if (hadPotentialSideEffects) {
-            expect(stripProviderErrorDetails(text ?? "")).toContain(
-              POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
-            );
-          }
-        } else {
-          expect(resolved.result.meta.error).not.toHaveProperty("notice");
         }
       }
     },

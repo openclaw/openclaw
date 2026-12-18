@@ -18,6 +18,8 @@ runtime-process-scripts.generated.mjs
 standalone-runtime-profile.mjs
 package.json
 packages/acp-core/package.json
+packages/acp-core/src/error-format.ts
+packages/acp-core/src/runtime/errors.ts
 packages/acp-core/src/structured-auth-redaction.ts
 packages/agent-core/package.json
 packages/agent-core/src/harness/compaction/file-operations.ts

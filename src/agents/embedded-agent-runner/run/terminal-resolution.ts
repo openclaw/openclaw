@@ -662,10 +662,7 @@ async function completeEmbeddedRun(
           withAgentTerminalPayloadSnapshot(
             isMissingReplyNotice || isReasoningFailureNotice
               ? createMissingReplyNotice(incompleteText)
-              : {
-                  text: incompleteText,
-                  isError: true,
-                },
+              : { text: incompleteText, isError: true },
             agentTerminal,
           ),
         ]
