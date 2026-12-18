@@ -6473,7 +6473,6 @@ surfaces:
             description: Windows package locks, EBUSY/EPERM behavior, staged swaps, child-window
         docs:
           - docs/install/updating.md
-          - docs/ci.md
         search_anchors:
           - openclaw update
           - package locks
