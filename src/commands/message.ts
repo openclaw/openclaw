@@ -293,6 +293,9 @@ async function reportMessageCommandResult(
       channel: result.channel,
       dryRun: result.dryRun,
       handledBy: result.handledBy,
+      ...("threadPreview" in result && result.threadPreview
+        ? { threadPreview: result.threadPreview }
+        : {}),
       ...(messageId ? { messageId } : {}),
       payload: result.payload,
     });

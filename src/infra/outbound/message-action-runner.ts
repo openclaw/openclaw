@@ -574,7 +574,7 @@ export async function runMessageAction(
     actionParams: params,
     agentId: resolvedAgentId,
   });
-  return await withChannelReadAuthority(
+  const result = await withChannelReadAuthority(
     route.assertReadAuthorityCurrent,
     async () => {
       const context = await withMessageTargetPreparation(
@@ -738,4 +738,25 @@ export async function runMessageAction(
     },
     input.abortSignal,
   );
+  if (
+    result.dryRun &&
+    input.cliThreadAction === "thread-reply" &&
+    (result.kind === "send" || result.kind === "action")
+  ) {
+    // Routing may replace or suppress the requested thread. Read the checked
+    // destination and keep quoted messages out of the thread address.
+    const target =
+      result.to ?? readToolStringParam(params, "channelId") ?? readToolStringParam(params, "to");
+    if (target) {
+      const threadId = readToolStringParam(params, "threadId");
+      const rootMessageId =
+        result.kind === "action" ? readToolStringParam(params, "messageId") : undefined;
+      result.threadPreview = {
+        target,
+        ...(threadId ? { threadId } : {}),
+        ...(rootMessageId ? { rootMessageId } : {}),
+      };
+    }
+  }
+  return result;
 }

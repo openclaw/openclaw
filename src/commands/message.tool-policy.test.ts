@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -8,8 +9,9 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
 import { registerSlackTextPlugin } from "../infra/outbound/message-action-runner.test-support.js";
-import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
 import type { TemplateInstallSchemaVersionRow } from "../templates/provenance-runtime-read.kernel.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { messageCommand } from "./message.js";
 import { createThrowingTestRuntime } from "./test-runtime-config-helpers.js";
 
@@ -72,4 +74,74 @@ it("keeps unverifiable Template consent fail-closed", async () => {
   await expect(messageCommand(opts, {}, runtime)).rejects.toThrow(
     "Cannot verify the installed tool authority",
   );
+});
+
+function registerPreviewChannel() {
+  const dispatch = vi.fn().mockRejectedValue(new Error("Unexpected preview delivery"));
+  const plugin = {
+    ...createChannelTestPluginBase({
+      id: "slack",
+      config: { isConfigured: () => true },
+    }),
+    outbound: { deliveryMode: "direct", sendText: dispatch },
+    actions: {
+      describeMessageTool: () => ({ actions: ["send", "thread-reply", "reply"] }),
+      handleAction: dispatch,
+    },
+    messaging: { targetResolver: { looksLikeId: () => true, hint: "channel ID" } },
+  } satisfies ChannelPlugin;
+  setActivePluginRegistry(createTestRegistry([{ pluginId: plugin.id, plugin, source: "test" }]));
+  return dispatch;
+}
+
+it.each([
+  {
+    action: "send",
+    args: { threadId: "001.002", replyTo: "005" },
+    expected: { threadId: "001.002" },
+  },
+  {
+    action: "thread-reply",
+    args: { threadId: "topic:007" },
+    expected: { threadId: "topic:007" },
+  },
+  {
+    action: "reply",
+    args: { messageId: "007" },
+    expected: { rootMessageId: "007" },
+  },
+  {
+    action: "send",
+    args: { threadId: null, replyTo: "005" },
+    expected: {},
+  },
+])(
+  "previews the checked thread destination for $action with $args",
+  async ({ action, args, expected }) => {
+    pinConfig({ profile: "full" });
+    const dispatch = registerPreviewChannel();
+    const output = createThrowingTestRuntime();
+    await messageCommand({ ...opts, cliThreadAction: "thread-reply", action, ...args }, {}, output);
+    const report = JSON.parse(String(vi.mocked(output.log).mock.calls[0]?.[0]));
+    expect(report.threadPreview).toStrictEqual({ target: opts.target, ...expected });
+    expect(report.dryRun).toBe(true);
+    expect(report).not.toHaveProperty("messageId");
+    expect(report.payload).not.toHaveProperty("threadPreview");
+    expect(dispatch).not.toHaveBeenCalled();
+  },
+);
+
+it("prints a terminal-safe thread address without dispatching or quoting the message", async () => {
+  pinConfig({ profile: "full" });
+  const dispatch = registerPreviewChannel();
+  const output = createThrowingTestRuntime();
+  await messageCommand(
+    { ...opts, cliThreadAction: "thread-reply", json: false, threadId: "001\u202e.002" },
+    {},
+    output,
+  );
+  const line = String(vi.mocked(output.log).mock.calls[0]?.[0]);
+  expect(line).toContain("C123 (thread 001.002)");
+  expect(line).not.toContain(opts.message);
+  expect(dispatch).not.toHaveBeenCalled();
 });

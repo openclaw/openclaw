@@ -169,6 +169,18 @@ export function formatMessageCliText(
   const formatOpts: FormatOpts = { width, displayLimit };
 
   if (result.dryRun) {
+    if ("threadPreview" in result && result.threadPreview) {
+      const { target, threadId, rootMessageId } = result.threadPreview;
+      const thread = threadId ? ` (thread ${threadId})` : "";
+      const root = rootMessageId ? ` (root message ${rootMessageId})` : "";
+      return [
+        muted(
+          sanitizeTerminalText(
+            `[dry-run] would reply via ${result.channel} to ${target}${thread}${root}`,
+          ),
+        ),
+      ];
+    }
     return [muted(`[dry-run] would run ${result.action} via ${result.channel}`)];
   }
 

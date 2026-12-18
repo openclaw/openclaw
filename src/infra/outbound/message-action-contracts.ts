@@ -160,6 +160,14 @@ export type MessageActionNormalization = {
   notice: string;
 };
 
+// A preview describes a destination before dispatch. A root message ID is
+// an address here, never the ID of a newly delivered message.
+type ThreadReplyPreview = {
+  target: string;
+  threadId?: string;
+  rootMessageId?: string;
+};
+
 export type MessageActionResult =
   | {
       kind: "send";
@@ -174,6 +182,7 @@ export type MessageActionResult =
       deliveredPayloads?: ReplyPayload[];
       toolResult?: AgentToolResult<unknown>;
       sendResult?: MessageSendResult;
+      threadPreview?: ThreadReplyPreview;
       dryRun: boolean;
     }
   | {
@@ -214,6 +223,7 @@ export type MessageActionResult =
       accountId?: string;
       handledBy: "plugin" | "dry-run";
       acknowledgeThreadNotice?: () => Promise<void>;
+      threadPreview?: ThreadReplyPreview;
       payload: unknown;
       toolResult?: AgentToolResult<unknown>;
       dryRun: boolean;
