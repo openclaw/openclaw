@@ -10,7 +10,7 @@ read_when:
 ## Test performance tooling
 
 For a busy Gateway's New Session → ACK → first assistant delta → first tool
-start waterfall, use the [session-start measurement harness](https://docs.openclaw.ai/reference/session-start-measurement).
+start waterfall, use the [session-start measurement harness](../session-start-measurement.md).
 
 - `pnpm test:perf:imports`: enables Vitest import-duration + import-breakdown reporting, while still using scoped lane routing for explicit file/directory targets. `pnpm test:perf:imports:changed` scopes the same profiling to files changed since `origin/main`.
 - `pnpm test:perf:changed:bench -- --ref <git-ref>` benchmarks the routed changed-mode path against the native root-project run for the same committed git diff; `pnpm test:perf:changed:bench -- --worktree` benchmarks the current worktree change set without committing first.
@@ -430,6 +430,17 @@ event-loop delay, memory, and HTTP latency from an external check. Worker task
 diagnostics distinguish queueing, input preparation, transfer, and execution.
 The HTTP check measures responsiveness of the computation's owning process;
 paired-node wire tests provide the full Gateway dispatch and reconciliation proof.
+
+On unhosted Linux with a capable spawn broker, the broker launches Git for
+workspace patch preparation, apply, and recovery. Run the fork guard with
+`--git` to trace those operations. The guard expects zero process creations from
+Gateway threads once the broker is warm. Use `--direct` to exercise the
+brokerless fallback and verify that the guard detects its worker launches.
+
+```bash
+node --import ./scripts/tsx.mjs scripts/perf/codex-stdio-fork-guard.ts \
+  --git --state-dir /path/to/new-proof-directory
+```
 
 Use `--scenarios reconcile --sizes 20000 --changed-files 100 --file-bytes 128`
 to measure sparse checkpoint updates through real Git patch application and

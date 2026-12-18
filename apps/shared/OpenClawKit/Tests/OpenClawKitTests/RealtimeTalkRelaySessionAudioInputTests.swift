@@ -10,18 +10,15 @@ struct RealtimeTalkRelaySessionAudioInputTests {
         let capture = TestRealtimeTalkAudioCapture()
         let player = StalledPCMStreamingAudioPlayer()
         var inputLevels: [Double] = []
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in AsyncStream { _ in } },
                 request: { method, params, _ in
                     await requests.record(method: method, params: params)
                     return Data("{\"ok\":true}".utf8)
                 }),
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
             audioCapture: capture,
             pcmPlayer: player,
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in },
             onInputLevel: { inputLevels.append($0) })
         defer { session.stop() }
         session._test_setRelaySessionId("relay-1")
@@ -57,18 +54,14 @@ struct RealtimeTalkRelaySessionAudioInputTests {
     @Test func `mute retires queued audio and silence survives input pause resume`() async throws {
         let requests = RealtimeRelayStartupRequestLog()
         let capture = TestRealtimeTalkAudioCapture()
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in AsyncStream { _ in } },
                 request: { method, params, _ in
                     await requests.record(method: method, params: params)
                     return Data("{\"ok\":true}".utf8)
                 }),
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
-            audioCapture: capture,
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in })
+            audioCapture: capture)
         defer { session.stop() }
         session._test_setRelaySessionId("relay-1")
         session._test_prepareAudioSender(relaySessionId: "relay-1")
@@ -97,13 +90,9 @@ struct RealtimeTalkRelaySessionAudioInputTests {
 
     @Test func `input pause and resume are idempotent and keep relay alive`() throws {
         let audioCapture = TestRealtimeTalkAudioCapture()
-        let session = RealtimeTalkRelaySession(
-            transport: unusedRealtimeRelayTransport(),
+        let session = makeTestRelaySession(
             options: .init(sessionKey: "main", provider: nil, model: nil, voice: nil),
-            audioCapture: audioCapture,
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in })
+            audioCapture: audioCapture)
         session._test_setRelaySessionId("relay-1")
 
         try session.setInputPaused(true)
@@ -131,12 +120,9 @@ struct RealtimeTalkRelaySessionAudioInputTests {
         let audioCapture = TestRealtimeTalkAudioCapture()
         var issues: [RealtimeTalkRelayIssue] = []
         var terminations: [RealtimeTalkRelayTermination] = []
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: transport,
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
             audioCapture: audioCapture,
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
             onIssue: {
                 issues.append($0)
                 issueObserved.send($0)
@@ -144,8 +130,7 @@ struct RealtimeTalkRelaySessionAudioInputTests {
             onTermination: {
                 terminations.append($0)
                 terminationObserved.send($0)
-            },
-            onSpeakingChanged: { _ in })
+            })
         session._test_setRelaySessionId("relay-1")
         try session._test_startMicrophonePump()
 
@@ -170,19 +155,14 @@ struct RealtimeTalkRelaySessionAudioInputTests {
         supportsCloseDisposition: Bool) async throws
     {
         let requests = RealtimeRelayStartupRequestLog()
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in AsyncStream { _ in } },
                 request: { method, params, _ in
                     await requests.record(method: method, params: params)
                     return Data("{\"ok\":true}".utf8)
                 },
-                supportsCloseDisposition: { supportsCloseDisposition }),
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in })
+                supportsCloseDisposition: { supportsCloseDisposition }))
         session._test_setRelaySessionId("relay-1")
 
         try await session.stopAndWait()
@@ -198,17 +178,13 @@ struct RealtimeTalkRelaySessionAudioInputTests {
         var stoppedStatuses: [String] = []
         var stoppedIssues: [RealtimeTalkRelayIssue] = []
         var stoppedTerminations: [RealtimeTalkRelayTermination] = []
-        let stoppedSession = RealtimeTalkRelaySession(
+        let stoppedSession = makeTestRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
                 request: { method, _, _ in try await stoppedRequests.request(method: method) }),
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
             onStatus: { stoppedStatuses.append($0) },
             onIssue: { stoppedIssues.append($0) },
-            onTermination: { stoppedTerminations.append($0) },
-            onSpeakingChanged: { _ in })
+            onTermination: { stoppedTerminations.append($0) })
         stoppedSession._test_setRelaySessionId("relay-1")
         stoppedSession._test_prepareAudioSender(relaySessionId: "relay-1")
         let stoppedSend = try #require(stoppedSession._test_enqueueMicrophoneFrame(Data([0x01])))
@@ -237,17 +213,13 @@ struct RealtimeTalkRelaySessionAudioInputTests {
         var statuses: [String] = []
         var issues: [RealtimeTalkRelayIssue] = []
         var terminations: [RealtimeTalkRelayTermination] = []
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
                 request: { method, _, _ in try await requests.request(method: method) }),
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
             onStatus: { statuses.append($0) },
             onIssue: { issues.append($0) },
-            onTermination: { terminations.append($0) },
-            onSpeakingChanged: { _ in })
+            onTermination: { terminations.append($0) })
         session._test_setRelaySessionId("relay-1")
         session._test_prepareAudioSender(relaySessionId: "relay-1")
         let pausedSend = try #require(session._test_enqueueMicrophoneFrame(Data([0x01])))
@@ -291,19 +263,8 @@ struct RealtimeTalkRelaySessionAudioInputTests {
 
     @Test func `appended audio timestamps stay whole milliseconds`() async throws {
         let requests = RealtimeRelayStartupRequestLog()
-        let transport = RealtimeTalkRelayTransport(
-            subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
-            request: { method, params, _ in
-                await requests.record(method: method, params: params)
-                return Data("{\"ok\":true}".utf8)
-            })
-        let session = RealtimeTalkRelaySession(
-            transport: transport,
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onSpeakingChanged: { _ in })
+        let transport = recordingRelayTransport(requests)
+        let session = makeTestRelaySession(transport: transport)
         session._test_prepareAudioSender(relaySessionId: "relay-1")
 
         // macOS taps stamp frames with `systemUptime * 1000`, so the raw value is fractional.
@@ -324,16 +285,12 @@ struct RealtimeTalkRelaySessionAudioInputTests {
         let requests = ControlledRealtimeAudioRequests()
         var statuses: [String] = []
         var terminations: [RealtimeTalkRelayTermination] = []
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
                 request: { method, _, _ in try await requests.request(method: method) }),
-            options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
             onStatus: { statuses.append($0) },
-            onTermination: { terminations.append($0) },
-            onSpeakingChanged: { _ in })
+            onTermination: { terminations.append($0) })
         session._test_setRelaySessionId("relay-1")
         session._test_prepareAudioSender(relaySessionId: "relay-1")
         try session._test_startMicrophonePump()
@@ -371,7 +328,7 @@ struct RealtimeTalkRelaySessionAudioInputTests {
         // appends in order, so this deadline is the relay's liveness window.
         let (appendDeadlines, appendDeadline) = AsyncStream.makeStream(of: Double.self)
         var terminations: [RealtimeTalkRelayTermination] = []
-        let session = RealtimeTalkRelaySession(
+        let session = makeTestRelaySession(
             transport: RealtimeTalkRelayTransport(
                 subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
                 request: { method, _, timeoutMs in
@@ -381,11 +338,7 @@ struct RealtimeTalkRelaySessionAudioInputTests {
                     return Data("{\"ok\":true}".utf8)
                 }),
             options: .init(sessionKey: "main", provider: "xai", model: nil, voice: nil),
-            audioCapture: TestRealtimeTalkAudioCapture(),
-            pcmPlayer: UnusedPCMStreamingAudioPlayer(),
-            onStatus: { _ in },
-            onTermination: { terminations.append($0) },
-            onSpeakingChanged: { _ in })
+            onTermination: { terminations.append($0) })
         session._test_setRelaySessionId("relay-1")
         session._test_prepareAudioSender(relaySessionId: "relay-1")
         try session._test_startMicrophonePump()
@@ -409,17 +362,14 @@ struct RealtimeTalkRelaySessionAudioInputTests {
             var statuses: [String] = []
             var issues: [RealtimeTalkRelayIssue] = []
             var terminations: [RealtimeTalkRelayTermination] = []
-            let session = RealtimeTalkRelaySession(
+            let session = makeTestRelaySession(
                 transport: RealtimeTalkRelayTransport(
                     subscribeServerEvents: { _ in AsyncStream { $0.finish() } },
                     request: { method, _, _ in try await requests.request(method: method) }),
-                options: .init(sessionKey: "main", provider: "openai", model: nil, voice: nil),
                 audioCapture: audioCapture,
-                pcmPlayer: UnusedPCMStreamingAudioPlayer(),
                 onStatus: { statuses.append($0) },
                 onIssue: { issues.append($0) },
-                onTermination: { terminations.append($0) },
-                onSpeakingChanged: { _ in })
+                onTermination: { terminations.append($0) })
             session._test_setRelaySessionId("relay-1")
             session._test_prepareAudioSender(relaySessionId: "relay-1")
             try session._test_startMicrophonePump()

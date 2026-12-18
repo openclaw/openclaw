@@ -106,6 +106,35 @@ it("does not search dependencies unused by the model", () => {
   expect(searches).toBe(0);
 });
 
+it.each([
+  { file: "src/alpha/alpha.test.ts", changed: ["src/alpha/beta.ts"], threshold: 0.5, score: 0 },
+  { file: "src/alpha/beta.test.ts", changed: ["src/beta/gamma.ts"], threshold: 1 / 3, score: 0 },
+  { file: "src/test.ts", changed: ["src/tests.ts"], threshold: 0, score: 0 },
+  { file: "src/alpha.test.ts", changed: ["src/beta.ts"], threshold: 0, score: 0 },
+  {
+    file: "src/alpha.test.ts",
+    changed: ["src/beta.ts", "src/alpha/beta.ts"],
+    threshold: 0.49,
+    score: 1,
+  },
+])(
+  "scores distinct path tokens at threshold $threshold for $file",
+  ({ file, changed, threshold, score }) => {
+    const input = options();
+    for (const observation of [input.current, input.baseline]) {
+      for (const row of observation.invocations[0]!.files) {
+        row.file = file;
+      }
+    }
+    const ranked = captureAdaptiveModelRanking({
+      ...input,
+      changedFiles: changed,
+      modelBytes: model({ feature: 1, threshold, left: { score: 0 }, right: { score: 1 } }),
+    });
+    expect(ranked.rows.map((row) => row.score)).toEqual([score, score]);
+  },
+);
+
 it("preserves input digest bytes for escaped and Unicode dependency paths", () => {
   const input = options();
   for (const file of input.baseline.invocations[0]!.files) {

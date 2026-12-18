@@ -1167,7 +1167,6 @@ describe("web-provider-runtime-shared", () => {
         env: { BRAVE_API_KEY: "key" },
         onlyPluginIds: ["brave", "firecrawl"],
         origin: "bundled",
-        sandboxed: true,
         workspaceDir: "/workspace",
         manifestRecords,
       },
@@ -1190,7 +1189,6 @@ describe("web-provider-runtime-shared", () => {
       env: { BRAVE_API_KEY: "key" },
       onlyPluginIds: ["brave", "firecrawl"],
       origin: "bundled",
-      sandboxed: true,
       manifestRecords,
     });
     const loadOptions = requireRecord(mocks.loadOpenClawPlugins.mock.calls[0]?.[0]);
