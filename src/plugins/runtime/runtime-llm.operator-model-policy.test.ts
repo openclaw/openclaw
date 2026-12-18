@@ -246,12 +246,20 @@ async function withNativeSdkCaller(
     operatorSignal: AbortSignal;
     invoke: <T>(complete: () => Promise<T>) => Promise<T>;
   }) => Promise<void>,
+  sandboxRequired = false,
 ) {
   await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
     const config: OpenClawConfig = {
       ...rolePolicyConfig(),
       agents: { ...cfg.agents, entries: { main: {}, worker: {} } },
     };
+    if (sandboxRequired) {
+      const role = config.gateway?.roles?.definitions?.write;
+      if (!role) {
+        throw new Error("Expected the write-role fixture.");
+      }
+      role.sandbox = "required";
+    }
     setRuntimeConfigSnapshot(config);
     const profile = ensureProfileForEmail("native-sdk-reader@example.test");
     setUserProfileRole(profile.id, "write");
@@ -508,7 +516,11 @@ describe("operator model policy on plugin completions", () => {
     };
     const llm = createRuntimeLlmFacade(() => cfg);
     const authority = operator();
-    const invoke = (pluginId: string, params: LlmIsolatedAgentRuntimeCompleteParams) =>
+    const invoke = (
+      pluginId: string,
+      params: LlmIsolatedAgentRuntimeCompleteParams,
+      complete = llm.complete,
+    ) =>
       withWork(() =>
         runWithPluginSessionWorkAuthority(borrowed, () =>
           asOperator(
@@ -520,7 +532,7 @@ describe("operator model policy on plugin completions", () => {
               }
               return withPluginRuntimeGatewayRequestScope(
                 { ...scope, context: borrowed.context, pluginId },
-                () => llm.complete(params),
+                () => complete(params),
               );
             },
             "request",
@@ -544,6 +556,11 @@ describe("operator model policy on plugin completions", () => {
     authorizeNativeWebSearch.mockClear();
     mocks.isolated.mockClear();
     await expectDenied(invoke("other-plugin", nativeSearchRequest()));
+    const bound = createRuntimeLlm({
+      getConfig: () => cfg,
+      authority: { caller: { kind: "plugin", id: "test-plugin" }, allowComplete: true },
+    });
+    await expectDenied(invoke("other-plugin", nativeSearchRequest(), bound.complete));
     expect(authorizeNativeWebSearch).not.toHaveBeenCalled();
     expect(mocks.isolated).not.toHaveBeenCalled();
     await expect(
@@ -557,7 +574,7 @@ describe("operator model policy on plugin completions", () => {
     );
   });
 
-  it("retains standalone native search authority through isolated cleanup", async () => {
+  it("retains native search authority through cleanup and refuses required sandboxing", async () => {
     await withNativeSdkCaller(async ({ config, invoke, operatorSignal }) => {
       const entered = createDeferredCore();
       const finish = createDeferredCore();
@@ -606,6 +623,14 @@ describe("operator model policy on plugin completions", () => {
       expect(operatorSignal.aborted).toBe(false);
       expect(requestSource.signal.aborted).toBe(false);
     });
+    mocks.isolated.mockClear();
+    await withNativeSdkCaller(async ({ config, invoke }) => {
+      await expectDenied(
+        withWork(() => invoke(() => completion(config).complete(nativeSearchRequest()))),
+        expect.stringContaining("sandbox"),
+      );
+      expect(mocks.isolated).not.toHaveBeenCalled();
+    }, true);
   });
 
   it("keeps original model restrictions on an authorized foreground agent override", async () => {

@@ -865,6 +865,18 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                 ).resolves.toMatchObject({ jobId: revocationJobId, state: "cancelled" });
                 expect((await readCalls()).slice(beforeRevocation.length)).toEqual(revokedCalls);
                 expect(fetches).toBe(1);
+                const disabledStart = await revoking.rpc("tools/call", {
+                  name: "deep_research",
+                  arguments: { ...startArgs, idempotencyKey: "native-disabled-start" },
+                });
+                expect(disabledStart.body.result?.isError, JSON.stringify(disabledStart.body)).toBe(
+                  true,
+                );
+                expect(JSON.stringify(disabledStart.body)).toContain(
+                  "Native web search is disabled",
+                );
+                expect((await readCalls()).slice(beforeRevocation.length)).toEqual(revokedCalls);
+                expect(fetches).toBe(1);
               } finally {
                 releaseNativeSearchGate?.();
                 await Promise.allSettled([pending]);
