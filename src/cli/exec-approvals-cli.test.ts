@@ -160,6 +160,9 @@ describe("exec approvals CLI", () => {
   );
 
   it("does not warn for scoped, inactive or unrelated grants", async () => {
+    vi.stubEnv("OPENCLAW_HOME", "");
+    vi.stubEnv("HOME", "/home/alice");
+    vi.stubEnv("USERPROFILE", "");
     localSnapshot.file = {
       version: 1,
       agents: {
@@ -167,13 +170,26 @@ describe("exec approvals CLI", () => {
           allowlist: [
             { pattern: "busybox", argPattern: "^date$" },
             { pattern: "toybox", source: "allow-always" },
+            { pattern: "python3", argPattern: "sha256:cwd-argv:v1:abc" },
+            { pattern: "legacy-tool", argPattern: "sha256:argv:abc" },
+            { pattern: "wide-tool", argPattern: `^${"a".repeat(58)}$|.*` },
+            { pattern: "home-tool", argPattern: "^(/home/alice/safe\\.py)$" },
             { pattern: "mybusybox" },
           ],
         },
       },
     };
     await runApprovalsCommand(["approvals", "get"]);
-    expect(loggedOutput()).not.toContain("shell applets");
+    const output = loggedOutput();
+    expect(output).not.toContain("shell applets");
+    expect(output).toContain("Args");
+    expect(output).toContain("^date$");
+    expect(output).toContain("exact argv");
+    expect(output).toContain("exact argv (legacy)");
+    expect(output).toContain("…");
+    expect(output).not.toContain("|.*");
+    expect(output).toContain("^(/home/alice/safe\\.py)$");
+    expect(output).not.toContain("^(~/safe\\.py)$");
   });
 
   it("sanitizes stored allowlist patterns in human output without changing JSON", async () => {

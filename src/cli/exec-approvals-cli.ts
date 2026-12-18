@@ -3,7 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { truncateUtf16Safe, truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import type { Command } from "commander";
 import JSON5 from "json5";
 import {
@@ -42,7 +42,12 @@ import {
   type ExecApprovalsDefaults,
   type ExecApprovalsFile,
 } from "../infra/exec-approvals.js";
-import { classifyExecAllowlistScope, hasPathSelector } from "../infra/exec-command-resolution.js";
+import {
+  classifyExecAllowlistScope,
+  hasPathSelector,
+  isCwdBoundHashedArgPattern,
+  isGeneratedHashedArgPattern,
+} from "../infra/exec-command-resolution.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.ts";
 import { decodeUtf8Input } from "../infra/utf8-input.js";
 import { defaultRuntime } from "../runtime.js";
@@ -495,6 +500,7 @@ function renderApprovalsSnapshot(snapshot: ExecApprovalsSnapshot, targetLabel: s
     Agent: string;
     Pattern: string;
     Scope: string;
+    Args: string;
     LastUsed: string;
   }> = [];
   const now = Date.now();
@@ -506,11 +512,20 @@ function renderApprovalsSnapshot(snapshot: ExecApprovalsSnapshot, targetLabel: s
         continue;
       }
       const lastUsedAt = typeof entry.lastUsedAt === "number" ? entry.lastUsedAt : null;
+      const argPattern = typeof entry.argPattern === "string" ? entry.argPattern : "";
+      const argsLabel = !argPattern
+        ? muted("-")
+        : isCwdBoundHashedArgPattern(argPattern)
+          ? "exact argv (this directory)"
+          : isGeneratedHashedArgPattern(argPattern)
+            ? "exact argv (legacy)"
+            : truncateWithMarker(argPattern, 60, { marker: "…", reserve: 1, trimEnd: false });
       allowlistRows.push({
         Target: targetLabel,
         Agent: agentId,
         Pattern: pattern,
         Scope: classifyExecAllowlistScope(entry),
+        Args: argsLabel,
         LastUsed: lastUsedAt ? formatTimeAgo(Math.max(0, now - lastUsedAt)) : muted("never"),
       });
     }
@@ -551,8 +566,9 @@ function renderApprovalsSnapshot(snapshot: ExecApprovalsSnapshot, targetLabel: s
         columns: [
           { key: "Target", header: "Target", minWidth: 10 },
           { key: "Agent", header: "Agent", minWidth: 8 },
-          { key: "Pattern", header: "Pattern", minWidth: 20, flex: true },
+          { key: "Pattern", header: "Pattern", minWidth: 14, flex: true },
           { key: "Scope", header: "Scope", minWidth: 10 },
+          { key: "Args", header: "Args", minWidth: 10, flex: true, preserveHomePaths: true },
           { key: "LastUsed", header: "Last Used", minWidth: 10 },
         ],
         rows: allowlistRows,

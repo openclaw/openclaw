@@ -568,6 +568,17 @@ type AllowlistEntry = NonNullable<
 
 function allowlistEntryMeta(entry: AllowlistEntry): string[] {
   return [
+    ...(entry.argPattern
+      ? [
+          t("devices.execApprovals.argPatternMeta", {
+            constraint: entry.argPattern.startsWith("sha256:cwd-argv:v1:")
+              ? t("devices.execApprovals.argPatternExactArgv")
+              : entry.argPattern.startsWith("sha256:argv:")
+                ? t("devices.execApprovals.argPatternLegacyArgv")
+                : clampText(entry.argPattern, 120),
+          }),
+        ]
+      : []),
     ...(entry.lastUsedAt
       ? [t("devices.execApprovals.lastUsed", { time: formatRelativeTimestamp(entry.lastUsedAt) })]
       : []),

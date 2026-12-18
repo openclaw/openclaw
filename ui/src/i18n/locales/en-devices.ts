@@ -191,6 +191,9 @@ const enDevices = {
       addPattern: "Add pattern",
       newPattern: "New pattern",
       lastUsed: "Last used: {time}",
+      argPatternMeta: "Args: {constraint}",
+      argPatternExactArgv: "exact argv (this directory)",
+      argPatternLegacyArgv: "exact argv (legacy)",
       pattern: "Pattern",
       remove: "Remove",
       options: {

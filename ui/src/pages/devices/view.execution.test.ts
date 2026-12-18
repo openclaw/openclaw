@@ -172,8 +172,15 @@ describe("devices execution settings", () => {
       execApprovalsSnapshot: approvalSnapshot(true, {
         main: {
           allowlist: [
-            { pattern: "/usr/bin/git*", lastUsedAt: Date.now(), lastUsedCommand: "git status" },
-            { pattern: "/opt/tool" },
+            {
+              pattern: "/usr/bin/git*",
+              argPattern: "^safe\\.py$",
+              lastUsedAt: Date.now(),
+              lastUsedCommand: "git status",
+            },
+            { pattern: "/opt/tool", argPattern: "sha256:cwd-argv:v1:abc" },
+            { pattern: "/legacy/tool", argPattern: "sha256:argv:abc" },
+            { pattern: "/regex/tool", argPattern: "sha256:.*" },
           ],
         },
       }),
@@ -181,11 +188,24 @@ describe("devices execution settings", () => {
       onExecApprovalsRemove,
     });
     const main = scopeRow(approvalSection(container), "main");
-    expect(summaryParts(main)).toEqual(["Default agent", "2 patterns"]);
+    expect(summaryParts(main)).toEqual(["Default agent", "4 patterns"]);
     const inputs = main.querySelectorAll<HTMLTextAreaElement>(".device-allowlist__input");
-    expect(Array.from(inputs, (input) => input.value)).toEqual(["/usr/bin/git*", "/opt/tool"]);
+    expect(Array.from(inputs, (input) => input.value)).toEqual([
+      "/usr/bin/git*",
+      "/opt/tool",
+      "/legacy/tool",
+      "/regex/tool",
+    ]);
     expect(main.querySelector(".device-allowlist")?.textContent).not.toContain("/usr/bin/git*");
     expect(main.querySelector(".device-allowlist")?.textContent).toContain("git status");
+    expect(main.querySelector(".device-allowlist")?.textContent).toContain("^safe\\.py$");
+    expect(main.querySelector(".device-allowlist")?.textContent).toContain(
+      "Args: exact argv (this directory)",
+    );
+    const entries = main.querySelectorAll(".device-allowlist__entry");
+    expect(entries[2]?.textContent).toContain("Args: exact argv (legacy)");
+    expect(entries[3]?.textContent).toContain("Args: sha256:.*");
+    expect(entries[3]?.textContent).not.toContain("exact argv");
     inputs[1]!.value = "/opt/tools/*";
     inputs[1]!.dispatchEvent(new Event("input", { bubbles: true }));
     expect(onExecApprovalsPatch).toHaveBeenCalledWith(
