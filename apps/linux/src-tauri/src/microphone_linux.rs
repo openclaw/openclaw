@@ -151,15 +151,27 @@ mod tests {
     fn webkit_microphone_consent() {
         gtk::init().expect("GTK display");
         use gtk::ResponseType::{Accept, Cancel, Yes};
+
+        #[derive(Clone, Copy, Debug)]
+        enum Prompt {
+            NoneExpected,
+            Answer(gtk::ResponseType),
+            SwitchGateway,
+            SaveFails,
+        }
+        use Prompt::{Answer, NoneExpected, SaveFails, SwitchGateway};
+
         let saved = Rc::new(RefCell::new(None::<String>));
         for (video, gateway, answer, expected) in [
-            (false, Some("studio"), Some(Accept), "allowed:audio"),
-            (false, Some("studio"), Some(Cancel), "NotAllowedError"),
-            (false, Some("studio"), Some(Yes), "allowed:audio"),
-            (false, Some("studio"), None, "allowed:audio"),
-            (false, Some("home"), Some(Cancel), "NotAllowedError"),
-            (true, Some("studio"), None, "NotAllowedError"),
-            (false, None, None, "NotAllowedError"),
+            (false, Some("studio"), Answer(Accept), "allowed:audio"),
+            (false, Some("studio"), Answer(Cancel), "NotAllowedError"),
+            (false, Some("studio"), SwitchGateway, "NotAllowedError"),
+            (false, Some("studio"), SaveFails, "NotAllowedError"),
+            (false, Some("studio"), Answer(Yes), "allowed:audio"),
+            (false, Some("studio"), NoneExpected, "allowed:audio"),
+            (false, Some("home"), Answer(Cancel), "NotAllowedError"),
+            (true, Some("studio"), NoneExpected, "NotAllowedError"),
+            (false, None, NoneExpected, "NotAllowedError"),
         ] {
             let outcome = Rc::new(RefCell::new(None));
             let manager = webkit2gtk::UserContentManager::new();
@@ -171,12 +183,15 @@ mod tests {
             let view = webkit2gtk::WebView::with_user_content_manager(&manager);
             let settings = WebViewExt::settings(&view).unwrap();
             settings.set_enable_mock_capture_devices(true);
+            let current = Rc::new(Cell::new(gateway));
+            let admitted = current.clone();
             let read = saved.clone();
             let write = saved.clone();
             install(
                 &view,
                 move |url| {
-                    let gateway = gateway
+                    let gateway = admitted
+                        .get()
                         .filter(|_| url.origin().ascii_serialization() == "http://localhost")?;
                     Some(if read.borrow().as_deref() == Some(gateway) {
                         Consent::Allow
@@ -188,6 +203,9 @@ mod tests {
                     })
                 },
                 move |key| {
+                    if matches!(answer, SaveFails) {
+                        return Err("vault unavailable".into());
+                    }
                     *write.borrow_mut() = Some(key.to_owned());
                     Ok(())
                 },
@@ -200,17 +218,35 @@ mod tests {
             let seen = prompted.clone();
             let delete_events = Rc::new(Cell::new(0));
             let observed = delete_events.clone();
+            let error_shown = Rc::new(Cell::new(false));
+            let reported = error_shown.clone();
             let responder = gtk::glib::timeout_add_local(Duration::from_millis(100), move || {
                 for window in gtk::Window::list_toplevels() {
                     if let Ok(dialog) = window.downcast::<gtk::MessageDialog>() {
                         if dialog.title().as_deref() == Some("Microphone access") {
-                            seen.set(true);
+                            if seen.replace(true) {
+                                reported.set(
+                                    dialog
+                                        .secondary_text()
+                                        .is_some_and(|text| text.contains("vault unavailable")),
+                                );
+                                dialog.response(Cancel);
+                                continue;
+                            }
                             let observed = observed.clone();
                             dialog.connect_delete_event(move |_, _| {
                                 observed.set(observed.get() + 1);
                                 gtk::glib::Propagation::Proceed
                             });
-                            dialog.response(answer.unwrap_or(Cancel));
+                            match answer {
+                                SwitchGateway => {
+                                    current.set(Some("home"));
+                                    dialog.response(Yes);
+                                }
+                                SaveFails => dialog.response(Yes),
+                                Answer(response) => dialog.response(response),
+                                NoneExpected => dialog.response(Cancel),
+                            }
                         }
                     }
                 }
@@ -236,8 +272,16 @@ mod tests {
             }
             responder.remove();
             window.close();
-            assert_eq!(outcome.borrow().as_deref(), Some(expected));
-            assert_eq!(prompted.get(), answer.is_some());
+            assert_eq!(
+                outcome.borrow().as_deref(),
+                Some(expected),
+                "{gateway:?} {answer:?}"
+            );
+            assert_eq!(prompted.get(), !matches!(answer, NoneExpected));
+            if matches!(answer, SwitchGateway | SaveFails) {
+                assert!(saved.borrow().is_none());
+            }
+            assert_eq!(error_shown.get(), matches!(answer, SaveFails));
             assert_eq!(
                 delete_events.get(),
                 0,
