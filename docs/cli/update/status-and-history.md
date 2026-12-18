@@ -592,13 +592,14 @@ When the old Gateway restarts for an update, it records when it closed admission
 `waiting-for-active-work` step ends at that fence, and `downtimeMs` runs from the fence to the
 end of the `restarting` phase, when the new Gateway is ready, whichever updater finishes the
 run. Restarts without a fence, such as a service stop by an older updater, keep the updater's
-own measurement. A manual `update.run` restart waits at most one minute for active work, while an
-automatic `update.auto` restart uses the standard restart deferral timeout (five minutes by
-default), then interrupts active work. While an update restart deferral or the final Gateway
-restart/stop drain is active, new non-durable shell commands from restart-resumable turns wait
-instead of spawning until the restart interrupts them or the deferral ends (commands with
-pending or resolved inline approvals are not held);
-[restart recovery](/gateway/restart-recovery) resumes interrupted turns. Verification
+own measurement. A manual `update.run` restart waits up to one minute for active work, while an automatic
+`update.auto` restart uses the standard restart deferral timeout (five minutes by default; an
+update joining an already-running deferral keeps that deferral's original timeout), then interrupts
+active work. While an update restart deferral or the final Gateway restart/stop drain is active,
+new non-durable shell commands from restart-resumable turns wait instead of spawning until the
+restart interrupts them or the deferral ends; a held turn keeps the restart waiting until its cap
+expires before being interrupted. Commands that already have approval or are waiting on an approval
+prompt are not held; [restart recovery](/gateway/restart-recovery) resumes interrupted turns. Verification
 records include service PID/port, version/build identity, settled health,
 plugin activation errors, channel readiness, and `/readyz`.
 

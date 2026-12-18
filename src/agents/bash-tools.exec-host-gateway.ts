@@ -677,6 +677,7 @@ export async function processGatewayAllowlist(
           });
           return {
             execCommandOverride: approvedEnforcedCommand,
+            inlineApproved: true,
             assertCurrent,
             ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
           };
@@ -819,6 +820,7 @@ export async function processGatewayAllowlist(
       return {
         execCommandOverride,
         allowWithoutEnforcedCommand: execCommandOverride === undefined,
+        inlineApproved: true,
         assertCurrent,
         ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
       };
@@ -963,6 +965,7 @@ export async function processGatewayAllowlist(
       return {
         execCommandOverride: approvalDecision.execCommandOverride,
         allowWithoutEnforcedCommand: approvalDecision.execCommandOverride === undefined,
+        inlineApproved: true,
         assertCurrent,
         ...(revalidateBeforeExecution ? { revalidateBeforeExecution } : {}),
       };

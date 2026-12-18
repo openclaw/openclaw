@@ -1,10 +1,14 @@
 import crypto from "node:crypto";
 import { setImmediate } from "node:timers/promises";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_SAFE_TIMEOUT_DELAY_MS } from "../../packages/gateway-client/src/timeouts.js";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { requiresExecApproval } from "../infra/exec-approvals-policy.js";
 import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
+import {
+  deferGatewayRestartUntilIdle,
+  resetGatewayRestartStateForInProcessRestart,
+} from "../infra/restart.js";
 import { executeNodeHostCommand } from "./bash-tools.exec-host-node.js";
 import type { ExecuteNodeHostCommandParams } from "./bash-tools.exec-host-node.types.js";
 import { captureProcessUnhandledRejections } from "./bash-tools.exec-runtime.test-support.js";
@@ -521,6 +525,11 @@ function useAllowlistedWindowsCommand(ask: ExecAsk = "on-miss") {
 }
 
 describe("executeNodeHostCommand", () => {
+  afterEach(() => {
+    resetGatewayRestartStateForInProcessRestart();
+    vi.useRealTimers();
+  });
+
   beforeEach(() => {
     gatewayMock.mockReset();
     mockGateway({ allowApprovalResolve: true });
@@ -1652,5 +1661,35 @@ describe("executeNodeHostCommand", () => {
     await expect(result).rejects.toThrow("exec denied: approval-timeout");
     expect(followupMock).not.toHaveBeenCalled();
     expect(gatewayMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds resumable node exec before policy re-check during update deferral, but skips inline-approved", async () => {
+    vi.useFakeTimers();
+    const handle = deferGatewayRestartUntilIdle({ getPendingCount: () => 1, reason: "update.run" });
+    try {
+      const ac = new AbortController();
+      const pending = runNode({
+        admitShellDispatch: async () => vi.fn(),
+        signal: ac.signal,
+      });
+      await vi.advanceTimersByTimeAsync(250);
+      expect(hostPolicyMock).toHaveBeenCalledTimes(1);
+      expectNoSystemRun();
+      ac.abort(new Error("restart"));
+      await expect(pending).rejects.toThrow("aborted");
+      expect(hostPolicyMock).toHaveBeenCalledTimes(1);
+      expectNoSystemRun();
+
+      approvalDecisionMock.mockResolvedValue("allow-once");
+      setHostPolicy("full", "always");
+      const approved = await runNode({
+        ask: "always",
+        admitShellDispatch: async () => vi.fn(),
+      });
+      expect(approved.details?.status).toBe("completed");
+      expect(getRunParams()).toMatchObject({ approved: true, approvalDecision: "allow-once" });
+    } finally {
+      handle.cancel();
+    }
   });
 });

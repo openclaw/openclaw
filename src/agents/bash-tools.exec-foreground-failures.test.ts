@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
@@ -333,7 +334,11 @@ describe("exec foreground failures", () => {
     expectSpawn({ cwd: srcDir });
   });
 
-  it("holds non-durable resumable exec during update deferral but skips non-resumable and durable", async () => {
+  it("holds non-durable resumable exec during update deferral but skips non-resumable, durable, and inline-approved", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
+    });
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
     const handle = deferGatewayRestartUntilIdle({ getPendingCount: () => 1, reason: "update.run" });
     try {
       const admit = vi.fn(async (id: string) => shellCallReceipt("run", id));
@@ -343,9 +348,10 @@ describe("exec foreground failures", () => {
         { command: "echo skip" },
         ac.signal,
       );
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 100);
-      });
+      while (!setTimeoutSpy.mock.calls.some(([, ms]) => ms === 250)) {
+        await setImmediate();
+      }
+      await vi.advanceTimersByTimeAsync(250);
       expect(admit).not.toHaveBeenCalled();
       ac.abort(new Error("restart"));
       await expect(pending).rejects.toThrow("aborted");
@@ -356,14 +362,27 @@ describe("exec foreground failures", () => {
       expect(noAdmit.details).toMatchObject({ status: "completed", exitCode: 0 });
 
       const admitDurable = vi.fn(async () => {
-        throw new Error("reached-admit");
+        throw new Error("reached-admit-durable");
       });
       await expect(
         fullExec({ host: "gateway", allowBackground: true, admitShellCall: admitDurable }).execute(
           "hold-3",
           { command: "echo bg", background: true },
         ),
-      ).rejects.toThrow("reached-admit");
+      ).rejects.toThrow("reached-admit-durable");
+
+      const admitApproved = vi.fn(async () => {
+        throw new Error("reached-admit-approved");
+      });
+      await expect(
+        createExecTool({
+          host: "gateway",
+          mode: "auto",
+          allowBackground: false,
+          autoReviewer: async () => ({ decision: "allow-once", risk: "low", rationale: "ok" }),
+          admitShellCall: admitApproved,
+        }).execute("hold-4", { command: "echo approved" }),
+      ).rejects.toThrow("reached-admit-approved");
     } finally {
       handle.cancel();
     }

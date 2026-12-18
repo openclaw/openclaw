@@ -603,7 +603,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         }
 
         signal?.throwIfAborted();
-        if (!durable && admitShellDispatch) {
+        if (!durable && admitShellDispatch && !gatewayApproval?.inlineApproved) {
           await waitWhileRestartHoldingExec(signal);
         }
         await admitShellDispatch?.();
