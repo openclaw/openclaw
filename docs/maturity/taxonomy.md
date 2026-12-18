@@ -54,7 +54,7 @@ Categories: [Channel Actions Commands and Approvals](/channels/groups), [Channel
 
 **Observability**: M3 Beta. OTel, Prometheus, logging, and diagnostics docs exist. Needs a public "what operators should look at first" maturity pass.
 
-Categories: [Health and Repair](/gateway/health) (LTS), [Logging](/logging) (LTS), [Diagnostic Collection](/gateway/diagnostics), [Telemetry Export](/plugins/hooks), [Session Diagnostics](/gateway/opentelemetry) (LTS).
+Categories: [Health and Repair](/gateway/health) (LTS), [Logging](/gateway/logging) (LTS), [Diagnostic Collection](/gateway/diagnostics), [Telemetry Export](/plugins/hooks), [Session Diagnostics](/gateway/opentelemetry) (LTS).
 
 <a id="control-ui" />
 <a id="gateway-web-app" />
