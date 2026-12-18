@@ -30,9 +30,14 @@ async function connectRequesterOAuthServer(params: {
   }
   const result = await params
     .authorize(new URL("/oauth/mcp/callback", params.publicOrigin).href)
-    .catch(() => {
+    .catch(async (error: unknown) => {
       params.assertCurrent?.();
-      throw new Error("MCP sign-in could not be started. Try connecting again.");
+      const { describeMcpOAuthSignInFailure } = await import("./mcp-oauth-sign-in-failure.js");
+      const failure = await describeMcpOAuthSignInFailure(error);
+      throw new Error(
+        failure?.message ??
+          "MCP sign-in could not be started. Ask the Gateway administrator to check the MCP server settings.",
+      );
     });
   if (result.status === "authorized") {
     return {
@@ -87,7 +92,7 @@ export function buildRequesterConnectCatalog(
       toolName: "connect",
       description:
         identity === "operator"
-          ? `Connect your ${serverName} account or complete sign-in with a pasted callback URL.`
+          ? `Connect the Gateway's shared ${serverName} account or complete sign-in with a pasted callback URL.`
           : `Connect your ${serverName} account.`,
       fallbackDescription: `Connect your ${serverName} account.`,
       inputSchema:
@@ -130,7 +135,8 @@ export function formatOperatorMcpOAuthLinkResult(
   const text =
     result.status === "authorized"
       ? `MCP server "${result.serverName}" is connected. Send any message and I'll use ${result.serverName}.`
-      : connectButtonText(result.serverName) +
+      : "Tell the user that anyone allowed to use this Gateway connection can use the account they connect. " +
+        connectButtonText(result.serverName) +
         (result.usesPublicOrigin
           ? ""
           : "\nIf the page doesn't load because they're on another device, they can paste the address from their browser here.");
