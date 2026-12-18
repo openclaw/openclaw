@@ -6,6 +6,7 @@ import { normalizePluginsConfig } from "./config-state.js";
 import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { passesManifestOwnerBasePolicy } from "./manifest-owner-policy.js";
 import { loadPluginManifestRegistryCore, type PluginManifestRecord } from "./manifest-registry.js";
+import { getPluginMetadataSnapshotCache, withPluginCache } from "./plugin-cache.js";
 import { hasPluginGenerationSourceCustody } from "./plugin-generation-source-lookup.js";
 import { getCurrentPluginMetadataSnapshotRuntime } from "./plugin-metadata-snapshot.runtime.js";
 import { preparePluginModule } from "./plugin-module-loader-cache.js";
@@ -101,7 +102,9 @@ export function resolveProviderPolicySurface(
       const surface =
         owner.origin === "bundled"
           ? resolveDirectBundledProviderPolicySurface(path.basename(owner.rootDir))
-          : resolveProviderPolicySurfaceForOwner(owner);
+          : withPluginCache(getPluginMetadataSnapshotCache(registry), () =>
+              resolveProviderPolicySurfaceForOwner(owner),
+            );
       if (surface) {
         return surface;
       }
@@ -116,9 +119,10 @@ export function resolveProviderPolicySurface(
   if (!normalizedProviderId || !options.manifestRegistry) {
     return null;
   }
+  const registry = options.manifestRegistry;
   return (
-    loadProviderPolicyArtifacts(
-      listTrustedExternalProviderPolicyOwners(providerId, options.manifestRegistry),
+    withPluginCache(getPluginMetadataSnapshotCache(registry), () =>
+      loadProviderPolicyArtifacts(listTrustedExternalProviderPolicyOwners(providerId, registry)),
     )?.surface ?? null
   );
 }
@@ -162,14 +166,16 @@ export async function prepareTrustedExternalProviderPolicySurfaces(
   if (!hasPluginGenerationSourceCustody()) {
     return;
   }
-  await withPluginSetupPreparation({}, async ({ assertCurrent }) => {
-    for (const owner of registry.plugins) {
-      if (owner.origin !== "bundled" && owner.trustedOfficialInstall === true) {
-        await prepareProviderPolicySurfaceForOwner(owner)?.prepare?.(assertCurrent);
-        assertCurrent();
+  await withPluginCache(getPluginMetadataSnapshotCache(registry), () =>
+    withPluginSetupPreparation({}, async ({ assertCurrent }) => {
+      for (const owner of registry.plugins) {
+        if (owner.origin !== "bundled" && owner.trustedOfficialInstall === true) {
+          await prepareProviderPolicySurfaceForOwner(owner)?.prepare?.(assertCurrent);
+          assertCurrent();
+        }
       }
-    }
-  });
+    }),
+  );
 }
 
 /** Loads policy hooks from the selected bundled or host-verified official owner. */

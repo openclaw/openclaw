@@ -421,11 +421,13 @@ export async function runDoctorRepairSequence(params: {
         Boolean(params.modelReplacements?.length) && "model-retirement.model-replacements",
       ].filter((blocker): blocker is string => Boolean(blocker)),
     );
-    const modelRepair = repairStaleAgentModelRefs(state.candidate, {
-      modelReplacements: params.modelReplacements,
-      env,
-      pluginMetadataSnapshot: pluginMetadataSnapshotState.current,
-    });
+    const modelRepair = runWithCurrentPluginMetadata(() =>
+      repairStaleAgentModelRefs(state.candidate, {
+        modelReplacements: params.modelReplacements,
+        env,
+        pluginMetadataSnapshot: pluginMetadataSnapshotState.current,
+      }),
+    );
     retiredModelRefConfig = modelRepair.retiredModelRefConfig;
     applyMutation(modelRepair);
     modelRetirementRepairRan =
@@ -443,6 +445,7 @@ export async function runDoctorRepairSequence(params: {
         Boolean(params.modelReplacements?.length),
       installRepair: missingConfiguredPluginInstallRepair,
       repairStalePluginConfig,
+      runWithCurrentPluginMetadata,
       env,
       pluginMetadataSnapshot: pluginMetadataSnapshotState.current,
     })
@@ -504,6 +507,7 @@ function hasRepairsAwaitingPluginConvergence(params: {
     changes: string[];
     warnings?: string[];
   };
+  runWithCurrentPluginMetadata: <T>(run: () => T) => T;
   env: NodeJS.ProcessEnv;
   pluginMetadataSnapshot?: PluginMetadataSnapshot;
 }): boolean {
@@ -521,10 +525,12 @@ function hasRepairsAwaitingPluginConvergence(params: {
   const steps = [
     (cfg: OpenClawConfig) => params.repairStalePluginConfig(cfg),
     (cfg: OpenClawConfig) =>
-      repairStaleAgentModelRefs(cfg, {
-        env: params.env,
-        pluginMetadataSnapshot: params.pluginMetadataSnapshot,
-      }),
+      params.runWithCurrentPluginMetadata(() =>
+        repairStaleAgentModelRefs(cfg, {
+          env: params.env,
+          pluginMetadataSnapshot: params.pluginMetadataSnapshot,
+        }),
+      ),
   ];
   let candidate = structuredClone(params.candidate);
   for (const step of steps) {
