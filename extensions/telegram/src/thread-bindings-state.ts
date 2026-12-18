@@ -52,6 +52,7 @@ export function getThreadBindingsState(): TelegramThreadBindingsState {
 export async function withForumBindingVisibility(
   records: TelegramThreadBindingRecord[],
   publish: () => void | Promise<void>,
+  unverified?: Set<string>,
 ) {
   const forums = records.flatMap((record) => record.forum ?? []);
   if (!forums.length) {
@@ -62,9 +63,20 @@ export async function withForumBindingVisibility(
     pendingForums.add(forum);
   }
   try {
-    const deleted = await readTelegramTopicDeletions([
-      ...new Set(forums.map((forum) => forum.key)),
-    ]);
+    const keys = [...new Set(forums.map((forum) => forum.key))];
+    // Only restoration can skip unreadable rows. New bindings must verify
+    // their topic before writing, and publication errors always propagate.
+    const deleted = await readTelegramTopicDeletions(keys, undefined, unverified).catch(
+      (error: unknown) => {
+        if (!unverified) {
+          throw error;
+        }
+        for (const key of keys) {
+          unverified.add(key);
+        }
+        return new Set<string>();
+      },
+    );
     for (const forum of forums) {
       if (deleted.has(forum.key)) {
         forum.deleted = true;

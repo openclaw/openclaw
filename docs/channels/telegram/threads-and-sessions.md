@@ -140,7 +140,9 @@ Use the numeric forum ID for saved topics and bindings. You can send to a userna
 
 After Telegram confirms deletion, OpenClaw hides the forum topic from thread lists, saved destinations, search results and active bindings for every bot using the same Bot API root. A different API root can serve an independent test network. Only the account that deleted the topic can retry cleanup of its cache and bindings. Other accounts keep their stored records. Local session history stays available.
 
-For private topics the deletion record belongs to the account and bot. Rotating its token preserves the record. Replacing the bot starts a separate record.
+For private topics the deletion record belongs to the Bot API root, account and bot. Rotating its token preserves the record. Replacing the bot or changing the root's path starts a separate record. Hostname capitalization and default ports do not change the root.
+
+If OpenClaw cannot read a forum topic's deletion record during startup, it keeps that binding on disk and skips it. Other verified bindings remain available. Check local storage and restart the Telegram account to restore the skipped bindings.
 
 Older private bindings can lack a bot ID, even if you kept the same bot during an upgrade. OpenClaw leaves those bindings in place and warns you. Check which bot owned the account and topic before detaching a binding. Repeating deletion leaves it in place.
 

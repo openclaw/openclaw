@@ -648,6 +648,27 @@ describe("inspectTelegramConversationRouteOwner", () => {
     },
   );
 
+  it("distinguishes private topic receipts on different API paths for the same bot", async () => {
+    const route = (apiRoot: string) =>
+      privateRoute(config({ botToken: "123456:original", threadBindings: unbound, apiRoot }));
+    await openTelegramTopicProgress().register(
+      telegramTopicDeletionKey("default", "456", 42, 123456, "https://proxy.example/api"),
+      true,
+    );
+    const paths = [
+      "https://PROXY.example:443/api/",
+      "https://proxy.example/test",
+      "https://proxy.example:8443/api",
+      "https://proxy.example/api",
+    ];
+    expect(await inspectTelegramConversationRouteOwners(paths.map(route))).toEqual([
+      null,
+      mainOwner,
+      mainOwner,
+      null,
+    ]);
+  });
+
   it("keeps private deletion identities separate across config snapshots in one batch", async () => {
     const account = (botToken: string) => config({ botToken, threadBindings: unbound });
     const original = account("123456:original");
