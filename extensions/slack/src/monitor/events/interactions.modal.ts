@@ -132,50 +132,9 @@ export function registerModalLifecycleHandler(params: {
         runtimeCtx.runtime.log?.("slack:interaction drop modal reason=invalid-session-room");
         return;
       }
+      const channelId = metadata.channelId ?? session?.channelId;
+      const threadTs = session?.threadId;
       const inputs = summarizeSlackViewState(typedBody.view?.state?.values);
-      const resolveModalSessionRouting = async (): Promise<{
-        agentId: string;
-        sessionKey: string;
-        channelId?: string;
-        channelType?: string;
-      }> => {
-        const metadataAgentId = metadata.sessionKey
-          ? resolveAgentIdFromSessionKey(metadata.sessionKey)
-          : undefined;
-        if (metadata.sessionKey && metadataAgentId && !eventScope) {
-          return {
-            agentId: metadataAgentId,
-            sessionKey: metadata.sessionKey,
-            channelId: metadata.channelId,
-            channelType: metadata.channelType,
-          };
-        }
-        const routing = {
-          ...(await runtimeCtx.resolveSlackSystemEventRoute({
-            ...(metadata.channelId
-              ? { channelId: metadata.channelId, channelType: metadata.channelType }
-              : { channelType: "im" }),
-            senderId: userId,
-            eventScope,
-          })),
-          ...(metadata.channelId
-            ? { channelId: metadata.channelId, channelType: metadata.channelType }
-            : { channelType: eventScope ? "im" : undefined }),
-        };
-        if (
-          metadata.sessionKey &&
-          (metadata.sessionKey === routing.sessionKey ||
-            metadata.sessionKey.startsWith(`${routing.sessionKey}:thread:`))
-        ) {
-          return { ...routing, sessionKey: metadata.sessionKey };
-        }
-        return routing;
-      };
-
-      const sessionRouting = await resolveModalSessionRouting();
-      if (!runtimeCtx.isRuntimePolicyCurrent()) {
-        return;
-      }
       const stateValues = typedBody.view?.state?.values;
       const payload = {
         actionId: `view:${callbackId}`,
@@ -189,8 +148,6 @@ export function registerModalLifecycleHandler(params: {
         viewHash: typedBody.view?.hash,
         isStackedView: Boolean(typedBody.view?.previous_view_id),
         privateMetadata: typedBody.view?.private_metadata,
-        routedChannelId: sessionRouting.channelId,
-        routedChannelType: sessionRouting.channelType,
         inputs,
       };
       const pluginInteractiveData =
@@ -244,9 +201,9 @@ export function registerModalLifecycleHandler(params: {
             ctx: {
               accountId: runtimeCtx.accountId,
               interactionId,
-              conversationId: sessionRouting.channelId ?? "",
+              conversationId: (isAuthorizedSender ? channelId : metadata.channelId) ?? "",
               parentConversationId: undefined,
-              threadId: undefined,
+              threadId: isAuthorizedSender ? threadTs : undefined,
               senderId: payload.userId,
               senderUsername: undefined,
               auth: { isAuthorizedSender },
@@ -296,17 +253,12 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
-      const channelId = sessionRouting.channelId ?? (eventScope ? undefined : session?.channelId);
       const auth = await authorizeSlackSystemEventSender({
         ctx: runtimeCtx,
         eventScope,
         senderId: userId,
         channelId,
-        channelType: sessionRouting.channelId
-          ? sessionRouting.channelType
-          : channelId
-            ? undefined
-            : "im",
+        channelType: channelId ? metadata.channelType : "im",
         expectedSenderId: metadata.userId,
         interactiveEvent: true,
       });
@@ -317,7 +269,31 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
 
-      const route = await params.captureRoute(sessionRouting, {
+      const target =
+        metadata.sessionKey && !eventScope
+          ? {
+              agentId: resolveAgentIdFromSessionKey(metadata.sessionKey),
+              sessionKey: metadata.sessionKey,
+            }
+          : await runtimeCtx.resolveSlackSystemEventRoute({
+              channelId,
+              channelType: auth.channelType,
+              senderId: userId,
+              threadTs,
+              eventScope,
+              interaction: "capture",
+            });
+      if (
+        !runtimeCtx.isRuntimePolicyCurrent() ||
+        (metadata.sessionKey && target.sessionKey !== metadata.sessionKey)
+      ) {
+        return;
+      }
+      const directTarget =
+        !channelId &&
+        (eventScope !== undefined ||
+          (metadata.sessionKey !== undefined && metadata.channelType === "im"));
+      const route = await params.captureRoute(target, {
         ctx: runtimeCtx,
         eventScope,
         senderId: userId,
@@ -326,8 +302,9 @@ export function registerModalLifecycleHandler(params: {
         channelType: auth.channelType,
         channelName: auth.channelName,
         senderName: auth.senderName,
-        sessionOnly: !sessionRouting.channelId && sessionRouting.channelType !== "im",
-        modalSession: metadata.sessionKey === sessionRouting.sessionKey ? session : undefined,
+        threadTs,
+        sessionOnly: !metadata.channelId && !directTarget,
+        workspaceSessionKey: eventScope ? undefined : session?.workspaceKey,
       });
       if (!runtimeCtx.isRuntimePolicyCurrent()) {
         return;
@@ -348,7 +325,13 @@ export function registerModalLifecycleHandler(params: {
         return;
       }
       await enqueueSlackInteractionEvent(
-        { ...eventPayload, ...pluginEventFields },
+        {
+          ...eventPayload,
+          routedChannelId: channelId,
+          routedChannelType: auth.channelType,
+          threadTs,
+          ...pluginEventFields,
+        },
         route,
         [
           isViewClosed ? "slack:interaction:view-closed" : "slack:interaction:view",

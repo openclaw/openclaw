@@ -36,7 +36,7 @@ import {
 } from "../../plugins/runtime.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
-import type { ChannelInteractionBindingV1 } from "../../plugins/runtime/runtime-session-events.js";
+import * as sessionEvents from "../../plugins/runtime/runtime-session-events.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { publishCanonicalUserChannelPolicy } from "../../state/user-channel-identity-operations.js";
@@ -56,6 +56,7 @@ import {
   resolveInboundConversationToolPolicy,
 } from "./reply-tool-authority-inbound.js";
 import { createQuietTypingSignaler } from "./reply.test-helpers.js";
+import * as routedReplies from "./route-reply.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 
 it.each([false, true])(
@@ -208,6 +209,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         cfg: OpenClawConfig;
         stateDir: string;
         actionTs: string;
+        modal?: { channelId: string; sessionKey: string };
       } & ShortcutProfile,
     ) => {
       receive: () => Promise<void>;
@@ -281,7 +283,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         system,
         channel: { inbound },
       } = api.runtime;
-      const registered: typeof system & Partial<ChannelInteractionBindingV1> = system;
+      const registered: typeof system & Partial<sessionEvents.ChannelInteractionBindingV1> = system;
       const captureInteraction = registered.captureChannelInteractionTargetV1;
       if (!captureInteraction) {
         throw new Error("Registered channel is missing its interaction binding");
@@ -290,6 +292,8 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       const main = "agent:main:main";
       const peer = "agent:main:slack:direct:u2";
       const modal = "agent:main:slack:channel:c99";
+      const modalThread = "1712345678.123456";
+      const threadedModal = `${modal}:thread:${modalThread}`;
       let allowed = true;
       const capture = async (
         sessionKey: string,
@@ -334,7 +338,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
             deliveryContext: { channel, accountId, to: destination },
           });
       };
-      for (const sessionKey of [main, peer, modal, "agent:main:slack:channel:c1"]) {
+      for (const sessionKey of [main, peer, modal, threadedModal, "agent:main:slack:channel:c1"]) {
         writeSessionEntry(database, sessionKey, {
           lifecycleRevision: "original",
           sessionId: `interactions-${sessionKey.split(":").at(-1)}`,
@@ -346,7 +350,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
       let beforeShortcutStart: (() => void | Promise<void>) | undefined;
       using boundary = vi
         .spyOn(dispatch, "dispatchInboundMessageWithRoutedChannelDispatcher")
-        .mockImplementation(async ({ ctx, cfg, replyOptions }) => {
+        .mockImplementation(async ({ ctx, cfg, replyOptions, dispatcherOptions }) => {
           const execution = replyOptions?.internalEventExecution;
           const sessionCtx = { ...ctx };
           const elevated = resolveElevatedPermissions({
@@ -456,6 +460,10 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
               };
             },
           );
+          if (ctx.SessionKey === threadedModal) {
+            await dispatcherOptions.deliver({ text: "Received" }, { kind: "final" });
+            return { queuedFinal: true, counts: { tool: 0, block: 0, final: 1 } };
+          }
           return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
         });
       await expect(capture(main, "U1", "asserted")).rejects.toThrow("verified channel interaction");
@@ -511,12 +519,73 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         { sender: "U900", roomPolicy: ["exec"] },
       ]);
 
-      const beforeRecovery = starts.length;
       const instance = getPluginInstance(record);
       if (!instance) {
         throw new Error("Missing registered Slack instance");
       }
       using enqueue = vi.spyOn(runtime.system, "enqueueSessionEvent");
+      const form = instance.run(() =>
+        createSlackShortcut({
+          runtime: api.runtime,
+          cfg: config,
+          stateDir,
+          actionTs: "1700000000.000001",
+          senderId: "U900",
+          initialName: "Ada",
+          modal: { channelId: "C99", sessionKey: threadedModal },
+        }),
+      );
+      try {
+        using captured = vi.spyOn(sessionEvents, "captureChannelInteractionTargetV1");
+        using finalReply = vi
+          .spyOn(routedReplies, "routePreparedReply")
+          .mockResolvedValue({ ok: true, delivered: true });
+        await instance.run(form.receive);
+        expect(captured).toHaveBeenCalledExactlyOnceWith(
+          expect.anything(),
+          "main",
+          threadedModal,
+          expect.objectContaining({
+            context: expect.objectContaining({
+              SenderId: "U900",
+              AccountId: accountId,
+              OriginatingChannel: channel,
+              ChatId: "C99",
+              ChatType: "channel",
+              GroupSpace: "T1",
+              SessionKey: threadedModal,
+              MessageThreadId: modalThread,
+            }),
+          }),
+        );
+        const destination = { channel, accountId, to: "channel:C99", threadId: modalThread };
+        expect(enqueue.mock.calls[0]?.[1].expectedTarget).toBe(
+          await captured.mock.results[0]?.value,
+        );
+        expect(enqueue).toHaveBeenCalledExactlyOnceWith(
+          expect.any(String),
+          expect.objectContaining({
+            sessionKey: threadedModal,
+            deliveryContext: destination,
+          }),
+        );
+        const receipt = enqueue.mock.results[0];
+        if (receipt?.type !== "return") {
+          throw new Error("Missing Slack modal receipt");
+        }
+        await expect(receipt.value.accepted).resolves.toMatchObject({ ok: true });
+        await expect(receipt.value.settled).resolves.toMatchObject({
+          status: "completed",
+          executionStarted: true,
+          delivered: true,
+        });
+        expect(finalReply).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ ...destination, sessionKey: threadedModal }),
+        );
+      } finally {
+        await form.close();
+      }
+      const beforeRecovery = starts.length;
       const expectCompleted = async (
         receipt: ReturnType<typeof system.enqueueSessionEvent>,
         scenario: string,
@@ -536,7 +605,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         changed: true,
       });
       const scenarios: (ShortcutProfile & {
-        retire?: "stop" | "replace" | "reassign";
+        retire?: "stop" | "replace" | "reassign" | "bind";
         refuse?: boolean;
       })[] = [
         { senderId: "U12345678", initialName: "Ada" },
@@ -548,6 +617,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         { senderId: "U5", initialName: "Grace", retire: "stop" },
         { senderId: "U5", initialName: "Grace", retire: "replace" },
         { senderId: "U5", initialName: "Ada", retire: "reassign" },
+        { senderId: "U5", initialName: "Ada", retire: "bind" },
         { senderId: "U1", initialName: "Ada", profileFailure: "deactivated", refuse: true },
         { senderId: "U1", initialName: "Ada", profileFailure: "ongoing" },
         { senderId: "U5", initialName: "Ada", profileFailure: "once" },
@@ -582,7 +652,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
                 expect(revoked).toMatchObject({ changed: true, allowFrom: [] });
               }
             };
-          } else if (retire === "reassign") {
+          } else if (retire === "reassign" || retire === "bind") {
             const reassigned: OpenClawConfig = {
               ...config,
               agents: {
@@ -592,6 +662,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
               },
               bindings: [
                 {
+                  type: retire === "bind" ? "acp" : "route",
                   agentId: "reception",
                   match: { channel, accountId, peer: { kind: "channel", id: "C1" } },
                 },
@@ -628,7 +699,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           }
         } finally {
           beforeShortcutStart = undefined;
-          if (retire === "reassign") {
+          if (retire === "reassign" || retire === "bind") {
             setRuntimeConfigSnapshot(config);
           }
           await shortcut.close();

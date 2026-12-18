@@ -548,6 +548,7 @@ export function registerSlackBlockActionHandler(params: {
       return;
     }
     const destination = await runtimeContext.resolveSlackSystemEventRoute({
+      interaction: agentText === undefined ? "capture" : undefined,
       channelId: parsed.channelId,
       channelType: auth.channelType,
       senderId: parsed.userId,

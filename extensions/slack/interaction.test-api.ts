@@ -20,6 +20,7 @@ export function createSlackShortcut(params: {
   initialName?: string;
   profileFailure?: "once" | "ongoing" | "nameless" | "deactivated";
   global?: boolean;
+  modal?: { channelId: string; sessionKey: string };
 }) {
   const queue = createChannelIngressQueueForTests<Parameters<SlackIngressQueue["enqueue"]>[1]>({
     channelId: "slack",
@@ -45,7 +46,7 @@ export function createSlackShortcut(params: {
   });
   vi.spyOn(app.client.conversations, "info").mockResolvedValue({
     ok: true,
-    channel: { id: "C1", name: "general", is_channel: true },
+    channel: { id: params.modal?.channelId ?? "C1", name: "general", is_channel: true },
   });
   const lookup = vi.spyOn(app.client.users, "info").mockResolvedValue({
     ok: true,
@@ -91,17 +92,31 @@ export function createSlackShortcut(params: {
     },
     receive: async () => {
       let acknowledged = false;
+      const interaction = params.modal
+        ? {
+            type: "view_submission",
+            view: {
+              id: "V123",
+              type: "modal",
+              callback_id: "openclaw:inspect",
+              private_metadata: JSON.stringify({ ...params.modal, userId: params.senderId }),
+              state: { values: {} },
+            },
+          }
+        : {
+            ...(params.global
+              ? { type: "shortcut" }
+              : {
+                  type: "message_action",
+                  channel: { id: "C1" },
+                  message: { ts: "1700000000.000001", user: "U2" },
+                }),
+            action_ts: params.actionTs,
+            callback_id: "inspect",
+          };
       await receive({
         body: {
-          ...(params.global
-            ? { type: "shortcut" as const }
-            : {
-                type: "message_action" as const,
-                channel: { id: "C1" },
-                message: { ts: "1700000000.000001", user: "U2" },
-              }),
-          action_ts: params.actionTs,
-          callback_id: "inspect",
+          ...interaction,
           team: { id: "T1" },
           user: { id: params.senderId },
         },
@@ -110,7 +125,7 @@ export function createSlackShortcut(params: {
         },
       });
       if (!acknowledged) {
-        throw new Error("Slack did not acknowledge the shortcut");
+        throw new Error("Slack did not acknowledge the interaction");
       }
     },
   };

@@ -1,7 +1,13 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import {
+  createTestRegistry,
+  resetPluginRuntimeStateForTest,
+  setActivePluginRegistry,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -240,6 +246,75 @@ describe("Slack interaction lifecycle", () => {
       await expect(source?.reauthorize()).rejects.toThrow("current conversation binding");
       expect(touched).toHaveBeenCalledOnce();
       expect(enqueueSessionEventMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([false, true])(
+    "keeps the configured room owner through capture and refuses reassignment (initial ACP binding: %s)",
+    async (bound) => {
+      const { slackPlugin } = await import("../../../channel-plugin-api.js");
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "slack", source: "test", plugin: slackPlugin }]),
+      );
+      onTestFinished(resetPluginRuntimeStateForTest);
+      const address = { channel: "slack", accountId: "default" };
+      const initial: OpenClawConfig = {
+        agents: { ownership: "explicit", entries: { main: {}, work: {} } },
+        channels: { slack: { enabled: true, groupPolicy: "open" } },
+        bindings: [{ agentId: "main", match: address }],
+      };
+      const configured: OpenClawConfig = {
+        ...initial,
+        bindings: [
+          ...(initial.bindings ?? []),
+          {
+            type: "acp",
+            agentId: "work",
+            match: { ...address, peer: { kind: "channel", id: "C1" } },
+          },
+        ],
+      };
+      const cfg = bound ? configured : initial;
+      setRuntimeConfigSnapshot(cfg, cfg);
+      onTestFinished(() => clearRuntimeConfigSnapshot());
+      const { ctx, getHandler, getViewHandler } = createContext({ cfg });
+      const monitor = Object.assign(createMonitorTestContext({ cfg }), ctx);
+      monitor.readRuntimeContext = createSlackRuntimeContextReader(monitor, "synthetic-lookup");
+      registerSlackInteractionEvents({ ctx: monitor, handleSlackMessage: vi.fn() });
+      const current = await monitor.readRuntimeContext();
+      await expect(current.resolveSlackSystemEventRoute({ channelId: "C1" })).resolves.toEqual({
+        agentId: "main",
+        sessionKey: "agent:main:slack:channel:c1",
+      });
+      await getHandler()(interaction());
+      expect(captureInteraction).toHaveBeenCalledWith(
+        bound ? "work" : "main",
+        bound ? expect.stringMatching(/^agent:work:acp:binding:/) : "agent:main:slack:channel:c1",
+        expect.anything(),
+      );
+      const source = captureInteraction.mock.calls[0]?.[2];
+      await expect(source?.reauthorize()).resolves.toBeTruthy();
+      if (bound) {
+        const sessionKey = captureInteraction.mock.calls[0]?.[1];
+        await getViewHandler()({
+          ack,
+          body: {
+            user: { id: "U123" },
+            view: {
+              callback_id: "openclaw:routing_form",
+              private_metadata: JSON.stringify({ userId: "U123", channelId: "C1", sessionKey }),
+            },
+          },
+        });
+        expect(captureInteraction).toHaveBeenLastCalledWith("work", sessionKey, expect.anything());
+        await expect(captureInteraction.mock.calls[1]?.[2]?.reauthorize()).resolves.toBeTruthy();
+      }
+      const replacement = bound ? initial : configured;
+      setRuntimeConfigSnapshot(replacement, replacement);
+      for (const capture of captureInteraction.mock.calls) {
+        await expect(capture[2].reauthorize()).resolves.toBe(false);
+      }
+      expect(enqueueSessionEventMock).toHaveBeenCalledTimes(bound ? 2 : 1);
     },
   );
 

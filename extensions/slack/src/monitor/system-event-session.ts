@@ -2,7 +2,10 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveRuntimeConversationBindingRouteAsync } from "openclaw/plugin-sdk/conversation-binding-runtime";
 import { resolveAgentRoute, resolveThreadSessionKeys } from "openclaw/plugin-sdk/routing";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { normalizeSlackRouteBindingConfig } from "../conversation-binding-route.js";
+import {
+  normalizeSlackRouteBindingConfig,
+  resolveSlackConversationBindingRouteAsync,
+} from "../conversation-binding-route.js";
 import type { SlackMessageEvent } from "../types.js";
 import { normalizeSlackChannelType, resolveSlackChatType } from "./channel-type.js";
 import type { SlackEventScope } from "./event-scope.js";
@@ -25,7 +28,7 @@ export function createSlackSystemEventRouteResolver(params: {
     senderId?: string | null;
     threadTs?: string | null;
     eventScope?: SlackEventScope;
-    revalidate?: true;
+    interaction?: "capture" | "revalidate";
   }) => {
     const channelId = normalizeOptionalString(event.channelId) ?? "";
     const senderId = normalizeOptionalString(event.senderId) ?? "";
@@ -47,28 +50,59 @@ export function createSlackSystemEventRouteResolver(params: {
     if (!peerId) {
       throw new Error("Slack system event route requires a peer");
     }
-    const route = resolveSlackAgentRoute({
-      cfg: normalizeSlackRouteBindingConfig(params.cfg),
-      accountId: params.accountId,
-      teamId: event.eventScope?.teamId ?? params.getTeamId(),
-      peer: {
-        kind: resolveSlackChatType(channelType),
-        id: peerId,
-      },
-      eventScope: event.eventScope,
-    });
+    const resolveRoute = (boundAgentId?: string, bindingOwnerAvailable = true) =>
+      resolveSlackAgentRoute({
+        cfg:
+          boundAgentId || !bindingOwnerAvailable
+            ? { session: params.cfg.session }
+            : normalizeSlackRouteBindingConfig(params.cfg),
+        defaultAgentId: boundAgentId,
+        accountId: params.accountId,
+        teamId: event.eventScope?.teamId ?? params.getTeamId(),
+        peer: {
+          kind: resolveSlackChatType(channelType),
+          id: peerId,
+        },
+        eventScope: event.eventScope,
+      });
 
     const threadTs = normalizeOptionalString(event.threadTs);
     const baseConversationId = qualifySlackConversationId(
       isDirectMessage ? `user:${senderId}` : channelId,
       event.eventScope,
     );
-    const touchBinding = !event.revalidate;
+    const withThread = (route: ReturnType<typeof resolveSlackAgentRoute>) => ({
+      agentId: route.agentId,
+      sessionKey: resolveThreadSessionKeys({
+        baseSessionKey: route.sessionKey,
+        threadId: threadTs,
+        parentSessionKey: threadTs && params.threadInheritParent ? route.sessionKey : undefined,
+      }).sessionKey,
+    });
+    if (event.interaction) {
+      const { runtimeRoute, configuredRoute, route } =
+        await resolveSlackConversationBindingRouteAsync({
+          cfg: params.cfg,
+          resolveRoute: ({ boundAgentId, bindingOwnerAvailable }) =>
+            resolveRoute(boundAgentId, bindingOwnerAvailable),
+          accountId: params.accountId,
+          baseConversationId,
+          runtimeBindingThreadId: threadTs,
+          bindingsEnabled: !event.eventScope,
+          touchBinding: event.interaction === "capture",
+        });
+      if (!runtimeRoute.bindingOwnerAvailable) {
+        throw new Error("Slack could not confirm the current conversation binding");
+      }
+      return runtimeRoute.boundSessionKey || configuredRoute?.boundSessionKey
+        ? route
+        : withThread(route);
+    }
+    const route = resolveRoute();
     const threadBindingRoute =
       !event.eventScope && threadTs
         ? await resolveRuntimeConversationBindingRouteAsync({
             route,
-            touchBinding,
             conversation: {
               channel: "slack",
               accountId: params.accountId,
@@ -78,34 +112,17 @@ export function createSlackSystemEventRouteResolver(params: {
           })
         : null;
     const runtimeRoute = event.eventScope
-      ? { route, bindingRecord: null, boundSessionKey: undefined, bindingOwnerAvailable: true }
+      ? { route, bindingRecord: null, boundSessionKey: undefined }
       : threadBindingRoute?.boundSessionKey || threadBindingRoute?.bindingRecord
         ? threadBindingRoute
         : await resolveRuntimeConversationBindingRouteAsync({
             route,
-            touchBinding,
             conversation: {
               channel: "slack",
               accountId: params.accountId,
               conversationId: baseConversationId,
             },
           });
-    if (
-      event.revalidate &&
-      (threadBindingRoute?.bindingOwnerAvailable === false ||
-        runtimeRoute.bindingOwnerAvailable === false)
-    ) {
-      throw new Error("Slack could not confirm the current conversation binding");
-    }
-    if (runtimeRoute.boundSessionKey) {
-      return runtimeRoute.route;
-    }
-    const sessionKey = resolveThreadSessionKeys({
-      baseSessionKey: runtimeRoute.route.sessionKey,
-      threadId: threadTs,
-      parentSessionKey:
-        threadTs && params.threadInheritParent ? runtimeRoute.route.sessionKey : undefined,
-    }).sessionKey;
-    return { agentId: runtimeRoute.route.agentId, sessionKey };
+    return runtimeRoute.boundSessionKey ? runtimeRoute.route : withThread(runtimeRoute.route);
   };
 }

@@ -221,7 +221,7 @@ async function captureSlackInteractionEventRoute(
     senderAuthentication: "verified" | "asserted";
     senderName?: string;
     sessionOnly?: boolean;
-    modalSession?: { threadId?: string; workspaceKey?: string };
+    workspaceSessionKey?: string;
     channelId?: string;
     channelType?: SlackMessageEvent["channel_type"];
     channelName?: string;
@@ -314,14 +314,14 @@ async function captureSlackInteractionEventRoute(
           channelId,
           channelType,
           senderId,
-          threadTs: threadTs ?? source.modalSession?.threadId,
+          threadTs,
           eventScope,
-          revalidate: true,
+          interaction: "revalidate",
         });
         if (
           destination.agentId !== agentId ||
           (destination.sessionKey !== sessionKey &&
-            (eventScope || destination.sessionKey !== source.modalSession?.workspaceKey)) ||
+            destination.sessionKey !== source.workspaceSessionKey) ||
           !ctx.isInstallationCurrent() ||
           !current.isRuntimePolicyCurrent()
         ) {

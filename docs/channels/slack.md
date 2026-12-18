@@ -47,7 +47,13 @@ agent turn, OpenClaw rechecks access and refreshes your Slack profile
 before the turn starts. OpenClaw stops the request if Slack reports that your
 account is deactivated or if the conversation moves to another agent or
 session. It never redirects a queued interaction to the new destination.
+On workspace installations, OpenClaw checks the current thread, room and
+configured bindings when it selects the agent and again before execution.
+
 For modals, the channel and workspace must agree with the session.
+On Enterprise Grid, a modal that identifies a room only through its session
+still uses that room's access rules. Replies to a threaded modal stay in
+the thread. A session-only modal doesn't add a Slack reply destination.
 
 If Slack can't load your profile, rules that match
 your user ID can still apply. If OpenClaw can't confirm your tool permissions,

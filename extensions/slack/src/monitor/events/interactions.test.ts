@@ -4,6 +4,7 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { encodeSlackApprovalAction } from "../../approval-actions.js";
 import { getSlackRuntime } from "../../runtime.js";
+import { createMonitorTestContext } from "../monitor-context.test-support.js";
 import {
   getSlackInteractionMocks,
   registerSlackInteractionEvents,
@@ -1448,28 +1449,35 @@ describe("registerSlackInteractionEvents", () => {
     });
   });
 
-  it.each([false, true])(
-    "keeps a workspace-qualified modal in its session room with DMs disabled (explicit channel: %s)",
-    async (explicit) => {
+  it.each([
+    { grid: false, explicit: false },
+    { grid: false, explicit: true },
+    { grid: true, explicit: false },
+    { grid: true, explicit: true },
+  ])(
+    "keeps a threaded modal in its room with DMs disabled (Grid $grid, explicit channel $explicit)",
+    async ({ grid, explicit }) => {
       const teamId = "T11111111";
       const userId = "U12345678";
+      const threadId = "1712345678.123456";
       const sessionKey =
         "agent:main:slack:channel:team:t11111111:channel:c01234567:thread:1712345678.123456";
       let allowed = true;
       const { ctx, submit, resolveSessionKey } = setupInteractions({
-        installationIdentity: { kind: "workspace", teamId },
+        installationIdentity: grid
+          ? { kind: "enterprise", enterpriseId: "E1" }
+          : { kind: "workspace", teamId },
         dmEnabled: false,
         isChannelAllowed: (room) =>
           allowed && room.teamId === teamId && room.channelId === "C01234567",
       });
       Object.assign(ctx, { teamId });
-      resolveSessionKey.mockResolvedValue({
-        agentId: "main",
-        sessionKey: "agent:main:slack:channel:c01234567:thread:1712345678.123456",
-      });
+      resolveSessionKey.mockImplementation(
+        createMonitorTestContext({ teamId }).resolveSlackSystemEventRoute,
+      );
       await submit(
         modalView(
-          { callback_id: "openclaw:routing_form" },
+          { callback_id: "openclaw:routing_form", app_installed_team_id: teamId },
           {
             sessionKey,
             userId,
@@ -1484,20 +1492,87 @@ describe("registerSlackInteractionEvents", () => {
         ChatType: "channel",
         ChatId: "C01234567",
         GroupSpace: teamId,
+        MessageThreadId: threadId,
+      });
+      expect(eventOptions().deliveryContext).toHaveProperty("threadId", threadId);
+      expect(pluginDispatchCall().conversation).toMatchObject({
+        threadId: grid ? `team:${teamId}:${threadId}` : threadId,
+        parentConversationId: grid ? `team:${teamId}:C01234567` : "C01234567",
       });
       if (explicit) {
-        expect(eventOptions().deliveryContext).toHaveProperty("to", "channel:C01234567");
+        expect(eventOptions().deliveryContext).toHaveProperty(
+          "to",
+          grid ? "team:T11111111:channel:C01234567" : "channel:C01234567",
+        );
       } else {
         expect(eventOptions().deliveryContext).not.toHaveProperty("to", expect.any(String));
       }
       await expect(source?.reauthorize()).resolves.toEqual({ senderName: undefined });
       expect(resolveSessionKey).toHaveBeenCalledWith(
-        expect.objectContaining({ threadTs: "1712345678.123456" }),
+        expect.objectContaining({
+          channelId: "C01234567",
+          threadTs: threadId,
+          interaction: "revalidate",
+        }),
       );
       allowed = false;
       await expect(source?.reauthorize()).resolves.toBe(false);
     },
   );
+
+  it("checks the Grid room's users even when only the session identifies the room", async () => {
+    const userId = "U12345678";
+    const { submit } = setupInteractions({
+      installationIdentity: { kind: "enterprise", enterpriseId: "E1" },
+      allowFrom: ["team:T11111111:user:U12345678"],
+      channelsConfig: {
+        "team:T11111111:channel:C01234567": { users: ["team:T11111111:user:U87654321"] },
+      },
+    });
+    await submit(
+      modalView(
+        { callback_id: "openclaw:routing_form", app_installed_team_id: "T11111111" },
+        { userId, sessionKey: "agent:main:slack:channel:team:t11111111:channel:c01234567" },
+      ),
+      userId,
+    );
+    expect(ack).toHaveBeenCalledOnce();
+    expectNotCalled(dispatchPlugin, captureInteraction, enqueueEvent);
+  });
+
+  it("does not redirect a Grid modal to a different agent after its room moves", async () => {
+    const { close, resolveSessionKey } = setupInteractions({
+      installationIdentity: { kind: "enterprise", enterpriseId: "E1" },
+    });
+    resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
+    await close(
+      modalView(
+        { callback_id: "openclaw:routing_form", app_installed_team_id: "T11111111" },
+        {
+          channelId: "C01234567",
+          userId: "U12345678",
+          sessionKey: "agent:previous:slack:channel:team:t11111111:channel:c01234567",
+        },
+      ),
+      "U12345678",
+    );
+    expect(ack).toHaveBeenCalledOnce();
+    expectNotCalled(dispatchPlugin, captureInteraction, enqueueEvent);
+  });
+
+  it("uses the authorized group DM type for a modal before the channel is cached", async () => {
+    const { submit, resolveSessionKey } = setupInteractions(mpimPolicy());
+    resolveSessionKey.mockImplementation(createMonitorTestContext().resolveSlackSystemEventRoute);
+    await submit(
+      modalView(
+        { callback_id: "openclaw:routing_form" },
+        { channelId: "G01234567", userId: "U_OWNER" },
+      ),
+      "U_OWNER",
+    );
+    expectSessionEvent("main", "agent:main:slack:group:g01234567", "U_OWNER");
+    await expect(captureInteraction.mock.calls[0]?.[2]?.reauthorize()).resolves.toBeTruthy();
+  });
 
   it.each([
     ["T11111111", "C87654321"],

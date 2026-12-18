@@ -83,6 +83,7 @@ export function registerSlackInteractionEvents(params: {
       responseUrl: messageBody?.response_url,
     };
     const destination = await runtimeContext.resolveSlackSystemEventRoute({
+      interaction: "capture",
       channelId,
       channelType: auth.channelType,
       senderId: userId,
