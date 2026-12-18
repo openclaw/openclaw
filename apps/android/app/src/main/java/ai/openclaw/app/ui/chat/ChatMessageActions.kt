@@ -74,9 +74,12 @@ internal fun ChatMessageActionHost(
   listenActive: Boolean = false,
   onToggleListen: (() -> Unit)? = null,
   onAddReaction: (() -> Unit)? = null,
+  attachments: List<ChatAttachmentDescriptor> = emptyList(),
   content: @Composable () -> Unit,
 ) {
-  if (!enabled || (text.isBlank() && !showSessionActions && onAddReaction == null)) {
+  val attachmentExport = LocalChatAttachmentExport.current
+  val exportableAttachments = if (attachmentExport == null) emptyList() else attachments
+  if (!enabled || (text.isBlank() && !showSessionActions && onAddReaction == null && exportableAttachments.isEmpty())) {
     Box(modifier = modifier) { content() }
     return
   }
@@ -125,6 +128,17 @@ internal fun ChatMessageActionHost(
         }
         MessageActionItem(label = nativeString("Reply")) {
           onReply(quoteChatMessage(text))
+          menuExpanded = false
+        }
+      }
+      if (attachmentExport != null && exportableAttachments.isNotEmpty()) {
+        val several = exportableAttachments.size > 1
+        MessageActionItem(label = if (several) nativeString("Save all attachments") else nativeString("Save to device")) {
+          attachmentExport.save(exportableAttachments)
+          menuExpanded = false
+        }
+        MessageActionItem(label = if (several) nativeString("Share all attachments") else nativeString("Share attachment")) {
+          attachmentExport.share(exportableAttachments)
           menuExpanded = false
         }
       }

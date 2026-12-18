@@ -557,7 +557,6 @@ internal fun ChatMessageAttachmentGroup(
   resolverReady: Boolean,
   inboundMediaBasePath: String?,
   loadImage: suspend (String) -> GatewayLoadedImage?,
-  loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
 ) {
   val compact = parts.count { it.type == "image" } > 1
   var imageIndex = firstImageIndex
@@ -574,22 +573,30 @@ internal fun ChatMessageAttachmentGroup(
           Box(Modifier.widthIn(max = if (compact && part.type == "image") 136.dp else 360.dp)) {
             when {
               part.type == "image" && !part.base64.isNullOrBlank() -> {
-                ChatBase64Image(part.base64, part.mimeType, compact = compact)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  ChatBase64Image(part.base64, part.mimeType, compact = compact, attachment = part.toAttachmentDescriptor())
+                  part.toAttachmentDescriptor()?.let { ChatAttachmentActions(attachment = it, showButtons = false) }
+                }
               }
 
               imageLoadKey != null -> {
-                ChatManagedImage(
-                  artifactId = imageLoadKey,
-                  label = part.alt?.takeIf(String::isNotBlank) ?: part.fileName ?: nativeString("Image"),
-                  resolverReady = resolverReady,
-                  inboundMediaBasePath = inboundMediaBasePath,
-                  loadImage = loadImage,
-                  compact = compact,
-                )
+                val attachment = part.toAttachmentDescriptor()
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                  ChatManagedImage(
+                    artifactId = imageLoadKey,
+                    label = part.alt?.takeIf(String::isNotBlank) ?: part.fileName ?: nativeString("Image"),
+                    resolverReady = resolverReady,
+                    inboundMediaBasePath = inboundMediaBasePath,
+                    loadImage = loadImage,
+                    compact = compact,
+                    attachment = attachment,
+                  )
+                  attachment?.let { ChatAttachmentActions(attachment = it, showButtons = false) }
+                }
               }
 
               part.type == "file" -> {
-                ChatFileAttachment(content = part, resolverReady = resolverReady, loadMedia = loadMedia)
+                ChatFileAttachment(content = part, resolverReady = resolverReady)
               }
 
               else -> {
@@ -609,12 +616,13 @@ internal fun ChatBase64Image(
   mimeType: String?,
   source: Base64ImageSource = Base64ImageSource.Inline,
   compact: Boolean = false,
+  attachment: ChatAttachmentDescriptor? = null,
 ) {
   val imageState = rememberBase64ImageState(base64, source)
   val image = imageState.image
 
   if (image != null) {
-    ChatImagePreview(image = image, description = mimeType ?: nativeString("Attachment"), stateKey = base64, compact = compact)
+    ChatImagePreview(image = image, description = mimeType ?: nativeString("Attachment"), stateKey = base64, compact = compact, attachment = attachment)
   } else if (imageState.failed) {
     Text(nativeString("Unsupported attachment"), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
   }
@@ -627,6 +635,7 @@ internal fun ChatManagedImage(
   resolverReady: Boolean,
   inboundMediaBasePath: String? = null,
   compact: Boolean = false,
+  attachment: ChatAttachmentDescriptor? = null,
   loadImage: suspend (String) -> GatewayLoadedImage?,
 ) {
   var image by remember(artifactId) { mutableStateOf<ImageBitmap?>(null) }
@@ -655,7 +664,7 @@ internal fun ChatManagedImage(
 
   when {
     image != null -> {
-      ChatImagePreview(image = checkNotNull(image), description = label, stateKey = artifactId, compact = compact)
+      ChatImagePreview(image = checkNotNull(image), description = label, stateKey = artifactId, compact = compact, attachment = attachment)
     }
 
     failed -> {
@@ -687,6 +696,7 @@ private fun ChatImagePreview(
   description: String,
   stateKey: String,
   compact: Boolean,
+  attachment: ChatAttachmentDescriptor? = null,
 ) {
   val anchor = rememberChatReaderAnchor(stateKey)
   var previewVisible by rememberSaveable(stateKey) { mutableStateOf(false) }
@@ -718,7 +728,7 @@ private fun ChatImagePreview(
     }
   }
   if (previewVisible) {
-    ChatImageViewer(image = image, onDismiss = { previewVisible = false })
+    ChatImageViewer(image = image, onDismiss = { previewVisible = false }, attachment = attachment)
   }
 }
 

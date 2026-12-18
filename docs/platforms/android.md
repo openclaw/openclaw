@@ -205,6 +205,8 @@ Open **Home** from the sidebar's **Pages** menu, or select a session in the side
 
 Tap the composer microphone to dictate; only the final transcript is added to the draft. Long-press it for **Record voice note**. Photos and files can come from **+** (Camera, Gallery, Files, Location) or the Android Sharesheet.
 
+Fetchable chat attachments offer **Save to device** (to **Downloads**, never overwriting) and **Share** from the card, preview, or message long-press menu, with **Cancel**. Files over 100 MiB are refused.
+
 | Limit               | Value                                                                  |
 | ------------------- | ---------------------------------------------------------------------- |
 | Documents and audio | 8 MiB per file                                                         |
@@ -213,7 +215,7 @@ Tap the composer microphone to dictate; only the final transcript is added to th
 | Assistant images    | 12 MiB download                                                        |
 | Image previews      | 4 per message; **Next images** / **Previous images** reach the rest    |
 
-The offline queue budget does not raise these limits. A file within the limit must still be a supported type.
+The offline queue budget does not raise these limits. A file within the limit must still be supported.
 
 ### Reactions
 

@@ -1076,6 +1076,7 @@ internal fun ChatScreen(
     loadImageArtifact = viewModel::loadChatImageArtifact,
     loadMediaArtifact = viewModel::loadChatMediaArtifact,
     loadOutboxImagePreview = viewModel::loadChatOutboxImagePreview,
+    attachmentExport = rememberChatAttachmentExportUi(viewModel.chatAttachmentExporter),
     modifier = Modifier.fillMaxSize().imePadding(),
     tabletopPanes = tabletopPanes,
     features = features,
@@ -1814,6 +1815,7 @@ private fun ChatMessageList(
   loadImageArtifact: suspend (String) -> GatewayLoadedImage?,
   loadMediaArtifact: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia?,
   loadOutboxImagePreview: suspend (ChatOutboxAttachment) -> ByteArray?,
+  attachmentExport: ChatAttachmentExportUi,
   modifier: Modifier = Modifier,
   tabletopPanes: TabletopPaneBounds?,
   features: List<DisplayFeature>,
@@ -1897,7 +1899,10 @@ private fun ChatMessageList(
     status = conversationStatus,
     composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
     transcript = {
-      CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation) {
+      CompositionLocalProvider(
+        LocalChatReaderNavigation provides readerScroll.navigation,
+        LocalChatAttachmentExport provides attachmentExport,
+      ) {
         ChatMessageDisclosure(
           messages = messages,
           owner = fullMessageOwner,
@@ -2379,6 +2384,7 @@ internal fun ChatBubble(
   val messageText = chatMessagePlainText(displayableContent)
   // Copy, Select text, Share and Reply act on what the bubble shows, transcript included.
   val actionText = listOfNotNull(messageText.takeIf(String::isNotBlank), transcript).joinToString("\n\n")
+  val attachmentDescriptors = remember(displayableContent) { displayableContent.toAttachmentDescriptors() }
   val reactionMessageId = entryId?.takeIf { !live && (isUser || normalizedRole == "assistant") }
   val canReact = reactionMessageId != null && onReact != null
   var reactionPickerOpen by remember(reactionMessageId, canReact) { mutableStateOf(false) }
@@ -2409,6 +2415,7 @@ internal fun ChatBubble(
         listenActive = messageSpeech?.isActive == true,
         onToggleListen = toggleListen,
         onAddReaction = addReaction,
+        attachments = attachmentDescriptors,
         modifier = modifier,
         content = body,
       )
@@ -2448,7 +2455,6 @@ internal fun ChatBubble(
           resolverReady = inlineWidgetResolverReady,
           inboundMediaBasePath = sourcePreviewConfig?.basePath,
           loadImage = loadImageArtifact,
-          loadMedia = loadMediaArtifact,
         )
       } else {
         ChatMessageTextSurface(isUser) {
@@ -2483,6 +2489,9 @@ internal fun ChatBubble(
                   playbackBlocked = inlineMediaPlaybackBlocked,
                   loadMedia = loadMediaArtifact,
                 )
+                part.toAttachmentDescriptor()?.let { attachment ->
+                  ChatAttachmentActions(attachment = attachment, enabled = inlineWidgetResolverReady)
+                }
               }
 
               part.isAudioAttachment() || part.isVideoAttachment() -> {

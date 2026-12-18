@@ -254,7 +254,8 @@ class ChatController internal constructor(
     artifactId: String,
     kind: GatewayMediaKind,
     playbackRendition: Boolean,
-  ) -> GatewayLoadedMedia? = { _, _, _, _, _, _ -> null },
+    download: Boolean,
+  ) -> GatewayLoadedMedia? = { _, _, _, _, _, _, _ -> null },
   private val commandOutbox: ChatCommandOutbox,
   private val recordModelRecent: (String) -> Unit = {},
   private val onSessionDeleted: (ChatSessionDeletion) -> Unit = {},
@@ -331,6 +332,7 @@ class ChatController internal constructor(
     artifactId: String,
     kind: GatewayMediaKind,
     playbackRendition: Boolean,
+    download: Boolean = false,
   ): GatewayLoadedMedia? {
     val normalizedArtifactId = artifactId.trim().takeIf(String::isNotEmpty) ?: return null
     if (kind == GatewayMediaKind.Image) return null
@@ -342,6 +344,7 @@ class ChatController internal constructor(
       normalizedArtifactId,
       kind,
       playbackRendition,
+      download,
     )
   }
 
