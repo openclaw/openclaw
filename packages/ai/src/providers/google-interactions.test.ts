@@ -1503,6 +1503,65 @@ describe("google-interactions provider", () => {
   );
 
   it.each([
+    ["off", "minimal"],
+    ["minimal", "minimal"],
+    ["low", "low"],
+    ["medium", "medium"],
+    ["high", "high"],
+    ["xhigh", "xhigh"],
+  ] as const)(
+    "sends %s as native %s for a Gemini row that maps thinking levels whatever its id",
+    async (reasoning, expected) => {
+      const fetchMock = vi
+        .spyOn(globalThis, "fetch")
+        .mockResolvedValue(sseResponse(completedSse() + "data: [DONE]\n\n"));
+
+      await streamSimpleGoogleInteractions(
+        {
+          ...makeInteractionsModel(),
+          id: "gemini-helium",
+          reasoning: true,
+          thinkingLevelMap: {
+            minimal: "minimal",
+            low: "low",
+            medium: "medium",
+            high: "high",
+            xhigh: "xhigh",
+          },
+        },
+        basicContext,
+        { apiKey: "test-api-key", reasoning },
+      ).result();
+
+      expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).toHaveProperty(
+        "generation_config.thinking_level",
+        expected,
+      );
+    },
+  );
+
+  it("keeps disabled thinking off for a Gemma 4 row with a level map", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(sseResponse(completedSse() + "data: [DONE]\n\n"));
+
+    await streamSimpleGoogleInteractions(
+      {
+        ...makeInteractionsModel(),
+        id: "gemma-4-26b-a4b-it",
+        reasoning: true,
+        thinkingLevelMap: { low: "minimal", high: "high" },
+      },
+      basicContext,
+      { apiKey: "test-api-key", reasoning: "off" },
+    ).result();
+
+    expect(requestJson(fetchMock.mock.calls[0]?.[1]?.body)).not.toHaveProperty(
+      "generation_config.thinking_level",
+    );
+  });
+
+  it.each([
     { reasoning: "xhigh", thinkingLevelMap: { xhigh: "xhigh" }, expected: "xhigh" },
     { reasoning: "max", thinkingLevelMap: { xhigh: "xhigh" }, expected: "xhigh" },
     { reasoning: "xhigh", thinkingLevelMap: undefined, expected: "high" },

@@ -209,6 +209,8 @@ export type ChatQueueItem = {
   sendSubmittedAtMs?: number;
   sendRequestStartedAtMs?: number;
   sessionKey?: string;
+  // The wire destination is distinct from the shipped durable bucket address.
+  routingSessionKey?: string;
   agentId?: string;
   sender?: SenderIdentity;
 };

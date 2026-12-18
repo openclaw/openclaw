@@ -615,6 +615,9 @@ export function createCliEventHandlers(params: {
     }
     if (modelProgress) {
       signalExecutionPhase("model_call_started");
+      if (text || delta) {
+        signalExecutionPhase("assistant_output_started");
+      }
       runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking");
     }
     if (text || delta) {
@@ -630,6 +633,9 @@ export function createCliEventHandlers(params: {
   const emitCliThinkingProgress = ({ progressTokens, modelProgress }: CliThinkingProgress) => {
     if (!params.toolTracking.shouldSuppressAssistantOutput() && modelProgress) {
       signalExecutionPhase("model_call_started");
+      if (progressTokens > 0) {
+        signalExecutionPhase("assistant_output_started");
+      }
       runParams.diagnosticOwner?.watchdogAttempt?.progressModel("cli:thinking_tokens");
     }
     observedCliActivity = true;

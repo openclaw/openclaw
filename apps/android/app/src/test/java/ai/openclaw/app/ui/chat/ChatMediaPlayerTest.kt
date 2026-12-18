@@ -14,27 +14,38 @@ import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.AudioTrack
+import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaSession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,6 +62,7 @@ import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -60,6 +72,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.android.util.concurrent.PausedExecutorService
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowAudioTrack
 import java.io.File
 import java.nio.ByteBuffer
@@ -77,10 +91,6 @@ class ChatMediaPlayerTest {
     fun release() {
       released = true
     }
-  }
-
-  private class FakeSession {
-    var released = false
   }
 
   @get:Rule
@@ -202,7 +212,11 @@ class ChatMediaPlayerTest {
   }
 
   @Test
-  @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h800dp-mdpi")
+  @Config(
+    sdk = [34],
+    qualifiers = "en-rUS-w360dp-h800dp-mdpi",
+    shadows = [ChatMediaHeldAudioTrack::class],
+  )
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun bufferedAudioDownloadsOnceAndPlaysFromLocalBytes() {
     val context = RuntimeEnvironment.getApplication()
@@ -305,6 +319,127 @@ class ChatMediaPlayerTest {
   }
 
   @Test
+  @OptIn(UnstableApi::class)
+  @Config(
+    sdk = [34],
+    qualifiers = "en-rUS-w360dp-h800dp-mdpi",
+    shadows = [ChatMediaHeldAudioTrack::class],
+  )
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun mediaSessionFollowsPlaybackOwnershipAcrossFailurePauseAndReplacement() {
+    val context = RuntimeEnvironment.getApplication()
+    val firstVisible = mutableStateOf(true)
+    val secondVisible = mutableStateOf(true)
+    val loads = mutableListOf<String>()
+    val wav = syntheticPcmWav()
+    val probePlayer = composeRule.runOnUiThread { ExoPlayer.Builder(context).build() }
+    var blockingSession: MediaSession? = null
+
+    fun control(
+      tag: String,
+      label: String,
+    ) = hasContentDescription(label) and hasAnyAncestor(hasTestTag(tag))
+
+    fun waitForPlayback(tag: String) {
+      composeRule.waitUntil(10_000) {
+        composeRule.onAllNodes(control(tag, "Pause audio")).fetchSemanticsNodes().isNotEmpty()
+      }
+      composeRule.onNode(control(tag, "Pause audio")).assertIsDisplayed()
+    }
+
+    fun assertSessionOccupied() {
+      composeRule.runOnIdle {
+        val error =
+          assertThrows(IllegalStateException::class.java) {
+            MediaSession.Builder(context, probePlayer).build().release()
+          }
+        assertTrue(error.message.orEmpty().startsWith("Session ID must be unique."))
+      }
+    }
+
+    fun assertSessionAvailable() {
+      composeRule.runOnIdle { MediaSession.Builder(context, probePlayer).build().release() }
+    }
+
+    val loadMedia: suspend (String, GatewayMediaKind, Boolean) -> GatewayLoadedMedia? = { id, _, _ ->
+      loads += id
+      GatewayLoadedMedia.Buffered(bytes = wav, mimeType = "audio/wav")
+    }
+    try {
+      blockingSession = composeRule.runOnIdle { MediaSession.Builder(context, probePlayer).build() }
+      composeRule.setContent {
+        ClawDesignTheme {
+          Column {
+            if (firstVisible.value) {
+              Box(Modifier.testTag("first-player")) {
+                ChatMediaPlayerCard(
+                  content = ChatMessageContent(type = "audio", artifactId = "first", fileName = "First.wav"),
+                  kind = GatewayMediaKind.Audio,
+                  playbackBlocked = false,
+                  loadMedia = loadMedia,
+                )
+              }
+            }
+            if (secondVisible.value) {
+              Box(Modifier.testTag("second-player")) {
+                ChatMediaPlayerCard(
+                  content = ChatMessageContent(type = "audio", artifactId = "second", fileName = "Second.wav"),
+                  kind = GatewayMediaKind.Audio,
+                  playbackBlocked = false,
+                  loadMedia = loadMedia,
+                )
+              }
+            }
+          }
+        }
+      }
+      composeRule.onNode(control("first-player", "Play audio")).performClick()
+      composeRule.waitUntil(10_000) {
+        composeRule.onAllNodesWithText("Audio playback is unavailable").fetchSemanticsNodes().isNotEmpty()
+      }
+      assertSessionOccupied()
+      composeRule.runOnIdle {
+        blockingSession?.release()
+        blockingSession = null
+      }
+      assertSessionAvailable()
+
+      composeRule.onNode(control("first-player", "Play audio")).performClick()
+      waitForPlayback("first-player")
+      assertSessionOccupied()
+      composeRule.onNode(control("first-player", "Pause audio")).performClick()
+      assertSessionAvailable()
+      composeRule.onNode(control("first-player", "Play audio")).performClick()
+      waitForPlayback("first-player")
+      assertSessionOccupied()
+
+      composeRule.onNode(control("second-player", "Play audio")).performClick()
+      waitForPlayback("second-player")
+      composeRule.onNode(control("first-player", "Play audio")).assertIsDisplayed()
+      assertSessionOccupied()
+      composeRule.runOnIdle { firstVisible.value = false }
+      composeRule.onNode(control("second-player", "Pause audio")).assertIsDisplayed()
+      assertSessionOccupied()
+      composeRule.runOnIdle { secondVisible.value = false }
+      assertSessionAvailable()
+      composeRule.runOnIdle { assertEquals(listOf("first", "second"), loads) }
+    } finally {
+      try {
+        composeRule.runOnUiThread {
+          firstVisible.value = false
+          secondVisible.value = false
+        }
+        composeRule.waitForIdle()
+      } finally {
+        composeRule.runOnUiThread {
+          blockingSession?.release()
+          probePlayer.release()
+        }
+      }
+    }
+  }
+
+  @Test
   fun claimHandoffReleasesPreviousPlaybackInstance() {
     val first = FakePlayer()
     val second = FakePlayer()
@@ -329,30 +464,6 @@ class ChatMediaPlayerTest {
 
     assertFalse(player.released)
     assertSame(player, claims.active)
-  }
-
-  @Test
-  fun playbackClaimsCreateAndReleaseOnlyOneMediaSession() {
-    val first = FakePlayer()
-    val second = FakePlayer()
-    val sessions = ChatMediaSessionLifecycle<FakePlayer, FakeSession> { it.released = true }
-    val claims =
-      ChatMediaPlaybackClaims<FakePlayer>(
-        pause = { player -> sessions.release(player) },
-        release = { player -> sessions.release(player) },
-      )
-
-    claims.claim(first)
-    val firstSession = sessions.activate(first) { FakeSession() }
-    assertSame(firstSession, sessions.activate(first) { error("duplicate session") })
-
-    claims.claim(second)
-    val secondSession = sessions.activate(second) { FakeSession() }
-    assertTrue(firstSession.released)
-    assertFalse(secondSession.released)
-
-    claims.pauseIf { it === second }
-    assertTrue(secondSession.released)
   }
 
   @Test
@@ -448,4 +559,10 @@ private fun syntheticPcmWav(): ByteArray {
     .putInt(samples.size)
     .put(samples)
     .array()
+}
+
+@Implements(AudioTrack::class)
+class ChatMediaHeldAudioTrack : ShadowAudioTrack() {
+  @Implementation
+  override fun getPlaybackHeadPosition(): Int = 0
 }
