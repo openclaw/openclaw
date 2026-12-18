@@ -105,6 +105,7 @@ it("stamps the occurrence's parent only through cron run preparation", async () 
     sessionKey: runSessionKey,
     patch: { communication: { send: "never" } },
   });
+  cronSession.sessionEntry.compactionCount = 1;
   await continuation.sync();
   expect(load()?.communication).toEqual({ send: "never" });
   await continuation.recordScheduledMemoryParent(parent);

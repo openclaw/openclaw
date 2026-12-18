@@ -74,6 +74,11 @@ export async function readSessionCommunicationLineage(
       child.policyParent = base;
     }
     if (!key) {
+      if (base) {
+        child = base;
+        continue;
+      }
+      child.policyParent = undefined;
       break;
     }
     if (visited.size >= 32 || visited.has(key)) {

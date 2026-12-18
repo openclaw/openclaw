@@ -201,6 +201,7 @@ describe("sessions_send communication boundary", () => {
     legacy?: boolean;
     global?: boolean;
     completed?: boolean;
+    trusted?: boolean;
   }>([
     { name: "isolated send", agentId: "main", direction: "send" },
     { name: "cross-agent send", agentId: "worker", direction: "send" },
@@ -211,10 +212,11 @@ describe("sessions_send communication boundary", () => {
       completed: true,
     },
     { name: "resumed account run", agentId: "worker", direction: "send", legacy: true },
+    { name: "resumed linked run", agentId: "main", direction: "send", trusted: true },
     { name: "global source", agentId: "worker", direction: "send", global: true },
   ])(
     "reads live linked policy for $name",
-    async ({ agentId, direction, legacy, global, completed }) => {
+    async ({ agentId, direction, legacy, global, completed, trusted }) => {
       state.config = {
         agents: {
           entries: { main: {}, worker: {} },
@@ -234,7 +236,7 @@ describe("sessions_send communication boundary", () => {
         parent.sessionKey = "global";
         state.rows.set(parent.sessionKey, parent);
       }
-      if (completed) {
+      if (completed || trusted) {
         state.jobs.set("job", {
           ...makeCronJob({ id: "job", agentId, sessionTarget: "isolated" }),
           sourceConversation: { sessionKey: parent.sessionKey, sessionId: parent.entry!.sessionId },
@@ -244,17 +246,19 @@ describe("sessions_send communication boundary", () => {
         completed ? "cron:job" : "cron:job:run:active",
         completed
           ? {}
-          : legacy
+          : legacy || trusted
             ? {
                 cronRunContinuation: {
                   lifecycleRevision: "run-revision",
                   phase: "running",
-                  scheduledToolPolicy: {
-                    version: 1,
-                    mode: "account",
-                    ownerSessionKey: parent.sessionKey,
-                    ownerAccountId: "default",
-                  },
+                  scheduledToolPolicy: trusted
+                    ? { version: 1, mode: "trusted" }
+                    : {
+                        version: 1,
+                        mode: "account",
+                        ownerSessionKey: parent.sessionKey,
+                        ownerAccountId: "default",
+                      },
                 },
               }
             : {
