@@ -102,7 +102,7 @@ function revalidate(scope: Scope = agentScope) {
 }
 const peek = (scope: Scope = agentScope) => peekChatMetadata(client, scope);
 function mount(
-  scope: Scope = agentScope,
+  scope: Scope,
   listener: Parameters<typeof subscribeChatMetadata>[2] = () => {},
   active = () => true,
 ) {
