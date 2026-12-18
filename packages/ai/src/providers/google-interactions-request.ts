@@ -246,6 +246,8 @@ export function normalizeGoogleInteractionsToolChoice(
 export type GoogleInteractionsOptions = Omit<GoogleProviderOptions, "toolChoice"> &
   ProviderStreamOptions & {
     perUserQuota?: boolean;
+    /** Ask Google to stream tool-call arguments as `arguments_delta` events. */
+    streamFunctionCallArguments?: boolean;
     toolChoice?: GoogleInteractionsToolChoice;
   };
 
@@ -292,12 +294,7 @@ export function buildGoogleInteractionsParams<T extends GoogleApiType>(
     description: tool.description || "",
     parameters: googleToolParameters(tool.parameters),
   }));
-  if (
-    options.perUserQuota &&
-    tools?.length &&
-    options.toolChoice !== "none" &&
-    (model.id === "gemini-4-neon" || model.id === "gemini-4-carbon")
-  ) {
+  if (options.streamFunctionCallArguments && tools?.length && options.toolChoice !== "none") {
     generationConfig.stream_function_call_arguments = true;
   }
   const input = convertMessages(

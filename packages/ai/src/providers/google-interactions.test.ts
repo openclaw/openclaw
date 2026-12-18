@@ -297,15 +297,13 @@ describe("google-interactions provider", () => {
   });
 
   it.each([
-    { id: "gemini-4-neon", perUserQuota: true, tools: "auto", enabled: true },
-    { id: "gemini-4-carbon", perUserQuota: true, tools: "auto", enabled: true },
-    { id: "gemini-4-neon", perUserQuota: false, tools: "auto", enabled: false },
-    { id: "gemini-4-carbon", perUserQuota: true, tools: "absent", enabled: false },
-    { id: "gemini-4-neon", perUserQuota: true, tools: "none", enabled: false },
-    { id: "gemini-4-hydrogen", perUserQuota: true, tools: "auto", enabled: false },
+    { stream: true, tools: "auto", enabled: true },
+    { stream: false, tools: "auto", enabled: false },
+    { stream: true, tools: "absent", enabled: false },
+    { stream: true, tools: "none", enabled: false },
   ] as const)(
-    "sets argument streaming to $enabled for $id with plan=$perUserQuota and tools=$tools",
-    async ({ id, perUserQuota, tools, enabled }) => {
+    "sets argument streaming to $enabled when requested=$stream with tools=$tools",
+    async ({ stream, tools, enabled }) => {
       mockSse(completedSse());
       const context: Context = {
         ...basicContext,
@@ -314,11 +312,13 @@ describe("google-interactions provider", () => {
             ? []
             : [{ name: "write", description: "Write a file", parameters: { type: "object" } }],
       };
-      await streamGoogleInteractions({ ...makeInteractionsModel(), id }, context, {
+      const options = {
         apiKey: "test-token",
-        perUserQuota,
-        toolChoice: tools === "none" ? "none" : undefined,
-      }).result();
+        perUserQuota: true,
+        streamFunctionCallArguments: stream,
+        ...(tools === "none" ? { toolChoice: "none" } : {}),
+      };
+      await streamSimpleGoogleInteractions(makeInteractionsModel(), context, options).result();
       const body = requestJson(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]?.body);
       const flag = "generation_config.stream_function_call_arguments";
       if (enabled) {
