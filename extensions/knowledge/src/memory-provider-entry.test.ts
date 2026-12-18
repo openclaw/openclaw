@@ -1,5 +1,6 @@
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, writeFile, readFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile, readFile } from "node:fs/promises";
 import path from "node:path";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
 import { Check } from "typebox/value";
@@ -343,88 +344,183 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();
 });
 
-it("publishes a daily fact with its own checkpoint and refuses a bare or mismatched completion", async () => {
-  const f = await memoryFixture(tempDirs);
-  const workspace = tempDirs.make("knowledge-daily-notes-");
-  const text = "Orchidglass release notes require two signatures.";
-  const file = {
-    path: "memory/2026-12-07.md",
-    sha256: createHash("sha256").update(text).digest("hex"),
-  };
-  await mkdir(path.join(workspace, "memory"));
-  await writeFile(path.join(workspace, file.path), text);
-  await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
-  const checkpoints = new Map<string, unknown>();
-  Object.assign(f.api.runtime.state, {
-    openKeyedStoreV2: () => ({
-      lookup: checkpoints.get.bind(checkpoints),
-      lookupMany: async (keys: string[]) =>
-        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
-      register: checkpoints.set.bind(checkpoints),
-      delete: checkpoints.delete.bind(checkpoints),
-    }),
-  });
-  Object.assign(f.tool.tool, {
-    workspaceDir: workspace,
-    toolBindings: {
-      knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
-      knowledge_memory_import_progress: ({
-        completion,
-      }: {
-        completion?: { readReceipt?: string };
-      }) => completion?.readReceipt === "read",
+for (const { sourcePath, enabled, extraPaths, sandbox } of [
+  { sourcePath: "memory/2026-12-07.md", enabled: true, extraPaths: [], sandbox: false },
+  {
+    sourcePath: "custom-memory/client.md",
+    enabled: false,
+    extraPaths: ["custom-memory"],
+    sandbox: false,
+  },
+  {
+    sourcePath: "custom-memory/client.md",
+    enabled: false,
+    extraPaths: ["custom-memory"],
+    sandbox: true,
+  },
+]) {
+  it.runIf(!sandbox || process.platform === "linux")(
+    `imports ${sourcePath} with search enabled=${enabled} and sandbox=${sandbox}, refusing unverified completion`,
+    async () => {
+      const f = await memoryFixture(tempDirs);
+      const workspace = tempDirs.make("knowledge-daily-notes-");
+      const logicalWorkspace = sandbox ? path.join(workspace, "logical-workspace") : workspace;
+      const text = "Orchidglass release notes require two signatures.";
+      const file = {
+        path: sourcePath,
+        sha256: createHash("sha256").update(text).digest("hex"),
+      };
+      await mkdir(path.dirname(path.join(workspace, file.path)), { recursive: true });
+      await writeFile(path.join(workspace, file.path), text);
+      await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
+      const excluded = path.posix.join(path.posix.dirname(sourcePath), "excluded.md");
+      await writeFile(path.join(workspace, excluded), "This excluded fact must not be imported.");
+      const checkpoints = new Map<string, unknown>();
+      const checkedFiles = new Set<string>();
+      Object.assign(f.api.runtime.state, {
+        openKeyedStoreV2: () => ({
+          lookup: checkpoints.get.bind(checkpoints),
+          lookupMany: async (keys: string[]) =>
+            keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
+          register: checkpoints.set.bind(checkpoints),
+          delete: checkpoints.delete.bind(checkpoints),
+        }),
+      });
+      Object.assign(f.tool.tool, {
+        workspaceDir: logicalWorkspace,
+        fsPolicy: { root: logicalWorkspace, workspaceOnly: true },
+        ...(sandbox
+          ? {
+              sandbox: {
+                workspaceDir: workspace,
+                installedSkillRoots: {},
+                run: async ({ argv, input }: { argv: readonly string[]; input?: string }) => {
+                  const command = spawnSync(argv[0]!, argv.slice(1), {
+                    cwd: workspace,
+                    input,
+                    encoding: "utf8",
+                    env: { PATH: process.env.PATH },
+                    timeout: 5_000,
+                    maxBuffer: 4_000_000,
+                  });
+                  if (command.error) {
+                    throw command.error;
+                  }
+                  if (command.status === null) {
+                    throw new Error("The sandbox fixture command did not finish.");
+                  }
+                  return { code: command.status, stdout: command.stdout, stderr: command.stderr };
+                },
+              },
+            }
+          : {}),
+        config: { memory: { search: { enabled, extraPaths, excludePaths: [excluded] } } },
+        toolBindings: {
+          knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
+          ...(sandbox
+            ? {
+                knowledge_memory_import_workspace: {
+                  workspaceDir: logicalWorkspace,
+                  resolvePath: (file: string) =>
+                    path.resolve(workspace, path.relative(logicalWorkspace, file)),
+                },
+              }
+            : {}),
+          knowledge_memory_import_progress: ({
+            completion,
+            files,
+            requireSource,
+          }: {
+            completion?: { readReceipt?: string };
+            files?: { path: string }[];
+            requireSource?: { path: string };
+          }) => {
+            for (const file of files ?? []) {
+              checkedFiles.add(file.path);
+            }
+            return requireSource
+              ? checkedFiles.has(requireSource.path)
+              : completion?.readReceipt === "read";
+          },
+        },
+      });
+      const check = { operation: "check" } as const;
+      expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
+      await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+        files: [file],
+        completed: [],
+      });
+      await expect(
+        f.service.memory_import_progress(
+          { operation: "check", files: [{ path: "MEMORY.md" }] },
+          f.tool,
+        ),
+      ).rejects.toThrow(/not selected/);
+      await expect(
+        f.service.memory_import_progress(
+          { operation: "check", files: [{ path: excluded }] },
+          f.tool,
+        ),
+      ).rejects.toThrow(/not selected/);
+      const complete = { operation: "complete" as const, file };
+      const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+      await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
+        /without a source outcome/,
+      );
+      await expect(
+        f.service.memory_import_progress(
+          { ...complete, result: { ...result, excerpt: "From a different file." } },
+          f.tool,
+        ),
+      ).rejects.toThrow(/does not occur/);
+      expect(checkpoints.size).toBe(0);
+      await expect(
+        f.service.memory_import_progress({ ...complete, result }, f.tool),
+      ).resolves.toMatchObject({ completed: [] });
+      const facts = async () =>
+        (await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits;
+      expect(await facts()).toHaveLength(0);
+      await expect(
+        f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
+      ).resolves.toMatchObject({ completed: [], saved: 1 });
+      await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+        files: [file],
+        completed: [],
+      });
+      const verified = { ...complete, result, readReceipt: "read" };
+      await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+        completed: [file.path],
+        saved: 0,
+        alreadyKnown: 1,
+      });
+      expect(await facts()).toHaveLength(1);
+      await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+        completed: [file.path],
+        unchanged: true,
+      });
+      expect([...checkpoints.values()]).toEqual([file.sha256]);
+      if (sandbox) {
+        const unreadable = path.join(workspace, "unreadable");
+        await mkdir(unreadable, { mode: 0 });
+        f.tool.tool.toolBindings.knowledge_scribe = { kind: "memory", sources: ["memory-md"] };
+        f.tool.tool.config.memory.search.extraPaths = ["unreadable"];
+        try {
+          await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+            files: [{ path: "MEMORY.md" }],
+            completed: [],
+          });
+          f.tool.tool.config.memory.search.excludePaths = ["MEMORY.md"];
+          await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+            files: [],
+            completed: [],
+          });
+        } finally {
+          await chmod(unreadable, 0o700);
+        }
+      }
     },
-  });
-  const check = { operation: "check" } as const;
-  expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
-  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
-    files: [file],
-    completed: [],
-  });
-  await expect(
-    f.service.memory_import_progress(
-      { operation: "check", files: [{ path: "MEMORY.md" }] },
-      f.tool,
-    ),
-  ).rejects.toThrow(/not selected/);
-  const complete = { operation: "complete" as const, file };
-  const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
-  await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
-    /without a source outcome/,
   );
-  await expect(
-    f.service.memory_import_progress(
-      { ...complete, result: { ...result, excerpt: "From a different file." } },
-      f.tool,
-    ),
-  ).rejects.toThrow(/does not occur/);
-  expect(checkpoints.size).toBe(0);
-  await expect(
-    f.service.memory_import_progress({ ...complete, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [] });
-  const facts = async () =>
-    (await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits;
-  expect(await facts()).toHaveLength(0);
-  await expect(
-    f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [], saved: 1 });
-  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
-    files: [file],
-    completed: [],
-  });
-  const verified = { ...complete, result, readReceipt: "read" };
-  await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
-    completed: [file.path],
-    saved: 0,
-    alreadyKnown: 1,
-  });
-  expect(await facts()).toHaveLength(1);
-  await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
-    completed: [file.path],
-    unchanged: true,
-  });
-  expect([...checkpoints.values()]).toEqual([file.sha256]);
-});
+}
 
 it("continues a selected directory after the last returned filename", async () => {
   const notes = Array.from(

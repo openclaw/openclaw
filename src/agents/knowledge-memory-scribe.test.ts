@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createOpenClawReadTool, createSandboxedReadTool } from "./agent-tools.read.js";
@@ -28,8 +28,10 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
   expect(initial.report()).toMatch(/done.*Processed 2 files/);
   await initial.observe({ files: [{ path: "DREAMS.md" }], completed: [] });
   expect(initial.report()).toMatch(
-    /^Scribe status: done.*Couldn’t confirm whether 1 file finished copying/,
+    /^Scribe status: needs attention.*Couldn’t confirm whether 1 file finished copying/,
   );
+  await initial.observe({ files: [{ path: "DREAMS.md" }], completed: ["DREAMS.md"] });
+  expect(initial.report()).toMatch(/^Scribe status: needs attention/);
 
   const rerun = createEmbeddedRunTerminalRetryState("memory").completionCheck!.memoryScribe!;
   const stale = "I saved seven claims.\n\n_Scribe status : done — 5 files read, 4 items saved_";
@@ -71,16 +73,38 @@ it("reports the saved-memory outcome independently of workspace progress", async
   expect(work.report()).toContain("Copied 2 saved memories.");
 });
 
-it("requires each selected workspace source, including missing fixed files and every listed daily note", async () => {
+it("requires every listed note while allowing absent optional root files", async () => {
   const work = createEmbeddedRunTerminalRetryState({
     kind: "memory",
     sources: ["memory-md", "daily-notes", "dreams"],
   }).completionCheck!.memoryScribe!;
-  const daily = ["memory/2026-12-01.md", "memory/2026-12-02.md"];
+  const daily = ["memory/2026-12-01.md", "custom-memory/client.md", "/shared/notes/client.md"];
+  const first = { path: daily[0]!, sha256: "a" };
   const checked = { files: [], completed: [] };
-  await work.observe(checked, undefined, [daily[0]!], async () => daily);
-  expect(work.report()).toMatch(/needs attention.*MEMORY.md.*DREAMS.md.*daily notes/);
-  await work.observe(checked, undefined, ["MEMORY.md", "DREAMS.md", daily[1]!]);
+  await work.observe(
+    { files: [first], completed: [first.path] },
+    undefined,
+    [first.path],
+    async () => daily,
+  );
+  expect(work.report()).toMatch(/needs attention.*MEMORY.md.*DREAMS.md/);
+  await work.observe(checked, undefined, ["MEMORY.md", "DREAMS.md"]);
+  expect(work.report()).toMatch(/^Scribe status: needs attention/);
+  for (const path of daily.slice(1)) {
+    expect(work.continueIncomplete("Scribe status: done")).toContain(path);
+    await work.observe(checked, undefined, [path]);
+    expect(work.report()).toMatch(/^Scribe status: needs attention/);
+    await work.observe({ files: [{ path, sha256: "b" }], completed: [path] });
+  }
+  expect(work.report()).toMatch(/status: done/);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await work.observe(checked, undefined, [daily[1]!]);
+    expect(work.report()).toMatch(/needs attention.*Couldn’t confirm whether 1 file/);
+  }
+  await work.observe({
+    files: [{ path: daily[1]!, sha256: "b" }],
+    completed: [daily[1]!],
+  });
   expect(work.report()).toMatch(/status: done/);
 });
 
@@ -105,26 +129,49 @@ it("keeps a selected file actionable when its workspace cannot supply a hash", a
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-it("returns receipts only for selected Memory sources in the import workspace", async () => {
-  const root = tempDirs.make("memory-sources-");
-  const work = new MemoryScribeWork(["daily-notes"]);
-  const read = wrapReadSourceCapture(
-    createReadTool(root),
-    root,
-    (readPage) => work.observe({ completed: [], readPage }),
-    { sources: work.sources },
-  );
-  const eligible = "memory/2026-12-11-reset-note.md";
-  for (const file of [eligible, "memory/notes.md", "MEMORY.md", "nested/" + eligible]) {
-    const path = join(root, file);
+it.each([
+  ["custom-memory/client.md", "daily-notes", true],
+  ["nested/memory/2026-12-11-reset-note.md", "daily-notes", true],
+  ["../external/client.md", "daily-notes", true],
+  ["custom-memory/client.md", "memory-md", false],
+] as const)(
+  "captures %s receipts only with the selected %s category",
+  async (file, selection, eligible) => {
+    const root = join(tempDirs.make("memory-sources-"), "workspace");
+    const work = new MemoryScribeWork([selection]);
+    const read = wrapReadSourceCapture(
+      createReadTool(root),
+      root,
+      (readPage) => work.observe({ completed: [], readPage }),
+      { sources: work.sources },
+    );
+    const path = resolve(root, file);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, "Workspace text.");
     const page = await read.execute("read", { path });
     const text = page.content.find((c) => c.type === "text")?.text;
     expect(text).toContain("Workspace text.");
-    expect(text?.includes('"readReceipt":'), file).toBe(file === eligible);
-  }
-});
+    expect(text?.includes('"readReceipt":')).toBe(eligible);
+    if (file === "custom-memory/client.md" && selection === "daily-notes") {
+      const source = {
+        path,
+        sha256: createHash("sha256").update("Workspace text.").digest("hex"),
+      };
+      expect(await work.observe({ completed: [], requireRead: source })).toContain(
+        '"operation":"check"',
+      );
+      expect(await work.observe({ completed: [], requireSource: source })).toContain(
+        '"operation":"check"',
+      );
+      await work.observe({ files: [source], completed: [] });
+      expect(await work.observe({ completed: [], requireSource: source })).toBe(true);
+      expect(await work.observe({ completed: [], requireRead: source })).toBe(true);
+      expect(
+        await work.observe({ completed: [], requireSource: { ...source, sha256: "changed" } }),
+      ).toContain('"operation":"check"');
+    }
+  },
+);
 
 it("delivers the complete source and its receipt across the model's result limit", async () => {
   const root = tempDirs.make("memory-read-");

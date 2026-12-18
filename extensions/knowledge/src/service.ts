@@ -26,7 +26,7 @@ import {
   dailyNoteClaims,
   hasMemorySourceSelection,
   importLanceDbMemories,
-  listDailyMemoryPaths,
+  listMemoryImportPaths,
   type PendingImportDates,
   reconcileImportDates,
   resolveMemoryImportFile,
@@ -413,19 +413,43 @@ export function createKnowledgeService(
           decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
         const check = input.operation === "check" ? input : undefined;
         let requestedFiles = check?.files;
-        let dailyInventory: Promise<string[] | undefined> | undefined;
-        const listDaily = () => (dailyInventory ??= listDailyMemoryPaths(tool, context.signal));
-        assertMemoryImportPathsSelected(
-          selection,
-          finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
-        );
+        let inventory: Promise<string[] | undefined> | undefined;
+        const listSources = () => (inventory ??= listMemoryImportPaths(tool, context.signal));
         const result = await withStore(
           context,
           learning ? "write" : "progress",
           async (runtime, access) => {
+            const checkedSource: unknown =
+              finishing && typeof observe === "function"
+                ? await observe({ completed: [], requireSource: finishing.file })
+                : undefined;
+            if (finishing && typeof observe === "function" && checkedSource !== true) {
+              throw new Error(
+                typeof checkedSource === "string"
+                  ? checkedSource
+                  : "Check the selected memory file before saving its facts.",
+              );
+            }
+            const explicitFiles = finishing ? [finishing.file] : requestedFiles;
+            const sources =
+              checkedSource === true && finishing
+                ? [finishing.file.path]
+                : !hasMemorySourceSelection(selection) && explicitFiles !== undefined
+                  ? undefined
+                  : await listSources();
+            assertMemoryImportPathsSelected(
+              selection,
+              finishing ? [finishing.file.path] : (requestedFiles ?? []).map((file) => file.path),
+              sources,
+            );
+            if (finishing && sources && !sources.includes(finishing.file.path)) {
+              throw new Error(
+                "The selected memory file is no longer available. Check the source files before continuing.",
+              );
+            }
             let workspaceCursor: string | undefined;
             if (check && requestedFiles === undefined) {
-              const selected = await selectedMemoryFilePage(selection, check.cursor, listDaily);
+              const selected = await selectedMemoryFilePage(selection, check.cursor, listSources);
               requestedFiles = selected.paths.map((path) => ({ path }));
               workspaceCursor = selected.nextCursor;
             }
@@ -586,9 +610,16 @@ export function createKnowledgeService(
               const files: Array<{ path: string; sha256?: string }> = [];
               if (requestedFiles) {
                 for (const file of requestedFiles) {
+                  if (sources && !sources.includes(file.path)) {
+                    continue;
+                  }
                   const resolved = await resolveMemoryImportFile(file, tool, context.signal);
                   if (resolved) {
                     files.push(resolved);
+                  } else if (sources?.includes(file.path)) {
+                    throw new Error(
+                      "A selected memory file disappeared while checking it. Restore the source before continuing.",
+                    );
                   }
                 }
               }
@@ -619,7 +650,8 @@ export function createKnowledgeService(
               ? finishing?.file
               : undefined,
             requestedFiles?.map((file) => file.path),
-            listDaily,
+            async () =>
+              (await listSources())?.filter((file) => file !== "MEMORY.md" && file !== "DREAMS.md"),
           );
           if (typeof nextAction === "string" && !("nextAction" in result)) {
             return { ...result, nextAction };

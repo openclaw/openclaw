@@ -16,8 +16,8 @@ import {
   LanceDbImportPage,
   LanceDbImportRecovery,
   MEMORY_IMPORT_CHECK_LIMIT,
-  MemoryImportPath,
 } from "./memory-import-progress-contract.js";
+import { createSandboxMemoryDiscovery } from "./memory-import-sandbox.js";
 import type { ClaimInput } from "./mutation-contract.js";
 import { memoryVersion, publicationRequestId } from "./publication-request-id.js";
 import {
@@ -35,10 +35,23 @@ export function hasMemorySourceSelection(
   return isRecord(scope) && scope.kind === "memory" && Array.isArray(scope.sources);
 }
 
-export function assertMemoryImportPathsSelected(scope: unknown, paths: readonly string[]) {
+export function assertMemoryImportPathsSelected(
+  scope: unknown,
+  paths: readonly string[],
+  inventory?: readonly string[],
+) {
   const sources = hasMemorySourceSelection(scope) ? scope.sources : undefined;
   for (const sourcePath of paths) {
-    const source = memoryImportSourceForPath(sourcePath);
+    if (
+      inventory &&
+      !inventory.includes(sourcePath) &&
+      !["MEMORY.md", "DREAMS.md"].includes(sourcePath)
+    ) {
+      throw new Error("This source was not selected for the Memory import.");
+    }
+    const source =
+      memoryImportSourceForPath(sourcePath) ??
+      (inventory?.includes(sourcePath) ? "daily-notes" : undefined);
     if (!source || (sources && !sources.includes(source))) {
       throw new Error("This source was not selected for the Memory import.");
     }
@@ -254,40 +267,135 @@ export async function reconcileImportDates(
   }
 }
 
-export async function listDailyMemoryPaths(
+function memoryImportReadRoot(workspace: string, file: string, tool: OpenClawPluginToolContext) {
+  const permitted = [workspace, ...(tool.fsPolicy?.readOnlyRoots ?? [])].find((candidate) => {
+    const relative = path.relative(candidate, file);
+    return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
+  });
+  if (permitted) {
+    return permitted;
+  }
+  if (!tool.fsPolicy?.workspaceOnly) {
+    return path.parse(file).root;
+  }
+  throw new Error(
+    "A configured memory folder is outside this chat’s file access. Run Learn from Memory in a private chat with access to that folder.",
+  );
+}
+
+export async function listMemoryImportPaths(
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
 ): Promise<string[] | undefined> {
-  let names: string[];
-  if (tool.sandbox) {
-    const { code, stdout } = await tool.sandbox.run({
-      argv: [
-        "sh",
-        "-c",
-        `[ ! -L memory ] || exit 1
-[ -e memory ] || exit 0
-cd memory && exec find . -maxdepth 1 -type f -name "*.md" -print0`,
-      ],
-      signal,
-    });
-    if (code !== 0) {
-      return undefined;
+  const selection = tool.toolBindings?.knowledge_scribe;
+  const sources = hasMemorySourceSelection(selection) ? selection.sources : undefined;
+  const scanNotes = !sources || sources.includes("daily-notes");
+  const fixedNames = [
+    ...(!scanNotes && sources?.includes("memory-md") ? ["MEMORY.md"] : []),
+    ...(sources?.includes("dreams") ? ["DREAMS.md"] : []),
+  ];
+  if (!scanNotes && !fixedNames.length) {
+    return [];
+  }
+  const [
+    { resolveMemorySearchSourceConfig },
+    { listMemoryFiles, normalizeExtraMemoryPathEntries, shouldSkipMemorySearchPath },
+    { getAgentWorkspaceAccess },
+  ] = await Promise.all([
+    import("openclaw/plugin-sdk/memory-core-host-runtime-core"),
+    import("openclaw/plugin-sdk/memory-core-host-engine-fs"),
+    import("openclaw/plugin-sdk/agent-workspace-runtime"),
+  ]);
+  const config = tool.getRuntimeConfig?.() ?? tool.runtimeConfig ?? tool.config ?? {};
+  const settings = resolveMemorySearchSourceConfig(config, tool.agentId ?? "main");
+  const sandbox = tool.sandbox
+    ? createSandboxMemoryDiscovery(tool, tool.sandbox, signal)
+    : undefined;
+  const workspace = sandbox?.workspaceDir ?? tool.fsPolicy?.root ?? tool.workspaceDir;
+  if (!workspace || (tool.sandboxed && !sandbox)) {
+    return undefined;
+  }
+  const access = sandbox ? undefined : getAgentWorkspaceAccess(workspace, "memoryFiles");
+  let files: string[] = [];
+  if (scanNotes) {
+    for (const entry of normalizeExtraMemoryPathEntries(workspace, settings.extraPaths)) {
+      memoryImportReadRoot(workspace, entry.path, tool);
     }
-    names = stdout.split("\0").map((entry) => path.posix.basename(entry));
-  } else {
-    const workspace = tool.fsPolicy?.root ?? tool.workspaceDir;
-    if (!workspace || tool.sandboxed) {
-      return undefined;
+    files = access?.memoryFiles
+      ? await access.memoryFiles.listFiles(
+          workspace,
+          settings.extraPaths,
+          settings.multimodal,
+          undefined,
+          settings.excludePaths,
+        )
+      : await listMemoryFiles(
+          workspace,
+          settings.extraPaths,
+          settings.multimodal,
+          undefined,
+          settings.excludePaths,
+          sandbox?.discovery,
+        );
+    if (files.some((file) => !file.toLowerCase().endsWith(".md"))) {
+      throw new Error(
+        "Some memory files aren’t text notes, so this import can’t copy every source. Keep Memory Core to search those memories.",
+      );
     }
-    const directory = await root(workspace);
-    if (!(await directory.exists("memory"))) {
+  }
+  const fixedPaths = fixedNames
+    .map((name) => path.join(workspace, name))
+    .filter(
+      (absPath) =>
+        !files.includes(absPath) &&
+        !shouldSkipMemorySearchPath({
+          workspaceDir: workspace,
+          absPath,
+          excludePaths: settings.excludePaths,
+        }),
+    );
+  if (fixedPaths.length) {
+    const discovery = sandbox?.discovery ?? access?.memoryFiles?.maintenance;
+    let entries: Array<{ name: string; isFile: boolean; isSymbolicLink: boolean }>;
+    try {
+      if (discovery) {
+        entries = await discovery.listDirectory(workspace);
+      } else if (access?.memoryFiles) {
+        throw new Error("Could not list the selected memory files in the remote workspace.");
+      } else {
+        entries = await (await root(workspace)).list(".", { withFileTypes: true });
+      }
+    } catch (error) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        ["ENOENT", "ENOTDIR", "not-found", "not-file"].includes(String(error.code))
+      ) {
+        entries = [];
+      } else {
+        throw error;
+      }
+    }
+    files.push(
+      ...fixedPaths.filter((file) =>
+        entries.some(
+          (entry) => entry.name === path.basename(file) && entry.isFile && !entry.isSymbolicLink,
+        ),
+      ),
+    );
+  }
+  return files.flatMap((file) => {
+    const absolute = sandbox ? sandbox.resolvePath(file) : file;
+    const relative =
+      sandbox && tool.sandbox
+        ? path.posix.relative(tool.sandbox.workspaceDir, absolute)
+        : path.relative(workspace, absolute).split(path.sep).join("/");
+    if (relative === "USER.md") {
       return [];
     }
-    names = (await directory.list("memory", { withFileTypes: true }))
-      .filter((entry) => entry.isFile)
-      .map((entry) => entry.name);
-  }
-  return names.map((name) => `memory/${name}`).filter((file) => Check(MemoryImportPath, file));
+    return [relative.startsWith("../") || path.isAbsolute(relative) ? absolute : relative];
+  });
 }
 
 export async function selectedMemoryFilePage(
@@ -298,16 +406,22 @@ export async function selectedMemoryFilePage(
   if (!hasMemorySourceSelection(scope)) {
     throw new Error("Provide the files to check for this file-only import.");
   }
-  const notes = scope.sources.includes("daily-notes") ? await listDaily() : [];
+  const notes = scope.sources.some((source) => source === "daily-notes" || source === "memory-md")
+    ? await listDaily()
+    : [];
   if (!notes) {
     throw new Error(
       "List the dated notes in the authorized workspace and pass their paths in check.files.",
     );
   }
   const paths = [
-    ...(scope.sources.includes("memory-md") ? ["MEMORY.md"] : []),
-    ...(scope.sources.includes("dreams") ? ["DREAMS.md"] : []),
-    ...notes,
+    ...new Set([
+      ...(scope.sources.includes("memory-md") ? ["MEMORY.md"] : []),
+      ...(scope.sources.includes("dreams") ? ["DREAMS.md"] : []),
+      ...notes.filter((file) =>
+        scope.sources.includes(memoryImportSourceForPath(file) ?? "daily-notes"),
+      ),
+    ]),
   ]
     .filter((sourcePath) => cursor === undefined || sourcePath > cursor)
     .toSorted();
@@ -328,8 +442,13 @@ export async function resolveMemoryImportFile(
         "sh",
         "-c",
         `set -eu
-case "$1" in memory/*) [ ! -L memory ] || exit 1 ;; esac
-[ ! -L "$1" ] || exit 1
+case "$1" in /*) current=; rest=\${1#/} ;; *) current=.; rest=$1 ;; esac
+while [ -n "$rest" ]; do
+  case "$rest" in */*) part=\${rest%%/*}; rest=\${rest#*/} ;; *) part=$rest; rest= ;; esac
+  [ -z "$part" ] && continue
+  current="$current/$part"
+  [ ! -L "$current" ] || exit 1
+done
 [ -e "$1" ] || exit 3
 [ -f "$1" ] || exit 1
 sha256sum < "$1"
@@ -367,7 +486,7 @@ sha256sum < "$1"
   }
   const absolutePath = path.resolve(workspace, file.path);
   const opened = await openRootFile({
-    rootPath: workspace,
+    rootPath: memoryImportReadRoot(workspace, absolutePath, tool),
     absolutePath,
     boundaryLabel: "Memory import workspace",
     rejectSymlinks: true,

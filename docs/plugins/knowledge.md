@@ -57,19 +57,21 @@ If you use Memory Core, open **Settings → Memory → Overview** and select
 leaves your other memory settings alone. Knowledge doesn't support automatic
 recall from past private chats through **Remember across conversations**.
 
-The guided switch keeps Memory Core on if changes require a restart, or if
-any agent uses extra search paths, file exclusions, conversation search, or
-notes outside the supported file names. This keeps those sources searchable
-and prevents excluded notes from being imported. Profile
-instructions in `USER.md` still load separately at the start of a session.
+The guided switch keeps Memory Core on if changes require a restart,
+an agent uses conversation search, or its memory includes non-text files. It imports notes from the same folders
+as Memory Core, including configured extra paths, even when memory search is off.
+File exclusions still apply. Profile instructions in `USER.md` still load separately at the start of a session.
 
 Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
 runs in a new conversation for each agent, using its default model. Existing
 import conversations keep their model settings. Each agent reads its own
-`MEMORY.md`, daily notes and reset notes. Changing the selected agent while
-the import runs does not stop the other agents. Saved LanceDB memories are copied directly.
+`MEMORY.md` and notes from its memory folders, including daily and reset notes.
+Changing the selected agent while the import runs does not stop the other agents. Saved LanceDB memories are copied directly.
 Each import goes to the agent's configured Knowledge store. If agents share a
 store, they can see memories copied into it.
+
+Done means every selected note was verified as imported or reviewed with nothing to save.
+If a note cannot be read or confirmed, the import stays incomplete.
 
 If an import fails, OpenClaw tries to restore Memory Core without overwriting
 newer settings. Original files and any facts already imported stay in place.

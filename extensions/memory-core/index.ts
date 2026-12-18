@@ -1,16 +1,14 @@
-import path from "node:path";
 import { listAgentIds, resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   asToolParamsRecord,
   jsonResult,
-  resolveMemorySearchIndexConfig,
+  resolveMemorySearchSourceConfig,
   type MemoryPluginRuntime,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveMemoryBackendConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
-import { memoryImportSourceForPath } from "openclaw/plugin-sdk/memory-host-markdown";
 import {
   readNonNegativeIntegerParam,
   readPositiveIntegerParam,
@@ -350,26 +348,20 @@ export default definePluginEntry({
         const config = context.getRuntimeConfig();
         const { listWorkspaceMemoryFiles } = await import("./src/memory-workspace-files.js");
         for (const id of listAgentIds(config)) {
-          const search = resolveMemorySearchIndexConfig(config, id);
-          if (!search) {
-            continue;
-          }
-          if (search.extraPaths.length || search.excludePaths.length) {
-            respond(true, { blocked: "paths" });
-            return;
-          }
-          if (search.searchSources.includes("sessions")) {
+          const search = resolveMemorySearchSourceConfig(config, id);
+          if (search.enabled && search.searchSources.includes("sessions")) {
             respond(true, { blocked: "sessions" });
             return;
           }
           const workspace = api.runtime.agent.resolveAgentWorkspaceDir(config, id);
-          const files = await listWorkspaceMemoryFiles(workspace);
-          if (
-            files.some((file) => {
-              const relative = path.relative(workspace, file).split(path.sep).join("/");
-              return relative !== "USER.md" && !memoryImportSourceForPath(relative);
-            })
-          ) {
+          const files = await listWorkspaceMemoryFiles(
+            workspace,
+            search.extraPaths,
+            search.multimodal,
+            undefined,
+            search.excludePaths,
+          );
+          if (files.some((file) => !file.toLowerCase().endsWith(".md"))) {
             respond(true, { blocked: "notes" });
             return;
           }
