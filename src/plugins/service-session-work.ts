@@ -203,17 +203,13 @@ export function createPluginServiceSessionWork(params: {
         throw new Error("Session work tool request exceeds its bound");
       }
       let target: AcceptedWork["target"] | undefined;
-      for (const name of new Set([...tools, ...(nativeWebSearch ? ["web_search"] : [])])) {
+      for (const name of tools) {
         if (caller?.operationalRunInstance && !caller.assertToolAllowed) {
           throw new Error("Session work requires the original executable tool policy");
         }
-        const nativeTool = name === "web_search" && nativeWebSearch !== undefined;
-        if (!nativeTool || tools.includes(name)) {
-          caller?.assertToolAllowed?.(name);
-        }
+        caller?.assertToolAllowed?.(name);
         const prepared = await prepareGatewaySessionAccessAuthority({
           policy: { mode: "write", requiredTool: name },
-          ...(nativeTool ? { nativeWebSearch } : {}),
           methodOwner: { kind: "plugin", pluginId: params.pluginId },
           pluginRegistry: params.registry,
           requestParams: input,
@@ -265,24 +261,24 @@ export function createPluginServiceSessionWork(params: {
           accepted?.toolName === input.toolName && isDeepStrictEqual(accepted.target, target)
             ? accepted.nativeWebSearch
             : undefined;
-        nativeSearch = nativeSearchAdmission({
-          binding: currentBinding,
-          assertCurrent,
-          abort: (reason) => active.abort(reason),
-          prepare: () =>
-            prepareGatewaySessionAccessAuthority({
-              policy: { mode: "write", requiredTool: "web_search" },
-              nativeWebSearch: currentBinding,
-              methodOwner: { kind: "plugin", pluginId: params.pluginId },
-              pluginRegistry: params.registry,
-              requestParams: record.target,
-              client: resolved.operatorSourceClient,
-              context: owner,
-              ownSessionOnly: false,
-              assertInvocationCurrent: assertCurrent,
-            }),
-        });
       }
+      nativeSearch = nativeSearchAdmission({
+        binding: currentBinding,
+        assertCurrent,
+        abort: (reason) => active.abort(reason),
+        prepare: () =>
+          prepareGatewaySessionAccessAuthority({
+            policy: { mode: "write", requiredTool: "web_search" },
+            nativeWebSearch: currentBinding,
+            methodOwner: { kind: "plugin", pluginId: params.pluginId },
+            pluginRegistry: params.registry,
+            requestParams: record.target,
+            client: resolved.operatorSourceClient,
+            context: owner,
+            ownSessionOnly: false,
+            assertInvocationCurrent: assertCurrent,
+          }),
+      });
       const current: PluginServiceSessionWorkContextV1 = Object.freeze({
         target: record.target,
         signal,
@@ -293,14 +289,12 @@ export function createPluginServiceSessionWork(params: {
         { ...scope, context: owner, resolveGatewayContext: params.resolveGatewayContext },
         () =>
           withGatewayNativeWebSearchSelection(
-            workId === undefined
-              ? undefined
-              : {
-                  ...current,
-                  pluginId: params.pluginId,
-                  binding: currentBinding,
-                  authorize: nativeSearch!.authorize,
-                },
+            {
+              ...current,
+              pluginId: params.pluginId,
+              binding: currentBinding,
+              authorize: nativeSearch!.authorize,
+            },
             () => work(current, record),
           ),
       );

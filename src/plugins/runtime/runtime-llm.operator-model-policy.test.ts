@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import type { NativeWebSearchBinding } from "../../agents/isolated-completion-types.js";
+import { createOperationalRunInstanceRef } from "../../agents/operational-run-instance.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
 import type * as CompletionRuntime from "../../agents/simple-completion-runtime.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
@@ -28,6 +30,8 @@ import {
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createSyntheticPluginRuntimeClient } from "../../gateway/server-plugin-runtime-client.js";
+import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
+import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
 import { roleClient, rolePolicyConfig } from "../../gateway/session-sharing.test-utils.js";
 import { AsyncWorkScope, trackAsyncWork } from "../../shared/async-work-scope.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -228,6 +232,83 @@ function pauseExecution(mode: CompletionMode, wait: (signal?: AbortSignal) => Pr
   }
 }
 
+function nativeSearchRequest(): LlmIsolatedAgentRuntimeCompleteParams {
+  return {
+    messages: [{ role: "user", content: "Find synthetic source candidates." }],
+    execution: { mode: "isolated-agent-runtime", nativeWebSearch: true },
+  };
+}
+
+async function withNativeSdkCaller(
+  run: (fixture: {
+    config: OpenClawConfig;
+    operatorSignal: AbortSignal;
+    invoke: <T>(complete: () => Promise<T>) => Promise<T>;
+  }) => Promise<void>,
+) {
+  await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+    const config: OpenClawConfig = {
+      ...rolePolicyConfig(),
+      agents: { ...cfg.agents, entries: { main: {}, worker: {} } },
+    };
+    setRuntimeConfigSnapshot(config);
+    const profile = ensureProfileForEmail("native-sdk-reader@example.test");
+    setUserProfileRole(profile.id, "write");
+    const client = createOperatorClient({ profileId: profile.id, scopes: ["operator.write"] });
+    const sessionKey = "agent:main:native-sdk";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      {
+        sessionId: "native-sdk",
+        updatedAt: 1,
+        visibility: "shared",
+        createdActor: { type: "human", source: "profile", id: profile.id },
+      },
+    );
+    const projection = await createSessionRowProjection({ cfg: config, modelCatalog: [] });
+    const context = bindSessionRowProjection(createContext([], () => config), () => projection);
+    const source = new AbortController();
+    const authority = createTestOperatorAuthority({
+      ...operatorSource,
+      profileId: profile.id,
+      readCurrentRoleFacts: () => ({ assignedRole: "write" }),
+      modelPolicy: preparePolicy(),
+      signal: source.signal,
+    });
+    const nativeWebSearch: NativeWebSearchBinding = {
+      backendId: "test-native-runtime",
+      provider: "test-provider",
+      model: "allowed",
+      tools: ["WebSearch"],
+    };
+    const caller = {
+      agentId: "main",
+      sessionKey,
+      operatorAuthority: authority,
+      operationalRunInstance: createOperationalRunInstanceRef("native-sdk"),
+      nativeWebSearch,
+      gatewayContextResolver: () => context,
+      assertToolAllowed: () => {
+        throw new Error("Native discovery must not invoke managed search.");
+      },
+    };
+    try {
+      await projection.ensureMaterialized();
+      await run({
+        config,
+        operatorSignal: source.signal,
+        invoke: (complete) =>
+          withPluginRuntimeGatewayRequestScope(
+            { client, context, pluginId: "test-plugin", isWebchatConnect: () => false },
+            () => withGatewayToolCallerIdentity(caller, complete),
+          ),
+      });
+    } finally {
+      projection.dispose();
+    }
+  });
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.select.mockReturnValue(selection);
@@ -382,6 +463,74 @@ describe("operator model policy on plugin completions", () => {
       }
     },
   );
+
+  it("rejects native search agent overrides despite host override permission", async () => {
+    await withNativeSdkCaller(async ({ config, invoke }) => {
+      const llm = createRuntimeLlm({
+        getConfig: () => config,
+        authority: {
+          caller: { kind: "plugin", id: "test-plugin" },
+          allowComplete: true,
+          allowAgentIdOverride: true,
+        },
+      });
+      await expectDenied(
+        withWork(() =>
+          invoke(() => llm.complete({ ...nativeSearchRequest(), agentId: "worker" })),
+        ),
+        "Plugin LLM completion cannot override the active session agent.",
+      );
+      expect(mocks.isolated).not.toHaveBeenCalled();
+      expect(mocks.acquire).not.toHaveBeenCalled();
+      expect(mocks.complete).not.toHaveBeenCalled();
+    });
+  });
+
+  it("retains standalone native search authority through isolated cleanup", async () => {
+    await withNativeSdkCaller(async ({ config, invoke, operatorSignal }) => {
+      const entered = createDeferredCore();
+      const finish = createDeferredCore();
+      const cleanup = createDeferredCore();
+      const requestSource = new AbortController();
+      let nativeSignal!: AbortSignal;
+      mocks.isolated.mockImplementation(async (params) => {
+        if (!params.abortSignal) {
+          throw new Error("Native completion has no cancellation signal.");
+        }
+        nativeSignal = params.abortSignal;
+        params.assertCurrent?.();
+        entered.resolve();
+        await finish.promise;
+        params.assertCurrent?.();
+        void trackAsyncWork(() => cleanup.promise);
+        return isolatedAnswer();
+      });
+      const work = new AsyncWorkScope();
+      const pending = work.track(() =>
+        invoke(() =>
+          completion(config).complete({ ...nativeSearchRequest(), signal: requestSource.signal }),
+        ),
+      );
+      try {
+        await waitForWork(entered.promise, pending);
+        expect(nativeSignal.aborted).toBe(false);
+        finish.resolve();
+        await pending;
+        expect(nativeSignal.aborted).toBe(false);
+        expect(mocks.acquire).not.toHaveBeenCalled();
+        expect(mocks.complete).not.toHaveBeenCalled();
+      } finally {
+        finish.resolve();
+        cleanup.resolve();
+        await Promise.allSettled([pending]);
+        await work.drain();
+      }
+      expect(nativeSignal.aborted).toBe(true);
+      expect(nativeSignal.reason).toMatchObject({ message: "Session access borrow released" });
+      expect(operatorSignal.aborted).toBe(false);
+      expect(requestSource.signal.aborted).toBe(false);
+    });
+  });
 
   it("keeps original model restrictions on an authorized foreground agent override", async () => {
     mocks.select.mockReturnValue({ ...selection, modelId: "blocked" });

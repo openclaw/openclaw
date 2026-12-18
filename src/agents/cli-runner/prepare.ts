@@ -776,7 +776,7 @@ async function prepareCliRunContextWithinReadFence(
                     ? []
                     : managedNativeTools.filter(
                         (name) =>
-                          params.cliToolAvailability?.native.includes(name) &&
+                          isCliNativeToolCallable(params, name, backendResolved) &&
                           backendResolved
                             .projectNativeToolAuthority?.([name])
                             .includes("web_search"),

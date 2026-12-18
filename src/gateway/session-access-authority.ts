@@ -124,7 +124,11 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   const originalScopes = [...(client?.connect.scopes ?? [])];
   const tool = client?.internal?.agentToolCaller;
   const runtime = client?.internal?.agentRuntimeIdentity;
-  const ambient = client?.internal?.syntheticClient ? getGatewayToolCallerIdentity() : undefined;
+  const ambient =
+    client?.internal?.syntheticClient ||
+    (params.nativeWebSearch && requiredToolName === "web_search")
+      ? getGatewayToolCallerIdentity()
+      : undefined;
   const service = readPluginSessionWorkAuthority();
   const serviceOwner =
     service && client?.internal?.pluginRuntimeOwnerId === service.pluginId

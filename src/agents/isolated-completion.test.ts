@@ -657,6 +657,42 @@ describe("runIsolatedCompletion", () => {
     },
   );
 
+  it("validates retained native-search profiles without selecting one for native login", async () => {
+    cliReply("native result");
+    mocks.cliBackendAcceptsAuthProfileForwarding.mockReturnValue(true);
+    mocks.resolveCliBackendConfig.mockImplementation(() => ({
+      config: { command: "test-cli" },
+      resolveManagedNativeTools: () => ["WebSearch"],
+      projectNativeToolAuthority: () => ["web_search"],
+    }));
+    const incompatible = new Error("The selected profile belongs to another provider");
+    mocks.resolveCliExecutionAuthProfileId.mockRejectedValue(incompatible);
+    const nativeWebSearch = {
+      backendId: "claude-cli",
+      provider: "anthropic",
+      model: "claude-test",
+      tools: ["WebSearch"],
+    };
+    await expect(cliComplete({ nativeWebSearch })).resolves.toMatchObject({
+      text: "native result",
+      owner: cliOwner,
+    });
+    expect(mocks.resolveCliExecutionAuthProfileId).not.toHaveBeenCalled();
+    expectCall(mocks.runCliAgent, { authProfileId: undefined });
+    mocks.runCliAgent.mockClear();
+
+    await expect(
+      cliComplete({
+        authProfileId: "anthropic:locked",
+        nativeWebSearch: { ...nativeWebSearch, authProfileId: "anthropic:locked" },
+      }),
+    ).rejects.toThrow(incompatible.message);
+    expect(mocks.resolveCliExecutionAuthProfileId).toHaveBeenCalledWith(
+      expect.objectContaining({ selected: { authProfileId: "anthropic:locked" } }),
+    );
+    expect(mocks.runCliAgent).not.toHaveBeenCalled();
+  });
+
   it("keeps concurrent CLI isolated completions independently admitted", async () => {
     const admittedContext = admittedFixture();
     Object.assign(preparedModelRuntime, admittedContext);

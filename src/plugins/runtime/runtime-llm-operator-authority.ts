@@ -6,6 +6,11 @@ import {
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { admitOperatorAgent } from "../../gateway/operator-admission.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
+import { resolveInProcessGatewayDispatch } from "../../gateway/server-plugin-in-process-authority.js";
+import {
+  prepareGatewaySessionAccessAuthority,
+  type GatewaySessionAccessAuthority,
+} from "../../gateway/session-access-authority.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import { createLlmOperatorAuthorizationError } from "./runtime-llm-error.js";
 import {
@@ -105,25 +110,55 @@ export function bindLlmOperatorAuthority(
       if (selected) {
         withOperatorAuthorization(() => admitOperatorAgent(operatorAuthority, selected.agentId));
       }
-      const signals = [
-        params.signal,
-        operatorAuthority?.signal,
-        borrowed?.signal,
-        native?.signal,
-      ].filter((signal): signal is AbortSignal => signal !== undefined);
-      const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
+      let nativeAccess: ReturnType<GatewaySessionAccessAuthority["retain"]> | undefined;
       const assertCurrent = () => {
         withOperatorAuthorization(() => {
           borrowed?.assertCurrent();
           native?.assertCurrent();
+          nativeAccess?.assertCurrent();
           capturedOperator.assertInvocationCurrent?.();
         });
       };
       assertCurrent();
       if (params.execution?.nativeWebSearch) {
-        await (native ? native.authorize() : borrowed?.authorizeNativeWebSearch?.());
+        if (native) {
+          await native.authorize();
+        } else if (borrowed) {
+          await borrowed.authorizeNativeWebSearch?.();
+        } else if (caller?.nativeWebSearch) {
+          const resolved = resolveInProcessGatewayDispatch("tools.invoke", caller);
+          const prepared = await prepareGatewaySessionAccessAuthority({
+            policy: { mode: "write", requiredTool: "web_search" },
+            nativeWebSearch: caller.nativeWebSearch,
+            requestParams: caller,
+            client: resolved.operatorSourceClient,
+            context: resolved.context,
+            ownSessionOnly: false,
+            hasCurrentClientAuthority: resolved.hasCurrentClientAuthority,
+            assertInvocationCurrent: () => {
+              assertCurrent();
+              resolved.assertContextCurrent();
+              resolved.assertInvocationCurrent();
+            },
+          });
+          try {
+            assertCurrent();
+            nativeAccess = prepared.authority.retain();
+            resources.defer(nativeAccess.release);
+          } finally {
+            prepared.authority.release();
+          }
+        }
         assertCurrent();
       }
+      const signals = [
+        params.signal,
+        operatorAuthority?.signal,
+        borrowed?.signal,
+        native?.signal,
+        nativeAccess?.signal,
+      ].filter((signal): signal is AbortSignal => signal !== undefined);
+      const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
       return await complete(params, {
         agentBinding,
         nativeWebSearch: native

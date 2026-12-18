@@ -254,8 +254,8 @@ Backend adapters retain protocol validation and special-mode handling.
     token usage remains absent when a CLI cannot report it.
 
     `execution.nativeWebSearch: true` explicitly requests search-only discovery
-    under the caller's admitted runtime/model/credential selection, without
-    fallback. Unsupported selections fail before inference. Defaults remain
+    for the same agent and caller's admitted runtime/model/credential selection,
+    without fallback. Unsupported selections fail before inference. Defaults remain
     tool-free; hidden managed tools stay unavailable. Claude enforces a fresh,
     non-persistent context, no MCP/user settings, and at most eight turns, not
     eight searches. Output is discovery text with usage, not fetched evidence.

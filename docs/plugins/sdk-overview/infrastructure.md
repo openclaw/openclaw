@@ -823,10 +823,10 @@ against current policy on every wake.
 
 For access from an already-live tool invocation, use
 `sessionWork.withCurrent({ agentId, sessionKey, toolName }, async (current) => { ... })`.
-`current.nativeWebSearch` reports native availability. Retain it with
-`admit({ ..., nativeWebSearch: true })`; request
-[native discovery through `llm.complete`](/plugins/sdk-runtime/models).
-Hidden managed tools stay denied.
+`current.nativeWebSearch` reports availability.
+`admit({ ..., nativeWebSearch: true })` saves selection, not permission.
+[`llm.complete`](/plugins/sdk-runtime/models) admits native search once per borrow;
+planning may precede it. Hidden managed tools stay denied.
 This reuses admission's source, owner and current-session checks without writing
 an accepted-work record or restoring a saved source. Compare all fields of the
 host-issued `current.target`, including `lifecycleRevision`, when accessing retained

@@ -312,7 +312,7 @@ async function runIsolatedCompletionOwned(
               await import("./cli-execution-auth.js");
             request.assertCurrent?.();
             const authProfileId =
-              !request.nativeWebSearch &&
+              (!request.nativeWebSearch || request.authProfileId !== undefined) &&
               cliBackendAcceptsAuthProfileForwarding({
                 provider: cliOwner,
                 config: request.config,

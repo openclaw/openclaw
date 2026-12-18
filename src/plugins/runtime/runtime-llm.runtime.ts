@@ -161,7 +161,16 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
 } {
   const llm = {
     complete: bindLlmOperatorAuthority(options.authority?.caller, async (params, source) => {
-      const authority = resolveInvocationAuthority(options.authority, source.agentBinding);
+      const invocationAuthority = resolveInvocationAuthority(options.authority, source.agentBinding);
+      const authority =
+        params.execution?.nativeWebSearch && source.agentBinding
+          ? {
+              ...invocationAuthority,
+              agentId: source.agentBinding.agentId,
+              requiresBoundAgent: true,
+              allowAgentIdOverride: false,
+            }
+          : invocationAuthority;
       const caller = resolveTrustedCaller(authority);
       if (authority?.allowComplete === false) {
         const reason = authority.denyReason ?? "capability denied";
