@@ -80,6 +80,8 @@ edited or the job is recreated. Agent-created script payloads, condition trigger
 whose creator captured Codex app authority store the creating turn's tools instead: scripts
 reach MCP only through servers their list names, and app authority is bound to that list.
 
+A detached job inherits its scheduling session's spawn depth, so `agents.defaults.subagents.maxSpawnDepth` also bounds `sessions_spawn` from isolated and current-session runs.
+
 When authoring a finite `payload.toolsAllow` for Codex Gateway shell access, use
 the canonical capabilities `exec` and `process` (CLI: `--tools exec,process`).
 Codex exposes those OpenClaw tools as `gateway_exec` and `gateway_process`
