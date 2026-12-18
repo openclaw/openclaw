@@ -57,6 +57,7 @@ export type MessageToolOptions = {
   modelId?: string;
   requesterThinkingLevel?: ThinkLevel;
   sessionsSend?: SessionsSendToolOptions;
-  fsPolicy?: ToolFsPolicy;
+  fsPolicy?: Partial<ToolFsPolicy>;
+  mediaHostReadAllowed?: boolean;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
 };

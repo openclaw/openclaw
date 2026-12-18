@@ -559,7 +559,9 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     let stagedPayload = sendPayload.payload;
     const mediaUrls = sendPayload.mediaUrls;
     const workspaceRoots = input.workspaceMediaAccess?.localRoots ?? [];
-    const useTurnPolicy = Boolean(input.requesterOrigin || input.fsPolicy);
+    const useTurnPolicy = Boolean(
+      input.requesterOrigin || input.fsPolicy || input.allowHostWorkspace !== undefined,
+    );
     if (mediaUrls?.length && (workspaceRoots.length > 0 || useTurnPolicy)) {
       const maxBytes = resolveOutboundMediaMaxBytes({ cfg, channel, accountId });
       const stagedMediaUrls = await Promise.all(

@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import type { ChannelOutboundContext } from "../../channels/plugins/outbound.types.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
@@ -15,6 +15,7 @@ import {
 } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { withTempDir } from "../../test-utils/temp-dir.js";
+import { createOpenClawCodingTools } from "../agent-tools.js";
 import { createSandboxedReadTool } from "../agent-tools.read.js";
 import { createOpenClawTools } from "../openclaw-tools.js";
 import { createSandboxFsBridge } from "../sandbox/fs-bridge.js";
@@ -22,6 +23,7 @@ import { createRemoteShellSandboxFsBridge } from "../sandbox/remote-fs-bridge.js
 import { createLocalRemoteShellScriptRunner } from "../sandbox/remote-fs-bridge.test-helpers.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import type { SandboxWorkspaceAccess } from "../sandbox/types.js";
+import { registerAgentWorkspaceAccess } from "../workspace-access.js";
 import { runWithAgentWorkspaceReadiness } from "../workspace-readiness.js";
 import { jsonResult } from "./common.js";
 import { createMessageTool } from "./message-tool-execution.js";
@@ -178,6 +180,85 @@ function registerAttachmentActions(delivered: Record<string, unknown>[]) {
     },
   });
 }
+
+it.each([
+  { name: "provider denies read", full: true, denied: true, registered: false, allowed: false },
+  {
+    name: "registered workspace, agent default",
+    full: false,
+    denied: false,
+    registered: true,
+    allowed: false,
+  },
+  {
+    name: "registered workspace, full session",
+    full: true,
+    denied: false,
+    registered: true,
+    allowed: true,
+  },
+])(
+  "checks assembled attachment authority: $name",
+  async ({ full, denied, registered, allowed }) => {
+    await withTempDir("message-tool-assembled-", async (tempDir) => {
+      const root = await fs.realpath(tempDir);
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const workspace = path.join(root, "workspace");
+      const file = path.join(root, "project", "report.txt");
+      await fs.mkdir(workspace);
+      await fs.mkdir(path.dirname(file));
+      await fs.writeFile(file, "project report");
+      const delivered: Record<string, unknown>[] = [];
+      registerAttachmentActions(delivered);
+      if (registered) {
+        onTestFinished(
+          registerAgentWorkspaceAccess(workspace, {
+            bridge: { readFile: vi.fn(), stat: vi.fn(), writeFile: vi.fn() },
+            outboundMedia: { localRoots: [workspace], readFile: vi.fn() },
+          }),
+        );
+      }
+      const config: OpenClawConfig = {
+        ...cfg,
+        agents: { entries: { main: { workspace } } },
+        tools: {
+          codeMode: false,
+          toolSearch: false,
+          fs: { workspaceOnly: full },
+          byProvider: denied ? { example: { deny: ["read"] } } : undefined,
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      const tools = createOpenClawCodingTools({
+        config,
+        agentDir: path.join(root, "agent"),
+        workspaceDir: workspace,
+        modelProvider: "example",
+        sessionPermissionPolicy: full ? { mode: "full", root: workspace } : undefined,
+      });
+      expect(tools.some((candidate) => candidate.name === "read")).toBe(!denied);
+      const message = tools.find((candidate) => candidate.name === "message");
+      if (!message) {
+        throw new Error("Message tool was not registered");
+      }
+      const send = message.execute("assembled-send", {
+        action: "sendAttachment",
+        channel,
+        target: "recipient",
+        media: file,
+      });
+      if (allowed) {
+        await send;
+        expect(Buffer.from(String(delivered[0]?.buffer), "base64").toString()).toBe(
+          "project report",
+        );
+      } else {
+        await expect(send).rejects.toThrow(/not under an allowed directory/i);
+        expect(delivered).toEqual([]);
+      }
+    });
+  },
+);
 
 it.each([
   ["media", "ready"],

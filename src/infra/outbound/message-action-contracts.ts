@@ -88,7 +88,8 @@ export type MessageActionInput = Pick<
   senderIsOwner?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   workspaceDir?: string;
-  fsPolicy?: ToolFsPolicy;
+  fsPolicy?: Partial<ToolFsPolicy>;
+  allowHostWorkspace?: boolean;
   /** @internal Captured creation readiness; never persisted or sent to channel adapters. */
   workspaceReadiness?: AgentWorkspaceReadiness;
   /** @internal Host-owned route plan computed before broadcast SecretRef resolution. */
@@ -144,6 +145,7 @@ export function messageActionRequesterMediaContext(input: MessageActionInput) {
     workspaceDir: sessionWorkspaceDir ?? input.workspaceDir,
     sessionWorkspaceDir,
     workspaceOnly: input.fsPolicy?.workspaceOnly,
+    allowHostWorkspace: input.allowHostWorkspace,
     readOnlyRoots: input.sandboxRoot ? undefined : input.fsPolicy?.readOnlyRoots,
     workspaceMediaAccess: input.workspaceMediaAccess,
     sessionKey: input.sessionKey,

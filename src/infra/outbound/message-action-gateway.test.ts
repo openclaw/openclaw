@@ -1,11 +1,12 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   createNoisyPngBuffer,
   createSolidPngBuffer,
 } from "../../../test/helpers/image-fixtures.js";
 import { jsonResult } from "../../agents/tools/common.js";
+import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { buildOutboundMediaLoadOptions } from "../../media/load-options.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
@@ -44,12 +45,62 @@ function runGatewayAction(
   });
 }
 
+function registerGatewayAttachmentPlugin() {
+  setTestPlugin(
+    createGatewayActionPlugin({
+      pluginId: "gatewaychat",
+      label: "Gateway Chat",
+      blurb: "Gateway attachment transport test",
+      actions: ["send"],
+      messaging: { targetResolver: { looksLikeId: () => true } },
+      handleAction: vi.fn(),
+    }),
+    "gatewaychat",
+  );
+}
+
 describe("runMessageAction gateway dispatch", () => {
   beforeEach(resetMessageActionRunnerMocks);
   afterEach(() => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
     vi.unstubAllEnvs();
+  });
+
+  it.each([
+    { name: "a denied host read", allowHostWorkspace: false },
+    { name: "a registered workspace without a session grant", allowHostWorkspace: true },
+  ])("checks $name before Gateway RPC", async ({ allowHostWorkspace }) => {
+    await resetMessageActionMediaMocks();
+    await withTempDir("gateway-denied-media-", async (tempDir) => {
+      const root = await fs.realpath(tempDir);
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const workspaceDir = path.join(root, "workspace");
+      const media = path.join(root, "report.txt");
+      await fs.mkdir(workspaceDir);
+      await fs.writeFile(media, "project report");
+      if (allowHostWorkspace) {
+        onTestFinished(
+          registerAgentWorkspaceAccess(workspaceDir, {
+            bridge: { readFile: vi.fn(), stat: vi.fn(), writeFile: vi.fn() },
+            outboundMedia: { localRoots: [workspaceDir], readFile: vi.fn() },
+          }),
+        );
+      }
+      registerGatewayAttachmentPlugin();
+      const send = runGatewayAction(
+        "send",
+        { target: "recipient", media },
+        {
+          workspaceDir,
+          allowHostWorkspace,
+          conversationReadOrigin: "direct-operator",
+          gateway: { resolveAgentRuntimeIdentityToken: async () => "test-token" },
+        },
+      );
+      await expect(send).rejects.toThrow(/not under an allowed directory/i);
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    });
   });
 
   it.each([
@@ -94,17 +145,7 @@ describe("runMessageAction gateway dispatch", () => {
           };
           expect(contents.byteLength).toBeGreaterThan(100000);
         }
-        setTestPlugin(
-          createGatewayActionPlugin({
-            pluginId: "gatewaychat",
-            label: "Gateway Chat",
-            blurb: "Gateway attachment transport test",
-            actions: ["send"],
-            messaging: { targetResolver: { looksLikeId: () => true } },
-            handleAction: vi.fn(),
-          }),
-          "gatewaychat",
-        );
+        registerGatewayAttachmentPlugin();
         const received: Buffer[] = [];
         mocks.callGatewayLeastPrivilege.mockImplementation(async () => {
           const request = readMockCallArg(mocks.callGatewayLeastPrivilege, "gateway call");

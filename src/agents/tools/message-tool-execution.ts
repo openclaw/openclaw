@@ -625,6 +625,7 @@ function* createMessageToolSteps(
                   conversationReadOrigin: options?.conversationReadOrigin,
                   workspaceDir: options?.workspaceDir,
                   fsPolicy,
+                  allowHostWorkspace: options?.mediaHostReadAllowed,
                   workspaceReadiness,
                   broadcastAccountPlan,
                   gateway,
