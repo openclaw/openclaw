@@ -90,7 +90,9 @@ export function resolveTranscriptScrollMargin(
 ): number {
   const margin =
     scrollElement instanceof HTMLElement && typeof getComputedStyle === "function"
-      ? Number.parseFloat(getComputedStyle(scrollElement).paddingTop)
+      ? Number.parseFloat(
+          scrollElement.style.paddingTop || getComputedStyle(scrollElement).paddingTop,
+        )
       : 0;
   return (Number.isFinite(margin) ? margin : 0) + headerHeight;
 }

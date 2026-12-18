@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { describe, expect, it } from "vitest";
 import {
+  canRepairIndexConfiguration,
   canUpgradeMemoryIndexProviderKey,
   MEMORY_INDEX_PROVENANCE_VERSION,
   resolveConfiguredScopeHash,
@@ -377,6 +378,23 @@ describe("memory reindex state", () => {
       code: "provider_settings",
       owner: "configuration",
     });
+  });
+
+  it("repairs known vector width drift only for the selected provider identity", () => {
+    const provider = { id: "openai", model: "mock-embed-v1", dimensions: 256 };
+    const meta = createMeta({ vectorDims: 1024 });
+    const mismatch = identity({ provider, meta });
+    expect(mismatch).toMatchObject({ status: "mismatched", code: "vector_dims" });
+    expect(canRepairIndexConfiguration(mismatch, meta)).toBe(true);
+    expect(identity({ provider, meta, hasIndexedChunks: false })).toEqual({ status: "valid" });
+    expect(identity({ provider, meta, providerKeyKnown: false })).toEqual({ status: "valid" });
+    const changed = identity({ provider, meta, providerKey: "other" });
+    expect(changed).toMatchObject({ code: "provider_settings" });
+    expect(canRepairIndexConfiguration(changed, meta)).toBe(false);
+    const missing = createMeta();
+    const unknown = identity({ provider, meta: missing, vectorReady: true });
+    expect(unknown).toMatchObject({ code: "vector_dims" });
+    expect(canRepairIndexConfiguration(unknown, missing)).toBe(false);
   });
 
   it("does not mark identity dirty for vector dimensions before chunks exist", () => {

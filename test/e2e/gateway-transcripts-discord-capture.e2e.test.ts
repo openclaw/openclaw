@@ -317,7 +317,6 @@ it("fences late Discord STT through the model-selected plugin instance", async (
           );
           resetConfigOverrides();
           configState.clearRuntimeConfigSnapshot();
-          configState.clearConfigCache();
           runtimeState.restoreActivePluginRegistrySnapshot(previousRegistry);
         },
       );

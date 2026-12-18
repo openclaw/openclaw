@@ -25,7 +25,7 @@ export type ExecApprovalReadAuthority = {
 };
 
 export type ExecApprovalResolveOptions = {
-  operatorReview?: { reviewerId?: string };
+  operatorReview?: { reviewerId?: string; note?: string };
   grantExpiresAtMs?: number | null;
   assertCurrent?: () => void;
   guard?: OperatorApprovalStoreGuard;
@@ -54,6 +54,7 @@ export type ExecApprovalRecord<TPayload = ExecApprovalRequestPayload> = {
   participantSessionGrant?: Readonly<{ participant: string; tool: string }>;
   resolvedAtMs?: number;
   decision?: ExecApprovalDecision;
+  decisionNote?: string;
   consumedDecision?: ExecApprovalDecision;
   resolutionSource?: ExecApprovalResolutionSource;
   askFallbackConsumed?: boolean;

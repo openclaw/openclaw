@@ -895,6 +895,35 @@ describe("createVideoGenerateTool", () => {
     );
   });
 
+  it("lists only the input limits and options accepted by each video mode", async () => {
+    mockProvider({
+      defaultModel: "text",
+      models: ["text", "image", "video"],
+      capabilities: {
+        providerOptions: { draft: "boolean" },
+        generate: { maxVideos: 3, maxInputAudios: 2, providerOptions: {} },
+        imageToVideo: { enabled: true, maxInputImages: 1, providerOptions: { seed: "number" } },
+        videoToVideo: { enabled: true, maxInputVideos: 1 },
+      },
+      catalogByModel: {
+        text: { modes: ["generate"] },
+        image: { modes: ["imageToVideo"] },
+        video: { modes: ["videoToVideo"] },
+      },
+    });
+
+    const { text } = await executeVideo("video-plugin/text", { action: "list" });
+    const models = text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("model "));
+    expect(models).toEqual([
+      "model text: modes=generate, maxVideos=3, maxInputAudios=2",
+      "model image: modes=imageToVideo, maxInputImages=1, providerOptions={seed:number}",
+      "model video: modes=videoToVideo, maxInputVideos=1, providerOptions={draft:boolean}",
+    ]);
+  });
+
   const invalidProviderOptions =
     "providerOptions must be a JSON object keyed by provider-specific option name.";
   it.each<

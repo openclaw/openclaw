@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -87,6 +87,7 @@ import {
   unusedEnvironments,
   type WorkerTurnEnvironmentService,
 } from "./worker-turn-launcher.test-support.js";
+import * as workerPrompt from "./worker-turn-prompt.js";
 import { settledTurn } from "./worker-turn-settled.test-support.js";
 
 afterAll(closeStateDatabaseForTest);
@@ -222,9 +223,25 @@ describe("worker turn execution", () => {
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
   afterEach(resetGlobalHookRunner);
 
-  it("offers neither the sessions_yield tool nor yield guidance to a worker turn", async () => {
+  it("omits runtime context from the launch plan for a raw model turn", async () => {
+    await seedActivePlacement();
+    const input = turn("worker-raw-model");
+    onTestFinished(() => input.preparedRunAdmission.close());
+    const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+      throw new WorkerRunnerCapacityError();
+    });
+    const provider = credentialedProvider(unusedTunnel({ launchTurn }));
+    await expect(
+      execute(provider, { ...input, modelRun: true, disableTools: true }),
+    ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+    expect(launchTurn).toHaveBeenCalledOnce();
+    expect(launchTurn.mock.calls[0]![0].plan.assignment).not.toHaveProperty("runtimeContext");
+  });
+
+  it("reports published worker guidance without offering sessions_yield", async () => {
     await seedActivePlacement();
     const authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
+    const preparePrompt = vi.spyOn(workerPrompt, "prepareWorkerTurnPrompt");
     const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
       throw new WorkerRunnerCapacityError();
     });
@@ -237,12 +254,73 @@ describe("worker turn execution", () => {
       expect(authorized).not.toContain("sessions_yield");
       const launch = launchTurn.mock.calls[0]?.[0];
       assert(launch);
-      expect(launch.plan.assignment.systemPrompt).not.toContain("sessions_yield");
+      const publishedPrompt = launch.plan.assignment.systemPrompt;
+      assert(typeof publishedPrompt === "string");
+      expect(publishedPrompt).not.toContain("sessions_yield");
+      expect(publishedPrompt).toContain(
+        `permission mode is ${input.permissionMode ?? "configured defaults"}`,
+      );
+      const prepared = await preparePrompt.mock.results.at(-1)?.value;
+      expect(prepared?.systemPromptReport?.systemPrompt).toMatchObject({
+        chars: publishedPrompt.trim().length,
+        hash: createHash("sha256").update(publishedPrompt.trim()).digest("hex"),
+      });
     } finally {
+      preparePrompt.mockRestore();
       authorize.mockRestore();
       input.preparedRunAdmission.close();
     }
   });
+
+  it.each([true, false])(
+    "keeps worker Code Mode guidance aligned with callable tools (%s)",
+    async (enabled) => {
+      await seedActivePlacement();
+      const input = turn("worker-code-mode-shell");
+      onTestFinished(() => input.preparedRunAdmission.close());
+      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+        throw new WorkerRunnerCapacityError();
+      });
+      const handles = [
+        "exec",
+        "edit",
+        "apply_patch",
+        "ask_user",
+        "skills_read",
+        "skills_search",
+        "nodes",
+      ].map((name) => {
+        const tool = createStubTool(name);
+        return enabled ? tool : markAgentToolExecutionUnavailable(tool);
+      });
+      const provider = turnProvider({
+        acquireTurnCredential: async () => credential(),
+        startTunnel: async () => unusedTunnel({ launchTurn }),
+        createGatewayTools: async () => [createStubTool("read"), ...handles],
+      });
+      await expect(
+        execute(provider, {
+          ...input,
+          config: { ...input.config, tools: { codeMode: true } },
+        }),
+      ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+      const system = launchTurn.mock.calls[0]?.[0].plan.assignment.systemPrompt;
+      assert(typeof system === "string");
+      expect(system).toContain("Run JavaScript Code Mode");
+      expect(system.includes("Use the shell tool")).toBe(enabled);
+      expect(system.includes("## Exec Approvals")).toBe(enabled);
+      expect(system.includes("Use exec or SSH")).toBe(enabled);
+      for (const guidance of [
+        "for file changes instead of shell/Python",
+        "Use ask_user with `requiredAction`",
+        "await skills.search(",
+        "await skills.read(",
+        "nodes: paired Gateway nodes",
+      ]) {
+        expect(system.includes(guidance), guidance).toBe(enabled);
+      }
+    },
+  );
 
   it("measures and sends unchanged snapshots when launch fitting drops their only carrier", async () => {
     await seedActivePlacement();
@@ -821,6 +899,41 @@ describe("worker turn execution", () => {
         );
       } finally {
         userInput.mockRestore();
+        input.preparedRunAdmission.close();
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "issues only concrete worker tool grants for an ordinary or exact read selector (exact: %s)",
+    async (exact) => {
+      await seedActivePlacement();
+      using authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
+      const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
+        throw new WorkerRunnerCapacityError();
+      });
+      const provider = credentialedProvider(
+        unusedTunnel({
+          launchTurn,
+          readLaunchCapabilities: async () => ({
+            ...(await readLaunchCapabilities()),
+            toolNames: [...CORE_WORKER_LAUNCH_TOOL_NAMES],
+          }),
+        }),
+      );
+      const input = turn("literal-worker-" + exact);
+      try {
+        await expect(
+          execute(provider, {
+            ...input,
+            toolsAllow: exact ? { mode: "exact", allow: ["read"] } : ["=read"],
+          }),
+        ).rejects.toBeInstanceOf(WorkerRunnerCapacityError);
+        expect(authorize.mock.calls[0]?.[1]).toEqual(exact ? ["read"] : []);
+        expect(
+          launchTurn.mock.calls[0]?.[0].plan.assignment.toolAuthority.allowedToolNames,
+        ).toEqual(exact ? ["read"] : []);
+      } finally {
         input.preparedRunAdmission.close();
       }
     },

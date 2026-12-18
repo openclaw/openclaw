@@ -364,7 +364,7 @@ export async function describePreparedImageWithModel(
     mime: image.mime,
     provider: params.provider,
     model: params.model,
-    prompt: params.prompt ?? prompt,
+    prompt,
     maxTokens: params.maxTokens,
     timeoutMs,
     ...(execution ? { signal: execution.signal } : {}),
