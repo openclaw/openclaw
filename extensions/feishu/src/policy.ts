@@ -259,12 +259,18 @@ export function hasExplicitFeishuGroupConfig(params: {
 }
 
 export function resolveFeishuGroupToolPolicy(params: ChannelGroupContext) {
-  return resolveFeishuGroupConfig({
-    cfg: {
-      groups: resolveChannelGroups(params.cfg, "feishu", resolveFeishuAccount(params).accountId),
-    },
-    groupId: params.groupId,
-  })?.tools;
+  return (
+    resolveFeishuGroupConfig({
+      cfg: {
+        groups: resolveChannelGroups(params.cfg, "feishu", resolveFeishuAccount(params).accountId),
+      },
+      groupId: params.groupId,
+    })?.tools ??
+    resolveFeishuGroupConfig({
+      cfg: params.cfg.channels?.feishu,
+      groupId: params.groupId,
+    })?.tools
+  );
 }
 
 export function resolveFeishuReplyPolicy(params: {

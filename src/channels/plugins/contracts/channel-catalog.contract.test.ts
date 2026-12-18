@@ -130,6 +130,12 @@ it.each([
   ["default", "oc_shared", ["read", "write"], undefined],
   [undefined, "oc_shared", ["read", "write"], undefined],
   ["work", "oc_team", ["read", "edit"], { Work: { groups: {} } }],
+  [
+    "work",
+    "oc_mention",
+    ["read", "write"],
+    { Work: { groups: { oc_mention: { requireMention: true } } } },
+  ],
 ] as const)(
   "limits Feishu coding tools for account %s in %s to %j",
   async (accountId, groupId, expectedTools, accounts) => {
