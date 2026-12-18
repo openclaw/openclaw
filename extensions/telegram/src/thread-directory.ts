@@ -83,7 +83,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
     resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
-  const sources = new Map<number, "binding" | "observed" | "configured">();
+  const sources = new Map<number, "binding" | "observed" | "configured" | "imported">();
   function match(target: string, threadId?: string, peerId?: string) {
     const stored = resolveTelegramStoredConversation(
       { target, threadId, peerId },
@@ -140,7 +140,9 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
     if (!registered) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {
-        sources.set(id, "observed");
+        if (!sources.has(id)) {
+          sources.set(id, "imported");
+        }
       }
       if (enabled.length === legacy.length) {
         onRegistered = () => progress.register(key, true);

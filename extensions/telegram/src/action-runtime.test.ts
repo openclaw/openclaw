@@ -1057,6 +1057,48 @@ describe("Telegram registered action authority and input contracts", () => {
     }
   });
 
+  it("distinguishes imported names from configured and bound topics on the first page", async () => {
+    const accountId = "default";
+    const scope = resolveTelegramAccountTopicCacheScope(
+      resolveStorePath(cfg.session?.store, { agentId: "main" }),
+      accountId,
+    );
+    cfg.channels!.telegram!.direct = { "456": { topics: { "78": {} } } };
+    cfg.bindings = [
+      {
+        agentId: "main",
+        match: { channel: "telegram", accountId, peer: { kind: "direct", id: "456:topic:79" } },
+      },
+    ];
+    for (const id of [77, 78, 79]) {
+      await updateTopicMetadata("456", id, { name: "Saved " + id }, scope);
+    }
+    const list = () =>
+      prepareTelegramThreadListing({
+        cfg,
+        accountId,
+        agentId: "main",
+        parent: "456",
+        ...directoryContext,
+      });
+    const first = await list();
+    for (const [id, source] of [
+      [77, "imported"],
+      [78, "configured"],
+      [79, "binding"],
+    ] as const) {
+      expect(first.resolve({ target: "456:topic:" + id })).toMatchObject({
+        name: "Saved " + id,
+        source,
+        observedAt: undefined,
+      });
+    }
+    await first.onRegistered?.();
+    const second = await list();
+    expect(second.entries.map(({ id }) => id).toSorted()).toEqual(["456:topic:78", "456:topic:79"]);
+    expect(second.onRegistered).toBeUndefined();
+  });
+
   it("retains skipped private topics until they are eligible for backfill", async () => {
     const scope = resolveTelegramAccountTopicCacheScope(
       resolveStorePath(cfg.session?.store, { agentId: "main" }),
@@ -1636,6 +1678,13 @@ describe("Telegram registered action authority and input contracts", () => {
   it.each([
     ["pageToken", "next"],
     ["page_token", "next"],
+    ["pageSize", 5],
+    ["page_size", 5],
+    ["around", "88"],
+    ["before", "88"],
+    ["after", "88"],
+    ["fromMe", true],
+    ["from_me", true],
     ["guildId", "123"],
     ["guild_id", "123"],
     ["includeArchived", true],

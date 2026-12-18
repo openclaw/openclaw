@@ -196,14 +196,14 @@ export async function readTelegramHistoryAction(
   await assertAllowed();
   if (scope.listing) {
     if (
-      readStringOrNumberParam(params, "pageToken") ||
-      readStringOrNumberParam(params, "guildId") ||
+      ["pageToken", "pageSize", "around", "before", "after", "guildId"].some((key) =>
+        readStringOrNumberParam(params, key),
+      ) ||
       readBooleanParam(params, "includeArchived") ||
-      params.before ||
-      params.after
+      readBooleanParam(params, "fromMe")
     ) {
       throw new Error(
-        "Telegram can only list your current topic in this session. Omit paging and guild filters.",
+        "Telegram can only list your current topic in this session. Omit paging and guild filters. Remove fromMe if set.",
       );
     }
     const cacheScope = resolveTelegramTopicNameCacheScope({
