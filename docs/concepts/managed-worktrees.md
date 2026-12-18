@@ -1065,6 +1065,8 @@ A missing-object failure never pauses siblings in the same repository; each chec
 
 Listing and cleanup mark a missing checkout as removed only if its recorded path, activity, and repository identity still match the earlier check. A restore or repository repair that completes during that check preserves the newer live record.
 
+If the checkout's parent directory or source repository is temporarily unavailable, OpenClaw retains the registered worktree. Reconnect or mount the original storage, then retry the session without restoring a fresh checkout.
+
 If a linked checkout's Git metadata directory is gone but its source repository remains available, idle cleanup retires the orphan record while preserving checkout files and the normal snapshot retention period. These dispositions do not fail `openclaw worktrees gc`; genuine inspection or cleanup failures still return a nonzero exit status. The summary and JSON output include orphan retirement counts and totals for every protection reason, even when individual details are truncated. Capacity eviction also requires a successful recovery snapshot.
 
 Permission-denied idle inspections (`EACCES` or `EPERM`) retain the checkout, with bounded error detail including the offending path in the persisted disposition. Later sweeps report that detail without repeating the inspection during backoff or after the third failed attempt. If a registered path cannot be resolved, orphan deletion also waits. Repair access for the Gateway user, then run `openclaw worktrees gc --retry-deferred`. Capacity eviction honors the same preservation receipt and requires a successful recovery snapshot.
