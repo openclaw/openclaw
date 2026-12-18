@@ -117,7 +117,7 @@ export function createChatPaneRetryTimer(
     const props = read();
     if (
       props &&
-      props.ownsComposer === true &&
+      props.ownsComposer &&
       props.connected &&
       !props.runActive &&
       !props.sending &&
