@@ -692,7 +692,12 @@ async function followRun(
         signal.throwIfAborted(),
       );
     while (budget() > 0) {
-      const firstPollTimeout = AbortSignal.timeout(PROGRESS_POLL_TIMEOUT_MS);
+      const firstPoll = new AbortController();
+      const firstPollTimer = setTimeout(
+        () => firstPoll.abort(new DOMException("timeout", "TimeoutError")),
+        PROGRESS_POLL_TIMEOUT_MS,
+      );
+      firstPollTimer.unref();
       try {
         await callGatewayBeforeDeadline<UpdateRunResponse>(deadline, {
           ...connection,
@@ -700,8 +705,9 @@ async function followRun(
           params: { runId },
           // Keep the authenticated client open after its first response; every later poll carries its own timeout.
           timeoutMs: null,
-          signal: AbortSignal.any([signal, firstPollTimeout]),
+          signal: AbortSignal.any([signal, firstPoll.signal]),
           onResponse: async (request, connectionSignal, firstResult) => {
+            clearTimeout(firstPollTimer);
             let result = firstResult as UpdateRunResponse;
             while (true) {
               record = result.run ?? prepared;
@@ -733,12 +739,13 @@ async function followRun(
           break;
         }
       } catch (error) {
+        clearTimeout(firstPollTimer);
         signal.throwIfAborted();
         if (error === deadline.expired) {
           break;
         }
         const restarting =
-          isRestartingUpdatePollError(error) || (firstPollTimeout.aborted && isAbortError(error));
+          isRestartingUpdatePollError(error) || (firstPoll.signal.aborted && isAbortError(error));
         if (!restarting) {
           throw error;
         }
@@ -751,6 +758,8 @@ async function followRun(
             { cause: error },
           );
         }
+      } finally {
+        clearTimeout(firstPollTimer);
       }
       await pollDelay();
     }

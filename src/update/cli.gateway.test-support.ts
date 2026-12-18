@@ -291,6 +291,35 @@ export function registerReleaseUpdateGatewayTests(context: () => GatewayTestCont
     );
   });
 
+  it("keeps one progress connection across polls that outlast the first-response timeout", async () => {
+    const running = createUpdateRunRecordFixture("run-wire", {
+      status: "running",
+      phase: "staging",
+      finishedAtMs: null,
+    });
+    let polls = 0;
+    await withWireGateway(
+      {
+        handleRequest: (request) => {
+          if (request.method !== "update.runs.get" || ++polls > 6) {
+            return false;
+          }
+          sendMinimalGatewayResponse(request.ws, request.id, { run: running });
+          return true;
+        },
+      },
+      async (peer) => {
+        await peer.update();
+        expect(polls).toBe(7);
+        expect(peer.progressConnectionsAtPoll).toEqual([1, 1, 1, 1, 1, 1, 1]);
+        expect(peer.progressConnections()).toBe(1);
+        expect(peer.json).toEqual([peer.output]);
+        expect(process.exitCode).toBe(0);
+        await waitForFast(() => expect(peer.openProgressConnections()).toBe(0));
+      },
+    );
+  });
+
   it("follows the Gateway run when its acknowledgement takes more than 30 seconds", async ({
     signal,
   }) => {
