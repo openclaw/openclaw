@@ -19,6 +19,7 @@ import type {
   PersistedUserTurnMessage,
   UserTurnInput,
 } from "./user-turn-input.types.js";
+import { MEDIA_ONLY_USER_TEXT } from "./user-turn-media.js";
 import { buildPersistedUserTurnMetadata } from "./user-turn-transcript.metadata.js";
 import type { UserTurnMessagePersistenceParams } from "./user-turn-transcript.types.js";
 
@@ -170,6 +171,13 @@ export function prepareModelPromptProjection(
 ): PersistedUserTurnMessage | undefined {
   if (!isUserMessage(message)) {
     throw new Error("Model prompt projection lost its canonical user turn");
+  }
+  if (
+    text === MEDIA_ONLY_USER_TEXT &&
+    message.content === "" &&
+    readPersistedMediaFacts(message)?.some((fact) => fact.nativeAudio)
+  ) {
+    text = "";
   }
   const existing = readModelPromptProjection(message);
   if (existing !== undefined) {
