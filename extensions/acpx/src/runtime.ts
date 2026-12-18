@@ -36,6 +36,7 @@ import {
   isClaudeAcpCommand,
   isCodexAcpCommand,
   isOpenClawBridgeCommand,
+  matchesExecutableName,
   resolveAgentCommand,
   splitCommandParts,
   withNpmPackagePrefix,
@@ -794,7 +795,10 @@ export class AcpxRuntime implements CompleteAcpRuntime {
   private async readReusableSession(
     input: OpenClawRuntimeEnsureInput,
     command: AcpxAgentCommand | undefined,
-  ): Promise<{ reusableCommand?: AcpxAgentCommand; resumeSessionId?: string } | undefined> {
+  ): Promise<
+    | { reusableCommand?: AcpxAgentCommand; resumeSessionId?: string; lastRequestId?: string }
+    | undefined
+  > {
     const { persistedHandle, sessionKey, resumeSessionId } = input;
     const oneShot = input.mode === "oneshot";
     const decoded =
@@ -864,8 +868,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         record.name === sessionKey &&
         record.acpxRecordId === sessionKey &&
         record.acpSessionId &&
-        ((previous.length === 1 &&
-          /^pi-acp(?:\.cmd|\.exe)?$/i.test(path.basename(previous[0] ?? ""))) ||
+        ((previous.length === 1 && matchesExecutableName(previous[0] ?? "", "pi-acp")) ||
           (previous.length === 2 &&
             previous[1]?.replaceAll("\\", "/").endsWith("/pi-acp/dist/index.js")))
       ) {
@@ -882,7 +885,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
             splitCommandParts(registeredDefault),
           )
         ) {
-          return { resumeSessionId: record.acpSessionId };
+          return { resumeSessionId: record.acpSessionId, lastRequestId: record.lastRequestId };
         }
       }
       return undefined;
@@ -1238,6 +1241,16 @@ export class AcpxRuntime implements CompleteAcpRuntime {
           },
         }),
     });
+    const record = generation.records.get(handle.acpxRecordId ?? generation.resource);
+    if (
+      restoration?.lastRequestId &&
+      handle.backendSessionId === restoration.resumeSessionId &&
+      record &&
+      recordBelongsToBackendSession(record, handle.backendSessionId)
+    ) {
+      record.lastRequestId = restoration.lastRequestId;
+      await this.sessionStore.save(record);
+    }
     return {
       ...handle,
       ...logicalTarget,

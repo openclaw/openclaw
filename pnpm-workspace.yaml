@@ -135,3 +135,4 @@ patchedDependencies:
   "@clawdbot/lobster@2026.10.1": patches/@clawdbot__lobster@2026.10.1.patch
   acorn@8.19.0: patches/acorn@8.19.0.patch
   tinyglobby@0.2.17: patches/tinyglobby@0.2.17.patch
+  pi-acp@0.0.33: patches/pi-acp@0.0.33.patch

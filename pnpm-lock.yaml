@@ -224,6 +224,7 @@ patchedDependencies:
   chrome-devtools-mcp@1.12.0: f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44
   ghostty-web@0.4.0: 69079832f150d9a2d8a1419682027cfbda833cd9c98ef77e80e8d2b5aae68a40
   matrix-js-sdk@44.0.0: 823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48
+  pi-acp@0.0.33: c4aba8576a16042fbd249ea9d4bbdf0b5acd3dd0c288623681905bed3f6361a1
   playwright-core@1.64.1: eedf680682a6840d82c6ad530a60875857aa8c0372785acf8e8e5df9c2e3ac16
   proper-lockfile@4.1.2: ef83b3d51ecb27f8b06d2a3660d509c3da303d7e1d2074712b0ecc2f6256b7cf
   tinyglobby@0.2.17: 80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7
@@ -699,8 +700,8 @@ importers:
         specifier: 0.26.0
         version: 0.26.0
       pi-acp:
-        specifier: 0.0.36
-        version: 0.0.36
+        specifier: 0.0.33
+        version: 0.0.33(patch_hash=c4aba8576a16042fbd249ea9d4bbdf0b5acd3dd0c288623681905bed3f6361a1)
       smol-toml:
         specifier: 1.9.1
         version: 1.9.1
@@ -9803,8 +9804,8 @@ packages:
   pgpass@1.0.5:
     resolution: {integrity: sha512-FdW9r/jQZhSeohs1Z3sI1yxFQNFvMcnmfuj4WBMUTxOrAyLMaTcE1aAMBiTlbMNaXvBCQuVi0R7hd8udDSP7ug==}
 
-  pi-acp@0.0.36:
-    resolution: {integrity: sha512-/v+bzVxkHApmPWMbd1lVlN2DlgoWZ1mB/nYp3KqSvEkTpT0hT3ydv5c/5zsi6pCc5pjXKGN/nav/8hks6k8Dqg==}
+  pi-acp@0.0.33:
+    resolution: {integrity: sha512-vX9kY1tK14E72G4dBAx+RGCk/k7XPjTHls6dLUxA8WSkBav6B6JHuSBv3eusp50LCR/GTRsR2kIKsG0Z5jANzw==}
     engines: {node: '>=20'}
     hasBin: true
 
@@ -18059,10 +18060,9 @@ snapshots:
     dependencies:
       split2: 4.2.0
 
-  pi-acp@0.0.36:
+  pi-acp@0.0.33(patch_hash=c4aba8576a16042fbd249ea9d4bbdf0b5acd3dd0c288623681905bed3f6361a1):
     dependencies:
       '@agentclientprotocol/sdk': 0.26.0(zod@3.25.76)
-      cross-spawn: 7.1.2
       zod: 3.25.76
 
   picocolors@1.1.1: {}

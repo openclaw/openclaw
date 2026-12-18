@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { inspect } from "node:util";
+import { createAgentRegistry } from "acpx/runtime";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -9,8 +10,13 @@ import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/se
 import { appendSqliteSessionTranscriptEventForTest } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { createOpenClawTestState, type OpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { renderAgentCommand } from "./command-line.js";
 import { runAcpHarnessAttempt } from "./harness-attempt.js";
+import { harnessSessionKey } from "./harness-session-key.js";
+import * as nativeAgents from "./native-agents.js";
+import { ownerRuntimeOptions, promptJson } from "./runtime-process.test-support.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+import { AcpxRuntime } from "./runtime.js";
 
 const streamMock = vi.hoisted(() => ({ consume: vi.fn() }));
 vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => ({
@@ -98,6 +104,12 @@ let sessionCount = 0;
 async function resumeAfterInterruptedRequest(
   steps: Step[],
   status?: { sessionOrigin?: "new" | "resume"; backendSessionId?: string },
+  prepareRuntime?: (context: { agentId: string; sessionId: string; request: string }) => Promise<{
+    runtime: CompleteAcpRuntime;
+    agent: string;
+    command: string[];
+    modelId: string;
+  }>,
 ) {
   const agentId = "agent-1";
   sessionCount += 1;
@@ -145,6 +157,8 @@ async function resumeAfterInterruptedRequest(
     request ||= `${appended.messageId}:acp:interrupted`;
   }
   const current = ids.get("current") ?? "";
+  const fixture = await prepareRuntime?.({ agentId, sessionId, request });
+  const modelId = fixture?.modelId ?? "test-model";
   const runtime = {
     advertisesAntigravity: vi.fn(async () => false),
     advertisesHttpMcp: vi.fn(async () => false),
@@ -172,8 +186,8 @@ async function resumeAfterInterruptedRequest(
       requestApproval: vi.fn(),
       waitForApproval: vi.fn(),
     },
-    model: { api: "acp", id: "test-model", contextWindow: 128_000 },
-    modelId: "test-model",
+    model: { api: "acp", id: modelId, contextWindow: 128_000 },
+    modelId,
     prompt: "CURRENT question",
     provider: "acpx",
     runId: "run-current",
@@ -196,11 +210,11 @@ async function resumeAfterInterruptedRequest(
   const result = await runInHarnessToolAuthorityForTest(attempt, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
-      runtime,
-      agent: "fixture",
-      harnessId: "acp-fixture",
+      runtime: fixture?.runtime ?? runtime,
+      agent: fixture?.agent ?? "fixture",
+      harnessId: fixture ? `acp-${fixture.agent}` : "acp-fixture",
       label: "Fixture ACP",
-      command: ["fixture"],
+      command: fixture?.command ?? ["fixture"],
       generationSignal: new AbortController().signal,
     }),
   );
@@ -297,4 +311,83 @@ it.each([
   expect(count("EARLIER-ANSWER")).toBe(expected);
   expect(count("BOOTSTRAP-RULES")).toBe(expected);
   expect(count("CURRENT")).toBe(1);
+});
+
+it("replays missed turns after migrating the saved Pi launcher", async () => {
+  const previousCommand = "C:\\adapters\\PI-ACP.BAT";
+  const { consumeAcpTurnStream } = await vi.importActual<
+    typeof import("openclaw/plugin-sdk/acp-runtime")
+  >("openclaw/plugin-sdk/acp-runtime");
+  streamMock.consume.mockImplementation(consumeAcpTurnStream);
+  const runtimes: AcpxRuntime[] = [];
+  let nativeHistoryPath = "";
+  try {
+    await resumeAfterInterruptedRequest(
+      [
+        input("original", "ORIGINAL Pi question", "run-0"),
+        reply("answer", "ORIGINAL Pi answer", (request) => `${request}:acp:assistant`),
+        input("other", "MISSED question for another agent", "run-other"),
+        reply("other-answer", "MISSED-ANSWER from another agent", () => "run-other:assistant"),
+        input("current", "CURRENT question", "run-current"),
+      ],
+      undefined,
+      async ({ agentId, sessionId, request }) => {
+        const directory = path.join(state.root, "peer");
+        await fs.mkdir(directory);
+        const options = ownerRuntimeOptions(state.root, {
+          agent: "pi",
+          args: ["--model-controls"],
+          cwd: state.workspaceDir,
+        });
+        const command = options.agentRegistry.resolve("pi");
+        if (!Array.isArray(command)) {
+          throw new Error("Expected fixture argv");
+        }
+        const registry = createAgentRegistry({ overrides: { pi: command } });
+        vi.spyOn(nativeAgents, "createAcpxAgentRegistry").mockReturnValue(registry);
+        const create = () => {
+          const runtime = new AcpxRuntime({ ...options, agentRegistry: registry });
+          runtimes.push(runtime);
+          return runtime;
+        };
+        const seed = create();
+        const handle = await seed.ensureSession({
+          agentId,
+          sessionKey: harnessSessionKey(agentId, "acp-pi", sessionId),
+          agent: "pi",
+          agentCommand: command,
+          mode: "persistent",
+          bridgeSession: { agentId, sessionKey: `agent:agent-1:${sessionId}`, native: true },
+          cwd: state.workspaceDir,
+        });
+        expect(await promptJson(seed, handle, "ORIGINAL Pi question", request)).toMatchObject({
+          history: ["ORIGINAL Pi question"],
+        });
+        await seed.shutdown();
+        const record = await options.sessionStore.load(handle.acpxRecordId!);
+        if (!record) {
+          throw new Error("Missing saved Pi session");
+        }
+        await options.sessionStore.save({
+          ...record,
+          agentCommand: renderAgentCommand([previousCommand]),
+          agentArgv: [previousCommand],
+        });
+        nativeHistoryPath = path.join(directory, `${handle.backendSessionId}.json`);
+        return { runtime: create(), agent: "pi", command, modelId: "selected" };
+      },
+    );
+    const received = JSON.parse(await fs.readFile(nativeHistoryPath, "utf8"));
+    expect(received.currentModelId).toBe("selected");
+    expect(received.history).toHaveLength(2);
+    expect(received.history[0]).toBe("ORIGINAL Pi question");
+    expect(received.history[1]).not.toContain("ORIGINAL Pi");
+    expect(received.history[1]).toContain("MISSED question for another agent");
+    expect(received.history[1]).toContain("MISSED-ANSWER from another agent");
+    expect(received.history[1]).toContain("CURRENT question");
+  } finally {
+    for (const runtime of runtimes) {
+      await runtime.shutdown();
+    }
+  }
 });
