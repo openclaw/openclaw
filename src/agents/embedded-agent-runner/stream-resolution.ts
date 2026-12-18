@@ -1,5 +1,4 @@
 import type { LlmRuntime } from "@openclaw/ai";
-import { resolveAudioInputApi, type AudioInputApi } from "@openclaw/ai/internal/model-request-body";
 import { notifyLlmRequestActivity, onLlmRequestActivity } from "@openclaw/ai/internal/runtime";
 import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
 import { createBoundaryAwareStreamFnForModel, type TransportStream } from "@openclaw/ai/transports";
@@ -74,7 +73,6 @@ export async function resolveEmbeddedAgentApiKey(params: {
 type EmbeddedAgentStreamParams = EmbeddedStreamRuntimeOwner & {
   providerStreamFn?: TransportStream;
   providerOutputTokens?: TransportStream["resolveOutputTokens"];
-  hasTools?: boolean;
   sessionId: string;
   promptCacheKey?: string;
   signal?: AbortSignal;
@@ -95,7 +93,6 @@ export function resolveEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
 }
 
 export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
-  audioInputApi?: AudioInputApi;
   streamFn: StreamFn;
   strategy: string;
   resolveOutputTokens?: TransportStream["resolveOutputTokens"];
@@ -126,7 +123,6 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
     options: Parameters<typeof wrapEmbeddedAgentStreamFn>[1],
     strategy: string,
   ) => ({
-    audioInputApi: resolveAudioInputApi(streamFn, params.model, params.hasTools),
     resolveOutputTokens: streamFn.resolveOutputTokens,
     streamFn: wrapEmbeddedAgentStreamFn(streamFn, options),
     strategy,
