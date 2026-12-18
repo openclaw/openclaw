@@ -8821,38 +8821,34 @@ test "$package_manager" = "pnpm@12.1.0"
       runPackageAcceptanceProfile({ suiteProfile: "full" }).outputs.include_release_path_suites,
     ).toBe("true");
     expect(workflow).not.toContain("telegram_mode requires source=npm");
-    expectTextToIncludeAll(workflow, [
-      "uses: ./.github/workflows/npm-telegram-beta-e2e.yml",
-      "package_artifact_digest: ${{ needs.resolve_package.outputs.package_artifact_digest }}",
-      "package_artifact_id: ${{ needs.resolve_package.outputs.package_artifact_id }}",
-      "package_artifact_run_attempt: ${{ needs.resolve_package.outputs.package_artifact_run_attempt }}",
-      "package_artifact_run_id: ${{ needs.resolve_package.outputs.package_artifact_run_id }}",
-      "package_file_name: ${{ needs.resolve_package.outputs.package_file_name }}",
-      "package_sha256: ${{ needs.resolve_package.outputs.package_sha256 }}",
-      "package_source_sha: ${{ needs.resolve_package.outputs.package_source_sha }}",
-      "package_version: ${{ needs.resolve_package.outputs.package_version }}",
-      "telegram_scenarios:",
-    ]);
-    expect(packageTelegram.with?.scenario).toBe(
-      "${{ needs.resolve_package.outputs.telegram_scenarios }}",
+    expect(parsedWorkflow.jobs?.resolve_package?.outputs?.telegram_scenarios).toBe(
+      "${{ steps.profile.outputs.telegram_scenarios }}",
     );
+    expect(packageTelegram.uses).toBe("./.github/workflows/npm-telegram-beta-e2e.yml");
+    expect(packageTelegram.with).toMatchObject({
+      package_artifact_name: "${{ needs.resolve_package.outputs.package_artifact_name }}",
+      package_artifact_digest: "${{ needs.resolve_package.outputs.package_artifact_digest }}",
+      package_artifact_id: "${{ needs.resolve_package.outputs.package_artifact_id }}",
+      package_artifact_run_attempt:
+        "${{ needs.resolve_package.outputs.package_artifact_run_attempt }}",
+      package_artifact_run_id: "${{ needs.resolve_package.outputs.package_artifact_run_id }}",
+      package_file_name: "${{ needs.resolve_package.outputs.package_file_name }}",
+      package_sha256: "${{ needs.resolve_package.outputs.package_sha256 }}",
+      package_source_sha: "${{ needs.resolve_package.outputs.package_source_sha }}",
+      package_version: "${{ needs.resolve_package.outputs.package_version }}",
+      package_label: "openclaw@${{ needs.resolve_package.outputs.package_version }}",
+      harness_ref: "${{ needs.resolve_package.outputs.tooling_sha }}",
+      provider_mode: "${{ needs.resolve_package.outputs.telegram_mode }}",
+      scenario: "${{ needs.resolve_package.outputs.telegram_scenarios }}",
+    });
     expect(packageTelegram.with?.advisory).toBeUndefined();
     expect(packageTelegram.with).not.toHaveProperty("allow_older_binary_destructive_actions");
-    expect(workflow).toContain(
-      "package_label: openclaw@${{ needs.resolve_package.outputs.package_version }}",
-    );
     expect(npmTelegramWorkflow).toContain("package_artifact_run_id:");
     expect(npmTelegramWorkflow).toContain("Download package-under-test artifact from release run");
     expect(npmTelegramWorkflow).toContain("run-id: ${{ inputs.package_artifact_run_id }}");
     expect(npmTelegramWorkflow).toContain("github-token: ${{ github.token }}");
-    expect(workflow).toContain(
-      "package_source_sha: ${{ steps.resolve.outputs.package_source_sha }}",
-    );
-    expect(packageTelegram.with?.harness_ref).toBe(
-      "${{ needs.resolve_package.outputs.tooling_sha }}",
-    );
-    expect(packageTelegram.with?.package_source_sha).toBe(
-      "${{ needs.resolve_package.outputs.package_source_sha }}",
+    expect(parsedWorkflow.jobs?.resolve_package?.outputs?.package_source_sha).toBe(
+      "${{ steps.resolve.outputs.package_source_sha }}",
     );
     const registryInputs = {
       prepublish_plugin_registry_artifact_name:
