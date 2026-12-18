@@ -32,7 +32,6 @@ import {
   readRecordedModelServingContextLimit,
 } from "../../model-serving-context.js";
 import { compactionEstimateLimit } from "../../sessions/context-token-pressure.js";
-import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import { sessionManagerReadToolResultProjectionEntries } from "../../sessions/session-manager-view-types.js";
 import { classifyCompactionReason, isBenignCompactionSkipResult } from "../compact-reasons.js";
 import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
@@ -45,8 +44,10 @@ import {
   persistToolResultProjections,
   retainEmbeddedSessionPromptState,
 } from "../session-prompt-state.js";
-import { getToolResultProjectionKeys, hashToolResultText } from "../tool-result-projection-key.js";
-import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
+import {
+  projectToolResultMessages,
+  restoreCacheTtlToolResultProjections,
+} from "../tool-result-truncation.js";
 import { isCurrentAttemptReplaySafe } from "./attempt-terminal-evidence.js";
 import {
   compactEmbeddedRunForRecovery,
@@ -453,9 +454,9 @@ async function recoverRequestTooLarge(
     projection,
     sessionManager[sessionManagerReadToolResultProjectionEntries](),
   );
-  const keys = getToolResultProjectionKeys(messages, projection);
-  const batch = messages.flatMap((message, index) => {
-    const key = keys[index];
+  const effective = projectToolResultMessages({ messages, projectionState: projection });
+  const batch = effective.messages.flatMap((message, index) => {
+    const key = effective.keys[index];
     if (index <= turnStart || !key || message.role !== "toolResult") {
       return [];
     }
@@ -477,14 +478,9 @@ async function recoverRequestTooLarge(
         ],
       });
       projection.frozen.add(key);
-      if (!projection.sourceHashByKey.has(key)) {
-        projection.sourceHashByKey.set(key, hashToolResultText(message));
-      }
     }
-    await withSessionManagerAppend(sessionManager, () =>
-      persistToolResultProjections(projection, (customType, data) =>
-        sessionManager.appendCustomEntryAsync(customType, data),
-      ),
+    await persistToolResultProjections(projection, (customType, data) =>
+      sessionManager.appendCustomEntryAsync(customType, data),
     );
   }
   input.assertRecoveryActive();

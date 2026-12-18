@@ -406,6 +406,29 @@ describe("request body too large (#194854)", () => {
     },
   );
 
+  it("does not retry again in a later run once the batch's images are already omitted", async () => {
+    const manager = SessionManager.inMemory("/tmp/workspace");
+    await seedViewImage(manager, 3);
+    const rejected = {
+      promptError: new Error("413 request entity too large"),
+      attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+      requestModel: visionModel,
+    };
+    await withRecovery(manager, "run-413-first", async (input) => {
+      await expect(recoverEmbeddedRunOverflow({ ...input, ...rejected })).resolves.toEqual({
+        action: "retry",
+      });
+    });
+    await withRecovery(manager, "run-413-resumed", async (input) => {
+      await expect(recoverEmbeddedRunOverflow({ ...input, ...rejected })).resolves.toEqual({
+        action: "none",
+      });
+    });
+    const sent = JSON.stringify(sentToolResults(manager));
+    expect(sent).not.toContain('"type":"image"');
+    expect(sent.split("3 images not sent")).toHaveLength(2);
+  });
+
   it("drops images across the whole rejected tool batch", async () => {
     const manager = SessionManager.inMemory("/tmp/workspace");
     await seedViewImage(manager, 2);
