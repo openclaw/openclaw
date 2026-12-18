@@ -771,6 +771,7 @@ async function prepareCliRunContextWithinReadFence(
                   backendId: backendResolved.id,
                   provider: modelProvider,
                   model: modelId,
+                  ...(params.contextWindow ? { contextWindow: params.contextWindow } : {}),
                   ...(effectiveAuthProfileId ? { authProfileId: effectiveAuthProfileId } : {}),
                   tools: nodeClaudePlacement
                     ? []

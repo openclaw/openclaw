@@ -356,6 +356,7 @@ async function runIsolatedCompletionOwned(
                   modelProvider: provider,
                   requesterModel: { provider, model: request.model },
                   model: request.model,
+                  contextWindow: request.nativeWebSearch?.contextWindow,
                   authProfileId,
                   thinkLevel: request.thinkLevel,
                   streamParams: resolveIsolatedStreamParams(request),

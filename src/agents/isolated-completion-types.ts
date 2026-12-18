@@ -10,6 +10,7 @@ export type NativeWebSearchBinding = Readonly<{
   backendId: string;
   provider: string;
   model: string;
+  contextWindow?: string;
   authProfileId?: string;
   tools: readonly string[];
 }>;

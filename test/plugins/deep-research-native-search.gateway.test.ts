@@ -113,6 +113,8 @@ it.for(["native", "recovered-denial", "foreground-resume"] as const)(
   { timeout: 60_000 },
   async (scenario, { signal }) => {
     const profile = scenario === "native" ? "native" : "selected";
+    const contextWindow = scenario === "native" ? "1m" : "200k";
+    const nativeModel = `claude-sonnet-4-6${contextWindow === "1m" ? "[1m]" : ""}`;
     const recovering = scenario === "recovered-denial" || scenario === "foreground-resume";
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const prefix = state.path("claude-cli");
@@ -219,7 +221,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
     } else if (message.type === "control_response" && message.response.request_id === "search-permission") {
       const permission = message.response.response;
       if (permission?.behavior !== "allow") throw new Error("Native search permission refused: " + JSON.stringify(permission));
-      writeFileSync(${JSON.stringify(searchReceipt)}, JSON.stringify({ model: argument("--model"), tools: argument("--tools"), maxTurns: argument("--max-turns"), permission: permission.behavior, profile }));
+      writeFileSync(${JSON.stringify(searchReceipt)}, JSON.stringify({ model: argument("--model"), tools: argument("--tools"), maxTurns: argument("--max-turns"), permission: permission.behavior, profile, disable1m: process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT ?? null }));
       if (existsSync(${JSON.stringify(nativeSearchGateFile)})) {
         await fetch(${JSON.stringify(new URL("/native-search-gate", sourceUrl).href)}, { method: "POST" });
       }
@@ -452,6 +454,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                   requesterModel: { provider: "anthropic", model: "claude-sonnet-4-6" },
                   model: "claude-sonnet-4-6",
                   nativeModelId: "claude-sonnet-4-6",
+                  contextWindow,
                   ...(profile === "selected"
                     ? { authProfileId: "anthropic:fixture", authProfileIdSource: "user" as const }
                     : {}),
@@ -655,7 +658,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               }
               result = await research({ action: "resume", jobId: acceptedId });
               expect((await readCalls()).filter((call) => call.tools === "WebSearch")).toEqual([
-                { model: "claude-sonnet-4-6", tools: "WebSearch", profile: "selected" },
+                { model: nativeModel, tools: "WebSearch", profile: "selected" },
               ]);
             }
             expect(result, JSON.stringify(result)).toMatchObject({
@@ -677,11 +680,12 @@ if (!process.argv.includes("--permission-prompt-tool")) {
             assert.ok(Number.isSafeInteger(nativePid) && nativePid > 0);
             assert.throws(() => process.kill(nativePid, 0), { code: "ESRCH" });
             expect(JSON.parse(await readFile(searchReceipt, "utf8"))).toEqual({
-              model: "claude-sonnet-4-6",
+              model: nativeModel,
               tools: "WebSearch",
               maxTurns: "8",
               profile,
               permission: "allow",
+              disable1m: contextWindow === "200k" ? "1" : null,
             });
             assert.ok(result && typeof result === "object" && "jobId" in result);
             const retained = await research({ action: "result", jobId: result.jobId });
@@ -691,7 +695,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
             expect(fetches).toBe(1);
             expect(await readCalls()).toEqual([
               { model: analysisModel, tools: "", profile: "other" },
-              { model: "claude-sonnet-4-6", tools: "WebSearch", profile },
+              { model: nativeModel, tools: "WebSearch", profile },
               { model: analysisModel, tools: "", profile: "other" },
               { model: analysisModel, tools: "", profile: "other" },
             ]);
@@ -827,7 +831,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                 const revokedCalls = (await readCalls()).slice(beforeRevocation.length);
                 expect(revokedCalls).toEqual([
                   { model: analysisModel, tools: "", profile: "other" },
-                  { model: "claude-sonnet-4-6", tools: "WebSearch", profile: "native" },
+                  { model: nativeModel, tools: "WebSearch", profile: "native" },
                 ]);
                 expect(fetches).toBe(1);
                 await withinTest(revokedChild.waitForExtinction(), signal);
