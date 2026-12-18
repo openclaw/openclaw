@@ -238,12 +238,12 @@ export async function prepareEmbeddedAttemptHistory(
         const entries = await readSessionEntrySummariesInWorker({
           agentId: sessionAgentId,
           storePath,
-          spawnedBy: sessionEntry.sessionId,
+          spawnedBy: attempt.sessionKey,
           fields: ["spawnedBy", "subagentRole"],
         });
         assertActive();
         const subagents = entries.flatMap(({ entry }) =>
-          entry.spawnedBy === sessionEntry.sessionId
+          entry.spawnedBy === attempt.sessionKey
             ? [{ sessionId: entry.sessionId, role: entry.subagentRole, lastStatus: entry.status }]
             : [],
         );
