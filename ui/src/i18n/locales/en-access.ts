@@ -15,6 +15,7 @@ const enAccess = {
     noMembers: "No members to show.",
     changeRole: "Change role",
     yourDevices: "Your devices",
+    memberDevicesLabel: "{name}'s devices",
     currentDevice: "This device",
     enrolled: "Added {date}",
     allAccess: "All remote access",

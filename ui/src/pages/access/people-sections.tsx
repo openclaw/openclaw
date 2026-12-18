@@ -289,7 +289,7 @@ export function MemberRow(props: {
       </Show>
       <MemberDevices
         devices={props.member.devices ?? []}
-        label={`${memberName(props.member)}'s devices`}
+        label={roleText("memberDevicesLabel", { name: memberName(props.member) })}
         ownerDevices={props.ownerDevices}
         motion={props.motion}
         disabled={props.disabled}
