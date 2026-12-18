@@ -25,6 +25,7 @@ import {
 } from "../../gateway/minimal-gateway.test-helpers.js";
 import * as hostMemory from "../../infra/host-memory.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
+import * as snapshots from "../../infra/sqlite-snapshot-source.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
 import { defaultRuntime } from "../../runtime.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../../state/openclaw-agent-db-contract.js";
@@ -1108,6 +1109,36 @@ describe("gatherDaemonStatus", () => {
     expect(output).toContain("reason=plugin source changed");
   });
 
+  it("refuses a newer schema committed only in the live WAL without copying shared state", async () => {
+    const env = { OPENCLAW_STATE_DIR: tempDirs.make("status-live-wal-") };
+    const file = resolveOpenClawStateSqlitePath(env);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const { DatabaseSync } = requireNodeSqlite();
+    const writer = new DatabaseSync(file);
+    const snapshot = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
+    try {
+      const foundVersion = OPENCLAW_STATE_SCHEMA_VERSION + 1;
+      writer.exec(`
+        PRAGMA journal_mode = WAL;
+        PRAGMA wal_autocheckpoint = 0;
+        CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT);
+        INSERT INTO schema_meta VALUES ('primary', '9999.1.1');
+        PRAGMA user_version = ${foundVersion};
+      `);
+      const main = await fs.stat(file);
+      expect((await fs.stat(`${file}-wal`)).size).toBeGreaterThan(0);
+      await useRealSchemaPreflight(env);
+      await expect(gatherStatus({ deep: true, probe: false })).rejects.toMatchObject({
+        incompatibleDatabases: [expect.objectContaining({ kind: "state", foundVersion })],
+      });
+      expect(snapshot).not.toHaveBeenCalled();
+      expect(await fs.stat(file)).toMatchObject({ size: main.size, mtimeMs: main.mtimeMs });
+    } finally {
+      snapshot.mockRestore();
+      writer.close();
+    }
+  });
+
   it("prints the newer database refusal before loading deep status config", async () => {
     const stateDir = tempDirs.make("openclaw-status-newer-schema-");
     const env = { OPENCLAW_STATE_DIR: stateDir };
@@ -1126,6 +1157,8 @@ describe("gatherDaemonStatus", () => {
     }
     const before = await fs.readFile(databasePath);
     await useRealSchemaPreflight(env);
+    const snapshot = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocation");
+    onTestFinished(() => snapshot.mockRestore());
     const { program, exit } = createStatusCommand();
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
     const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
@@ -1139,6 +1172,7 @@ describe("gatherDaemonStatus", () => {
         .then(() => undefined),
     ).rejects.toThrow("status-exit");
     const output = error.mock.calls.flat().join("\n");
+    expect(snapshot).not.toHaveBeenCalled();
     expect(output).toContain("Gateway refused startup");
     expect(output).toContain(`schema ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`);
     expect(output).toContain(`this build supports ${OPENCLAW_STATE_SCHEMA_VERSION}`);

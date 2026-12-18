@@ -1,6 +1,7 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { drainGlobalSingletonLifecycleState } from "../../shared/global-singleton.js";
 import {
   activate,
@@ -118,14 +119,12 @@ describe("Talk client Gateway control teardown", () => {
   ] as const)(
     "joins $transition teardown (provider rejects: $rejectProvider)",
     async ({ transition, rejectProvider }) => {
-      const providerStarted = createDeferred();
-      const finishProvider = createDeferred();
+      const providerGate = createEnteredGate();
       const writeStarted = createDeferred();
       const finishWrite = createDeferred();
       const failure = new Error("provider close failed");
       const closeProvider = vi.fn(async () => {
-        providerStarted.resolve();
-        await finishProvider.promise;
+        await providerGate.hold();
         if (rejectProvider) {
           throw failure;
         }
@@ -155,10 +154,10 @@ describe("Talk client Gateway control teardown", () => {
         void owner.close();
       }
       if (transition !== "disconnect") {
-        await providerStarted.promise;
+        await providerGate.entered;
       }
       cleanupTalkConnection(common.connId, log);
-      await providerStarted.promise;
+      await providerGate.entered;
       let drained = false;
       const draining = drainGlobalSingletonLifecycleState("restart").then(() => {
         drained = true;
@@ -171,7 +170,7 @@ describe("Talk client Gateway control teardown", () => {
         if (transition === "disconnect") {
           expect(common.closeLogicalSession).not.toHaveBeenCalled();
         }
-        finishProvider.resolve();
+        providerGate.release();
         await writeStarted.promise;
         if (transition !== "disconnect") {
           await nextEventLoopTurn();
@@ -202,7 +201,7 @@ describe("Talk client Gateway control teardown", () => {
           }),
         ).resolves.toBe(false);
       } finally {
-        finishProvider.resolve();
+        providerGate.release();
         finishWrite.resolve();
         await Promise.allSettled([owner.close(), replacement?.close(), draining]);
       }

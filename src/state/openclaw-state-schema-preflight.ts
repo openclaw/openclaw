@@ -39,6 +39,7 @@ export type StateSchemaInspectionInput = {
   verifyCurrentSchemaShape?: boolean;
   scope?: "state";
   inspectInPlace?: true;
+  preserveSourceArtifacts?: boolean;
   purpose: AgentDeletionJournalPurpose;
 };
 

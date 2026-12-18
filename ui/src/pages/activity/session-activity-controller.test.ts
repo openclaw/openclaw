@@ -304,6 +304,33 @@ describe("Activity recap generation", () => {
     expect(request).toHaveBeenCalledTimes(5);
   });
 
+  it("indexes only matching keys and keeps agents distinct in queued recap batches", async () => {
+    const first = Array.from({ length: 20 }, (_, index) => row(`agent:main:notes-${index}`));
+    const target = row("shared");
+    const other = row("shared", {
+      agentId: "work",
+      sessionId: "other",
+      activitySummary: { state: "current", canEnsure: true, text: "Done" },
+    });
+    const unrelated = row("agent:main:other", { activitySummary: other.activitySummary });
+    await startBackfill([...first, target, other, unrelated]);
+
+    const { agentId } = unrelated;
+    const readAgent = vi.fn(() => agentId);
+    Object.defineProperty(controller.result!.sessions[22]!, "agentId", { get: readAgent });
+    let readsAtDispatch = -1;
+    request.mockImplementationOnce(async () => {
+      readsAtDispatch = readAgent.mock.calls.length;
+      return updating(target);
+    });
+    held.resolve({ sessions: [] });
+    await waitForSummary(20, "updating");
+
+    expect(readsAtDispatch).toBe(0);
+    expectEnsure(target);
+    expect(controller.result!.sessions[21]).toEqual(other);
+  });
+
   it("rechecks latest row permissions before queued batches and does not consume skipped attempts", async () => {
     const sessions = Array.from({ length: 22 }, (_, index) => row(`agent:main:notes-${index}`));
     let currentRows = sessions;

@@ -154,7 +154,7 @@ async function checkStatusStateSchema(
   const schemas = await preflightOpenClawDatabaseSchemas({
     env: stateEnv,
     scope: "state",
-    inspectStateInPlace: inPlace ? true : undefined,
+    ...(inPlace ? { inspectStateInPlace: true } : { preferStateWalRead: true }),
     signal,
   });
   if (schemas.incompatible.length > 0) {
