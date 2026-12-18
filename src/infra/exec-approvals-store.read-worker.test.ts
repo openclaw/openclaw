@@ -327,12 +327,12 @@ it("loads a persisted allowlist pattern and keeps POSIX backslash filenames dist
   );
   const stored = readCurrent().agents?.main?.allowlist ?? [];
   expect(stored.map((item) => ({ id: item.id, pattern: item.pattern }))).toEqual([entry]);
-  const resolve = (path: string) => ({
+  const resolve = (targetPath: string) => ({
     kind: "executable" as const,
-    rawExecutable: path,
+    rawExecutable: targetPath,
     executableName: "tool",
-    resolvedPath: path,
-    resolvedRealPath: path,
+    resolvedPath: targetPath,
+    resolvedRealPath: targetPath,
   });
   expect(matchAllowlist(stored, resolve(trusted))?.id).toBe(entry.id);
   expect(matchAllowlist(stored, resolve(backslashFile))).toBeNull();
