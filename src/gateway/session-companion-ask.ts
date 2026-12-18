@@ -84,7 +84,8 @@ export function createSessionCompanionAskRuntime(params: {
     agentId: string;
     sessionKey: string;
     storePath: string;
-    entry: SessionEntry | undefined;
+    /** Read after the ask registers, so Stop and the deadline cover a stalled read. */
+    readEntry: () => Promise<SessionEntry | undefined>;
     question: string;
     askId?: string;
     selectionContext?: string;
@@ -100,18 +101,9 @@ export function createSessionCompanionAskRuntime(params: {
     assertInputCurrent?: () => void;
     signal?: AbortSignal;
   }): Promise<{ answer: string; ts: number }> => {
-    const { agentId, sessionKey, entry } = request;
+    const { agentId, sessionKey } = request;
     const question = request.question.trim();
-    if (!entry?.sessionId) {
-      throw new SessionCompanionAskError(
-        "session-missing",
-        "The selected session is no longer available.",
-      );
-    }
-    const sessionId = entry.sessionId;
     const threadKey = sessionCompanionThreadKey(sessionKey, agentId, request.ownerId);
-    // Loaded on first use so Gateway startup does not pull in the agent runner.
-    const sideFork = await import("../agents/session-side-fork.js");
     if (active.has(threadKey)) {
       throw new SessionCompanionAskError("busy", "Side chat is answering another question.");
     }
@@ -153,7 +145,19 @@ export function createSessionCompanionAskRuntime(params: {
       run.cancellation ??= "timeout";
       controller.abort();
     }, SESSION_COMPANION_MAX_MS);
+    // Loaded on first use so Gateway startup does not pull in the agent runner.
+    const sideForkModule = import("../agents/session-side-fork.js");
+    let sideFork: Awaited<typeof sideForkModule> | undefined;
     try {
+      const entry = await racePromiseWithAbortSignal(request.readEntry(), signal);
+      if (!entry?.sessionId) {
+        throw new SessionCompanionAskError(
+          "session-missing",
+          "The selected session is no longer available.",
+        );
+      }
+      const sessionId = entry.sessionId;
+      sideFork = await racePromiseWithAbortSignal(sideForkModule, signal);
       let thread = params.threads.get(threadKey);
       if (!thread || thread.sessionId !== sessionId) {
         thread = { sessionId, exchanges: [], lastUsedAt: params.now() };
@@ -267,7 +271,7 @@ export function createSessionCompanionAskRuntime(params: {
           "The selected session changed before Side chat could answer.",
         );
       }
-      if (error instanceof sideFork.SideQuestionUnavailableError) {
+      if (sideFork && error instanceof sideFork.SideQuestionUnavailableError) {
         throw new SessionCompanionAskError(
           error.reason === "no-context"
             ? "context-unavailable"

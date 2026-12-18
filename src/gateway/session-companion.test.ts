@@ -60,7 +60,7 @@ function createHarness(clock = createGatewaySchedulerClock(100)) {
       ...target,
       storePath: "/tmp/openclaw-test-store",
       connId: "conn-1",
-      entry: entry(),
+      readEntry: async () => entry(),
       question,
       readOnlyViewer: false,
       modelSupportsImages: async () => true,
@@ -200,7 +200,7 @@ it.each([
 
 it("refuses a missing session before forking", async () => {
   const { ask } = createHarness();
-  await expect(ask("Why?", { entry: undefined })).rejects.toMatchObject({
+  await expect(ask("Why?", { readEntry: async () => undefined })).rejects.toMatchObject({
     reason: "session-missing",
   });
   expect(runSessionSideFork).not.toHaveBeenCalled();
@@ -224,6 +224,19 @@ it("answers one question per thread, stops only the named ask, then permits retr
   await expect(ask("Retry?")).resolves.toMatchObject({ answer: "Forked answer." });
 });
 
+it("stops an ask whose session read stalls and frees the thread", async () => {
+  const { ask, service } = createHarness();
+  const stalled = ask("Stalled?", {
+    askId: "ask-1",
+    readEntry: () => new Promise<never>(() => {}),
+  });
+
+  expect(service.reset({ ...target, cancelAskId: "ask-1" })).toBe(true);
+  await expect(stalled).rejects.toMatchObject({ reason: "stopped" });
+  expect(runSessionSideFork).not.toHaveBeenCalled();
+  await expect(ask("Retry?")).resolves.toMatchObject({ answer: "Forked answer." });
+});
+
 it("times out after the Side chat limit even when the fork stalls and ignores abort", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { ask } = createHarness();
@@ -242,7 +255,7 @@ it("starts a fresh thread when the session is replaced", async () => {
   const { ask, state } = createHarness();
   await ask("Old session?");
 
-  await ask("New session?", { entry: entry("session-2") });
+  await ask("New session?", { readEntry: async () => entry("session-2") });
 
   expect(lastFork().question).toBe("New session?");
   expect(state("session-2").exchanges.map(({ question }) => question)).toEqual(["New session?"]);
@@ -321,6 +334,7 @@ it("bounds questions per connection and says when to retry", async () => {
 it("refuses a session model the person's role cannot use instead of failing generically", async () => {
   const { ask } = createHarness();
   const operatorAuthority = createTestOperatorAuthority({
+    profileId: "companion-viewer",
     scopes: ["operator.read"],
     signal: new AbortController().signal,
     modelPolicy: { models: [], allows: () => false },

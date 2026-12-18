@@ -352,13 +352,16 @@ export const sessionCompanionHandlers: GatewayRequestHandlers = {
           agentId: target.agentId,
           storePath: sourceTarget.storePath,
           // Sharing reads omit execution facts (runtime pin, harness, thinking, auth source).
-          entry: await readSessionEntryReadOnlyInWorker({
-            agentId: target.agentId,
-            sessionKey: target.sessionKey,
-            storePath: sourceTarget.storePath,
-          }).then((execution) =>
-            execution?.sessionId === initialSharingTarget?.entry?.sessionId ? execution : undefined,
-          ),
+          readEntry: () =>
+            readSessionEntryReadOnlyInWorker({
+              agentId: target.agentId,
+              sessionKey: target.sessionKey,
+              storePath: sourceTarget.storePath,
+            }).then((execution) =>
+              execution?.sessionId === initialSharingTarget?.entry?.sessionId
+                ? execution
+                : undefined,
+            ),
           question,
           ...(params.askId ? { askId: params.askId } : {}),
           ...(selectionContext ? { selectionContext } : {}),

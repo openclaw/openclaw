@@ -197,10 +197,13 @@ it("gives a viewer of someone else's shared session conversation-only answers on
         thinkingLevel: "high",
       },
     );
-    const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => ({
-      answer: `readOnlyViewer=${request.readOnlyViewer} harness=${request.entry?.agentHarnessId} thinking=${request.entry?.thinkingLevel}`,
-      ts: 1,
-    }));
+    const ask = vi.fn(async (request: Parameters<SessionCompanionService["ask"]>[0]) => {
+      const entry = await request.readEntry();
+      return {
+        answer: `readOnlyViewer=${request.readOnlyViewer} harness=${entry?.agentHarnessId} thinking=${entry?.thinkingLevel}`,
+        ts: 1,
+      };
+    });
 
     const respond = await invoke(
       "ask",
