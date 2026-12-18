@@ -419,3 +419,36 @@ it.each([
     }
   },
 );
+
+it.each(["chat.history", "chat.startup"] as const)(
+  "aborts %s signal when the WebSocket closes and cleans up the close listener",
+  async (method) => {
+    const { client, dispatcher, socket } = createDispatcher(controlUi);
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    let observedSignal: AbortSignal | undefined;
+    handleGatewayRequest.mockImplementation(async (options: GatewayRequestOptions) => {
+      observedSignal = options.signal;
+      entered.resolve();
+      await release.promise;
+      options.signal?.throwIfAborted();
+      options.respond(true, { messages: [] });
+    });
+
+    const dispatch = dispatcher.dispatch(
+      requestFrame("history-disconnect", method, { sessionKey: "agent:main:main" }),
+      client,
+    );
+    try {
+      await entered.promise;
+      expect(observedSignal).toBeDefined();
+      expect(observedSignal?.aborted).toBe(false);
+      socket.emit("close", 1000, Buffer.alloc(0));
+      expect(observedSignal?.aborted).toBe(true);
+    } finally {
+      release.resolve();
+      await dispatch;
+    }
+    expect(socket.listenerCount("close")).toBe(0);
+  },
+);
