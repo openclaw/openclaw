@@ -19,6 +19,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import { prepareAgentCommandExecutionIdentity } from "../agent-command-execution-identity.js";
+import { ensureAuthProfileStoreAsync } from "../auth-profiles.runtime.js";
 import { resolveSessionAuthSelection } from "../auth-profiles/session-override.js";
 import { closeAuthProfileReadPool } from "../auth-profiles/sqlite.js";
 import * as authStoreRuntime from "../auth-profiles/store-runtime.js";
@@ -33,7 +34,9 @@ import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { FailoverError } from "../failover/error.js";
 import * as harnessRuntime from "../harness/runtime-plugin.js";
 import type { AgentHarnessImplementation } from "../harness/types.js";
+import { runWithModelFallback } from "../model-fallback-runner.js";
 import { buildConfiguredModelCatalog } from "../model-selection-shared.js";
+import { prepareAgentRuntimeAuth } from "../runtime-plan/prepare-auth.js";
 import { resolveCommandAuthProfileSelection } from "./attempt-auth-selection.js";
 import {
   makeRunAgentAttemptParams,
@@ -639,3 +642,144 @@ it("preserves an unloaded command account preference without loading credentials
   ).toEqual({ id: "account-primary:missing", source: "user" });
   expect(load).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "uses only the backup model's auth realm for cooldowns (backup cooled=%s)",
+  async (cooled) => {
+    await withOpenClawTestState(
+      { layout: "state-only", prefix: "fallback-endpoint-cooldown-" },
+      async (state) => {
+        const primary = "endpoint-primary";
+        const backup = "arcee";
+        const named = "arcee:named";
+        const defaultEndpoint = "https://openrouter.ai/api/v1";
+        const modelEndpoint = "https://direct.example.test/v1";
+        const definition = (id: string) => ({
+          id,
+          name: id,
+          reasoning: false,
+          input: ["text" as const],
+          contextWindow: 16000,
+          maxTokens: 1000,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        });
+        const cfg: OpenClawConfig = {
+          agents: {
+            entries: { main: { workspace: state.workspaceDir } },
+            defaults: {
+              model: { primary: `${primary}/primary`, fallbacks: [`${backup}/backup@${named}`] },
+              models: {
+                [`${primary}/primary`]: { agentRuntime: { id: "openclaw" } },
+                [`${backup}/backup`]: { agentRuntime: { id: "openclaw" } },
+              },
+            },
+          },
+          models: {
+            providers: {
+              [primary]: {
+                api: "openai-completions",
+                auth: "api-key",
+                apiKey: "synthetic-primary",
+                baseUrl: "https://primary.example.test/v1",
+                models: [definition("primary")],
+              },
+              [backup]: {
+                api: "openai-completions",
+                auth: "api-key",
+                baseUrl: defaultEndpoint,
+                models: [{ ...definition("backup"), baseUrl: modelEndpoint }],
+              },
+            },
+          },
+        };
+        const parsed = OpenClawSchema.safeParse(cfg);
+        expect(parsed.success, JSON.stringify(parsed.error?.issues)).toBe(true);
+        await state.writeConfig(cfg);
+        setRuntimeConfigSnapshot(cfg);
+        const blocked = { cooldownReason: "auth" as const, cooldownUntil: Date.now() + 3_600_000 };
+        await state.writeAuthProfiles({
+          version: 1,
+          profiles: {
+            "openrouter:one": {
+              type: "api_key",
+              provider: "openrouter",
+              key: "synthetic-unrelated",
+            },
+            [named]: { type: "api_key", provider: backup, key: "synthetic-backup" },
+          },
+          usageStats: { "openrouter:one": blocked, ...(cooled ? { [named]: blocked } : {}) },
+        });
+        const metadataSnapshot = createPluginMetadataSnapshotFixture({
+          plugins: [
+            {
+              id: "arcee",
+              providers: [backup],
+              providerAuthAliases: {
+                arcee: {
+                  provider: "openrouter",
+                  baseUrls: [defaultEndpoint, "https://openrouter.ai/v1"],
+                },
+              },
+            },
+          ],
+        });
+        const visits: string[] = [];
+        await withPluginRuntimeGenerationScope(
+          { metadataSnapshot, pluginRegistry: createEmptyPluginRegistry() },
+          async () => {
+            const run = runWithModelFallback({
+              cfg,
+              provider: primary,
+              model: "primary",
+              agentDir: state.agentDir(),
+              workspaceDir: state.workspaceDir,
+              manifestPlugins: metadataSnapshot,
+              run: async (provider, model, options) => {
+                visits.push(`${provider}/${model}`);
+                if (provider === primary) {
+                  throw new FailoverError("Primary model unavailable", {
+                    reason: "model_not_found",
+                    provider,
+                    model,
+                    status: 404,
+                  });
+                }
+                const resolved = await resolveModelAsync(provider, model, state.agentDir(), cfg, {
+                  ...createEmptyAgentDiscoveryStores(),
+                  modelIdSource: "selected",
+                  workspaceDir: state.workspaceDir,
+                });
+                assert(resolved.model, resolved.error);
+                expect(resolved.model.baseUrl).toBe(modelEndpoint);
+                const prepared = prepareAgentRuntimeAuth({
+                  provider,
+                  modelId: model,
+                  modelApi: resolved.model.api,
+                  modelBaseUrl: resolved.model.baseUrl,
+                  config: cfg,
+                  agentDir: state.agentDir(),
+                  workspaceDir: state.workspaceDir,
+                  authProfileStore: await ensureAuthProfileStoreAsync(state.agentDir()),
+                  sessionAuthProfileId: options?.configuredFallbackProfileId,
+                  sessionAuthProfileSource: options?.configuredFallbackProfileId
+                    ? "user"
+                    : undefined,
+                  harnessId: "openclaw",
+                });
+                expect(prepared.attempts[0]).toMatchObject({ kind: "profile", profileId: named });
+                return "backup reply";
+              },
+            });
+            if (cooled) {
+              await expect(run).rejects.toThrow();
+              expect(visits).toEqual([`${primary}/primary`]);
+            } else {
+              expect((await run).result).toBe("backup reply");
+              expect(visits).toEqual([`${primary}/primary`, `${backup}/backup`]);
+            }
+          },
+        );
+      },
+    );
+  },
+);

@@ -222,8 +222,8 @@ async function runWithModelFallbackInternal<T>(
     }
   };
 
-  const hasFallbackCandidates = candidates.length > 1;
-  const requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
+  let hasFallbackCandidates = candidates.length > 1;
+  let requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
   const isCandidateCooldownEligible = (candidate: ModelFallbackCandidate): boolean | undefined => {
     if (
       !authRuntime ||
@@ -657,17 +657,16 @@ async function runWithModelFallbackInternal<T>(
           requestedRouteResolution: "resolved",
           manifestPlugins: params.manifestPlugins,
         });
-        const remaining = [
-          ...(liveSwitchTargetIndex !== null ? [candidates[liveSwitchTargetIndex]!] : []),
-          ...policyCandidates.slice(1),
-        ].filter((item) => {
-          const key = candidateKey(item);
-          if (traversed.has(key) || operatorModelPolicy?.allows(item) === false) {
-            return false;
-          }
-          traversed.add(key);
-          return true;
-        });
+        const remaining = policyCandidates
+          .slice(liveSwitchTargetIndex !== null ? 0 : 1)
+          .filter((item) => {
+            const key = candidateKey(item);
+            if (traversed.has(key) || operatorModelPolicy?.allows(item) === false) {
+              return false;
+            }
+            traversed.add(key);
+            return true;
+          });
         await params.prepareCandidateChain?.(remaining);
         rateLimit = prepareModelFallbackRateLimit(
           remaining,
@@ -676,6 +675,13 @@ async function runWithModelFallbackInternal<T>(
         );
         attempts.push(...rateLimit.attempts);
         candidates = [...retained, ...rateLimit.candidates];
+        requestedCandidate = policyCandidates.find((item) => item.routeOrigin === "requested");
+        hasFallbackCandidates = rateLimit.candidates.some(
+          (item) => item.routeOrigin !== "requested",
+        );
+        runObs.requestedProvider = err.provider;
+        runObs.requestedModel = err.model;
+        runObs.fallbackConfigured = hasFallbackCandidates;
         if (liveSwitchTargetIndex !== null) {
           liveSwitchTargetIndex = retained.length;
         }
@@ -791,6 +797,7 @@ async function runWithModelFallbackInternal<T>(
     attempts,
     candidates,
     lastError,
+    requestedCandidate,
     requestedModelMemoryNotice,
     label: "models",
     formatAttempt: ({ provider, model, error, reason }) =>

@@ -14,6 +14,7 @@ import {
   resolveProviderEntryApiKeyProfileReference,
   shouldPreferExplicitConfigApiKeyAuth,
 } from "./model-auth-provider-config.js";
+import { resolveModelProviderAuthConfig } from "./model-auth-provider-route.js";
 import type {
   ModelFallbackAuthRuntime,
   ModelFallbackProbeOptions,
@@ -89,11 +90,17 @@ export function resolveModelFallbackAuthProfiles(params: {
   resolveConfiguredAuthProfileId?: (provider: string, model: string) => string | undefined;
 }) {
   const { candidate, authRuntime } = params;
+  const cfg = resolveModelProviderAuthConfig({
+    config: params.cfg,
+    provider: candidate.provider,
+    modelId: candidate.model,
+    workspaceDir: params.workspaceDir,
+  });
   const authSelection = {
-    cfg: params.cfg,
+    cfg,
     store: params.authStore,
     provider: candidate.provider,
-    authAliasLookupParams: { config: params.cfg, workspaceDir: params.workspaceDir },
+    authAliasLookupParams: { config: cfg, workspaceDir: params.workspaceDir },
   };
   const eligiblePin = [params.userLockedAuthProfileId, candidate.configuredFallbackProfileId].find(
     (profileId) =>
@@ -106,7 +113,7 @@ export function resolveModelFallbackAuthProfiles(params: {
   );
   const usesExplicitApiKey =
     !eligiblePin &&
-    shouldPreferExplicitConfigApiKeyAuth(params.cfg, candidate.provider) &&
+    shouldPreferExplicitConfigApiKeyAuth(cfg, candidate.provider) &&
     !candidate.configuredFallbackProfileId &&
     !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
     resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";

@@ -649,6 +649,7 @@ export function throwFallbackFailureSummary(params: {
   attempts: FallbackAttempt[];
   candidates: ModelFallbackCandidate[];
   lastError: unknown;
+  requestedCandidate?: ModelCandidate;
   requestedModelMemoryNotice?: typeof MODEL_MEMORY_FAILURE_NOTICE;
   label: string;
   formatAttempt: (attempt: FallbackAttempt) => string;
@@ -685,7 +686,9 @@ export function throwFallbackFailureSummary(params: {
     reason: attempt.reason ?? "unknown",
   }));
   const lastAttempt = attempts.at(-1);
-  const requested = params.candidates.find((candidate) => candidate.routeOrigin === "requested");
+  const requested =
+    params.requestedCandidate ??
+    params.candidates.find((candidate) => candidate.routeOrigin === "requested");
   const lastPublicError =
     params.lastError instanceof FailoverError &&
     lastAttempt &&

@@ -277,12 +277,26 @@ it.for([false, true])(
     }),
 );
 
-it.for(["strict", "backup"])(
+it.for(["strict", "backup", "backup@fixture:named"])(
   "uses the current strict assignment when a host child turn retries a live switch (target=%s)",
   (selectedModel, { onTestFinished, signal }) =>
     runEventFixture("child-fallback-live-switch", onTestFinished, async (state) => {
       const childScope = { ...scope, sessionKey: `${scope.sessionKey}-${selectedModel}` };
-      const cfg = await configureEventState(state, config(state.workspaceDir));
+      const targetModel = selectedModel.split("@")[0];
+      const selectedProfile = selectedModel.includes("@") ? "fixture:named" : "fixture:ordinary";
+      const input = config(state.workspaceDir);
+      input.auth = { order: { [provider]: ["fixture:ordinary", "fixture:named"] } };
+      input.agents!.defaults!.subagents = {
+        model: { fallbacks: ["fixture/backup@fixture:named", "fixture/last"] },
+      };
+      const cfg = await configureEventState(state, input);
+      await state.writeAuthProfiles({
+        version: 1,
+        profiles: {
+          "fixture:ordinary": { type: "api_key", provider, key: "synthetic-ordinary" },
+          "fixture:named": { type: "api_key", provider, key: "synthetic-named-backup" },
+        },
+      });
       await replaceSessionEntry(childScope, {
         sessionId: "lifecycle-child",
         updatedAt: 1,
@@ -297,8 +311,12 @@ it.for(["strict", "backup"])(
       const entered = createDeferred();
       const release = createDeferred();
       const calls: string[] = [];
+      const profiles: Array<string | undefined> = [];
+      const admissions: Array<RunEmbeddedAgentParams["preparedRunAdmission"]> = [];
       model.mockReset().mockImplementation(async (params: RunEmbeddedAgentParams) => {
         calls.push(params.model ?? "missing");
+        profiles.push(params.authProfileId);
+        admissions.push(params.preparedRunAdmission);
         expect(params.trigger).toBe("event");
         await startEmbeddedTurn(params, "child live switch inference");
         if (params.model === "child") {
@@ -326,7 +344,7 @@ it.for(["strict", "backup"])(
           });
           throw new LiveSessionModelSwitchError(selected);
         }
-        if (params.model === selectedModel) {
+        if (params.model === targetModel) {
           throw new FailoverError("Synthetic strict model unavailable", {
             reason: "model_not_found",
             provider,
@@ -360,14 +378,18 @@ it.for(["strict", "backup"])(
         expect(patch, JSON.stringify(patch)).toMatchObject({ ok: true });
         const entry = expectDefined(await readSessionEntryInWorker(childScope), "patched child");
         expect(entry).toMatchObject({
-          modelOverride: selectedModel,
+          modelOverride: targetModel,
           modelOverrideSource: "user",
           liveModelSwitchPending: true,
         });
         expect(entry.modelOverrideFallbackOriginModel).toBeUndefined();
         release.resolve();
         const active = await withinTest(first.settled, signal);
-        expect.soft(calls).toEqual(["child", selectedModel]);
+        expect.soft(calls).toEqual(["child", targetModel]);
+        expect.soft(profiles).toEqual(["fixture:ordinary", selectedProfile]);
+        if (selectedModel === "backup") {
+          expect(admissions[1]).toBe(admissions[0]);
+        }
         expect.soft(active).toMatchObject({ status: "failed" });
         const count = calls.length;
         fresh = enqueueSessionEventForHost("fresh host completion", {
@@ -382,7 +404,8 @@ it.for(["strict", "backup"])(
           deliver: false,
         });
         expect(await withinTest(fresh.settled, signal)).toMatchObject({ status: "failed" });
-        expect(calls.slice(count)).toEqual([selectedModel]);
+        expect(calls.slice(count)).toEqual([targetModel]);
+        expect(profiles.slice(count)).toEqual([selectedProfile]);
       } finally {
         release.resolve();
         await Promise.allSettled([first.settled, fresh?.settled]);
