@@ -19,6 +19,8 @@ import type {
   FsSafeStoreCommand,
   FsSafeStoreOperation,
   FsSafeStoreReply,
+  FsSafeWorkspaceObservationCommand,
+  FsSafeWorkspaceObservationReply,
 } from "./fs-safe-copy-worker-contract.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
@@ -46,12 +48,17 @@ export function runFsSafeFilesystemTask(
   command: WorkspaceFilesystemCommand,
   options?: Options,
 ): Promise<WorkspaceFilesystemReply>;
-export function runFsSafeFilesystemTask<T extends FsSafeExecCommand | FsSafeBundledIdentityCommand>(
+export function runFsSafeFilesystemTask<
+  T extends FsSafeExecCommand | FsSafeBundledIdentityCommand | FsSafeWorkspaceObservationCommand,
+>(
   command: T,
   options?: Options,
 ): Promise<
   Extract<
-    FsSafeExecReply | FsSafeBundledIdentityReply | FsSafeStoreReply,
+    | FsSafeExecReply
+    | FsSafeBundledIdentityReply
+    | FsSafeStoreReply
+    | FsSafeWorkspaceObservationReply,
     { type: T["type"] | "failed" }
   >
 >;

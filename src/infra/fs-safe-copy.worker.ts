@@ -22,6 +22,7 @@ import type {
   FsSafeExecCommand,
   FsSafeStoreCommand,
   FsSafeProvisionCopy,
+  FsSafeWorkspaceObservationCommand,
   ProvisionCopyDetails,
 } from "./fs-safe-copy-worker-contract.js";
 import { normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
@@ -133,11 +134,19 @@ if (parentPort) {
     | FsSafeBundledIdentityCommand
     | FsSafeExecCommand
     | FsSafeCanonicalPathsCommand
+    | FsSafeWorkspaceObservationCommand
     | ScratchTreeRequest
   >(async (command, channel, control) => {
     let copyDetails: ProvisionCopyDetails | undefined;
     try {
       switch (command.type) {
+        case "probe-workspace-file":
+        case "inspect-workspace-directory": {
+          const { observeWorkspacePath } = await import("./workspace-file-observation.js");
+          return await control.runNativeSection(() =>
+            withWorkerFsSafeNativeMode(command.nativeMode, () => observeWorkspacePath(command)),
+          );
+        }
         case "bundled-plugin-identity":
           return await control.runNativeSection(async () => {
             const { captureBundledPluginRuntimeIdentity } =
