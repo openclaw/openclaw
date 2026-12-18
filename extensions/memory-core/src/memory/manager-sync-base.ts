@@ -566,6 +566,10 @@ export abstract class MemoryManagerSyncBase {
           ? undefined
           : (this.providerKey ?? undefined),
       providerAliases: providerIdentities.slice(1),
+      providerRebuildFrom: initializedProviderIdentities.length
+        ? this.providerRuntime?.indexRebuildFrom
+        : undefined,
+      documentPrefix: this.settings.inputFormat?.document,
       providerKeyKnown: configuredKey !== undefined || params.providerKeyKnown,
       configuredSources: resolveConfiguredSourcesForMeta(this.sources),
       configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),

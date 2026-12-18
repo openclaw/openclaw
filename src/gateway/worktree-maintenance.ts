@@ -31,6 +31,7 @@ import {
   cleanScratch,
   closeScratchCleanupCursor,
   type ScratchCleanupCursor,
+  ScratchCleanupPressureError,
 } from "../infra/scratch-cleanup.js";
 import {
   isGatewayWorkAdmissionClosed,
@@ -99,7 +100,7 @@ export function startWorktreeMaintenance(params: {
   let nextRemovalAt = 0;
   let pressureBackoffUntil = 0;
   const scratchCursor: ScratchCleanupCursor = {};
-  const scratchDeferred = new Error("host IO pressure");
+  const scratchDeferred = new ScratchCleanupPressureError("host IO pressure");
   const hasIoPressure = createHostIoPressureProbe();
   const isActive = () =>
     !scheduler.signal.aborted &&

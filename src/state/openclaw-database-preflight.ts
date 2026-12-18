@@ -10,6 +10,7 @@ import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
+import { readSourceSidecars } from "../infra/sqlite-readonly-location.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
 import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
@@ -300,7 +301,7 @@ export async function preflightOpenClawDatabaseSchemas(
               scope: options.scope,
             },
           },
-          { signal: options.signal, current: true },
+          { signal: options.signal, current: true, live: options.inspectStateInPlace },
         );
         if (!read) {
           throw new Error("Shared state disappeared during PostgreSQL startup admission");
@@ -321,16 +322,29 @@ export async function preflightOpenClawDatabaseSchemas(
         let stateLocation =
           activeSnapshot?.location ?? (liveState || assertStateSource ? statePath : undefined);
         options.signal?.throwIfAborted();
+        const sidecars =
+          stateLocation === undefined &&
+          options.preferStateWalRead === true &&
+          options.preserveSourceArtifacts !== false &&
+          purpose === "maintenance" &&
+          options.scope === "state"
+            ? readSourceSidecars(realpathSync.native(statePath))
+            : undefined;
+        const preferStateWalRead = sidecars?.wal && sidecars.shm && !sidecars.journal;
         const input: StateSchemaInspectionInput = {
           pathname: statePath,
           supportedVersion: supportedVersions.state,
           requireStartupMigrationReadiness: options.requireStartupMigrationReadiness,
           verifyCurrentSchemaShape: options.verifyCurrentSchemaShape,
           scope: options.scope,
+          inspectInPlace: options.inspectStateInPlace,
           purpose,
+          ...(preferStateWalRead ? { preserveSourceArtifacts: true } : {}),
         };
         const inspectSource =
-          stateLocation === undefined && options.preserveSourceArtifacts === false;
+          options.inspectStateInPlace ||
+          (stateLocation === undefined &&
+            (options.preserveSourceArtifacts === false || preferStateWalRead));
         await using reader =
           !assertStateSource &&
           (purpose === "runtime" || inspectSource) &&
@@ -343,6 +357,9 @@ export async function preflightOpenClawDatabaseSchemas(
             ? await reader.inspectState(input, options.signal)
             : null;
         if (!inspection) {
+          if (options.inspectStateInPlace) {
+            throw new Error("Shared state could not be inspected in place");
+          }
           if (stateLocation === undefined) {
             stateSnapshot = await prepareSqliteReadOnlyLocation(realpathSync.native(statePath), {
               preserveSourceArtifacts: options.preserveSourceArtifacts ?? true,

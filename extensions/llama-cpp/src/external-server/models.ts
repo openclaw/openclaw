@@ -9,7 +9,11 @@ import {
 } from "openclaw/plugin-sdk/provider-setup";
 import { asPositiveSafeInteger } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
-import { normalizeLlamaServerProviderConfig, resolveLlamaServerEndpoint } from "./endpoint.js";
+import {
+  matchesLlamaServerModelEndpoint,
+  normalizeLlamaServerProviderConfig,
+  resolveLlamaServerEndpoint,
+} from "./endpoint.js";
 
 type LlamaServerModelStatus = "unloaded" | "loading" | "loaded" | "sleeping" | "unknown";
 
@@ -307,8 +311,7 @@ export function buildLlamaServerProviderConfig(params: {
     discoveredById.delete(configured.id);
     const matchesRoute =
       (!configured.api || configured.api === "openai-completions") &&
-      resolveLlamaServerEndpoint(configured.baseUrl?.trim() || baseUrl).inferenceBaseUrl ===
-        baseUrl;
+      matchesLlamaServerModelEndpoint(configured.baseUrl, baseUrl);
     return discovered && matchesRoute
       ? Object.assign({}, discovered, configured, {
           contextWindow: configured.contextWindow ?? discovered.contextWindow,
