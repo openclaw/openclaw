@@ -40,6 +40,20 @@ function resolveSampler(sampleRate: number | undefined): Sampler | undefined {
   }
 }
 
+/** True when the effective sampler starts no traces of its own, so browser roots stay off too. */
+export function rootSamplingOff(sampleRate: number | undefined): boolean {
+  if (sampleRate !== undefined) {
+    return sampleRate === 0;
+  }
+  const name = getStringFromEnv("OTEL_TRACES_SAMPLER");
+  return (
+    name === "always_off" ||
+    name === "parentbased_always_off" ||
+    ((name === "traceidratio" || name === "parentbased_traceidratio") &&
+      getNumberFromEnv("OTEL_TRACES_SAMPLER_ARG") === 0)
+  );
+}
+
 // The private tracer no longer reads process settings itself. Span-specific
 // limits take precedence over the two shared attribute limits, including zero.
 export function resolveTraceOptions(sampleRate?: number): TracerProviderOptions {

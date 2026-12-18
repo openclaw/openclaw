@@ -22,6 +22,22 @@ type ControlUiBootstrapRequestOptions = Partial<GatewayHttpRequestAuthOptions> &
   agentId?: string;
 };
 
+/** Mirrors the diagnostics-otel service's trace gate; the plugin still refuses relays it cannot export. */
+function resolveControlUiBrowserTelemetry(
+  config: OpenClawConfig | undefined,
+): Pick<ControlUiBootstrapConfig, "browserTelemetry"> {
+  const otel = config?.diagnostics?.otel;
+  if (
+    config?.diagnostics?.enabled === false ||
+    otel?.enabled !== true ||
+    otel.traces === false ||
+    otel.controlUi !== true
+  ) {
+    return {};
+  }
+  return { browserTelemetry: { sampleRate: otel.sampleRate ?? 1 } };
+}
+
 export async function prepareControlUiBootstrapConfig(
   req: IncomingMessage,
   res: ServerResponse,
@@ -116,6 +132,7 @@ export async function prepareControlUiBootstrapConfig(
     ...resolveControlUiBootstrapPresentation(config),
     terminalEnabled,
     cliAgentsEnabled: config?.gateway?.cliAgents?.enabled !== false,
+    ...resolveControlUiBrowserTelemetry(config),
     pluginAssetsRequireAuth: opts?.auth !== undefined && opts.auth.mode !== "none",
     pluginControlUiModules,
     pluginFrameGrants: pluginFrameGrants.map(({ pluginId, path: grantPath, match }) => ({

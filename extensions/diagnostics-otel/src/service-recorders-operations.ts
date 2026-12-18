@@ -10,6 +10,7 @@ import {
   assignOtelContentAttr,
   normalizeOtelErrorMessage,
 } from "./service-content-normalization.js";
+import { CONTROL_UI_TELEMETRY_EXPORT_METHOD } from "./service-control-ui-relay.js";
 import type { DiagnosticHandlers } from "./service-events.js";
 import type { DiagnosticsRecorderRuntime } from "./service-recorder-runtime.js";
 import type { SessionRecoveryDiagnosticEvent } from "./service-types.js";
@@ -141,7 +142,8 @@ export function createOperationsRecorders(runtime: DiagnosticsRecorderRuntime) {
           }
           break;
       }
-      if (!runtime.tracesEnabled) {
+      // Relayed browser telemetry would otherwise add Gateway root spans for every exported batch.
+      if (!runtime.tracesEnabled || evt.method === CONTROL_UI_TELEMETRY_EXPORT_METHOD) {
         return;
       }
       const span = runtime.spanWithDuration(
