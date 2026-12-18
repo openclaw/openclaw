@@ -21,7 +21,7 @@ import {
 import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
-import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
+import { getChatPendingInputs, requestPendingInputPage } from "./chat-pending-inputs.ts";
 import { isQueuedSendInlineState } from "./chat-progress.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
@@ -77,13 +77,44 @@ const resetRetryState = (
 };
 
 export async function steerQueuedChatMessage(host: ChatHost, id: string): Promise<void> {
-  if (id.startsWith("pending-input:")) {
-    return mutateChatPendingInput(host, {
-      kind: "steer-queued",
-      inputId: id.slice("pending-input:".length),
-    });
-  }
   if (chatProviderReviewRow(host)?.providerReview || isInitialChatHistoryUnavailable(host)) {
+    return;
+  }
+  if (id.startsWith("pending-input:")) {
+    const view = getChatPendingInputs(host);
+    const inputId = id.slice("pending-input:".length);
+    const input = view?.queuedInputs.find(
+      (item) => item.id === inputId && item.queued && item.state === "queued",
+    );
+    if (
+      !host.connected ||
+      !host.client ||
+      !view?.sessionId ||
+      !input?.runId ||
+      view.cancelling?.has(inputId)
+    ) {
+      return;
+    }
+    setChatError(host, null);
+    const current = captureChatConnectionOwner(host, false);
+    const client = host.client;
+    const result = await client
+      .request("chat.steerNow", {
+        sessionKey: view.sessionKey,
+        agentId: view.agentId,
+        sessionId: view.sessionId,
+        runId: input.runId,
+        retryQueued: true,
+      })
+      .catch(() => undefined);
+    if (!current() || getChatPendingInputs(host) !== view) {
+      return;
+    }
+    if (!result && !client.connected) {
+      setChatError(host, t("chat.pendingInputs.steerUnconfirmed"));
+      return;
+    }
+    await requestPendingInputPage(host, view.before, "refresh");
     return;
   }
   if (readQueuedMessageById(host, id)?.intent) {

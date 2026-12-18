@@ -1,17 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createGatewayMetadataCloseFixture } from "./server-close.metadata.test-support.js";
 import { dispatchGatewayRequestInProcess } from "./server-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 
 export async function createGatewayCloseRace(label: string, signal: AbortSignal) {
   const fixture = await createGatewayMetadataCloseFixture(label);
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   const cleanup: Array<() => void | Promise<void>> = [];
   let closing: Promise<void> | undefined;
   let accepted: Promise<unknown> | undefined;
@@ -39,15 +35,11 @@ export async function createGatewayCloseRace(label: string, signal: AbortSignal)
       dispatch: <T>(method: string, params: unknown) =>
         dispatchGatewayRequestInProcess<T>(method, params, dispatchOptions),
       async block() {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
       },
       async waitForEntry(work?: Promise<unknown>, message = "Accepted work bypassed its worker") {
         accepted = work;
-        await withinTest(
-          work ? awaitGateBeforeSettlement(entered.promise, work, message) : entered.promise,
-          signal,
-        );
+        await withinTest(work ? gate.waitForEntry(work, message) : gate.entered, signal);
       },
       async close(
         abort = kernel.requestEntryLifetime.signal,
@@ -57,7 +49,7 @@ export async function createGatewayCloseRace(label: string, signal: AbortSignal)
           restartExpectedMs: 1_500,
         },
       ) {
-        const prelude = createDeferred();
+        const prelude = createTestCheckpoint();
         abort.addEventListener(
           "abort",
           () => {
@@ -69,22 +61,15 @@ export async function createGatewayCloseRace(label: string, signal: AbortSignal)
         closing = server.close(options).then(() => {
           closed = true;
         });
-        await withinTest(
-          awaitGateBeforeSettlement(
-            prelude.promise,
-            closing,
-            "Gateway closed before its close prelude",
-          ),
-          signal,
-        );
+        await prelude.waitBefore(closing, "Gateway closed before its close prelude", signal);
       },
       async finish<T>(work?: Promise<T>) {
-        release.resolve();
+        gate.release();
         const [result] = await withinTest(Promise.all([work, closing]), signal);
         return result;
       },
       async dispose() {
-        release.resolve();
+        gate.release();
         await Promise.allSettled([accepted, closing]);
         for (const run of cleanup) {
           await run();

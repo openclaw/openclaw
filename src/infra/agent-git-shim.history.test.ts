@@ -168,13 +168,15 @@ async function historyFixture(
 }
 
 const historyLock = process.platform === "darwin" ? "lockf" : "flock";
-
-it.skipIf(
+const skipHistoryLock =
   (process.platform !== "linux" && process.platform !== "darwin") ||
-    spawnSync(historyLock, [], { stdio: "ignore" }).error !== undefined,
-)("holds a shared history lock only for unbounded all-ref log walks", () =>
-  withHistoryFixture(async ({ root, env, reader, shim }) => {
+  spawnSync(historyLock, [], { stdio: "ignore" }).error !== undefined;
+
+it.skipIf(skipHistoryLock)("paces bundle verification and expensive all-ref logs per clone", () =>
+  withHistoryFixture(async ({ root, env, reader, shim, git, origin }) => {
     const { base, linked, invoke } = await reader();
+    const bundle = path.join(base, "-incremental bundle");
+    git(origin, ["bundle", "create", bundle, "HEAD~1..HEAD"]);
     const script = await fs.readFile(shim, "utf8");
     await fs.writeFile(shim, script.replace("log_wait=30", "log_wait=1"));
     const probe = async () => {
@@ -190,12 +192,53 @@ it.skipIf(
       }
     };
     const cases = [
-      { args: ["--all"], locked: true, checkSibling: true },
-      { args: ["--all", "--stat"], locked: true },
+      { args: ["--all"], locked: true, checkSibling: ["log", "--all", "--stat"] },
+      { args: ["--all", "--stat"], locked: true, checkSibling: ["bundle", "verify", bundle] },
       { args: ["--all"], locked: true, offline: true },
-      { args: ["--source", "--all"], locked: true },
+      {
+        args: ["--source", "--all"],
+        locked: true,
+        checkSibling: ["bundle", "verify", "--", path.basename(bundle)],
+      },
       { args: ["--all", "--source", "--stdin"], locked: false },
       { args: ["--all", "-1"], locked: false },
+      { args: ["--all", "-n-1"], locked: true },
+      { args: ["--all", "-1", "--max-count=-1"], locked: true },
+      { args: ["--all", "-n", "-1"], locked: true },
+      { args: ["--all", "--max-count=-1", "-1"], locked: false },
+      { args: ["--all", "-n", "1", "--grep=history"], locked: true },
+      { args: ["--grep", "history", "-2", "--all"], locked: true },
+      { args: ["--all", "--max-count=2", "--", "folder/history file.txt"], locked: true },
+      { args: ["--all", "--author=Fixture", "-n1"], locked: true },
+      { args: ["--all", "-1", "--merges"], locked: true },
+      { args: ["--all", "-1", "--min-parents=2"], locked: true },
+      { args: ["--all", "-1", "-pShistory"], locked: true },
+      { args: ["--all", "-1", "-wShistory"], locked: true },
+      { args: ["--all", "-1", "-uShistory"], locked: true },
+      { args: ["--all", "-1", "-zShistory"], locked: true },
+      { args: ["--all", "-1", "--min-parents=+0"], locked: false },
+      { args: ["--all", "-1", "--grep=history", "--skip-to", "-0"], locked: true },
+      { args: ["--all", "-1", "--until=2001-01-01"], locked: true },
+      { args: ["--all", "-1", "--since-as-filter=2024-01-01"], locked: true },
+      { args: ["--all", "-1", "--grep=history", "--ignore-matching-lines", "-0"], locked: true },
+      { args: ["--all", "-1", "--max-parents=-2"], locked: false },
+      { args: ["--all", "-1", "--merges", "--no-min-parents"], locked: false },
+      { args: ["--all", "-1", "--no-merges", "--no-max-parents"], locked: false },
+      { args: ["--all", "-1", "--merges", "--no-max-parents"], locked: true },
+      { args: ["--all", "--grep=history", "--decorate-refs-exclude", "-0"], locked: true },
+      { args: ["--all", "-1", "--decorate-refs", "--merges"], locked: false },
+      { args: ["--all", "--no-merges", "-n", "2"], locked: true },
+      { args: ["--all", "-1", "--"], locked: false },
+      { args: ["--all", "--grep=history", "--max-count=0"], locked: false },
+      { args: ["--all", "--grep=history", "--max-count=+0"], locked: false },
+      { args: ["--all", "-n-0", "--", "folder/history file.txt"], locked: false },
+      { args: ["--all", "-n1", "-0", "--grep=history"], locked: false },
+      { args: ["--all", "-1", "-n", "0", "--grep=history"], locked: false },
+      { args: ["--all", "-n0", "--max-count", "1", "--grep=history"], locked: true },
+      { args: ["--all", "-n1", "--grep=history", "--stdin"], locked: false },
+      { args: ["--all", "-1", "--no-walk", "--grep=history"], locked: false },
+      { args: ["--all", "-1", "--grep", "--stdin"], locked: true },
+      { args: ["--grep=history", "-1"], locked: false },
       { args: ["--no-walk", "--all"], locked: false },
       { args: ["--all", "--no-walk=unsorted"], locked: false },
       { args: ["--all", "--no-walk=sorted", "--do-walk"], locked: true },
@@ -228,7 +271,7 @@ it.skipIf(
         if (checkSibling) {
           const started = performance.now();
           let outcome: number | null | undefined;
-          const sibling = invoke(["log", "--all", "--stat"], base).then(({ code }) => {
+          const sibling = invoke(checkSibling, base).then(({ code }) => {
             outcome = code;
           });
           await vi.waitFor(() => expect(outcome).toBe(0), { timeout: 5_000 });
@@ -247,6 +290,39 @@ it.skipIf(
       }
       expect(await probe()).toBe(0);
     }
+  }),
+);
+
+it.skipIf(skipHistoryLock)("paces detached moves, skipping quiet and attached checkouts", () =>
+  withHistoryFixture(async ({ root, reader, git }) => {
+    const { base, linked, invoke } = await reader();
+    const hooks = path.join(root, "checkout-hooks");
+    const output = path.join(root, "checkout-lock");
+    const probe = process.platform === "darwin" ? "lockf -s -t 0 3" : "flock -xn 3";
+    await fs.mkdir(hooks);
+    await fs.writeFile(
+      path.join(hooks, "post-checkout"),
+      `#!/bin/sh
+if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo held; fi >${quoteCliArg(output)}
+`,
+      { mode: 0o755 },
+    );
+    git(base, ["config", "core.hooksPath", hooks]);
+    const head = git(linked, ["rev-parse", "HEAD"]).trim();
+    const parent = git(linked, ["rev-parse", "HEAD^"]).trim();
+    const check = async (args: string[], expected: string) => {
+      await fs.rm(output, { force: true });
+      const result = await invoke(args);
+      expect(result.code, result.stderr).toBe(0);
+      expect((await fs.readFile(output, "utf8")).trim()).toBe(expected);
+    };
+    await check(["checkout", "--detach", parent], "held");
+    await check(["switch", "--detach", head], "held");
+    await check(["switch", "-d", head], "free");
+    await check(["checkout", "--detach", head.toUpperCase()], "free");
+    await check(["checkout", "-q", "--detach", parent], "free");
+    git(linked, ["switch", "-c", "attached"]);
+    await check(["switch", "--detach", head], "free");
   }),
 );
 
@@ -333,6 +409,72 @@ printf %s ${quoteCliArg(after)} > other.txt && git add -- other.txt\n`,
     }),
 );
 
+it.skipIf(process.platform === "win32")(
+  "skips the promisor walk when a hook stages a newly installed pack",
+  () =>
+    withHistoryFixture(async ({ root, origin, git, reader }) => {
+      const { base, linked, invoke, requests } = await reader();
+      const content = "packed during commit\n";
+      const blob = git(origin, ["hash-object", "-w", "--stdin"], content).trim();
+      const prefix = path.join(root, "pending");
+      const pack = git(origin, ["pack-objects", "-q", prefix], `${blob}\n`).trim();
+      const hook = path.join(base, ".git/hooks/pre-commit");
+      await fs.mkdir(path.dirname(hook), { recursive: true });
+      await fs.writeFile(
+        hook,
+        `#!/bin/sh
+set -e
+git index-pack --stdin < ${quoteCliArg(`${prefix}-${pack}.pack`)} >/dev/null
+git update-index --cacheinfo 100644,${blob},other.txt
+`,
+        { mode: 0o700 },
+      );
+
+      const trace = path.join(root, "packed.trace");
+      const result = await invoke(
+        [...fixtureAuthor, "commit", "--allow-empty", "-m", "packed"],
+        linked,
+        {
+          GIT_TRACE2_EVENT: trace,
+        },
+      );
+      expect(result.code, result.stderr).toBe(0);
+      expect(git(linked, ["show", "HEAD:other.txt"])).toBe(content);
+      expect(await requests()).toEqual([]);
+      expect(await fs.readFile(trace, "utf8")).not.toContain("--exclude-promisor-objects");
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "fetches only the missing blob when a hook also restages a local one",
+  () =>
+    withHistoryFixture(async ({ origin, git, reader }) => {
+      const { base, linked, invoke, requests } = await reader();
+      const missing = git(origin, ["rev-parse", "HEAD~2:other.txt"]).trim();
+      // The two revisions share a loose object directory cached before the hook runs.
+      await fs.writeFile(path.join(linked, "other.txt"), "revision 160\n");
+      git(linked, ["add", "--", "other.txt"]);
+      const hook = path.join(base, ".git/hooks/pre-commit");
+      await fs.mkdir(path.dirname(hook), { recursive: true });
+      await fs.writeFile(
+        hook,
+        `#!/bin/sh
+set -e
+echo 'revision 351' > other.txt
+git add -- other.txt
+git update-index --add --cacheinfo 100644,${missing},cold.txt
+`,
+        { mode: 0o700 },
+      );
+
+      const result = await invoke([...fixtureAuthor, "commit", "-m", "mixed"]);
+      expect(result.code, result.stderr).toBe(0);
+      expect(git(linked, ["show", "HEAD:other.txt"])).toBe("revision 351\n");
+      expect(git(linked, ["rev-parse", "HEAD:cold.txt"]).trim()).toBe(missing);
+      expect(await requests()).toEqual([missing]);
+    }),
+);
+
 it.skipIf(process.platform === "win32").each([
   { verb: "switch", order: "legacy origin last" },
   { verb: "checkout", order: "legacy origin last" },
@@ -397,6 +539,20 @@ it.skipIf(process.platform === "win32")(
       expect(await requests()).toHaveLength(6);
       expect(await invoke(["merge-tree", ...refs])).toMatchObject({ code: 0, stdout: expected });
       expect(await requests()).toHaveLength(6);
+    }),
+);
+
+it.skipIf(process.platform === "win32")(
+  "skips blob discovery for a pickaxe search with a final count of zero",
+  () =>
+    withHistoryFixture(async ({ origin, file, git, reader }) => {
+      const args = ["log", "--all", "-1", "--max-count=0", "-Shistory", "--", file];
+      const { invoke, requests, newPacks } = await reader();
+      const result = await invoke(args);
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toBe(git(origin, args));
+      expect(await requests()).toEqual([]);
+      expect(await newPacks()).toEqual([]);
     }),
 );
 

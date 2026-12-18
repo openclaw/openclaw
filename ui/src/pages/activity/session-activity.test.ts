@@ -265,14 +265,14 @@ it.each(["ancestor-omitted", "ancestor-cleared"])(
     const first = {
       ...active,
       lastActivityAt: 200,
-      ...(summary === "primary" ? {} : { parentSessionKey: "agent:work:second" }),
+      parentSessionKey: "agent:work:second",
     };
     const second = {
       ...active,
       key: "agent:work:second",
       sessionId: "second-session",
       lastActivityAt: 100,
-      ...(summary === "primary" ? {} : { childSessions: [first.key] }),
+      childSessions: [first.key],
       activitySummary: { state: "current" as const, text: "The cached recap." },
     };
     request.mockResolvedValue(listing([first, second]));
@@ -288,15 +288,12 @@ it.each(["ancestor-omitted", "ancestor-cleared"])(
       return {
         agentId: active.agentId,
         reason: "patch",
-        session:
-          summary === "primary"
-            ? changed
-            : {
-                ...first,
-                updatedAt,
-                activitySummary: { state: "current", text: "The child's new recap." },
-              },
-        ancestorSessions: summary === "primary" ? [] : [changed],
+        session: {
+          ...first,
+          updatedAt,
+          activitySummary: { state: "current", text: "The child's new recap." },
+        },
+        ancestorSessions: [changed],
       };
     };
     controller.invalidate(event(300, 300));
@@ -382,8 +379,7 @@ it.each(["excluded-chain", "unheld", "missing", "incomplete", "uncertified-refer
     vi.useFakeTimers();
     const { client, request, controller } = setup();
     const childKey = "agent:work:subagent:child";
-    const excluded =
-      coverage === "excluded" || coverage === "excluded-chain" || coverage === "scoped-out-parent";
+    const excluded = coverage === "excluded-chain";
     const parent = {
       ...active,
       key: coverage === "excluded-chain" ? "agent:work:subagent:parent" : "agent:work:parent",
@@ -402,7 +398,7 @@ it.each(["excluded-chain", "unheld", "missing", "incomplete", "uncertified-refer
         sessionId: "child-session",
         updatedAt: 200,
         snapshotAt: 200,
-        ...(coverage === "excluded" ? {} : { spawnedBy: parent.key }),
+        spawnedBy: parent.key,
       },
       ...(coverage === "incomplete"
         ? {}
