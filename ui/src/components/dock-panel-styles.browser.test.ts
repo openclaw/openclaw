@@ -18,9 +18,7 @@ it("keeps Home and the browser side by side while dragging either divider", asyn
   await page.viewport(1600, 900);
   const content = document.createElement("main");
   const shell = document.createElement("div");
-  for (const [name, value] of Object.entries(shellDockReservations)) {
-    shell.style.setProperty(name, value);
-  }
+  applyShellDockReservations(shell);
   shell.innerHTML = "<style>main { margin-right: var(--shell-dock-reserve-right); }</style>";
   shell.append(content);
   document.body.append(shell);
@@ -64,6 +62,12 @@ it("keeps Home and the browser side by side while dragging either divider", asyn
     dispose();
   }
 });
+
+function applyShellDockReservations(shell: HTMLElement) {
+  for (const [name, value] of Object.entries(shellDockReservations)) {
+    shell.style.setProperty(name, value);
+  }
+}
 
 function applyContentStyle(
   content: HTMLElement,
@@ -120,6 +124,7 @@ it("releases the previous page's right dock before laying out a session", () => 
   shell.className = "shell";
   shell.style.width = "820px";
   shell.style.setProperty("--oc-browser-reserve-right", "380px");
+  applyShellDockReservations(shell);
   const content = document.createElement("main");
   content.className = "content";
   shell.append(content);
@@ -137,6 +142,7 @@ it("reserves the restored width immediately until the Browser publishes its own 
   const shell = document.createElement("div");
   shell.className = "shell";
   shell.style.width = "1280px";
+  applyShellDockReservations(shell);
   shell.style.setProperty("--shell-nav-width", "52px");
   const content = document.createElement("main");
   content.className = "content";
@@ -157,6 +163,7 @@ it("keeps the drawer layout's main frame anchored as Chat takes over the topbar"
   shell.className = "shell shell--mobile-nav shell--chat";
   shell.style.cssText =
     "width:820px;--shell-content-height:930px;--shell-nav-width:0px;--shell-topbar-height:58px;--oc-browser-reserve-right:380px";
+  applyShellDockReservations(shell);
   const content = document.createElement("main");
   content.className = "content content--chat content--new-session";
   applyContentStyle(content, {
@@ -187,6 +194,7 @@ it("offsets Home by the same restored Browser width as the page before mount", a
   const shell = document.createElement("div");
   shell.className = "shell shell--browser-restore";
   shell.style.cssText = "width:1540px;--shell-nav-width:52px;--oc-assistant-reserve-right:400px";
+  applyShellDockReservations(shell);
   const content = document.createElement("main");
   content.className = "content";
   const home = document.createElement("section");
