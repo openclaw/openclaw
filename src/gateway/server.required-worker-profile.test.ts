@@ -73,7 +73,14 @@ function createRequiredWorkerSessionPreparation(
     undefined,
     options,
   );
-  return createRequiredPreparation({ getConfig: options.getConfig, dispatch });
+  const { sandboxExecTargetError } = options.environments as {
+    sandboxExecTargetError?: (profileId: string) => string | undefined;
+  };
+  return createRequiredPreparation({
+    getConfig: options.getConfig,
+    dispatch,
+    ...(sandboxExecTargetError ? { targetError: sandboxExecTargetError } : {}),
+  });
 }
 
 const skipPlacement: NonNullable<SessionPlacementAdmissionProvider["withRequiredSession"]> = async (
@@ -624,6 +631,38 @@ test("required worker-inference profiles are refused before dispatch", async () 
       task,
     ),
   ).rejects.toThrow('Required profile "dedicated-native" uses worker-local inference');
+  expect(task).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+test("required profiles on a native Windows target are refused before provisioning", async () => {
+  const config = await getGatewayConfigModule();
+  await config.writeConfigFile({
+    cloudWorkers: {
+      requiredProfile: "dedicated-windows",
+      profiles: {
+        "dedicated-windows": {
+          provider: "device",
+          settings: { device: "windows-node", inference: "gateway" },
+        },
+      },
+    },
+  });
+  const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+  const sandboxExecTargetError = vi.fn(() => "targets native Windows");
+  const prepare = createRequiredWorkerSessionPreparation({
+    getConfig: config.getRuntimeConfig,
+    placements: createWorkerSessionPlacementStore(),
+    environments: { get: () => undefined, sandboxExecTargetError } as never,
+    warn: vi.fn(),
+    redispatchPlacement: vi.fn(),
+    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+  });
+  const task = vi.fn();
+  await expect(
+    prepare({ agentId: "main", sessionKey: "agent:main:windows", sessionId: "windows" }, task),
+  ).rejects.toThrow("targets native Windows");
+  expect(sandboxExecTargetError).toHaveBeenCalledWith("dedicated-windows");
   expect(task).not.toHaveBeenCalled();
   expect(dispatch).not.toHaveBeenCalled();
 });
