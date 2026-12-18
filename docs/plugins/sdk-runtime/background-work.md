@@ -642,19 +642,26 @@ Registration grants no authority: its delivery callback must still use
 Native assignments keep their existing six retry delays. Persisted registry
 completions retain their separate expiry policy under the same policy owner.
 
-For detached native work, await `captureAgentHarnessCompletionCustody(scope)`
-during the admitting parent registration, before publishing the registration or
-starting native child work. Preparation retains the original requester lifecycle
-and rejects replacement or revocation before returning custody. Each accepted child assignment retains
-its own hold with `retain()` and passes it as `completionCustody` when delivering
-its result. Release each hold when its registration or assignment ends. The hold
-preserves the original operator ceiling and requester lifecycle; it does not
-grant general tool access or survive revocation or Gateway closure.
+Before publishing a registration or starting detached work, await
+`captureAgentHarnessCompletionCustody(scope)`. Capture rejects revoked or
+replaced requesters. For each assignment, call `retain()` and use that hold
+as `completionCustody` for delivery and `createAgentHarnessCompletionEventSink(...)`.
+Bind the sink's `isSourceCurrent` to that assignment. Release each hold when
+its registration or assignment ends. Holds preserve requester and operator
+limits without granting general tool access.
 
-Bind `createAgentHarnessCompletionEventSink(...)` to the same completion custody
-and an `isSourceCurrent` callback for the exact native assignment. After native
-terminal persistence and the first completion handoff settle, call
-`completionCustody.settleExecution()` before sleeping delivery retries. This
-releases the execution drain obligation while retaining completion delivery
-authority. After a restart, recovery must capture fresh custody from a live
-registration and validate its requester; stored history never grants authority.
+Between retries, call `completionCustody.pauseExecution?.()` so idle work
+can drain. `undefined` means nothing paused. Otherwise, progress stops
+and delivery continues. New copies stay delivery-only. Save the returned
+function as `resume`. Call `resume()` before resuming work.
+
+- `true` resumes execution once.
+- `false` means stop.
+- A function means admission is closed. Save it as `waiter`, call
+  `await waiter(signal)` with an optional abort signal, then retry `resume()`
+  if the wait resolves. Aborting cancels the wait.
+
+After persisting the terminal result and settling the first handoff, call
+`completionCustody.settleExecution()` before delivery retries. This permanently
+ends execution. After restart, capture fresh custody from a live registration
+and validate the requester. Stored history grants no authority.

@@ -75,10 +75,7 @@ export type GatewayRestartSignalAdmissionLease = {
 const GATEWAY_ROOT_WORK_ORIGIN_MAX_CHARS = 80;
 const GATEWAY_SHUTDOWN_CLEANUP_ORIGIN = "shutdown-cleanup";
 
-function createGatewayRootWorkAdmission(
-  origin: string,
-  detachedWork = false,
-): GatewayRootWorkAdmissionLease {
+function allocateGatewayRootWork(origin: string): GatewayRootWorkAdmission {
   const normalizedOrigin = origin
     .trim()
     .replaceAll(/\s+/g, " ")
@@ -90,6 +87,14 @@ function createGatewayRootWorkAdmission(
     ...(subscriptionRootWork.getStore() ? { subscription: true as const } : {}),
   };
   GATEWAY_WORK_ADMISSION_STATE.activeRootWork.add(admission);
+  return admission;
+}
+
+function createGatewayRootWorkAdmission(
+  origin: string,
+  detachedWork = false,
+): GatewayRootWorkAdmissionLease {
+  const admission = allocateGatewayRootWork(origin);
   const release = createGatewayRootWorkRelease(admission);
   return {
     ownsRoot: true,
@@ -408,7 +413,14 @@ export function tryBeginGatewayIndependentRootWorkAdmission(
   return createGatewayRootWorkAdmission(origin, options.detachedWork === true);
 }
 
-async function waitForGatewayWorkAdmissionChange(signal?: AbortSignal): Promise<void> {
+export async function waitForGatewayWorkAdmissionChange(signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  if (
+    !isGatewayWorkAdmissionClosed() ||
+    GATEWAY_WORK_ADMISSION_STATE.restartDrainReason !== undefined
+  ) {
+    return;
+  }
   const wake = createDeferredCore();
   GATEWAY_WORK_ADMISSION_STATE.suspendOpenWaiters.add(wake.resolve);
   try {
@@ -537,7 +549,26 @@ function createGatewayRootWorkAdmissionContinuationScope(
   if (retainRoot) {
     current.references += 1;
   }
-  const releaseAdmission = retainRoot ? createGatewayRootWorkRelease(current) : undefined;
+  return wrapGatewayRootWork(
+    current,
+    retainRoot ? createGatewayRootWorkRelease(current) : undefined,
+  );
+}
+
+export function tryBeginGatewayIndependentRootWorkContinuationScope(
+  origin: string,
+): GatewayRootWorkAdmissionContinuationScope | null {
+  if (isGatewayWorkAdmissionClosed()) {
+    return null;
+  }
+  const root = allocateGatewayRootWork(origin);
+  return wrapGatewayRootWork(root, createGatewayRootWorkRelease(root));
+}
+
+function wrapGatewayRootWork(
+  current: GatewayRootWorkAdmission,
+  releaseAdmission?: () => void,
+): GatewayRootWorkAdmissionContinuationScope {
   let released = false;
   const enter = () => {
     if (released || current.released || !GATEWAY_WORK_ADMISSION_STATE.activeRootWork.has(current)) {
