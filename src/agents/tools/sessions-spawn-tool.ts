@@ -219,14 +219,15 @@ export function createSessionsSpawnTool(
           assertSpawnSource.bind(undefined, executionSignal),
         );
         const inheritedPlacement = readPlacedParent();
-        if (inheritedPlacement && !Value.Check(PlacedSessionsSpawnSchema, args)) {
-          throw new ToolInputError(
-            "sessions_spawn from a placed session accepts only task, label, agentId, model, and runTimeoutSeconds.",
-          );
+        let params = args as Record<PropertyKey, unknown>;
+        if (inheritedPlacement) {
+          if (!Value.Check(PlacedSessionsSpawnSchema, args)) {
+            throw new ToolInputError(
+              "sessions_spawn from a placed session accepts only task, label, agentId, model, and runTimeoutSeconds.",
+            );
+          }
+          params = { ...args, visible: true, worktree: true };
         }
-        const params = (
-          inheritedPlacement ? { ...args, visible: true, worktree: true } : args
-        ) as Record<PropertyKey, unknown>;
         if (opts?.swarmCollector && params.collect !== true) {
           throw new ToolInputError(
             "sessions_spawn from a collector requires collect=true so approvals stay non-interactive.",
