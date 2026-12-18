@@ -167,7 +167,7 @@ describe("status-runtime-shared", () => {
       ...createStatusGatewayProbeBudget(),
       config: explicitAgents({ main: {}, ops: {} }),
       agentId,
-    }).catch((error: unknown) => error);
+    }).catch((cause: unknown) => cause);
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toContain(error);
     if (typeof agentId === "string" && agentId.trim() !== "ghost") {
