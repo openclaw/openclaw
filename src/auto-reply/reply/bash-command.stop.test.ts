@@ -369,6 +369,7 @@ describe("handleBashChatCommand", () => {
         ...buildParams("/bash pwd"),
         agentId: "main",
         sessionKey,
+        sessionEntry: { sessionId: "main-session", updatedAt: 1, sandbox: "required" },
         cfg,
       });
 

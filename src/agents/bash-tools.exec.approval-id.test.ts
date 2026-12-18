@@ -743,6 +743,34 @@ describe("placed device sessions", () => {
     },
   );
 
+  it.each([
+    [true, 0],
+    [false, 1],
+  ] as const)(
+    "applies recorded Full access consent (%s) to a placed inline-eval command",
+    async (sessionFullAccessConsent, prompts) => {
+      const node = nodeFixture();
+      const calls = mockApproval("deny", {
+        "node.invoke": (params: unknown) => node.handle(params),
+      });
+      const { tool, buildExecSpec } = placedTool("node-1", {
+        mode: "full",
+        strictInlineEval: true,
+        sessionFullAccessConsent,
+      });
+      const execution = tool.execute("placed-inline", { command: "python3 -c 'print(1)'" });
+      if (prompts) {
+        await expect(execution).rejects.toThrow(/exec denied/);
+        expect(buildExecSpec).not.toHaveBeenCalled();
+      } else {
+        expectCompleted(await execution, "ok");
+        expect(buildExecSpec).toHaveBeenCalledOnce();
+      }
+      expect(calls.filter((method) => method === requestApproval)).toHaveLength(prompts);
+      expect(node.runs).toEqual([]);
+    },
+  );
+
   it("runs a placed command with no session exec policy like host=node", async () => {
     const node = nodeFixture();
     const calls = mockApproval("deny", { "node.invoke": (params: unknown) => node.handle(params) });

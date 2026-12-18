@@ -525,14 +525,17 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           trustedSafeBinDirs,
         });
 
+        // Recorded Full access consent clears the Gateway's strict inline-eval
+        // floor on both device routes; the device's own policy still applies.
+        const nodeStrictInlineEval =
+          defaults?.sessionFullAccessConsent && security === "full" && ask === "off"
+            ? false
+            : defaults?.strictInlineEval;
         if (host === "node") {
           return finish(
             await executeNodeHostCommand({
               ...hostApprovalParams(),
-              strictInlineEval:
-                defaults?.sessionFullAccessConsent && security === "full" && ask === "off"
-                  ? false
-                  : defaults?.strictInlineEval,
+              strictInlineEval: nodeStrictInlineEval,
               pty: params.pty,
               workdir,
               executionContext,
@@ -612,6 +615,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
         if (placed && placementNodeId && sandbox) {
           const reviewed = await reviewPlacedNodeCommand({
             ...hostApprovalParams(),
+            strictInlineEval: nodeStrictInlineEval,
             workdir: containerWorkdir,
             executionContext,
             boundNode: placementNodeId,
