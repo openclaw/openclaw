@@ -22,12 +22,19 @@ export function isGoogleGemini3ThinkingLevelModel(modelId: string): boolean {
   );
 }
 
+function isGoogleThinkingBudgetModel(modelId: string): boolean {
+  return /(?:^|\/)gemini-[12](?:[-.]|$)/.test(normalizeLowercaseStringOrEmpty(modelId));
+}
+
 export function isGoogleThinkingLevelModel(model: {
   id: string;
   thinkingLevelMap?: Partial<Record<string, string | null>> | null;
 }): boolean {
+  if (isGoogleGemini3ThinkingLevelModel(model.id)) {
+    return true;
+  }
   return (
-    Object.values(model.thinkingLevelMap ?? {}).some((level) => typeof level === "string") ||
-    isGoogleGemini3ThinkingLevelModel(model.id)
+    !isGoogleThinkingBudgetModel(model.id) &&
+    Object.values(model.thinkingLevelMap ?? {}).some((level) => typeof level === "string")
   );
 }

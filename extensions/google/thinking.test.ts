@@ -145,6 +145,15 @@ describe("Google transport thinking config", () => {
       options: { reasoning: "adaptive" },
       expected: { includeThoughts: true, thinkingBudget: -1 },
     },
+    ...[
+      { reasoning: "low", expected: { includeThoughts: true, thinkingBudget: 2048 } },
+      { reasoning: "adaptive", expected: { includeThoughts: true, thinkingBudget: -1 } },
+    ].map(({ reasoning, expected }) => ({
+      name: `configured Gemini 2.5 level map keeps the ${reasoning} budget`,
+      model: { id: "gemini-2.5-flash", thinkingLevelMap: { low: "low" } },
+      options: { reasoning },
+      expected,
+    })),
     {
       name: "Gemini 3 Pro normalizes the explicit minimum level",
       model: { id: "gemini-3.1-pro-preview" },

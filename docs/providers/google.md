@@ -142,6 +142,7 @@ Gemini Carbon and Gemini Helium. Existing model ids such as
 `google/gemini-4-carbon` do not change.
 
 <a id="gemini-4-argon"></a>
+<a id="gemini-4-carbon"></a>
 
 ### Gemini Carbon
 
