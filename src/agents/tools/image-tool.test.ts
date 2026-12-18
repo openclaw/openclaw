@@ -883,6 +883,16 @@ describe("image tool implicit imageModel config", () => {
       baseUrl: "https://model.example",
     },
     {
+      name: "provider timeout after a model URL",
+      models: [
+        { provider: "ollama", model: visionModel, baseUrl: "https://model.example" },
+        providerEntry,
+      ],
+      imageUrl: undefined,
+      timeoutMs: 90_000,
+      baseUrl: "https://model.example",
+    },
+    {
       name: "provider URL after a model timeout",
       models: [modelEntry, providerEntry],
       imageUrl: undefined,

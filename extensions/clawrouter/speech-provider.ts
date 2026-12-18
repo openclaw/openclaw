@@ -9,6 +9,7 @@ import {
   DEFAULT_GRADIUM_VOICE_ID,
   OPENAI_TTS_MODELS,
   OPENAI_TTS_VOICES,
+  resolveGradiumSpeechPlaybackFormat,
 } from "openclaw/plugin-sdk/speech-provider";
 import {
   asOptionalRecord,
@@ -246,10 +247,10 @@ export function buildClawRouterSpeechProvider(
     const responseFormat = telephony
       ? "pcm"
       : (config.responseFormat ??
-        (req.target === "voice-note"
-          ? "opus"
-          : gradium
-            ? "wav"
+        (gradium
+          ? resolveGradiumSpeechPlaybackFormat(req.target)
+          : req.target === "voice-note"
+            ? "opus"
             : CLAWROUTER_OPENAI_SPEECH_DEFAULTS.outputFormat));
     const body = gradium
       ? buildGradiumSpeechRequestBody({

@@ -188,17 +188,16 @@ async function drainStoredChatOutbox(
       const key = chatOutboxConversationKey(host, outbox, entry);
       return key !== undefined && blockedRoutes.has(key);
     };
-    const freshActiveRunItem = outbox.queue.find(
+    const priorityItem = outbox.queue.find(
       (entry) =>
         !skippedItemIds.has(entry.id) &&
         !isRouteBlocked(entry) &&
         lane.freshAdmissions.has(entry.id) &&
-        (entry.queueMode ||
-          (!entry.intent && lane.pendingOptions.get(entry.id)?.allowActiveRunSend)),
+        (entry.queueMode === "steer" || entry.queueMode === "interrupt"),
     );
     const parked = parkedChatQueueRows(host, scope);
     const storedItem =
-      freshActiveRunItem ??
+      priorityItem ??
       outbox.queue.find(
         (entry) =>
           !skippedItemIds.has(entry.id) &&

@@ -10,6 +10,7 @@ import {
   detachActiveEmbeddedRun,
 } from "../agents/embedded-agent-runner/runs.js";
 import { createEmbeddedRunHandle } from "../agents/embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   getCurrentSubagentRunOwner,
   subagentRuns,
@@ -174,8 +175,7 @@ it("narrow collector Stop joins owned raw effects without interrupting or waitin
     incarnation: sessionId,
   });
   const priorTarget = captureSessionTarget({ ...target, incarnation: "prior-incarnation" });
-  const validationEntered = createDeferred();
-  const validationFinish = createDeferred();
+  const validationGate = createEnteredGate();
   const interrupted = createDeferred();
   const rawFinish = createDeferred();
   const priorInterrupted = vi.fn();
@@ -183,13 +183,10 @@ it("narrow collector Stop joins owned raw effects without interrupting or waitin
   const prior = beginSessionEffect({
     target: priorTarget,
     onInterrupt: priorInterrupted,
-    assertAllowed: async () => {
-      validationEntered.resolve();
-      await validationFinish.promise;
-    },
+    assertAllowed: validationGate.wait,
     revalidateAllowed: () => {},
   });
-  await validationEntered.promise;
+  await validationGate.entered;
   const foreign = await beginSessionEffect({
     target: captureSessionTarget({ ...target, storeScope: loaded.storePath + ".foreign" }),
     assertAllowed: () => {},
@@ -245,7 +242,7 @@ it("narrow collector Stop joins owned raw effects without interrupting or waitin
     });
   } finally {
     rawFinish.resolve();
-    validationFinish.resolve();
+    validationGate.release();
     const priorEffect = await prior.catch(() => undefined);
     priorEffect?.release();
     detachActiveEmbeddedRun(sessionId, foreignNative, target.sessionKey);

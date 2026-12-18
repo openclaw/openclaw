@@ -569,6 +569,9 @@ describe("ci workflow guards", () => {
   it("limits observation uploads to the sampled current-target CI cohort", () => {
     const job = ci.jobs["checks-node-core-test-nondist-shard"];
     const upload = requiredWorkflowStep(job.steps, "Upload adaptive CI observations");
+    expect(upload.with.name).toBe(
+      "ci-test-observations-${{ github.run_id }}-${{ github.run_attempt }}-job-${{ job.check_run_id }}",
+    );
     const run = requiredWorkflowStep(job.steps, "Run Node test shard");
     for (const [eventName, repository, frozen, runId, expected] of [
       ["schedule", "openclaw/openclaw", "false", 101, true],
@@ -6542,7 +6545,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
     { timeout: 55_000 },
     async ({ task, eventName }, { signal }) => {
       const base = "c".repeat(40);
-      const baseRef = "refs/remotes/origin/ci-ratchet-base";
+      const baseRef = "refs/remotes/origin/ci-check-base";
       const jobName = task === "bundled-protocol" ? "checks-fast-core" : "check-shard";
       const job = readCiWorkflow().jobs[jobName];
       const needsBase =
@@ -6585,7 +6588,7 @@ printf '%s\n' "\${CURL_SUCCESS_IP:-203.0.113.7}"
       expect(report.code, report.output).toBe(0);
       expect(report.fetches).toHaveLength(2);
       const sourceFetch = report.fetches.find(({ cwd }) => cwd === report.workspace);
-      expect(sourceFetch?.args.includes(`+${base}:refs/remotes/origin/ci-ratchet-base`)).toBe(
+      expect(sourceFetch?.args.includes(`+${base}:refs/remotes/origin/ci-check-base`)).toBe(
         needsBase,
       );
       const consumers = report.commands.filter(({ tool }) => tool === "node" || tool === "pnpm");

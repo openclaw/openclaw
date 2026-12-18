@@ -22,7 +22,7 @@ const identities = (files) => {
 const sameInventory = (actual, expected) =>
   assert.deepEqual(identities(actual), identities(expected), "Mismatched file inventory");
 
-export function evaluateAdaptiveCapture(capture) {
+function readCapture(capture) {
   assert(capture?.version === 1 && capture.source, "Missing observation export");
   const observations = decodeTestObservations(capture.observations);
   const context = observationContext(observations.context);
@@ -108,6 +108,98 @@ export function evaluateAdaptiveCapture(capture) {
       );
     }
   }
+  return {
+    context,
+    invocation,
+    files,
+    graph,
+    ranking,
+    decision,
+    graphInputs: snapshot?.graphInputs,
+  };
+}
+
+function compareGraphs(current, baseline) {
+  const runtimeFields = ["runtime", "runtimeVersion", "platform", "arch", "dependencyRoot"];
+  const contextMatches = Object.fromEntries(
+    Object.keys(current.context).map((key) => [
+      key,
+      current.context[key] === baseline.context[key],
+    ]),
+  );
+  const runtimeMatches = Object.fromEntries(
+    runtimeFields.map((key) => [key, current.invocation[key] === baseline.invocation[key]]),
+  );
+  const profiles = [baseline.graphInputs, current.graphInputs];
+  const validProfiles = profiles.every(
+    (profile) =>
+      profile?.version === 1 &&
+      profile.profile === "unit-fast" &&
+      typeof profile.configDigest === "string" &&
+      typeof profile.environmentDigest === "string" &&
+      /^[a-f0-9]{64}$/u.test(profile.configDigest) &&
+      /^[a-f0-9]{64}$/u.test(profile.environmentDigest),
+  );
+  const sameScope = contextMatches.repository && Object.values(runtimeMatches).every(Boolean);
+  const previous = new Map(
+    (sameScope ? baseline.files : []).map((file) => [observationFileId(file), file]),
+  );
+  const graphs = { compared: 0, unchanged: 0, changed: 0, unavailable: 0, agreement: null };
+  let shared = 0;
+  const known = (file) =>
+    file.complete === true &&
+    Array.isArray(file.dependencies) &&
+    file.dependencies.every(isObservationDependencyPath);
+  for (const file of current.files) {
+    const before = previous.get(observationFileId(file));
+    if (!before) {
+      continue;
+    }
+    shared++;
+    if (!known(before) || !known(file)) {
+      graphs.unavailable++;
+      continue;
+    }
+    graphs.compared++;
+    const left = new Set(before.dependencies);
+    const right = new Set(file.dependencies);
+    if (
+      left.size === right.size &&
+      before.dependencies.every((dependency) => right.has(dependency))
+    ) {
+      graphs.unchanged++;
+    } else {
+      graphs.changed++;
+    }
+  }
+  graphs.agreement = graphs.compared ? graphs.unchanged / graphs.compared : null;
+  return {
+    baseline: {
+      context: baseline.context,
+      runtime: Object.fromEntries(runtimeFields.map((key) => [key, baseline.invocation[key]])),
+    },
+    matches: {
+      context: contextMatches,
+      runtime: runtimeMatches,
+      graphInputs: validProfiles
+        ? profiles[0].configDigest === profiles[1].configDigest &&
+          profiles[0].environmentDigest === profiles[1].environmentDigest
+        : null,
+    },
+    files: {
+      baseline: baseline.files.length,
+      current: current.files.length,
+      shared,
+      baselineOnly: baseline.files.length - shared,
+      currentOnly: current.files.length - shared,
+    },
+    graphs,
+  };
+}
+
+export function evaluateAdaptiveCapture(capture, baselineCapture) {
+  const current = readCapture(capture);
+  const { context, invocation, files, graph, ranking, decision } = current;
   const selected = new Set(graph?.candidateFiles.map(observationFileId));
   const scores = new Map(ranking?.rows.map((row) => [observationFileId(row), row.score]));
   const outcomes = { passed: 0, failed: 0, unknown: 0 };
@@ -175,11 +267,17 @@ export function evaluateAdaptiveCapture(capture) {
     scoreBuckets: [...buckets.values()].toSorted((a, b) => (a.score ?? -1) - (b.score ?? -1)),
     failures,
     observedCompleteFileMs,
+    ...(baselineCapture === undefined
+      ? {}
+      : { graphComparison: compareGraphs(current, readCapture(baselineCapture)) }),
     limitations: [
       "Source, prior and artifact provenance require independent verification.",
       "Raw failures are not causal regression labels.",
       "Summed file durations are not wall time, CPU time or counterfactual savings.",
       "This report performs no inference and changes no test execution.",
+      ...(baselineCapture === undefined
+        ? []
+        : ["Matching inputs or observed graph agreement do not establish safe test omission."]),
     ],
   };
 }

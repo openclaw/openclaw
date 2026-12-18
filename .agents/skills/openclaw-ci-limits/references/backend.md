@@ -8,10 +8,10 @@ with the GitHub-hosted plan and assigns only eligible Node jobs within the Boat
 start budget. Explicit Boat qualification uses the hybrid logical plan. A logical
 Blacksmith label alone does not identify the actual VM.
 
-Ordinary CI can allocate Boat runners only on a same-repository first attempt
-when both the source author and the starter are on the rollout list. Other runs
-use GitHub-hosted runners in Boat mode. Boat's separate public-user allowlist
-does not let a bot-authored or bot-started run allocate Boat runners.
+Ordinary Boat admission requires a first-attempt canonical push or
+same-repository PR; contributor and starter names do not control eligibility.
+Keep Boat's installation scope, public-CI policy, and GitHub runner access aligned
+with the [runner routing guide](../../../../docs/ci/runners.md#boat-build-qualification).
 Fork PRs use GitHub-hosted runners on every attempt, even when repository
 variables are unavailable. Preserve their coverage.
 The Blacksmith measurements in this skill apply when a job actually selects Blacksmith.

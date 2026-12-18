@@ -12,7 +12,6 @@ import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropi
 import { resolveOpenAICompletionsCompat } from "../../packages/ai/src/transports/openai-completions-compat.js";
 import { convertResponsesMessages } from "../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import type { Context, Model, ToolResultMessage } from "../../packages/ai/src/types.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { setEmbeddedMode } from "../infra/embedded-mode.js";
 import {
   EmbeddedPluginApprovalBroker,
@@ -35,6 +34,7 @@ import {
   resetCodeModeTestState,
   resultDetails,
 } from "./code-mode.test-support.js";
+import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import { Agent, type AgentToolResult } from "./runtime/index.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
 import { toolSearchTestModel } from "./tool-search-loop.test-support.js";
@@ -217,7 +217,7 @@ it("gates dispatched computer calls on the target approval and delivers each fra
       { hookName: "before_tool_call", handler: hook as (...args: unknown[]) => unknown },
     ]),
   );
-  const requested = createDeferred<PluginApprovalRequest>();
+  const requested = createTestCheckpoint<PluginApprovalRequest>();
   const broker = new EmbeddedPluginApprovalBroker((event) => {
     if (event.event === "plugin.approval.requested") {
       requested.resolve(event.payload);
@@ -297,8 +297,7 @@ it("gates dispatched computer calls on the target approval and delivers each fra
     agent.prompt("Observe the desktop twice, then click its current frame."),
   );
   try {
-    const approval = await awaitGateBeforeSettlement(
-      requested.promise,
+    const approval = await requested.waitBefore(
       execution,
       "The dispatched computer call must wait for its target approval.",
     );
