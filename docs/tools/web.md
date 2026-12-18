@@ -309,7 +309,10 @@ Denying `web_search` in [tool policy](/gateway/sandbox-vs-tool-policy-vs-elevate
 every request for that agent, on local and Gateway runs and on retries. Hosted
 search runs on OpenAI's servers, so sandbox network settings such as
 `network: "none"` do not turn it off: they limit what commands in the sandbox
-can reach, not what the provider does.
+can reach, not what the provider does. The hosted tool can increase input-token
+usage on requests that carry it. In one measurement on `gpt-6.2-sol` it added
+about 4.4k input tokens per request; other models and cache states can differ.
+Denying `web_search` on agents that don't need it avoids that overhead.
 
 Managed provider failures name the provider and give an actionable diagnostic
 without upstream response bodies. Authentication failures show the HTTP status.

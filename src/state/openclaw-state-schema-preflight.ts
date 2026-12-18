@@ -38,6 +38,7 @@ export type StateSchemaInspectionInput = {
   requireStartupMigrationReadiness?: boolean;
   verifyCurrentSchemaShape?: boolean;
   scope?: "state";
+  inspectInPlace?: true;
   preserveSourceArtifacts?: boolean;
   purpose: AgentDeletionJournalPurpose;
 };

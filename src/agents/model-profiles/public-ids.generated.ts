@@ -64,6 +64,7 @@ export const BUILT_IN_MODEL_PROFILE_IDS = [
   "openclaw/qwen-token-plan-qwen-3-8-flash",
   "openclaw/meta-muse-spark-1-3",
   "openclaw/meta-muse-spark-standard",
+  "openclaw/meta-embedded-spark-standard",
   "openclaw/meta-muse-wonder-1-0",
   "openclaw/openrouter-deepseek-v4",
   "openclaw/deepseek-v4-flash",

@@ -93,6 +93,60 @@ function useCapturingProvider(
   return requests;
 }
 
+it("requires a unique saved or requested name even without a configured primary", async () => {
+  const requests = useCapturingProvider({ models: ["shared"] });
+  providers.push(rejectingProvider("other", { models: ["shared"] }));
+  for (const params of [
+    { cfg: videoConfig("shared") },
+    {
+      cfg: videoConfig({ primary: "shared", fallbacks: ["video-plugin/other"] }),
+      autoProviderFallback: false,
+    },
+    {
+      cfg: videoConfig({ primary: "video-plugin/other", fallbacks: ["shared"] }),
+      autoProviderFallback: false,
+    },
+    { cfg: videoConfig("shared"), autoProviderFallback: true },
+    { cfg: {}, modelOverride: "shared" },
+    { cfg: {}, modelOverride: "shared", autoProviderFallback: false },
+    { cfg: {}, modelOverride: "shared", autoProviderFallback: true },
+  ]) {
+    await expect(runGenerateVideo(params)).rejects.toThrow("video-plugin/shared or other/shared");
+  }
+  expect(requests).toEqual([]);
+  await runGenerateVideo({ cfg: videoConfig("video-plugin/shared") });
+  expect(requests).toHaveLength(1);
+});
+
+it("rejects unlisted saved names before trying a paid fallback", async () => {
+  const requests = useCapturingProvider({
+    defaultModel: "alt",
+    isConfiguredAsync: async () => true,
+  });
+  for (const video of [
+    { primary: "missing", fallbacks: ["video-plugin/alt"] },
+    { primary: "video-plugin/alt", fallbacks: ["missing"] },
+    { primary: "missing" },
+  ]) {
+    await expect(
+      runGenerateVideo({ cfg: videoConfig(video), autoProviderFallback: true }),
+    ).rejects.toThrow("Unknown configured model: missing");
+  }
+  expect(requests).toEqual([]);
+});
+
+it("does not append another credentialed provider to a saved model", async () => {
+  const requests = useCapturingProvider({
+    defaultModel: "alt",
+    isConfiguredAsync: async () => true,
+  });
+  providers.push(rejectingProvider("other"));
+  await expect(runGenerateVideo({ cfg: videoConfig("other/primary") })).rejects.toThrow(
+    "should not be called",
+  );
+  expect(requests).toEqual([]);
+});
+
 it("reports an ignored size when the model accepts the requested ratio directly", async () => {
   const requests = useCapturingProvider({
     capabilities: { generate: { supportsAspectRatio: true, aspectRatios: ["16:9", "9:16"] } },

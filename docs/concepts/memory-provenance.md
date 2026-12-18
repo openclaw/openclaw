@@ -154,6 +154,9 @@ or hook source.
   separate lifecycle operation and ordinarily retains a deleted-transcript
   archive. Do not treat either command as proof that all conversation copies
   have been erased.
+- **Reminders.** Forgetting a session does not change stored automations.
+  A reminder can contain excerpts copied from the chat. Review enabled and
+  disabled reminders in **Automations** and edit or delete them separately.
 - **Untracked older memories.** No origin row means no lineage-based deletion.
   Historical backfill does not retroactively supply
   lineage for candidates or rewrite backups whose origins were lost in older
