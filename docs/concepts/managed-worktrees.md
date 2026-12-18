@@ -1084,11 +1084,11 @@ or 8 MiB of apparent file bytes. An individual larger file occupies its own batc
 file sizes do not measure physical space reclaimed from shared extents. Between
 batches, the existing host pressure probe checks sustained I/O stalls and current
 or recent slow btrfs commits. On Linux, a current or newly observed commit taking
-at least 500 ms yields the pass even when PSI is low. Deletion also checks the retired
-root's btrfs metadata reservation counter: it pauses at 40 GiB and resumes below
-20 GiB, allowing delayed-reference work to drain even when commits remain fast.
-Missing or inaccessible counters leave ordinary pacing in place. A Linux pass
-that reaches its 30-second time budget rejoins the back of the deletion queue.
+at least 500 ms yields the pass even when PSI is low. Deletion pauses at 40 GiB of
+Btrfs metadata reservations. From 20 GiB it also pauses when reservations reach
+the unused metadata allocation on the retired volume, if measurable. It resumes
+below 20 GiB. A Linux pass that reaches its 30-second budget rejoins the back
+of the deletion queue.
 If a recursive pass sees I/O pressure, a newly retired checkout waits 30 seconds
 outside the deletion queue before retrying. A checkout found by a sweep defers
 recursive deletion until the next sweep. A resumed pass in the same deletion attempt
