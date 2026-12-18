@@ -3585,7 +3585,7 @@ gateway_service_refresh_plan() {
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
-    gateway_service_status_json "$claw" | "$status_runtime" -e '
+    { if [[ $# -gt 1 ]]; then printf '%s\n' "$2"; else gateway_service_status_json "$claw"; fi; } | "$status_runtime" -e '
 function unloadedLaunchAgentPlan(service, enabled, disabled) {
   try {
     const label = JSON.stringify(require("node:path").basename(service.command.sourcePath, ".plist"));
@@ -3658,8 +3658,69 @@ report_unknown_gateway_startup_setting() {
     ui_info "To check the startup setting, run launchctl print-disabled \"gui/\$(id -u)\""
 }
 
+npm_gateway_release_state() {
+    "$1" update status --json | node -e '
+const status = JSON.parse(require("node:fs").readFileSync(0, "utf8")).releaseStatus;
+const expected = JSON.parse(process.argv[1]);
+const trial = status?.trial;
+if (trial && !["committed", "rolled-back"].includes(trial.phase)) {
+  if (trial.phase !== "pending" || trial.buildId !== expected.buildId || trial.version !== expected.version) process.exit(1);
+  console.log("pending");
+} else {
+  console.log(status?.selectedRelease?.build === expected.buildId &&
+    status.selectedRelease.version === expected.version ? "current" : "unprepared");
+}
+' "$2"
+}
+
+refresh_npm_gateway_release() {
+    local claw="$1" mode="$2" port="$3" package_root expected preparation
+    package_root="$(npm root -g)/openclaw"
+    expected="$(node -e '
+const build = require(process.argv[1] + "/dist/build-info.json").buildId;
+const version = require(process.argv[1] + "/package.json").version;
+if (typeof build !== "string" || !build.trim() || build.length > 96) process.exit(1);
+if (typeof version !== "string" || !version.trim()) process.exit(1);
+process.stdout.write(JSON.stringify({buildId: build.trim(), version: version.trim()}));
+' "$package_root")" || return 1
+    if ! preparation="$(npm_gateway_release_state "$claw" "$expected")"; then
+        ui_error "Could not verify the installed release for the next Gateway start. The Gateway was left unchanged."
+        ui_info "Run: $(openclaw_command_for_user "$claw") update status"
+        return 1
+    fi
+    if [[ "$preparation" == current ]]; then
+        verify_mode=current
+        return 0
+    fi
+    if ! "$claw" gateway install --stage-only --update-executor check </dev/null | node -e '
+try { process.exit(JSON.parse(require("node:fs").readFileSync(0, "utf8")).residentPackageStaging === true ? 0 : 1); }
+catch { process.exit(1); }
+'; then
+        ui_error "This OpenClaw version cannot prepare the installed package without starting the Gateway."
+        ui_info "The service was left unchanged. Run: $(openclaw_command_for_user "$claw") update"
+        return 1
+    fi
+    local -a args=(gateway install --force --stage-only)
+    [[ -z "$port" ]] || args+=(--port "$port")
+    run_quiet_step "Preparing the next Gateway release" "$claw" "${args[@]}" || return 1
+    if ! preparation="$(npm_gateway_release_state "$claw" "$expected")" || [[ "$preparation" == unprepared ]]; then
+        ui_error "Could not verify the installed release for the next Gateway start."
+        ui_info "Run: $(openclaw_command_for_user "$claw") update status"
+        return 1
+    fi
+    NPM_GATEWAY_RELEASE="$expected"
+    VERIFY_INSTALL=1
+    if [[ "$mode" == stage ]]; then
+        verify_mode=stopped
+        ui_info "The Gateway will use the installed release the next time it starts."
+    else
+        run_quiet_step "Applying the installed Gateway release" "$claw" gateway restart --preserve-definition || return 1
+        verify_mode=verify
+    fi
+}
+
 refresh_gateway_service_if_loaded() {
-    local claw="${OPENCLAW_BIN:-}" refresh_output
+    local claw="${OPENCLAW_BIN:-}" refresh_output status
     if [[ -z "$claw" ]]; then
         claw="$(resolve_openclaw_bin || true)"
     fi
@@ -3669,7 +3730,19 @@ refresh_gateway_service_if_loaded() {
 
     local mode port
     local -a install_args=(gateway install --force "$@")
-    read -r mode port < <(gateway_service_refresh_plan "$claw") || mode=unknown
+    status="$(gateway_service_status_json "$claw")"
+    read -r mode port < <(gateway_service_refresh_plan "$claw" "$status") || mode=unknown
+    if [[ "${OS:-}" == linux && "${INSTALL_METHOD:-}" == npm && "$INSTALL_RUNTIME" == node &&
+          ( "$mode" == stage || "$mode" == restart ) ]] &&
+        printf '%s\n' "$status" | node -e '
+const service = JSON.parse(require("node:fs").readFileSync(0, "utf8")).service;
+process.exit(service?.targetRole !== "diagnostic-only" &&
+  service?.command?.programArguments?.some(arg => arg.endsWith("/git-install/openclaw-launcher.mjs")) ? 0 : 1);
+'; then
+        refresh_npm_gateway_release "$claw" "$mode" "$port" || return $?
+        [[ "$verify_mode" == current ]] || return 0
+        verify_mode=""
+    fi
     case "$mode" in
         stage)
             can_refresh_stopped_gateway "$claw" || return 0
@@ -3838,7 +3911,7 @@ verify_installation() {
 
     if [[ "$verify_gateway" != "true" ]]; then
         ui_info "Setup not complete; skipping gateway service check"
-    elif [[ -n "$expected_release" && "$mode" != disabled ]] || {
+    elif [[ -n "$expected_release" && "$mode" != disabled && "$mode" != stopped ]] || {
         if [[ -z "$mode" ]]; then
             read -r mode scope unit < <(gateway_service_refresh_plan "$claw") || mode=unknown
         fi
@@ -4883,14 +4956,16 @@ main() {
         config_present=true
     elif has_openclaw_config; then
         config_present=true
-        refresh_gateway_service_if_loaded
+        refresh_gateway_service_if_loaded || return $?
     fi
 
     if [[ "$is_upgrade" == "true" || "$config_present" == "true" || "$VERIFY_INSTALL" == "1" ]]; then
         defer_success=true
     fi
 
-    if [[ "$verify_mode" != stopped && "$config_present" == "true" && "$is_upgrade" == "true" ]]; then
+    if [[ "$verify_mode" == verify ]]; then
+        should_open_dashboard=true
+    elif [[ "$verify_mode" != stopped && "$config_present" == "true" && "$is_upgrade" == "true" ]]; then
         if has_controlling_tty || [[ "$NO_ONBOARD" == "1" || "$NO_PROMPT" == "1" ]]; then
             local claw="${OPENCLAW_BIN:-}"
             if [[ -z "$claw" ]]; then
@@ -4936,7 +5011,7 @@ main() {
         ui_info "Config already present; skipping onboarding"
     fi
 
-    if [[ "$config_present" == "true" && "$verify_mode" != stopped ]]; then
+    if [[ "$config_present" == "true" && "$verify_mode" != stopped && "$verify_mode" != verify ]]; then
         local claw="${OPENCLAW_BIN:-}"
         if [[ -z "$claw" ]]; then
             claw="$(resolve_installed_openclaw_bin || true)"
@@ -4997,11 +5072,17 @@ finish_install() {
         shell_setup_needed=true
     fi
 
-    local installed_version=""
+    local installed_version="" staged_version=""
     installed_version="$(resolve_openclaw_version)"
+    if [[ "${verify_mode:-}" == stopped && -n "$NPM_GATEWAY_RELEASE" ]]; then
+        staged_version="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).version)' "$NPM_GATEWAY_RELEASE")"
+        installed_version="$staged_version"
+    fi
     echo ""
     if [[ "$shell_setup_needed" == "true" ]]; then
         ui_warn "Installed; one shell setup step remains${installed_version:+ (${installed_version})}"
+    elif [[ -n "$staged_version" ]]; then
+        ui_success "OpenClaw ${staged_version} is prepared for the next Gateway start."
     elif [[ -n "$installed_version" ]]; then
         ui_celebrate "🦞 OpenClaw installed successfully (${installed_version})!"
     else
@@ -5010,6 +5091,8 @@ finish_install() {
     if [[ "$shell_setup_needed" == "true" ]]; then
         echo "  A piped installer cannot change its parent shell environment."
         warn_shell_path_missing_dir "$shell_bin" "$shell_bin_label"
+    elif [[ -n "$staged_version" ]]; then
+        ui_info "The Gateway is still stopped."
     elif [[ "$is_upgrade" == "true" ]]; then
         ui_info "Upgrade complete"
     else

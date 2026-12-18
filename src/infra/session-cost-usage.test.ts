@@ -213,6 +213,17 @@ it.each([
   const summary = expectDefined(await readSummary({ sessionFile }), "summary");
   expect(summary.totalTokens).toBe(2_000);
   expect(promptCacheHitRate(summary)).toBe(expected);
+  const series = expectDefined(
+    await loadSessionUsageTimeSeries({ agentId: "main", sessionFile, maxPoints: 1 }),
+    "sampled fallback series",
+  );
+  expect(series.points).toHaveLength(1);
+  for (const row of [series.points[0], summary.utcQuarterHourTokenUsage?.[0]]) {
+    const usage = expectDefined(row, "fallback detail");
+    expect(usage.cacheUnmeasuredInput).toBe(cacheRead === undefined ? 1_000 : 0);
+    expect(promptCacheHitRate(usage)).toBe(expected);
+    expect(usage.totalTokens).toBe(2_000);
+  }
 });
 
 it("tracks input whose cache use the provider did not report", async () => {
@@ -264,6 +275,13 @@ it("excludes just the unmeasured share of a combined CLI prompt from cache rates
     ),
   ]);
   const summary = expectDefined(await readSummary({ sessionFile }), "session summary");
+  const series = expectDefined(
+    await loadSessionUsageTimeSeries({ agentId: "main", sessionFile }),
+    "unsampled CLI series",
+  );
+  const point = expectDefined(series.points[0], "CLI point");
+  expect(point).toMatchObject({ cacheUnmeasuredInput: 100, totalTokens: 204, cost: 0.02 });
+  expect(promptCacheHitRate(point)).toBe(0.9);
   for (const totals of [summary, (await readCachedAggregate(range)).totals]) {
     expect(totals).toMatchObject({ cacheUnmeasuredInput: 100, totalTokens: 204, totalCost: 0.02 });
     expect(promptCacheHitRate(totals)).toBe(0.9);
@@ -849,11 +867,12 @@ it("aggregates exact UTC quarter-hour usage across midnight", async () => {
     "cacheWrite",
     "totalTokens",
     "totalCost",
+    "cacheUnmeasuredInput",
   ] as const;
   const expected = [
-    ["2026-03-15", 26, 6, 9, 6, 6, 35, expect.closeTo(0.035, 6)],
-    ["2026-03-15", 95, 2, 3, 0, 0, 9, expect.closeTo(0.009, 6)],
-    ["2026-03-16", 0, 4, 5, 0, 0, 11, 0.011],
+    ["2026-03-15", 26, 6, 9, 6, 6, 35, expect.closeTo(0.035, 6), 0],
+    ["2026-03-15", 95, 2, 3, 0, 0, 9, expect.closeTo(0.009, 6), 2],
+    ["2026-03-16", 0, 4, 5, 0, 0, 11, 0.011, 4],
   ];
   expect(summary?.utcQuarterHourTokenUsage).toEqual(
     expected.map((values) =>
@@ -892,6 +911,7 @@ it("preserves sampled fields, stable ties, and cumulative values with fractional
       output: weight * 2,
       cacheRead: weight * 3,
       cacheWrite: weight * 4,
+      cacheUnmeasuredInput: 0,
       totalTokens: weight * 11,
       cost: expect.closeTo(weight * 0.001, 12),
       cumulativeTokens: cumulativeWeight * 11,
