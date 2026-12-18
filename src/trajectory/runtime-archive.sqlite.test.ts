@@ -170,8 +170,16 @@ it("resumes archive registration after the per-pass limit", async () => {
     registeredThrough: 16_385,
     more: false,
   });
+  using files = vi.spyOn(logs, "trajectoryLogFiles");
   const page = await listTrajectoryArchiveRuns({ ...options, after: 16_384 });
   expect(page.runs.map((run) => run.runId)).toEqual(["16384"]);
+  expect(files).toHaveBeenCalled();
+  files.mockClear();
+  expect(await listTrajectoryArchiveRuns({ ...options, after: page.registeredThrough })).toEqual({
+    ...page,
+    runs: [],
+  });
+  expect(files).not.toHaveBeenCalled();
 });
 
 it("resumes bounded SQLite keyset backfill, breaks ties by session, and re-registers reopened runs ahead of the cursor", async () => {
@@ -579,4 +587,11 @@ it("registers and acknowledges through the Gateway's admitted worker at the conf
     expect.objectContaining({ acknowledgedThrough: 1 }),
   ]);
   await expect(readTrajectoryArchiveRun({ ...options, cursor: 1 })).resolves.toBeNull();
+  using files = vi.spyOn(logs, "trajectoryLogFiles");
+  expect(await listTrajectoryArchiveRuns(options)).toMatchObject({
+    acknowledgedThrough: 1,
+    registeredThrough: 1,
+    runs: [],
+  });
+  expect(files).not.toHaveBeenCalled();
 });
