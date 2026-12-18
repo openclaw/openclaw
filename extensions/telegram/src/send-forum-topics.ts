@@ -90,9 +90,10 @@ async function recordTopicRename(
     dmThreadId: isGroup ? undefined : id,
     botHasTopicsEnabled: true,
   };
-  // A bound session can serve other conversations. A Telegram rename may
-  // refresh the native topic session only, without creating or touching a binding.
-  if (isGroup ? bindingMode.kind !== "none" : !hasTelegramDmThreadSession(target)) {
+  const nativeTopic = isGroup
+    ? bindingMode.kind === "none" && route.lastRoutePolicy === "session"
+    : hasTelegramDmThreadSession(target);
+  if (!nativeTopic) {
     return;
   }
   const sessionKey = resolveTelegramTargetSession(target);

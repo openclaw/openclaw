@@ -269,9 +269,9 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
   </Accordion>
 
   <Accordion title="DM topic auto-naming">
-    For private chats with topics enabled, OpenClaw can name a topic from the first eligible message that isn't a command. `channels.telegram.autoTopicLabel` defaults to `true` and applies only to private chats.
+    In private chats, `channels.telegram.autoTopicLabel` defaults to `true`. OpenClaw names topics from the first eligible non-command message.
 
-    In a group, choose the name when you create the topic or use `openclaw message thread edit` to rename it. After Telegram confirms a rename, OpenClaw refreshes the existing topic session. It leaves separately bound sessions alone.
+    Name group topics at creation or with `openclaw message thread edit`. Confirmed renames update existing topic sessions. Shared and separately bound sessions stay unchanged.
 
     OpenClaw preserves explicit session labels and titles you or the bot chose. When Telegram marks a title as automatic, OpenClaw can replace it after your first message and retry if naming fails.
 

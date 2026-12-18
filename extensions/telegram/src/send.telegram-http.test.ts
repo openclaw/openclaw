@@ -717,13 +717,36 @@ describe("Telegram physical send acceptance over HTTP", () => {
     expect(requests).toEqual([{ method: "getChat", fields: { chat_id: "@platformbound" } }]);
   });
 
-  it.each(["renamed", "already named", "bound", "missing"] as const)(
+  it.each([
+    ["renamed", undefined, undefined],
+    ["already named", undefined, undefined],
+    ["bound", undefined, undefined],
+    ["missing", undefined, undefined],
+    ["shared", "main", undefined],
+    ["binding shares", "per-group", "main"],
+    ["binding isolates", "main", "per-group"],
+  ] as const)(
     "refreshes only the existing native session after a forum edit (%s)",
-    async (mode) => {
+    async (mode, groupScope, override) => {
       await withTopicStore(async () => {
         const storePath = resolveStorePath(undefined, { agentId: "main" });
-        const scope = { storePath, sessionKey: "agent:main:telegram:group:-1001:topic:77" };
+        const shared = (override ?? groupScope) === "main";
+        const scope = {
+          storePath,
+          sessionKey: shared ? "agent:main:home" : "agent:main:telegram:group:-1001:topic:77",
+        };
         const accountId = "default";
+        const settings = {
+          ...cfg,
+          session: groupScope ? { mainKey: "home", groupScope } : undefined,
+          bindings: override
+            ? [{
+                agentId: "main",
+                match: { channel: "telegram", accountId, peer: { kind: "group" as const, id: "-1001:topic:77" } },
+                session: { groupScope: override },
+              }]
+            : [],
+        };
         const before =
           mode === "missing"
             ? undefined
@@ -732,10 +755,10 @@ describe("Telegram physical send acceptance over HTTP", () => {
                 ctx: {
                   Provider: "telegram",
                   ChatType: "group",
-                  From: "telegram:group:-1001:topic:77",
-                  To: "telegram:-1001",
+                  From: shared ? "telegram:group:-1002:topic:12" : "telegram:group:-1001:topic:77",
+                  To: shared ? "telegram:-1002" : "telegram:-1001",
                   AccountId: accountId,
-                  MessageThreadId: 77,
+                  MessageThreadId: shared ? 12 : 77,
                   TopicName: "Budget",
                   GroupSubject: "Engineering",
                 },
@@ -767,7 +790,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
         }
         try {
           const result = await renameForumTopicTelegram("-1001", 77, "Invoices", {
-            cfg,
+            cfg: settings,
             accountId,
             api: bot.api,
           });
@@ -777,11 +800,11 @@ describe("Telegram physical send acceptance over HTTP", () => {
             await getTopicMetadata(
               "-1001",
               77,
-              resolveTelegramTopicNameCacheScope({ cfg, accountId }),
+              resolveTelegramTopicNameCacheScope({ cfg: settings, accountId }),
             ),
           ).toMatchObject({ name: "Invoices" });
           const updated = await getSessionEntryAsync(scope);
-          if (mode === "missing" || mode === "bound") {
+          if (shared || mode === "missing" || mode === "bound") {
             expect(updated).toEqual(before);
             return;
           }
