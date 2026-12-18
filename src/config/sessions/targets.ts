@@ -7,7 +7,11 @@ import {
   resolveDefaultAgentId,
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import {
+  isValidAgentId,
+  normalizeAgentId,
+  normalizeAgentIdStrict,
+} from "../../routing/session-key.js";
 import {
   includesOpenClawAgentDatabasePath,
   isSameOpenClawAgentDatabasePath,
@@ -390,33 +394,23 @@ export function resolveConfiguredAgentDatabaseCandidatePaths(
   ];
 }
 
-export function listConfiguredAgentDatabaseClaimants(
-  targets: readonly { agentId: string; path: string }[],
-  pathname: string,
-): string[] {
-  return [
-    ...new Set(
-      targets
-        .filter(
-          (target) =>
-            path.resolve(target.path) === pathname ||
-            includesOpenClawAgentDatabasePath([target.path], pathname),
-        )
-        .map((target) => target.agentId),
-    ),
-  ];
-}
-
 export function selectConfiguredAgentDatabaseOwner(
   targets: readonly { agentId: string; path: string }[],
   pathname: string,
   registeredAgentId: string | undefined,
 ): string | undefined {
-  const owners = listConfiguredAgentDatabaseClaimants(targets, pathname);
-  if (owners.length > 0) {
-    return owners.length === 1 ? owners[0] : undefined;
+  const owners = new Set(
+    targets
+      .filter((target) => includesOpenClawAgentDatabasePath([target.path], pathname))
+      .map((target) => target.agentId),
+  );
+  if (owners.size > 0) {
+    return owners.size === 1 ? [...owners][0] : undefined;
   }
-  return registeredAgentId && !targets.some((target) => target.agentId === registeredAgentId)
+  return registeredAgentId &&
+    isValidAgentId(registeredAgentId) &&
+    normalizeAgentId(registeredAgentId) === registeredAgentId &&
+    !targets.some((target) => target.agentId === registeredAgentId)
     ? registeredAgentId
     : undefined;
 }

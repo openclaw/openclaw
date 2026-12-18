@@ -29,7 +29,6 @@ import {
   createAgentDatabaseHeldRefusal as heldRefusal,
   createAgentDatabaseInspectionRefusal as inspectionRefusal,
   evaluateAgentDatabaseAdmissions,
-  isAgentDatabaseCorruptionLatched,
   preparePendingAgentDatabase as preparePending,
   readAgentDatabaseAdmissionRefusal as readRefusal,
   recordAgentDatabaseAdmissions as recordAdmissions,
@@ -525,7 +524,7 @@ function malformDatabase(pathname: string) {
   fs.closeSync(fd);
 }
 
-it("names the configured owner of a corrupt restart candidate only once its store is opened", async () => {
+it("names the configured owner of a corrupt restart candidate", async () => {
   const env = makeEnv();
   const agentDir = path.join(env.OPENCLAW_STATE_DIR, "agents", "archive", "agent");
   const config: OpenClawConfig = {
@@ -543,7 +542,6 @@ it("names the configured owner of a corrupt restart candidate only once its stor
   await expect(
     assertDatabasesReady({ env, config, operation: "gateway-restart" }),
   ).resolves.toBeUndefined();
-  expect(readRefusal("main", { env })).toBeUndefined();
   expect(readRefusal("archive", { env })).toBeUndefined();
   expect(() => openAgentDb({ agentId: "main", env, path: mainPath })).toThrow(
     "openclaw doctor --session-sqlite recover --session-sqlite-agent main",
@@ -571,38 +569,8 @@ it("isolates a corrupt restart candidate whose configured path carries no agent 
   await expect(
     assertDatabasesReady({ env, config, operation: "gateway-restart" }),
   ).resolves.toBeUndefined();
-  expect(readRefusal("beta", { env })).toBeUndefined();
-});
-
-it("keeps the serving owner's latch when a restart candidate reattributes corruption", async () => {
-  const env = makeEnv();
-  openAgentDb({ agentId: "main", env });
-  closeDatabases();
-  const agentDir = path.join(env.OPENCLAW_STATE_DIR, "agents", "archive", "agent");
-  const storePath = path.join(agentDir, "openclaw-agent.sqlite");
-  fs.mkdirSync(agentDir, { recursive: true });
-  mutateDatabase(storePath, "CREATE TABLE rows (v)");
-  malformDatabase(storePath);
-  let failure: unknown;
-  try {
-    mutateDatabase(storePath, "SELECT * FROM rows");
-  } catch (error) {
-    failure = error;
-  }
-  expect(classifyAgentDatabaseFailure("archive", storePath, failure, { env })).toMatchObject({
-    refusal: { agentId: "archive" },
-  });
-  const config: OpenClawConfig = {
-    agents: {
-      entries: { main: {}, beta: { agentDir } },
-      defaults: { systemAgent: { agentId: "main" } },
-    },
-  };
-  await expect(
-    assertDatabasesReady({ env, config, operation: "gateway-restart" }),
-  ).resolves.toBeUndefined();
-  expect(readRefusal("archive", { env })).toMatchObject({ paths: [storePath] });
-  expect(readRefusal("beta", { env })).toBeUndefined();
+  expect(readRefusal("main", { env })).toBeUndefined();
+  expect(readRefusal("beta", { env })).toMatchObject({ paths: [betaPath] });
 });
 
 it("keeps a latched corruption refusal with its owner when another agent opens the store", () => {
@@ -626,7 +594,7 @@ it("keeps a latched corruption refusal with its owner when another agent opens t
   expect(readRefusal("beta", { env })).toMatchObject({ paths: [storePath] });
 });
 
-it("isolates a corrupt database shared by two configured agents and names both", async () => {
+it("skips a corrupt database that two configured agents share", async () => {
   const env = makeEnv();
   const betaDefault = path.join(env.OPENCLAW_STATE_DIR, "agents", "beta", "agent");
   const config: OpenClawConfig = {
@@ -656,7 +624,7 @@ it("isolates a corrupt database shared by two configured agents and names both",
   expect(readRefusal("main", { env })).toBeUndefined();
   expect(readRefusal("beta", { env })).toBeUndefined();
   expect(() => openAgentDb({ agentId: "main", env, path: sharedPath })).toThrow(
-    "configured agents beta, main all select it",
+    "no single configured agent uses it",
   );
 });
 
@@ -729,7 +697,6 @@ it.each([false, true])(
     await expect(
       assertDatabasesReady({ env, config, operation: "gateway-restart" }),
     ).resolves.toBeUndefined();
-    expect(isAgentDatabaseCorruptionLatched(obsolete)).toBe(false);
     await withStartupAdmission(
       async () => {
         await expect(

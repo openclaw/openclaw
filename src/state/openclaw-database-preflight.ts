@@ -4,7 +4,6 @@ import type { DatabaseSync } from "node:sqlite";
 import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import {
   listConfiguredSessionStoreAgentIds,
-  listConfiguredAgentDatabaseClaimants,
   resolveConfiguredAgentDatabaseTargets,
   selectConfiguredAgentDatabaseOwner,
   resolveConfiguredAgentDatabaseCandidatePaths,
@@ -130,7 +129,6 @@ export async function assertOpenClawDatabasesReady(
       ...(options.operation === "gateway-startup" || options.operation === "gateway-restart"
         ? { skipCorruptAgentStores: true }
         : {}),
-      ...(options.operation === "gateway-restart" ? { publishCorruptAgentRefusals: false } : {}),
       ...(options.operation === "doctor"
         ? {
             configuredAgentDatabaseTargets: options.configuredAgentDatabaseTargets,
@@ -481,40 +479,29 @@ export async function preflightOpenClawDatabaseSchemas(
     return false;
   });
   const skipCorrupt = options.skipCorruptAgentStores === true;
-  const configuredOwners =
-    skipCorrupt && admissionConfig
-      ? resolveConfiguredAgentDatabaseTargets(admissionConfig, {
-          env: options.env,
-          registeredDatabases,
-        })
-      : undefined;
   const recordInspectionFailure = (
     row: { agentId?: string; path: string },
     inspection: OpenClawDatabaseSchemaPreflight,
     error: unknown,
   ): boolean => {
-    const owner = configuredOwners
-      ? selectConfiguredAgentDatabaseOwner(
-          configuredOwners,
-          nodePath.resolve(row.path),
-          row.agentId,
-        )
-      : row.agentId;
-    if (skipCorrupt && !owner && configuredOwners && isSqliteCorruptionError(error)) {
-      skipUnownedAgentDatabaseCorruption(
-        row.path,
-        options.publishCorruptAgentRefusals === false ? undefined : error,
-        options.env,
-        listConfiguredAgentDatabaseClaimants(configuredOwners, nodePath.resolve(row.path)),
-      );
+    const owner =
+      skipCorrupt && admissionConfig
+        ? selectConfiguredAgentDatabaseOwner(
+            resolveConfiguredAgentDatabaseTargets(admissionConfig, {
+              env: options.env,
+              registeredDatabases,
+            }),
+            nodePath.resolve(row.path),
+            row.agentId,
+          )
+        : row.agentId;
+    if (skipCorrupt && !owner && admissionConfig && isSqliteCorruptionError(error)) {
+      skipUnownedAgentDatabaseCorruption(row.path, error, options.env);
       return true;
     }
     const refused =
       owner && skipCorrupt
-        ? classifyAgentDatabaseFailure(owner, row.path, error, {
-            env: options.env,
-            publish: options.publishCorruptAgentRefusals,
-          })
+        ? classifyAgentDatabaseFailure(owner, row.path, error, { env: options.env })
         : error;
     if (
       skipCorrupt &&

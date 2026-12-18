@@ -37,29 +37,26 @@ export function describeUnreadableStateDatabase(
   };
 }
 
-export function formatStartupStateDatabaseCorruption(path: string, reason: string): string {
-  return `OpenClaw cannot start: ${describeStateDatabaseCorruption(path, reason)}`;
+export function formatStartupStateDatabaseCorruption(
+  path: string,
+  reason: string,
+  refusal = "OpenClaw cannot start",
+): string {
+  return `${refusal}: shared state database ${path} is corrupt: ${reason}. Stop OpenClaw processes and preserve the database together with any -wal and -shm files. If only its indexes are damaged, ${formatCliCommand("openclaw doctor --fix")} rebuilds them. Otherwise restore a verified backup: ${formatCliCommand("openclaw backup restore <archive> --target <fresh-directory>")} stages it so you can move the database into place. The database was left unchanged.`;
 }
 
 export async function withUpdateStateCorruptionContext<T>(
   path: string,
   read: () => Promise<T>,
 ): Promise<T> {
-  try {
-    return await read();
-  } catch (error) {
-    if (!isSqliteCorruptionError(error)) {
-      throw error;
-    }
-    throw new Error(
-      `Update refused: ${describeStateDatabaseCorruption(path, formatErrorMessage(error))}`,
-      { cause: error },
-    );
-  }
-}
-
-function describeStateDatabaseCorruption(path: string, reason: string): string {
-  return `shared state database ${path} is corrupt: ${reason}. Stop OpenClaw processes and preserve the database together with any -wal and -shm files. If only its indexes are damaged, ${formatCliCommand("openclaw doctor --fix")} rebuilds them. Otherwise restore a verified backup: ${formatCliCommand("openclaw backup restore <archive> --target <fresh-directory>")} stages it so you can move the database into place. The database was left unchanged.`;
+  return await read().catch((error: unknown) => {
+    throw isSqliteCorruptionError(error)
+      ? new Error(
+          formatStartupStateDatabaseCorruption(path, formatErrorMessage(error), "Update refused"),
+          { cause: error },
+        )
+      : error;
+  });
 }
 
 export class DoctorUnreadableStateDatabaseError extends Error {

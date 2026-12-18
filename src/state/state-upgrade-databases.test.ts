@@ -10,7 +10,6 @@ import * as nodeSqlite from "../infra/node-sqlite.js";
 import { readMainDatabasePosixLocks } from "../infra/sqlite-posix-locks.test-support.js";
 import * as sqliteSource from "../infra/sqlite-snapshot-source.js";
 import {
-  classifyAgentDatabaseFailure,
   isAgentDatabaseCorruptionRefusal,
   listAgentDatabaseAdmissionRefusals,
   readAgentDatabaseCorruption,
@@ -252,26 +251,6 @@ it("skips a corrupt legacy main auth source at Gateway start beside a fresh agen
   expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([
     expect.objectContaining({ agentId: "main" }),
   ]);
-});
-
-it("does not refuse a moved main for its corrupt legacy auth source at Gateway start", async () => {
-  const root = dirs.make("state-boundary-legacy-main-moved-");
-  const { state, main, stores } = openCurrentStores(root, "CREATE TABLE rig (v)");
-  state.db
-    .prepare("INSERT INTO config_machine_state VALUES ('auth.sharedStore', ?, 1)")
-    .run(JSON.stringify({ location: "legacy-main" }));
-  stores.forEach((db) => db.close());
-  fs.writeFileSync(main.file, Buffer.alloc(4096, "X"));
-  vi.stubEnv("OPENCLAW_STATE_DIR", root);
-  const env = { OPENCLAW_STATE_DIR: root };
-  const custom = path.join(dirs.make("state-boundary-legacy-main-moved-custom-"), "agents");
-  const config = {
-    session: { store: path.join(custom, "{agentId}", "sessions", "sessions.json") },
-    agents: { entries: { main: { agentDir: path.join(custom, "main", "agent") }, pending: {} } },
-  };
-  const { targets } = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
-  expect(targets.map((target) => target.path)).not.toContain(main.file);
-  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
 });
 
 it("inventories live stores in place during the update check while a writer commits", async () => {
@@ -718,32 +697,5 @@ it("does not let a corrupt old default store refuse an agent that moved", async 
   };
   const { targets } = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
   expect(targets.map((target) => target.path)).toContain(current);
-  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
-});
-
-it("withdraws a refusal latched for an agent that has since moved away from the store", async () => {
-  const root = dirs.make("state-boundary-latched-moved-");
-  const env = { OPENCLAW_STATE_DIR: root };
-  const stale = seedAgentStore(
-    path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite"),
-    true,
-  );
-  let failure: unknown;
-  try {
-    using db = new DatabaseSync(stale);
-    db.prepare("SELECT count(*) FROM rows").get();
-  } catch (error) {
-    failure = error;
-  }
-  classifyAgentDatabaseFailure("main", stale, failure, { env });
-  expect(listAgentDatabaseAdmissionRefusals({ env })).toMatchObject([{ agentId: "main" }]);
-  const custom = path.join(dirs.make("state-boundary-latched-moved-custom-"), "agents");
-  const agentDir = path.join(custom, "main", "agent");
-  seedAgentStore(path.join(agentDir, "openclaw-agent.sqlite"));
-  const config = {
-    session: { store: path.join(custom, "{agentId}", "sessions", "sessions.json") },
-    agents: { entries: { main: { agentDir } } },
-  };
-  await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
   expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([]);
 });

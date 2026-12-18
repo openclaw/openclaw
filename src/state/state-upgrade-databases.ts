@@ -15,7 +15,6 @@ import { listUnreferencedJsonlFiles } from "../commands/doctor-session-sqlite-di
 import { createConfigRuntimeEnv } from "../config/config-env-vars.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
 import {
-  listConfiguredAgentDatabaseClaimants,
   resolveConfiguredAgentDatabaseTargets,
   selectConfiguredAgentDatabaseOwner,
   resolveConfiguredSessionStoreTargets,
@@ -75,7 +74,7 @@ import { inspectPostgresUpgrade, preflightPostgresUpgrade } from "../snapshot/da
 import {
   AgentDatabaseAdmissionError,
   classifyAgentDatabaseFailure,
-  readAgentDatabaseCorruption,
+  isAgentDatabaseCorruptionLatched,
   skipUnownedAgentDatabaseCorruption,
 } from "./agent-database-admission.js";
 import { readRetainedAgentDeletionIds } from "./agent-deletion-journal.snapshot.worker.js";
@@ -147,31 +146,12 @@ export async function discoverDatabases(
   let stateAppVersion: string | undefined;
   let retainedAgentIds = new Set<string>();
   let registeredAgents: Array<{ agentId: string; path: string }> = [];
-  let configuredAgents: Array<{ agentId: string; path: string }> = [];
-  const ownerOf = (pathname: string, agentId: string) =>
-    selectConfiguredAgentDatabaseOwner(configuredAgents, pathname, agentId);
   const add = async (kind: DatabaseTarget["kind"], inputPath: string, agentId?: string) => {
     const pathname = path.resolve(inputPath);
-    if (targets.some((target) => target.path === pathname)) {
-      return;
-    }
-    if (skipCorruptAgentStores && agentId && readAgentDatabaseCorruption(pathname)) {
-      const refused = classifyAgentDatabaseFailure(
-        ownerOf(pathname, agentId),
-        pathname,
-        undefined,
-        {
-          env,
-        },
-      );
-      if (!(refused instanceof AgentDatabaseAdmissionError)) {
-        skipUnownedAgentDatabaseCorruption(
-          pathname,
-          undefined,
-          env,
-          listConfiguredAgentDatabaseClaimants(configuredAgents, pathname),
-        );
-      }
+    if (
+      targets.some((target) => target.path === pathname) ||
+      (skipCorruptAgentStores && agentId && isAgentDatabaseCorruptionLatched(pathname))
+    ) {
       return;
     }
     const stat = fs.statSync(pathname, { throwIfNoEntry: false });
@@ -227,34 +207,38 @@ export async function discoverDatabases(
       }
     } catch (error) {
       if (agentId && isSqliteCorruptionError(error)) {
-        const refused = classifyAgentDatabaseFailure(ownerOf(pathname, agentId), pathname, error, {
-          env,
-          publish: skipCorruptAgentStores,
-        });
-        const owned = refused instanceof AgentDatabaseAdmissionError;
+        const owner = selectConfiguredAgentDatabaseOwner(
+          resolveConfiguredAgentDatabaseTargets(config, {
+            env,
+            registeredDatabases: registeredAgents,
+          }),
+          pathname,
+          agentId,
+        );
         if (skipCorruptAgentStores) {
-          if (!owned) {
-            skipUnownedAgentDatabaseCorruption(
-              pathname,
-              error,
-              env,
-              listConfiguredAgentDatabaseClaimants(configuredAgents, pathname),
-            );
+          if (owner) {
+            classifyAgentDatabaseFailure(owner, pathname, error, { env });
+          } else {
+            skipUnownedAgentDatabaseCorruption(pathname, error, env);
           }
           return;
         }
         throw Object.assign(
           new Error(
-            `Cannot inspect database ${pathname}. ${owned ? formatAgentDatabaseCorruptionRepairHint(refused.refusal.agentId, error) : "Run openclaw doctor with the current version before retrying the update."}`,
+            `Cannot inspect database ${pathname}. ${owner ? formatAgentDatabaseCorruptionRepairHint(owner, error) : "Run openclaw doctor with the current version before retrying the update."}`,
             { cause: error },
           ),
           { sourcePath: pathname },
         );
       }
-      if (
-        isSqliteNotADatabaseError(error) ||
-        (kind === "state" && isSqliteCorruptionError(error))
-      ) {
+      if (skipCorruptAgentStores && agentId) {
+        const refused = classifyAgentDatabaseFailure(agentId, pathname, error, { env });
+        if (refused instanceof AgentDatabaseAdmissionError) {
+          return;
+        }
+        throw refused;
+      }
+      if (isSqliteNotADatabaseError(error) || isSqliteCorruptionError(error)) {
         throw new Error(
           `Cannot inspect database ${pathname}. Run openclaw doctor with the current version before retrying the update.`,
           { cause: error },
@@ -283,10 +267,6 @@ export async function discoverDatabases(
     targets.push({ kind, agentId, path: pathname, version, minReader, engine: anchor.engine });
   };
   await add("state", path.join(stateDir, "state", "openclaw.sqlite"));
-  configuredAgents = resolveConfiguredAgentDatabaseTargets(config, {
-    env,
-    registeredDatabases: registeredAgents,
-  });
   let agents: string[] = [];
   try {
     agents = fs.readdirSync(path.join(stateDir, "agents"));
@@ -301,6 +281,10 @@ export async function discoverDatabases(
       agentId,
     );
   }
+  const configuredAgents = resolveConfiguredAgentDatabaseTargets(config, {
+    env,
+    registeredDatabases: registeredAgents,
+  });
   for (const target of [...registeredAgents, ...configuredAgents]) {
     if (!retainedAgentIds.has(target.agentId)) {
       await add("agent", target.path, target.agentId);
@@ -424,25 +408,11 @@ export async function hasLegacyStateSources(
         }
         const source = inspectSharedAuthLegacySourceFile(sourcePath);
         if (source.status === "present" && source.size > 0) {
-          const owner =
-            skipCorruptAgentStores &&
-            selectConfiguredAgentDatabaseOwner(
-              resolveConfiguredAgentDatabaseTargets(config, {
-                env,
-                registeredDatabases: registeredAgents,
-              }),
-              path.resolve(sourcePath),
-              ownerId ?? "main",
-            );
           const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
             artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
-            ...(owner && { agentId: owner }),
+            ...(skipCorruptAgentStores && { agentId: ownerId ?? "main" }),
           }).catch((error: unknown) => {
             if (skipCorruptAgentStores && error instanceof AgentDatabaseAdmissionError) {
-              return { store: null, state: null };
-            }
-            if (skipCorruptAgentStores && !owner && isSqliteCorruptionError(error)) {
-              skipUnownedAgentDatabaseCorruption(sourcePath, error, env);
               return { store: null, state: null };
             }
             throw error;
