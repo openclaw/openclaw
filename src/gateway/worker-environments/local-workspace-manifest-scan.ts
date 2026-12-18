@@ -120,7 +120,7 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
   if (!row || row.revision !== input.revision) {
     throw new Error("Local workspace binding changed");
   }
-  const snapshot =
+  const snapshot: { row: typeof row; sourcePathsZstd?: Uint8Array } =
     needsSourcePaths && row.source_paths_digest
       ? { row, sourcePathsZstd: readLocalWorkspaceSourcePathsZstd(db, row.source_paths_digest) }
       : { row };
