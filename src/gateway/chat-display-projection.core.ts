@@ -52,7 +52,6 @@ import {
   createSubagentCoordinationHistoryProjection,
   filterVisibleProjectedHistoryMessages,
   mergeTtsSupplementMessages,
-  projectedHistoryTurnBoundary,
   projectForwardedMessages,
   projectPluginSteeringMessage,
   toProjectedMessages,
@@ -66,7 +65,7 @@ import {
   shouldDropAssistantHistoryMessage,
 } from "./chat-display-projection.sanitize.js";
 import { stripEnvelopeFromMessages } from "./chat-sanitize.js";
-import { markSilentTurnActivity } from "./chat-turn-visibility.js";
+import { markSilentTurnActivity, type ChatTurnVisibility } from "./chat-turn-visibility.js";
 import type {
   CurrentUserProfileDisplay,
   CurrentUserProfileDisplayResolver,
@@ -89,7 +88,7 @@ export type ChatDisplayProjectionOptions = {
   activity?: false;
   resolveCurrentUserProfileDisplay?: CurrentUserProfileDisplayResolver;
   stripEnvelope?: boolean;
-  precedingMessage?: unknown;
+  earlierTurns?: ChatTurnVisibility;
   turnBoundaryPending?: PendingTurnBoundary;
   assistantErrorPending?: boolean;
   subagentCoordination?: SubagentCoordinationDisplayResolver;
@@ -648,7 +647,7 @@ export function projectChatDisplayMessagesWithState(
   options?.subagentCoordination?.assertCurrent?.();
   const recovery = createChatHistoryRecoveryProjection(options);
   const catalogDisplay = messages.flatMap(projectPreservedCatalogMessageForDisplay);
-  recovery.append(markSilentTurnActivity(catalogDisplay, options?.precedingMessage));
+  recovery.append(markSilentTurnActivity(catalogDisplay, options?.earlierTurns));
   const recoveredErrors = recovery.result();
   const activity =
     options?.activity === false
@@ -711,9 +710,7 @@ export function projectRecoveredChatMessages(
         : sanitizedMessages,
       options?.resolveCronJobName,
     ),
-    options?.precedingMessage === undefined
-      ? options?.turnBoundaryPending
-      : projectedHistoryTurnBoundary(options.precedingMessage),
+    options?.turnBoundaryPending,
   );
   const displayMessages = sanitizeChatHistoryMessages(
     mapChatDisplayMessages(

@@ -176,18 +176,23 @@ export function isSilentChatTurnEnd(message: unknown): boolean {
   );
 }
 
-export function markSilentTurnActivity(messages: unknown[], precedingMessage: unknown): unknown[] {
+export function markSilentTurnActivity(
+  messages: unknown[],
+  earlier?: ChatTurnVisibility,
+): unknown[] {
   if (messages.length < 2 || !messages.some(isSilentChatTurnEnd)) {
     return messages;
   }
   const turns = new ChatTurnVisibility();
-  turns.observeRun(precedingMessage);
   for (const message of messages) {
     turns.observeRun(message);
   }
-  return mapChatDisplayMessages(messages, (message) =>
-    turns.outcome(chatTurnRunId(message)) === "silent" && isChatTurnActivity(message)
+  return mapChatDisplayMessages(messages, (message) => {
+    const runId = chatTurnRunId(message);
+    return turns.outcome(runId) === "silent" &&
+      earlier?.outcome(runId) !== "visible" &&
+      isChatTurnActivity(message)
       ? attachOpenClawTranscriptMeta(message, { silentTurnActivity: true })
-      : message,
-  );
+      : message;
+  });
 }

@@ -351,6 +351,7 @@ export async function filterSessionMessageHistoryVisibility(
     recovery.append([result.message]);
     const context = await readChatHistoryRecoveryContext({
       assistantErrorPending: true,
+      hasNewer: true,
       messages: [result.message],
       createRecovery: () => recovery,
       readers: recoveryReaders,
@@ -359,7 +360,7 @@ export async function filterSessionMessageHistoryVisibility(
       maxBytes: MAX_PAYLOAD_BYTES,
       sessionStartedAt: visibility.sessionStartedAt,
     });
-    const projected = projectChatDisplayMessagesWithState([result.message, ...context], {
+    const projected = projectChatDisplayMessagesWithState([result.message, ...context.newer], {
       maxChars: MAX_PAYLOAD_BYTES,
       subagentCoordination: readers.subagentCoordination,
       resolveCronJobName: () => undefined,

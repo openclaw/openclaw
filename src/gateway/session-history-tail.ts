@@ -17,6 +17,7 @@ import {
 } from "./chat-display-projection.core.js";
 import {
   dropPreSessionStartAnnouncePairs,
+  projectedHistoryTurnBoundary,
   createPreSessionStartAnnouncePairFilter,
 } from "./chat-display-projection.history.js";
 import { chatTurnRunId, ChatTurnVisibility, isChatTurnActivity } from "./chat-turn-visibility.js";
@@ -196,7 +197,8 @@ export async function readChatHistoryAnchorPage(
   };
 }
 
-async function readNewerChatHistoryMessages(params: {
+async function readAdjacentChatHistoryMessages(params: {
+  direction: "older" | "newer";
   anchorId: string;
   limit: number;
   readScope: SessionTranscriptReadScope;
@@ -208,7 +210,7 @@ async function readNewerChatHistoryMessages(params: {
   const page = await readChatHistoryAnchorPage(params.readers, params.readScope, {
     messageId: params.anchorId,
     maxMessages: params.limit + 1,
-    direction: "newer",
+    direction: params.direction,
     expectedReadWindow: params.expectedReadWindow,
     allowResetArchiveFallback: true,
     readOnly: params.readOnly,
@@ -228,7 +230,9 @@ async function readNewerChatHistoryMessages(params: {
       "window-changed",
     );
   }
-  return page.messages.slice(anchorIndex + 1, anchorIndex + 1 + params.limit);
+  return params.direction === "older"
+    ? page.messages.slice(Math.max(0, anchorIndex - params.limit), anchorIndex).reverse()
+    : page.messages.slice(anchorIndex + 1, anchorIndex + 1 + params.limit);
 }
 
 function isNewHistoryTurn(message: unknown): boolean {
@@ -236,9 +240,12 @@ function isNewHistoryTurn(message: unknown): boolean {
   return Boolean(row && isChatHistoryRecoveryUserBoundary(row) && !isSteeredTurnInput(row));
 }
 
+type ChatHistoryRecoveryContext = { newer: unknown[]; earlier?: ChatTurnVisibility };
+
 export async function readChatHistoryRecoveryContext(params: {
   messages: unknown[];
   assistantErrorPending: boolean;
+  hasNewer: boolean;
   createRecovery: (messages: unknown[]) => {
     append: (messages: unknown[]) => void;
     readonly pending: boolean;
@@ -250,77 +257,87 @@ export async function readChatHistoryRecoveryContext(params: {
   maxBytes: number;
   readOnly?: boolean;
   sessionStartedAt?: number;
-}): Promise<unknown[]> {
+}): Promise<ChatHistoryRecoveryContext> {
+  const context: ChatHistoryRecoveryContext = { newer: [] };
   const turns = new ChatTurnVisibility();
-  const activityRuns = new Set<string>();
-  for (let index = params.messages.length - 1; index >= 0; index--) {
-    const message = params.messages[index];
+  const firstRuns = new Set<string>();
+  const lastRuns = new Set<string>();
+  let firstTurn = (readChatHistoryMessageSeq(params.messages[0]) ?? 1) > 1;
+  for (const message of params.messages) {
     if (isNewHistoryTurn(message)) {
-      break;
+      firstTurn = false;
+      lastRuns.clear();
+      continue;
     }
     const runId = chatTurnRunId(message);
     if (runId && isChatTurnActivity(message)) {
-      activityRuns.add(runId);
+      if (firstTurn) {
+        firstRuns.add(runId);
+      }
+      lastRuns.add(runId);
     } else {
       turns.observe(runId, message);
     }
   }
-  const runs = [...activityRuns];
-  const allVisible = () => runs.every((runId) => turns.outcome(runId) === "visible");
-  if (!params.assistantErrorPending && allVisible()) {
-    return [];
-  }
-  const context: unknown[] = [];
-  const filterAnnounces = createPreSessionStartAnnouncePairFilter(params.sessionStartedAt);
-  let recovery: ReturnType<typeof params.createRecovery> | undefined;
-  let anchorId = readChatHistoryMessageId(params.messages.at(-1));
   let scannedBytes = 0;
   let scannedMessages = 0;
-  while (anchorId && scannedMessages < SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES) {
-    const chunkSize = Math.min(
-      SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES,
-      SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES - scannedMessages,
-    );
-    const newer = await readNewerChatHistoryMessages({
-      anchorId,
-      limit: chunkSize,
-      readScope: params.readScope,
-      readers: params.readers,
-      displaySource: params.displaySource,
-      expectedReadWindow: params.expectedReadWindow,
-      readOnly: params.readOnly,
-    });
-    if (newer.length === 0) {
-      break;
+  const filterAnnounces = createPreSessionStartAnnouncePairFilter(params.sessionStartedAt);
+  let recovery: ReturnType<typeof params.createRecovery> | undefined;
+  for (const direction of ["newer", "older"] as const) {
+    const forward = direction === "newer";
+    if (forward && !params.hasNewer) {
+      continue;
     }
-    const previousContextLength = context.length;
-    let boundaryReached = false;
-    for (const message of newer) {
-      scannedMessages++;
-      scannedBytes += Buffer.byteLength(JSON.stringify(message), "utf8");
-      if (scannedBytes > params.maxBytes) {
-        return context;
-      }
-      anchorId = readChatHistoryMessageId(message);
-      if (filterAnnounces([message]).length === 0) {
-        continue;
-      }
-      context.push(message);
-      if (runs.length) {
-        turns.observeRun(message);
-      }
-      if (isNewHistoryTurn(message)) {
-        boundaryReached = true;
+    const runs = forward
+      ? [...lastRuns]
+      : [...firstRuns].filter((id) => turns.outcome(id) === "silent");
+    let anchorId = readChatHistoryMessageId(params.messages.at(forward ? -1 : 0));
+    while (
+      anchorId &&
+      scannedMessages < SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES &&
+      ((forward && (recovery?.pending ?? params.assistantErrorPending)) ||
+        runs.some((id) => turns.outcome(id) !== "visible"))
+    ) {
+      const page = await readAdjacentChatHistoryMessages({
+        ...params,
+        direction,
+        anchorId,
+        limit: Math.min(
+          SILENT_CHAT_HISTORY_TAIL_SCAN_CHUNK_MESSAGES,
+          SILENT_CHAT_HISTORY_TAIL_SCAN_MAX_MESSAGES - scannedMessages,
+        ),
+      });
+      if (!page.length) {
         break;
       }
-    }
-    if (boundaryReached) {
-      break;
-    }
-    recovery ??= params.createRecovery(params.messages);
-    recovery.append(context.slice(previousContextLength));
-    if (!recovery.pending && allVisible()) {
-      break;
+      const start = context.newer.length;
+      for (const message of page) {
+        scannedMessages++;
+        scannedBytes += Buffer.byteLength(JSON.stringify(message), "utf8");
+        if (scannedBytes > params.maxBytes) {
+          return context;
+        }
+        anchorId = readChatHistoryMessageId(message);
+        if (forward) {
+          if (!filterAnnounces([message]).length) {
+            continue;
+          }
+          context.newer.push(message);
+        }
+        if (isNewHistoryTurn(message)) {
+          anchorId = undefined;
+          break;
+        }
+        const runId = chatTurnRunId(message);
+        turns.observe(runId, message);
+        if (!forward && runId && firstRuns.has(runId) && turns.outcome(runId) === "visible") {
+          context.earlier = turns;
+        }
+      }
+      if (forward && params.assistantErrorPending) {
+        recovery ??= params.createRecovery(params.messages);
+        recovery.append(context.newer.slice(start));
+      }
     }
   }
   return context;
@@ -418,7 +435,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     readPage.messages,
     overreadContextMessage,
   );
-  let recoveryContext: unknown[] | undefined = offset === 0 ? [] : undefined;
+  let recoveryContext: ChatHistoryRecoveryContext | undefined;
   const newestPageSeq = readSequence(rawMessages.at(-1));
   const filterWindowMessages = (messages: unknown[], contextMessage: unknown) =>
     sessionStartedAt === undefined
@@ -434,7 +451,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     messages = rawMessages,
     contextMessage = overreadContextMessage,
     resolveProfileDisplay = true,
-    newerContext = recoveryContext ?? [],
+    newerContext = recoveryContext?.newer ?? [],
   ) => {
     const filteredRawMessages = filterWindowMessages(messages, contextMessage);
     const projection = projectChatDisplayMessagesWithState(
@@ -450,7 +467,8 @@ async function readIncrementalChatHistoryTailAttempt(params: {
         ...(resolveProfileDisplay && !params.deferProfileDisplay
           ? { resolveCurrentUserProfileDisplay }
           : {}),
-        precedingMessage: contextMessage,
+        turnBoundaryPending: projectedHistoryTurnBoundary(contextMessage),
+        earlierTurns: recoveryContext?.earlier,
       },
     );
     if (newerContext.length > 0) {
@@ -469,11 +487,17 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   };
   const projectWindow = async () => {
     const result = project();
-    if (recoveryContext !== undefined || newestPageSeq === undefined) {
+    if (
+      recoveryContext !== undefined ||
+      newestPageSeq === undefined ||
+      (offset === 0 &&
+        !result.projected.some((row) => asOptionalRecord(row["__openclaw"])?.silentTurnActivity))
+    ) {
       return result;
     }
     const context = await readChatHistoryRecoveryContext({
       messages: result.filteredRawMessages,
+      hasNewer: offset > 0,
       assistantErrorPending: result.projection.assistantErrorPending,
       createRecovery: (messages) => {
         const recovery = createChatHistoryRecoveryProjection({
@@ -491,7 +515,7 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       readOnly: params.readOnly,
       sessionStartedAt,
     });
-    if (!context.length) {
+    if (!context.newer.length && !context.earlier) {
       return result;
     }
     recoveryContext = context;

@@ -208,13 +208,14 @@ it("distinguishes silent and delivered activity across history pages", async () 
     const { read } = await seedHistory([
       makeMessage("Checking the reader.", { ...run, stopReason: "toolUse" }),
       makeMessage("New reply", { ...replied, provider: "openclaw", model: "delivery-mirror" }),
+      makeMessage("Opening the feed.", { ...replied, stopReason: "toolUse" }),
       makeMessage("Checking another feed.", { ...replied, stopReason: "toolUse" }),
       makeMessage("NO_REPLY", { ...replied, stopReason: "stop" }),
       ...intervening,
       makeMessage("NO_REPLY", { ...run, stopReason: "stop" }),
       makeMessage("New post", { ...other, provider: "openclaw", model: "delivery-mirror" }),
     ]);
-    for (const selector of [{ offset: intervening.length + 4 }, { messageId: "message-0" }]) {
+    for (const selector of [{ offset: intervening.length + 5 }, { messageId: "message-0" }]) {
       const page = await read({ ...selector, limit: 2 });
       expect(page.messages).toMatchObject([
         { __openclaw: { id: "message-0", silentTurnActivity: true } },
@@ -223,8 +224,9 @@ it("distinguishes silent and delivered activity across history pages", async () 
     }
     for (const params of [
       { offset: 2, limit: 2 },
-      { messageId: "message-4", limit: 1 },
+      { messageId: "message-5", limit: 1 },
       { offset: intervening.length + 3, limit: 1 },
+      { messageId: "message-3", limit: 1 },
     ]) {
       const page = await read(params);
       expect(page.messages).toHaveProperty("0.content", "Checking another feed.");
