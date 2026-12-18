@@ -1,7 +1,8 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createModelProviderConfig } from "../test-support/model-provider-config.test-support.js";
 import plugin from "./index.js";
 import { createModel } from "./model.test-support.js";
 import { buildOllamaChatRequest } from "./src/stream.runtime.js";
@@ -115,4 +116,46 @@ it("defaults a bare request to streaming and removes the Ollama prefix", () => {
     messages: [],
     stream: true,
   });
+});
+
+describe("ollama compaction policy", () => {
+  const localRoute = {
+    provider: "ollama",
+    id: "qwen3.5:4b",
+    api: "ollama",
+    baseUrl: localBaseUrl,
+    expected: undefined,
+  } as const;
+  it.each([
+    { ...localRoute, providerBaseUrl: cloudBaseUrl },
+    { ...localRoute, baseUrl: cloudBaseUrl, providerBaseUrl: localBaseUrl, expected: "off" },
+  ] as const)(
+    "prepares compaction thinking for $provider/$id at $baseUrl ($api)",
+    ({ expected, ...route }) => {
+      const provider = registerProvider();
+      const model: ProviderRuntimeModel = {
+        provider: route.provider,
+        api: route.api,
+        baseUrl: route.baseUrl,
+        ...createModel(route.id, route.id, { reasoning: true, contextWindow: 32_768 }),
+        params: { think: true },
+      };
+      const config =
+        "providerBaseUrl" in route
+          ? createModelProviderConfig({
+              [route.provider]: { baseUrl: route.providerBaseUrl, api: route.api, models: [] },
+            })
+          : {};
+      const resolved =
+        provider.normalizeResolvedModel?.({
+          provider: route.provider,
+          modelId: route.id,
+          model,
+          config,
+        }) ?? model;
+      expect(resolved.compactionThinkingDefault).toBe(expected);
+      expect(resolved).toMatchObject(model);
+      expect(model).not.toHaveProperty("compactionThinkingDefault");
+    },
+  );
 });

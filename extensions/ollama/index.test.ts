@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import type { ProviderAuthMethod, ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
+import type { ProviderAuthMethod } from "openclaw/plugin-sdk/plugin-entry";
 import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -115,48 +115,6 @@ function registerOllamaCloudProvider() {
   return registerProviders({}).find((provider) => provider.id === "ollama-cloud");
 }
 
-describe("ollama compaction policy", () => {
-  const localRoute = {
-    provider: "ollama",
-    id: "qwen3.5:4b",
-    api: "ollama",
-    baseUrl: localBaseUrl,
-    expected: undefined,
-  } as const;
-  it.each([
-    { ...localRoute, providerBaseUrl: cloudBaseUrl },
-    { ...localRoute, baseUrl: cloudBaseUrl, providerBaseUrl: localBaseUrl, expected: "off" },
-  ] as const)(
-    "prepares compaction thinking for $provider/$id at $baseUrl ($api)",
-    ({ expected, ...route }) => {
-      const provider = registerProviders({}).find((entry) => entry.id === route.provider);
-      const model: ProviderRuntimeModel = {
-        provider: route.provider,
-        api: route.api,
-        baseUrl: route.baseUrl,
-        ...createModel(route.id, route.id, { reasoning: true, contextWindow: 32_768 }),
-        params: { think: true },
-      };
-      const config =
-        "providerBaseUrl" in route
-          ? createModelProviderConfig({
-              [route.provider]: { baseUrl: route.providerBaseUrl, api: route.api, models: [] },
-            })
-          : {};
-      const resolved =
-        provider.normalizeResolvedModel?.({
-          provider: route.provider,
-          modelId: route.id,
-          model,
-          config,
-        }) ?? model;
-      expect(resolved.compactionThinkingDefault).toBe(expected);
-      expect(resolved).toMatchObject(model);
-      expect(model).not.toHaveProperty("compactionThinkingDefault");
-    },
-  );
-});
-
 function configuredRefs(ref: string) {
   return { agents: { defaults: { models: { [ref]: {} } } } };
 }
@@ -228,6 +186,31 @@ async function augmentCatalog(
 }
 
 describe("ollama plugin", () => {
+  it("uses an exact tag ahead of an earlier latest alias", async () => {
+    const provider = registerProvider();
+    vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+    mockDiscovery([
+      { ...buildOllamaModelDefinition("local:latest"), parameterCount: 70_000_000_000 },
+      { ...buildOllamaModelDefinition("local"), parameterCount: 8_000_000_000 },
+    ]);
+    await expect(provider.prepareDynamicModel?.(dynamicContext("local"))).resolves.toMatchObject({
+      id: "local",
+      parameterCount: 8_000_000_000,
+    });
+    expect(showMock).not.toHaveBeenCalled();
+  });
+
+  it("does not use a latest alias as evidence that the requested ID supports chat", async () => {
+    const provider = registerProvider();
+    vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+    mockDiscovery([
+      { ...buildOllamaModelDefinition("local:latest"), parameterCount: 8_000_000_000 },
+    ]);
+    mockShow(["embedding"]);
+    await expect(provider.prepareDynamicModel?.(dynamicContext("local"))).resolves.toBeUndefined();
+    expect(showMock).toHaveBeenCalledOnce();
+  });
+
   it.each([
     {
       name: "rejects an unreachable Ollama endpoint before destructive reset",
@@ -649,6 +632,7 @@ describe("ollama plugin", () => {
     expect(resolved?.baseUrl).toBe("https://ollama.example.com/v1");
     expect(discoveryMock).toHaveBeenCalledWith("https://ollama.example.com/v1", {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "ollama-live",
     });
   });
@@ -695,10 +679,12 @@ describe("ollama plugin", () => {
     await expect(firstPrepared).resolves.toMatchObject({ id: modelId, name: "First tenant model" });
     expect(discoveryMock).toHaveBeenNthCalledWith(1, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "first-tenant-access",
     });
     expect(discoveryMock).toHaveBeenNthCalledWith(2, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "second-tenant-access",
     });
   });
@@ -723,6 +709,7 @@ describe("ollama plugin", () => {
     expect(resolved?.id).toBe("secretref-dynamic-model");
     expect(discoveryMock).toHaveBeenCalledWith(baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: secretValue,
     });
     expect(showMock).toHaveBeenCalledWith(baseUrl, "secretref-dynamic-model", {
@@ -766,6 +753,7 @@ describe("ollama plugin", () => {
     await expect(provider.prepareDynamicModel?.(context as never)).resolves.toBeUndefined();
     expect(discoveryMock).toHaveBeenNthCalledWith(2, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "rotated-managed-access",
     });
     expect(discoveryMock).toHaveBeenCalledTimes(2);

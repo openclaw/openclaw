@@ -14,7 +14,6 @@ import {
   type ProviderAugmentModelCatalogContext,
   type ProviderCatalogContext,
   type ProviderPlugin,
-  type ProviderRuntimeModel,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isNonSecretApiKeyMarker } from "openclaw/plugin-sdk/provider-auth-markers";
 import { runLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
@@ -34,7 +33,6 @@ import {
 import { createOllamaCloudAuthMethod } from "./src/cloud-auth.js";
 import {
   DEFAULT_OLLAMA_EMBEDDING_MODEL,
-  isHostedOllamaCloud,
   OLLAMA_CLOUD_BASE_URL,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_CLOUD_PROVIDER_ID,
@@ -55,7 +53,11 @@ import {
   type OllamaPluginConfig,
 } from "./src/discovery-shared.js";
 import { ollamaMediaUnderstandingProvider } from "./src/media-understanding-provider.js";
-import { ollamaModelRequestOptions, queryRequestedModel } from "./src/model-request-options.js";
+import { getOllamaLatestDedupeKey } from "./src/model-id.js";
+import {
+  ollamaModelRequestOptions,
+  resolveRequestedDynamicOllamaModel,
+} from "./src/model-request-options.js";
 import {
   createLazyOllamaNodeHostCommands,
   createLazyOllamaNodeInferenceTool,
@@ -67,7 +69,6 @@ import {
   buildOllamaProvider,
   buildDefaultOllamaCloudModelDefinition,
   resolveBundledOllamaCloudModel,
-  capLocalOllamaModelContext,
   capLocalOllamaProviderContext,
   fetchOllamaModels,
   fetchLoadedOllamaModelNames,
@@ -79,7 +80,7 @@ import {
 } from "./src/provider-models.js";
 import {
   buildAppGuidedOllamaModel,
-  createOllamaSetupModelLookup,
+  createOllamaModelLookup,
   findAvailableOllamaModelName,
   selectAppGuidedOllamaCandidates,
 } from "./src/setup-model-selection.js";
@@ -195,7 +196,7 @@ async function discoverAppGuidedOllamaModel(
     return null;
   }
   const configuredModels = connection.existing?.models ?? [];
-  const configuredModel = createOllamaSetupModelLookup(configuredModels, connection.baseUrl);
+  const configuredModel = createOllamaModelLookup(configuredModels, connection.baseUrl);
   const requestedConfiguredModel = requestedModelId ? configuredModel(requestedModelId) : undefined;
   const requestOptions = {
     ...connection.discoveryAccess,
@@ -380,34 +381,6 @@ async function buildOllamaCloudProvider(apiKey?: string): Promise<ModelProviderC
       ),
     ],
   };
-}
-
-async function resolveRequestedDynamicOllamaModel(params: {
-  provider: string;
-  providerConfig: ModelProviderConfig;
-  modelId: string;
-  showApiKey?: string;
-  capContextTokens?: boolean;
-}): Promise<ProviderRuntimeModel | undefined> {
-  const showBaseUrl = readProviderBaseUrl(params.providerConfig) ?? OLLAMA_DEFAULT_BASE_URL;
-  const showInfo = await queryRequestedModel(showBaseUrl, params);
-  if (!hasOllamaModelShowInfo(showInfo)) {
-    return undefined;
-  }
-  const definition = buildOllamaModelDefinition(
-    params.modelId,
-    showInfo.contextWindow,
-    showInfo.capabilities,
-    { ...showInfo, remote: isHostedOllamaCloud(showBaseUrl) },
-  );
-  const model = params.capContextTokens
-    ? capLocalOllamaModelContext(definition, showBaseUrl)
-    : definition;
-  return toDynamicOllamaModel({
-    provider: params.provider,
-    providerConfig: params.providerConfig,
-    model,
-  });
 }
 
 async function augmentConfiguredOllamaCatalogModels(params: {
@@ -857,8 +830,20 @@ export default definePluginEntry({
         } else if (!isLocalOllamaBaseUrl(baseUrl)) {
           discoveryApiKey = readConcreteOllamaApiKey(process.env.OLLAMA_API_KEY);
         }
+        let listed = false;
         const provider = await buildLocalOllamaProvider(baseUrl, {
           quiet: true,
+          // Select before probing and filtering. Otherwise a rejected task
+          // looks unlisted and large catalogs can hide the requested model.
+          selectModel(models) {
+            const id = ctx.modelId;
+            const key = getOllamaLatestDedupeKey(id);
+            const match =
+              models.find((model) => model.name === id) ??
+              models.find((model) => getOllamaLatestDedupeKey(model.name) === key);
+            listed = match !== undefined;
+            return match;
+          },
           ...ollamaModelRequestOptions(providerConfig, discoveryApiKey),
         });
         const dynamicApi = providerConfig?.api ?? provider.api;
@@ -872,8 +857,11 @@ export default definePluginEntry({
           }),
           api: dynamicApi,
         };
-        const discoveredModel = dynamicProvider.models?.find((model) => model.id === ctx.modelId);
-        if (discoveredModel) {
+        const discoveredModel = createOllamaModelLookup(
+          dynamicProvider.models ?? [],
+          resolveOllamaApiBase(dynamicProvider.baseUrl),
+        )(ctx.modelId);
+        if (discoveredModel?.id === ctx.modelId) {
           return toDynamicOllamaModel({
             provider: ctx.provider,
             providerConfig: dynamicProvider,
@@ -885,6 +873,8 @@ export default definePluginEntry({
           providerConfig: dynamicProvider,
           modelId: ctx.modelId,
           showApiKey: discoveryApiKey,
+          listedParameterCount: discoveredModel?.parameterCount,
+          excludedFromChat: listed && !discoveredModel,
           capContextTokens: true,
         });
       },

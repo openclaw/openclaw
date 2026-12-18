@@ -32,7 +32,7 @@ import {
 import {
   applyOllamaSetupLimits,
   buildOllamaModelsConfig,
-  createOllamaSetupModelLookup,
+  createOllamaModelLookup,
   discoverOllamaModelsForSetup,
   findAvailableOllamaModelName,
   inspectOllamaModelsForSetup,
@@ -149,7 +149,7 @@ function applyOllamaProviderConfig(
       ? existing
       : undefined;
   const providerMaxTokens = current?.maxTokens;
-  const configuredModel = createOllamaSetupModelLookup(current?.models ?? [], baseUrl);
+  const configuredModel = createOllamaModelLookup(current?.models ?? [], baseUrl);
   return {
     ...cfg,
     models: {
