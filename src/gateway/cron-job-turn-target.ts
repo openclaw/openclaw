@@ -10,16 +10,19 @@ export async function captureCronJobTurnTarget(params: {
   agentId: string;
   sessionKey: string;
   context: GatewayRequestContext;
+  purpose: "followup" | "notice";
 }): Promise<SessionEventTarget> {
   const { job, agentId, sessionKey, context } = params;
+  const assertJobCurrent = () => {
+    if (context.cron.getJob(job.id)?.createdAtMs !== job.createdAtMs) {
+      throw new Error("The automation for this notice no longer exists.");
+    }
+  };
   const capture = async (options?: Parameters<typeof captureSessionEventTargetForHost>[2]) => {
     const target = await captureSessionEventTargetForHost(agentId, sessionKey, {
       ...options,
-      assertCurrent: () => {
-        if (context.cron.getJob(job.id)?.createdAtMs !== job.createdAtMs) {
-          throw new Error("The automation for this notice no longer exists.");
-        }
-      },
+      assertCaptureCurrent: assertJobCurrent,
+      ...(params.purpose === "notice" ? { assertCurrent: assertJobCurrent } : {}),
     });
     bindGatewayContextResolver(target, context.resolveGatewayContext ?? (() => context));
     return target;

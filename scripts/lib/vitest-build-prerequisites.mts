@@ -325,12 +325,6 @@ const runtimeConsumers: readonly {
     mode: "runtime",
     dir: "",
   },
-  {
-    file: "src/config/sessions/session-accessor.sqlite-reclamation-memory.test.ts",
-    configs: ["test/vitest/vitest.runtime-config.config.ts"],
-    mode: "runtime",
-    dir: "src",
-  },
   ...[
     "src/gateway/server.chat-cli-auth.test.ts",
     "src/gateway/server.chat-recovered-output.test.ts",

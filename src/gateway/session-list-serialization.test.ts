@@ -477,6 +477,16 @@ it("excludes automation and subagent sessions before counting and paging Activit
       expect(next.sessions.map((row) => row.sessionId)).toEqual(["dashboard:followup"]);
     }
     expect((await readList(context, client, { source: "sessions-page" })).totalCount).toBe(5);
+    const sidebar = await readList(context, client, {
+      source: "sidebar",
+      excludeSubagentKeys: true,
+      excludeCronKeys: true,
+    });
+    expect(sidebar.sessions.map((row) => row.sessionId)).toEqual([
+      "daily",
+      "discussion",
+      "dashboard:followup",
+    ]);
   }));
 
 it("resolves archived-only profile references before filtering active sessions", () =>

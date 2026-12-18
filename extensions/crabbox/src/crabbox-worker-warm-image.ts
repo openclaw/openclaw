@@ -78,7 +78,9 @@ export function createCrabboxWarmImageManager(dependencies: {
     }
   };
   const warned = new Set<string>();
-  let pausedCaptureSnapshot = "";
+  type PausedCapture = { selector: string; reason: string };
+  let pausedCaptureSnapshot = new Map<string, PausedCapture>();
+  let deferredMaintenanceKeys: Set<string> | undefined;
   const openStore = () => (store ??= openCrabboxWarmImageStore(dependencies.state));
   const assertCurrent = (context: RetirementContext) => {
     context.assertCurrent?.();
@@ -169,13 +171,40 @@ export function createCrabboxWarmImageManager(dependencies: {
   ) => {
     const deadline = performance.now() + WARM_IMAGE_COMMAND_TIMEOUT_MS;
     assertCurrent(context);
-    const paused: { selector: string; reason: string }[] = [];
+    const pauses = new Map<string, PausedCapture>();
     const ordered = entries.toSorted(
       (a, b) =>
         Number(b.value.operation?.type === "retire") - Number(a.value.operation?.type === "retire"),
     );
-    for (const { key, value } of ordered) {
+    // Finish an interrupted sweep before a slow retirement can consume another full window.
+    // Keep only keys, so pins, leases and operations come from the current store snapshot.
+    const deferred = phase === "maintenance" ? deferredMaintenanceKeys : undefined;
+    const pending = deferred && ordered.filter(({ key }) => deferred.has(key));
+    const batch = pending?.length ? pending : ordered;
+    // A different batch may have reported a pause. Keep it only for the same owner.
+    if (phase === "maintenance" && pausedCaptureSnapshot.size > 0) {
+      for (const { key, value } of ordered) {
+        const pause = pausedCaptureSnapshot.get(key);
+        const operation = value.operation;
+        if (
+          pause &&
+          operation?.type === "capture" &&
+          operation.phase === "uncertain" &&
+          operation.id === pause.selector
+        ) {
+          pauses.set(key, pause);
+        }
+      }
+    }
+    const remaining = () => deadline - performance.now();
+    let unvisited: Set<string> | undefined;
+    for (const [index, { key, value }] of batch.entries()) {
       assertCurrent(context);
+      if (phase === "maintenance" && remaining() <= 0) {
+        unvisited = new Set(batch.slice(index).map((entry) => entry.key));
+        break;
+      }
+      pauses.delete(key);
       const capture = crabboxWarmImageCaptureStatus(value);
       if (capture) {
         if (
@@ -189,12 +218,12 @@ export function createCrabboxWarmImageManager(dependencies: {
             openStore(),
             key,
             value.operation,
-            () => deadline - performance.now(),
+            remaining,
             dependencies.info ?? (() => {}),
             dependencies.isLeaseActive,
           );
           if (reason) {
-            paused.push({ selector: capture.selector, reason });
+            pauses.set(key, { selector: capture.selector, reason });
           }
         } else if (capture.phase === "uncertain") {
           warnOnce("capture paused", crabboxWarmImageRecoveryHint(capture.selector), false);
@@ -210,8 +239,7 @@ export function createCrabboxWarmImageManager(dependencies: {
       if (value.operation && phase === "allocation") {
         continue;
       }
-      const remaining = () => deadline - performance.now();
-      if (remaining() <= 0) {
+      if (phase !== "maintenance" && remaining() <= 0) {
         break;
       }
       if (hasNoProviderObligations(value)) {
@@ -246,9 +274,13 @@ export function createCrabboxWarmImageManager(dependencies: {
         await deleteImage(context, key, current, remaining);
       }
     }
-    const snapshot = JSON.stringify(paused);
-    if (phase === "maintenance" && snapshot !== pausedCaptureSnapshot) {
-      pausedCaptureSnapshot = snapshot;
+    if (phase !== "maintenance") {
+      return;
+    }
+    deferredMaintenanceKeys = unvisited;
+    if (!isDeepStrictEqual(pauses, pausedCaptureSnapshot)) {
+      pausedCaptureSnapshot = pauses;
+      const paused = [...pauses.values()];
       if (paused.length > 0) {
         dependencies.warn(
           `Crabbox warm image capture paused (${paused.length}; ${paused.map(({ selector, reason }) => `${selector}: ${reason}`).join(", ")}): ${crabboxWarmImageRecoveryHint(paused.length === 1 ? paused[0]!.selector : "<selector>")}`,

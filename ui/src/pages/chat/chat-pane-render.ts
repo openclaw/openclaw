@@ -21,7 +21,7 @@ import {
 import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import {
-  resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   resolveUiConfiguredMainKey,
   scopedSessionArtifactKey,
 } from "../../lib/sessions/session-key.ts";
@@ -294,7 +294,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
     const nativeConversation = !catalog && !suggestionViewer;
     const dictationSessionKey = state.sessionKey;
     const dictationSessionId = state.currentSessionId || selectedSession?.sessionId;
-    const dictationScope = resolveUiConversationIdentity(state, dictationSessionKey);
+    const dictationScope = resolveStoredUiConversationIdentity(state, dictationSessionKey);
     const dictationEligible = () =>
       this.state === state &&
       this.active &&
@@ -488,6 +488,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       messages,
       toolMessages: catalog ? emptyTranscriptItems : state.chatToolMessages,
       guardianNotices: catalog ? emptyTranscriptItems : state.guardianNotices,
+      contextHandoff: catalog ? null : state.chatContextHandoff,
       streamSegments: catalog ? emptyTranscriptItems : state.chatStreamSegments,
       get stream() {
         return catalog ? null : state.chatStream;

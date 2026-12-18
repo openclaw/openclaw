@@ -381,7 +381,12 @@ function createArtifactListCollector(
   };
 }
 
+// Keep the original 32 × 256 KiB total while allowing individual lists up to 512 KiB.
+const ARTIFACT_SUMMARY_CACHE_BYTES = 8 * 1024 * 1024;
+const MAX_CACHED_SUMMARY_BYTES = 512 * 1024;
+
 type ArtifactSummaryCacheEntry = {
+  resultBytes: number;
   revision: string;
   indexedSeq: number;
   boundaryActivePosition: number | undefined;
@@ -416,7 +421,10 @@ export function readArtifactSummariesFromProjection(
     !resolveSessionTranscriptReadFence(projection.resolved);
   let cache = summaryLists.get(projection.database.db);
   if (!cache && cacheable) {
-    cache = new LruCache(32);
+    cache = new LruCache<ArtifactSummaryCacheEntry>(32, {
+      maxBytes: ARTIFACT_SUMMARY_CACHE_BYTES,
+      sizeOf: (entry) => entry.resultBytes,
+    });
     summaryLists.set(projection.database.db, cache);
   }
   const key = JSON.stringify([
@@ -474,10 +482,11 @@ export function readArtifactSummariesFromProjection(
   }
   const result = { kind: "list" as const, artifacts, ...(attachments ? { attachments } : {}) };
   if (cacheable && cache) {
-    cache.delete(key);
-    if (Buffer.byteLength(JSON.stringify(result)) <= 256 * 1024) {
+    const resultBytes = Buffer.byteLength(JSON.stringify(result));
+    if (resultBytes <= MAX_CACHED_SUMMARY_BYTES) {
       const { artifactCount, metadataBytes } = getState();
       cache.set(key, {
+        resultBytes,
         revision,
         indexedSeq: projection.state.indexedSeq,
         boundaryActivePosition: visible.boundaryActivePosition,
@@ -489,6 +498,8 @@ export function readArtifactSummariesFromProjection(
         metadataBytes,
         result,
       });
+    } else {
+      cache.delete(key);
     }
   }
   return result;

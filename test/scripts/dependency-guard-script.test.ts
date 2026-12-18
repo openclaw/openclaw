@@ -507,7 +507,7 @@ describe("dependency guard script", () => {
     const selector = "@agentclientprotocol/codex-acp@2.3.0>@openai/codex";
     const removed = "patches/example.patch";
     for (const test of [
-      { name: "Codex refresh", before: "0.177.3", after: "0.178.0", manifest: true },
+      { name: "Codex refresh", before: "0.178.0", after: "0.179.0", manifest: true },
       { name: "override only", before: "^1.0.0", after: "~2.0.0-beta.1" },
       { name: "same alias", before: "npm:@example/package@1", after: "npm:@example/package@2" },
       { name: "with patch removal", before: "1", after: "2", patch: true },

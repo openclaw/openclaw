@@ -77,9 +77,10 @@ The plan serves these models. A Gemini API key can also use them.
 
 | Model                 | Model ref                         | When to pick it                                              |
 | --------------------- | --------------------------------- | ------------------------------------------------------------ |
-| Gemini 4 Hydrogen     | `google/gemini-4-hydrogen`        | Fast everyday work.                                          |
-| Gemini 4 Neon         | `google/gemini-4-neon`            | Default choice for coding, tool use, and balanced reasoning. |
-| Gemini 4 Carbon       | `google/gemini-4-carbon`          | Harder reasoning tasks.                                      |
+| Gemini Helium         | `google/gemini-helium`            | Thinking levels from minimal up to xhigh.                    |
+| Gemini Hydrogen       | `google/gemini-4-hydrogen`        | Fast everyday work.                                          |
+| Gemini Neon           | `google/gemini-4-neon`            | Default choice for coding, tool use, and balanced reasoning. |
+| Gemini Carbon         | `google/gemini-4-carbon`          | Harder reasoning tasks.                                      |
 | Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite`    | Short summaries, titles, and light tasks.                    |
 | Gemini Flash-Lite     | `google/gemini-flash-lite-latest` | Short summaries, titles, and light tasks.                    |
 
@@ -161,7 +162,7 @@ model breakdown shows each model's share of usage, not separate limits.
 
 | Case                              | What you see                                                                | What to do                                                                                                                                   |
 | --------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| Model or feature outside the plan | A notice that the model or feature isn't included, not an allowance notice. | Choose Hydrogen, Neon, Carbon, or Flash-Lite, disable the unsupported feature, or use a Gemini API key.                                      |
+| Model or feature outside the plan | A notice that the model or feature isn't included, not an allowance notice. | Choose Helium, Hydrogen, Neon, Carbon, or Flash-Lite, disable the unsupported feature, or use a Gemini API key.                              |
 | Unsupported region                | A notice that plan access isn't available in your region.                   | Check [supported regions](https://aistudio.google.com/docs/available-regions). Turn off VPNs or proxies routing through unsupported regions. |
 | Monthly allowance used            | An allowance notice with Google's refresh countdown, when available.        | Wait for the refresh or use a Gemini API key. Switching plan models doesn't reset the allowance.                                             |
 | Short burst limit                 | A temporary rate-limit pause.                                               | Let OpenClaw retry with short backoff.                                                                                                       |

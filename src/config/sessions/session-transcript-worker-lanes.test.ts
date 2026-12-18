@@ -22,12 +22,12 @@ import {
   withSessionHistoryWorkerReadCandidates,
 } from "./session-transcript-worker-resources.js";
 import {
-  isSessionHistoryWorkerCold,
   prewarmSessionHistoryWorker,
   retainSessionHistoryWorkerDatabase,
   runSessionBranchSummaryWorkerRequest,
   withSessionHistoryWorkerDatabase,
 } from "./session-transcript-worker-runtime.js";
+import { isSessionHistoryWorkerCold } from "./session-transcript-worker.test-support.js";
 import type { SessionHistoryWorkerDatabase } from "./session-transcript-worker.types.js";
 
 function input() {

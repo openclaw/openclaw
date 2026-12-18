@@ -65,7 +65,7 @@ private actor SidebarTreeRequests {
     }
 }
 
-private struct SidebarTreeTransport: OpenClawChatSidebarTransport {
+private struct SidebarTreeTransport: OpenClawChatSidebarTransport, CancellingChatTransportStub {
     func loadSidebarAgentAvatar(_: String) async -> Data? {
         nil
     }
@@ -83,28 +83,6 @@ private struct SidebarTreeTransport: OpenClawChatSidebarTransport {
 
     func acquireSidebarRequest() async throws -> @Sendable (OpenClawChatGatewayRequest) async throws -> Data {
         { try await self.requests.send($0) }
-    }
-
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
     }
 }
 
