@@ -201,7 +201,7 @@ A model run that finishes with a reply saying the task is blocked is a successfu
 - If tools could not be refreshed after a plugin reload, the alert says the script did not run.
 - For `model_not_found`, an unreachable model, or oversized input, the notice points to the job's model in Automations, or to the main conversation's model for system-event jobs.
 
-**One-shot and on-exit jobs.** A timed one-shot alerts on its final failure without waiting for the threshold or cooldown. A watcher-fired `on-exit` job ends on any execution error. Operator cancellations and restart-retired runs send nothing. Removing a job stops its pending notice; editing does not.
+**One-shot and on-exit jobs.** A timed one-shot alerts on its final failure without waiting for the threshold or cooldown. A watcher-fired `on-exit` job ends on any execution error. Operator cancellations and restart-retired runs stay quiet unless the run reports possible changes; then an enabled failure alert warns that it may have made changes. Removing a job stops its pending notice; editing does not.
 
 **Incidents.** Repeated failures with the same cause form one incident and alert once, across cooldowns and restarts. A changed cause or destination can alert again after the cooldown. A successful run clears the incident silently. Skipped runs and unknown delivery outcomes do not count as recovery; a quiet trigger check can recover a trigger failure but not a payload failure. If the last alert was **Not delivered**, the next failure of the same incident retries the send only. Startup recovery reconciles incidents without sending historical notifications.
 
