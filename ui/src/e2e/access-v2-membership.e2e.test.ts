@@ -221,6 +221,7 @@ suite.define(() => {
             ).toBe(1);
             expect(await surface.getByText("Ash Reed", { exact: true }).count()).toBe(0);
           } else {
+            await page.getByRole("button", { name: "Later", exact: true }).click();
             await surface.getByText("Ash Reed", { exact: true }).waitFor();
             await surface.getByText("ABCD-2345", { exact: true }).waitFor();
             await surface.getByRole("button", { name: "Add node", exact: true }).waitFor();
@@ -230,7 +231,7 @@ suite.define(() => {
             const frame = await takeControlUiScreenshotFrame(
               page,
               surface,
-              [surface.getByRole("heading", { name: "Remote access", exact: true })],
+              [surface.locator(".ocid-access__header .ocid-access__hint")],
               { animations: "disabled" },
             );
             writeFileSync(
