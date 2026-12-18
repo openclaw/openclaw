@@ -225,9 +225,11 @@ export async function publishGitHubWorktree(params: {
         if (
           head.ref !== target.branch ||
           head.sha !== expectedHead ||
-          head.repo.full_name !== target.pushRepository ||
+          typeof head.repo.full_name !== "string" ||
+          head.repo.full_name.toLowerCase() !== target.pushRepository.toLowerCase() ||
           base.ref !== (row.base_branch ?? target.baseBranch) ||
-          base.repo.full_name !== (row.repository ?? target.repository)
+          typeof base.repo.full_name !== "string" ||
+          base.repo.full_name.toLowerCase() !== (row.repository ?? target.repository).toLowerCase()
         ) {
           throw new GitHubPublicationKnownFailure(
             "The pull request head or base changed during publication recovery. Review the pull request before retrying",

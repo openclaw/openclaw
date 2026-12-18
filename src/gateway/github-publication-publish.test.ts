@@ -55,7 +55,7 @@ vi.mock("../process/exec.js", async (original) => {
       }
       if (endpoint.startsWith("repos/openclaw/openclaw/pulls?head=")) {
         const head = decodeURIComponent(/head=([^&]+)/u.exec(endpoint)![1]!);
-        const repo = { full_name: "openclaw/openclaw" };
+        const repo = { full_name: "OpenClaw/OpenClaw" };
         const ref = head.split(":")[1]!;
         return reply(
           github.pulls
@@ -227,7 +227,7 @@ it("retries after a crash between push and PR creation without a duplicate PR", 
   });
 });
 
-it("finds the PR GitHub created when the create response is lost", async () => {
+it("finds the PR after a lost response even when GitHub canonicalizes repository casing", async () => {
   await withPublication(async ({ publish, remoteHead }) => {
     github.loseCreateResponse = true;
 

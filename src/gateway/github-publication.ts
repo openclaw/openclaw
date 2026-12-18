@@ -52,6 +52,7 @@ import {
   assertParticipantPullRequestReuse,
   inspectOwnGitHubPullRequest,
 } from "./github-publication-inspect.js";
+import { GitHubPublicationReadUnavailableError } from "./github-publication-json-read.js";
 import { assertExistingPullRequestWriteAccess } from "./github-publication-pr-preflight.js";
 import { publishGitHubWorktree } from "./github-publication-publish.js";
 import {
@@ -320,7 +321,10 @@ export function createGitHubPublicationCoordinator(params: {
                 },
                 requester: policy,
                 assertCurrent,
-              }).catch(() => {
+              }).catch((error: unknown) => {
+                if (row.head_commit && error instanceof GitHubPublicationReadUnavailableError) {
+                  throw new GitHubPublicationUnconfirmedError(error.message);
+                }
                 throw new GitHubPublicationRequesterUnavailableError();
               });
               const remoteHead = inspected.result.head?.commit;

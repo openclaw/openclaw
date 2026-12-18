@@ -280,38 +280,60 @@ describe("first publication of a generated fallback branch", () => {
     expect(await f.recorded()).toEqual(UNCHANGED);
   });
 
-  it("resumes a lost create on the same branch after GitHub reads recover", async () => {
-    const f = await fallbackSession({ displayName: TITLE });
-    const transport = mocks.runCommand.getMockImplementation()!;
-    let offline = true;
-    mocks.runCommand.mockImplementation(async (args: string[], options) => {
-      const result = await transport(args, options);
-      if (offline && f.pulls.length && args[0] === "gh") {
-        const reason = args.includes("POST")
-          ? "Gateway Timeout (HTTP 504)"
-          : "API rate limit exceeded (HTTP 403)";
-        return { ...commandResult("", 1), stderr: Buffer.from(reason) };
+  it.each(["first", "post-merge", "access denied"])(
+    "checks lost create recovery: %s",
+    async (scenario) => {
+      const f = await fallbackSession({ displayName: TITLE });
+      if (scenario !== "first") {
+        expect(await f.publish("previous")).toMatchObject({ status: "published" });
+        f.github.merged.add(f.pulls[0]!.url);
+        await f.write("next change\n");
       }
-      return result;
-    });
-    const first = await f.publish("lost-create");
-    const headCommit = await f.git("rev-parse", "HEAD");
-    expect(first.status).toBe("publishing");
-    const restarted = f.start();
-    await restarted.resumeSessionRequests();
-    expect(await restarted.readAsync(first.requestId)).toMatchObject({ status: "publishing" });
-    await f.write("new unrequested changes\n");
-    offline = false;
-    await restarted.resumeSessionRequests();
-    expect(await restarted.readAsync(first.requestId)).toMatchObject({
-      status: "published",
-      branch: READABLE,
-      headCommit,
-      url: f.pulls[0]!.url,
-    });
-    expect(f.pulls).toHaveLength(1);
-    expect(mocks.runCommand.mock.calls.filter(([args]) => args.includes("push"))).toHaveLength(1);
-  });
+      const previous = f.pulls.length;
+      const transport = mocks.runCommand.getMockImplementation()!;
+      let offline = true;
+      mocks.runCommand.mockImplementation(async (args: string[], options) => {
+        const result = await transport(args, options);
+        if (offline && f.pulls.length > previous && args[0] === "gh") {
+          if (scenario === "access denied" && args.includes("repos/openclaw/openclaw")) {
+            return { ...commandResult("", 1), stderr: Buffer.from("gh: Forbidden (HTTP 403)") };
+          }
+          const reason = args.includes("POST")
+            ? "Gateway Timeout (HTTP 504)"
+            : "API rate limit exceeded (HTTP 403)";
+          return { ...commandResult("", 1), stderr: Buffer.from(reason) };
+        }
+        return result;
+      });
+      const first = await f.publish("lost-create");
+      const headCommit = await f.git("rev-parse", "HEAD");
+      expect(first.status).toBe("publishing");
+      const restarted = f.start();
+      await restarted.resumeSessionRequests();
+      if (scenario === "access denied") {
+        expect(await restarted.readAsync(first.requestId)).toMatchObject({
+          status: "failed",
+          code: "identity_changed",
+        });
+        expect(f.pulls).toHaveLength(previous + 1);
+        return;
+      }
+      expect(await restarted.readAsync(first.requestId)).toMatchObject({ status: "publishing" });
+      await f.write("new unrequested changes\n");
+      offline = false;
+      await restarted.resumeSessionRequests();
+      expect(await restarted.readAsync(first.requestId)).toMatchObject({
+        status: "published",
+        branch: READABLE,
+        headCommit,
+        url: f.pulls[previous]!.url,
+      });
+      expect(f.pulls).toHaveLength(previous + 1);
+      expect(mocks.runCommand.mock.calls.filter(([args]) => args.includes("push"))).toHaveLength(
+        previous + 1,
+      );
+    },
+  );
 
   it("keeps a rejected create terminal even when the follow-up lookup fails", async () => {
     const f = await fallbackSession({ displayName: TITLE });
