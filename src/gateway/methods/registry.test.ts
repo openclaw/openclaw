@@ -174,7 +174,7 @@ describe("gateway method registry", () => {
     expect(registry.listAdvertisedMethods()).toContain("memory.knowledgeImport.state");
     expect(
       registry.descriptors().find((entry) => entry.name === "memory.knowledgeImport.state")?.owner,
-    ).toEqual({ kind: "core", area: "memory-search" });
+    ).toEqual({ kind: "core", area: "gateway" });
     expect(registry.getScope("aux.approvals")).toBe("operator.approvals");
     expect(registry.isControlPlaneWrite("templates.add.apply")).toBe(true);
     expect(registry.getScope("templates.add.status")).toBe(ADMIN_SCOPE);
