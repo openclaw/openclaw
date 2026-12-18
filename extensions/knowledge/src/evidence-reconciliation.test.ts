@@ -42,7 +42,6 @@ async function fixture() {
     return {
       requestId: randomUUID(),
       id,
-      expectedVaultId: f.config.vaultId,
       expectedRevision: current!.revision,
       expectedHash: current!.hash,
       expectedOntologyFingerprint: data.ontology!.fingerprint,

@@ -416,7 +416,10 @@ export class StorageIngestion extends StorageLifecycle {
       );
     }
     access.assertCurrent();
-    if (!this.config.writesEnabled || input.expectedVaultId !== this.config.vaultId) {
+    if (
+      !this.config.writesEnabled ||
+      (input.expectedVaultId && input.expectedVaultId !== this.config.vaultId)
+    ) {
       throw new Error("Writes disabled or connected vault changed; no batch accepted.");
     }
     const scope = scopeKey(access.scope),
@@ -500,7 +503,7 @@ export class StorageIngestion extends StorageLifecycle {
       const payload = {
         ...value,
         requestId: input.requestId,
-        expectedVaultId: input.expectedVaultId,
+        expectedVaultId: this.config.vaultId,
         expectedOntologyFingerprint: input.expectedOntologyFingerprint,
       };
       const schema =

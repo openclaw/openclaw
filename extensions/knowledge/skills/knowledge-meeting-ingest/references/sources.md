@@ -10,11 +10,10 @@
   outputs. `missing` does not prove the source was never ingested; search too.
 - Host-workspace file: compute its SHA-256 with a host tool, then call
   `knowledge_attach_file` with `filePath`, `sha256`, filename, attribution,
-  `expectedVaultId` and a fresh request UUID. The plugin streams the bytes and
-  returns a receipt.
+  and a fresh request UUID. The plugin streams the bytes and returns a receipt.
 - Remote or sandbox bytes: call `knowledge_attach` in chunks of at most 49,152
   decoded bytes, starting at `offset: 0`. Keep request ID, filename, mediaType,
-  attribution and vault unchanged; set `final: true` on the last chunk. Follow
+  and attribution unchanged. Set `final: true` on the last chunk. Follow
   `receivedBytes`. After a lost response, resend the identical chunk.
 - Never pass base64 through model-visible output or model-written arguments. In
   Code Mode, pipe the byte-reading result straight into `knowledge_attach` and

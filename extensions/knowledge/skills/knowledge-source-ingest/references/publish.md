@@ -33,7 +33,7 @@ edit.
 
 - Small change: `knowledge_edit_body` with UTF-16 `start`/`end` offsets from a
   `knowledge_record` content read, the replacement, a reason and the
-  vault/revision/hash/ontology fences. Equal offsets insert; empty replacement
+  revision/hash/ontology fences. Equal offsets insert; empty replacement
   deletes.
 - Full replacement: read the entire body first (follow `nextOffset` with
   `offset`; compare hashes across pages). Never edit from a truncated read.
@@ -75,7 +75,7 @@ Claims have no budget.
 `knowledge_extract_section` takes the source fences, the heading's
 `sectionStart`, a `destination` (fences of an existing page connected to the
 source, or `{title, type}` for a new page), a one-line `summary`, a reason, and
-the vault and ontology fences. In one publication the section moves verbatim with
+the ontology fingerprint. In one publication the section moves verbatim with
 its links and the source evidence it quotes; claims it cites that name the source
 as a subject gain the destination as primary subject and keep the source; the
 source keeps the heading, your summary and a link. The destination's own budget
@@ -87,10 +87,10 @@ the move: write the section's links inline or as `[[id|label]]` first.
 ## Publish related records together
 
 `knowledge_publish_batch` publishes 1–25 items (max 1 MiB) under one
-`requestId`, `expectedVaultId` and `expectedOntologyFingerprint`.
+`requestId` and `expectedOntologyFingerprint`.
 
 - Each item: `key`, `kind` (`page`, `claim`, `relationship`) and an ordinary
-  write `input` without its own request/vault/ontology fields.
+  write `input` without its own request/ontology fields.
 - Keys match `^[a-z][a-z0-9_-]{0,39}$` (`morgan_hale`, not `MorganHale`).
 - Refer to batch items with `@key` in any ID position, including forward
   references. In bodies, `[[@key|Label]]` becomes a stable-ID link at publish.

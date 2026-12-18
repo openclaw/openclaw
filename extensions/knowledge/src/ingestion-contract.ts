@@ -77,7 +77,7 @@ const payloads = {
 };
 const batchFields = {
   requestId,
-  expectedVaultId: requestId,
+  expectedVaultId: Type.Optional(requestId),
   expectedOntologyFingerprint: hash,
   source: Type.Optional(SourceIdentity),
   expectedPreviousRequestId: Type.Optional(requestId),

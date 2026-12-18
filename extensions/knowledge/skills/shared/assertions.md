@@ -10,7 +10,7 @@ sentence. The page stays the readable synthesis.
   `evidence`.
 - `knowledge_create_relationship`: `from`/`to` page IDs, a declared ontology
   label (check direction in the definition), title, body, attribution, evidence.
-- Pass `expectedVaultId` and `expectedOntologyFingerprint` for both. Reuse
+- Pass the observed `expectedOntologyFingerprint` for both. Reuse
   existing evidence with verified locators.
 - For a new claim, omit `requestId` and keep the ID from the receipt. Redelivery
   of the same call in the same run reuses it. A new call can duplicate the claim.
@@ -77,7 +77,7 @@ dates, entities and evidence; for relationships also endpoints and label.
   `historical: true` connections before inferring absence.
 
 `knowledge_annotate` updates contextual metadata or adds evidence on an unchanged
-assertion. It needs a fresh request ID, vault, ID, revision, hash and reason.
+assertion. It needs a fresh request ID, record ID, revision, hash, and reason.
 Supplied arrays replace; omitted fields persist. It cannot change text or
 lifecycle.
 
@@ -85,7 +85,6 @@ lifecycle.
 
 ```json
 {
-  "expectedVaultId": "<vault UUID>",
   "expectedOntologyFingerprint": "<fingerprint>",
   "title": "Send reliability report",
   "body": "Speaker 2 offered to send the report on Friday; their identity is unresolved.",

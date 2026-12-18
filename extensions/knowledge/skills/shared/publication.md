@@ -5,8 +5,7 @@ section when a skill sends you to it, not the whole file up front.
 
 ## Prepare
 
-1. Confirm `knowledge_status` is non-sample and `writesEnabled: true`. Retain the
-   observed vault UUID (`vault`) as `expectedVaultId` on uploads and saves.
+1. Confirm `knowledge_status` is non-sample and `writesEnabled: true`.
 2. Search for an existing page before creating one. Match source IDs/URLs,
    original hashes, title/date and content, not merely a similar title. For source-bound batches use `knowledge_source_check` with provider, stable
    source key and exact original-byte sha256 before uploading again. An unchanged
@@ -30,7 +29,7 @@ section when a skill sends you to it, not the whole file up front.
 Complete records may occupy 5,000,000 UTF-8 bytes including frontmatter, but each
 body/replacement input is bounded to 48,000 characters. Use `knowledge_edit_body`
 for a small active-page body range: inspect relevant body windows and surrounding
-context, supply observed vault/revision/hash/ontology fences, exact UTF-16 body
+context, supply observed revision/hash/ontology fences, exact UTF-16 body
 start/end offsets, replacement, reason and fresh mutation UUID. Equal offsets
 insert; empty replacement deletes. Preserve semantic review; never infer offsets
 from raw/frontmatter or overwrite unread prose. Each edit is a complete normal
@@ -50,18 +49,17 @@ record for context.
 
 Prefer `knowledge_attach_file` for an original already acquired in the host workspace.
 Compute its SHA-256 with an authorized host tool and pass `filePath`, `sha256`,
-filename, attribution, optional mediaType, observed vault UUID and a fresh request
-UUID. The plugin streams the exact bytes internally and returns only a receipt.
+filename, attribution, optional mediaType, and a fresh request UUID. The plugin
+streams the exact bytes internally and returns only a receipt.
 Paths are confined to the host-selected workspace; sandbox/remote files must use
 programmatic byte transfer instead. Do not reinterpret a remote path as a host path.
 
 For programmatic/remote clients, use `knowledge_attach` with a fresh UUID per
 original. Send exact bytes
 as base64 in sequential chunks of at most 49,152 decoded bytes, starting at
-`offset: 0`. Keep request ID, filename, mediaType, attribution and vault precondition
-unchanged; set `final: true` only on the last chunk (an empty file is one empty
-final chunk). Follow `receivedBytes`. Retry the identical chunk after a lost
-response; never guess a new offset or silently restart under a new request ID.
+`offset: 0`. Keep request ID, filename, mediaType, and attribution unchanged.
+Set `final: true` only on the last chunk (an empty file is one empty final chunk).
+Follow `receivedBytes`. Retry the identical chunk after a lost response; never guess a new offset or silently restart under a new request ID.
 Generate lowercase UUIDs with the host's UUID facility (for example,
 `crypto.randomUUID()`); filenames, provider note IDs and descriptive slugs are
 not request IDs. Different originals need different UUIDs, even in one meeting.
@@ -101,11 +99,10 @@ reuse its receipt, and do not promise automatic garbage collection.
 
 ## Publish related records together
 
-Use one generated UUID `requestId`, observed `expectedVaultId` and
-`expectedOntologyFingerprint`, and an `items` array. Each item contains a unique
-`key`, `kind` (`page`, `claim`, `relationship`), and ordinary write `input` without
-its own request/vault/ontology fields. Upload originals first; inline `source`
-text is not accepted inside a batch. Page edits retain exact revision/hash fences.
+Use one generated UUID `requestId`, the observed `expectedOntologyFingerprint`,
+and an `items` array. Each item contains a unique `key`, `kind` (`page`, `claim`,
+`relationship`), and ordinary write `input` without its own request/ontology fields.
+Upload originals first; inline `source` text is not accepted inside a batch. Page edits retain exact revision/hash fences.
 
 Batch item keys must match `^[a-z][a-z0-9_-]{0,39}$`: 1–40 characters,
 starting with a lowercase ASCII letter, followed only by lowercase ASCII letters,
@@ -149,14 +146,13 @@ Create payload shape (replace the symbolic values with observed/generated ones):
 ```json
 {
   "requestId": "<new UUID>",
-  "expectedVaultId": "<observed vault UUID>",
   "type": "note",
   "title": "Source title",
   "body": "Attributed summary with source citations"
 }
 ```
 
-Replace the symbolic UUIDs before use and add `attachments` as an array of
+Replace the symbolic UUID before use and add `attachments` as an array of
 returned evidence objects when attaching originals. An edit additionally
 supplies `id`, `expectedRevision`, and `expectedHash` from the complete current
 read. Creates must omit those three fields: client-chosen IDs are not supported.
@@ -224,7 +220,7 @@ multi-record journal operation. Keep dependent calls sequential
 (source/user_belief/agent_inference), attribution and nonempty retained evidence.
 `knowledge_create_relationship` publishes from/to page IDs, a declared ontology
 label, title/body, attribution and evidence. For both, pass the observed
-`expectedVaultId` and `expectedOntologyFingerprint` from `knowledge_ontology`.
+`expectedOntologyFingerprint` from `knowledge_ontology`.
 Reuse existing evidence with verified locators.
 
 For a new claim, omit `requestId` and keep the returned ID. For relationships
@@ -266,7 +262,7 @@ do not invent a calibrated truth score or replace assertion origin with it.
 
 Use `knowledge_annotate` for revision/hash-fenced contextual metadata updates or
 `addEvidence` on an unchanged assertion. Supply a fresh request ID, observed
-vault, ID/revision/hash, reason and `annotations` object (empty is allowed only
+ID/revision/hash, reason and `annotations` object (empty is allowed only
 with added evidence). Omitted annotations are preserved; supplied arrays replace.
 Read back the receipt and record. This operation cannot change assertion text or
 lifecycle; historical records accept only fixture classification.
@@ -346,7 +342,6 @@ Structured create example (replace placeholders with observed/generated values):
 ```json
 {
   "requestId": "<new UUID>",
-  "expectedVaultId": "<observed vault UUID>",
   "expectedOntologyFingerprint": "<observed fingerprint>",
   "title": "Send reliability report",
   "body": "Speaker 2 offered to send the report on Friday; their identity is unresolved.",

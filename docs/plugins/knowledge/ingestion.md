@@ -96,7 +96,6 @@ mutation:
 ```json
 {
   "requestId": "<new UUID>",
-  "expectedVaultId": "<vault UUID>",
   "expectedOntologyFingerprint": "<fingerprint>",
   "items": [
     {
@@ -140,8 +139,8 @@ mutation:
   hash.
 - Each item's `input` is the `knowledge_save_page`, `knowledge_create_claim`, or
   `knowledge_create_relationship` input for its `kind`, without `requestId`,
-  `expectedVaultId`, `expectedOntologyFingerprint`, or `source`. An invalid item
-  is rejected with its path, such as `/items/0/input/evidence`.
+  `expectedOntologyFingerprint`, or `source`. An invalid item is rejected with
+  its path, such as `/items/0/input/evidence`.
 - Upload originals first; batches take no inline source text.
 - Duplicate keys or targets and missing references reject before anything is
   saved. Required fields and evidence stay required.

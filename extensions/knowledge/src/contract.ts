@@ -292,17 +292,19 @@ export const contract = defineFeatureContract({
     publish_batch: {
       kind: "action",
       description:
-        "Publish 1–25 items; max 1 MiB. Unique item keys: 1–40 characters, start with lowercase a-z, then only a-z, 0-9, _ or - (e.g. morgan_hale, not MorganHale). Refs must match keys exactly. Batch-level UUID, vault ID, ontology hash. Refs: @key; body links: [[@key|label]]. Upload evidence first; no inline source. Page edit: existing id + revision + hash. Arrays/fields replace; omitted preserves. Validate all, then journal. Retry: same UUID + payload, or knowledge_resume. Source unchanged: old receipt; new payload ignored. Source changed: reconcile, set expectedPreviousRequestId. Receipt state/Git applies to all items. No dedup, correction or rollback." +
+        "Publish 1–25 items; max 1 MiB. Unique item keys: 1–40 characters, start with lowercase a-z, then only a-z, 0-9, _ or - (e.g. morgan_hale, not MorganHale). Refs must match keys exactly. Batch-level UUID and ontology hash. Refs: @key; body links: [[@key|label]]. Upload evidence first; no inline source. Page edit: existing id + revision + hash. Arrays/fields replace; omitted preserves. Validate all, then journal. Retry: same UUID + payload, or knowledge_resume. Source unchanged: old receipt; new payload ignored. Source changed: reconcile, set expectedPreviousRequestId. Receipt state/Git applies to all items. No dedup, correction or rollback." +
         BUDGET_NOTE,
-      input: BatchToolInput,
+      input: Type.Omit(BatchToolInput, ["expectedVaultId"]),
+      direct: { input: BatchToolInput, output: Receipt },
       output: receipt,
       tool: { name: "knowledge_publish_batch", label: "Publish knowledge batch" },
     },
     reconcile_evidence: {
       kind: "action",
       description:
-        "Explicit revision/hash/vault/ontology-fenced source representation migration or reviewed current-page evidence reconciliation. Run dryRun=true first, inspect byte counts, then dryRun=false with current fences. Omit evidence to preserve associations; supplied evidence replaces only an active page current set, retaining annotation support. Preserve Timeline support after reading it; no removal inferred from prose. Originals, descriptors and historical revisions are never deleted. expanded restores full descriptors as a new revision, not a binary downgrade. Body and unrelated metadata are unchanged. Retry identical mutation UUID/payload after uncertainty.",
-      input: ReconcileEvidenceInput,
+        "Explicit revision/hash/ontology-fenced source representation migration or reviewed current-page evidence reconciliation. Run dryRun=true first, inspect byte counts, then dryRun=false with current fences. Omit evidence to preserve associations; supplied evidence replaces only an active page current set, retaining annotation support. Preserve Timeline support after reading it; no removal inferred from prose. Originals, descriptors and historical revisions are never deleted. expanded restores full descriptors as a new revision, not a binary downgrade. Body and unrelated metadata are unchanged. Retry identical mutation UUID/payload after uncertainty.",
+      input: Type.Omit(ReconcileEvidenceInput, ["expectedVaultId"]),
+      direct: { input: ReconcileEvidenceInput, output: ReconcileEvidenceOutput },
       output: Type.Union([LeanReceipt, ReconcileEvidenceOutput]),
       tool: { name: "knowledge_reconcile_evidence", label: "Reconcile knowledge evidence" },
     },
@@ -310,7 +312,8 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Revision-fenced, evidence-backed metadata annotation without changing assertion text or lifecycle. Set source-page association, identity uncertainty/candidates, speaker-attribution confidence, continuity links, or explicit fixture classification; replace a claim's linked entity pages (entities); append retained evidence to an unchanged assertion; add or remove a page's aliases (aliases.add, aliases.remove) without rewriting its body. entities, aliases and addEvidence are top-level siblings beside annotations, not inside it; omit annotations for entity-, alias- or evidence-only changes. An identity-key alias (email:<address>) already on another active page of the same type is rejected; merge those pages instead. Omitted fields are preserved; supplied arrays replace. Only fixture classification may change historical records. Similarity is not supersession, candidate identity is not a merge, and source grouping is not an ingestion batch. Inspect the target and evidence first; a reason and exact revision/hash are required.",
-      input: AnnotateInput,
+      input: Type.Omit(AnnotateInput, ["expectedVaultId"]),
+      direct: { input: AnnotateInput, output: Receipt },
       output: receipt,
       tool: { name: "knowledge_annotate", label: "Annotate knowledge context" },
     },
@@ -325,15 +328,17 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Programmatic byte upload: prefer knowledge_attach_file for host-workspace originals. Otherwise chain authorized file-reading/encoding results directly into knowledge_attach; never regenerate, print or copy base64 through a model or child agent. This is upload, not knowledge_attachment (read). Retain an original source file in the authorized vault scope. Generate a distinct lowercase UUID requestId per file, never a filename/source ID and never shared by different files. Send base64 chunks of up to 48 KiB decoded, sequential byte offsets, the same requestId/filename/attribution for all chunks, and final=true on the last chunk. Retry identical chunks after interruption. No total file-size or evidence-count cap. A complete receipt returns evidence to append via save_page.attachments. Uploading alone does not create a page. No local filesystem path is accepted.",
-      input: AttachInput,
+      input: Type.Omit(AttachInput, ["expectedVaultId"]),
+      direct: { input: AttachInput, output: AttachOutput },
       output: AttachOutput,
       tool: { name: "knowledge_attach", label: "Attach knowledge source file" },
     },
     attach_file: {
       kind: "action",
       description:
-        "Retain a host-workspace original without copying bytes through the model. Supply filePath within the host-selected workspace, observed sha256, fresh lowercase UUID requestId, filename and attribution; retain expectedVaultId from status. Streams bounded chunks internally and returns only the normal attachment receipt. Reuse identical arguments to resume/replay. Rejects aliases, workspace escapes and sandbox paths. For remote bytes use programmatic knowledge_attach, never model-generated base64. Upload alone does not publish a page; append returned evidence to save_page.attachments.",
-      input: AttachFileInput,
+        "Retain a host-workspace original without copying bytes through the model. Supply filePath within the host-selected workspace, observed sha256, fresh lowercase UUID requestId, filename and attribution. Streams bounded chunks internally and returns only the normal attachment receipt. Reuse identical arguments to resume/replay. Rejects aliases, workspace escapes and sandbox paths. For remote bytes use programmatic knowledge_attach, never model-generated base64. Upload alone does not publish a page; append returned evidence to save_page.attachments.",
+      input: Type.Omit(AttachFileInput, ["expectedVaultId"]),
+      direct: { input: AttachFileInput, output: AttachOutput },
       output: AttachOutput,
       tool: { name: "knowledge_attach_file", label: "Attach workspace source file" },
     },
@@ -356,9 +361,10 @@ export const contract = defineFeatureContract({
     edit_body: {
       kind: "action",
       description:
-        "Edit one exact active-page body range without resending the record. Read the body with knowledge_record first; start inclusive/end exclusive are UTF-16 offsets in the full body (not raw Markdown/frontmatter). start=end inserts, empty replacement deletes. Maximum replacement 48,000 characters; complete request remains bounded. Mandatory observed vault/revision/hash/ontology fences reject stale edits. Preserves unrelated metadata/evidence; publishes a normal revision/history/receipt. The complete UTF-8 record including frontmatter must fit 5,000,000 bytes. Reuse identical requestId/payload after uncertainty; no implicit rebasing or fuzzy matching." +
+        "Edit one exact active-page body range without resending the record. Read the body with knowledge_record first; start inclusive/end exclusive are UTF-16 offsets in the full body (not raw Markdown/frontmatter). start=end inserts, empty replacement deletes. Maximum replacement 48,000 characters; complete request remains bounded. Mandatory observed revision/hash/ontology fences reject stale edits. Preserves unrelated metadata/evidence; publishes a normal revision/history/receipt. The complete UTF-8 record including frontmatter must fit 5,000,000 bytes. Reuse identical requestId/payload after uncertainty; no implicit rebasing or fuzzy matching." +
         BUDGET_NOTE,
-      input: EditBodyInput,
+      input: Type.Omit(EditBodyInput, ["expectedVaultId"]),
+      direct: { input: EditBodyInput, output: Receipt },
       output: receipt,
       tool: { name: "knowledge_edit_body", label: "Edit knowledge body" },
     },
@@ -366,7 +372,8 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Move one heading section of an active page to a new page or an existing connected page (linked either way or by a typed relationship) in one fenced publication. Use it to shrink a page over its body budget instead of truncating. The section moves verbatim, links still resolve, and source evidence it quotes or names is carried. The source keeps the heading plus your one-line summary and a link to the destination. Claims the section links to that name the source as a subject get the destination as primary subject and keep their existing subjects; remove the source with knowledge_annotate entities when it no longer applies. Supply sectionStart (heading offset) from a budget rejection or fresh read and fresh source/destination fences. Nothing changes unless every record validates. Reuse identical requestId/payload after uncertainty.",
-      input: ExtractSectionInput,
+      input: Type.Omit(ExtractSectionInput, ["expectedVaultId"]),
+      direct: { input: ExtractSectionInput, output: Receipt },
       output: receipt,
       tool: { name: "knowledge_extract_section", label: "Extract knowledge section" },
     },
@@ -375,7 +382,8 @@ export const contract = defineFeatureContract({
       description:
         "Create or edit a page in the authorized scope. requestId must be a generated lowercase UUID, never a source ID or slug; it may be omitted only during a host pre-compaction memory flush, when Knowledge derives it from the flush ID and normalized title. Creates omit id/expectedRevision/expectedHash; edits require all three from knowledge_record. Reuse requestId and identical payload for retries; inspect knowledge_mutation after an uncertain result. Calls share a serialized service lane, not a multi-record transaction. Aliases, tags, dependencies and fields replace their collections when supplied (empty clears); omission preserves on edit. To change only aliases, use knowledge_annotate aliases. Optional expectedOntologyFingerprint fences the observed schema. Append file evidence returned by knowledge_attach using attachments (no count cap). Legacy source text remains supported; saved pages are immediately available with no approval step. A published receipt is a completed save; accepted publication conflicts retain recovery material and block publication. Requests rejected before acceptance are not saved." +
         BUDGET_NOTE,
-      input: SavePage,
+      input: Type.Omit(SavePage, ["expectedVaultId"]),
+      direct: { input: SavePage, output: Receipt },
       output: receipt,
       tool: { name: "knowledge_save_page", label: "Save knowledge page" },
     },
@@ -404,7 +412,8 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Save 1–20 new claims from one verbatim passage. If the user updates an earlier assignment or other saved fact, correct the current claim; saving it here leaves both active. For user quotes, attribution is the speaker. For file quotes, attribution is an object with filePath and inclusive start_line/end_line. This save retains and verifies the original. Exact repeats return the saved claim. Skip guesses and work in progress. Commitments do not schedule actions.",
-      input: RememberInput,
+      input: Type.Omit(RememberInput, ["expectedVaultId"]),
+      direct: { input: RememberInput, output: RememberOutput },
       output: Type.Union([LeanRememberOutput, RememberOutput]),
       tool: { name: "knowledge_remember", label: "Remember knowledge" },
     },
@@ -420,7 +429,8 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Publish one evidence-backed claim (fact, preference, decision, commitment, event or belief). Agent chooses what the source supports; no automatic extraction or semantic deduplication. Required current ontology fingerprint comes from knowledge_ontology. Explicit attribution and assertion_origin distinguish source statements, user beliefs and agent inference. Unknown owner/dates remain absent. occurred_at can be a year, month, day or offset timestamp. due_at preserves a day or offset timestamp; validity/expiry are UTC instants. No task is scheduled. No claim overwrite or lifecycle mutation. Only the agent tool may omit requestId. Redelivery of the same tool call in the same run reuses the generated ID. A new call can duplicate the claim. To retry after a lost receipt, supply a fresh lowercase UUID on the first call and reuse it with identical input.",
-      input: ClaimInput,
+      input: Type.Omit(ClaimInput, ["expectedVaultId"]),
+      direct: { input: ClaimInput, output: Receipt },
       output: receipt,
       tool: { name: "knowledge_create_claim", label: "Create knowledge claim" },
     },
@@ -428,7 +438,8 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Publish one directed, evidenced relationship between existing active pages. Inspect knowledge_ontology for label, fields, endpoint constraints and required current fingerprint. Attribution and nonempty retained evidence are mandatory. Same endpoint pair is not automatically merged. Exact retries reuse the receipt. Markdown links are not asserted relationships.",
-      input: RelationshipInput,
+      input: Type.Omit(RelationshipInput, ["expectedVaultId"]),
+      direct: { input: RelationshipInput, output: Receipt },
       output: receipt,
       tool: { name: "knowledge_create_relationship", label: "Create knowledge relationship" },
     },
@@ -436,7 +447,8 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Correct one active claim or relationship with authorization. Copy its search correctionRef unchanged and omit id and expected fields, or supply verified fields individually. A verbatim userExcerpt keeps kind and subjects. A date edit keeps text and evidence unless replaced. Use a full replacement for beliefs or structured fields. Read authored text at offset 0. Strip excerpt, excerptTruncated and verified from citations. Missing assertionOrigin means source. One write supersedes the original. Exact retries recover the receipt.",
-      input: CorrectAgentInput,
+      input: Type.Omit(CorrectAgentInput, ["expectedVaultId"]),
+      direct: { input: CorrectAgentInput, output: Receipt },
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
     },
@@ -444,7 +456,8 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Agent-only withdrawal of one exact page, claim, or explicit relationship by ID, observed revision/hash, and reason. Copy expectedHash from the matching record or write receipt. Preserves original/evidence/history; not physical erasure. A durable tombstone prevents stale restores from resurrecting the record. Active retrieval excludes known dependents without rewriting them. Withdraw an edge by its record ID, never by endpoint pair. Reuse identical request/payload for retries.",
-      input: WithdrawInput,
+      input: Type.Omit(WithdrawInput, ["expectedVaultId"]),
+      direct: { input: WithdrawInput, output: Receipt },
       output: receipt,
       tool: { name: "knowledge_withdraw", label: "Withdraw knowledge" },
     },
@@ -452,7 +465,8 @@ export const contract = defineFeatureContract({
       kind: "action",
       description:
         "Retire earlier active claims by an already-saved outcome without rewriting it. Put the outcome’s record id, revision and hash in by, and the exact old claims’ fences in superseded. Give this operation its own requestId, not the outcome’s requestId. All targets must share a linked page with the outcome. Current reads exclude the retired claims; history retains their evidence and reason. undo=true restores claims this tool superseded by the same outcome.",
-      input: SupersedeInput,
+      input: Type.Omit(SupersedeInput, ["expectedVaultId"]),
+      direct: { input: SupersedeInput, output: Receipt },
       output: receipt,
       tool: { name: "knowledge_supersede", label: "Supersede claims" },
     },
@@ -462,7 +476,10 @@ export const contract = defineFeatureContract({
         "Merge two same-type pages only when confirmed to be one entity, never on similar names alone. The absorbed ID redirects to the survivor; its aliases, tags, missing fields and evidence transfer without rewriting links. Both current page fences and a reason are required. Optional title, body and evidence apply only when merging. Set undo=true with the same survivor and absorbed IDs and fresh fences to undo that merge, preserving later edits; undo does not roll back a title or body. Reuse identical request/payload for retries.",
       direct: { input: MergeInput, output: Receipt },
       input: Type.Object(
-        { ...MergeInput.properties, undo: Type.Optional(Type.Boolean()) },
+        {
+          ...Type.Omit(MergeInput, ["expectedVaultId"]).properties,
+          undo: Type.Optional(Type.Boolean()),
+        },
         { additionalProperties: false },
       ),
       output: receipt,
@@ -729,19 +746,7 @@ type FullOutputs = {
   chronicle_last_seen: typeof LastSeenOutput;
   verify: typeof VerifyOutput;
   source_check: typeof SourceCheckOutput;
-  publish_batch: typeof Receipt;
-  reconcile_evidence: typeof ReconcileEvidenceOutput;
-  annotate: typeof Receipt;
   evidence_read: typeof EvidenceReadOutput;
-  edit_body: typeof Receipt;
-  extract_section: typeof Receipt;
-  save_page: typeof Receipt;
-  remember: typeof RememberOutput;
-  create_claim: typeof Receipt;
-  create_relationship: typeof Receipt;
-  correct: typeof Receipt;
-  withdraw: typeof Receipt;
-  supersede: typeof Receipt;
   unmerge: typeof Receipt;
   recall: typeof Receipt;
   resume: typeof Receipt;

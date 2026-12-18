@@ -62,7 +62,6 @@ async function batchFixture() {
   const fingerprint = (await f.service.ontology({}, f.owner)).fingerprint;
   const input = {
     requestId: randomUUID(),
-    expectedVaultId: f.config.vaultId,
     expectedOntologyFingerprint: fingerprint,
     source: { provider: "trial", key: "meeting-1", sha256: original.evidence!.sha256 },
     items: [

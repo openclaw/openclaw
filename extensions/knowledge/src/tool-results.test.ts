@@ -3,9 +3,11 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import { getToolPluginMetadata } from "openclaw/plugin-sdk/tool-plugin";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
+import plugin from "./index.js";
 import { KnowledgeStorage } from "./storage.js";
 import { accessFor, toolContext } from "./test-support.js";
 import {
@@ -119,6 +121,9 @@ it("retains and cites the original workspace file on the first remember call", a
 
 it("exposes Scribe tools directly without changing ordinary tool placement", async () => {
   const t = await registered();
+  for (const tool of [...t.registeredTools(), ...getToolPluginMetadata(plugin)!.tools]) {
+    expect(JSON.stringify(tool.parameters), tool.name).not.toContain('"expectedVaultId":');
+  }
   const mode = (name: string) =>
     t.registeredTools().find((tool) => tool.name === name)?.catalogMode;
   expect(mode("knowledge_status")).toBeUndefined();
@@ -809,10 +814,12 @@ it("corrects an active claim with fences copied from one scoped search", async (
   expect(search.hits).toHaveLength(1);
   const [hit] = search.hits;
   expect(search.writeFences).toEqual({
-    expectedVaultId: s.status.vault,
     expectedOntologyFingerprint: s.status.ontologyFingerprint,
   });
-  expect((await s.ui("grep", query)).writeFences).toEqual(search.writeFences);
+  expect((await s.ui("grep", query)).writeFences).toEqual({
+    ...search.writeFences,
+    expectedVaultId: s.status.vault,
+  });
   expect(
     (await s.tool("knowledge_grep", { ...query, lifecycle: "all" })).writeFences,
   ).toBeUndefined();
@@ -828,7 +835,7 @@ it("corrects an active claim with fences copied from one scoped search", async (
   await expect(correct({ id: "Named task", requestId })).rejects.toMatchObject({
     name: "ToolArgumentValidationError",
     message: expect.stringMatching(
-      /one current.*correctionRef.*expectedRevision.*expectedHash.*expectedVaultId.*expectedOntologyFingerprint.*writeFences/u,
+      /one current.*correctionRef.*expectedRevision.*expectedHash.*expectedOntologyFingerprint.*writeFences/u,
     ),
   });
   expect(

@@ -21,9 +21,9 @@ These hold for the whole run; keep them after compaction.
 2. **Read before writing.** Read a record before changing it; edit a body only
    from a complete, fresh read, and reread before each edit.
 3. **Fences:** for manual claim changes and page writes, use a fresh
-   `requestId` per distinct write and the observed `expectedVaultId`. For
-   `knowledge_annotate`, `knowledge_withdraw` and `knowledge_supersede`, pass
-   the records' revisions and hashes (a 16-character hash prefix is enough);
+   `requestId` per distinct write. For `knowledge_annotate`, `knowledge_withdraw`
+   and `knowledge_supersede`, pass the records' revisions and hashes (a 16-character
+   hash prefix is enough);
    omit `expectedOntologyFingerprint`. For page saves, body edits and section
    extraction, pass the latest fingerprint and the fences for existing pages.
    New pages have no prior revision or hash.

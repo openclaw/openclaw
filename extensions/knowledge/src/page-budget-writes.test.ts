@@ -22,8 +22,7 @@ async function fixture() {
     op: K,
     input: FeatureInput<FullOutputContract, K>,
   ) => service[op](input, owner);
-  const vaultId = (await call("status", {})).vault,
-    fingerprint = (await call("ontology", {})).fingerprint;
+  const fingerprint = (await call("ontology", {})).fingerprint;
   const save = (title: string, type: string, body: string, extra = {}) =>
     call("save_page", { requestId: randomUUID(), title, type, body, ...extra });
   const read = async (id: string, extra = {}) =>
@@ -42,7 +41,7 @@ async function fixture() {
       raw.slice(0, raw.length - (await body(relative)).length) + next,
     );
   };
-  const fences = { expectedVaultId: vaultId, expectedOntologyFingerprint: fingerprint };
+  const fences = { expectedOntologyFingerprint: fingerprint };
   const edit = async (id: string, start: number, end: number, replacement: string) =>
     call("edit_body", {
       requestId: randomUUID(),

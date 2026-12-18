@@ -7,7 +7,7 @@ export const ReconcileEvidenceInput = Type.Object(
   {
     requestId,
     id,
-    expectedVaultId: requestId,
+    expectedVaultId: Type.Optional(requestId),
     expectedRevision: Type.Integer({ minimum: 1 }),
     expectedHash: ExpectedHash,
     expectedOntologyFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),

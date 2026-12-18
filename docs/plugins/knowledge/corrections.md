@@ -29,8 +29,7 @@ and the revision, hash, vault and ontology observed by that search. If the
 record changed, read it again before deciding whether the correction applies.
 
 You can also identify the target with `id`, `expectedRevision`, `expectedHash`,
-`expectedOntologyFingerprint` and an optional `expectedVaultId`. Use only
-one form per request.
+and `expectedOntologyFingerprint`. Use only one form per request.
 
 Include a fresh `requestId`, a nonblank `reason` and a same-kind `replacement`.
 
@@ -68,10 +67,9 @@ Pages are not corrected this way. Edit page prose with a revision-fenced
 ## Withdraw a record
 
 `knowledge_withdraw` takes `requestId`, `id`, `expectedRevision`,
-`expectedHash`, `reason`, and an optional `expectedVaultId`. It retracts one
-page, claim, or explicit relationship, including a superseded record or one with
-validation findings. Withdrawing one relationship never withdraws others with the
-same endpoints. A withdrawn record rejects new withdrawal requests; the original
+`expectedHash`, and `reason`. It retracts one page, claim, or explicit relationship,
+including a superseded record or one with validation findings. Withdrawing one
+relationship never withdraws others with the same endpoints. A withdrawn record rejects new withdrawal requests; the original
 request stays retryable.
 
 Withdrawal is not erasure. Originals, evidence, history, Git, exports, and
@@ -84,8 +82,8 @@ exists, for example a series of CI and review snapshots about one PR followed by
 the claim that it merged, use `knowledge_supersede` instead so no duplicate is
 written:
 
-- `knowledge_supersede` takes `requestId`, a nonblank `reason`, an optional
-  `expectedVaultId`, `by: {id, expectedRevision, expectedHash}` (the claim that
+- `knowledge_supersede` takes `requestId`, a nonblank `reason`,
+  `by: {id, expectedRevision, expectedHash}` (the claim that
   replaces them), and `superseded`: 1 to 25 `{id, expectedRevision,
   expectedHash}` fences of the earlier claims. Use the replacement's record ID
   for `by.id`, not its `requestId`.

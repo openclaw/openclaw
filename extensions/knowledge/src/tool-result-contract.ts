@@ -169,7 +169,7 @@ export const LeanHit = Type.Object(
 export type LeanHit = Static<typeof LeanHit>;
 export const LeanSearchOutput = Type.Object(
   {
-    writeFences: SearchOutput.properties.writeFences,
+    writeFences: Type.Optional(Type.Omit(SearchOutput.properties.writeFences, ["expectedVaultId"])),
     queryMode: Type.Optional(Type.Literal("any")),
     hits: Type.Array(LeanHit, { maxItems: 50 }),
     resultCount: Type.Integer(),

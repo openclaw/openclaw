@@ -285,7 +285,9 @@ function leanHit(
 }
 
 const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
-  ...(o.writeFences ? { writeFences: o.writeFences } : {}),
+  ...(o.writeFences
+    ? { writeFences: { expectedOntologyFingerprint: o.writeFences.expectedOntologyFingerprint } }
+    : {}),
   ...(o.queryMode === "any" ? { queryMode: o.queryMode } : {}),
   hits: o.hits.map((h) => leanHit(h, true, o.writeFences)),
   resultCount: o.resultCount,

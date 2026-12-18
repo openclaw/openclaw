@@ -39,7 +39,7 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   `knowledge_grep`. Call `knowledge_correct` with a fresh `requestId`, a reason
   and the selected hit's `correctionRef` copied unchanged. Omit the ID and
   expected fields when using this reference. If using explicit fields, supply
-  the exact ID, observed `expectedRevision`, `expectedHash`, vault UUID and
+  the exact ID, observed `expectedRevision`, `expectedHash`, and
   ontology fingerprint together. For a plain source statement from the current user, pass `replacement: {kind: "claim", userExcerpt: "..."}` with their
   exact new statement (up to 500 characters). Keep its original capitalization,
   including the first letter of a passage copied mid-sentence. Knowledge verifies
@@ -62,7 +62,7 @@ record exists or treat a retraction as evidence for its opposite. For an all-cle
   claims must share a linked page. Undo a mistaken supersession with the same
   call and `undo: true`.
 - **Withdrawal without a replacement:** call `knowledge_withdraw` with the
-  exact ID, revision/hash, reason and vault UUID. It accepts pages, claims and
+  exact ID, revision/hash, and reason. It accepts pages, claims and
   explicit relationships. An edge is identified by its own ID, not its endpoint
   pair. It preserves original evidence/history and is not file deletion.
 - **Page prose correction:** use ordinary revision-fenced `knowledge_save_page`

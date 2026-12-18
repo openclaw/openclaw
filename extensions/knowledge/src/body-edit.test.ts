@@ -27,7 +27,6 @@ async function input(f: any, overrides = {}) {
   return {
     requestId: randomUUID(),
     id: current.id,
-    expectedVaultId: f.config.vaultId,
     expectedRevision: current.revision,
     expectedHash: current.hash,
     expectedOntologyFingerprint: data.ontology.fingerprint,

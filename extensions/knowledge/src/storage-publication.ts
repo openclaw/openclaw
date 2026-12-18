@@ -88,7 +88,7 @@ export class StoragePublication extends StorageJournal {
         (!page.id && (page.expectedHash || page.expectedRevision)))
     ) {
       throw new Error(
-        "Create must omit id, expectedRevision and expectedHash; the server assigns the record ID. Edit requires all three from knowledge_record. expectedVaultId and expectedOntologyFingerprint are allowed on both. No publication accepted.",
+        "Create must omit id, expectedRevision and expectedHash; the server assigns the record ID. Edit requires all three from knowledge_record. expectedOntologyFingerprint is allowed on both. No publication accepted.",
       );
     }
     const scope = scopeKey(access.scope),

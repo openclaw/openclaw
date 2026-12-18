@@ -218,7 +218,7 @@ export type UnmergeInput = Static<typeof UnmergeInput>;
 export const ExtractSectionInput = Type.Object(
   {
     requestId,
-    expectedVaultId: requestId,
+    expectedVaultId: Type.Optional(requestId),
     expectedOntologyFingerprint: Type.String({ pattern: "^[a-f0-9]{64}$" }),
     source: pageFence("The page that keeps a summary line; current revision and hash."),
     sectionStart: Type.Integer({

@@ -53,7 +53,7 @@ export class StorageEdits extends StoragePublication {
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
     }
-    if (input.expectedVaultId !== this.config.vaultId) {
+    if (input.expectedVaultId && input.expectedVaultId !== this.config.vaultId) {
       throw new Error("Connected vault changed; no publication accepted.");
     }
     await this.initialize(access);
@@ -85,7 +85,7 @@ export class StorageEdits extends StoragePublication {
         {
           requestId: input.requestId,
           id: input.id,
-          expectedVaultId: input.expectedVaultId,
+          expectedVaultId: this.config.vaultId,
           expectedRevision: input.expectedRevision,
           expectedHash: input.expectedHash,
           expectedOntologyFingerprint: input.expectedOntologyFingerprint,
@@ -112,7 +112,7 @@ export class StorageEdits extends StoragePublication {
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
     }
-    if (input.expectedVaultId !== this.config.vaultId) {
+    if (input.expectedVaultId && input.expectedVaultId !== this.config.vaultId) {
       throw new Error("Connected vault changed; no publication accepted.");
     }
     await this.initialize(access);
@@ -193,7 +193,7 @@ export class StorageEdits extends StoragePublication {
       const carried = [...sectionEvidence(source, original), ...(input.evidence ?? [])];
       const fences = {
         requestId: input.requestId,
-        expectedVaultId: input.expectedVaultId,
+        expectedVaultId: this.config.vaultId,
         expectedOntologyFingerprint: input.expectedOntologyFingerprint,
       };
       const heading = section.heading || "section";
@@ -368,7 +368,7 @@ export class StorageEdits extends StoragePublication {
     if (!this.config.writesEnabled) {
       throw new Error("Knowledge writes are disabled.");
     }
-    if (input.expectedVaultId !== this.config.vaultId) {
+    if (input.expectedVaultId && input.expectedVaultId !== this.config.vaultId) {
       throw new Error("Connected vault changed; no publication accepted.");
     }
     await this.initialize(access);

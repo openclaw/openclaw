@@ -17,7 +17,7 @@ import { contract } from "./contract.js";
 import { SavedMemoryImportInput } from "./memory-import-progress-contract.js";
 import { hasMemorySourceSelection } from "./memory-import-sources.js";
 import { id as recordId } from "./model.js";
-import { ClaimInput, requestId } from "./mutation-contract.js";
+import { requestId } from "./mutation-contract.js";
 import { toolRequestId } from "./publication-request-id.js";
 import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
@@ -25,7 +25,10 @@ import { leanToolResults } from "./tool-results.js";
 
 const claimTool = contract.operations.create_claim.tool.name;
 const claimToolInput = Type.Object(
-  { ...ClaimInput.properties, requestId: Type.Optional(requestId) },
+  {
+    ...contract.operations.create_claim.input.properties,
+    requestId: Type.Optional(requestId),
+  },
   { additionalProperties: false },
 );
 const isMemoryScribe = (scope: unknown) => scope === "memory" || hasMemorySourceSelection(scope);
@@ -110,7 +113,7 @@ const entry = definePluginEntry({
             registered.prepareArguments = (args) => {
               if (isRecord(args) && typeof args.id === "string" && !Check(recordId, args.id)) {
                 throw new ToolArgumentValidationError(
-                  "Nothing was corrected. Find one current claim or relationship for this subject and task. Copy its correctionRef alone, or supply id, expectedRevision and expectedHash from the hit plus expectedVaultId and expectedOntologyFingerprint from the same result’s writeFences. If you cannot verify one match, ask which record to change.",
+                  "Nothing was corrected. Find one current claim or relationship for this subject and task. Copy its correctionRef alone, or supply id, expectedRevision and expectedHash from the hit plus expectedOntologyFingerprint from the same result’s writeFences. If you cannot verify one match, ask which record to change.",
                 );
               }
               return args;

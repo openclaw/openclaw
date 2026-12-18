@@ -62,7 +62,6 @@ page IDs in **top-level `entities`**. For a link-only change, pass an empty
 ```json
 {
   "requestId": "<fresh lowercase UUID>",
-  "expectedVaultId": "<vault UUID from knowledge_status>",
   "id": "<claim ID>",
   "expectedRevision": 1,
   "expectedHash": "<current claim hash or 16-character prefix>",

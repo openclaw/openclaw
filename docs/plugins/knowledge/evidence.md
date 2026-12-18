@@ -23,7 +23,7 @@ claims and relationships require it.
 
 For a file already acquired in the host-selected workspace, prefer
 `knowledge_attach_file`. Supply `filePath`, its observed SHA-256 as `sha256`, a
-fresh request UUID, filename, attribution, and the observed `expectedVaultId`.
+fresh request UUID, filename, and attribution.
 The plugin streams the file and returns the attachment receipt. Retry with the
 identical arguments after an interruption; the source must remain unchanged.
 
@@ -91,8 +91,8 @@ directory and `state.sqlite`, not only Git.
 ## Reconcile or migrate page evidence
 
 `knowledge_reconcile_evidence` changes one record's evidence representation or
-replaces an active page's current evidence set. It needs the exact vault,
-ontology fingerprint, revision, and hash, a request UUID, and a reason. Read the
+replaces an active page's current evidence set. It needs the observed ontology
+fingerprint, revision, and hash, a request UUID, and a reason. Read the
 complete page, its Timeline, annotations, and relevant source passages first.
 
 1. Run with `dryRun: true` and choose `representation: "compact"` or

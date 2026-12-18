@@ -11,9 +11,10 @@ sidebarTitle: "Tools"
 Reference for the `knowledge_*` agent tools. Part of the
 [Knowledge plugin](/plugins/knowledge) guide.
 
-Every tool acts on the calling agent's effective store and authorized partition.
-Tools take no store, agent, path, or scope argument. When Knowledge is enabled,
-its tools are included in the built-in `coding` and `full` tool profiles;
+Knowledge automatically selects the calling agent's connected store and
+authorized partition. Tools take no vault ID, store, agent, or scope argument.
+When Knowledge is enabled, its tools are included in the built-in `coding` and
+`full` tool profiles;
 explicit tool denies, narrower policies, and store access still apply.
 
 ## Agent response shapes
@@ -141,9 +142,9 @@ replacement of a matching superseded record, after direct matches, with `via`
 naming the earlier record. See
 [Retrieval and dates](/plugins/knowledge/retrieval#superseded-wording).
 
-Active results with an ontology include `expectedVaultId` and
-`expectedOntologyFingerprint` in `writeFences`. Each claim or relationship has
-a [correctionRef](/plugins/knowledge/corrections#correct-a-claim-or-relationship)
+Active results with an ontology include `expectedOntologyFingerprint` in
+`writeFences`. Each claim or relationship has a
+[correctionRef](/plugins/knowledge/corrections#correct-a-claim-or-relationship)
 for the current record, even when matched through `via`.
 
 For bodies over 64 KiB, search snippets are opening excerpts rather than
@@ -242,8 +243,8 @@ collection clears, and omission preserves. Unknown authored frontmatter survives
 resending it:
 
 - Read the relevant content windows with a consistent hash first.
-- Supply `expectedVaultId`, `expectedRevision`, `expectedHash`,
-  `expectedOntologyFingerprint`, the record ID, a new request UUID, and a reason.
+- Supply `expectedRevision`, `expectedHash`, `expectedOntologyFingerprint`,
+  the record ID, a new request UUID, and a reason.
 - `start` is inclusive and `end` exclusive, in UTF-16 offsets over the full body
   (not frontmatter). Equal offsets insert; an empty replacement deletes. There is
   no fuzzy matching or rebasing.
@@ -311,7 +312,6 @@ single revision-fenced publication:
 ```json
 {
   "requestId": "<new UUID>",
-  "expectedVaultId": "<observed vault UUID>",
   "expectedOntologyFingerprint": "<ontology fingerprint>",
   "source": { "id": "<page ID>", "expectedRevision": 89, "expectedHash": "<hash>" },
   "sectionStart": 41230,
@@ -351,8 +351,8 @@ The receipt has `operation: "extract"`, `targetId` set to the source page, and
 
 Before authoring:
 
-1. Read `knowledge_status` and `knowledge_ontology`; keep the vault ID and the
-   ontology `fingerprint`. Resolve existing pages.
+1. Read `knowledge_status` and `knowledge_ontology`. Keep the ontology
+   `fingerprint` and resolve existing pages.
 2. Retain source bytes with `knowledge_attach`, or reuse evidence from an
    authorized record. Use only locators and quotes verified against the source.
 3. For `knowledge_create_claim`, omit `requestId` to get a generated UUID in the
@@ -363,7 +363,6 @@ Before authoring:
 ```json
 {
   "requestId": "<new UUID>",
-  "expectedVaultId": "<observed vault UUID>",
   "expectedOntologyFingerprint": "<ontology fingerprint>",
   "title": "Release commitment",
   "body": "Alex committed to delivering the release on Friday.",
