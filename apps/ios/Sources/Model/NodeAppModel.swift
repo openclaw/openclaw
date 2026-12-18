@@ -1895,10 +1895,14 @@ final class NodeAppModel {
             }
             await MainActor.run {
                 guard !Task.isCancelled, self.backgroundGraceTaskID == taskID else { return }
-                self.suppressBackgroundReconnect(reason: "background_grace_timer")
-                self.endBackgroundConnectionGracePeriod(reason: "timer")
+                self.backgroundGraceTimerFired()
             }
         }
+    }
+
+    func backgroundGraceTimerFired() {
+        self.refreshBackgroundReconnectSuppressionIfNeeded(source: "background_grace_timer")
+        self.endBackgroundConnectionGracePeriod(reason: "timer")
     }
 
     private func endBackgroundConnectionGracePeriod(reason: String) {

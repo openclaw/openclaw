@@ -9,7 +9,7 @@ import Testing
 @testable import OpenClaw
 
 @MainActor
-private func seedPairedIngressNode(
+func seedPairedIngressNode(
     for gatewayID: String,
     authorization: GatewayIngressAuthorization) throws -> @MainActor () -> Void
 {

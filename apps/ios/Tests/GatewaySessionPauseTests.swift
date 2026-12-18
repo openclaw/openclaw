@@ -363,11 +363,16 @@ import Testing
     }
 
     enum ApprovalReply: CaseIterable, Sendable {
-        case missing, socketLost, stoppedBeforeReceive, ackAfterRetirement, refusedAfterRetirement, refused, replacedRequest, disconnected
+        case missing, socketLost, stoppedBeforeReceive, ackAfterRetirement, refusedAfterRetirement, refused,
+             replacedRequest, disconnected
     }
 
     @Test(arguments: ApprovalReply.allCases)
-    @MainActor func `personal approval reconciles only an acknowledged or unknown current request`(_ reply: ApprovalReply) async throws {
+    @MainActor func `personal approval reconciles only an acknowledged or unknown current request`(
+        _ reply: ApprovalReply) async throws
+    {
+        var removePairing: (@MainActor () -> Void)?
+        defer { removePairing?() }
         try await Self.withHeldNodeHeaders { server, model, headers in
             model.setScenePhase(.inactive)
             let approvals = Mutex(0)
@@ -467,6 +472,11 @@ import Testing
                             && !model.isApprovingPersonalNode
                     }
                     #expect(approvals.withLock { $0 } == 1)
+                    let config = try #require(model.activeGatewayConnectConfig)
+                    let authorization = try #require(config.ingressAuthorization)
+                    removePairing = try seedPairedIngressNode(
+                        for: config.nodeOptions.deviceAuthGatewayID ?? config.effectiveStableID,
+                        authorization: authorization)
                     server.connectFailuresByRole = [:]
                     try await TestWait.observed("external approval restores the node") { model.gatewayConnected }
                     #expect(approvals.withLock { $0 } == 1)

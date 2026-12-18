@@ -383,6 +383,8 @@ struct GatewayAccessDeviceAuthBindingTests {
                     try #require(await model.handleBackgroundRefreshWake())
                     #expect(model.gatewayConnected)
                     #expect(model.gatewayConnectGeneration == generation)
+                    model.backgroundGraceTimerFired()
+                    #expect(!model.backgroundReconnectSuppressed)
                     #expect(model.connection.operator.pausedProblem?.kind == .operatorAccessDenied)
                 }
             } catch {
