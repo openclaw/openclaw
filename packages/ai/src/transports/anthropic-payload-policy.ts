@@ -68,7 +68,7 @@ const ANTHROPIC_VERTEX = { provider: "anthropic-vertex", endpointClass: "google-
 /** @deprecated Anthropic-family provider payload helper; do not use from third-party plugins. */
 type AnthropicPayloadPolicy = ReturnType<typeof resolveAnthropicPayloadPolicy>;
 
-export function isDirectAnthropicModel(
+export function isDirectAnthropicEndpoint(
   model: { provider?: unknown; baseUrl?: string },
   env: { ANTHROPIC_BASE_URL?: string } = process.env,
 ): boolean {
@@ -76,10 +76,19 @@ export function isDirectAnthropicModel(
   const endpointModel = baseUrl === model.baseUrl ? model : { ...model, baseUrl };
   const endpointClass = resolveProviderEndpoint(endpointModel).endpointClass;
   return (
+    endpointClass === ANTHROPIC_PUBLIC.endpointClass ||
+    (endpointClass === "default" &&
+      (!baseUrl || URL.parse(baseUrl)?.hostname === ANTHROPIC_PUBLIC.hostname))
+  );
+}
+
+export function isDirectAnthropicModel(
+  model: { provider?: unknown; baseUrl?: string },
+  env: { ANTHROPIC_BASE_URL?: string } = process.env,
+): boolean {
+  return (
     normalizeOptionalLowercaseString(model.provider) === ANTHROPIC_PUBLIC.provider &&
-    (endpointClass === ANTHROPIC_PUBLIC.endpointClass ||
-      (endpointClass === "default" &&
-        (!baseUrl || URL.parse(baseUrl)?.hostname === ANTHROPIC_PUBLIC.hostname)))
+    isDirectAnthropicEndpoint(model, env)
   );
 }
 
@@ -105,13 +114,6 @@ export function isAnthropicServerToolClearingEnabled(
   );
 }
 
-function isLongTtlEligibleEndpoint(baseUrl: string | undefined): boolean {
-  const url = typeof baseUrl === "string" && URL.parse(baseUrl);
-  return Boolean(
-    url && (url.hostname === ANTHROPIC_PUBLIC.hostname || matchesGoogleVertexHost(url.hostname)),
-  );
-}
-
 export function resolveAnthropicEphemeralCacheControl(
   baseUrl: string | undefined,
   cacheRetention: AnthropicPayloadPolicyInput["cacheRetention"],
@@ -120,10 +122,12 @@ export function resolveAnthropicEphemeralCacheControl(
   if (retention === "none") {
     return undefined;
   }
+  const url = typeof baseUrl === "string" && URL.parse(baseUrl);
+  const supportsLongTtl = Boolean(
+    url && (url.hostname === ANTHROPIC_PUBLIC.hostname || matchesGoogleVertexHost(url.hostname)),
+  );
   const ttl =
-    retention === "long" && (cacheRetention === "long" || isLongTtlEligibleEndpoint(baseUrl))
-      ? "1h"
-      : undefined;
+    retention === "long" && (cacheRetention === "long" || supportsLongTtl) ? "1h" : undefined;
   return { type: "ephemeral", ...(ttl ? { ttl } : {}) };
 }
 

@@ -23,6 +23,7 @@ import {
 import { redactDiagnosticText } from "../utils/credential-redaction.js";
 import { resolveAnthropicBaseUrl, resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
 import {
+  isDirectAnthropicEndpoint,
   isDirectAnthropicModel,
   resolveAnthropicRequestCache,
   supportsAnthropicServerSideFallback,
@@ -234,7 +235,7 @@ export function createAnthropicMessagesTransportStreamFn(): StreamFn {
                 model,
               }),
             );
-            directApiKeyBetaHeader = isDirectAnthropicModel(model)
+            directApiKeyBetaHeader = isDirectAnthropicEndpoint(model)
               ? (new Headers(omitNullRequestHeaders(defaultHeaders)).get("anthropic-beta") ?? "")
               : undefined;
           }
