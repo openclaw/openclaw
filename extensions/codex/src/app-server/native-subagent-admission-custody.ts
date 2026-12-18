@@ -153,6 +153,13 @@ export class CodexNativeSubagentAdmissionCustody {
           return evidence.modelSource !== source || !resumeModel || resumeModel();
         };
       },
+      settleExecution: () => {
+        evidence.completionCustody?.settleExecution();
+        const source = evidence.modelSource;
+        if (source && "executionOwner" in source) {
+          source.executionOwner.completionCustody?.settleExecution();
+        }
+      },
       release: () =>
         this.replace(
           receipt.parentTurnId,

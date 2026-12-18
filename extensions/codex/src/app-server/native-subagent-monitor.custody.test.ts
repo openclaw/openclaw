@@ -1666,6 +1666,38 @@ it.each([
   },
 );
 
+it("releases execution on a missed start while delivery retries", async () => {
+  vi.useFakeTimers();
+  const custody = createCustody(() => true);
+  const { client, submit, runtime, submissionStore, consume } = await createSubmissionFixture(
+    true,
+    custody.root,
+    true,
+  );
+  await submit("turn-b");
+  const deliver = runtime.deliverAgentHarnessCompletion;
+  deliver.mockResolvedValueOnce({
+    delivered: false,
+    path: "direct",
+    error: "requester temporarily unavailable",
+  });
+  expect(custody.executions.size).toBe(0);
+  await completeTurn(client, "turn-b", "result B");
+  await vi.waitFor(() =>
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result: "result B", childSessionKey: followupRunId }),
+    ),
+  );
+  expect(consume).not.toHaveBeenCalled();
+  expect(await submissionStore.read()).toHaveLength(1);
+  expect(custody.executions.size).toBe(0);
+  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.waitFor(async () => expect(await submissionStore.read()).toEqual([]));
+  expect(deliver).toHaveBeenCalledTimes(2);
+  expect(consume).toHaveBeenCalledOnce();
+  expect(custody.live()).toEqual([]);
+});
+
 it.each(["reopen", "duplicate", "provisional", "drain", "expired"] as const)(
   "rechecks an exact completion after the last warm poll (%s)",
   async (mode) => {

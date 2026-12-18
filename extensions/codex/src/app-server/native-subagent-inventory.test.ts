@@ -3551,38 +3551,72 @@ describe("native pending assignment inventory through registered monitor admissi
     expect(f.deliver).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["empty", "omitted", "revoked", "failed after revoke"] as const)(
+  async function queueBehindInterruptedTurn() {
+    const f = await fixture({ sqlite: true });
+    const client = createClient();
+    const parent = await f.register(
+      client,
+      f.historyOwner(),
+      createNativeModelSourceFixture(["model-a"]),
+    );
+    await parent.ready;
+    parent.bindTurn("parent-turn");
+    for (const id of ["parent-thread", "child-thread"]) {
+      assert(await retainCodexAppServerLiveThread(client.client, id, async () => {}));
+    }
+    const first = finalHistory("child-turn", "Native result");
+    client.setThreadRead("child-thread", first);
+    await f.spawn(client);
+    await completeInForeground(client);
+    await submitFollowup(client);
+    await client.item(collabItem("sendInput", ["child-thread"], { id: "third" }));
+    await client.sendInputOutput({ callId: "third", submissionId: "third-turn" });
+    await parent.unregister();
+    await client.startTurn("followup-turn");
+    const stopped = prependHistory(
+      threadRead({ turnId: "followup-turn", status: "interrupted" }),
+      first,
+    );
+    client.setThreadRead("child-thread", stopped);
+    await client.completeTurn({ turnId: "followup-turn", status: "interrupted" });
+    return { f, client, parent, stopped };
+  }
+
+  it("delivers a live successor under its own receipt after interruption", async () => {
+    const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
+    onTestFinished(() => {
+      parent.closeCaller();
+      client.close();
+    });
+    client.setThreadRead(
+      "child-thread",
+      prependHistory(finalHistory("third-turn", "Third reply"), stopped),
+    );
+    await client.startTurn("third-turn");
+    await completeChild(client, "Third reply", "third-turn");
+    await vi.waitFor(() =>
+      expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          childSessionKey: "codex-thread:child-thread:turn:third-turn",
+          result: "Third reply",
+        }),
+      ),
+    );
+    await vi.waitFor(async () => {
+      expect(await f.assignments()).toEqual([]);
+      expect(storedReceipts(f)).toEqual([]);
+    });
+  });
+
+  it.each(["empty", "omitted", "revoked", "failed after revoke", "revoked then closed"] as const)(
     "keeps the queued reply behind a resumed turn across client disposal (%s)",
     async (scenario) => {
-      const f = await fixture({ sqlite: true });
-      const client = createClient();
-      const parent = await f.register(
-        client,
-        f.historyOwner(),
-        createNativeModelSourceFixture(["model-a"]),
-      );
-      await parent.ready;
-      parent.bindTurn("parent-turn");
-      for (const id of ["parent-thread", "child-thread"]) {
-        assert(await retainCodexAppServerLiveThread(client.client, id, async () => {}));
-      }
-      const first = finalHistory("child-turn", "Native result");
-      client.setThreadRead("child-thread", first);
-      await f.spawn(client);
-      await completeInForeground(client);
-      await submitFollowup(client);
-      await client.item(collabItem("sendInput", ["child-thread"], { id: "third" }));
-      await client.sendInputOutput({ callId: "third", submissionId: "third-turn" });
-      await parent.unregister();
-      await client.startTurn("followup-turn");
-      const stopped = prependHistory(
-        threadRead({ turnId: "followup-turn", status: "interrupted" }),
-        first,
-      );
-      client.setThreadRead("child-thread", stopped);
-      await client.completeTurn({ turnId: "followup-turn", status: "interrupted" });
+      const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
       await client.startTurn("third-turn");
-      const revoked = scenario === "revoked" || scenario === "failed after revoke";
+      const revoked =
+        scenario === "revoked" ||
+        scenario === "failed after revoke" ||
+        scenario === "revoked then closed";
       const source = revoked
         ? await captureSource(client, "child-thread", "parent-thread", "third-turn")
         : undefined;
@@ -3590,6 +3624,9 @@ describe("native pending assignment inventory through registered monitor admissi
         if (revoked) {
           assert(source);
           source.cancel();
+          if (scenario === "revoked then closed") {
+            await client.notify({ method: "thread/closed", params: { threadId: "child-thread" } });
+          }
         }
         if (scenario === "failed after revoke") {
           await client.completeTurn({

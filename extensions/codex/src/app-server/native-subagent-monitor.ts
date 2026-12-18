@@ -1670,7 +1670,12 @@ class Monitor {
       this.childStates.get(childState.runId) === childState &&
       !childState.terminal &&
       this.isCurrentParent(state) &&
-      (await this.assignments.reconcileInterruption(state, childState, recovery))
+      (await this.assignments.reconcileInterruption(
+        state,
+        childState,
+        recovery,
+        this.submissions.promotedCompletionCustody(state, childState),
+      ))
     ) {
       return false;
     }

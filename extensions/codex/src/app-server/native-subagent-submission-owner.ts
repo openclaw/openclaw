@@ -753,6 +753,13 @@ export class CodexNativeSubagentSubmissionOwner {
         );
       }
     }
+    // A completion without a start can leave the input buffered. A retry
+    // still owns the receipt, but must not keep the Gateway executing it.
+    if (submission) {
+      this.dependencies.admissionCustody
+        .submissionInteraction(known.parent, submission)
+        ?.settleExecution();
+    }
     pending.admittedOwner = undefined;
     releaseNativeModelExecution(pending);
     pending.completionCustody?.settleExecution();

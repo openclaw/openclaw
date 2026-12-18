@@ -358,8 +358,7 @@ export function closeNativeModelChild(
     releaseNativeModelExecution(child);
   }
   for (const pending of known.pendingTurns) {
-    pending.modelSource?.release();
-    pending.modelSource = undefined;
+    releaseNativeModelExecution(pending);
   }
   prune(known.parent);
 }
@@ -374,8 +373,7 @@ export function releaseNativeParentModelSources(
   for (const known of children) {
     if (known.parent === state) {
       for (const pending of known.pendingTurns) {
-        pending.modelSource?.release();
-        pending.modelSource = undefined;
+        releaseNativeModelExecution(pending);
       }
     }
   }

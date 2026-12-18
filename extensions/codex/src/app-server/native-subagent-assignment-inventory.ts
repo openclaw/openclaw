@@ -606,11 +606,15 @@ export class CodexNativeSubagentAssignmentInventory {
     state: ParentState,
     child: ChildState,
     recovery: ThreadRecovery,
+    submissionCustody: AgentHarnessCompletionCustody | undefined,
   ): Promise<boolean> {
     const assignment = this.fact(child);
     if (!assignment || !state.assignmentStore) {
       return false;
     }
+    // The completion that triggered this read may still be persisting its
+    // separate receipt. Wait for it before selecting the successor.
+    await this.drain(state);
     const acknowledged: Pending[] = [];
     const rows = await state.assignmentStore.read(child.childThreadId, (row) =>
       acknowledged.push(row),
@@ -625,7 +629,9 @@ export class CodexNativeSubagentAssignmentInventory {
     if (!savedSuccessor(assignment, recovery, rows, acknowledged)) {
       return false;
     }
-    void this.restore(state, child);
+    // Interruption releases the live turn. Its retained receipt can still
+    // authorize the inventory scan that retires it before a separate reply.
+    void this.restore(state, { completionCustody: child.completionCustody ?? submissionCustody });
     return true;
   }
 
