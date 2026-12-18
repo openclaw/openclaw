@@ -354,3 +354,48 @@ it("keeps a settlement made by the root release listener during pause", () =>
       stop();
     }
   }));
+
+it("checks the captured owner even when a caller cached an earlier currentness result", () =>
+  withRetainedSource(({ custody, closeGateway }) => {
+    const resume = custody.pauseExecution?.();
+    assert.ok(resume);
+    const snapshot = custody.isCurrent();
+    expect(snapshot).toBe(true);
+    closeGateway();
+    expect(custody.isCurrent()).toBe(false);
+    custody.isCurrent = () => snapshot;
+    expect.soft(resume()).toBe(false);
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  }));
+
+it("closes nested retry admission at one-shot idle before returning to the caller", async () => {
+  const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
+  const { createAgentCleanupScope } = await import("./run-cleanup-timeout.js");
+  const command = createAgentCleanupScope();
+  const nested = createAgentCleanupScope();
+  await command.run(() =>
+    nested.run(() =>
+      withRetainedSource(async ({ custody }) => {
+        const resume = custody.pauseExecution?.();
+        assert.ok(resume);
+        const suspend = tryBeginGatewaySuspendAdmission(() => {});
+        assert.ok(suspend);
+        let pending: Promise<unknown>;
+        try {
+          expect(suspend.commit()).toBe(true);
+          const wait = resume();
+          assert.ok(typeof wait === "function");
+          pending = wait().catch((error: unknown) => error);
+          const cleanup = waitForLocalBackgroundWork(undefined, command.stopBackgroundAdmission);
+          expect.soft(resume()).toBe(false);
+          await cleanup;
+        } finally {
+          suspend.release();
+        }
+        expect(await pending).toMatchObject({ name: "AbortError" });
+        expect(resume()).toBe(false);
+        expect(getActiveGatewayRootWorkCount()).toBe(0);
+      }),
+    ),
+  );
+});

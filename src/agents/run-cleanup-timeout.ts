@@ -12,34 +12,43 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 const oneShotCleanup = resolveGlobalSingleton(
   Symbol.for("openclaw.oneShotCleanupOutcome"),
-  () => new AsyncLocalStorage<{ uncertain: boolean }>(),
+  () => new AsyncLocalStorage<{ receipt: { uncertain: boolean }; background: AbortSignal }>(),
 );
 
+export function getAgentBackgroundAdmissionSignal(): AbortSignal | undefined {
+  return oneShotCleanup.getStore()?.background;
+}
+
 export function recordAgentCleanupFailure(): void {
-  const receipt = oneShotCleanup.getStore();
+  const receipt = oneShotCleanup.getStore()?.receipt;
   if (receipt) {
     receipt.uncertain = true;
   }
 }
 
 export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
-  const receipt = oneShotCleanup.getStore();
-  return (operation) => (receipt ? oneShotCleanup.run(receipt, operation) : operation());
+  const scope = oneShotCleanup.getStore();
+  return (operation) => (scope ? oneShotCleanup.run(scope, operation) : operation());
 }
 
 export function createAgentCleanupScope() {
   const receipt = { uncertain: false };
+  const admission = new AbortController();
   return {
+    stopBackgroundAdmission: () => admission.abort(),
     get outcome(): "closed" | "uncertain" {
       return receipt.uncertain ? "uncertain" : "closed";
     },
     async run<T>(operation: () => Promise<T>): Promise<T> {
       const parent = oneShotCleanup.getStore();
+      const background = parent
+        ? AbortSignal.any([parent.background, admission.signal])
+        : admission.signal;
       try {
-        return await oneShotCleanup.run(receipt, operation);
+        return await oneShotCleanup.run({ receipt, background }, operation);
       } finally {
         if (receipt.uncertain && parent) {
-          parent.uncertain = true;
+          parent.receipt.uncertain = true;
         }
       }
     },

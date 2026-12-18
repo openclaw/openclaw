@@ -27,6 +27,7 @@ import {
   assertAgentHarnessCompletionScope,
   type AgentHarnessCompletionScope,
 } from "./agent-harness-completion-scope.js";
+import { getAgentBackgroundAdmissionSignal } from "./run-cleanup-timeout.js";
 import {
   captureRequesterSessionEntryCurrent,
   withSubagentRequesterSource,
@@ -84,7 +85,9 @@ export function captureAgentHarnessCompletionCustody(
   if (!context) {
     return Promise.resolve(undefined);
   }
-  const drain = getGatewayRestartDrainSignal();
+  const background = getAgentBackgroundAdmissionSignal();
+  const restart = getGatewayRestartDrainSignal();
+  const drain = background ? AbortSignal.any([restart, background]) : restart;
   const root = retainGatewayRootWorkAdmissionContinuationScope();
   if (isIncognitoSessionKey(scope.requesterSessionKey)) {
     let handedOff = false;
@@ -280,8 +283,9 @@ async function captureAgentHarnessCompletionCustodyOwner(
       captured.signal.throwIfAborted();
       assertRequesterCurrent();
     };
+    const signal = AbortSignal.any([lifetime.signal, captured.signal]);
     const custody: AgentHarnessCompletionCustody = {
-      signal: AbortSignal.any([lifetime.signal, captured.signal]),
+      signal,
       isCurrent: () => isAgentHarnessCompletionCustodyCurrent(custody, scope),
       retain() {
         assertCurrent();
@@ -294,13 +298,17 @@ async function captureAgentHarnessCompletionCustodyOwner(
         }
         const pause = new AbortController();
         const resume: ResumeExecution = () => {
-          if (!custody.isCurrent() || pause.signal.aborted || drain.aborted) {
+          if (
+            pause.signal.aborted ||
+            drain.aborted ||
+            !isAgentHarnessCompletionCustodyCurrent(custody, scope)
+          ) {
             return false;
           }
           if (isGatewayWorkAdmissionClosed()) {
-            return (signal) =>
+            return (cancel) =>
               waitForGatewayWorkAdmissionChange(
-                AbortSignal.any(signal ? [signal, custody.signal, drain] : [custody.signal, drain]),
+                AbortSignal.any(cancel ? [cancel, signal, drain] : [signal, drain]),
                 pause.signal,
               );
           }

@@ -357,7 +357,7 @@ export async function agentExecCommand(
   };
   if (!cleanupError && temporaryDatabaseScope) {
     const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
-    await waitForLocalBackgroundWork(abortSignal);
+    await waitForLocalBackgroundWork(abortSignal, runtimeCleanup.stopBackgroundAdmission);
   }
   if (!cleanupError && temporaryStateDir) {
     const { closeOpenClawAgentDatabasesAsync } =

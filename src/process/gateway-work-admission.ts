@@ -146,12 +146,12 @@ function notifyGatewayRootWorkRelease(
 export async function waitForGatewayRootWorkIdle(params: {
   signal?: AbortSignal;
   onWaiting?: (count: number) => void;
+  onWaitEnd?: () => void;
 }): Promise<void> {
   let count = getActiveGatewayRootWorkCount({ excludeCurrent: true });
-  if (count === 0 || params.signal?.aborted) {
-    return;
+  if (count > 0 && !params.signal?.aborted) {
+    params.onWaiting?.(count);
   }
-  params.onWaiting?.(count);
   while (count > 0 && !params.signal?.aborted) {
     const released = createDeferredCore();
     const unregister = registerListener(
@@ -165,6 +165,7 @@ export async function waitForGatewayRootWorkIdle(params: {
     }
     count = getActiveGatewayRootWorkCount({ excludeCurrent: true });
   }
+  params.onWaitEnd?.();
 }
 
 export function captureGatewayRootWorkReleaseObserver():

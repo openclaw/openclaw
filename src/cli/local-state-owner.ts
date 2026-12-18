@@ -65,8 +65,12 @@ class LocalStateOwnerError extends Error {
   }
 }
 
-export async function waitForLocalBackgroundWork(signal: AbortSignal | undefined): Promise<void> {
+export async function waitForLocalBackgroundWork(
+  signal: AbortSignal | undefined,
+  stopBackgroundAdmission: () => void,
+): Promise<void> {
   await waitForGatewayRootWorkIdle({
+    onWaitEnd: stopBackgroundAdmission,
     signal,
     onWaiting: (count) =>
       process.stderr.write(
@@ -457,6 +461,7 @@ export async function runWithLocalStateOwner<T>(params: {
         if (resources) {
           await waitForLocalBackgroundWork(
             params.signal ? AbortSignal.any([controller.signal, params.signal]) : controller.signal,
+            cleanup.stopBackgroundAdmission,
           );
         }
         await resources?.close();
