@@ -300,7 +300,7 @@ export function prepareTelegramApiContext(opts: TelegramApiContextOptions) {
       { cause: new Error("Private topic owner mismatch"), retryable: false },
     );
   }
-  return { accountId: account.accountId, botUserId, run };
+  return { accountId: account.accountId, botUserId, apiRoot: account.config.apiRoot, run };
 
   async function run<T>(
     operation: (context: TelegramApiContext) => Promise<T>,

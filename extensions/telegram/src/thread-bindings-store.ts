@@ -10,6 +10,9 @@ type TelegramBindingTargetKind = "subagent" | "acp" | "session";
 export type TelegramThreadBindingRecord =
   AccountScopedConversationBindingRecord<TelegramBindingTargetKind> & {
     botUserId?: number;
+    // Process-local visibility follows the live record through touches. The
+    // stored row stays account-owned and sanitizeStoredBinding omits this.
+    forum?: { key: string; deleted?: true };
     idleTimeoutMs?: number;
     maxAgeMs?: number;
     metadata?: Record<string, unknown>;

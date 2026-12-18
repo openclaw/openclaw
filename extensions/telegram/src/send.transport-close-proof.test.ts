@@ -108,7 +108,13 @@ describe("Telegram request contracts through real clients", () => {
           expect(requests.map((r) => r.method)).toEqual(
             method === "createForumTopic" ? ["sendMessage"] : ["getChat", "sendMessage"],
           );
-          const key = telegramTopicDeletionKey("default", chatId, 7, 123456);
+          const key = telegramTopicDeletionKey(
+            "default",
+            chatId,
+            7,
+            123456,
+            cfg.channels.telegram.apiRoot,
+          );
           expect(await openTelegramTopicProgress().lookup(key)).toBeFalsy();
         } finally {
           held.release.resolve();

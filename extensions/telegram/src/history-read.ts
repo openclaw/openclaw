@@ -228,7 +228,7 @@ export async function readTelegramHistoryAction(
         : await readTelegramSessionTopic(scope.chatId, scope.threadId, cacheScope, kind);
     assertCurrent();
     // A retained session still has its delivery ID after deletion. Check the
-    // current bot's record last, including while local cleanup is pending.
+    // deletion record last, including while local cleanup is pending.
     const deletionKey =
       scope.threadId !== undefined && !scope.inbox && (!scope.direct || cacheScope.botUserId)
         ? telegramTopicDeletionKey(
@@ -236,6 +236,7 @@ export async function readTelegramHistoryAction(
             scope.chatId,
             scope.threadId,
             cacheScope.botUserId,
+            account.config.apiRoot,
           )
         : undefined;
     const deleted =

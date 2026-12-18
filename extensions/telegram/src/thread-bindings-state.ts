@@ -11,7 +11,9 @@ import type {
   TelegramThreadBindingRecord,
 } from "./thread-bindings-store.js";
 import { resolveTelegramAccountBotId } from "./token.js";
+import { readTelegramTopicDeletions } from "./topic-discovery-state.js";
 
+type ForumBinding = NonNullable<TelegramThreadBindingRecord["forum"]>;
 type PendingBindingMutation = { preparedValueJson?: string | null };
 
 type TelegramThreadBindingsState = {
@@ -19,6 +21,7 @@ type TelegramThreadBindingsState = {
   queues: Map<string, StoreWriterQueue>;
   pendingMutations: WeakMap<TelegramThreadBindingManager, Map<string, PendingBindingMutation>>;
   bindingsByAccountConversation: Map<string, TelegramThreadBindingRecord>;
+  pendingForums: Set<ForumBinding>;
 };
 
 const TELEGRAM_THREAD_BINDINGS_STATE_KEY = Symbol.for("openclaw.telegramThreadBindingsState");
@@ -38,9 +41,64 @@ export function getThreadBindingsState(): TelegramThreadBindingsState {
         Map<string, PendingBindingMutation>
       >(),
       bindingsByAccountConversation: new Map<string, TelegramThreadBindingRecord>(),
+      pendingForums: new Set<ForumBinding>(),
     }),
   );
   return threadBindingsState;
+}
+
+// Account queues are independent. Register before the worker read so a deletion
+// in another queue also retires restores and new bindings awaiting publication.
+export async function withForumBindingVisibility(
+  records: TelegramThreadBindingRecord[],
+  publish: () => void | Promise<void>,
+  unverified?: Set<string>,
+) {
+  const forums = records.flatMap((record) => record.forum ?? []);
+  if (!forums.length) {
+    return publish();
+  }
+  const { pendingForums } = getThreadBindingsState();
+  for (const forum of forums) {
+    pendingForums.add(forum);
+  }
+  try {
+    const keys = [...new Set(forums.map((forum) => forum.key))];
+    // Only restoration can skip unreadable rows. New bindings must verify
+    // their topic before writing, and publication errors always propagate.
+    const deleted = await readTelegramTopicDeletions(keys, undefined, unverified).catch(
+      (error: unknown) => {
+        if (!unverified) {
+          throw error;
+        }
+        for (const key of keys) {
+          unverified.add(key);
+        }
+        return new Set<string>();
+      },
+    );
+    for (const forum of forums) {
+      if (deleted.has(forum.key)) {
+        forum.deleted = true;
+      }
+    }
+    await publish();
+  } finally {
+    for (const forum of forums) {
+      pendingForums.delete(forum);
+    }
+  }
+}
+
+export function retireTelegramForumBindings(key: string) {
+  const { bindingsByAccountConversation, pendingForums } = getThreadBindingsState();
+  const retire = (forum?: ForumBinding) => {
+    if (forum?.key === key) {
+      forum.deleted = true;
+    }
+  };
+  pendingForums.forEach(retire);
+  bindingsByAccountConversation.forEach((row) => retire(row.forum));
 }
 
 export function finishBindingMutationScope(manager: TelegramThreadBindingManager) {
@@ -72,6 +130,9 @@ export function selectActiveTelegramBinding(
   binding: TelegramThreadBindingRecord | undefined,
   owner?: { botUserId?: number },
 ) {
+  if (binding?.forum?.deleted) {
+    return undefined;
+  }
   if (binding?.botUserId === undefined) {
     return binding;
   }
@@ -91,10 +152,12 @@ export function listBindingsForAccount(
     if (entry.accountId !== accountId) {
       return false;
     }
-    if (!cfg || entry.botUserId === undefined) {
+    if (!cfg) {
       return true;
     }
-    owner ??= { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") };
+    if (entry.botUserId !== undefined) {
+      owner ??= { botUserId: resolveTelegramAccountBotId(cfg, accountId, "inspect") };
+    }
     return selectActiveTelegramBinding(cfg, entry, owner) !== undefined;
   });
 }

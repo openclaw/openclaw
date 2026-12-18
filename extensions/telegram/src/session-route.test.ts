@@ -674,6 +674,27 @@ describe("inspectTelegramConversationRouteOwner", () => {
     ).toEqual([mainOwner, null]);
   });
 
+  it("distinguishes private topic receipts on different API paths for the same bot", async () => {
+    const route = (apiRoot: string) =>
+      privateRoute(config({ botToken: "123456:original", threadBindings: unbound, apiRoot }));
+    await openTelegramTopicProgress().register(
+      telegramTopicDeletionKey("default", "456", 42, 123456, "https://proxy.example/api"),
+      true,
+    );
+    const paths = [
+      "https://PROXY.example:443/api/",
+      "https://proxy.example/test",
+      "https://proxy.example:8443/api",
+      "https://proxy.example/api",
+    ];
+    expect(await inspectTelegramConversationRouteOwners(paths.map(route))).toEqual([
+      null,
+      mainOwner,
+      mainOwner,
+      null,
+    ]);
+  });
+
   it("keeps private deletion identities separate across config snapshots in one batch", async () => {
     const account = (botToken: string) => config({ botToken, threadBindings: unbound });
     const original = account("123456:original");
@@ -783,7 +804,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect.soft(await inspect("-1001:direct-topic:77")).toEqual(mainOwner);
   });
 
-  it("excludes deleted topics from saved routes while preserving inboxes and other bots", async () => {
+  it("shares forum deletion across saved routes while preserving inboxes and private bots", async () => {
     const store = openTelegramTopicProgress();
     const inspect = (target: string, accountId = "default", botToken = tokenConfig.botToken) =>
       inspectTelegramConversationRouteOwner({
@@ -804,7 +825,8 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect.soft(await inspect(forum)).toBeNull();
     expect.soft(await inspect("-100123")).toBeNull();
     expect.soft(await inspect("-100123:direct-topic:42")).toEqual(mainOwner);
-    expect.soft(await inspect(forum, "other")).toEqual(mainOwner);
+    expect.soft(await inspect(forum, "other", "654321:other")).toBeNull();
+    expect.soft(await inspect("456:topic:42", "other", "654321:other")).toEqual(mainOwner);
     expect.soft(await inspect("456:topic:42", "default", "123456:rotated")).toBeNull();
     expect.soft(await inspect("456:topic:42", "default", "654321:replacement")).toEqual(mainOwner);
   });

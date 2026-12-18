@@ -54,7 +54,13 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
   }
   const readConfig = createRuntimeConfigReader(params.cfg);
   const cfg = readConfig();
-  const accountConfig = mergeTelegramAccountConfig(cfg, params.accountId);
+  const accountForFork = (current: typeof cfg) => {
+    const account = mergeTelegramAccountConfig(current, params.accountId);
+    // Creation has a separate effective gate, including inherited permissions.
+    // All other account changes still invalidate binding and recap delivery.
+    return { ...account, actions: { ...account.actions, createForumTopic: undefined } };
+  };
+  const accountConfig = accountForFork(cfg);
   const blocked = telegramTopicCreationBlock({ cfg, accountId: params.accountId });
   if (blocked) {
     return { ok: false, reason: blocked };
@@ -73,6 +79,7 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
     };
   }
   const owner = expectedBotUserId === undefined ? {} : { expectedBotUserId };
+  let topicCreated = false;
   const assertCurrent = () => {
     params.assertCurrent();
     params.signal?.throwIfAborted();
@@ -80,9 +87,10 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
     if (
       current.channels?.telegram?.enabled === false ||
       !listTelegramAccountIds(current).includes(params.accountId) ||
-      !isDeepStrictEqual(mergeTelegramAccountConfig(current, params.accountId), accountConfig) ||
+      !isDeepStrictEqual(accountForFork(current), accountConfig) ||
       accountConfig.enabled === false ||
-      telegramTopicCreationBlock({ cfg: current, accountId: params.accountId }) !== undefined ||
+      (!topicCreated &&
+        telegramTopicCreationBlock({ cfg: current, accountId: params.accountId }) !== undefined) ||
       !matchesBot(current)
     ) {
       throw new Error("Telegram account or policy changed; send a new /fork request.");
@@ -116,12 +124,18 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
       const { createForumTopicTelegram } = await loadTelegramSendModule();
       params.signal?.throwIfAborted();
       assertCurrent();
+      if (topicCreated) {
+        throw new Error("The fork topic already exists. Continue in that topic.");
+      }
       const created = await createForumTopicTelegram(topic.chatId, title, {
         cfg,
         accountId: params.accountId,
         ...owner,
         assertPlatformSendAuthorized: assertCurrent,
       });
+      // Once Telegram has accepted the write, a later creation denial must
+      // not strand the copied session without its binding.
+      topicCreated = true;
       if (created.chatId !== topic.chatId) {
         throw new Error(
           "Telegram returned a different chat. Check the created topic before trying /fork again.",

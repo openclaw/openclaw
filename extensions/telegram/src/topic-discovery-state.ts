@@ -1,5 +1,7 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import { mergeTelegramAccountConfig } from "./account-config.js";
+import { normalizeTelegramApiRoot } from "./api-root.js";
 import { getTelegramRuntime } from "./runtime.js";
 import { resolveTelegramAccountBotId } from "./token.js";
 
@@ -9,6 +11,7 @@ export type TelegramTopicCacheObservation = {
 };
 
 export type TelegramTopicCleanup = {
+  accountId: string;
   cache: TelegramTopicCacheObservation[];
   bindings?: string[];
 };
@@ -29,11 +32,16 @@ export function openTelegramTopicProgress(assertCurrent?: () => void) {
   );
 }
 
-function deletionPrefix(accountId: string, chatId: string, botUserId?: number) {
-  const chat = `deleted.${sha256Hex(JSON.stringify([accountId, chatId]))}.`;
-  // Visibility is bot-specific. A pending cleanup from any bot on this
-  // account can also retire a matching pre-upgrade cache revision.
-  return chatId.startsWith("-") || !botUserId ? chat : `${chat}${botUserId}.`;
+function deletionPrefix(accountId: string, chatId: string, botUserId?: number, apiRoot?: string) {
+  // A forum topic is shared by every bot on the same Telegram endpoint.
+  // A separate root can point at a test network with overlapping chat IDs.
+  const direct = !chatId.startsWith("-");
+  // Serialize the same URL prefix used for requests. Keep proxy paths, but
+  // collapse equivalent host casing, dot segments and default ports.
+  const root = new URL(`${normalizeTelegramApiRoot(apiRoot)}/`).href;
+  const chat = `deleted.${sha256Hex(JSON.stringify([root, direct ? accountId : null, chatId]))}.`;
+  // A private cache retirement scan includes all prior bots on this account.
+  return direct && botUserId ? `${chat}${botUserId}.` : chat;
 }
 
 export function telegramTopicDeletionKey(
@@ -41,16 +49,18 @@ export function telegramTopicDeletionKey(
   chatId: string,
   threadId: number,
   botUserId?: number,
+  apiRoot?: string,
 ) {
   if (!chatId.startsWith("-") && !botUserId) {
     throw new Error("Check the configured bot account before deleting a private topic.");
   }
-  return deletionPrefix(accountId, chatId, botUserId) + String(threadId);
+  return deletionPrefix(accountId, chatId, botUserId, apiRoot) + String(threadId);
 }
 
 export async function readTelegramTopicDeletions(
   keys: readonly string[],
   assertCurrent?: () => void,
+  unverified?: Set<string>,
 ) {
   const deleted = new Set<string>();
   if (keys.length === 0) {
@@ -63,7 +73,11 @@ export async function readTelegramTopicDeletions(
     const rows = await store.lookupMany(batch);
     for (const [index, row] of rows.entries()) {
       if (!row.ok) {
-        throw row.error;
+        if (!unverified) {
+          throw row.error;
+        }
+        unverified.add(batch[index]!);
+        continue;
       }
       if (
         row.value === true ||
@@ -88,7 +102,8 @@ export async function readDeletedTelegramTopics(
   if (direct && !botUserId) {
     return { deleted, botUserId };
   }
-  const prefix = deletionPrefix(accountId, chatId, botUserId);
+  const apiRoot = mergeTelegramAccountConfig(cfg, accountId).apiRoot;
+  const prefix = deletionPrefix(accountId, chatId, botUserId, apiRoot);
   if (candidates) {
     const receipts = await readTelegramTopicDeletions(candidates.map((id) => prefix + id));
     return { deleted: new Set(candidates.filter((id) => receipts.has(prefix + id))), botUserId };
@@ -103,8 +118,10 @@ export async function* pendingTelegramTopicRetirements(
   accountId: string,
   chatId: string,
   cacheId: string,
+  apiRoot: string | undefined,
 ) {
-  for await (const { key, value } of deletionEntries(deletionPrefix(accountId, chatId))) {
+  const prefix = deletionPrefix(accountId, chatId, undefined, apiRoot);
+  for await (const { key, value } of deletionEntries(prefix)) {
     if (value === true || !("cleanup" in value)) {
       continue;
     }
