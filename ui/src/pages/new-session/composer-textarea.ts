@@ -60,7 +60,12 @@ export function createNewSessionComposerTextarea() {
       if (control.ownsSkillCommands(client, scope)) {
         return;
       }
-      if (client && skillCommandDraftOwnerKey !== scope.draftOwnerKey) {
+      if (
+        client &&
+        (skillCommandClient !== client ||
+          skillCommandAgentId !== scope.agentId.trim() ||
+          skillCommandDraftOwnerKey !== scope.draftOwnerKey)
+      ) {
         invalidateSessionSlashCommands(client, { agentId: scope.agentId.trim() || undefined });
       }
       skillCommandClient = client;
