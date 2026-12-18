@@ -997,11 +997,7 @@ export function createChangedCheckPlan(
   }
 
   if (runAll) {
-    addLint("lint", [
-      "lint",
-      ...(options.staged ? ["--staged"] : []),
-      ...(options.base ? ["--base", options.base] : []),
-    ]);
+    addLint("lint", ["lint", ...(options.staged ? ["--staged"] : [])]);
     add("runtime import cycles", ["check:import-cycles"]);
     return finishPlan("all");
   }

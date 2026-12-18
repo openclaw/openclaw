@@ -1344,6 +1344,12 @@ describe("scripts/changed-lanes", () => {
     }
   });
 
+  it.each([false, true])("keeps the comparison base out of full lint (staged=%s)", (staged) => {
+    const result = detectChangedLanes(["pnpm-lock.yaml"]);
+    const plan = createChangedCheckPlan(result, { staged, base: "HEAD" });
+    expect(checkArgs(plan, "lint")).toEqual(staged ? ["lint", "--staged"] : ["lint"]);
+  });
+
   it("checks staged or worktree database sources without a comparison base", () => {
     const result = detectChangedLanes(["src/runtime.ts"]);
     for (const staged of [false, true]) {
