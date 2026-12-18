@@ -207,7 +207,9 @@ vi.mock("../../tts/tts-settings.js", async (importOriginal) => ({
   buildTtsSystemPromptHintAsync: vi.fn(async () => undefined),
 }));
 
-vi.mock("../media-generation-task-status.js", () => ({
+vi.mock("../media-generation-task-status.js", async (importOriginal) => ({
+  MEDIA_TASKS_HEADING: (await importOriginal<typeof import("../media-generation-task-status.js")>())
+    .MEDIA_TASKS_HEADING,
   buildMediaTaskRuntimeContext: vi.fn(() => undefined),
   VIDEO_GENERATION_TASK_KIND: "video_generation",
   buildVideoGenerationTaskStatusDetails: vi.fn(() => ({})),

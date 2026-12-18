@@ -9,18 +9,11 @@ vi.mock("../config/io.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../config/io.js")>()),
   getRuntimeConfig: () => ({ agents: { entries: { main: {} } } }),
 }));
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Gateway private card opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Gateway private card allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Gateway private card opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Gateway private card allocated a worker"));
 
 const env = { OPENCLAW_STATE_DIR: "/synthetic/gateway-private-cards" };
 const sessionKey = "agent:main:dashboard:incognito-cards";

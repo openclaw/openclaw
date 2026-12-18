@@ -187,7 +187,7 @@ async function setup(
 ) {
   const client = makeClient(request);
   const current = source(client, ping);
-  return { ...(await mount(current.gateway, { request })), ...current, request, client };
+  return { ...(await mount(current.gateway, { request })), ...current, request };
 }
 
 async function display(snapshot: Partial<ApplicationGatewaySnapshot> = {}) {

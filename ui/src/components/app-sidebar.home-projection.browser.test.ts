@@ -131,8 +131,8 @@ for (const mode of ["chip", "roster"] as const) {
       );
     } else {
       const group = '[data-agent-group="main"]';
-      expect(sidebar.querySelector(`${group} .sidebar-agent-roster__row`)).not.toBeNull();
       await vi.waitFor(() => {
+        expect(sidebar.querySelector(`${group} .sidebar-agent-roster__row`)).not.toBeNull();
         expect(
           sidebar.querySelector(`${group} [data-session-key="agent:main:child"]`)?.textContent,
         ).toContain("Child conversation");
