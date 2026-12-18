@@ -268,7 +268,7 @@ describe("getReplyFromConfig configOverride", () => {
       }),
     );
   });
-  it("recognizes commands from the published workspace and registry without freezing ordinary paths", async () => {
+  it("recognizes normalized commands from the published workspace and registry without freezing paths", async () => {
     const root = tempDirs.make("published-workspace-command-");
     vi.stubEnv("OPENCLAW_STATE_DIR", root);
     const workspaceDir = path.join(root, "workspace");
@@ -285,7 +285,7 @@ describe("getReplyFromConfig configOverride", () => {
         defaults: { systemAgent: { agentId: "main" } },
         entries: { main: {}, other: {} },
       },
-      commands: { text: true },
+      commands: { native: false, text: true },
       session: { store: session.storePath },
       skills: { allowBundled: [] },
     };
@@ -308,10 +308,11 @@ describe("getReplyFromConfig configOverride", () => {
       skillContext: { sessionKey: session.sessionKey, storePath: session.storePath },
     };
     await withPluginRuntimeRegistryScope(createEmptyPluginRegistry(), async () => {
-      await expect(hasExecutableCommand("/launchplugin", cfg, options)).resolves.toBe(true);
+      await expect(hasExecutableCommand("/help\\n", cfg, options)).resolves.toBe(true);
+      await expect(hasExecutableCommand("/launchplugin\\n", cfg, options)).resolves.toBe(true);
       await expect(hasExecutableCommand("/launchskill", cfg, options)).resolves.toBe(true);
       await expect(
-        hasExecutableCommand("/tmp is the working directory", cfg, options),
+        hasExecutableCommand("/tmp\\nis the working directory", cfg, options),
       ).resolves.toBe(false);
     });
     expect(handler).not.toHaveBeenCalled();

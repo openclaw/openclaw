@@ -132,7 +132,7 @@ export async function hasExecutableCommand(
           options.agentId,
         )
       : raw;
-    const body = normalizeCommandBody(prepared, { ...options, preserveArguments: true });
+    const commandText = normalizeCommandBody(prepared, { ...options, preserveArguments: true });
     const agentId =
       options.agentId ??
       (await import("../agents/agent-scope-config.js")).resolveDefaultAgentId(cfg);
@@ -141,7 +141,7 @@ export async function hasExecutableCommand(
       cfg,
       agentId,
       isGroup: Boolean(options.groupContext),
-      commandText: body,
+      commandText,
       rawText: raw,
       resetTriggers: cfg.session?.resetTriggers?.length
         ? cfg.session.resetTriggers
@@ -151,13 +151,17 @@ export async function hasExecutableCommand(
     if (reset.matchedResetTriggerLower || reset.softResetMatched) {
       return true;
     }
+    const body = normalizeCommandBody(reset.triggerBodyNormalized, {
+      ...options,
+      preserveArguments: true,
+    });
     if (isAbortRequestText(body, options) || isBangCommandInput(body)) {
       return true;
     }
     if (!body.startsWith("/")) {
       continue;
     }
-    if (hasControlCommand(prepared, undefined, options)) {
+    if (hasControlCommand(body, undefined, options)) {
       return true;
     }
     const [directives, inline, aliases] = await Promise.all([
