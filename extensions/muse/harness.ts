@@ -202,8 +202,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
         runtime.credentialIdentity,
         readOnly,
         approvalMode,
-        // Reseed on changed guidance without persisting prompt text or
-        // invalidating sessions that have no additional instructions.
         ...(guidance ? [createHash("sha256").update(guidance).digest("hex")] : []),
       ]);
       let session: Session | undefined;
@@ -349,8 +347,6 @@ export function createMuseAgentHarness(options: MuseHarnessOptions): AgentHarnes
               bootstrap.bootstrapFiles.filter((file) => !file.missing).map((file) => file.path),
             );
             const files = bootstrap.contextFiles.filter((file) => presentPaths.has(file.path));
-            // Muse's developerPrompt replaces operator instructions. Seed
-            // additive guidance alongside the workspace on fresh sessions.
             const sections: string[] = guidance ? [guidance] : [];
             if (files.length > 0) {
               sections.push(

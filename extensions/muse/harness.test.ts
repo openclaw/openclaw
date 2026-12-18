@@ -407,8 +407,18 @@ describe("Muse native MSP harness", () => {
         extraSystemPrompt: "Current overlay.",
       });
     };
+    expect(terminal(await run({ prompt: "Remember Cedar." })).kind).toBe("ok");
+    const original = bindings.get(params.sessionId);
+    expect(JSON.parse(original?.compatibility ?? "[]")).toHaveLength(5);
+    expect(terminal(await attempt("auto", "resume")).kind).toBe("ok");
+    expect(bindings.get(params.sessionId)).toEqual(original);
+
+    const retained = SessionManager.inMemory();
+    await retained.appendMessageAsync({ role: "user", content: "Remember Cedar.", timestamp: 1 });
+    readHistory.mockResolvedValueOnce(retained);
     expect(terminal(await attempt("openclaw/gpt-5", "one")).kind).toBe("ok");
     const first = bindings.get(params.sessionId);
+    expect(first?.sessionId).not.toBe(original?.sessionId);
     expect(first?.compatibility).not.toContain("<persona_latch>");
     expect(terminal(await attempt("openclaw/gpt-5", "two")).kind).toBe("ok");
     expect(bindings.get(params.sessionId)).toEqual(first);
@@ -420,15 +430,18 @@ describe("Muse native MSP harness", () => {
     const requests = await readRequests(log);
     const starts = requests.filter((request) => request.method === "session/start");
     const turns = requests.filter((request) => request.method === "turn/start");
-    expect(turns).toHaveLength(4);
-    expect(turns[0].params.input[0].text.match(/<persona_latch>/gu)).toHaveLength(1);
-    expect(turns[0].params.input[0].text).toMatch(/Current overlay\.\n\none$/u);
-    expect(turns.slice(1).map((turn) => turn.params.input[0].text)).toEqual([
+    expect(turns).toHaveLength(6);
+    expect(turns[1].params.input[0].text).toBe("Current overlay.\n\nresume");
+    const seeded = turns[2].params.input[0].text;
+    expect(seeded.match(/Remember Cedar\./gu)).toHaveLength(1);
+    expect(seeded.match(/<persona_latch>/gu)).toHaveLength(1);
+    expect(seeded).toMatch(/Current overlay\.\n\none$/u);
+    expect(turns.slice(3).map((turn) => turn.params.input[0].text)).toEqual([
       "Current overlay.\n\ntwo",
       "Current overlay.\n\nthree",
       "Current overlay.\n\nfour",
     ]);
-    expect(starts).toHaveLength(2);
+    expect(starts).toHaveLength(3);
     expect(reset?.sessionId).not.toBe(first?.sessionId);
     for (const start of starts) {
       expect(start.params).not.toHaveProperty("developerPrompt");
