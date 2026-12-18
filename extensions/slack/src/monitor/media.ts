@@ -341,6 +341,7 @@ export async function resolveSlackMedia(params: {
 }
 
 export async function resolveSlackAttachmentContent(params: {
+  directFileMessageId?: string;
   files?: SlackFile[];
   attachments?: SlackAttachment[];
   client?: SlackWebClient;
@@ -472,7 +473,16 @@ export async function resolveSlackAttachmentContent(params: {
     throw toErrorObject(firstError, "Slack attachment read failed");
   }
 
-  const allMedia = results.flatMap((media) => media ?? []);
+  const [direct, forwarded] = results;
+  const allMedia: SlackMediaResult[] = [];
+  for (const item of direct ?? []) {
+    allMedia.push(
+      params.directFileMessageId && !item.messageId
+        ? { ...item, messageId: params.directFileMessageId }
+        : item,
+    );
+  }
+  allMedia.push(...(forwarded ?? []));
   const unavailableFiles = allFiles.flatMap((file, index) => {
     const reason =
       index >= MAX_SLACK_MEDIA_FILES ? SLACK_MEDIA_LIMIT_REASON : unavailableFileReasons.get(file);

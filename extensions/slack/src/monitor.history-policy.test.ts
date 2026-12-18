@@ -167,12 +167,13 @@ describe("Slack native history sender policy through monitor dispatch", () => {
     },
   );
 
-  it.each(["forwarded root", "earlier reply"])(
+  it.each(["forwarded root", "earlier reply", "current reply"])(
     "delivers %s media on the first mention",
     async (source) => {
       historyConfig();
       const threadTs = "1796642000.000001";
       const replyTs = "1796642001.000001";
+      const currentTs = "1796642002.000001";
       getSlackClient().conversations.replies.mockResolvedValue({
         messages: [
           {
@@ -180,7 +181,7 @@ describe("Slack native history sender policy through monitor dispatch", () => {
             text: source === "earlier reply" ? "Thread topic" : "",
             ts: threadTs,
             attachments:
-              source === "forwarded root"
+              source !== "earlier reply"
                 ? [{ is_share: true, image_url: imageFile("forwarded-root").url_private }]
                 : undefined,
           },
@@ -191,17 +192,23 @@ describe("Slack native history sender policy through monitor dispatch", () => {
         response_metadata: { next_cursor: "" },
       });
       mediaFetchMock.mockImplementation(async () => imageResponse());
-      const captured = captureReplyContexts<{ media: Array<{ path?: string }> }>();
+      const captured = captureReplyContexts<{
+        media: Array<{ path?: string; messageId?: string }>;
+      }>();
       await runHistoryMessage(
         makeSlackMessageEvent({
           text: "<@bot-user> inspect the forwarded image",
-          ts: "1796642002.000001",
+          ts: currentTs,
+          files: source === "current reply" ? [imageFile("current")] : undefined,
           thread_ts: threadTs,
         }),
       );
       expect(captured).toHaveLength(1);
       const media = captured[0]?.media;
       expect(media).toHaveLength(1);
+      const expectedId =
+        source === "current reply" ? currentTs : source === "earlier reply" ? replyTs : threadTs;
+      expect(media?.[0]?.messageId).toBe(expectedId);
       const mediaPath = media?.[0]?.path;
       assert(mediaPath);
       expect(await fs.readFile(mediaPath, "utf8")).toBe("historical image");

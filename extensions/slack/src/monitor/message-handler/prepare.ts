@@ -1078,6 +1078,7 @@ export async function prepareSlackMessage(params: {
   const effectiveMedia =
     effectiveDirectMedia ?? threadStarterMedia ?? threadContextData.threadHistoryMedia;
   const inboundMedia = await toInboundMediaFactsWithMetadata(effectiveMedia, {
+    messageId: threadStarterMedia ? (threadStarter?.ts ?? threadTs) : undefined,
     transcribed: (entry) =>
       effectiveMedia === effectiveDirectMedia && entry === preflightAudioMedia,
   });
