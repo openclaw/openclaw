@@ -49,7 +49,11 @@ import {
 } from "./publication-request-id.js";
 import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
-import { NOTHING_SAVED, REMEMBER_ATTRIBUTION_MAX_CHARS } from "./remember-contract.js";
+import {
+  NOTHING_SAVED,
+  REMEMBER_ATTRIBUTION_MAX_CHARS,
+  RememberInput,
+} from "./remember-contract.js";
 import { scribeById } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
@@ -532,16 +536,21 @@ export function createKnowledgeService(
                   const checked = dailyNoteClaims(path, learning);
                   let results;
                   if (checked.items.length) {
+                    const publication = {
+                      excerpt: checked.excerpt,
+                      items: checked.items.map(
+                        ({ sourceRelativeDates: _relative, ...item }) => item,
+                      ),
+                    };
                     const requestId = publicationRequestId(
-                      canonical(["memory-import", sourceKey, sha256, checked]),
+                      canonical(["memory-import", sourceKey, sha256, publication]),
                     );
                     const saved = await runtime.client.call("remember", access, {
                       value: {
-                        ...checked,
-                        attribution:
-                          path.length > REMEMBER_ATTRIBUTION_MAX_CHARS
-                            ? `${truncateUtf16Safe(path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`
-                            : path,
+                        ...publication,
+                        attribution: Check(RememberInput.properties.attribution, path)
+                          ? path
+                          : `${truncateUtf16Safe(path, REMEMBER_ATTRIBUTION_MAX_CHARS - 1)}…`,
                         requestId,
                       },
                     });
@@ -596,8 +605,7 @@ export function createKnowledgeService(
                     completed: [],
                     ...counts,
                     unresolvedDate: true as const,
-                    nextAction:
-                      "Some items are still pending. Read the file again and resubmit the affected claims with corrected dates. Quote the relevant passage. Omit dates based only on the filename.",
+                    nextAction: `Some dates in ${path} are still pending. Read the file again and resubmit each affected claim with its supporting statement as result.excerpt. For a relative date, resolve it against this note’s filename date and supply sourceRelativeDates for that date field. Its quote must be the verbatim phrase about this event, without surrounding calendar dates or other events, and contain the relative expression. Keep supported dates; omit only dates not stated or implied by the source.`,
                   };
                 }
                 if (finishing.operation === "save") {

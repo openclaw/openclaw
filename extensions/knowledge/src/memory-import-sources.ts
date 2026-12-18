@@ -16,6 +16,7 @@ import {
   LanceDbImportPage,
   LanceDbImportRecovery,
   MEMORY_IMPORT_CHECK_LIMIT,
+  type MemoryImportLearning,
 } from "./memory-import-progress-contract.js";
 import { createSandboxMemoryDiscovery } from "./memory-import-sandbox.js";
 import type { ClaimInput } from "./mutation-contract.js";
@@ -59,15 +60,24 @@ export function assertMemoryImportPathsSelected(
 }
 
 const dateLocales = ["en", "en-GB", "es", "fr", "de", "it", "pt", "ja", "zh"];
+const dateFields = ["occurred_at", "due_at", "valid_from", "expires_at"] as const;
 
 function mentionsCalendarDate(text: string) {
-  if (!/\d/u.test(text)) {
+  const calendarText = text.replace(
+    /(?<![\d/.-])\b\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?\b|#\d+\b/gu,
+    " ",
+  );
+  if (!/\d/u.test(calendarText)) {
     return false;
   }
-  if (/(?:19|20)\d{2}|\d[/-]\d|\d\.\d{1,2}\.\d|\d[年月日]/u.test(text)) {
+  if (
+    /(?<![\p{L}\p{N}#])(?:19|20)\d{2}(?![\p{L}\p{N}])|\d[/-]\d|\d\.\d{1,2}\.\d|\d[年月日]/u.test(
+      calendarText,
+    )
+  ) {
     return true;
   }
-  const words = new Set(text.toLowerCase().match(/\p{L}+/gu));
+  const words = new Set(calendarText.toLowerCase().match(/\p{L}+/gu));
   for (const locale of dateLocales) {
     for (const month of ["long", "short"] as const) {
       const format = new Intl.DateTimeFormat(locale, { month, timeZone: "UTC" });
@@ -125,19 +135,35 @@ function statesNoteDay(text: string, day: string) {
   return false;
 }
 
-export function dailyNoteClaims(
-  sourcePath: string,
-  learning: Pick<RememberInput, "excerpt" | "items">,
-) {
+export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearning) {
   if (memoryImportSourceForPath(sourcePath) !== "daily-notes") {
+    if (learning.items.some((item) => item.sourceRelativeDates)) {
+      throw new Error("Source-relative dates require a dated daily note.");
+    }
     return learning;
   }
   const day = path.basename(sourcePath).slice(0, 10);
   const excerpt = learning.excerpt.replace(/\s+/gu, " ");
   const items = learning.items.filter((item) => {
     const text = item.text.trim().replace(/\s+/gu, " ");
-    return (["occurred_at", "due_at", "valid_from", "expires_at"] as const).every((field) => {
+    const supported = dateFields.every((field) => {
       const value = item[field];
+      const relative = item.sourceRelativeDates?.[field];
+      if (relative) {
+        if (
+          !value ||
+          !validSourceDate(day) ||
+          !relative.quote.trim() ||
+          !relative.expression.trim() ||
+          !learning.excerpt.includes(relative.quote) ||
+          !relative.quote.includes(relative.expression)
+        ) {
+          return false;
+        }
+        if (!mentionsCalendarDate(relative.quote)) {
+          return true;
+        }
+      }
       if (!value || value.slice(0, 10) !== day) {
         return true;
       }
@@ -178,6 +204,12 @@ export function dailyNoteClaims(
         })
       );
     });
+    if (!supported && Object.values(item.sourceRelativeDates ?? {}).some(Boolean)) {
+      throw new Error(
+        `Invalid relative-date evidence for ${sourcePath}. Check the resolved values and quote the relevant event exactly, using an expression found in that quote. This call saved no claims or checkpoints; correct and resubmit the whole batch.`,
+      );
+    }
+    return supported;
   });
   return { ...learning, items };
 }
@@ -262,6 +294,8 @@ export async function reconcileImportDates(
       (result.status === "inserted" || match.passage === passage || match.passage === phrase)
     ) {
       pending.splice(pending.indexOf(match), 1);
+    } else if (matches.length) {
+      continue;
     }
     settled.add(result.id);
   }

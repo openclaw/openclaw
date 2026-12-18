@@ -249,6 +249,14 @@ const META_MUSE_SPARK_STANDARD_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"meta-muse-spark-standard","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/7bccf0a23fdef86554c05ed360112306528a55f0/extensions/meta/index.ts#L21","revision":"7bccf0a23fdef86554c05ed360112306528a55f0"}]},"extends":"openclaw/base","appliesTo":{"providers":["meta"],"runtimes":["muse"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
 
+const META_EMBEDDED_SPARK_STANDARD_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"meta-embedded-spark-standard","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/089f6d87ec763f6b450a23f743a031d20169165f/extensions/meta/index.ts#L17-L27","revision":"089f6d87ec763f6b450a23f743a031d20169165f"}]},"extends":"openclaw/base","appliesTo":{"providers":["meta"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
+const META_EMBEDDED_MAX_CAPABLE_MODEL_PROFILE = JSON.parse(
+  '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"meta-embedded-max-capable","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/089f6d87ec763f6b450a23f743a031d20169165f/extensions/meta/index.ts#L17-L27","revision":"089f6d87ec763f6b450a23f743a031d20169165f"}]},"extends":"openclaw/base","appliesTo":{"providers":["meta"],"runtimes":["embedded"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
+) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
+
 const META_MUSE_WONDER_1_0_MODEL_PROFILE = JSON.parse(
   '{"apiVersion":"agentprofiles.io/v2","kind":"AgentProfile","metadata":{"namespace":"openclaw","name":"meta-muse-wonder-1-0","sources":[{"uri":"https://github.com/openclaw/openclaw/blob/a11f8e530e6cbf9b17fcc9ab27cc8cfcee8f17ed/extensions/meta/index.ts#L19","revision":"a11f8e530e6cbf9b17fcc9ab27cc8cfcee8f17ed"}]},"extends":"openclaw/base","appliesTo":{"providers":["meta"],"runtimes":["muse"],"tasks":["chat"]},"spec":{"common":{"behavior":{"chat":{"defaults":{"reasoning":{"level":"high"}}}}}}}',
 ) as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.
@@ -383,6 +391,12 @@ export const PLUGIN_MODEL_PROFILE_BINDINGS = [
   [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2" }],
   [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2-contributor" }],
   [META_MUSE_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.1" }],
+  [META_EMBEDDED_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3-contributor" }],
+  [META_EMBEDDED_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2" }],
+  [META_EMBEDDED_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.2-contributor" }],
+  [META_EMBEDDED_SPARK_STANDARD_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.1" }],
+  [META_EMBEDDED_MAX_CAPABLE_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3" }],
+  [META_EMBEDDED_MAX_CAPABLE_MODEL_PROFILE, { canonicalModelId: "muse-wonder-1.0" }],
   [META_MUSE_WONDER_1_0_MODEL_PROFILE, { canonicalModelId: "muse-wonder-1.0" }],
   [OPENROUTER_DEEPSEEK_V4_MODEL_PROFILE, { classId: "openclaw:openrouter-deepseek-v4" }],
   [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],

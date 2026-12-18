@@ -12,7 +12,7 @@ import { Check } from "typebox/value";
 import { expect, it, onTestFinished } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
-import { selectedMemoryFilePage } from "./memory-import-sources.js";
+import { dailyNoteClaims, selectedMemoryFilePage } from "./memory-import-sources.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
@@ -25,6 +25,25 @@ import {
 import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
+
+it.each(["We", "May"])(
+  "keeps quoted relative dates but rejects filename-only dates: %s",
+  (subject) => {
+    const quote = `${subject} shipped parcel #204812 and box #2048 today.`;
+    const preference = "The team prefers concise handoffs.";
+    const relative = {
+      kind: "event" as const,
+      text: `${subject} shipped parcel #204812 and box #2048.`,
+      occurred_at: "2026-11-09",
+      sourceRelativeDates: { occurred_at: { quote, expression: "today" } },
+    };
+    const result = dailyNoteClaims("memory/2026-11-09.md", {
+      excerpt: `${quote} ${preference}`,
+      items: [relative, { kind: "preference", text: preference, occurred_at: "2026-11-09" }],
+    });
+    expect(result.items).toEqual([relative]);
+  },
+);
 
 it("accepts reset-note filenames for checks and checkpoints", () => {
   const file = { path: "memory/2026-12-07-release-review.md", sha256: "a".repeat(64) };
@@ -349,6 +368,12 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();
 });
 
+const unicodeMemoryPath = [
+  "custom-memory",
+  ...Array<string>(10).fill("😀".repeat(50)),
+  "client.md",
+].join("/");
+
 for (const { sourcePath, enabled, extraPaths, sandbox, remote } of [
   {
     sourcePath: "memory/2026-12-07.md",
@@ -385,9 +410,16 @@ for (const { sourcePath, enabled, extraPaths, sandbox, remote } of [
     sandbox: false,
     remote: false,
   },
+  {
+    sourcePath: unicodeMemoryPath,
+    enabled: false,
+    extraPaths: ["custom-memory"],
+    sandbox: false,
+    remote: false,
+  },
 ]) {
   it.runIf((!sandbox && sourcePath.length <= 1000) || process.platform === "linux")(
-    `imports ${sourcePath.length > 1000 ? "a long configured path" : sourcePath} with search enabled=${enabled}, sandbox=${sandbox}, remote=${remote}, refusing unverified completion`,
+    `imports ${sourcePath === unicodeMemoryPath ? "a previously valid Unicode path" : sourcePath.length > 1000 ? "a long configured path" : sourcePath} with search enabled=${enabled}, sandbox=${sandbox}, remote=${remote}, refusing unverified completion`,
     async () => {
       const f = await memoryFixture(tempDirs);
       const workspace = tempDirs.make("knowledge-daily-notes-");
@@ -592,6 +624,12 @@ for (const { sourcePath, enabled, extraPaths, sandbox, remote } of [
         alreadyKnown: 1,
       });
       expect(await facts()).toHaveLength(1);
+      if (sourcePath === unicodeMemoryPath) {
+        const [hit] = await facts();
+        await expect(f.service.record({ id: hit!.record.id }, f.tool)).resolves.toMatchObject({
+          record: { attribution: sourcePath },
+        });
+      }
       await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
         completed: [file.path],
         unchanged: true,
