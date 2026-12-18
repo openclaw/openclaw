@@ -91,7 +91,7 @@ export function acceptsChatAmbientContext(
   return !intent && !message.startsWith("/") && !message.startsWith("!");
 }
 
-export function requiresChatInputConsumption(item: ChatQueueItem): boolean {
+function requiresChatInputConsumption(item: ChatQueueItem): boolean {
   return !item.intent && !item.localCommandName && !item.text.trimStart().startsWith("/");
 }
 
