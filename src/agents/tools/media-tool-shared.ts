@@ -11,6 +11,7 @@ import {
 import { parseGenerationModelRef } from "../../../packages/media-generation-core/src/model-ref.js";
 import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { isManagedProxyActive } from "../../infra/net/fetch-guard.js";
 import type { SsrFPolicy } from "../../infra/net/ssrf.js";
 import { resolveCapabilityModelCandidatesAsync } from "../../media-generation/runtime-shared.js";
 import { resolveChannelInboundAttachmentRootsForChannel } from "../../media/channel-inbound-roots.js";
@@ -73,6 +74,16 @@ type TextToolResult = {
 };
 
 export const REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS = 120_000;
+
+export function resolveRemoteMediaDownloadOptions(config?: OpenClawConfig) {
+  const proxyUrl = config?.tools?.media?.remoteProxyUrl;
+  if (proxyUrl && isManagedProxyActive()) {
+    throw new Error(
+      "Managed proxy routing is active. Unset tools.media.remoteProxyUrl to use the managed proxy.",
+    );
+  }
+  return { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS, proxyUrl };
+}
 
 export const MEDIA_GENERATE_DESCRIPTIONS = {
   action: '"generate" default, "status" active task, "list" providers/models.',

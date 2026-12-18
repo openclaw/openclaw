@@ -45,7 +45,7 @@ import {
   buildMediaReferenceDetails,
   buildTextToolResult,
   normalizeMediaReferenceList,
-  REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+  resolveRemoteMediaDownloadOptions,
   resolveMediaToolSandboxConfig,
   resolveMediaToolInboundRoots,
   resolveMediaToolReferenceAccess,
@@ -466,9 +466,7 @@ export function createImageTool(options?: {
                       localRoots: mediaLocalRoots,
                       inboundRoots: mediaInboundRoots,
                       ssrfPolicy: remoteMediaSsrfPolicy,
-                      ...(isHttpUrl
-                        ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS }
-                        : {}),
+                      ...(isHttpUrl ? resolveRemoteMediaDownloadOptions(options?.config) : {}),
                       ...(signal ? { requestInit: { signal } } : {}),
                     }),
               });

@@ -185,6 +185,44 @@ it("resolves a producer-staged bare PDF handle", async () => {
   expect(result.details).toMatchObject({ rewrittenFrom: "file_upload" });
 });
 
+it("routes only remote PDFs through the configured media proxy", async () => {
+  const remoteProxyUrl = "http://proxy.example.org:3128";
+  const { pdf, loadSpy } = await native({
+    config: { ...pdfConfig(ANTHROPIC), tools: { media: { remoteProxyUrl } } },
+    workspaceDir: agentDir,
+  });
+  const local = await writePdf("guide.pdf", agentDir);
+  const remote = "https://example.org/file.pdf";
+  await pdf.execute("pdf", { pdfs: [local, remote] });
+  expect(loadSpy.mock.calls[0]?.[1]).not.toHaveProperty("proxyUrl");
+  expect(loadSpy).toHaveBeenCalledWith(
+    remote,
+    expect.objectContaining({ proxyUrl: remoteProxyUrl }),
+  );
+});
+
+it("rejects conflicting media and managed proxies only for remote PDFs", async () => {
+  const { pdf, loadSpy } = await native({
+    config: {
+      ...pdfConfig(ANTHROPIC),
+      proxy: { proxyUrl: "http://proxy-a.example.org:3128" },
+      tools: { media: { remoteProxyUrl: "http://proxy-b.example.org:3128" } },
+    },
+    workspaceDir: agentDir,
+  });
+  vi.stubEnv("OPENCLAW_PROXY_ACTIVE", "1");
+  try {
+    await expect(pdf.execute("pdf", { pdf: "https://example.org/file.pdf" })).rejects.toThrow(
+      "Unset tools.media.remoteProxyUrl",
+    );
+    expect(loadSpy).not.toHaveBeenCalled();
+    await pdf.execute("pdf", { pdf: await writePdf("local.pdf", agentDir) });
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 it("passes web_fetch SSRF policy to remote PDF loading and marks the result as network content", async () => {
   const { pdf, loadSpy } = await native({
     config: {
