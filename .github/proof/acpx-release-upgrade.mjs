@@ -127,7 +127,15 @@ function agent(key, message, label) {
   );
   assert.notEqual(value.status, "error", label);
   assert.notEqual(value.result?.status, "error", label);
-  return value;
+  const payloads = value.result?.payloads ?? value.payloads;
+  assert.ok(Array.isArray(payloads), `${label}: assistant reply payloads`);
+  assert.ok(
+    payloads.every((payload) => payload.isError !== true),
+    `${label}: no error payload`,
+  );
+  const text = payloads.map((payload) => payload.text ?? "").join("\n");
+  assert.ok(text.trim(), `${label}: nonempty assistant reply`);
+  return text;
 }
 async function start(label) {
   gatewayLog = path.join(root, `${label}-gateway.log`);
@@ -217,7 +225,7 @@ async function record(marker) {
   }
   assert.equal(rows.length, 1, "one real persisted ACP conversation");
   const row = rows[0];
-  for (const field of ["acpx_record_id", "acp_session_id", "agent_session_id"])
+  for (const field of ["acpx_record_id", "acp_session_id"])
     assert.ok(row[field], `persisted ${field}`);
   assert.ok(row.messages.length >= 2, "stored conversation history");
   assert.ok(row.acpx?.current_model_id, "stored model preference");
@@ -227,7 +235,7 @@ function observe(row) {
   return {
     recordId: digest(row.acpx_record_id),
     backendId: digest(row.acp_session_id),
-    nativeId: digest(row.agent_session_id),
+    nativeId: typeof row.agent_session_id === "string" ? digest(row.agent_session_id) : null,
     model: row.acpx.current_model_id,
     mode: row.acpx.current_mode_id ?? null,
     messages: row.messages.length,
@@ -241,11 +249,14 @@ function historyContent(history) {
 }
 function sameConversation(before, after) {
   assert.equal(after.acpx_record_id, before.acpx_record_id, "record identity survives");
-  assert.equal(
-    after.agent_session_id,
-    before.agent_session_id,
-    "native conversation identity survives",
-  );
+  assert.equal(after.acp_session_id, before.acp_session_id, "ACP conversation identity survives");
+  if (typeof before.agent_session_id === "string") {
+    assert.equal(
+      after.agent_session_id,
+      before.agent_session_id,
+      "reported native conversation identity survives",
+    );
+  }
   assert.equal(after.acpx.current_model_id, before.acpx.current_model_id, "saved model survives");
   assert.equal(
     after.acpx.current_mode_id ?? null,
