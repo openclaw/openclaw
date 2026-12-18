@@ -33,11 +33,20 @@ function buildCompleteInstructionCandidates(injectedInstruction: string): Set<st
     if (norm.length >= MIN_COMPLETE_INSTRUCTION_LENGTH) {
       candidates.add(norm);
     }
-    if (norm.endsWith(normalizedContract)) {
+    const contractIndex = norm.indexOf(normalizedContract);
+    if (contractIndex >= 0) {
       candidates.add(normalizedContract);
-      const base = norm.slice(0, norm.length - normalizedContract.length).trim();
+      const base = norm.slice(0, contractIndex).trim();
       if (base.length >= MIN_COMPLETE_INSTRUCTION_LENGTH) {
         candidates.add(base);
+      }
+      const baseWithContract = norm.slice(0, contractIndex + normalizedContract.length).trim();
+      if (baseWithContract.length >= MIN_COMPLETE_INSTRUCTION_LENGTH) {
+        candidates.add(baseWithContract);
+      }
+      const trailing = norm.slice(contractIndex + normalizedContract.length).trim();
+      if (trailing.length >= MIN_COMPLETE_INSTRUCTION_LENGTH) {
+        candidates.add(trailing);
       }
     }
   };

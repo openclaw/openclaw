@@ -655,5 +655,65 @@ describe.skipIf(process.platform === "win32")(
         expect(commitMessages.some((entry) => entry.includes(echoed))).toBe(false);
       }
     }, 40_000);
+
+    it("preserves completed tool evidence without retrying when a tool-enabled continuation runs a write then ends empty", async () => {
+      const requests: string[] = [];
+      const markerPath = path.join(owner().root, "continuation-write.txt");
+      await writeFile(path.join(owner().root, "readonly-input.txt"), "read-only fixture\n");
+      const readTool = wireCall(
+        "read_step",
+        "read",
+        JSON.stringify({ path: "readonly-input.txt" }),
+      );
+      const writeTool = wireCall(
+        "write_step",
+        "exec",
+        JSON.stringify({ command: "echo done >> continuation-write.txt" }),
+      );
+      const port = await listenNativeServer(
+        createServer((request, response) => {
+          void text(request)
+            .then((body) => {
+              requests.push(body);
+              let events: Record<string, unknown>[];
+              if (requests.length === 1) {
+                events = [completedResponse("resp_read", [readTool])];
+              } else if (requests.length === 2) {
+                events = [completedResponse("resp_empty_after_read", [])];
+              } else if (requests.length === 3) {
+                events = [completedResponse("resp_write", [writeTool])];
+              } else {
+                events = [completedResponse("resp_empty_after_write", [])];
+              }
+              response
+                .writeHead(200, { "content-type": "text/event-stream" })
+                .end(formatSseEvents(events));
+            })
+            .catch(() => response.destroy());
+        }),
+        servers,
+      );
+      const descriptor = await localDescriptor();
+      const startup = startupFor(descriptor, `http://127.0.0.1:${port}/v1`);
+      startup.config.models[0]!.api = "openai-responses";
+      const worker = await launch(descriptor, startup);
+
+      expect(result(await worker.finish()).result).toMatchObject({
+        status: "failed",
+        reason: "turn-failed",
+      });
+      // Must not run a second tool-enabled continuation retry over the completed write.
+      expect(requests).toHaveLength(4);
+      const markerLines = (await readFile(markerPath, "utf8")).trim().split("\n");
+      expect(markerLines).toEqual(["done"]);
+
+      const toolResults = messages().filter((message) => message.role === "toolResult");
+      expect(toolResults).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ role: "toolResult", toolName: "read", isError: false }),
+          expect.objectContaining({ role: "toolResult", toolName: "exec", isError: false }),
+        ]),
+      );
+    }, 40_000);
   },
 );

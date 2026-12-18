@@ -55,6 +55,7 @@ export interface SessionLike {
     };
     history?: {
       cancelBackgroundCompaction?: () => Promise<unknown>;
+      truncate?: (params: { eventId: string }) => Promise<unknown>;
     };
   };
   send(options: MessageOptions): Promise<string>;

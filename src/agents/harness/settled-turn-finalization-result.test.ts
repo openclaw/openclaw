@@ -231,3 +231,38 @@ it("preserves genuine answers that quote recovery fragments or the contract inli
   expect(lifecycleResult.outcome).toBe("empty");
   expect(lifecycleResult.result.preparedTerminalReply.text).toBe("");
 });
+
+it("rejects standalone contract and base echoes when trailing recovery notices follow", () => {
+  const baseInstruction =
+    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
+  const contract =
+    "Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+  const lengthNotice =
+    "Your previous turn reached a length limit, so the task may be incomplete. Report only what the tool results show was done, and say plainly what was not finished. Do not describe unfinished steps as done.";
+  const toolFailureNotice =
+    "Report unresolved tool failures and avoid claiming success for the work they block. If a retry confirms success, report that result.";
+  const baseWithContract = `${baseInstruction} ${contract}`;
+
+  for (const promptWithNotices of [
+    `${baseWithContract} ${lengthNotice}`,
+    `${baseWithContract} ${toolFailureNotice}`,
+    `${baseWithContract} ${lengthNotice} ${toolFailureNotice}`,
+    `${baseWithContract} NO_REPLY is not allowed. ${toolFailureNotice}`,
+  ]) {
+    for (const echoed of [contract, baseInstruction, baseWithContract, promptWithNotices]) {
+      expect(() =>
+        assertSettledTurnFinalizationResult(safeResult({ content: [{ type: "text", text: echoed }] }), {
+          injectedInstruction: promptWithNotices,
+        }),
+      ).toThrow(EmptySettledTurnFinalizationError);
+    }
+
+    const genuineInlineQuote = `The prompt says "${contract}" and the command printed settled-ok.`;
+    expect(
+      assertSettledTurnFinalizationResult(
+        safeResult({ content: [{ type: "text", text: genuineInlineQuote }] }),
+        { injectedInstruction: promptWithNotices },
+      ).preparedTerminalReply.text,
+    ).toBe(genuineInlineQuote);
+  }
+});
