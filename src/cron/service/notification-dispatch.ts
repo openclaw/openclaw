@@ -1,10 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "../../agents/timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
-import type { CronFailureNotificationDelivery } from "../types.js";
+import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js";
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
@@ -59,9 +58,13 @@ async function requestFailureRepair(
     notificationId: notification.job.state.lastFailureNotificationId,
     lifecycleGeneration: state.lifecycleGeneration,
   };
+  let accepted = false;
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
     if (!notification.fallback) {
+      if (!accepted && notification.repairId) {
+        await recordFailureAlertOutcome(state, cycle, { rejectedRepairId: notification.repairId });
+      }
       return;
     }
     const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
@@ -73,7 +76,7 @@ async function requestFailureRepair(
       routing: notification.routing,
     });
   };
-  const repairId = notification.fallback ? cycle.notificationId : randomUUID();
+  const repairId = notification.repairId ?? cycle.notificationId;
   if (!sessionKey || !repairId || !state.deps.runCronFailureRepair) {
     await failed(new Error("Missing failure repair runner, owner session, or notice ID"));
     return;
@@ -82,6 +85,9 @@ async function requestFailureRepair(
     .runCronFailureRepair({
       jobId,
       repairId,
+      onAccepted: () => {
+        accepted = true;
+      },
       timeoutMs: state.deps.failureRepairTimeoutMs ?? DEFAULT_AGENT_TIMEOUT_MS,
       agentId: owner?.agentId,
       sessionKey,
@@ -112,7 +118,7 @@ type FailureAlertRecordResult = "recorded" | "stale" | "persistence-failed";
 async function recordFailureAlertOutcome(
   state: CronServiceState,
   cycle: FailureAlertCycle,
-  outcome: CronFailureNotificationDelivery,
+  outcome: CronRuntimeMutationInputs["cron.recordFailureAlertOutcome"]["outcome"],
 ): Promise<FailureAlertRecordResult> {
   let ownsCycle: boolean | undefined;
   try {
@@ -132,12 +138,16 @@ async function recordFailureAlertOutcome(
           runAtMs: cycle.runAtMs,
           alertAtMs: cycle.alertAtMs,
           notificationId: cycle.notificationId,
-          outcome: {
-            ...outcome,
-            error: outcome.error
-              ? truncateUtf16Safe(formatErrorMessage(outcome.error), FAILURE_ALERT_ERROR_MAX_LENGTH)
-              : undefined,
-          },
+          outcome:
+            "error" in outcome && outcome.error
+              ? {
+                  ...outcome,
+                  error: truncateUtf16Safe(
+                    formatErrorMessage(outcome.error),
+                    FAILURE_ALERT_ERROR_MAX_LENGTH,
+                  ),
+                }
+              : outcome,
         },
         assertCurrent() {
           if (state.stopped || state.lifecycleGeneration !== cycle.lifecycleGeneration) {

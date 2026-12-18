@@ -88,7 +88,7 @@ async function claimEvent(
   };
 }
 
-async function fixture(overrides: Partial<CronServiceDeps> = {}) {
+async function fixture(overrides: Partial<CronServiceDeps> = {}, owner?: CronJobCreate["owner"]) {
   const { storePath } = await makeStorePath();
   const runIsolatedAgentJob = vi.fn<CronServiceDeps["runIsolatedAgentJob"]>(async () => ({
     status: "ok",
@@ -114,6 +114,7 @@ async function fixture(overrides: Partial<CronServiceDeps> = {}) {
   await cron.start();
   const input: CronJobCreate = cronTestInput({
     name: "event handler",
+    owner,
     schedule: {
       kind: "event",
       source: "mcp-events",
@@ -336,7 +337,11 @@ describe("event automation durable admission", () => {
   });
 
   it("clears a broken check when a later event verifies recovery", async () => {
-    const f = await fixture();
+    const runCronFailureRepair = vi.fn(async () => {});
+    const f = await fixture(
+      { runCronFailureRepair },
+      { agentId: "main", sessionKey: "agent:main:owner" },
+    );
     f.runIsolatedAgentJob
       .mockResolvedValueOnce({
         status: "ok",
@@ -349,7 +354,7 @@ describe("event automation durable admission", () => {
         checks: [{ id: "replies", verified: true }],
       });
     await f.finish((await f.claim("broken")).options);
-    expect(f.cron.getJob(f.job.id)?.state.checkFailures).toMatchObject([{ id: "replies" }]);
+    expect(runCronFailureRepair).toHaveBeenCalledOnce();
     await f.finish((await f.claim("recovered")).options);
     expect(f.cron.getJob(f.job.id)?.state.checkFailures).toBeUndefined();
   });

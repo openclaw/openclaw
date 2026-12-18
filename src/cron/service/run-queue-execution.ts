@@ -357,11 +357,7 @@ export async function launchCronRun(
     [
       {
         ...result,
-        manualRun:
-          options.source === "manual" &&
-          !options.event &&
-          options.streamBatch === undefined &&
-          !onExit,
+        manualRun: options.source === "manual" && !options.event,
         unreadNoticeThroughMs: activeJobMarker?.unreadNoticeThroughMs,
         exposedNoticeThroughMs: activeJobMarker?.exposedNoticeThroughMs,
         jobId: entry.job.id,

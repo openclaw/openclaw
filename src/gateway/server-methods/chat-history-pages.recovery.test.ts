@@ -604,24 +604,6 @@ describe("historical page recovery context", () => {
     );
   });
 
-  it("retires nested activity across a steer when the same run finishes silently", async () => {
-    const steer = { ...user, __openclaw: { steerTargetRunId: "run" } };
-    const end = { ...answer, content: "NO_REPLY", __openclaw: { runId: "run" } };
-    await withTranscript(
-      [
-        ["user", user],
-        ["command", nested({ result: { content: [] } })],
-        ["steer", steer],
-        ["end", end],
-      ],
-      async ({ read }) => {
-        const hidden = { __openclaw: { id: "command", silentTurnActivity: true } };
-        expect((await read({ offset: 2 })).messages).toMatchObject([hidden]);
-        expect((await read({ max: 3 })).messages).toMatchObject([user, hidden, steer]);
-      },
-    );
-  });
-
   it("recovers a failed page across a hidden runtime continuation without rewriting history", async () => {
     await withTranscript(
       [

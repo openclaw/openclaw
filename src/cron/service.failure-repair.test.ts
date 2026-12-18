@@ -3,14 +3,14 @@ import { advanceCronActiveJobGeneration } from "./active-jobs.js";
 import { resolveCronRunErrorReason } from "./run-error-reason.js";
 import { cronScriptFailureMetadata } from "./script-failure.js";
 import {
-  alertCallArg,
   createTelegramDelivery,
   expectAlertTextContaining,
   setupFailureAlertSuite,
 } from "./service.failure-alert.test-helpers.js";
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./service/state.js";
-import { applyJobResult } from "./service/timer-outcomes.js";
+import { authorCronRunCompletion } from "./service/timer-job-runner.js";
+import { applyOutcomeToAuthoritativeJob } from "./service/timer-outcomes.js";
 import type { CronJob } from "./types.js";
 
 const { withFailureAlertCron } = setupFailureAlertSuite();
@@ -45,9 +45,9 @@ function expectDisabled(job: CronJob | undefined, consecutiveErrors: number) {
 const repairCase = (run: AlertParams[1]) => () => withRepair(run);
 
 const runningAtMs = Date.parse("2026-09-29T10:00:00Z");
-function applyError(
+function applyOutcome(
   overrides: Partial<CronJob>,
-  result: Partial<Parameters<typeof applyJobResult>[2]>,
+  result: Partial<Parameters<typeof applyOutcomeToAuthoritativeJob>[2]>,
 ) {
   const state: CronJobPolicyContext = {
     deps: {
@@ -70,10 +70,12 @@ function applyError(
     ...overrides,
   });
   const deferredNotifications: DeferredCronNotifications = [];
-  applyJobResult(
+  applyOutcomeToAuthoritativeJob(
     state,
     job,
-    {
+    authorCronRunCompletion(job, {
+      job,
+      jobId: job.id,
       status: "error",
       startedAt: runningAtMs,
       endedAt: runningAtMs + 1_000,
@@ -83,7 +85,7 @@ function applyError(
         result.errorClassification,
       ),
       ...result,
-    },
+    }),
     { deferredNotifications },
   );
   return { job, deferredNotifications };
@@ -181,6 +183,7 @@ describe("CronService failure repair", () => {
       const brief = request?.message ?? "";
       expect(brief).toContain(`(id ${job.id}), created in this conversation, failed.`);
       expect(brief).toContain(`automations update jobId "${job.id}"`);
+      expect(brief).toContain("The user was not alerted.");
       expect(brief).toContain("This is the only repair request for this failure streak.");
       expect(brief).not.toMatch(/^[^<]*gmail sync/u);
       expect(brief).toMatch(/<prompt-data>[\s\S]*gmail sync/u);
@@ -213,6 +216,29 @@ describe("CronService failure repair", () => {
   );
 
   it(
+    "retries a rejected check handoff when the owner returns, only until accepted",
+    repairCase(async (f) => {
+      const job = await f.addJob("monitor", owned);
+      f.runIsolatedAgentJob.mockResolvedValue({
+        status: "ok",
+        delivered: true,
+        checks: [{ id: "replies", requestRepair: "Reader stopped" }],
+      });
+      f.runCronFailureRepair.mockRejectedValueOnce(new Error("owner session unavailable"));
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 0, 0);
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 2, 0, 0);
+      expect(f.runCronFailureRepair.mock.calls[1]?.[0]).toMatchObject({
+        sessionKey: ownerSessionKey,
+        message: expect.stringContaining("replies: Reader stopped"),
+      });
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 2, 0, 0);
+    }),
+  );
+
+  it(
     "repairs a broken check without failing useful work or rearming on a manual success",
     repairCase(async (f) => {
       const job = await f.addJob("monitor", { ...owned, agentId: "main" });
@@ -222,7 +248,10 @@ describe("CronService failure repair", () => {
         delivered: true,
         checks: [{ id: "replies", requestRepair: "Reader stopped" }],
       };
-      f.runCronFailureRepair.mockRejectedValueOnce(new Error("owner session unavailable"));
+      f.runCronFailureRepair.mockImplementationOnce(async (request) => {
+        request.onAccepted?.();
+        throw new Error("repair turn failed after starting");
+      });
       f.runIsolatedAgentJob.mockResolvedValue(partial);
       await f.cron.run(job.id, "force");
       expect(f.cron.getJob(job.id)?.state).toMatchObject({
@@ -276,7 +305,7 @@ describe("CronService failure repair", () => {
   );
 
   it("requests terminal repair when a watcher fires once with a broken check", () => {
-    const { job, deferredNotifications } = applyError(
+    const { job, deferredNotifications } = applyOutcome(
       { trigger: { script: "fire", once: true }, failureAlert: { after: 3 } },
       {
         status: "ok",
@@ -296,8 +325,11 @@ describe("CronService failure repair", () => {
 
   it("rearms only the check verified by a scheduled run", () => {
     const failed = { id: "replies", requestRepair: "Reader stopped" };
-    const run = (job: Partial<CronJob>, checks: Parameters<typeof applyJobResult>[2]["checks"]) =>
-      applyError(job, { status: "ok", delivered: true, checks });
+    const run = (
+      job: Partial<CronJob>,
+      checks: Parameters<typeof applyOutcomeToAuthoritativeJob>[2]["checks"],
+    ) => applyOutcome(job, { status: "ok", delivered: true, checks });
+    expect(run({ owner: undefined }, [failed]).job.state.checkFailures).toBeUndefined();
     const first = run({ failureAlert: { after: 2 } }, [failed]);
     expect(first.deferredNotifications).toEqual([]);
     const second = run(first.job, [failed]);
@@ -321,14 +353,6 @@ describe("CronService failure repair", () => {
       await f.cron.run(job.id, "force");
       await vi.waitFor(() => expectNotifications(f, 1, 1));
       expectAlertTextContaining(f.sendCronFailureAlert, 'Automation "orphaned sync" failed');
-      await alertCallArg(f.sendCronFailureAlert).onDeliverySettled({
-        delivered: false,
-        status: "not-delivered",
-      });
-      expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
-        expect.stringContaining("orphaned sync"),
-        expect.objectContaining({ skipRepairAfterPost: true }),
-      );
     }),
   );
 
@@ -597,7 +621,7 @@ describe("CronService failure repair", () => {
       }),
     );
 
-    it.each<[string, Partial<Parameters<typeof applyJobResult>[2]>]>([
+    it.each<[string, Partial<Parameters<typeof applyOutcomeToAuthoritativeJob>[2]>]>([
       [
         "execution watchdog",
         {
@@ -610,7 +634,7 @@ describe("CronService failure repair", () => {
         { error: "script failure", ...cronScriptFailureMetadata("payload", "timeout") },
       ],
     ])("second failure from %s requests repair", (_name, result) => {
-      const { job, deferredNotifications } = applyError(
+      const { job, deferredNotifications } = applyOutcome(
         {
           schedule: { kind: "every", everyMs: 3_600_000, anchorMs: runningAtMs },
         },
@@ -631,7 +655,7 @@ describe("CronService failure repair", () => {
         ["failure-repair"],
       ],
     ])("does not hold %s", (_name, overrides, expected) => {
-      const { job, deferredNotifications } = applyError(overrides, {
+      const { job, deferredNotifications } = applyOutcome(overrides, {
         error: "fetch failed: connect ECONNREFUSED 127.0.0.1:443",
       });
       expect(job.state.consecutiveErrors).toBe(2);
@@ -647,7 +671,7 @@ describe("CronService failure repair", () => {
     { name: "systemEvent", payload: { kind: "systemEvent", text: "check" } },
     { name: "script", payload: { kind: "script", script: "json({})" } },
   ])("requests repair for a $name job", ({ payload }) => {
-    const { deferredNotifications } = applyError({ payload }, { error: "boom" });
+    const { deferredNotifications } = applyOutcome({ payload }, { error: "boom" });
     expect(deferredNotifications.map((notification) => notification.kind)).toEqual([
       "failure-repair",
     ]);

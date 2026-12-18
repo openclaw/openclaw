@@ -8,7 +8,6 @@ import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/
 import type { SessionEntry } from "../config/sessions/types.js";
 import { resolveTranscriptPageEnd } from "../sessions/transcript-anchor-page.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
-import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import {
   projectChatDisplayMessagesWithState,
   type ChatDisplayProjectionOptions,
@@ -20,7 +19,6 @@ import {
   projectedHistoryTurnBoundary,
   createPreSessionStartAnnouncePairFilter,
 } from "./chat-display-projection.history.js";
-import { chatTurnRunId, ChatTurnVisibility, isChatTurnActivity } from "./chat-turn-visibility.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import type {
   SessionTranscriptPageReader,
@@ -232,14 +230,8 @@ async function readNewerChatHistoryMessages(params: {
   return page.messages.slice(anchorIndex + 1, anchorIndex + 1 + params.limit);
 }
 
-function isNewHistoryTurn(message: unknown): boolean {
-  const row = asOptionalRecord(message);
-  return Boolean(row && isChatHistoryRecoveryUserBoundary(row) && !isSteeredTurnInput(row));
-}
-
 export async function readChatHistoryRecoveryContext(params: {
   messages: unknown[];
-  assistantErrorPending: boolean;
   createRecovery: (messages: unknown[]) => {
     append: (messages: unknown[]) => void;
     readonly pending: boolean;
@@ -252,24 +244,6 @@ export async function readChatHistoryRecoveryContext(params: {
   readOnly?: boolean;
   sessionStartedAt?: number;
 }): Promise<unknown[]> {
-  const turns = new ChatTurnVisibility();
-  const activityRuns = new Set<string>();
-  for (let index = params.messages.length - 1; index >= 0; index--) {
-    const message = params.messages[index];
-    if (isNewHistoryTurn(message)) {
-      break;
-    }
-    const runId = chatTurnRunId(message);
-    if (runId && isChatTurnActivity(message)) {
-      activityRuns.add(runId);
-    } else {
-      turns.observe(runId, message);
-    }
-  }
-  const pendingRuns = [...activityRuns].filter((runId) => !turns.outcome(runId));
-  if (!params.assistantErrorPending && pendingRuns.length === 0) {
-    return [];
-  }
   const context: unknown[] = [];
   const filterAnnounces = createPreSessionStartAnnouncePairFilter(params.sessionStartedAt);
   let recovery: ReturnType<typeof params.createRecovery> | undefined;
@@ -306,10 +280,7 @@ export async function readChatHistoryRecoveryContext(params: {
         continue;
       }
       context.push(message);
-      if (pendingRuns.length) {
-        turns.observeRun(message);
-      }
-      if (isNewHistoryTurn(message)) {
+      if (isChatHistoryRecoveryUserBoundary(message)) {
         boundaryReached = true;
         break;
       }
@@ -319,7 +290,7 @@ export async function readChatHistoryRecoveryContext(params: {
     }
     recovery ??= params.createRecovery(params.messages);
     recovery.append(context.slice(previousContextLength));
-    if (!recovery.pending && pendingRuns.every((runId) => turns.outcome(runId))) {
+    if (!recovery.pending) {
       break;
     }
   }
@@ -469,12 +440,15 @@ async function readIncrementalChatHistoryTailAttempt(params: {
   };
   const projectWindow = async () => {
     const result = project();
-    if (recoveryContext !== undefined || newestPageSeq === undefined) {
+    if (
+      recoveryContext !== undefined ||
+      newestPageSeq === undefined ||
+      !result.projection.assistantErrorPending
+    ) {
       return result;
     }
-    const context = await readChatHistoryRecoveryContext({
+    recoveryContext = await readChatHistoryRecoveryContext({
       messages: result.filteredRawMessages,
-      assistantErrorPending: result.projection.assistantErrorPending,
       createRecovery: (messages) => {
         const recovery = createChatHistoryRecoveryProjection({
           subagentCoordination: params.readers.subagentCoordination,
@@ -491,10 +465,6 @@ async function readIncrementalChatHistoryTailAttempt(params: {
       readOnly: params.readOnly,
       sessionStartedAt,
     });
-    if (!context.length) {
-      return result;
-    }
-    recoveryContext = context;
     return project();
   };
   let result = await projectWindow();

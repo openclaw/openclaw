@@ -9,7 +9,6 @@ import {
   projectChatDisplayMessagesWithState,
 } from "./chat-display-projection.js";
 import { readChatHistoryReplyMessageId } from "./chat-history-reply-messages.js";
-import { isSilentChatTurnEnd } from "./chat-turn-visibility.js";
 import { resolveCurrentUserProfileDisplay } from "./current-user-profile-display.js";
 import {
   attachOpenClawTranscriptMeta,
@@ -118,9 +117,6 @@ export function projectSessionMessagePayload(params: {
   };
   const message = projected.messages[0];
   if (!message) {
-    if (isSilentChatTurnEnd(rawMessage)) {
-      return { projectionState, requiresHistoryReset: true };
-    }
     return {
       projectionState,
       ...(isPendingAssistantError(rawMessage) ? { deferredAssistantError: true as const } : {}),

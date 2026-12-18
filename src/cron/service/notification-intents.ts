@@ -137,7 +137,6 @@ export type ResolvedFailureAlert = CronFailureAlertRoute & {
 
 type CronFailureAlertNotification = {
   kind: "failure-alert";
-  skipRepairAfterPost?: true;
   plainOnly?: true;
   job: CronNotificationJob;
   payload: ReplyPayload;
@@ -152,6 +151,7 @@ export type CronNotificationIntent = { routing?: CronNotificationRouting } & (
       job: CronNotificationJob;
       text: string;
       fallback?: CronFailureAlertNotification;
+      repairId?: string;
     }
   | CronFailureAlertNotification
 );

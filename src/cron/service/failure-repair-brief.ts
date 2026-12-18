@@ -31,11 +31,11 @@ export function buildCronFailureRepairBrief(params: {
   );
   return [
     `Automation repair request from the scheduler, not a user message. Do not relay it; follow the steps below.`,
-    params.terminal
-      ? `A one-time automation (id ${job.id}), created in this conversation, ${params.checkIds ? "completed with broken checks" : "failed"} and will not run again (now disabled). No separate alert was sent.`
-      : params.checkIds
-        ? `An automation (id ${job.id}), created in this conversation, completed with broken checks at ${new Date(params.runAtMs).toISOString()}. Preserve checkpoints and completed work. Test script fixes first. Immediately before saving, use automations get and include the latest compatible state.triggerState in the update or the checkpoints reset. Have the next scheduled run verify the same checks.`
-        : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}. Last run started ${new Date(params.runAtMs).toISOString()}. No separate alert was sent.`,
+    params.checkIds
+      ? `An automation (id ${job.id}), created in this conversation, completed with broken checks at ${new Date(params.runAtMs).toISOString()}. ${params.terminal ? "It will not run again. " : ""}Preserve completed work and checkpoints. Only the broken checks need repair.`
+      : params.terminal
+        ? `A one-time automation (id ${job.id}), created in this conversation, failed and will not run again (now disabled). The user was not alerted; you are their notice.`
+        : `An automation (id ${job.id}), created in this conversation, failed${params.consecutiveErrors > 1 ? ` ${params.consecutiveErrors} runs in a row` : ""}. Last run started ${new Date(params.runAtMs).toISOString()}. The user was not alerted.`,
     wrapPromptDataBlock({ label: "Automation name", text: job.name, maxChars: 200 }),
     wrapPromptDataBlock({
       label: "Job definition",
@@ -62,7 +62,7 @@ export function buildCronFailureRepairBrief(params: {
         ]
       : [
           `1. Transient (provider outage, network, rate limit, or temporary upstream error): change nothing and reply with exactly ${SILENT_REPLY_TOKEN} as the entire final answer.`,
-          `2. Fixable: fix the cause, either the job itself with automations update jobId ${JSON.stringify(job.id)} (for a script, run its commands with exec first to check what they return) or a workspace file it follows. Then reply with exactly ${SILENT_REPLY_TOKEN}. If the next run fails as a whole, the scheduler alerts the user.`,
+          `2. Fixable: fix the cause, either the job itself with automations update jobId ${JSON.stringify(job.id)} (for a script, run its commands with exec first to check what they return) or a workspace file it follows. Then reply with exactly ${SILENT_REPLY_TOKEN}. The user is not told; if the next run fails too, the scheduler alerts them.`,
           "3. Otherwise: tell the user in one or two plain sentences what is broken and exactly what you need from them. Do not paste the raw error.",
           "This is the only repair request for this failure streak.",
         ]),

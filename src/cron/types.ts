@@ -317,8 +317,8 @@ export type CronJobState = Omit<
   runningScheduleChangeId?: string;
   checkFailures?: {
     id: string;
-    reports: number;
-    repairRequested?: true;
+    reports?: number;
+    repairId?: string;
   }[];
   failureAlertIncident?: {
     signature?: string;

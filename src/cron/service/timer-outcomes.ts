@@ -91,15 +91,7 @@ export function applyJobResult(
   state: CronJobPolicyContext,
   job: CronStoredJob,
   result: CronJobRunResult &
-    Pick<
-      CronRunFinalizationOutcome,
-      | "errorReason"
-      | "hasNoticeOverflow"
-      | "manualRun"
-      | "onceDisarmBlocked"
-      | "onceIntervalChangeId"
-      | "triggerEval"
-    >,
+    Pick<CronRunFinalizationOutcome, "errorReason" | "hasNoticeOverflow" | "onceDisarmBlocked">,
   opts: {
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
@@ -109,7 +101,6 @@ export function applyJobResult(
     replay?: boolean;
     replaySchedule?: { nextRunAtMs?: number };
     onExitWatcherCompletion?: boolean;
-    triggerOwnership?: CronTriggerOwnership;
     deferredNotifications: DeferredCronNotifications;
   },
 ): boolean {
@@ -120,11 +111,6 @@ export function applyJobResult(
       candidate,
       deferredNotifications: opts.deferredNotifications,
     });
-  const ownsOnceDisarm =
-    !result.onceDisarmBlocked &&
-    (opts.scheduleOwnership !== "stale" ||
-      (result.onceIntervalChangeId !== undefined &&
-        result.onceIntervalChangeId === job.state.runningScheduleChangeId));
   const previousScheduleState = {
     enabled: job.enabled,
     nextRunAtMs: job.state.nextRunAtMs,
@@ -309,32 +295,6 @@ export function applyJobResult(
         pendingTransientRetry,
         previousAlertNotDelivered,
         replay: opts.replay,
-        deferredNotifications: opts.deferredNotifications,
-      });
-    }
-    if (result.triggerEval && !opts.replay) {
-      applyTriggerRunResult(
-        job,
-        { completionStatus, endedAt: result.endedAt, triggerEval: result.triggerEval },
-        { ownsOnceDisarm, triggerOwnership: opts.triggerOwnership ?? "current" },
-      );
-    }
-    if (
-      !shouldDelete &&
-      result.status === "ok" &&
-      completionStatus === "succeeded" &&
-      !opts.replay &&
-      opts.triggerOwnership !== "stale"
-    ) {
-      finalizeAutomationChecks(state, job, {
-        checks: result.checks,
-        triggerChecks: result.triggerEval?.checks,
-        scheduled: !result.manualRun && ownsSchedule,
-        terminalOneShot:
-          previousScheduleState.enabled &&
-          !job.enabled &&
-          (isOneShotSchedule || job.state.oneShotEnded === true),
-        runAtMs: result.startedAt,
         deferredNotifications: opts.deferredNotifications,
       });
     }
@@ -778,6 +738,23 @@ export function applyOutcomeToAuthoritativeJob(
         activeJobMarker: result.activeJobMarker,
       });
 
+  const wasEnabled = isJobEnabled(job);
+  const reportChecks = () => {
+    if (triggerOwnership === "current") {
+      finalizeAutomationChecks(state, job, {
+        checks: result.checks,
+        triggerChecks: result.triggerEval?.checks,
+        scheduled: !result.manualRun && scheduleOwnership === "current",
+        terminalOneShot:
+          wasEnabled &&
+          !isJobEnabled(job) &&
+          (job.schedule.kind === "at" || job.state.oneShotEnded === true),
+        runAtMs: result.startedAt,
+        deferredNotifications: opts.deferredNotifications,
+      });
+    }
+  };
+
   if (result.status === "ok" && result.triggerEval && !result.triggerEval.fired) {
     applyTriggerNoFireResult(
       state,
@@ -798,14 +775,7 @@ export function applyOutcomeToAuthoritativeJob(
         deferredNotifications: opts.deferredNotifications,
       },
     );
-    if (triggerOwnership === "current") {
-      finalizeAutomationChecks(state, job, {
-        triggerChecks: result.triggerEval.checks,
-        scheduled: !result.manualRun && scheduleOwnership === "current",
-        runAtMs: result.startedAt,
-        deferredNotifications: opts.deferredNotifications,
-      });
-    }
+    reportChecks();
     if (!opts.request) {
       job.state.startupCatchupAtMs = undefined;
     }
@@ -815,6 +785,11 @@ export function applyOutcomeToAuthoritativeJob(
     return false;
   }
 
+  const ownsOnceDisarm =
+    !result.onceDisarmBlocked &&
+    (scheduleOwnership === "current" ||
+      (result.onceIntervalChangeId !== undefined &&
+        result.onceIntervalChangeId === job.state.runningScheduleChangeId));
   const shouldDelete = applyJobResult(state, job, result, {
     eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,
@@ -823,7 +798,6 @@ export function applyOutcomeToAuthoritativeJob(
     scheduleOwnership,
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
-    triggerOwnership,
     deferredNotifications: opts.deferredNotifications,
   });
   if (scheduleOwnership === "current" && job.schedule.kind === "at") {
@@ -832,7 +806,11 @@ export function applyOutcomeToAuthoritativeJob(
     job.state.unreadNoticeThroughMs =
       result.status === "error" ? result.unreadNoticeThroughMs : undefined;
   }
+  applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });
   applyScriptRunResult(job, result, { triggerOwnership });
+  if (!shouldDelete && result.status === "ok" && result.completionStatus === "succeeded") {
+    reportChecks();
+  }
   if (opts.request) {
     if (job.schedule.kind === "stream") {
       job.state.nextRunAtMs = undefined;

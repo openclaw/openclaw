@@ -644,51 +644,55 @@ export function finalizeAutomationChecks(
   if (!params.checks?.length && !params.triggerChecks?.length) {
     return;
   }
-  const reports = [...(params.triggerChecks ?? []), ...(params.checks ?? [])];
+  const terminal = params.terminalOneShot === true;
+  const config = resolveFailureAlert(state, job);
+  if (
+    !config ||
+    (job.delivery?.bestEffort && !job.failureAlert) ||
+    !canRequestOwnerRepair(job, config, terminal)
+  ) {
+    return;
+  }
   const failures = new Map((job.state.checkFailures ?? []).map((failure) => [failure.id, failure]));
   const broken = new Map<string, string>();
-  for (const report of reports) {
-    if ("requestRepair" in report) {
-      broken.set(report.id, report.requestRepair);
+  const reports = [...(params.triggerChecks ?? []), ...(params.checks ?? [])];
+  for (const check of reports) {
+    if ("requestRepair" in check) {
+      broken.set(check.id, check.requestRepair);
     }
   }
   if (params.scheduled) {
-    for (const report of reports) {
-      if ("verified" in report && !broken.has(report.id)) {
-        failures.delete(report.id);
+    for (const check of reports) {
+      if ("verified" in check && !broken.has(check.id)) {
+        failures.delete(check.id);
       }
     }
   }
-  const terminal = params.terminalOneShot === true;
-  const config = resolveFailureAlert(state, job);
-  const eligible =
-    config &&
-    (!job.delivery?.bestEffort || job.failureAlert) &&
-    canRequestOwnerRepair(job, config, terminal);
+  let repairId: string | undefined;
   const due: string[] = [];
   for (const id of broken.keys()) {
-    if (!failures.has(id) && failures.size >= MAX_AUTOMATION_CHECKS) {
+    const previous = failures.get(id);
+    if (previous?.repairId || (!previous && failures.size >= MAX_AUTOMATION_CHECKS)) {
       continue;
     }
-    const failure = failures.get(id) ?? { id, reports: 0 };
-    failures.set(id, failure);
-    if (failure.repairRequested) {
+    const count = (previous?.reports ?? 0) + 1;
+    if (!terminal && count < config.after) {
+      failures.set(id, { id, reports: count });
       continue;
     }
-    failure.reports++;
-    if (eligible && (terminal || failure.reports >= config.after)) {
-      failure.repairRequested = true;
-      due.push(id);
-    }
+    repairId ??= randomUUID();
+    failures.set(id, { ...previous, id, repairId });
+    due.push(id);
   }
   if (failures.size) {
     job.state.checkFailures = [...failures.values()];
   } else {
     delete job.state.checkFailures;
   }
-  if (due.length) {
+  if (repairId) {
     params.deferredNotifications.push({
       kind: "failure-repair",
+      repairId,
       job: cronNotificationJob(job),
       text: buildCronFailureRepairBrief({
         job,
@@ -829,7 +833,6 @@ function maybeEmitFailureAlert(
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
     ...(plainOnly ? { plainOnly: true as const } : {}),
-    ...(ownerConversation ? { skipRepairAfterPost: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
       job: params.job,

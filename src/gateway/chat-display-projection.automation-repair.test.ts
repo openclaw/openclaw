@@ -44,7 +44,6 @@ it.each(["cron_failure_repair", "restart", "session_state", "session"] as const)
         provenance: {
           kind: "internal_system",
           sourceTool,
-          sourceSummary: "Queue check requested a repair",
           jobId: "queue-check",
         },
       });
