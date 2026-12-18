@@ -57,9 +57,8 @@ export function loadCapturedChatComposerState(
     const store = readStore(storage, target);
     const migrated = resolvePendingComposerSessions(store, state);
     if (migrated) {
-      try {
-        writeStore(storage, target, store);
-      } catch {}
+      // A failed move must not restore an uncommitted destination into the composer.
+      writeStore(storage, target, store);
     }
     const scopeKey = storedChatOutboxScopeKey(captured);
     const session = store.sessions[scopeKey];

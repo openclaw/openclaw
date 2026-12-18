@@ -213,9 +213,8 @@ function listStoredComposerRows(
     const target = storageTargetForComposer(state);
     const store = readProjectedOutboxStore(storage, target);
     if (resolvePendingComposerSessions(store, state)) {
-      try {
-        writeStoredOutboxStore(storage, target, store);
-      } catch {}
+      // A projected destination is usable only after its storage move commits.
+      writeStoredOutboxStore(storage, target, store);
     }
     return Object.entries(store.sessions).flatMap(([key, session]) => {
       const scope = parseStoredChatOutboxScope(key);

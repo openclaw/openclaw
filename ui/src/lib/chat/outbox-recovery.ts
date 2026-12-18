@@ -15,6 +15,7 @@ import type {
   HumanMention,
 } from "./chat-types.ts";
 import { findChatSubmissionMessage } from "./history-message-identity.ts";
+import { hasValidQueuedRoutingSessionKey } from "./outbox-store-codec.ts";
 import { nextDraftRevision, readDraftRevisionState } from "./outbox-store-draft-state.ts";
 import { outboxPayloadCanRecover } from "./outbox-store-scope.ts";
 import type { ComposerStorageTarget, StoredChatOutboxScope } from "./outbox-store-scope.ts";
@@ -466,20 +467,25 @@ function consumeChatOutboxRecovery(
         queue: session.queue?.map((item) => {
           // Stored-scope moves remain fresh admissions; opaque live destinations can
           // also change while sharing a bucket. Commands and active intents keep identity.
+          const sourceValid = !source || hasValidQueuedRoutingSessionKey(item, source);
           const freshAdmission =
             (changesStoredConversation ||
               (source &&
-                !uiConversationMatches(
-                  state,
-                  destination.liveScope.sessionKey,
-                  item.routingSessionKey ?? source.sessionKey,
-                  source.agentId,
-                  destination.liveScope.agentId,
-                ))) &&
+                (!sourceValid ||
+                  !uiConversationMatches(
+                    state,
+                    destination.liveScope.sessionKey,
+                    item.routingSessionKey ?? source.sessionKey,
+                    item.agentId ?? source.agentId,
+                    destination.liveScope.agentId,
+                  )))) &&
             !item.intent &&
             !item.localCommandName &&
             item.queueMode !== "steer";
-          return Object.assign({}, item, scope, {
+          const restored = Object.assign({}, item, scope, {
+            ...(!freshAdmission && item.routingSessionKey !== undefined && item.agentId
+              ? { agentId: item.agentId }
+              : {}),
             storageScope: JSON.stringify([destination.gatewayOwner, destination.recoveryScope]),
             ...(freshAdmission
               ? {
@@ -501,6 +507,11 @@ function consumeChatOutboxRecovery(
               (freshAdmission ? undefined : item.sendError) ??
               "Recovered message. Review this destination and retry when ready.",
           });
+          // Restricted inputs cannot become eligible merely by moving their storage bucket.
+          if (!freshAdmission && !sourceValid && hasValidQueuedRoutingSessionKey(restored, scope)) {
+            throw new RecoveryConflict();
+          }
+          return restored;
         }),
       };
     }
