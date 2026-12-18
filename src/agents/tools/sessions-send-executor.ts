@@ -22,6 +22,7 @@ import {
   normalizeAgentId,
 } from "../../routing/session-key.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
+import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { isCronRunSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
@@ -57,7 +58,10 @@ import {
 } from "./sessions-send-reply-flow.js";
 import { captureSessionsSendResumeCaller, resumeSessionsSendTask } from "./sessions-send-resume.js";
 import type { createSelfHeldSendRetainer } from "./sessions-send-self-hold.js";
-import { createSessionsSendSessionReaders } from "./sessions-send-session-source.js";
+import {
+  createSessionsSendSessionReaders,
+  resolveActiveCronRun,
+} from "./sessions-send-session-source.js";
 import {
   buildSessionsSendAgentParams,
   callSessionsSendGateway,
@@ -445,6 +449,28 @@ export async function executeSessionsSend(
         isCronRunSessionKey(requesterSessionKey) ||
         /^cron:[^:]+:trigger$/.test(parseAgentSessionKey(requesterSessionKey)?.rest ?? "");
       let targetSession = await readSession(resolvedKey, targetAgentId);
+      const activeRun =
+        !sameSession && (mode === "followup" || mode === undefined)
+          ? resolveActiveCronRun(targetSession, requesterSessionKey)
+          : undefined;
+      const deliveryKey = activeRun?.key ?? resolvedKey;
+      if (activeRun) {
+        targetSession = await readSession(deliveryKey, targetAgentId);
+        const entry = targetSession.store[targetSession.canonicalKey];
+        if (
+          !entry ||
+          !activeRun.hasOwnedSessionId(entry.sessionId) ||
+          !isCurrentSessionControllerOperation(activeRun) ||
+          activeRun.key !== deliveryKey
+        ) {
+          return sendFailure(
+            "error",
+            "The automation run is unavailable. Check its run history before retrying.",
+            displayKey,
+            runId,
+          );
+        }
+      }
       let targetSessionEntry = targetSession.store[targetSession.canonicalKey];
       const inputProvenance = {
         kind: "inter_session" as const,
@@ -453,7 +479,7 @@ export async function executeSessionsSend(
         sourceTool: "sessions_send",
         ...(description ? { sourceSummary: description } : {}),
         ...(requesterIsSubagent ? { sourceRole: "subagent" as const } : {}),
-        ...visibleParentInputProvenance(requesterSessionKey, resolvedKey, targetSessionEntry),
+        ...visibleParentInputProvenance(requesterSessionKey, deliveryKey, targetSessionEntry),
       };
       let dispatchMessage = annotateInterSessionPromptText(message, inputProvenance);
       let targetAcpMeta = await readAcpSessionMetaForEntryAsync({
@@ -504,7 +530,7 @@ export async function executeSessionsSend(
       });
       const retainedSend = retain?.capture({
         runId,
-        sessionKey: resolvedKey,
+        sessionKey: deliveryKey,
         targetAgentId,
         requesterParentOwned: requesterIsSubagent,
         args: { message, description, timeoutSeconds },
@@ -526,8 +552,8 @@ export async function executeSessionsSend(
           inputProvenance,
           access: {
             sandboxed: opts?.sandboxed,
-            requesterOwned: visibleSession.requesterOwned,
-            authorizationTargetSessionKey: authorizationTargetKey,
+            requesterOwned: !activeRun && visibleSession.requesterOwned,
+            authorizationTargetSessionKey: activeRun ? deliveryKey : authorizationTargetKey,
             controllerOnly: access.basis === "live-controller",
             expectedSessionId,
           },
@@ -544,12 +570,12 @@ export async function executeSessionsSend(
                     inheritedToolPolicySource: opts?.inheritedToolPolicySource,
                     callGateway: sendGatewayCall,
                     agentId: targetAgentId,
-                    sessionKey: resolvedKey,
+                    sessionKey: deliveryKey,
                     requesterSessionKey,
                     useTrustedInProcessCreation: opts?.callGateway === undefined,
                     assertCurrent,
                   });
-                  targetSession = await readSession(resolvedKey, targetAgentId);
+                  targetSession = await readSession(deliveryKey, targetAgentId);
                   targetSessionEntry = targetSession.store[targetSession.canonicalKey];
                   targetAcpMeta = await readAcpSessionMetaForEntryAsync({
                     sessionKey: targetSession.canonicalKey,
@@ -587,7 +613,7 @@ export async function executeSessionsSend(
                 )}\n\n${message}`
               : message,
             inputProvenance,
-            sessionKey: resolvedKey,
+            sessionKey: deliveryKey,
             targetAgentId,
             runId,
             displayKey,
@@ -597,7 +623,7 @@ export async function executeSessionsSend(
         const sendParams = buildSessionsSendAgentParams({
           message: dispatchMessage,
           agentId: targetAgentId,
-          sessionKey: resolvedKey,
+          sessionKey: deliveryKey,
           idempotencyKey: runId,
           nativeChild: targetIsSubagent && !targetAcpMeta,
           inputProvenance,
@@ -609,7 +635,7 @@ export async function executeSessionsSend(
             callGateway: communication.callGateway,
             runId,
             sendParams,
-            sessionKey: resolvedKey,
+            sessionKey: deliveryKey,
             sessionStoreTarget: targetSession,
             preparedTargetSessionId: targetSessionEntry?.sessionId,
             assertSendCurrent: communication.assertCurrent,
@@ -624,7 +650,7 @@ export async function executeSessionsSend(
             shouldResumeParentSubagent({
               cfg,
               caller: resumeCaller,
-              childSessionKey: resolvedKey,
+              childSessionKey: deliveryKey,
             }))
         ) {
           if (!resumeCaller) {
@@ -635,7 +661,7 @@ export async function executeSessionsSend(
             caller: resumeCaller,
             assertCurrent: communication.assertCurrent,
             targetAgentId,
-            sessionKey: resolvedKey,
+            sessionKey: deliveryKey,
             displayKey,
             runId,
             sendParams,
@@ -655,7 +681,7 @@ export async function executeSessionsSend(
           sendParams,
           sourceOrigin: sameSession ? requesterOrigin : undefined,
           currentConversationOrigin: opts.currentConversationOrigin,
-          sessionKey: resolvedKey,
+          sessionKey: deliveryKey,
           sessionStoreTarget: targetSession,
           allowActiveRunQueueDelivery:
             !senderCeiling && !sameSession && (timeoutSeconds === 0 || ownChild),
@@ -698,7 +724,7 @@ export async function executeSessionsSend(
               pluginOwner &&
               targetSessionEntry?.pluginOwnerId === pluginOwner.pluginId &&
               pluginOwner.requesterSessionKey === requesterSession.canonicalKey &&
-              pluginOwner.childSessionKey === resolvedKey,
+              pluginOwner.childSessionKey === deliveryKey,
             ),
           requesterIsSubagent,
           ownedTask: communication.ownedTask,
@@ -710,7 +736,7 @@ export async function executeSessionsSend(
           targetSession: targetSessionEntry,
           context: {
             callGateway: gatewayCall,
-            targetSessionKey: resolvedKey,
+            targetSessionKey: deliveryKey,
             targetAgentId,
             displayKey,
             replyTimeoutMs,
