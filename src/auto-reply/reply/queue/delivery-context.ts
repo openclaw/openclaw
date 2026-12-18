@@ -270,7 +270,7 @@ export function resolveFollowupReplyAnchor(run: FollowupRun): string | undefined
     typeof threadId === "number"
       ? Number.isFinite(threadId)
       : normalizeOptionalString(threadId) !== undefined;
-  return hasRoutedThread ? undefined : normalizeOptionalString(run.messageId);
+  return hasRoutedThread ? undefined : resolveFollowupSourceMessageId(run);
 }
 
 export function queuedContextLabel(index: number) {

@@ -14,6 +14,7 @@ import type { RunReplyAgentParams } from "./agent-runner-core.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import { isAudioPayload } from "./agent-runner-helpers.js";
 import { buildReplyMediaContextParams } from "./agent-runner-media-context.js";
+import { resolveSessionReplyMessageId } from "./agent-runner-utils.js";
 import { createBlockReplyPipeline } from "./block-reply-pipeline.js";
 import { resolveEffectiveBlockStreamingConfig } from "./block-streaming.js";
 import { resolveOriginMessageProvider } from "./origin-routing.js";
@@ -190,8 +191,7 @@ export function createAgentTurnPresentation(params: {
       ? createBlockReplyDeliveryHandler({
           onBlockReply: (payload, context) =>
             deliverPreparedBlockReply(params.turn.opts, payload, context),
-          currentMessageId:
-            params.turn.sessionCtx.MessageSidFull ?? params.turn.sessionCtx.MessageSid,
+          currentMessageId: resolveSessionReplyMessageId(params.turn.sessionCtx),
           replyThreading: params.turn.replyThreading,
           normalizeStreamingText,
           applyReplyToMode: params.turn.applyReplyToMode,
