@@ -13,6 +13,7 @@ import {
   canApplySessionListSnapshot,
   isPrimarySessionListQuery,
   isSameSessionListQuery,
+  negotiatedSessionList,
   prepareSessionRefreshOptions,
   retainSessionPaginationWindow,
   sessionListAgentMatcher,
@@ -403,7 +404,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         matches,
         observations.observedRow,
         scope?.epoch ?? null,
-        host.snapshot().selfUser?.id,
+        host.snapshot(),
       );
       return {
         revision,
@@ -535,7 +536,7 @@ export function createSessionRosterRefresh(host: SessionRosterRefreshHost) {
         canApplySessionListSnapshot(
           state.result,
           payload,
-          lastListOptions,
+          negotiatedSessionList(lastListOptions, host.snapshot()),
           "updatedAt",
           observations.observedRow,
           host.snapshot().selfUser?.id,

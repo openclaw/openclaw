@@ -120,7 +120,13 @@ packages from the same tooling root when their checkout has no `node_modules`,
 with the same explicit-root identity checks and exact package versions. They
 never link an installation or resolve workspace packages from another checkout.
 On Linux and macOS, lockfile drift prepares and selects a new frozen main-ancestry
-installation before launch, leaving the old donor untouched. Environment overrides
+installation before launch, leaving the old donor untouched. Installations are keyed
+by checkout and dependency set (`shared-pr-tooling-<hash>` beside the canonical
+checkout), so switching back to a known set reuses its installation. Each one is a full
+dependency tree and is never removed automatically; the `.openclaw-shared-tooling`
+marker's modification time records its last use, so hosts can retire unused ones with
+`git worktree remove --force <path>`. Never remove the installation named by
+`openclaw.pr.toolingRoot` or a running launch's `OPENCLAW_PR_TOOLING_ROOT`. Environment overrides
 are replaced for that launch only; changed lockfiles still need an independent install.
 The wrapper still selects and verifies code against the existing trust anchor.
 Installed package versions must exactly match the anchor manifest. On mismatch,
