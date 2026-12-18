@@ -368,10 +368,7 @@ it("rechecks template reader custody after a busy BEGIN without replaying admiss
         ),
       );
     expect(retainReader).toThrow(revoked);
-    expect(write.mock.calls.map(([, , options]) => options?.busyTimeoutMs)).toEqual([
-      undefined,
-      250,
-    ]);
+    expect(write.mock.calls.map((call) => call[2]?.busyTimeoutMs)).toEqual([undefined, 250]);
     expect(check).toHaveBeenCalledTimes(1);
     expect(scope.owner.assertPhysicalSourceCurrent).toBe(check);
   } finally {
