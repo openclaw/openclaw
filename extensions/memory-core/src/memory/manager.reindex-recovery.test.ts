@@ -244,10 +244,10 @@ describe("memory manager reindex recovery", () => {
       if (phase === "queued source read") {
         const owner = memoryManager as unknown as ReindexHarness;
         const indexFile = owner.indexFile.bind(owner);
-        vi.spyOn(owner, "indexFile").mockImplementationOnce(async (entry, source) => {
+        vi.spyOn(owner, "indexFile").mockImplementationOnce(async (entry, sourceKind) => {
           const gate = createDeferred<void>();
           const blocker = withMemoryWorkspaceLock(workspaceDir, () => gate.promise);
-          const pending = indexFile(entry, source);
+          const pending = indexFile(entry, sourceKind);
           void pending.catch(() => undefined);
           controller.abort(cancelled);
           gate.resolve();
@@ -265,10 +265,12 @@ describe("memory manager reindex recovery", () => {
         vi.spyOn(indexSource, "verifyMemoryIndexFile").mockImplementationOnce(async (...args) => {
           const result = await verify(...args);
           const write = sqliteRuntime.runSqliteWorkerStoreWrite;
-          vi.spyOn(sqliteRuntime, "runSqliteWorkerStoreWrite").mockImplementationOnce((...args) => {
-            controller.abort(cancelled);
-            return write(...args);
-          });
+          vi.spyOn(sqliteRuntime, "runSqliteWorkerStoreWrite").mockImplementationOnce(
+            (...writeArgs) => {
+              controller.abort(cancelled);
+              return write(...writeArgs);
+            },
+          );
           return result;
         });
       }

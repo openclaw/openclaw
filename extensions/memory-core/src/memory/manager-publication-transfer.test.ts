@@ -563,18 +563,16 @@ describe("bounded memory publication transfer", () => {
     input.entry.size = 1;
     const controller = new AbortController();
     const settle = owner.settlePublication.bind(owner);
-    using _settled = vi
-      .spyOn(owner, "settlePublication")
-      .mockImplementation(
-        async <T>(
-          run: () => Promise<MemoryPublicationResult<T>>,
-          prepare?: () => Promise<boolean>,
-        ) => {
-          const result = await settle(run, prepare);
-          controller.abort(new Error("Cancelled after the source write settled"));
-          return result;
-        },
-      );
+    vi.spyOn(owner, "settlePublication").mockImplementation(
+      async <T>(
+        run: () => Promise<MemoryPublicationResult<T>>,
+        prepare?: () => Promise<boolean>,
+      ) => {
+        const result = await settle(run, prepare);
+        controller.abort(new Error("Cancelled after the source write settled"));
+        return result;
+      },
+    );
     await owner.replaceSource(
       input,
       () => controller.signal.throwIfAborted(),

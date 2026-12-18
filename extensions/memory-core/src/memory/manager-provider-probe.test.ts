@@ -53,7 +53,7 @@ it.each(["explicit", "ambient"] as const)(
     const scope = new AsyncWorkScope();
     const controller = new AbortController();
     const entered = createDeferred<AbortSignal | undefined>();
-    const release = createDeferred<void>();
+    const release = createDeferred();
     fixture.provider.beforeEmbedQuery = async (options) => {
       entered.resolve(options?.signal);
       await (options?.signal
