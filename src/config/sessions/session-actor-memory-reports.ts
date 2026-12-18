@@ -90,6 +90,7 @@ export function executeSessionActorMemoryReportCommand(
     new TranscriptReportNavigation(
       state.events.map((row) => ({
         seq: row.rawSeq,
+        event: row.event,
         facts: projectSessionTranscriptReportFacts(row.event),
       })),
     ).facts();

@@ -76,8 +76,9 @@ opens.
 ## Codex sessions and transcripts
 
 The official `codex` plugin can expose non-archived Codex sessions on a
-headless node host or native macOS node. `supervision.enabled` gates only the
-agent-facing supervision tools. Set `sessionCatalog.enabled: false` in the Codex plugin config to disable the
+headless node host or native macOS node. Catalog registration does not depend on
+`supervision.enabled`, which gates only the agent-facing supervision tools.
+Set `sessionCatalog.enabled: false` in the Codex plugin config to disable the
 operator catalog and paired-node catalog commands without disabling the
 provider or harness.
 The plugin must still be active on both computers, and the node setting remains

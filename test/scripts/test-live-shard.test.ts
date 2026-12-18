@@ -79,6 +79,37 @@ it.each([
   expect(select(alias)).toEqual(members.flatMap(select).toSorted((a, b) => a.localeCompare(b)));
 });
 
+it("requires frozen OpenAI long-context evidence only in the primary OpenAI profile", () => {
+  const historical = "src/gateway/gateway-openai-long-context.live.test.ts";
+  const models = "src/gateway/gateway-models.profiles.live.test.ts";
+  const files = [models, historical];
+  const profiles = "native-live-src-gateway-profiles";
+  expect(live.selectLiveShardFiles("native-live-src-gateway-core", files)).toEqual([]);
+  expect(live.selectLiveShardFiles(profiles, files)).toEqual(files);
+  for (const other of ["google", "openai-api-default", "openai-gpt56-ultra"]) {
+    expect(live.selectLiveShardFiles(profiles, files, `${profiles}-${other}`)).toEqual([models]);
+  }
+  const suite = `${profiles}-openai`;
+  const selected = live.selectLiveShardFiles(profiles, files, suite);
+  expect(selected).toEqual(files);
+  const prepared = live.resolveLiveShardPreparation(selected, suite);
+  const { env } = live.buildLiveShardSpawnParams({}, process.platform, prepared?.runtimeEnv);
+  expect(env).toEqual({
+    ...runtimeEnv,
+    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT: "1",
+    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_PROFILE: "full",
+  });
+  expect(live.resolveLiveShardPreparation([models], suite)?.runtimeEnv).toEqual(runtimeEnv);
+  const passed = reportFile(models, "passed");
+  expectReport(
+    report(1, 2, passed, reportFile(historical, "pending")),
+    `selected live test files had no passing assertions: ${historical}`,
+    selected,
+    env,
+  );
+  expectReport(report(2, 2, passed, reportFile(historical, "passed")), undefined, selected, env);
+});
+
 it("rejects unknown shard names", () => {
   expect(() => live.selectLiveShardFiles("native-live-missing")).toThrow(
     /Unknown live test shard/u,

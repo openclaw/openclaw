@@ -16,31 +16,32 @@ export async function resolveStartupInstallStatus(
   signal: AbortSignal,
   discovered?: StartupInstallStatus,
 ): Promise<StartupInstallStatus> {
-  const [root, installReceipt] = await Promise.all([
-    resolveOpenClawPackageRoot({
-      moduleUrl: import.meta.url,
-      argv1: process.argv[1],
-      cwd: process.cwd(),
-    }),
-    readVerifiedGitUpdateReceipt(),
-  ]);
+  const root = await resolveOpenClawPackageRoot({
+    moduleUrl: import.meta.url,
+    argv1: process.argv[1],
+    cwd: process.cwd(),
+  });
+  let receipt: Promise<VerifiedGitUpdateReceipt | null> | undefined;
+  // A Git probe can retry. The upstream hint and the final install timestamp share one receipt.
+  const readReceipt = () => (receipt ??= readVerifiedGitUpdateReceipt());
   const timeoutMs = resolveGatewayStartupTiming().deadlineMs;
   const git = discovered?.status.git;
-  const gitSourceHint =
+  const discoveredHint =
     discovered?.root && !discovered.status.error && git?.fetchOk === true && git.sha && git.upstream
       ? { root: discovered.root, sha: git.sha, upstreamRef: git.upstream }
-      : installReceipt;
+      : undefined;
   const options = {
     root,
     signal,
     ...(fetchRemoteGit ? {} : { timeoutMs }),
     fetchGit: fetchRemoteGit,
     includeRegistry: false,
-    ...(gitSourceHint ? { gitSourceHint } : {}),
+    resolveGitSourceHint: async () => discoveredHint ?? readReceipt(),
     useDetachedDevUpstream: true,
   };
+  let status: UpdateCheckResult | undefined;
   for (let attempt = 0; ; attempt++) {
-    let status: UpdateCheckResult | undefined;
+    status = undefined;
     let timedOut = false;
     let failure: unknown;
     try {
@@ -56,7 +57,7 @@ export async function resolveStartupInstallStatus(
       });
       signal.throwIfAborted();
       if (!timedOut) {
-        return { root, status, installReceipt };
+        break;
       }
     } catch (error) {
       if (!timedOut) {
@@ -77,8 +78,11 @@ export async function resolveStartupInstallStatus(
       ...(status?.git ? { git: { ...status.git, error: message } } : {}),
       error: { status: "failed", message, timeoutMs },
     };
-    return { root, status, installReceipt };
+    break;
   }
+  const installReceipt = status.installKind === "git" ? await readReceipt() : null;
+  signal.throwIfAborted();
+  return { root, status, installReceipt };
 }
 
 export async function prepareStartupUpdateInstall(

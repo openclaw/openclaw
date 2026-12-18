@@ -322,7 +322,7 @@ worker in its own container:
       enabled: true,
       isolation: "container",
       // Optional: use a digest-pinned, private-registry, or preloaded image.
-      // containerImage: "registry.example.com/openclaw/node:24.22.1-slim",
+      // containerImage: "registry.example.com/openclaw/node:24.24.0-slim",
     },
   },
 }
@@ -331,7 +331,7 @@ worker in its own container:
 | Setting                              | Default             | Values                                             |
 | ------------------------------------ | ------------------- | -------------------------------------------------- |
 | `nodeHost.workerRuns.isolation`      | `"none"`            | `"none"`, `"filesystem"` (Linux), `"container"`    |
-| `nodeHost.workerRuns.containerImage` | `node:24.22.1-slim` | Any image with Node.js 24.16.0+ on 24.x or 26.1.0+ |
+| `nodeHost.workerRuns.containerImage` | `node:24.24.0-slim` | Any image with Node.js 24.16.0+ on 24.x or 26.1.0+ |
 
 Restart the node host after changing either setting. Isolation is enforced on
 the node; the Gateway cannot disable it or fall back to an unisolated worker.
@@ -351,12 +351,12 @@ or `podman version`, and restart the node host. Daemon checks before each
 launch allow up to 30 seconds; a timeout error names the engine operation (for
 example, `docker info`).
 
-The engine pulls the default image on first use. Node.js 24.22.1+ or 26.12.1+
+The engine pulls the default image on first use. Node.js 24.24.0+ or 26.15.1+
 is strongly recommended for security. If the image cannot be pulled or lacks a
 suitable Node.js on its search path, the launch fails. The default image can
 change when OpenClaw updates; before upgrading an offline node, preload the new
 default image or set `containerImage` to a supported cached image (for example,
-`node:26.12.1-slim`). Replace unsupported explicit images before upgrading.
+`node:26.15.1-slim`). Replace unsupported explicit images before upgrading.
 
 Each container mounts the worker bundle read-only, the session workspace
 read-write, and, when different, the worker's private HOME read-write, all at
@@ -366,12 +366,15 @@ a fixed non-secret environment allowlist and adds no other host mounts. The
 worker can still modify its workspace and private HOME and connect to the
 Gateway.
 
+Host-side workspace commands such as disk checks keep the session's private
+HOME and use the node host's tools and search path.
+
 The container uses the engine's normal outbound networking and must reach the
 Gateway worker WebSocket. A Gateway address such as `127.0.0.1` or `localhost`
 points back into the container; configure an address reachable from the
 container network.
 
-On Linux, OpenClaw mounts the system CA bundle file read-only when
+On Linux, OpenClaw mounts the selected system CA bundle read-only when
 `NODE_EXTRA_CA_CERTS` names `/etc/ssl/certs/ca-certificates.crt`,
 `/etc/pki/tls/certs/ca-bundle.crt`, or `/etc/ssl/ca-bundle.pem`. For another
 custom certificate authority, `NODE_EXTRA_CA_CERTS` must point to a certificate

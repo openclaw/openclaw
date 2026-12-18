@@ -7,6 +7,9 @@ import {
   type ResponsesInputItem,
   type QaMockProviderDispatchRequest,
   type MockOpenAiRequestKind,
+  parseJsonObjectBody,
+  QA_TELEGRAM_PREPARED_DELIVERY_RE,
+  QA_CHANNEL_COMPLETION_CHECK,
   QA_SETTLED_TOOL_TERMINAL_CONTINUATION_NEEDLE,
   QA_SUBAGENT_TERMINAL_MATRIX_PROMPT_RE,
   QA_SUBAGENT_TERMINAL_MATRIX_WORKER_RE,
@@ -63,9 +66,6 @@ function isStreamingToolProgressContinuationText(text: string) {
 function isNonAuthoredTurnText(text: string) {
   return (
     isInternalRuntimeContextCarrierText(text) ||
-    text.startsWith(
-      "System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n",
-    ) ||
     /^(?:\[[A-Za-z]{3} \d{4}-\d{2}-\d{2} [^\]\r\n]+\] )?\[OpenClaw background result\] You sent the message below to the user in this chat from a separate background run\b/u.test(
       text,
     )
@@ -614,6 +614,36 @@ function extractAllInputTexts(input: ResponsesInputItem[]) {
     .join("\n");
 }
 
+function isPreparedMediaCompletionCheck(input: ResponsesInputItem[]) {
+  const final = input.at(-2);
+  const output = input.at(-3);
+  const call = input.at(-4);
+  if (
+    final?.role !== "assistant" ||
+    final.phase !== "final_answer" ||
+    output?.type !== "function_call_output" ||
+    output.is_error ||
+    output.isError ||
+    call?.type !== "function_call" ||
+    call.name !== "read" ||
+    !call.call_id ||
+    call.call_id !== output.call_id ||
+    typeof call.arguments !== "string" ||
+    parseJsonObjectBody(call.arguments)?.path !== "QA_KICKOFF_TASK.md"
+  ) {
+    return false;
+  }
+  const prompt = splitMockConversationContext(extractLastUserText(input.slice(0, -4))).current;
+  const match = QA_TELEGRAM_PREPARED_DELIVERY_RE.exec(prompt);
+  const fixture = match?.[1] && parseJsonObjectBody(match[1]);
+  return Boolean(
+    fixture &&
+    typeof fixture.mediaPath === "string" &&
+    typeof fixture.text === "string" &&
+    fixture.text === `${extractInputText(final.content, "output_text")}\n\n[[reply_to_current]]`,
+  );
+}
+
 export function classifyMockOpenAiRequest(
   input: ResponsesInputItem[],
   body: Record<string, unknown>,
@@ -631,6 +661,13 @@ export function classifyMockOpenAiRequest(
     extractInputText(last.content).startsWith(CHECKPOINT_INSTRUCTION_MARKER)
   ) {
     return "compaction-summary";
+  }
+  if (
+    last?.role === "user" &&
+    extractInputText(last.content) === QA_CHANNEL_COMPLETION_CHECK &&
+    isPreparedMediaCompletionCheck(input)
+  ) {
+    return "fixture-completion-check";
   }
   return hasToolOutput(input) ? "tool-continuation" : "agent-initial";
 }
@@ -749,9 +786,16 @@ export function parseToolOutputJson(toolOutput: string): Record<string, unknown>
   }
 }
 
+const CODE_MODE_FAILURE =
+  /^exec failed \((\w+), (\w+) phase, (?:no tools ran|tools may have run)\): ([\s\S]*?)(?:\nOutput before the failure:\n[\s\S]*)?$/u;
+
 export function parseCodeModeOutput(toolOutput: string): Record<string, unknown> {
   const json = parseToolOutputJson(toolOutput);
-  return typeof json?.status === "string"
-    ? json
+  if (typeof json?.status === "string") {
+    return json;
+  }
+  const failure = CODE_MODE_FAILURE.exec(toolOutput);
+  return failure
+    ? { status: "failed", code: failure[1], failurePhase: failure[2], error: failure[3] }
     : { status: "completed", value: json ?? toolOutput };
 }

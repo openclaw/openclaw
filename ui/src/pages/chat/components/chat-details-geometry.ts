@@ -1,3 +1,5 @@
+import { cancelLayout, scheduleLayout } from "../../../lib/layout-frame.ts";
+
 export type ChatDetailsElements = {
   pane?: HTMLElement;
   header?: HTMLElement;
@@ -55,14 +57,16 @@ export function measureChatDetailsFrame({
     return undefined;
   }
   const dockingWidth = measureChatDetailsDockingWidth(bounds, isDesktop, pane, frame);
+  let applyFrameWidth: (() => void) | undefined;
   if (isDesktop && frame) {
-    if (conversationVisible && !mobile && bounds.width === dockingWidth) {
-      frame.style.removeProperty("--chat-details-frame-width");
-    } else {
-      frame.style.setProperty("--chat-details-frame-width", `${dockingWidth}px`);
+    const property = "--chat-details-frame-width";
+    const width =
+      conversationVisible && !mobile && bounds.width === dockingWidth ? "" : `${dockingWidth}px`;
+    if (frame.style.getPropertyValue(property) !== width) {
+      applyFrameWidth = () => frame.style.setProperty(property, width);
     }
   }
-  return { bounds, dockingWidth };
+  return { bounds, dockingWidth, applyFrameWidth };
 }
 
 export function chatDetailsResizeTargets(elements?: ChatDetailsElements) {
@@ -77,29 +81,36 @@ export function chatDetailsResizeTargets(elements?: ChatDetailsElements) {
 
 export function observeChatDetailsDestination(
   pane: HTMLElement | undefined,
-  reposition: (sideTransition: boolean) => void,
+  measure: (sideTransition: boolean) => (() => void) | void,
 ) {
   if (!pane) {
     return () => {};
   }
-  const observer = new MutationObserver((records) =>
-    reposition(
-      records.some(
-        (record) =>
-          record.attributeName === "class" &&
-          record.oldValue?.split(" ").includes("sidebar-region--open"),
-      ),
-    ),
-  );
+  let sideTransition = false;
+  const observer = new MutationObserver((records) => {
+    sideTransition ||= records.some(
+      (record) =>
+        record.attributeName === "class" &&
+        record.oldValue?.split(" ").includes("sidebar-region--open"),
+    );
+    scheduleLayout(observer, () => {
+      const transition = sideTransition;
+      sideTransition = false;
+      return measure(transition);
+    });
+  });
   observer.observe(pane, {
     attributes: true,
     attributeFilter: ["class", "style"],
     attributeOldValue: true,
   });
-  return () => observer.disconnect();
+  return () => {
+    observer.disconnect();
+    cancelLayout(observer);
+  };
 }
 
-export function positionChatDetails(
+export function measureChatDetailsPosition(
   panel: HTMLElement,
   bounds: DOMRect,
   isDesktop: boolean,
@@ -110,7 +121,7 @@ export function positionChatDetails(
   source: () => HTMLElement | undefined,
 ) {
   if (!isDesktop && panel.classList.contains("chat-details--docked")) {
-    return;
+    return undefined;
   }
   const composer =
     isDesktop && conversationVisible
@@ -149,13 +160,15 @@ export function positionChatDetails(
     width = mobile ? right - minimumLeft : Math.min(DETAILS_WIDTH, right - minimumLeft);
     left = Math.max(minimumLeft, right - width);
   }
-  panel.style.left = `${left}px`;
-  panel.style.top = `${top - (isDesktop && conversationVisible ? bounds.top : 0)}px`;
-  panel.style.width = `${Math.max(0, width)}px`;
-  panel.style.maxHeight = `${Math.max(0, bottom - top)}px`;
-  if (isDesktop) {
-    panel.style.height = "auto";
-  }
+  return () => {
+    panel.style.left = `${left}px`;
+    panel.style.top = `${top - (isDesktop && conversationVisible ? bounds.top : 0)}px`;
+    panel.style.width = `${Math.max(0, width)}px`;
+    panel.style.maxHeight = `${Math.max(0, bottom - top)}px`;
+    if (isDesktop) {
+      panel.style.height = "auto";
+    }
+  };
 }
 
 export function registerChatDetailsElement(

@@ -6855,7 +6855,7 @@ extension NodeAppModel {
                         statusText: "Connect iPhone chat to read messages")
                 }
                 payload = try await IOSGatewayChatTransport(gateway: self.operatorSession, globalAgentId: agentID)
-                    .requestHistory(sessionKey: sessionKey)
+                    .requestHistory(sessionKey: sessionKey, agentID: nil, ifCurrentRoute: nil)
             }
 
             let items = OpenClawChatHistoryPresentation.makeWatchItems(from: payload.messages ?? [])

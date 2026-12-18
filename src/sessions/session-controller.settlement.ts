@@ -1,6 +1,7 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import { settlesWithin } from "../shared/settle-within.js";
+import { runWithSessionControllerCleanup } from "./session-controller.cleanup-context.js";
 import type { ReplyOperation } from "./session-controller.contracts.js";
 import { REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS } from "./session-controller.contracts.js";
 import { resolveReplyRunForCurrentSessionId } from "./session-controller.identity.js";
@@ -65,7 +66,9 @@ export async function waitForReplyOperationOwnerSettlement(
   operation: ReplyOperation,
   timeoutMs: number,
 ): Promise<boolean> {
-  return await settlesWithin(operation.ownerSettlement, resolveTimerTimeoutMs(timeoutMs, 100, 100));
+  return await runWithSessionControllerCleanup(() =>
+    settlesWithin(operation.ownerSettlement, resolveTimerTimeoutMs(timeoutMs, 100, 100)),
+  );
 }
 
 export function waitForReplyRunEndBySessionId(

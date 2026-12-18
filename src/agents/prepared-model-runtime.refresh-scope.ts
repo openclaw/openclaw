@@ -1,6 +1,7 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError, racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import { hasPendingGatewayRestart } from "../infra/restart-pending.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
@@ -34,6 +35,16 @@ import type {
 const CATALOG_RECOVERY_DEMAND_COOLDOWN_MS = 5_000;
 const log = createSubsystemLogger("agents/prepared-model-runtime");
 
+export function shouldDeferPreparedModelCatalogInventory(
+  owner: PreparedModelRuntimeOwner,
+): boolean {
+  return (
+    !owner.catalogInventory &&
+    !owner.catalogAttempt &&
+    (getResourceProfile() === "lean" || owner.input.config.gateway?.controlUi?.enabled === false)
+  );
+}
+
 export function refreshCommittedProviderCatalogs(
   owners: Iterable<PreparedModelRuntimeOwner>,
 ): void {
@@ -41,11 +52,7 @@ export function refreshCommittedProviderCatalogs(
     if (owner.provenance !== "configured" || owner.pending || owner.needsRefresh) {
       continue;
     }
-    if (
-      !owner.catalogInventory &&
-      !owner.catalogAttempt &&
-      owner.input.config.gateway?.controlUi?.enabled === false
-    ) {
+    if (shouldDeferPreparedModelCatalogInventory(owner)) {
       continue;
     }
     owner.catalogRecovery = undefined;

@@ -130,7 +130,13 @@ function createInput(options?: {
   const setPromptPreparation = vi.fn<AgentSession[typeof agentSessionSetPromptPreparation]>();
   const queuePromptContext = vi.fn<
     (message: Parameters<AgentSession[typeof agentSessionQueuePromptContext]>[0]) => () => void
-  >(() => () => {});
+  >((message) => {
+    const messages: unknown = Reflect.get(activeSession.agent.state, "messages");
+    if (Array.isArray(messages)) {
+      messages.push(message);
+    }
+    return () => {};
+  });
   const activeSession = {
     [agentSessionSetPromptPreparation]: setPromptPreparation,
     [agentSessionQueuePromptContext]: queuePromptContext,
@@ -610,14 +616,17 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
 
     currentPrompt = "## Tools\nread";
     const permissionNotice =
-      "## Permission change\nThe operator changed workspace permissions to read-only.";
+      "## Workspace permissions\nThe current workspace permission mode is read-only.";
     prepared.setPermissionPromptPreparation(async () =>
-      Object.assign(() => currentPrompt, { freshlyRendered: true, permissionNotice }),
+      Object.assign(() => `${currentPrompt}\n\n${permissionNotice}`, {
+        freshlyRendered: true,
+        permissionNotice,
+      }),
     );
     await prepareNextRequest(signal);
     expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
     expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(
-      currentPrompt,
+      `${currentPrompt}\n\n${permissionNotice}`,
       true,
       permissionNotice,
     );
@@ -629,9 +638,7 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
         details: { kind: "prompt-update", turnScoped: false },
       }),
     );
-    expect(steer.mock.calls[0]?.[0].content).toContain(
-      "## Permission change\nThe operator changed workspace permissions to read-only.",
-    );
+    expect(steer.mock.calls[0]?.[0].content).toContain(permissionNotice);
     await prepareNextRequest(signal);
     expect(steer).toHaveBeenCalledTimes(1);
 
