@@ -1,10 +1,18 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.GatewayWireTestServer
+import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.chat.ChatMessageContent
+import ai.openclaw.app.gateway.DeviceAuthStore
+import ai.openclaw.app.gateway.GatewayClientInfo
+import ai.openclaw.app.gateway.GatewayConnectOptions
 import ai.openclaw.app.gateway.GatewayLoadedMedia
 import ai.openclaw.app.gateway.GatewayMediaKind
+import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.gateway.testDeviceIdentityStore
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -27,9 +35,19 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.RecordedRequest
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -38,12 +56,18 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.android.util.concurrent.PausedExecutorService
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowAudioTrack
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 class ChatMediaPlayerTest {
@@ -178,6 +202,109 @@ class ChatMediaPlayerTest {
   }
 
   @Test
+  @Config(sdk = [34], qualifiers = "en-rUS-w360dp-h800dp-mdpi")
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun bufferedAudioDownloadsOnceAndPlaysFromLocalBytes() {
+    val context = RuntimeEnvironment.getApplication()
+    val audioPath = "/api/chat/media/outgoing/main/buffered-audio/full?mediaTicket=playback-proof"
+    val requests = CopyOnWriteArrayList<RecordedRequest>()
+    val wav = syntheticPcmWav()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val connected = CompletableDeferred<Unit>()
+    val prefs = SecurePrefs(context, securePrefsOverride = context.getSharedPreferences("buffered-media-proof", Context.MODE_PRIVATE))
+    val session =
+      GatewaySession(
+        scope = scope,
+        identityStore = testDeviceIdentityStore(context),
+        deviceAuthStore = DeviceAuthStore(prefs),
+        onConnected = { connected.complete(Unit) },
+        onDisconnected = {},
+        onEvent = { _, _ -> },
+      )
+    val playedBytes = AtomicInteger()
+    val listener = ShadowAudioTrack.OnAudioDataWrittenListener { _, bytes, _ -> playedBytes.addAndGet(bytes.size) }
+    val visible = mutableStateOf(true)
+    val gateway =
+      GatewayWireTestServer(
+        httpResponse = { request ->
+          requests += request
+          if (request.path == audioPath) {
+            MockResponse().setHeader("Content-Type", "audio/wav").setBody(Buffer().write(wav))
+          } else {
+            MockResponse().setResponseCode(404)
+          }
+        },
+        prepareResponse = { request ->
+          suspend {
+            when (request.method) {
+              "connect" -> request.reply("""{"type":"hello-ok","protocol":3,"server":{"host":"buffered-media","version":"test"},"features":{"methods":["artifacts.download","health"],"events":[]},"auth":{"role":"operator","scopes":["operator.read"]}}""")
+              "artifacts.download" -> request.reply("""{"artifact":{"id":"buffered-audio","type":"audio","mimeType":"audio/wav"},"url":"$audioPath"}""")
+              else -> request.reply("{}")
+            }
+          }
+        },
+      )
+    try {
+      ShadowAudioTrack.addAudioDataListener(listener)
+      session.connect(
+        endpoint = gateway.endpoint,
+        token = "buffered-media-test-token",
+        bootstrapToken = null,
+        password = null,
+        options =
+          GatewayConnectOptions(
+            role = "operator",
+            scopes = listOf("operator.read"),
+            caps = emptyList(),
+            commands = emptyList(),
+            permissions = emptyMap(),
+            client = GatewayClientInfo("openclaw-android-test", "Android Test", "test", "android", "ui", "buffered-media-test", "android", "test"),
+          ),
+        tls = null,
+      )
+      runBlocking { withTimeout(5_000) { connected.await() } }
+      composeRule.setContent {
+        ClawDesignTheme {
+          if (visible.value) {
+            ChatMediaPlayerCard(
+              content = ChatMessageContent(type = "audio", artifactId = "buffered-audio", fileName = "Tone.wav", mimeType = "audio/wav"),
+              kind = GatewayMediaKind.Audio,
+              playbackBlocked = false,
+              loadMedia = { id, kind, rendition -> session.loadMediaArtifact(gateway.endpoint.stableId, "agent:main:main", "main", id, kind, rendition) },
+            )
+          }
+        }
+      }
+      composeRule.onNodeWithContentDescription("Play audio").performClick()
+      composeRule.waitUntil(10_000) {
+        playedBytes.get() > 0 &&
+          composeRule.onAllNodesWithContentDescription("Pause audio").fetchSemanticsNodes().isNotEmpty()
+      }
+      composeRule.onNodeWithContentDescription("Pause audio").assertIsDisplayed()
+      composeRule.onNodeWithText("Media unavailable").assertDoesNotExist()
+      assertEquals(1, requests.size)
+      assertEquals(audioPath, requests.single().path)
+      assertEquals("audio/*", requests.single().getHeader("Accept"))
+      composeRule.runOnIdle { visible.value = false }
+      composeRule.waitForIdle()
+      assertEquals(1, requests.size)
+    } finally {
+      try {
+        composeRule.runOnIdle { visible.value = false }
+        composeRule.waitForIdle()
+      } finally {
+        ShadowAudioTrack.removeAudioDataListener(listener)
+        try {
+          runBlocking { session.disconnectAndJoin() }
+        } finally {
+          scope.cancel()
+          runBlocking { gateway.close() }
+        }
+      }
+    }
+  }
+
+  @Test
   fun claimHandoffReleasesPreviousPlaybackInstance() {
     val first = FakePlayer()
     val second = FakePlayer()
@@ -300,4 +427,25 @@ class ChatMediaPlayerTest {
       assertFalse(video.hasPlayableMediaArtifact())
     }
   }
+}
+
+private fun syntheticPcmWav(): ByteArray {
+  val samples = ByteArray(16_000) { index -> if (index % 2 == 0) 0x20 else 0x03 }
+  return ByteBuffer
+    .allocate(44 + samples.size)
+    .order(ByteOrder.LITTLE_ENDIAN)
+    .put("RIFF".toByteArray(Charsets.US_ASCII))
+    .putInt(36 + samples.size)
+    .put("WAVEfmt ".toByteArray(Charsets.US_ASCII))
+    .putInt(16)
+    .putShort(1)
+    .putShort(1)
+    .putInt(8_000)
+    .putInt(16_000)
+    .putShort(2)
+    .putShort(16)
+    .put("data".toByteArray(Charsets.US_ASCII))
+    .putInt(samples.size)
+    .put(samples)
+    .array()
 }
