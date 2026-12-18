@@ -22,6 +22,7 @@ import {
   hasDeclaredModelReasoningEfforts,
   resolveCatalogOwnedModelCompat,
 } from "./model-thinking-compat.js";
+import { resolveVendorAlias } from "./vendor-model-alias.js";
 
 export function normalizeProviderMapKeys<T>(
   providers: Record<string, T> | null | undefined,
@@ -200,6 +201,18 @@ export function mergeProviderModels(
       configuredRoute,
       options?.owners,
     );
+    const providerId = normalizeProviderId(options?.providerId ?? "");
+    const limitedDeployment =
+      (providerId === "vllm" || providerId === "sglang") &&
+      explicitModel.metadataSource !== "models-add" &&
+      catalogRoute.api === "openai-completions" &&
+      modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute) &&
+      resolveVendorAlias(id) !== undefined;
+    const disableReasoning =
+      limitedDeployment &&
+      implicitModel.reasoning === false &&
+      explicitModel.reasoning === true &&
+      explicitModel.compat?.thinkingRequired !== true;
     const parameterCount =
       explicitModel.parameterCount ??
       (catalogRouteMatches ? implicitModel.parameterCount : undefined);
@@ -252,9 +265,18 @@ export function mergeProviderModels(
         ? {}
         : { thinkingLevelMap },
       {
-        input,
+        input:
+          limitedDeployment &&
+          implicitModel.input?.length === 1 &&
+          implicitModel.input[0] === "text"
+            ? implicitModel.input
+            : input,
         cost,
-        reasoning: `reasoning` in explicitModel ? explicitModel.reasoning : implicitModel.reasoning,
+        reasoning: disableReasoning
+          ? false
+          : `reasoning` in explicitModel
+            ? explicitModel.reasoning
+            : implicitModel.reasoning,
       },
       contextWindow === undefined ? {} : { contextWindow },
       contextTokens === undefined ? {} : { contextTokens },
@@ -262,7 +284,7 @@ export function mergeProviderModels(
       family === undefined ? {} : { family },
       maxTokens === undefined ? {} : { maxTokens },
       maxTokensSource === undefined ? {} : { maxTokensSource },
-      { compat },
+      disableReasoning ? { compat: implicitModel.compat, thinkingLevelMap: undefined } : { compat },
       {
         inference:
           explicitModel.inference ??

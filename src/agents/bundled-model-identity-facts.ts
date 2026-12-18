@@ -7,6 +7,7 @@ import {
   createBundledStaticCatalogModelResolver,
   resolveBundledCatalogRowsByCanonicalKey,
 } from "./embedded-agent-runner/model.static-catalog.js";
+import { resolveVendorAlias } from "./vendor-model-alias.js";
 
 export type BundledModelIdentityFacts = {
   reasoning?: boolean;
@@ -55,24 +56,6 @@ export function createBundledModelIdentityFactsResolver(): (
 type VendorModelFacts = Pick<ModelCompatConfig, "requiresReasoningContentOnAssistantMessages"> & {
   reasoning?: boolean;
 };
-
-function resolveVendorAlias(modelId: string) {
-  switch (
-    modelId
-      .trim()
-      .toLowerCase()
-      .replace(/^mistral(?:ai)?\//, "")
-  ) {
-    case "nemochonk-nano-95b-a7b-preview":
-    case "mistral-5-nano":
-      return { provider: "mistral", id: "mistral-5-nano" };
-    case "nemochonk-flash-422b-a24b-preview":
-    case "mistral-5-flash":
-      return { provider: "mistral", id: "mistral-5-flash" };
-    default:
-      return undefined;
-  }
-}
 
 export function createVendorModelFactsResolver(): (route: {
   provider?: string;

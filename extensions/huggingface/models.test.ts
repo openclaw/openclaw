@@ -46,6 +46,27 @@ it("recognizes listed NemoChonk previews without overriding route restrictions",
   expect(models[1]?.compat?.thinkingRequired).toBeUndefined();
 });
 
+it("limits preview effort selection to the Hugging Face route", async () => {
+  const id = "mistralai/NemoChonk-Flash-422B-A24B-Preview";
+  stubModels([
+    {
+      id,
+      reasoning: { mandatory: true, supported_efforts: ["low", "high"], default_effort: "low" },
+    },
+  ]);
+  const [model] = await discoverHuggingfaceModels("synthetic-key");
+  expect(model).toMatchObject({
+    id,
+    reasoning: true,
+    compat: {
+      thinkingLevels: ["low", "high"],
+      defaultThinkingLevel: "low",
+      supportedReasoningEfforts: ["low", "high"],
+    },
+  });
+  expect(model?.thinkingLevelMap?.max).not.toBe("max");
+});
+
 it("limits discovered models to every available route regardless of provider order", async () => {
   const bundledModel = HUGGINGFACE_MODEL_CATALOG[0]!;
   stubModels([

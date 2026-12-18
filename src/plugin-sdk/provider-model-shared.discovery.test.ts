@@ -146,6 +146,23 @@ describe.each(["vllm", "sglang"])("%s shared catalog discovery", (id) => {
       [nano.id, false],
       [flash.id, true],
     ]);
+    const onboarded = { ...configured, models: [{ ...nano, ...saved }] };
+    const refreshedConfig = { ...config, models: { providers: { [id]: onboarded } } };
+    listModels([{ id: nano.id, input_modalities: ["text"], reasoning: false }]);
+    const refreshed = await discover(id, refreshedConfig);
+    if (!refreshed || !("provider" in refreshed)) {
+      throw new Error("Missing refreshed provider listing");
+    }
+    const [limited] = mergeProviderModels(refreshed.provider, onboarded, { providerId: id }).models;
+    expect(limited).toMatchObject({ input: ["text"], reasoning: false });
+    expect(limited?.compat?.thinkingLevels).toBeUndefined();
+    expect(limited?.thinkingLevelMap).toBeUndefined();
+    const other = mergeProviderModels(
+      refreshed.provider,
+      { ...onboarded, baseUrl: defaultBaseUrl },
+      { providerId: id },
+    );
+    expect(other.models[0]).toMatchObject({ input: ["text", "image"], reasoning: true });
   });
 
   it("uses NemoChonk vision, tools and reasoning for chat and checkpoints without changing aliases or serving limits", async () => {
