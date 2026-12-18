@@ -50,7 +50,7 @@ function createNativeSpeechFixture(
   }> = [];
   const callbacks: {
     onResolveConfig?: () => void;
-    trackTail?: boolean | "process" | "abort" | "helper";
+    trackTail?: boolean | "process" | "abort" | "helper" | "abort-helper";
   } = {};
   const tails: Promise<void>[] = [];
   const state = {
@@ -118,7 +118,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
       const trackTail = () => {
         const run = async () => {
           state.tailStarted.resolve(); await state.tailResume.promise;
-          if (state.callbacks.trackTail === "helper") {
+          if (state.callbacks.trackTail === "helper" || state.callbacks.trackTail === "abort-helper") {
             const result = await state.runExec(process.execPath, ["-e", "process.stdout.write('cleanup complete')"], { timeoutMs: 5000, logOutput: false });
             state.cleanupOutput = result.stdout;
           }
@@ -129,7 +129,7 @@ module.exports = { id: ${JSON.stringify(id)}, register(api) {
         if (state.callbacks.trackTail === "process") state.retainCommandProcessCleanup(tail);
       };
       if (state.callbacks.trackTail === "process") trackTail();
-      if (state.callbacks.trackTail === "abort") request.signal.addEventListener("abort", trackTail, { once: true });
+      if (state.callbacks.trackTail === "abort" || state.callbacks.trackTail === "abort-helper") request.signal.addEventListener("abort", trackTail, { once: true });
       state.synthesizeStarted.resolve();
       await state.synthesizeResume.promise; read();
       if (state.callbacks.trackTail === true || state.callbacks.trackTail === "helper") trackTail();
@@ -416,61 +416,64 @@ describe.each([
       });
     },
   );
-  it.each(surface === "buffered speech" ? ["async", "process", "abort", "helper"] : ["async"])(
-    "joins %s cleanup before closing SQLite",
-    async (owner) => {
-      const fixture = createFixture();
-      const controller = new AbortController();
-      const reason = new Error("speech stopped with cleanup pending");
-      const cancelled = owner === "process" || owner === "abort";
-      fixture.state.callbacks.trackTail =
-        owner === "process" || owner === "abort" || owner === "helper" ? owner : true;
-      fixture.state.prepareResume.resolve();
-      if (!cancelled) {
-        fixture.state.synthesizeResume.resolve();
-      }
-      await withFixtures([fixture], async () => {
-        let settled = false;
-        const pending = settle(
-          fixture.run(owner === "async" ? {} : { signal: controller.signal }),
-        ).then((result) => {
-          settled = true;
-          return result;
-        });
-        try {
-          if (cancelled) {
-            await waitForHook(fixture.state.synthesizeStarted.promise, pending);
-            controller.abort(reason);
-            fixture.state.synthesizeResume.resolve();
-          }
-          await waitForHook(fixture.state.tailStarted.promise, pending);
-          await nextTurn();
-          expect(settled).toBe(false);
-          expect(fixture.state.connections.every((entry) => entry.database.isOpen)).toBe(true);
-          fixture.state.tailResume.resolve();
-          const result = await pending;
-          if (cancelled) {
-            expect(result.error).toBe(reason);
-          } else {
-            expect(result.error).toBeUndefined();
-            expect(result.value?.success).toBe(true);
-          }
-          if (owner === "helper") {
-            expect(fixture.state.cleanupOutput).toBe("cleanup complete");
-          }
-          expectDisposed([fixture]);
-          for (const entry of fixture.state.connections) {
-            using reopened = new DatabaseSync(entry.databasePath, { readOnly: true });
-            expect(reopened.prepare("SELECT value FROM fixture").get()?.value).toBe(42);
-          }
-        } finally {
-          fixture.resume();
-          await pending;
-          await Promise.all(fixture.state.tails);
-        }
+  it.each(
+    surface === "buffered speech"
+      ? ["async", "process", "abort", "helper", "abort-helper"]
+      : ["async"],
+  )("joins %s cleanup before closing SQLite", async (owner) => {
+    const fixture = createFixture();
+    const controller = new AbortController();
+    const reason = new Error("speech stopped with cleanup pending");
+    const cancelled = owner === "process" || owner === "abort" || owner === "abort-helper";
+    fixture.state.callbacks.trackTail =
+      owner === "process" || owner === "abort" || owner === "helper" || owner === "abort-helper"
+        ? owner
+        : true;
+    fixture.state.prepareResume.resolve();
+    if (!cancelled) {
+      fixture.state.synthesizeResume.resolve();
+    }
+    await withFixtures([fixture], async () => {
+      let settled = false;
+      const pending = settle(
+        fixture.run(owner === "async" ? {} : { signal: controller.signal }),
+      ).then((result) => {
+        settled = true;
+        return result;
       });
-    },
-  );
+      try {
+        if (cancelled) {
+          await waitForHook(fixture.state.synthesizeStarted.promise, pending);
+          controller.abort(reason);
+          fixture.state.synthesizeResume.resolve();
+        }
+        await waitForHook(fixture.state.tailStarted.promise, pending);
+        await nextTurn();
+        expect(settled).toBe(false);
+        expect(fixture.state.connections.every((entry) => entry.database.isOpen)).toBe(true);
+        fixture.state.tailResume.resolve();
+        const result = await pending;
+        if (cancelled) {
+          expect(result.error).toBe(reason);
+        } else {
+          expect(result.error).toBeUndefined();
+          expect(result.value?.success).toBe(true);
+        }
+        if (owner === "helper" || owner === "abort-helper") {
+          expect(fixture.state.cleanupOutput).toBe("cleanup complete");
+        }
+        expectDisposed([fixture]);
+        for (const entry of fixture.state.connections) {
+          using reopened = new DatabaseSync(entry.databasePath, { readOnly: true });
+          expect(reopened.prepare("SELECT value FROM fixture").get()?.value).toBe(42);
+        }
+      } finally {
+        fixture.resume();
+        await pending;
+        await Promise.all(fixture.state.tails);
+      }
+    });
+  });
 });
 
 function createPreparationFixture() {

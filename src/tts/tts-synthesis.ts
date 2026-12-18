@@ -215,7 +215,7 @@ async function synthesizeSpeechInternal(
                 () => work.drain(),
               );
             }
-          }, signal)
+          })
         : run());
     },
   );
