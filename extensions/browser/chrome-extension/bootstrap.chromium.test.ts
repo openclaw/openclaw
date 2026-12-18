@@ -11,6 +11,7 @@ import {
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { withEnvAsync } from "openclaw/plugin-sdk/test-env";
 import { awaitGateBeforeSettlement, withinTest } from "openclaw/plugin-sdk/test-fixtures";
+import { rawDataToString } from "openclaw/plugin-sdk/webhook-ingress";
 import { WebSocketServer } from "openclaw/plugin-sdk/websocket-runtime";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -274,7 +275,7 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
                 method: z.enum(["connect", "status", "browser.request"]),
                 params: z.record(z.string(), z.unknown()).default({}),
               })
-              .parse(JSON.parse(data.toString()));
+              .parse(JSON.parse(rawDataToString(data)));
             const reply = (payload: unknown) =>
               client.send(JSON.stringify({ type: "res", id, ok: true, payload }));
             if (method === "connect") {
