@@ -17,7 +17,7 @@ let package = Package(
         .package(
             url: "https://github.com/Neywa-Labs/mlx-audio-swift",
             revision: "ff174ab2e961aa7516dedecf273be54c24b6426d"),
-        .package(url: "https://github.com/ml-explore/mlx-swift.git", exact: "0.33.0"),
+        .package(url: "https://github.com/ml-explore/mlx-swift.git", exact: "0.33.1"),
         .package(path: "../shared/OpenClawMLXTTSProtocol"),
     ],
     targets: [
