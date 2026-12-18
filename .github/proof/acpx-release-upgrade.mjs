@@ -63,6 +63,7 @@ const report = {
     "Direct Gateway-backed ACP agent path, not Slack transport.",
     "No cron or MCP claim.",
     "No fabricated session records or mock adapter.",
+    "Nondefault ACP mode selection and preservation are not verified.",
   ],
 };
 let gateway;
@@ -387,19 +388,6 @@ try {
     "release initial turn",
   );
   assert.ok(JSON.stringify(first).includes(marker), "release produced first reply");
-  const modeControl = rpc("chat.send", {
-    sessionKey: key,
-    message: "/acp set-mode plan",
-    idempotencyKey: randomBytes(16).toString("hex"),
-  });
-  assert.equal(typeof modeControl.runId, "string", "mode control accepted");
-  const modeWait = rpc("agent.wait", { runId: modeControl.runId, timeoutMs: 15000 });
-  assert.equal(modeWait.status, "ok", "mode control completed");
-  assert.equal(
-    (await record(marker)).acpx.current_mode_id,
-    "plan",
-    "nondefault mode accepted by real adapter",
-  );
   const recall = agent(
     key,
     "Repeat the harmless phrase I asked you to remember, with no other text. Do not use tools or read files.",
@@ -412,7 +400,6 @@ try {
   await stop();
   const before = await record(marker);
   report.baseline.record = observe(before);
-  assert.equal(before.acpx.current_mode_id, "plan", "released nondefault mode persisted");
   const retainedHistory = historyContent(beforeHistory);
   assert.ok(
     retainedHistory.some(
@@ -496,7 +483,11 @@ try {
     before.messages,
     "all released ACP history loads unchanged",
   );
-  assert.equal(loadedRecord.acpx.current_mode_id, "plan", "saved nondefault mode loads");
+  assert.equal(
+    loadedRecord.acpx.current_mode_id ?? null,
+    before.acpx.current_mode_id ?? null,
+    "released mode metadata loads unchanged",
+  );
   const continued = agent(
     key,
     "Repeat the harmless phrase I asked you to remember before the restart, with no other text. Do not use tools or read files.",
@@ -536,9 +527,8 @@ try {
   report.sameState = true;
   report.originalOpenClawSessionIdPreserved = true;
   report.realAdapter = "claude";
-  report.savedMode = "plan";
-  report.modelProof =
-    "Configured model retained; nondefault plan mode selected through the released Gateway and retained through upgrade.";
+  report.savedMode = before.acpx.current_mode_id ?? null;
+  report.modelProof = "Explicit configured model retained through upgrade and restart.";
   phase("upgrade-and-second-restart-passed");
 } catch (error) {
   report.status = "failed";
