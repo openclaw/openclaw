@@ -4,6 +4,7 @@ import { isDeepStrictEqual as equal } from "node:util";
 import { expect, vi } from "vitest";
 import {
   beginBrowserChannel,
+  MAX_MEMBER_PEER_KEYS,
   proveJoin,
   joinCode,
   type JoinTarget,
@@ -3144,10 +3145,45 @@ it("keeps member and node grants distinct through join, publication, restart and
     await remove({ action: "removeMember", accountId: "alice" });
     expect(a.isCurrent()).toBe(false);
     expect(b.isCurrent()).toBe(true);
+    expect(await service.publish()).toMatchObject({ state: "failed" });
+    expect((await readStoredClaw())?.client_trust?.delivery?.pending).toBeTruthy();
     await remove({ action: "removeNode", peerKey: peer(21) });
     expect(b.isCurrent()).toBe(false);
+    await service.stop();
+    service = f.open();
+    const reopened = (await service.liveAuthority())!;
+    expect(await reopened.membership.list(owner, guard)).toMatchObject({ members: [], nodes: [] });
+    await service.publish();
+    await service.publish();
+    expect(await service.publish()).toMatchObject({ state: "published" });
+    expect(reopened.browserMembership()?.admitted).toEqual([peer(19)]);
   } finally {
     await service.stop();
     clearRuntimeConfigSnapshot();
   }
+});
+
+it("refuses a member device past the grant limit without changing durable authority", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const { connection, asMember, recovery, request, open } = await setup();
+  asMember();
+  expect(await recovery.register("member")).toBe(true);
+  for (let i = 0; i < MAX_MEMBER_PEER_KEYS; i++) {
+    const { pending, proof } = await request();
+    expect(await recovery.complete(connection, pending.operationId, proof)).toBe(true);
+  }
+  const before = await readStoredClaw();
+  const { signer } = await createBrowserDevice(nativeMlDsa87);
+  for (const method of ["kit", "approval"] as const) {
+    expect(
+      await recovery.prepare(connection, signer.keys, { method, peerKey: peer(73) }),
+    ).toBeNull();
+  }
+  expect(await readStoredClaw()).toEqual(before);
+  await closeOpenClawStateDatabaseAsync();
+  expect((await open()).current()?.client_trust?.subjects[1]?.devices).toHaveLength(
+    MAX_MEMBER_PEER_KEYS,
+  );
 });

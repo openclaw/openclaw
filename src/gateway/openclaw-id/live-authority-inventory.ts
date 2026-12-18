@@ -205,7 +205,11 @@ export async function validateLiveTrust(trust: ClientTrust, scopeDigest: string)
       head.route.bindingDigest !== bindingDigest ||
       head.checkpoint.bindingDigest !== bindingDigest ||
       grantDigest !==
-        (membershipRevision === revision ? current.grantDigest : trust.previousGrantDigest)
+        (membershipRevision === revision
+          ? current.grantDigest
+          : head === delivery.pending?.target
+            ? trust.stagedGrantDigest
+            : trust.previousGrantDigest)
     ) {
       throw new Error("OpenClaw ID inventory checkpoint mismatch");
     }

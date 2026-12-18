@@ -125,6 +125,7 @@ export type ClientTrust = {
   nodes?: V2Node[];
   invites?: V2Invite[];
   previousGrantDigest?: string;
+  stagedGrantDigest?: string;
   pendingReset?: PendingReset;
   notices: { type: "notify_owners"; event: "kit_used"; ref: string }[];
 };

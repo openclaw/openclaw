@@ -196,11 +196,15 @@ export function createOpenClawIdService(params: {
                 return;
               }
               serving = true;
-              void Promise.all([
+              void Promise.allSettled([
                 owner.api.enrollment.serve(enrolling.signal),
                 owner.api.serveJoins(enrolling.signal),
               ])
-                .catch(() => params.log.warn("openclaw-id: relayed enrollment failed"))
+                .then((results) => {
+                  if (results.some((result) => result.status === "rejected")) {
+                    params.log.warn("openclaw-id: relayed enrollment failed");
+                  }
+                })
                 .finally(() => {
                   serving = false;
                 });
