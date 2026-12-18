@@ -9,6 +9,7 @@ import type { FsSafeCopyReply } from "./fs-safe-copy-worker-contract.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import {
+  isScratchInspectionCheckpoint,
   SCRATCH_MAX_ENTRIES,
   SCRATCH_DELETE_BATCH_SIZE,
   type ScratchTreeRequest,
@@ -59,6 +60,8 @@ export async function closeScratchCleanupCursor(cursor: ScratchCleanupCursor, ro
   await entries?.return?.();
 }
 
+export class ScratchCleanupPressureError extends Error {}
+
 class ScratchBudgetExhausted extends Error {
   constructor(readonly retry: boolean) {
     super("scratch scan budget exhausted; entry retained");
@@ -98,6 +101,13 @@ export async function cleanScratch(params: {
     result.deferred++;
     if (result.errors.length < 16) {
       result.errors.push(`${location}: ${String(error)}`);
+    }
+  };
+  const countInspection = async () => {
+    result.scanned++;
+    if (isScratchInspectionCheckpoint(result.scanned)) {
+      await params.pause(0);
+      params.assertCurrent();
     }
   };
   const first = Math.max(
@@ -155,7 +165,7 @@ export async function cleanScratch(params: {
             result.filesRemoved++;
             result.bytesRemoved += stat.isFile ? stat.size : 0;
           } else {
-            result.scanned++;
+            await countInspection();
           }
           return stat.mtimeMs;
         }
@@ -220,7 +230,7 @@ export async function cleanScratch(params: {
                 progress(value as ScratchTreeResult);
                 checkpoint = (async () => {
                   try {
-                    await params.pause(DELETE_BATCH_DELAY_MS);
+                    await params.pause(remove ? DELETE_BATCH_DELAY_MS : 0);
                   } catch (error) {
                     refusal = { error };
                   }
@@ -281,7 +291,7 @@ export async function cleanScratch(params: {
             target.kind === "coverage" &&
             (!next.value.isDirectory || !/^node-coverage-.+/u.test(next.value.name))
           ) {
-            result.scanned++;
+            await countInspection();
             continue;
           }
           relativePath = path.join(
@@ -338,6 +348,9 @@ export async function cleanScratch(params: {
         delete cursor.pending;
       }
     } catch (error) {
+      if (error instanceof ScratchCleanupPressureError && !params.signal?.aborted) {
+        throw error;
+      }
       await closeScratchCleanupCursor(cursor);
       params.assertCurrent();
       if (live) {
