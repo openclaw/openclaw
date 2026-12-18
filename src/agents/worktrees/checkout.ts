@@ -69,6 +69,7 @@ type CheckoutOptions = WorktreeFilesystemOptions & {
   checkoutBudget?: Pick<GitCommandOptions, "timeoutMs" | "killGraceMs">;
   requireSpace: (cloneBytes?: number) => Promise<void>;
   readyTemplate?: Awaited<ReturnType<typeof readReadyManagedTemplate>>;
+  onColdTemplate?: (request: ManagedTemplateRequest) => Promise<boolean>;
 };
 
 type CheckoutResult = GitResult & { templateCloned?: true; recipe?: ManagedTemplateRequest };
@@ -130,7 +131,10 @@ export async function readReadyManagedTemplate(
     templateCacheKey(options),
     options.commitGuard,
   );
-  if (record?.status !== "ready") {
+  if (!record) {
+    return null;
+  }
+  if (record.status !== "ready") {
     return undefined;
   }
   // A failed probe is a template miss: the ordinary checkout path probes again and falls
@@ -196,11 +200,29 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
     }
     await record?.release();
   }
-  const backend = await detectWorktreeFilesystemBackend(path.dirname(options.destination), options);
+  const backend = await detectWorktreeFilesystemBackend(
+    options.backgroundUsedAt === undefined
+      ? path.dirname(options.destination)
+      : options.worktreeRoot,
+    options,
+  );
   if (!backend) {
     return undefined;
   }
   const commit = options.base;
+  const cacheKey = templateCacheKey(options);
+  const { repoRoot, commonDir, worktreeRoot, onColdTemplate } = options;
+  if (
+    backend.id === "btrfs" &&
+    (await onColdTemplate?.({
+      template: { cacheKey, repoRoot, commonDir, worktreeRoot, sourceCommit: commit },
+      initialBuild: true,
+      sourceOnly: false,
+    }))
+  ) {
+    setWorktreePreparationTemplate("unavailable", { reason: "background-check" });
+    return undefined;
+  }
   return await withWorktreeGitConfig(
     options.destination,
     options.sourceOnly === true,
@@ -217,7 +239,6 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
       if (!contentKey) {
         return undefined;
       }
-      const cacheKey = templateCacheKey(options);
       const registerTemplate = async (
         destination: string,
         base: string,
@@ -248,9 +269,9 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
         options,
         cacheKey,
         contentKey,
-        repoRoot: options.repoRoot,
-        commonDir: options.commonDir,
-        worktreeRoot: options.worktreeRoot,
+        repoRoot,
+        commonDir,
+        worktreeRoot,
         sourceCommit: commit,
         backgroundUsedAt: options.backgroundUsedAt,
         backend: backend.id,
@@ -354,6 +375,14 @@ export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
             checkoutGitOptions({ ...options, ...templateOptions }),
           );
           requireGitCommandOutput("git read-tree", materialized);
+          if (
+            process.platform === "linux" &&
+            backend.id === "btrfs" &&
+            options.backgroundUsedAt !== undefined
+          ) {
+            await using directory = await fs.open(preparing.path, "r");
+            await directory.sync();
+          }
         },
       });
       if (!record) {

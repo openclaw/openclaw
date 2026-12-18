@@ -833,9 +833,16 @@ internal class WearViewModel(
     if (target == null || runId == null) return
     if (accepted) confirmOriginalOfCopy(draft.attempt, runId, terminal)
     if (draft.attempt?.idempotencyKey != runId) return
+    if (
+      (terminal ?: state.value.replyCompletion)?.let { it.runId == runId && it.outcome == WearReplyOutcome.Error } == true &&
+      state.value.replyAbort?.let { it.awaitingAck && it.rpcRunId == runId } == true
+    ) {
+      return
+    }
     val editor = state.value.copyEditor
     val keepCopy = editor?.target == target && editor.original === draft.attempt
-    setDraft(target, if (accepted && !draft.editedAfterSend && !keepCopy) null else WearComposerDraft(draft.text))
+    val keepText = !accepted || terminal?.outcome == WearReplyOutcome.Error || draft.editedAfterSend || keepCopy
+    setDraft(target, if (keepText) WearComposerDraft(draft.text) else null)
   }
 
   private fun confirmOriginalOfCopy(
@@ -1035,14 +1042,20 @@ internal class WearViewModel(
     val session = current.selectedSession ?: return
     val routeGeneration = phoneRouteGeneration
     val runId = current.abortRunId
+    val pendingReply =
+      current.pendingReply
+        ?: drafts.value[current.draftTarget]
+          ?.attempt
+          ?.takeIf { it.idempotencyKey == runId }
+          ?.let { WearPendingReply(it.idempotencyKey) }
     val replyRunId =
       if (runId == null) {
         // An anonymous live projection may cover the pending Watch send, but
         // cannot retroactively cancel a completion known before this request.
-        current.pendingReply?.runId?.takeUnless { it == current.replyCompletion?.runId }
+        pendingReply?.runId?.takeUnless { it == current.replyCompletion?.runId }
       } else {
         val editedOriginal = drafts.value[current.draftTarget]?.attempt?.let(originalsOfPendingCopies::get)
-        runId.takeIf { it == current.pendingReply?.runId || it == current.replyCompletion?.runId || it == editedOriginal?.runId }
+        runId.takeIf { it == pendingReply?.runId || it == current.replyCompletion?.runId || it == editedOriginal?.runId }
       }
     val pendingAbort = current.replyAbort
     // A follow-up request cannot revoke an already accepted same-reply intent.
@@ -1052,7 +1065,7 @@ internal class WearViewModel(
     val abort = replyRunId?.let { WearReplyAbort(rpcRunId = runId, replyRunId = it) }
     if (abort != null) {
       mutableState.update { state ->
-        state.copy(replyAbort = abort, pendingReply = state.pendingReply?.let { if (it.runId == replyRunId) it.copy(stopRequested = true) else it })
+        state.copy(replyAbort = abort, pendingReply = (state.pendingReply ?: pendingReply)?.let { if (it.runId == replyRunId) it.copy(stopRequested = true) else it })
       }
     }
     viewModelScope.launch {
@@ -1101,11 +1114,16 @@ internal class WearViewModel(
           recordFailureForSession(err, session, routeGeneration)
         }
       } finally {
-        mutableState.update { state ->
-          if (abort != null && state.replyAbort === abort && isCurrentSessionAction(session, routeGeneration, state)) {
-            state.copy(replyAbort = acceptedAbort).reconcileReplyAbort()
-          } else {
+        val state = mutableState.value
+        if (abort != null && state.replyAbort === abort && isCurrentSessionAction(session, routeGeneration, state)) {
+          mutableState.value =
             state
+              .copy(
+                replyAbort = acceptedAbort,
+                pendingReply = state.pendingReply?.takeUnless { current.pendingReply == null && it.runId == replyRunId },
+              ).reconcileReplyAbort()
+          state.replyCompletion?.takeIf { it.runId == replyRunId }?.let { terminal ->
+            settleDraft(current.draftTarget, replyRunId, accepted = true, terminal = terminal)
           }
         }
       }
@@ -1474,7 +1492,9 @@ internal class WearViewModel(
               val terminal = transcript.terminalFor(prior.runId)
               if (terminal != null || transcript.activeRunId == prior.runId) confirmOriginalOfCopy(attempt, prior.runId, terminal)
             }
-            if (transcript.terminalFor(attempt.idempotencyKey) != null) settleDraft(target, attempt.idempotencyKey, accepted = true)
+            transcript.terminalFor(attempt.idempotencyKey)?.let { terminal ->
+              settleDraft(target, attempt.idempotencyKey, accepted = true, terminal = terminal)
+            }
           }
           if (transcript.sessionKey == session.key) {
             app.processScope.launch { WearReplyNotifier(app).reconcileHistory(transcript, session.gatewayRoute) }
@@ -1790,7 +1810,9 @@ internal class WearViewModel(
         if (event.runId != pending.runId || current.replyCompletion != null) return@drainAfterSnapshot
         // The snapshot owns the visible conversation, but may omit a silent run's completion.
         val terminal = event.terminal(current.selectedSession) ?: return@drainAfterSnapshot
-        mutableState.value = current.copy(replyCompletion = terminal)
+        val retiredSend = sendAttemptTracker.retire(terminal.sessionKey, sourceNodeId, event.runId)
+        mutableState.value = current.copy(replyCompletion = terminal, sending = if (retiredSend) false else current.sending)
+        settleDraft(current.draftTarget, event.runId, accepted = true, terminal = terminal)
       }
     eventSequenceTracker.adoptSnapshot(streamId, sequence)
     return pendingEvents

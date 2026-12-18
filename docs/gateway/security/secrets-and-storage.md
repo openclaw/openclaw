@@ -46,7 +46,7 @@ Also useful for backup decisions:
 - Telegram bot token: config/env or `channels.telegram.tokenFile` (regular file only; symlinks rejected)
 - Discord bot token: config/env or SecretRef (env/file/exec/store providers)
 - Slack tokens: config/env (`channels.slack.*`)
-- Pairing allowlists: shared database (by default, `~/.openclaw/state/openclaw.sqlite`), scoped by channel and account; see [Pairing state](/channels/pairing#where-the-state-lives) and [Database engines](/reference/database-engines)
+- Pairing allowlists: shared database (by default, `~/.openclaw/state/openclaw.sqlite`), scoped by channel and account; see [Pairing state](/channels/pairing#where-the-state-lives) and [PostgreSQL operator guide](/gateway/postgresql)
 - Shared model auth profiles: `~/.openclaw/state/openclaw.sqlite`, in `config_machine_state` rows keyed by `authProfiles.store` (credentials) and `authProfiles.state` (related auth state). The key column is `state_key`.
 - Agent-local model auth profiles: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` (`auth_profile_store`, with related auth state in `auth_profile_state`)
 - MCP OAuth sessions: `~/.openclaw/state/openclaw.sqlite` (`mcp_oauth_stores`)
