@@ -146,58 +146,74 @@ it.each([
   60_000,
 );
 
-it("keeps a worker image when permissions change after preparation", async () => {
-  const marker = "PROVENANCE_SOURCE_worker_media";
-  const coordinator = "agent:research:dashboard:worker-media";
-  const dir = resolveAgentWorkspaceDir(gatewayContext.getRuntimeConfig(), "main");
-  await mkdir(dir, { recursive: true });
-  const file = path.join(dir, "worker.png");
-  await writeFile(file, createSolidPngBuffer(1, 1, { r: 0, g: 64, b: 128 }));
-  await gateway.client.request("sessions.create", {
-    key: coordinator,
-    agentId: "research",
-    permissionMode: "guarded",
-  });
-  let preparedMode: string | undefined;
-  let worker: string | undefined;
-  registerProofModelScript(marker, async ({ prompt, tools, result }) => {
-    if (!tools.length) {
-      return { text: "Chart" };
-    }
-    if (prompt.includes(`${marker}_DRAW`)) {
-      return { text: `MEDIA:${file}` };
-    }
-    if (!worker) {
-      if (typeof result?.sessionKey !== "string") {
-        return { tool: { name: "sessions_create", args: { agentId: "main" } } };
+it.each(["opening", "followup"])(
+  "keeps the %s worker image when permissions change after preparation",
+  async (kind) => {
+    const marker = `PROVENANCE_SOURCE_worker_media_${kind}`;
+    const coordinator = `agent:research:dashboard:worker-media-${kind}`;
+    const dir = resolveAgentWorkspaceDir(gatewayContext.getRuntimeConfig(), "main");
+    await mkdir(dir, { recursive: true });
+    const file = path.join(dir, "worker.png");
+    await writeFile(file, createSolidPngBuffer(1, 1, { r: 0, g: 64, b: 128 }));
+    await gateway.client.request("sessions.create", {
+      key: coordinator,
+      agentId: "research",
+      permissionMode: "guarded",
+    });
+    let preparedMode: string | undefined;
+    let worker: string | undefined;
+    registerProofModelScript(marker, async ({ prompt, tools, result }) => {
+      if (!tools.length) {
+        return { text: "Chart" };
       }
-      worker = result.sessionKey;
-      await updateSessionEntry({ agentId: "main", sessionKey: worker }, () => ({
-        permissionMode: "full",
-      }));
-      return proofSend(worker, `${marker}_DRAW`, "followup");
-    }
-    return { text: "Sent" };
-  });
-  const media = await import("./server-methods/chat-reply-media.js");
-  const prepare = media.prepareWebchatReplyMediaForDisplay;
-  using preparation = vi.spyOn(media, "prepareWebchatReplyMediaForDisplay");
-  preparation.mockImplementation(async (params) => {
-    const result = await prepare(params);
-    const { agentId, sessionKey } = params.scope;
-    if (sessionKey && sessionKey === worker) {
-      preparedMode = params.scope.sessionEntry?.permissionMode;
-      await updateSessionEntry({ agentId, sessionKey }, () => ({ permissionMode: "guarded" }));
-    }
-    return result;
-  });
-  await start(coordinator, `${marker}_START`);
-  expect(preparedMode).toBe("guarded");
-  assert(worker);
-  expect(loadSessionEntry({ agentId: "main", sessionKey: worker })?.permissionMode).toBe("guarded");
-  const answers = await visibleAnswers(worker);
-  expect(answers.filter((text) => text.includes("/api/chat/media/outgoing/"))).toHaveLength(1);
-});
+      if (prompt.includes(`${marker}_DRAW`)) {
+        return { text: `MEDIA:${file}` };
+      }
+      if (!worker) {
+        if (typeof result?.sessionKey !== "string") {
+          return {
+            tool: {
+              name: "sessions_create",
+              args: {
+                agentId: "main",
+                ...(kind === "opening" ? { message: `${marker}_DRAW` } : {}),
+              },
+            },
+          };
+        }
+        worker = result.sessionKey;
+        if (kind === "opening") {
+          return { text: "Sent" };
+        }
+        await updateSessionEntry({ agentId: "main", sessionKey: worker }, () => ({
+          permissionMode: "full",
+        }));
+        return proofSend(worker, `${marker}_DRAW`, "followup");
+      }
+      return { text: "Sent" };
+    });
+    const media = await import("./server-methods/chat-reply-media.js");
+    const prepare = media.prepareWebchatReplyMediaForDisplay;
+    using preparation = vi.spyOn(media, "prepareWebchatReplyMediaForDisplay");
+    preparation.mockImplementation(async (params) => {
+      const result = await prepare(params);
+      const { agentId, sessionKey } = params.scope;
+      if (sessionKey && agentId === "main") {
+        preparedMode ??= params.scope.sessionEntry?.permissionMode;
+        await updateSessionEntry({ agentId, sessionKey }, () => ({ permissionMode: "guarded" }));
+      }
+      return result;
+    });
+    await start(coordinator, `${marker}_START`);
+    expect(preparedMode).toBe(kind === "opening" ? "read-only" : "guarded");
+    assert(worker);
+    expect(loadSessionEntry({ agentId: "main", sessionKey: worker })?.permissionMode).toBe(
+      "guarded",
+    );
+    const answers = await visibleAnswers(worker);
+    expect(answers.filter((text) => text.includes("/api/chat/media/outgoing/"))).toHaveLength(1);
+  },
+);
 
 it("lets only a direct owner turn create a top-level worker as the user and exchange messages", async ({
   signal,

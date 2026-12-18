@@ -138,10 +138,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
+  const mediaRequester = client?.internal?.agentToolCaller?.workerMessageOwner
+    ? { ...ctx, workerPermissions: { permissionMode: entry?.permissionMode } }
+    : ctx;
   const replyDispatch = createChatSendReplyDispatch({
     getRuntimeConfig: context.getRuntimeConfig,
     assertWorkCurrent: admission.assertWorkAdmissionCurrent,
-    requesterContext: ctx,
+    requesterContext: mediaRequester,
     accountId,
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     isAgentRunStarted: () => agentRunStarted,
@@ -172,7 +175,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     userTurnRecorder,
   });
   const queuedFollowup = createChatSendTurnAdoptionLifecycle({
-    requesterContext: ctx,
+    requesterContext: mediaRequester,
     accountId,
     sourceRef: admission.sourceRef,
     context,
@@ -673,7 +676,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           }
           const replyFinalization = {
             terminalEntry: admission.sourceRef,
-            requesterContext: ctx,
+            requesterContext: mediaRequester,
             abortSignal: activeRunAbort.controller.signal,
             accountId,
             context,

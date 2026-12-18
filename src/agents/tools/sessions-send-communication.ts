@@ -64,6 +64,7 @@ export async function prepareSessionsSendCommunication(params: {
   sourceExecOverrides?: ExecPolicyOverrides;
   source: CommunicationEndpoint;
   target: CommunicationEndpoint;
+  addressedJob?: CommunicationEndpoint;
   message: string;
   dispatchMessage?: string;
   senderPermissionLabel?: string;
@@ -294,6 +295,11 @@ export async function prepareSessionsSendCommunication(params: {
     assertSource();
     let source = await readSessionCommunicationLineage(params.source, read, assertSource);
     let target = await readSessionCommunicationLineage(params.target, read, assertSource);
+    if (params.addressedJob) {
+      target.push(
+        ...(await readSessionCommunicationLineage(params.addressedJob, read, assertSource)),
+      );
+    }
     endpoints = [...source, ...target];
     let bindings = endpoints.map(communicationEndpointBinding);
     const assertAccess = async () => {

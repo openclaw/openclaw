@@ -141,11 +141,11 @@ export function prepareSessionCreateOpening(params: {
       spawnAdmission,
     }),
   );
-  if (
-    params.agentCreated &&
-    toolCaller?.workerMessageOwner &&
-    toolCaller.workerMessageOwner === client?.internal?.operatorRunAuthority?.profileId
-  ) {
+  if (params.agentCreated && toolCaller && creation.actor?.type === "human") {
+    principal.internal = {
+      ...principal.internal,
+      agentToolCaller: { ...toolCaller, workerMessageOwner: creation.actor.id },
+    };
     return {
       client: principal,
       internalInput: {

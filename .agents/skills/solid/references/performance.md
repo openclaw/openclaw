@@ -8,8 +8,7 @@ Delete unnecessary work before batching or caching; follow the [performance work
 
 - Keep code out of the startup graph until a startup surface actually needs it. Defer behind the route or interaction that uses it: automation readiness loads on the first read of its hook, and System busyness renders only when opened. A route using a feature does not mean it needs that feature for first paint: Cron's transcript runtime now loads only when a run transcript opens.
 - The Solid shell now owns startup rendering. Its imports must not eagerly register lazy page custom elements or load route-only libraries, even if every importer uses Solid. An eager Zod import previously added about 36 KB gzip.
-- Icons and shared primitives are on the startup path. A primitive change must not grow startup bytes, so measure it.
-- Measure with `pnpm ui:build` plus the strict performance check, and compare against the merge base on the **same machine**. The same commit can differ by several hundred bytes between environments.
+- Icons and shared primitives are on the startup path. Measure changes with `pnpm ui:build` and `pnpm ui:check-performance`. Compare against the merge base on the **same machine**. The same commit can differ by several hundred bytes between environments.
 
 ## Rendering
 
@@ -42,7 +41,7 @@ Use the [keying table](idioms.md#key-lists-by-the-lifetime-you-intend) to choose
 - Virtualize measured large-list bottlenecks with the existing `@tanstack/virtual-core` integration. Preserve keyboard navigation, type-ahead, active-item visibility, `aria-activedescendant`, and list position/size. With 1,000 models, desktop open-and-search task median fell from 387.9 to 151.5 ms.
 - Offscreen containment can cut style/layout work while preserving scroll geometry. Prefer transform or clipping on a fixed-width panel over animating width through a large layout; the quiet-host desktop sidebar task median fell from 694.18 to 396.98 ms. Preserve flyouts, hit testing, RTL, and reduced motion.
 - Use class object/array forms, such as `class={["row", { active: isActive() }]}`, rather than rebuilding conditional strings.
-- An otherwise unkeyed rightmost compound with multi-member `:is()`/`:where()` goes into Chromium and WebKit's universal rule bucket, testing unrelated elements. Split class/ID alternatives into separately indexed subjects, retaining `:where()` for zero specificity; the Stylelint guard's existing allowances only shrink. Unqualified pseudo-elements can impose the same broad matching cost: scope `::highlight` to the search owner's text blocks. Preserve cascade, forgiving parsing and visible behavior.
+- An otherwise unkeyed rightmost compound with multi-member `:is()`/`:where()` goes into Chromium and WebKit's universal rule bucket, testing unrelated elements. Split class/ID alternatives into separately indexed subjects, retaining `:where()` for zero specificity. Unqualified pseudo-elements can impose the same broad matching cost: scope `::highlight` to the search owner's text blocks. Preserve cascade, forgiving parsing and visible behavior.
 - Canvas surfaces that read back every fill should request `{ willReadFrequently: true }`; the one-pixel theme sampler otherwise pays GPU readback costs.
 
 ## Plugin bundles

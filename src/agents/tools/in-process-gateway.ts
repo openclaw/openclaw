@@ -448,11 +448,6 @@ async function callInProcessGatewayToolBound<T>(
           agentId: caller.agentId,
           sessionKey: caller.sessionKey,
           executionIdentityToken: caller.executionIdentityToken,
-          workerMessageOwner:
-            options.sessionCreation.via === "operator" &&
-            options.sessionCreation.actor?.type === "human"
-              ? options.sessionCreation.actor.id
-              : undefined,
           requesterOrigin: resolveGatewayToolOperatorSelection({ requireRequesterOrigin: true })
             .requesterOrigin,
           assertCurrent: options.requesterCommitGuard

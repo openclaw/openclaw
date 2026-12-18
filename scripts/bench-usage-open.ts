@@ -725,7 +725,7 @@ async function compareLocked(base: string, head: string | undefined, outParent: 
         ({ key, value }) => {
           sessionStorage.setItem(key, value);
           localStorage.setItem(
-            "openclaw:control-ui:community-invite:v2",
+            "openclaw:control-ui:community-invite:v3",
             JSON.stringify({ dismissedAtMs: Date.now() }),
           );
         },
