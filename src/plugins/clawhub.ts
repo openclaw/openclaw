@@ -4,6 +4,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
+import { normalizeOpenClawVersionBase } from "../config/version.js";
 import {
   DEFAULT_MAX_ARCHIVE_BYTES_ZIP,
   DEFAULT_MAX_ENTRIES,
@@ -26,6 +27,7 @@ import {
   fetchClawHubPackageArtifact,
   fetchClawHubPackageDetail,
   fetchClawHubPackageVersion,
+  listClawHubPackageVersions,
   resolveLatestVersionFromPackage,
   type ClawHubPackageArtifactSummary,
   type ClawHubPackageArtifactResolverResponse,
@@ -39,6 +41,8 @@ import { formatErrorMessage } from "../infra/errors.js";
 import type { ExtractedArchiveVerification } from "../infra/install-flow.js";
 import type { TimedInstallModeOptions } from "../infra/install-mode-options.js";
 import { withInstallActivity } from "../infra/install-progress.js";
+import { isPrereleaseSemverVersion } from "../infra/npm-registry-spec.js";
+import { comparePackageUpdateVersions } from "../infra/package-update-utils.js";
 import { resolveCompatibilityHostVersion } from "../version.js";
 import type { RuntimeVersionEnv } from "../version.js";
 import {
@@ -463,6 +467,102 @@ async function resolveCompatiblePackageVersion(params: {
   };
 }
 
+function resolveClawHubReleaseFit(
+  compatibility: ClawHubPackageCompatibility | null | undefined,
+  hostVersion: string,
+): "compatible" | "incompatible" | "unresolved" {
+  const gateway = checkMinHostVersion({
+    currentVersion: hostVersion,
+    minHostVersion: compatibility?.minGatewayVersion || undefined,
+    allowLegacyBareSemver: true,
+  });
+  if (
+    !normalizeOpenClawVersionBase(hostVersion) ||
+    (!gateway.ok && gateway.kind !== "incompatible")
+  ) {
+    return "unresolved";
+  }
+  return gateway.ok && satisfiesPluginApiRange(hostVersion, compatibility?.pluginApiRange)
+    ? "compatible"
+    : "incompatible";
+}
+
+async function resolveNewestCompatiblePackageVersion(
+  params: Parameters<typeof resolveCompatiblePackageVersion>[0] & {
+    spec: string;
+    hostVersion: string;
+    logger?: PluginInstallLogger;
+  },
+): ReturnType<typeof resolveCompatiblePackageVersion> {
+  const selected = await resolveCompatiblePackageVersion(params);
+  const requested = params.requestedVersion?.toLowerCase();
+  if (
+    !selected.ok ||
+    (requested && requested !== "latest") ||
+    resolveClawHubReleaseFit(selected.compatibility, params.hostVersion) !== "incompatible"
+  ) {
+    return selected;
+  }
+  const name = params.detail.package?.name ?? "";
+  const warnInspectFailure = (target: string, error: string) =>
+    params.logger?.warn?.(
+      sanitizeTerminalText(
+        `Could not inspect ${target} while looking for a compatible plugin version: ${error}`,
+      ),
+    );
+  const versions: string[] = [];
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+  try {
+    do {
+      const listing = await listClawHubPackageVersions({
+        name,
+        limit: 100,
+        cursor,
+        baseUrl: params.baseUrl,
+        token: params.token,
+        timeoutMs: params.timeoutMs,
+      });
+      versions.push(...listing.items.map((item) => item.version));
+      const next = listing.nextCursor;
+      cursor = next && !seenCursors.has(next) ? next : undefined;
+      if (cursor) {
+        seenCursors.add(cursor);
+      }
+    } while (cursor);
+  } catch (error) {
+    warnInspectFailure(`${name} versions`, formatErrorMessage(error));
+    return selected;
+  }
+  const candidates = versions
+    .filter((version) => !isPrereleaseSemverVersion(version))
+    .filter((version) => comparePackageUpdateVersions(version, selected.version) < 0)
+    .toSorted(comparePackageUpdateVersions)
+    .toReversed();
+  for (const version of candidates) {
+    const candidate = await resolveCompatiblePackageVersion({
+      ...params,
+      requestedVersion: version,
+    });
+    if (!candidate.ok) {
+      if (candidate.code === CLAWHUB_INSTALL_ERROR_CODE.VERSION_NOT_FOUND) {
+        continue;
+      }
+      warnInspectFailure(`${name}@${version}`, candidate.error);
+      return selected;
+    }
+    if (resolveClawHubReleaseFit(candidate.compatibility, params.hostVersion) === "compatible") {
+      params.logger?.warn?.(
+        sanitizeTerminalText(
+          `Resolved ${params.spec} to ${name}@${selected.version}, but that version is incompatible with this OpenClaw runtime (${params.hostVersion}); using newest compatible ${name}@${candidate.version}.`,
+        ),
+      );
+      return candidate;
+    }
+  }
+  return selected;
+}
+
 export async function installPluginFromClawHub(
   params: InstallSafetyOverrides &
     TimedInstallModeOptions<PluginInstallLogger> &
@@ -525,17 +625,20 @@ export async function installPluginFromClawHub(
         name: parsed.name,
       });
     }
-    const versionState = await resolveCompatiblePackageVersion({
+    const runtimeVersion = resolveCompatibilityHostVersion(params.env);
+    const versionState = await resolveNewestCompatiblePackageVersion({
       detail,
       requestedVersion: parsed.version,
       baseUrl: params.baseUrl,
       token: params.token,
       timeoutMs: params.timeoutMs,
+      spec: formatClawHubSpecifier(parsed),
+      hostVersion: runtimeVersion,
+      logger: params.logger,
     });
     if (!versionState.ok) {
       return versionState;
     }
-    const runtimeVersion = resolveCompatibilityHostVersion(params.env);
     const compatibility = versionState.compatibility;
     const pkg = detail.package;
     if (!pkg) {
