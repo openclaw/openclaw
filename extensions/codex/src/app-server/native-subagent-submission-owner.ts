@@ -772,7 +772,10 @@ export class CodexNativeSubagentSubmissionOwner {
     );
   }
 
-  settleQueuedExecution(known: KnownChild, pending: KnownChild["pendingTurns"][number]): void {
+  private persistQueuedCompletion(
+    known: KnownChild,
+    pending: KnownChild["pendingTurns"][number],
+  ): void {
     const submission = pending.admittedSubmission;
     const params = pending.completion?.params;
     if (
@@ -793,6 +796,11 @@ export class CodexNativeSubagentSubmissionOwner {
         );
       }
     }
+  }
+
+  settleQueuedExecution(known: KnownChild, pending: KnownChild["pendingTurns"][number]): void {
+    this.persistQueuedCompletion(known, pending);
+    const submission = pending.admittedSubmission;
     if (submission) {
       this.dependencies.admissionCustody
         .submissionInteraction(known.parent, submission)
@@ -1056,6 +1064,13 @@ export class CodexNativeSubagentSubmissionOwner {
       return;
     }
     try {
+      const known = this.dependencies.knownChildren.get(custody.receipt.childThreadId);
+      const pending = known?.pendingTurns.find(
+        (turn) => turn.admittedSubmission === custody.receipt,
+      );
+      if (known?.parent === state && pending?.completion) {
+        this.persistQueuedCompletion(known, pending);
+      }
       const observed = await this.readSubmissionTurn(state, custody);
       if (observed) {
         const { childThreadId, submissionId } = custody.receipt;

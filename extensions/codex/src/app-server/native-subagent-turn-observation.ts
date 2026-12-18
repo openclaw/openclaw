@@ -161,7 +161,7 @@ export class CodexNativeSubagentTurnObservation {
       childState.activityWait = undefined;
     } else if (turnId && childState.nativeTurnId && turnId !== childState.nativeTurnId) {
       return;
-    } else if (turnId && childState.nativeTurnState && childState.nativeTurnState !== "active") {
+    } else if (childState.nativeTurnState && childState.nativeTurnState !== "active") {
       return;
     } else if (turnId) {
       childState.nativeTurnId ??= turnId;
