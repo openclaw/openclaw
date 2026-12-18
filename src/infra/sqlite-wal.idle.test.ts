@@ -1,5 +1,7 @@
 import { performance } from "node:perf_hooks";
+import { constants } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
+import { trackSqliteStatementExecutions } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import {
   revokeSqliteDatabaseAdmissions,
   withSqliteDatabaseAdmissionExchange,
@@ -15,8 +17,7 @@ const resources = sqliteMaintenanceFixture();
 const tick = { maxPages: 0, checkpointMode: "PASSIVE" as const };
 const open = (filename: string, readOnly = false) => resources.open(filename, { readOnly }, true);
 const maintain = resources.maintain;
-const countCheckpoints = (db: ReturnType<typeof open>) =>
-  resources.count(db, "checkpoint", /wal_checkpoint/iu);
+const countCheckpoints = (db: ReturnType<typeof open>) => observeCheckpoints(db);
 
 function fixture(options: Parameters<typeof configureSqliteWalMaintenance>[1] = {}) {
   const databasePath = resources.file();
@@ -26,14 +27,18 @@ function fixture(options: Parameters<typeof configureSqliteWalMaintenance>[1] = 
   return { databasePath, writer, maintenance, sibling: open(databasePath) };
 }
 
-function delayCheckpoint(db: ReturnType<typeof open>, advance: () => void) {
-  const prepare = db.prepare.bind(db);
-  vi.spyOn(db, "prepare").mockImplementation((sql) => {
-    if (sql.includes("wal_checkpoint(PASSIVE)")) {
-      advance();
+function observeCheckpoints(db: ReturnType<typeof open>, advance?: () => void) {
+  const counter = trackSqliteStatementExecutions(db, ["checkpoint"], (sql) => {
+    if (!/wal_checkpoint/iu.test(sql)) {
+      return null;
     }
-    return prepare(sql);
+    if (sql.includes("wal_checkpoint(PASSIVE)")) {
+      advance?.();
+    }
+    return "checkpoint";
   });
+  resources.retain(counter.restore);
+  return counter;
 }
 
 function checkpointClock(clock: ReturnType<typeof sqliteSchedulerClock>) {
@@ -87,9 +92,9 @@ describe("idle WAL checkpoint ticks", () => {
       const clock = sqliteSchedulerClock();
       const setElapsed = checkpointClock(clock);
       const { writer, sibling, databasePath } = fixture();
-      delayCheckpoint(writer, () => setElapsed(duration));
+      const delayed = observeCheckpoints(writer, () => setElapsed(duration));
       const other = fixture();
-      const counts = [writer, sibling, other.writer].map(countCheckpoints);
+      const counts = [delayed, countCheckpoints(sibling), countCheckpoints(other.writer)];
       const checkpoints = () => counts.map((counter) => counter.counts.checkpoint);
       const onSharedDatabase = () =>
         checkpoints()
@@ -134,8 +139,7 @@ describe("idle WAL checkpoint ticks", () => {
       const clock = sqliteSchedulerClock();
       const setElapsed = checkpointClock(clock);
       const { writer } = fixture();
-      delayCheckpoint(writer, () => setElapsed(3_000));
-      const { counts } = countCheckpoints(writer);
+      const { counts } = observeCheckpoints(writer, () => setElapsed(3_000));
       await clock.advanceBy(10_000);
       await clock.advanceBy(idle);
       if (revoke) {
@@ -160,7 +164,7 @@ describe("idle WAL checkpoint ticks", () => {
     const clock = sqliteSchedulerClock();
     const setElapsed = checkpointClock(clock);
     const replacement = fixture();
-    delayCheckpoint(replacement.writer, () => setElapsed(3_000));
+    observeCheckpoints(replacement.writer, () => setElapsed(3_000));
     const original = fixture();
     await original.maintenance.stop();
     await clock.advanceBy(5_000);
@@ -176,8 +180,10 @@ describe("idle WAL checkpoint ticks", () => {
     const clock = sqliteSchedulerClock();
     const setElapsed = checkpointClock(clock);
     const { writer, sibling, databasePath } = fixture();
-    delayCheckpoint(writer, () => setElapsed(3_000));
-    const counters = [writer, sibling].map(countCheckpoints);
+    const counters = [
+      observeCheckpoints(writer, () => setElapsed(3_000)),
+      countCheckpoints(sibling),
+    ];
     const checkpoints = () => counters.reduce((sum, counter) => sum + counter.counts.checkpoint, 0);
     await clock.advanceBy(5_000);
     maintain(sibling, { databasePath });
@@ -195,7 +201,7 @@ describe("idle WAL checkpoint ticks", () => {
     const clock = sqliteSchedulerClock();
     const setElapsed = checkpointClock(clock);
     const { writer, maintenance, sibling, databasePath } = fixture();
-    delayCheckpoint(writer, () => setElapsed(3_000));
+    observeCheckpoints(writer, () => setElapsed(3_000));
     const { counts } = countCheckpoints(sibling);
     await clock.advanceBy(5_000);
     maintain(sibling, { databasePath });
@@ -218,7 +224,7 @@ describe("idle WAL checkpoint ticks", () => {
     const clock = sqliteSchedulerClock();
     const setElapsed = checkpointClock(clock);
     const { writer, sibling, maintenance } = fixture();
-    delayCheckpoint(writer, () => setElapsed(3_000));
+    observeCheckpoints(writer, () => setElapsed(3_000));
     const flush = registerDeferredSqliteWalWriteAdmission(sibling);
     const admit = vi.fn();
     const { counts } = countCheckpoints(sibling);
@@ -247,8 +253,10 @@ describe("idle WAL checkpoint ticks", () => {
     const { writer, sibling, databasePath } = fixture();
     const flush = registerDeferredSqliteWalWriteAdmission(writer);
     maintain(sibling, { databasePath });
-    delayCheckpoint(sibling, () => setElapsed(3_000));
-    const checkpoints = [writer, sibling].map(countCheckpoints);
+    const checkpoints = [
+      countCheckpoints(writer),
+      observeCheckpoints(sibling, () => setElapsed(3_000)),
+    ];
     const queued = clock.advanceBy(10_000);
     sibling.exec("INSERT INTO events VALUES ('queued')");
     flush(vi.fn());
@@ -403,6 +411,56 @@ describe("idle WAL checkpoint ticks", () => {
     expect(siblingMaintenance.health?.state).toBe("complete");
     expect(maintenance.maintainPeriodic?.(tick)?.checkpoint).toBeUndefined();
     expect(statements.counts.checkpoint).toBe(2);
+  });
+
+  it("keeps the local slow checkpoint delay when admission is suspended", async () => {
+    const clock = sqliteSchedulerClock();
+    const setElapsed = checkpointClock(clock);
+    const { writer } = fixture();
+    writer.setAuthorizer(() => constants.SQLITE_OK);
+    const { counts } = observeCheckpoints(writer, () => setElapsed(3_000));
+    await clock.advanceBy(10_000);
+    expect(counts.checkpoint).toBe(1);
+    expect(clock.armedAtMs).toBe(71_000);
+    await clock.advanceBy(59_999);
+    expect(counts.checkpoint).toBe(1);
+    await clock.advanceBy(1);
+    expect(counts.checkpoint).toBe(2);
+  });
+
+  it("keeps a slow local deadline when the write listener resumes", async () => {
+    const clock = sqliteSchedulerClock();
+    const setElapsed = checkpointClock(clock);
+    const { writer } = fixture();
+    let cost = 0;
+    const { counts } = observeCheckpoints(writer, () => setElapsed(cost));
+    await clock.advanceBy(10_000);
+    writer.exec("INSERT INTO events VALUES ('pending')");
+    writer.setAuthorizer(() => constants.SQLITE_OK);
+    cost = 3_000;
+    await clock.advanceBy(10_000);
+    expect(counts.checkpoint).toBe(2);
+    writer.setAuthorizer(null);
+    writer.exec("INSERT INTO events VALUES ('resumed')");
+    expect(clock.armedAtMs).toBe(81_000);
+    await clock.advanceBy(60_000);
+    expect(counts.checkpoint).toBe(3);
+  });
+
+  it("schedules an untracked handle directly at its slow checkpoint deadline", async () => {
+    const clock = sqliteSchedulerClock();
+    const setElapsed = checkpointClock(clock);
+    const databasePath = resources.file();
+    const writer = resources.open(databasePath);
+    maintain(writer, { databasePath });
+    const { counts } = observeCheckpoints(writer, () => setElapsed(750));
+    await clock.advanceBy(10_000);
+    expect(counts.checkpoint).toBe(1);
+    expect(clock.armedAtMs).toBe(26_000);
+    await clock.advanceBy(14_999);
+    expect(counts.checkpoint).toBe(1);
+    await clock.advanceBy(1);
+    expect(counts.checkpoint).toBe(2);
   });
 
   it("keeps checkpointing untracked connections whose write revision is unknown", async () => {

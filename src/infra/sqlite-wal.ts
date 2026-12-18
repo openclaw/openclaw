@@ -354,6 +354,9 @@ export function configureSqliteWalMaintenance(
   const maintenanceId = `sqlite-wal:${++nextMaintenanceId}`;
   let nextPageBudget = 0;
   let completedTickRevision: number | undefined;
+  let localTickDeadline = 0;
+  const deadline = (state: BigInt64Array | undefined) =>
+    Math.max(localTickDeadline, state ? Number(Atomics.load(state, NEXT_PASSIVE_TICK_MS)) : 0);
   const maintainPeriodic = (
     request: SqliteWalPeriodicRequest,
     admit?: (stage: "transaction" | "commit") => void,
@@ -389,10 +392,7 @@ export function configureSqliteWalMaintenance(
     // Recheck inside worker admission. The timer may have queued this tick
     // before a sibling finished checkpointing the same database.
     const scheduledState = scheduled ? sharedState : undefined;
-    if (
-      scheduledState &&
-      Number(Atomics.load(scheduledState, NEXT_PASSIVE_TICK_MS)) > performance.now()
-    ) {
+    if (scheduled && checkpointOnly && deadline(scheduledState) > performance.now()) {
       return { reclaimedPages: 0 };
     }
     const runTickCheckpoint = (mode: SqliteWalCheckpointMode) =>
@@ -402,7 +402,7 @@ export function configureSqliteWalMaintenance(
       let startedAt: number | undefined;
       if (checkpointOnly) {
         admit?.("transaction");
-        if (scheduledState) {
+        if (scheduled) {
           startedAt = performance.now();
         }
         checkpointed = runTickCheckpoint("PASSIVE");
@@ -434,7 +434,7 @@ export function configureSqliteWalMaintenance(
         admit?.("transaction");
         runWithSqliteBusyTimeout(db, 0, () => runTickCheckpoint("TRUNCATE"));
       }
-      if (scheduledState && startedAt !== undefined) {
+      if (startedAt !== undefined) {
         const finishedAt = performance.now();
         const elapsedMs = finishedAt - startedAt;
         if (elapsedMs >= SLOW_SQLITE_WAL_CHECKPOINT_MS) {
@@ -442,11 +442,13 @@ export function configureSqliteWalMaintenance(
             MAX_SQLITE_WAL_CHECKPOINT_TICK_MS,
             Math.max(checkpointTickMs, Math.round(elapsedMs * 20)),
           );
-          Atomics.store(
-            scheduledState,
-            NEXT_PASSIVE_TICK_MS,
-            BigInt(Math.ceil(finishedAt + delayMs)),
-          );
+          const until = Math.ceil(finishedAt + delayMs);
+          if (scheduledState) {
+            Atomics.store(scheduledState, NEXT_PASSIVE_TICK_MS, BigInt(until));
+          } else {
+            // Raw handles and suspended admissions have no shared deadline.
+            localTickDeadline = until;
+          }
         }
       }
       if (checkpointed && request.maxPages > 0 && !request.continuation) {
@@ -545,8 +547,6 @@ export function configureSqliteWalMaintenance(
       const shared = getSqliteDatabaseAdmission(db, checkpointStateKey, { retainedOnly: true });
       return shared ? new BigInt64Array(shared) : undefined;
     };
-    const deadline = (state: BigInt64Array | undefined) =>
-      state ? Number(Atomics.load(state, NEXT_PASSIVE_TICK_MS)) : 0;
     let delayedUntil = 0;
     const cancelTick = () => {
       tick?.cancel();
@@ -581,8 +581,12 @@ export function configureSqliteWalMaintenance(
       }
       armTick(until > performance.now() + checkpointTickMs ? until : 0);
     };
-    const parkOrDelayTick = (state: BigInt64Array, revision: number | undefined) => {
-      if (Number(Atomics.load(state, COMPLETED_REVISION)) === revision) {
+    const parkOrDelayTick = (state: BigInt64Array | undefined, revision: number | undefined) => {
+      if (
+        unregisterWrites &&
+        state &&
+        Number(Atomics.load(state, COMPLETED_REVISION)) === revision
+      ) {
         cancelTick();
         return true;
       }
@@ -600,7 +604,7 @@ export function configureSqliteWalMaintenance(
       // Avoid queueing worker maintenance when the local admission is current.
       // The admitted operation still checks for a concurrent checkpoint.
       const pending = currentState();
-      if (pending && parkOrDelayTick(pending, readSqliteDatabaseWriteRevision(db))) {
+      if (parkOrDelayTick(pending, pending && readSqliteDatabaseWriteRevision(db))) {
         return;
       }
       await maintain();
@@ -609,16 +613,16 @@ export function configureSqliteWalMaintenance(
       }
       const revision = readSqliteDatabaseWriteRevision(db);
       const tickState = revision === undefined ? undefined : sharedCheckpointState(db, revision);
-      if (!tickState || !parkOrDelayTick(tickState, revision)) {
+      if (!parkOrDelayTick(tickState, revision)) {
         armTick();
       }
     };
     const unregisterWrites =
       periodicCheckpointMode === "PASSIVE" ? onSqliteDatabaseWriteSettled(db, onWrite) : undefined;
-    if (unregisterWrites) {
+    if (periodicCheckpointMode === "PASSIVE") {
       stopCheckpointTick = () => {
         stopped = true;
-        unregisterWrites();
+        unregisterWrites?.();
         cancelTick();
       };
       armTick();
