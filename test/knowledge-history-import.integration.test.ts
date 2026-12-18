@@ -9,6 +9,7 @@ import {
   type MemoryHistoryPage,
   type MemoryHistoryOpenParams,
 } from "../src/plugin-sdk/memory-host-search.js";
+import { createPluginStateRuntimeStores } from "../src/plugin-state/plugin-state-store.js";
 import {
   AUDIENCE_CHILD_KEY,
   childMemoryContext,
@@ -77,6 +78,10 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
     );
 
     const f = await memoryFixture(tempDirs);
+    Object.assign(
+      f.api.runtime.state,
+      createPluginStateRuntimeStores("knowledge", f.tool.tool.assertInvocationCurrent),
+    );
     const currentConfig = f.api.runtime.config.current;
     f.api.runtime.config.current = () => ({ ...currentConfig({ clone: true }), ...cfg });
     f.setAudience(audience);
