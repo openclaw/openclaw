@@ -71,8 +71,8 @@ struct OnboardingOpenClawIDSignInEnvironment {
 
 /// Sign-in-first OpenClaw ID enrollment: sign in, pick a claw, then become its owner device by
 /// approval from another owner device or with the recovery kit, or another device of a member's
-/// account by approval from one of their devices; or join a claw as a member with an owner's invite
-/// link. Node invitations are delegated to the headless node path unchanged.
+/// account by approval from one of their devices or the owner; or join with an owner's invite link.
+/// Node invitations are delegated to the headless node path unchanged.
 @MainActor
 final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
     /// Sign-in-first enrollment and node invitations both need the packaged native transport.
@@ -97,11 +97,12 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
     private var owner: OpenClawIDV2Claw?
     private var request: Task<UUID, Error>?
     private var answer: AsyncStream<Bool>.Continuation?
+    private var withdrawal: ApprovalSignal?
     private var claws: [OpenClawIDDiscoveryClaw] = []
     private var claw: OpenClawIDDiscoveryClaw?
     private var approval: Task<(MacOpenClawIDDevice, OpenClawIDDiscoverySession), Error>?
     /// The current attempt's code and the person's answer (nil until they compare).
-    private var compare: (step: OnboardingOpenClawIDStep, answer: CodeAnswer)?
+    private var compare: (step: OnboardingOpenClawIDStep, answer: ApprovalSignal)?
     /// A pasted invite link, held until the person asks to join or leaves the step.
     private var invite: OpenClawIDInviteLink?
     private var invitationV2: OpenClawIDV2Invitation?
@@ -110,14 +111,14 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
     /// How often a pending member request looks for the owner's approval.
     static let memberPollInterval = Duration.seconds(5)
 
-    final class CodeAnswer: Sendable {
+    final class ApprovalSignal: Sendable {
         private let value = Mutex<Bool?>(nil)
         var current: Bool? {
             self.value.withLock { $0 }
         }
 
-        func set(_ matches: Bool) {
-            self.value.withLock { $0 = matches }
+        func set(_ value: Bool) {
+            self.value.withLock { $0 = value }
         }
     }
 
@@ -270,7 +271,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         self.owner = self.owned.first { $0.clawID == id }
         if let owner {
             self.claw = nil
-            return .requestV2(claw: owner.hostname)
+            return .requestV2(claw: owner.hostname, member: owner.memberRole != nil)
         }
         guard let claw = self.claws.first(where: { $0.id == id }) else { throw CocoaError(.featureUnsupported) }
         self.claw = claw
@@ -299,14 +300,28 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         }
         guard let owner, let session, let configuration, let idToken else { return nil }
         switch action {
-        case .approveFromDevice, .retry:
+        case .retry where owner.memberRole != nil:
+            return .requestV2(claw: owner.hostname, member: true)
+        case .approveFromDevice, .askOwner, .retry:
+            let approver: OnboardingOpenClawIDStep.Approver
+            if case .askOwner = action {
+                guard owner.memberRole != nil else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+                approver = .clawOwner
+            } else {
+                approver = owner.memberRole == nil ? .ownerDevice : .memberDevice
+            }
             self.cancelRequest()
+            let withdrawal = ApprovalSignal()
+            self.withdrawal = withdrawal
             let codes = AsyncThrowingStream<String, Error>.makeStream()
             let answers = AsyncStream<Bool>.makeStream()
             self.answer = answers.continuation
             self.request = Task {
                 do {
-                    return try await self.enroll(owner, configuration, session, idToken, kit: nil) { code in
+                    return try await self.enroll(
+                        owner, configuration, session, idToken,
+                        kit: nil, askOwner: approver == .clawOwner, withdrawing: { withdrawal.current == true })
+                    { code in
                         codes.continuation.yield(code)
                         codes.continuation.finish()
                         var iterator = answers.stream.makeAsyncIterator()
@@ -320,7 +335,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
             do {
                 var iterator = codes.stream.makeAsyncIterator()
                 guard let code = try await iterator.next() else { throw CancellationError() }
-                return .compareV2(claw: owner.hostname, code: code)
+                return .compareV2(claw: owner.hostname, code: code, approver: approver)
             } catch {
                 self.cancelRequest()
                 return try self.enrollmentProblem(error, owner: owner)
@@ -328,6 +343,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         case let .confirmCode(matches):
             guard let answer, let request else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
             self.answer = nil
+            defer { self.withdrawal = nil }
             answer.yield(matches)
             answer.finish()
             do {
@@ -336,7 +352,9 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
                 return try self.installRecovery(id, session: session)
             } catch {
                 self.request = nil
-                if !matches { return .outstandingV2(claw: owner.hostname) }
+                if !matches, !(error is OpenClawIDV2Enrollment.Withdrawn) {
+                    return .outstandingV2(claw: owner.hostname)
+                }
                 return try self.enrollmentProblem(error, owner: owner)
             }
         case .useRecoveryKit:
@@ -354,7 +372,12 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         }
     }
 
+    func withdrawApproval() {
+        self.withdrawal?.set(true)
+    }
+
     private func cancelRequest() {
+        self.withdrawal = nil
         self.request?.cancel()
         self.request = nil
         self.answer?.finish()
@@ -363,6 +386,10 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
 
     private func enrollmentProblem(_ error: Error, owner: OpenClawIDV2Claw) throws -> OnboardingOpenClawIDStep {
         try Task.checkCancellation()
+        if let withdrawn = error as? OpenClawIDV2Enrollment.Withdrawn {
+            if let id = withdrawn.stagedID { self.environment.store.clearPendingRecovery(id) }
+            return .requestV2(claw: owner.hostname, member: owner.memberRole != nil)
+        }
         if let pending = self.environment.store.pendingRecovery() {
             if error as? OpenClawIDOwnerEnrollmentError == .denied {
                 self.environment.store.clearPendingRecovery(pending.deviceEnrollmentID)
@@ -396,12 +423,16 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         _ session: OpenClawIDDiscoverySession,
         _ token: String,
         kit: String?,
+        askOwner: Bool = false,
+        withdrawing: @Sendable () -> Bool = { false },
         confirm: @Sendable (String) async throws -> Bool) async throws -> UUID
     {
         let enrollment = try OpenClawIDV2Enrollment(claw: owner, relayURL: configuration.relayURL)
         let store = self.environment.store
         return try await enrollment.enroll(
             kit: kit,
+            askOwner: askOwner,
+            withdrawing: withdrawing,
             session: session,
             idToken: token,
             discovery: self.discovery(configuration),
@@ -592,7 +623,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         let client = self.client(device, configuration: configuration)
         let label = self.label()
         let codes = AsyncThrowingStream<String, Error>.makeStream()
-        let answer = CodeAnswer()
+        let answer = ApprovalSignal()
         self.approval = Task {
             do {
                 let enrolled = try await client.approveFromDevice(

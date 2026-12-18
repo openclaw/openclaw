@@ -49,9 +49,17 @@ struct OnboardingOpenClawIDView: View {
                     .disabled(self.model.busy || self.model.unavailableReason != nil)
             }
             if self.model.busy {
-                if case .compareV2 = self.model.step {
-                    ProgressView("Waiting for approval…")
-                } else {
+                switch self.model.approvalProgress {
+                case .requesting, .waiting:
+                    if self.model.approvalProgress == .requesting {
+                        ProgressView("Waiting for a code…")
+                    } else {
+                        ProgressView("Waiting for approval…")
+                    }
+                    Button("Cancel request") { self.model.withdrawApproval() }
+                case .withdrawing:
+                    ProgressView("Cancelling request…")
+                case nil:
                     ProgressView("Working…")
                 }
             }
@@ -131,27 +139,47 @@ struct OnboardingOpenClawIDContent: View {
             if let unavailableReason {
                 Text(unavailableReason).font(.callout).foregroundStyle(.secondary)
             }
-        case let .requestV2(claw):
+        case let .requestV2(claw, member):
             self.heading(
                 "Connect to \(claw)",
                 subtitle: "Use chat and the dashboard without running tools on this Mac.")
-            self.choice(
-                "Request access",
-                detail: "Compare a code in the Control UI on the Gateway or a device that already has access.",
-                icon: "laptopcomputer.and.iphone",
-                action: .approveFromDevice)
+            if member {
+                self.choice(
+                    "Use another of my devices",
+                    detail: "Approve this Mac on a device you already use with \(claw).",
+                    icon: "laptopcomputer.and.iphone",
+                    action: .approveFromDevice)
+                self.choice(
+                    "Ask the claw owner",
+                    detail: "Only the owner can approve this request. Compare the code with them first.",
+                    icon: "person.badge.shield.checkmark",
+                    action: .askOwner)
+            } else {
+                self.choice(
+                    "Request access",
+                    detail: "Compare a code in the Control UI on the Gateway or a device that already has access.",
+                    icon: "laptopcomputer.and.iphone",
+                    action: .approveFromDevice)
+            }
             self.choice(
                 "Use your recovery kit",
                 detail: "Choose the kit you saved for \(claw). It stays on this Mac.",
                 icon: "key",
                 action: .useRecoveryKit)
             Button("Choose another claw") { self.action(.back) }.buttonStyle(.link)
-        case let .compareV2(claw, code):
-            self.heading("Compare the code", subtitle: "Open the request in the Control UI for \(claw).")
+        case let .compareV2(claw, code, approver):
+            let subtitle = switch approver {
+            case .ownerDevice: "Open the request in the Control UI for \(claw)."
+            case .memberDevice: "Open the Control UI for \(claw) on another of your devices."
+            case .clawOwner: "Ask the owner of \(claw) to compare this code with you."
+            }
+            self.heading("Compare the code", subtitle: subtitle)
             Text(verbatim: code).font(.system(size: 42, weight: .semibold, design: .monospaced))
-            self.note("Check all eight characters. Confirm on both devices only if the codes match.")
+            self.note(approver == .clawOwner
+                ? "If all eight characters match, confirm here first. The owner can then approve in the Control UI."
+                : "If all eight characters match, confirm here first, then approve in the Control UI.")
             HStack {
-                Button("They don’t match") { self.action(.confirmCode(matches: false)) }
+                Button("Cancel request") { self.action(.confirmCode(matches: false)) }
                 Button("The codes match") { self.action(.confirmCode(matches: true)) }
                     .buttonStyle(.borderedProminent)
             }
@@ -410,11 +438,11 @@ struct OnboardingOpenClawIDContent: View {
                 Button("Cancel request") { self.action(.cancelJoin) }
             }
         case let .memberConnected(claw, device, role):
-            self.heading("You’re all set!", subtitle: "\(device) joined \(claw).")
+            self.heading("You’re all set!", subtitle: "\(device) is connected to \(claw).")
             if let role {
                 self.row(
-                    "Joined as \(role)",
-                    detail: "Chat and the dashboard, with the access the owner chose. Added with an invite.",
+                    "Your role: \(role)",
+                    detail: "Chat and the dashboard, with the access the owner chose.",
                     icon: "checkmark.seal")
             } else {
                 self.row(

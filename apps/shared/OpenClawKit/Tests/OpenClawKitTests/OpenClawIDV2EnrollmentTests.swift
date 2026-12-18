@@ -17,7 +17,7 @@ struct OpenClawIDV2EnrollmentTests {
     private static func kit(_ context: Context) -> String {
         var fields = context.subject
         fields["v"] = .integer(2)
-        fields["role"] = .string("owner")
+        fields["role"] = .string(context.role.rawValue)
         fields["rootPin"] = .string(context.rootPin)
         fields["kind"] = .string("client-recovery")
         fields["secret"] = .string(OpenClawIDNodeIdentity.base64URL(Data(0..<32)))
@@ -26,7 +26,7 @@ struct OpenClawIDV2EnrollmentTests {
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
-    private static func target() throws -> (OpenClawIDV2Enrollment, String) {
+    private static func target(member: Bool = false) throws -> (OpenClawIDV2Enrollment, String) {
         let target = try OpenClawIDV2RouteTests.Target { context in
             let recovery = try OpenClawIDV2Device.recoveryKey(kit: Self.kit(context), context: context)
             let snapshot = JSON.object([
@@ -39,11 +39,14 @@ struct OpenClawIDV2EnrollmentTests {
             ])
             return Self.digest(Data("openclaw/grant-snapshot/v2\0".utf8) + snapshot.encoded)
         }
-        let kit = Self.kit(target.context)
         let text = try target.sign()
         let route = try target.verify(text)
-        let item = Self.listing(.object(target.binding), route: route)
-        let claw = try OpenClawIDV2Claw(item, accountID: "owner")
+        guard case var .object(item) = Self.listing(.object(target.binding), route: route) else {
+            throw Failure.malformed
+        }
+        if member { item["memberRole"] = .string("viewer") }
+        let claw = try OpenClawIDV2Claw(.object(item), accountID: member ? "member" : "owner")
+        let kit = Self.kit(claw.context)
         let relay = try #require(URL(string: "https://relay.example.test"))
         return try (OpenClawIDV2Enrollment(claw: claw, relayURL: relay), kit)
     }
@@ -245,10 +248,23 @@ struct OpenClawIDV2EnrollmentTests {
         var calls = 0
         var challenge: JSON?
         var confirmed = false
+        let askOwner: Bool
+        let operationID: String
+        let cancelStatus: Int
+        nonisolated let proofSent = Mutex(false)
 
-        init(_ enrollment: OpenClawIDV2Enrollment, mode: Mode) {
+        init(
+            _ enrollment: OpenClawIDV2Enrollment,
+            mode: Mode,
+            askOwner: Bool = false,
+            operationID: String = "operation",
+            cancelStatus: Int = 204)
+        {
             self.enrollment = enrollment
             self.mode = mode
+            self.askOwner = askOwner
+            self.operationID = operationID
+            self.cancelStatus = cancelStatus
         }
 
         func confirm(_ code: String, matches: Bool) throws -> Bool {
@@ -284,13 +300,21 @@ struct OpenClawIDV2EnrollmentTests {
             #expect(bearer == (self.calls == 1 ? "Bearer fresh" : "Bearer ds_session"))
             let peer = self.enrollment.keys.peer.peerKey
             let method = self.mode == .approval ? "approval" : "kit"
+            if request.url?.path == path + "/req/cancel" {
+                #expect(self.mode == .approval)
+                #expect(request.httpMethod == "POST")
+                #expect(request.httpBody == JSON.object([:]).encoded)
+                return .init(status: self.cancelStatus, body: Data())
+            }
             switch self.calls {
             case 1:
                 #expect(request.url?.path == path)
                 #expect(request.httpMethod == "POST")
-                #expect(request.httpBody == JSON.object([
+                var body: [String: JSON] = [
                     "keys": self.enrollment.keys.device.keys, "peerKey": .string(peer), "method": .string(method),
-                ]).encoded)
+                ]
+                if self.askOwner { body["askOwner"] = .bool(true) }
+                #expect(request.httpBody == JSON.object(body).encoded)
                 return .init(status: self.mode == .wrongStatus ? 200 : 201, body: Data(#"{"requestId":"req"}"#.utf8))
             case 2:
                 #expect(request.url?.path == path + "/req")
@@ -298,22 +322,27 @@ struct OpenClawIDV2EnrollmentTests {
                 let target = self.enrollment.target
                 var fields = target.context.subject
                 fields["rootPin"] = .string(target.context.rootPin)
-                fields["role"] = .string("owner")
+                fields["role"] = .string(target.context.role.rawValue)
                 fields["bindingDigest"] = .string(target.route.bindingDigest)
                 let kit = OpenClawIDV2EnrollmentTests.kit(target.context)
-                fields["recoveryKey"] = try .string(OpenClawIDV2Device.recoveryKey(kit: kit, context: target.context))
+                if target.memberRole != nil, self.mode == .approval {
+                    fields["recoveryKey"] = .string("")
+                } else {
+                    let key = try OpenClawIDV2Device.recoveryKey(kit: kit, context: target.context)
+                    fields["recoveryKey"] = .string(key)
+                }
                 fields["method"] = .string(self.mode == .wrongMethod ? "approval" : method)
                 fields["peerKey"] = .string(self.mode == .wrongPeer ? target.route.serverKey : peer)
                 fields["grantId"] = .string("new")
-                fields["scopeDigest"] = .string(OpenClawIDV2EnrollmentTests.scope)
+                fields["scopeDigest"] = .string(target.memberScope ?? OpenClawIDV2EnrollmentTests.scope)
                 fields["keys"] = self.enrollment.keys.device.keys
                 fields["predecessorRevision"] = .integer(1)
                 fields["predecessorDigest"] = .string(OpenClawIDV2EnrollmentTests.digest(Data([1])))
-                fields["operationId"] = .string("operation")
+                fields["operationId"] = .string(self.operationID)
                 fields["challenge"] = .string(OpenClawIDV2EnrollmentTests.digest(Data([2])))
                 fields["expiresAtMs"] = .integer(111_000)
                 self.challenge = .object(fields)
-                var state: [String: JSON] = ["request": .object(fields)]
+                var state: [String: JSON] = ["request": .object(fields), "proofAccepted": .bool(false)]
                 if self.mode != .unsigned {
                     let signing = try OpenClawIDV2RouteTests.Target()
                     let key = self.mode == .badSignature ? signing.owner : signing.gateway
@@ -329,6 +358,7 @@ struct OpenClawIDV2EnrollmentTests {
                 let body = try JSON.parse(#require(request.httpBody)).fields(["proof"])
                 let proof = try body["proof"]!.fields(self.mode == .approval ? ["device"] : ["device", "recovery"])
                 _ = try proof["device"]!.fields(["ed25519", "mlDsa87"])
+                self.proofSent.withLock { $0 = true }
                 return .init(status: 204, body: Data())
             case 4:
                 if self.mode == .lostResult { throw URLError(.networkConnectionLost) }
@@ -346,7 +376,7 @@ struct OpenClawIDV2EnrollmentTests {
                 guard let challenge = self.challenge else { throw Failure.malformed }
                 return .init(status: 200, body: JSON.object([
                     "request": self.mode == .changedRequest ? .object([:]) : challenge,
-                    "result": .object(result),
+                    "proofAccepted": .bool(true), "result": .object(result),
                 ]).encoded)
             default: throw Failure.timeout
             }
@@ -358,11 +388,16 @@ struct OpenClawIDV2EnrollmentTests {
         _ relay: Relay,
         kit: String?,
         account: String = "owner",
-        matches: Bool = true) async throws -> JSON
+        askOwner: Bool = false,
+        matches: Bool = true,
+        withdrawBeforeCode: Bool = false,
+        withdrawAfterProof: Bool = false) async throws -> JSON
     {
         let origin = try #require(URL(string: "https://discovery.example.test"))
         let id = try await relay.enrollment.enroll(
             kit: kit,
+            askOwner: askOwner,
+            withdrawing: { withdrawBeforeCode || (withdrawAfterProof && relay.proofSent.withLock { $0 }) },
             session: .init(token: "ds_session", accountID: account, email: nil, expiresAt: 300),
             idToken: "fresh",
             discovery: .init(origin: origin, http: relay),
@@ -518,14 +553,80 @@ struct OpenClawIDV2EnrollmentTests {
     @Test func `approval posts only device proof after explicit code agreement`() async throws {
         let (enrollment, _) = try Self.target()
         let declined = Relay(enrollment, mode: .approval)
-        await #expect(throws: OpenClawIDOwnerEnrollmentError.denied) {
+        await #expect(throws: OpenClawIDV2Enrollment.Withdrawn.self) {
             try await self.enroll(declined, kit: nil, matches: false)
         }
-        #expect(await declined.calls == 2)
+        #expect(await declined.calls == 3)
         #expect(await declined.staged == nil)
         let accepted = Relay(enrollment, mode: .approval)
         _ = try await self.enroll(accepted, kit: nil)
         #expect(await accepted.calls == 4)
         #expect(await accepted.confirmed)
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test(arguments: [false, true])
+    func `member approval checks the signed audience before showing a code`(askOwner: Bool) async throws {
+        let (enrollment, _) = try Self.target(member: true)
+        let accepted = Relay(
+            enrollment, mode: .approval, askOwner: askOwner, operationID: askOwner ? "owner:operation" : "operation")
+        _ = try await self.enroll(accepted, kit: nil, account: "member", askOwner: askOwner)
+        #expect(await accepted.confirmed)
+        #expect(await accepted.calls == 4)
+        let redirected = Relay(
+            enrollment, mode: .approval, askOwner: askOwner, operationID: askOwner ? "operation" : "owner:operation")
+        await #expect(throws: Failure.notAdmitted) {
+            try await self.enroll(redirected, kit: nil, account: "member", askOwner: askOwner)
+        }
+        #expect(await redirected.calls == 2)
+        #expect(await redirected.confirmed == false)
+        #expect(await redirected.staged == nil)
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `only approval for a member can ask the owner`() async throws {
+        let (owner, _) = try Self.target()
+        let ownerRelay = Relay(owner, mode: .approval)
+        await #expect(throws: Failure.notAdmitted) { try await self.enroll(ownerRelay, kit: nil, askOwner: true) }
+        #expect(await ownerRelay.calls == 0)
+        let (member, kit) = try Self.target(member: true)
+        let memberRelay = Relay(member, mode: .accept)
+        await #expect(throws: Failure.notAdmitted) {
+            try await self.enroll(memberRelay, kit: kit, account: "member", askOwner: true)
+        }
+        #expect(await memberRelay.calls == 0)
+        _ = try await self.enroll(memberRelay, kit: kit, account: "member")
+        #expect(await memberRelay.calls == 4)
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `the applicant can withdraw before the gateway challenges the device`() async throws {
+        let (member, _) = try Self.target(member: true)
+        let relay = Relay(member, mode: .approval, askOwner: true)
+        await #expect(throws: OpenClawIDV2Enrollment.Withdrawn.self) {
+            try await self.enroll(relay, kit: nil, account: "member", askOwner: true, withdrawBeforeCode: true)
+        }
+        #expect(await relay.calls == 2)
+        #expect(await relay.staged == nil)
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test(arguments: [204, 409])
+    func `only a confirmed withdrawal identifies staged keys for removal`(status: Int) async throws {
+        let (member, _) = try Self.target(member: true)
+        let relay = Relay(member, mode: .approval, askOwner: true, operationID: "owner:operation", cancelStatus: status)
+        do {
+            _ = try await self.enroll(relay, kit: nil, account: "member", askOwner: true, withdrawAfterProof: true)
+            Issue.record("A withdrawn or claimed request must not report admission")
+        } catch let error as OpenClawIDV2Enrollment.Withdrawn {
+            #expect(status == 204)
+            let staged = await relay.stagedID
+            #expect(staged != nil)
+            #expect(error.stagedID == staged)
+        } catch let error as Failure {
+            #expect(status == 409)
+            #expect(error == .discoveryRejected(409))
+        }
+        #expect(await relay.calls == 4)
     }
 }

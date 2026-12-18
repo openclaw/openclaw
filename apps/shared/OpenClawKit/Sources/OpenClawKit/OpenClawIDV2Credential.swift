@@ -264,6 +264,8 @@ public struct OpenClawIDV2Credential: Sendable {
 extension OpenClawIDV2Enrollment {
     public func enroll(
         kit: String?,
+        askOwner: Bool = false,
+        withdrawing: @Sendable () -> Bool = { false },
         session: OpenClawIDDiscoverySession,
         idToken: String,
         discovery: OpenClawIDDiscoveryAccount,
@@ -273,6 +275,8 @@ extension OpenClawIDV2Enrollment {
     {
         try await self.enroll(
             kit: kit,
+            askOwner: askOwner,
+            withdrawing: withdrawing,
             session: session,
             idToken: idToken,
             discovery: discovery,
