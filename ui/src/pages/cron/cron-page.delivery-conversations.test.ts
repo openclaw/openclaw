@@ -175,7 +175,7 @@ it.each([
     await waitForCronPage(() =>
       expect(request).toHaveBeenCalledWith("cron.update", expect.anything()),
     );
-    const requireRecord = createRequireRecord("record", "expected-routing-record");
+    const requireRecord = createRequireRecord("record", "expected-label-record");
     const savedPatch = () => {
       const params = request.mock.calls.findLast(([method]) => method === "cron.update")?.[1];
       // oxlint-disable-next-line unicorn/prefer-structured-clone -- verify omitted fields on the wire

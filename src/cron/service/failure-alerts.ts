@@ -393,7 +393,9 @@ export async function prepareCronAccountRetargeting(
           continue;
         }
         const { sessionKey } = accountOriginSession(kind, candidate, agentId, route);
-        if (origins.some((origin) => origin.agentId === agentId && origin.sessionKey === sessionKey)) {
+        if (
+          origins.some((origin) => origin.agentId === agentId && origin.sessionKey === sessionKey)
+        ) {
           continue;
         }
         const context = await state.deps.resolveStoredDeliveryContext({ agentId, sessionKey });
