@@ -157,6 +157,17 @@ function collectBindingWrites(source: ts.SourceFile) {
         const existing = writes.get(declaration) ?? [];
         existing.push(write);
         writes.set(declaration, existing);
+        if (
+          write !== declaration &&
+          ts.isVariableDeclaration(declaration) &&
+          ts.isObjectBindingPattern(declaration.name)
+        ) {
+          for (const identifier of bindingIdentifiers(declaration.name)) {
+            if (identifier.text === target.text) {
+              writes.set(identifier, [write]);
+            }
+          }
+        }
       }
     } else if (ts.isObjectLiteralExpression(target)) {
       for (const property of target.properties) {
@@ -313,14 +324,13 @@ function factoryIdentityNodes(
 function isVitestReceiver(
   receiver: ts.Identifier,
   names: ReadonlySet<string>,
-  writes: ReadonlyMap<ts.Node, readonly ts.Node[]>,
+  writes?: ReadonlyMap<ts.Node, readonly ts.Node[]>,
 ) {
   const declaration = binding(receiver.text, receiver);
   if (!declaration) {
     return names.has(receiver.text);
   }
   if (
-    writes.has(declaration) ||
     !ts.isVariableDeclaration(declaration) ||
     !ts.isObjectBindingPattern(declaration.name) ||
     !declaration.initializer
@@ -338,6 +348,9 @@ function isVitestReceiver(
     moduleSpecifier(imported) === "vitest" &&
     declaration.name.elements.some((element) => {
       if (!element.name || !ts.isIdentifier(element.name) || element.name.text !== receiver.text) {
+        return false;
+      }
+      if (writes?.has(element.name)) {
         return false;
       }
       const key = element.propertyName ?? element.name;
@@ -526,7 +539,7 @@ export function scanClosedMockFactories(
       ts.isPropertyAccessExpression(node.expression) &&
       ts.isIdentifier(node.expression.expression) &&
       ["mock", "doMock"].includes(node.expression.name.text) &&
-      isVitestReceiver(node.expression.expression, viNames, writes)
+      isVitestReceiver(node.expression.expression, viNames)
     ) {
       const specifier = moduleSpecifier(node.arguments[0]);
       const factory = node.arguments[1];
