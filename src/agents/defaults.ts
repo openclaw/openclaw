@@ -1,5 +1,4 @@
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
-import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 
 export const DEFAULT_PROVIDER = "openai";
 export const DEFAULT_CONTEXT_TOKENS = 200_000;
@@ -33,19 +32,4 @@ export function createNativeModelOwnedRuntimeModel(params: {
     contextWindow: DEFAULT_CONTEXT_TOKENS,
     maxTokens: DEFAULT_CONTEXT_TOKENS,
   };
-}
-
-export function findNativeOwnedCatalogEntry(params: {
-  catalog: Pick<ModelCatalogSnapshot, "entries" | "routeVariants"> | undefined;
-  provider: string;
-  modelId: string;
-  runtimeId: string | undefined;
-}) {
-  const { catalog, provider, modelId, runtimeId } = params;
-  if (!catalog || !runtimeId || runtimeId === "openclaw") {
-    return undefined;
-  }
-  const owned = (entry: ModelCatalogSnapshot["entries"][number]) =>
-    entry.provider === provider && entry.id === modelId && entry.nativeRuntime === runtimeId;
-  return catalog.entries.find(owned) ?? catalog.routeVariants.find(owned);
 }

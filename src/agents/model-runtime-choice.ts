@@ -10,7 +10,7 @@ import {
 } from "../shared/model-runtime-route.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import { DEFAULT_PROVIDER, findNativeOwnedCatalogEntry } from "./defaults.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
 import { FailoverError, MODEL_CHAT_UNSUPPORTED_TEXT } from "./failover/error.js";
 import { resolveAgentHarnessAutoSelectionHint } from "./harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
@@ -20,6 +20,10 @@ import { findModelInCatalog } from "./model-catalog-lookup.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelKey, type ModelRef } from "./model-ref-shared.js";
 import { resolveConfiguredModelPolicyAllow } from "./model-selection-shared.js";
+import {
+  findNativeOwnedCatalogEntry,
+  resolveNativeOwnedRuntimeModel,
+} from "./native-owned-model.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { hasCurrentPreparedModelCatalogReplacement } from "./prepared-model-runtime.lifecycle.js";
@@ -64,7 +68,7 @@ export async function prepareModelChoice(params: {
 }): Promise<PreparedModelChoice> {
   const { withPublishedPreparedModelCatalogOwner, materializePreparedModelCatalogOwner } =
     await loadPreparedModelCatalog();
-  const { resolveModelAsync, resolveNativeOwnedRuntimeModel } = await loadModelResolver();
+  const { resolveModelAsync } = await loadModelResolver();
   const {
     buildModelAliasIndex,
     resolveAllowedModelRef,
