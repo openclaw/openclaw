@@ -846,6 +846,7 @@ it.each(["configuration", "secrets"] as const)(
   async (phase) => {
     const controller = new AbortController();
     const cancelled = new Error("Command cancelled during preflight");
+    getMemorySearchManager.mockResolvedValue({ manager: null });
     getRuntimeConfig.mockImplementation(() => {
       if (phase === "configuration") {
         controller.abort(cancelled);

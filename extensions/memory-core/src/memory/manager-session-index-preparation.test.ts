@@ -288,9 +288,13 @@ it.each(["page", "reset"] as const)(
           await exportOf(source)(stream);
           controller.abort(reason);
           await expect(
-            Promise.resolve().then(() =>
-              handoff === "reset" ? stream.onReset?.() : exportOf(source)(stream),
-            ),
+            Promise.resolve().then(async () => {
+              if (handoff === "reset") {
+                await stream.onReset?.();
+              } else {
+                await exportOf(source)(stream);
+              }
+            }),
           ).rejects.toBe(reason);
           callbackRejected = true;
           return summary;

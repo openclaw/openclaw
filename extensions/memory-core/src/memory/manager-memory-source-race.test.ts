@@ -52,6 +52,11 @@ describe("memory source changes during indexing", () => {
         sources: ["memory"],
       },
     );
+    const { all, get } = indexReader(manager);
+    const publishedRows = () =>
+      all("SELECT path, text FROM memory_index_chunks ORDER BY path, text");
+    const originalRows = publishedRows();
+    expect(originalRows).toContainEqual({ path: "memory/queued.md", text: original });
     await fs.writeFile(path.join(fixture.paths.memory, "queued.md"), replacement);
     const controller = new AbortController();
     const reason = new Error("cache publication cancelled");
@@ -76,13 +81,16 @@ describe("memory source changes during indexing", () => {
     await expect(
       manager.sync({ reason: "cli", force: true, signal: controller.signal }),
     ).rejects.toBe(reason);
-    const { all, get } = indexReader(manager);
-    expect(all("SELECT text FROM memory_index_chunks")).toEqual([{ text: original }]);
+    expect(publishedRows()).toEqual(originalRows);
     expect(
       get("SELECT hash FROM memory_embedding_cache WHERE hash = ?", hashText(replacement)),
     ).toBeUndefined();
     await manager.sync({ reason: "cli", force: true });
-    expect(all("SELECT text FROM memory_index_chunks")).toEqual([{ text: replacement }]);
+    expect(publishedRows()).toEqual(
+      originalRows.map((row) =>
+        row.path === "memory/queued.md" ? { ...row, text: replacement } : row,
+      ),
+    );
   });
 
   it.each([
