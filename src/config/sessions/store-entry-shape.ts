@@ -266,12 +266,10 @@ function normalizePendingTranscriptRepairRecord(
   if (!id || !text || createdAt === undefined) {
     return undefined;
   }
-  const runId = normalizeOptionalString(value.runId);
   const provider = normalizeOptionalString(value.provider);
   const model = normalizeOptionalString(value.model);
   return {
     id,
-    ...(runId ? { runId } : {}),
     text,
     ...(provider ? { provider } : {}),
     ...(model ? { model } : {}),

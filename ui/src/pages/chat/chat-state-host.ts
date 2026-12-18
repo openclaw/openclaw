@@ -125,8 +125,8 @@ export type ChatPageHost = ChatHost &
       request?: string;
       status?: import("../../api/types.ts").GatewaySessionRow["status"] | "approval";
       runId?: string;
-      resultRunId?: string;
-      stop?: () => void;
+      afterEntryId?: string;
+      stop?: () => Promise<void>;
     }[];
     knownAgentRunIds: Set<string>;
     waitingApprovalStatuses: Map<string, WaitingApprovalStatus>;

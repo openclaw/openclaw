@@ -31,6 +31,7 @@ it("moves a live chat request without skill activity and keeps the queued run id
   expect(findBackgroundableTurn({}, "dashboard:a", "finished")).toBeUndefined();
   const runs = createChatRunState();
   runs.registry.add("running", { sessionKey, clientRunId: "queued" });
+  expect(findBackgroundableTurn({}, "dashboard:a", " queued ", undefined, runs)).toBeUndefined();
   expect(findBackgroundableTurn({}, "dashboard:a", "queued", undefined, runs)).toMatchObject({
     runId: "queued",
     executionRunId: "running",

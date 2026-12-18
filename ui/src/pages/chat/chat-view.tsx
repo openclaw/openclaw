@@ -1,15 +1,6 @@
 import { dynamic } from "@solidjs/web";
 import type { Component } from "solid-js";
-import {
-  For,
-  createMemo,
-  createUniqueId,
-  lazy,
-  merge,
-  Show,
-  useContext,
-  createSignal,
-} from "solid-js";
+import { createMemo, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
@@ -58,11 +49,9 @@ import { ChatConversationMobile } from "./components/chat-conversation-presentat
 import { isImageLightboxEvent, openInlineChatImage } from "./components/chat-image-lightbox.ts";
 import { ChatImportBoundary } from "./components/chat-import-boundary.tsx";
 import { ChatLazyBoundary } from "./components/chat-lazy-boundary.tsx";
-import { createBackgroundProcessRows } from "./components/chat-processes-presentation.ts";
 import { hasChatPullRequests } from "./components/chat-pull-requests.ts";
 import { ChatSelectionAnnotations } from "./components/chat-selection-annotations.tsx";
 import "../../components/resizable-divider.ts";
-import "../../styles/carapace-control-ui.css";
 import {
   getTranscriptState,
   toggleTranscriptSearch,
@@ -75,6 +64,9 @@ registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 export type { ChatProps } from "./chat-view-frame.ts";
 
+const ChatBackgroundTasks = lazy(() => import("./components/chat-background-tasks.tsx"), {
+  export: "ChatBackgroundTasks",
+});
 const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-solid.tsx"), {
   export: "ExecApprovalCard",
 });
@@ -97,18 +89,6 @@ type ChatViewInput = ChatTranscriptInput & {
   getScrollToLatestElement: () => HTMLButtonElement | null;
 };
 
-const taskStatus = {
-  running: "chat.toolCards.taskRunning",
-  queued: "chat.toolCards.taskQueued",
-  approval: "chat.toolCards.taskApproval",
-  killed: "chat.toolCards.taskStopped",
-  interrupted: "chat.toolCards.taskInterrupted",
-  done: "chat.toolCards.taskDone",
-  failed: "chat.toolCards.taskFailed",
-  timeout: "chat.toolCards.taskTimedOut",
-  unknown: "chat.toolCards.taskUnknown",
-} as const;
-
 function ChatFooterContent(
   input: ChatViewInput & {
     mobileComposition?: boolean;
@@ -118,37 +98,6 @@ function ChatFooterContent(
 ) {
   const pendingInputs = () => input.frame.pendingInputs;
   const parentPresented = useContext(ContentPresentation);
-  const processes = createBackgroundProcessRows(
-    () => input.props,
-    () => input.presented && parentPresented(),
-  );
-  const [expandedFor, setExpandedFor] = createSignal<string>();
-  const tasks = createMemo(() => {
-    const requests = input.props.backgroundWorkflows?.filter((task) => task.runId) ?? [];
-    const rows = requests.map((task) => ({
-      key: task.sessionId,
-      request: task.request,
-      command: false,
-      status: task.status,
-      open: () =>
-        input.props.onOpenSessionLink?.({ sessionKey: task.sessionKey, agentId: task.agentId }),
-      stop: task.stop,
-    }));
-    for (const command of processes()) {
-      rows.push({
-        key: command.instanceId,
-        request: command.request,
-        command: true,
-        status: command.status,
-        open: command.open,
-        stop: command.stop,
-      });
-    }
-    return rows.toSorted(
-      (a, b) => Number(b.status === "approval") - Number(a.status === "approval"),
-    );
-  });
-  const expanded = () => expandedFor() === input.props.sessionKey;
   const pullRequestSessionKey = () =>
     scopedSessionArtifactKey(input.props.sessionKey, input.props.currentAgentId ?? undefined);
   const pullRequestRows = () => ({
@@ -173,80 +122,18 @@ function ChatFooterContent(
           </div>
         )}
       </Show>
-      <Show when={tasks().length}>
-        <section class="chat-background-tasks" aria-label={t("chat.toolCards.backgroundTasks")}>
-          <For each={expanded() ? tasks() : tasks().slice(0, 2)} keyed={(item) => item.key}>
-            {(task, index) => {
-              const name = () =>
-                task().request ||
-                t("chat.toolCards.backgroundTask", { number: String(index() + 1) });
-              const action = () =>
-                t(
-                  task().status === "approval"
-                    ? "chat.toolCards.taskReview"
-                    : task().command
-                      ? "chat.toolCards.taskOutput"
-                      : "chat.toolCards.taskProgress",
-                );
-              return (
-                <div class="chat-background-task" data-status={task().status}>
-                  <span
-                    class={[
-                      "oc-status",
-                      {
-                        "oc-status-info": task().status === "running" || task().status === "queued",
-                        "oc-status-success": task().status === "done",
-                        "oc-status-warning": task().status === "approval",
-                        "oc-status-error":
-                          task().status === "failed" || task().status === "timeout",
-                      },
-                    ]}
-                    role="status"
-                  >
-                    <span class="oc-status-indicator" aria-hidden="true" />
-                    <span class="oc-status-label">{t(taskStatus[task().status ?? "unknown"])}</span>
-                  </span>
-                  <button
-                    type="button"
-                    class="btn btn--ghost chat-background-task__open"
-                    aria-label={`${action()} · ${name()}`}
-                    title={name()}
-                    onClick={() => task().open()}
-                  >
-                    <span class="chat-background-task__request">{name()}</span>
-                    <span class="chat-background-task__action">{action()}</span>
-                    <Icon name="chevronRight" />
-                  </button>
-                  <Show when={task().stop}>
-                    {(stop) => (
-                      <button
-                        type="button"
-                        class="btn btn--xs btn--ghost"
-                        aria-label={t("chat.toolCards.stopTask", { task: name() })}
-                        onClick={() => void stop()()}
-                      >
-                        <Icon name="stop" />
-                        {t("chat.runControls.stop")}
-                      </button>
-                    )}
-                  </Show>
-                </div>
-              );
-            }}
-          </For>
-          <Show when={tasks().length > 2}>
-            <button
-              class="btn btn--ghost btn--sm"
-              type="button"
-              aria-expanded={expanded() ? "true" : "false"}
-              onClick={() => setExpandedFor(expanded() ? undefined : input.props.sessionKey)}
-            >
-              {expanded()
-                ? t("chat.toolCards.taskLess")
-                : t("chat.toolCards.taskMore", { count: String(tasks().length - 2) })}
-            </button>
-          </Show>
-        </section>
+      <Show
+        when={
+          input.props.selectedSession?.backgroundProcessCount ||
+          input.props.backgroundWorkflows?.some((task) => task.runId || task.backgroundProcessCount)
+        }
+      >
+        <ChatLazyBoundary>
+          <ChatBackgroundTasks
+            props={input.props}
+            presented={input.presented && parentPresented()}
+          />
+        </ChatLazyBoundary>
       </Show>
       <Show when={pendingInputs()?.error}>
         <div class="chat-pending-inputs" role="status">

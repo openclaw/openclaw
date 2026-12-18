@@ -35,6 +35,8 @@ import { embeddedRunMock, rpcReq, testState, writeSessionStore } from "./test-he
 import {
   sessionStoreEntry,
   directSessionReq,
+  loadSeededTranscriptEvents,
+  seedSessionTranscript,
   sessionHookMocks,
   sessionLifecycleHookMocks,
   beforeResetHookMocks,
@@ -570,7 +572,7 @@ test("sessions.create replays an identical creation once and rejects conflicting
   }
 });
 
-test("durable workflow replay recovers the copy without claiming the handoff succeeded", async () => {
+test("a move anchors after the last reply and replay recovers the copy without repeating the move", async () => {
   const client = {
     connect: gatewayConnect(["operator.write", "operator.admin"]),
     authenticatedUserProfile: gatewayProfile(ensureProfileForEmail("workflow@owner.test").id),
@@ -579,13 +581,25 @@ test("durable workflow replay recovers the copy without claiming the handoff suc
   expectOk(parent);
   const parentSessionKey = parent.payload!.key;
   const backgroundRunId = "running-workflow";
+  const scope = { agentId: "main", storePath };
+  await seedSessionTranscript({
+    ...scope,
+    sessionKey: parentSessionKey,
+    sessionId: parent.payload!.sessionId,
+    messages: [
+      { role: "user", content: "How many boxes?" },
+      { role: "assistant", content: "Six.", stopReason: "stop" },
+      { role: "assistant", content: "NO_REPLY", stopReason: "stop" },
+      { role: "user", content: "Check the next shipment." },
+    ],
+  });
   const workflow = await import("./session-background-turn.js");
   using _ = vi.spyOn(workflow, "findBackgroundableTurn").mockReturnValue({
     runId: backgroundRunId,
     sessionKey: parentSessionKey,
   });
   using bind = vi
-    .spyOn(workflow, "bindWorkflowResult")
+    .spyOn(workflow, "bindBackgroundTurn")
     .mockRejectedValue(new Error("Workflow finished"));
   const request = () =>
     createSession(
@@ -600,6 +614,15 @@ test("durable workflow replay recovers the copy without claiming the handoff suc
     );
   const first = await request();
   expect(first).toMatchObject({ ok: true, payload: { runError: { code: "UNAVAILABLE" } } });
+  const copied = await loadSeededTranscriptEvents({
+    ...scope,
+    sessionKey: first.payload!.key,
+    sessionId: first.payload!.sessionId,
+  });
+  expect(copied.at(-2)).toMatchObject({
+    id: bind.mock.calls[0]?.[0].copy.backgroundAfterEntryId,
+    message: { role: "assistant", content: "Six." },
+  });
   expect(await request()).toMatchObject({
     ok: true,
     payload: {

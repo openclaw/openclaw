@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
 import { isAgentLifecycleYieldedWaiting } from "../../agents/agent-lifecycle-parent-state.js";
 import {
@@ -47,7 +46,7 @@ export type SessionLifecyclePatchInput = {
 };
 
 export type SessionLifecyclePatchEffects = {
-  workflowDestination?: SessionEntry["$backgroundTurn"];
+  backgroundChatKey?: string;
   failedRun?: {
     runId: string;
     error: unknown;
@@ -70,7 +69,6 @@ export type LifecycleEventLike = { ts: number; sessionId?: string } & {
   lifecycleGeneration?: string;
   data?: {
     phase?: unknown;
-    terminalReply?: unknown;
     startedAt?: unknown;
     endedAt?: unknown;
     aborted?: unknown;
@@ -292,15 +290,14 @@ export function derivePersistedSessionLifecyclePatch(params: {
     ...snapshot,
     ...(settled &&
     moved &&
+    moved.endedAt === undefined &&
     snapshot.endedAt !== undefined &&
     ((moved.executionRunId ?? moved.runId) === runId || moved.runId === clientRunId)
       ? {
           $backgroundTurn: {
             ...moved,
-            endedAt: moved.endedAt ?? snapshot.endedAt,
-            status:
-              moved.status ??
-              (params.event.data?.stopReason === "restart" ? "interrupted" : snapshot.status),
+            endedAt: snapshot.endedAt,
+            status: params.event.data?.stopReason === "restart" ? "interrupted" : snapshot.status,
           },
         }
       : {}),
@@ -448,20 +445,7 @@ export function projectSessionLifecyclePatch(
       lastRunError: params.lastRunError,
     });
   if (patch.$backgroundTurn?.sourceId === entry.sessionId) {
-    const reply = asOptionalRecord(params.event.data?.terminalReply);
-    if (
-      entry.$backgroundTurn?.endedAt === undefined &&
-      ((patch.status === "done" &&
-        (params.event.data?.terminalReply === undefined ||
-          reply?.disposition === "visible" ||
-          (reply?.disposition === "empty" && !reply.code))) ||
-        (patch.status === "killed" && params.event.data?.stopReason !== "restart") ||
-        patch.status === "failed" ||
-        patch.status === "timeout")
-    ) {
-      patch.$backgroundTurn.delivery = { pendingGeneration: params.currentLifecycleGeneration };
-    }
-    effects.workflowDestination = patch.$backgroundTurn;
+    effects.backgroundChatKey = patch.$backgroundTurn.key;
   }
   if (providerReview && Object.keys(patch).length > 0) {
     patch.providerReview = providerReview.review;
@@ -538,6 +522,6 @@ export function projectSessionLifecyclePatch(
   }
   return {
     patch: Object.keys(patch).length > 0 ? patch : null,
-    effects: effects.failedRun || effects.workflowDestination ? effects : undefined,
+    effects: effects.failedRun || effects.backgroundChatKey ? effects : undefined,
   };
 }

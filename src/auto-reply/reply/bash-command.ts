@@ -14,6 +14,8 @@ import { createBashSandboxConfig } from "../../agents/bash-tools.shared.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { isCommandFlagEnabled } from "../../config/commands.flags.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
+import { matchesLiveRunId } from "../../config/sessions/terminal-status.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
@@ -57,10 +59,10 @@ export function backgroundBashChatCommand(target: BashCommandTarget): boolean {
     const wait = job?.state === "starting" ? job.wait : undefined;
     if (
       wait &&
-      wait.runId === target.runId &&
-      wait.sessionId === target.sessionId &&
       wait.sessionKey === target.sessionKey &&
-      wait.agentId === target.agentId
+      wait.agentId === target.agentId &&
+      isSameSessionOccurrence(wait, target) &&
+      matchesLiveRunId(wait.runId, target.runId)
     ) {
       return wait.background();
     }

@@ -21,10 +21,6 @@ import {
   projectSessionParticipant,
   projectSessionProfileInvolvements,
 } from "./session-identity-projection.js";
-import {
-  hasOutstandingWorkflowResult,
-  workflowDeliveryState,
-} from "./session-lifecycle-projection.js";
 import { retainSessionListBaseMiss } from "./session-list-diagnostics.js";
 import type { SessionEntrySelection } from "./session-list-filters.js";
 import {
@@ -778,8 +774,7 @@ export function prepareProjectedSessionPresentation(
       isSameSessionOccurrence(
         { sessionId: attached.sourceId },
         { sessionId: record.entry.sessionId },
-      ) &&
-      (attached.endedAt === undefined || workflowDeliveryState(attached) === "pending")
+      )
         ? attached.runId
         : undefined;
     const destination =
@@ -800,8 +795,6 @@ export function prepareProjectedSessionPresentation(
         ? destination
         : undefined;
     const movedRunId = continuation?.endedAt === undefined ? continuation?.runId : undefined;
-    const unavailable =
-      Boolean(record.entry.$workflowResultUnavailable) || hasOutstandingWorkflowResult(destination);
     const added = movedChildren?.map((child) => child.key);
     const removed = options.omitSentinelChildren
       ? undefined
@@ -820,8 +813,8 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[13] = moves && JSON.stringify(moves);
     recipientFacts[14] = movedRunId;
     recipientFacts[15] = backgroundRunId;
-    recipientFacts[16] = unavailable;
-    recipientFacts[17] = continuation?.runId;
+    recipientFacts[16] = continuation?.runId;
+    recipientFacts[17] = continuation?.afterEntryId;
     recipientFacts[18] = continuation?.request;
     recipientFacts[19] = continuation?.status;
     recipientFacts.length = 20;
@@ -853,15 +846,12 @@ export function prepareProjectedSessionPresentation(
     }
     if (continuation) {
       row.workflowContinuation = true;
-      row.backgroundResultRunId = continuation.runId;
+      row.backgroundAfterEntryId = continuation.afterEntryId;
       row.backgroundRequest = continuation.request;
       row.backgroundStatus = movedRunId ? "running" : continuation.status;
       if (movedRunId) {
         row.movedRunId = movedRunId;
       }
-    }
-    if (unavailable) {
-      row.workflowResultUnavailable = true;
     }
     if (hideParent) {
       delete row.sidebarParentKey;

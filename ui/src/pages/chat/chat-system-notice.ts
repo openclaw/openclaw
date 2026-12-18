@@ -265,7 +265,7 @@ export function projectChatSystemNotice(
     typeof noticeKey === "string" && isOpenClawAutomationResultMessage(item.message)
       ? noticeKey
       : undefined;
-  if (raw?.stopReason === "aborted" && automationKey?.startsWith("workflow-result:")) {
+  if (automationKey?.startsWith("workflow-result:")) {
     return pendingItems;
   }
   if (automationKey || (mirror && readPluginNoticeData(item.message, "cron", "system-notice"))) {

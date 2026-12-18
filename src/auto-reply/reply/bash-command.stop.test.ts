@@ -154,7 +154,8 @@ describe("handleBashChatCommand", () => {
       execute: execute.mockImplementation(() => {
         options.onForegroundWait?.(move);
         expect(backgroundBashChatCommand({ ...target, sessionKey: "other" })).toBe(false);
-        expect(backgroundBashChatCommand({ ...target, runId: "old" })).toBe(false);
+        expect(backgroundBashChatCommand({ ...target, sessionId: "previous" })).toBe(false);
+        expect(backgroundBashChatCommand({ ...target, runId: " run " })).toBe(false);
         expect(backgroundBashChatCommand(target)).toBe(true);
         return backgroundExecResult("slow");
       }),

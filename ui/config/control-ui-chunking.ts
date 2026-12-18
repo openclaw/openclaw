@@ -180,6 +180,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/session-menu-data.ts":
     case "ui/src/components/session-placement-action.ts":
     case "src/config/required-worker-profile.ts":
+    case "ui/src/app/native-editor-locality.runtime.ts":
     case "ui/src/app/native-gateways.runtime.ts":
     case "ui/src/pages/plugins/icon-loader.ts":
     case "ui/src/components/desktop/desktop-source.ts":
@@ -253,7 +254,9 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/phone-layout.ts":
     case "ui/src/lib/reactive/pending-focus.ts":
     case "ui/src/components/solid/menu-trigger.tsx":
+    case "ui/src/components/menu-shortcut-activation.ts":
     case "ui/src/components/solid/refresh-button.tsx":
+    case "ui/src/components/solid/radio-navigation.ts":
       return "navigation-helpers";
     case "packages/gateway-protocol/src/theme-builtins.ts":
     case "ui/src/pages/config/config-page.tsx":

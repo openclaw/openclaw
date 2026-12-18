@@ -31,11 +31,7 @@ export function sanitizeAgentRunTerminalReply(rawText: string): AgentRunTerminal
   if (!text) {
     return { disposition: "empty" };
   }
-  return {
-    disposition: "visible",
-    text: Buffer.from(text, "utf16le").toString("utf16le"),
-    ...(text !== visibleText ? { truncated: true as const } : {}),
-  };
+  return { disposition: "visible", text: Buffer.from(text, "utf16le").toString("utf16le") };
 }
 
 export type PreparedAgentRunTerminalReply = {
@@ -129,9 +125,6 @@ export function normalizeAgentRunTerminalReplySnapshot(
   }
   const snapshot = sanitizeAgentRunTerminalReply(rawText);
   if (snapshot.disposition === "visible") {
-    if (value.truncated === true) {
-      snapshot.truncated = true;
-    }
     const modelRouteChange = normalizeAgentRunRouteChange(value.modelRouteChange);
     if (modelRouteChange) {
       snapshot.modelRouteChange = modelRouteChange;

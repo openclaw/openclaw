@@ -32,7 +32,7 @@ import {
 } from "../project-access.js";
 import { repositoryDispatchCredentialReader } from "../repository-dispatch.js";
 import {
-  bindWorkflowResult,
+  bindBackgroundTurn,
   findBackgroundableTurn,
   type BackgroundTurn,
 } from "../session-background-turn.js";
@@ -696,7 +696,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
         });
         await reportCreatedVisibleSpawn(cfg, sessionCreation, session, publicRead);
         if (backgroundTurn) {
-          attachedRunId = await bindWorkflowResult({
+          attachedRunId = await bindBackgroundTurn({
             turn: backgroundTurn,
             chatRuns: context.chatRunState,
             cfg,

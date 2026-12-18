@@ -24,7 +24,6 @@ const EMPTY_USAGE = buildUsageWithNoCost({});
 export async function persistAssistantTranscriptRepairRecord(params: {
   context: AssistantTranscriptRepairContext;
   replyText: string;
-  runId?: string;
   provider?: string;
   model?: string;
   runOwnedSessionId: string;
@@ -40,7 +39,6 @@ export async function persistAssistantTranscriptRepairRecord(params: {
   }
   const nextRepair: PendingTranscriptRepairState = {
     id: randomUUID(),
-    ...(params.runId ? { runId: params.runId } : {}),
     text: replyText,
     ...(provider?.trim() ? { provider: provider.trim() } : {}),
     ...(model?.trim() ? { model: model.trim() } : {}),
@@ -92,8 +90,7 @@ export async function repairPendingAssistantTranscriptTurns(params: {
         expectedSessionId: entry.sessionId,
         storePath: context.storePath,
         config: context.config,
-        runId: item.runId,
-        updateMode: item.runId ? "inline" : "file-only",
+        updateMode: "file-only",
         idempotencyKey: `transcript-repair:${item.id}`,
         beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
         message: {

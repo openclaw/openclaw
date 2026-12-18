@@ -144,7 +144,7 @@ it("keeps both requests and targets only the chosen background run after a secon
     () => copy,
     () => harbor,
   );
-  onTestFinished(observer.stop);
+  onTestFinished(() => observer.stop());
   expect(state.backgroundWorkflows?.map((task) => task.request)).toEqual([
     "Check south",
     "Check harbor",

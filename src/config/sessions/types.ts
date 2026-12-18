@@ -104,7 +104,6 @@ export type SessionDeliveryState =
 
 export type PendingTranscriptRepairState = {
   id: string;
-  runId?: string;
   text: string;
   provider?: string;
   model?: string;
@@ -542,14 +541,13 @@ export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
   profileInvolvement?: { key: string; profiles: Record<string, SessionProfileInvolvement> };
   cliHistoryBoundary?: import("./cli-history-boundary.js").CliHistoryBoundary;
   publicShare?: { id: string; sessionId: string; createdAt: number };
-  $workflowResultUnavailable?: true | { runId: string; executionRunId?: string };
   $backgroundTurn?: {
     runId: string;
     executionRunId?: string;
     request?: string;
     status?: PersistedSessionRunStatus;
     sourceId: string;
-    delivery?: { pendingGeneration: string } | "waiting" | "failed";
+    afterEntryId?: string;
     key: string;
     sessionId: string;
     lifecycleRevision?: string;

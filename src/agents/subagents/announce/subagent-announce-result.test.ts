@@ -295,11 +295,7 @@ describe("exact-run announcement results", () => {
     expect(prepared.text).toContain(text);
     expect(prepared.text).not.toMatch(/older archive result|newer archive result/);
     expect(child.completion?.terminalReply).toBe(terminalReply);
-    expect(terminalReply).toEqual({
-      disposition: "visible",
-      text: `${text.slice(0, 4_095)}…`,
-      truncated: true,
-    });
+    expect(terminalReply).toEqual({ disposition: "visible", text: `${text.slice(0, 4_095)}…` });
   });
 
   it("marks retained evidence when a normal child's exact result is unavailable", async () => {

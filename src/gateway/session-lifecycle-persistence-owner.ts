@@ -1,25 +1,17 @@
 import { isDefinitiveRunLifecycle } from "../agents/agent-run-terminal-outcome.js";
 import { getRuntimeConfig } from "../config/io.js";
-import { isSameSessionOccurrence } from "../config/sessions/session-archive-undo.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
-import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { createAgentRunStaleLifecycleError } from "../infra/agent-lifecycle-error.js";
 import { getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
 import type { CapturedAgentRunTerminalWriteContext } from "../infra/agent-run-terminal-writes.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
 import { runWithRetainedGatewayRootWork } from "../process/gateway-work-admission.js";
-import {
-  readSessionTranscriptRunId,
-  type InternalSessionTranscriptUpdate,
-} from "../sessions/transcript-events.js";
-import { isVisibleAssistantResultEventForRun } from "../sessions/transcript-visible-record.js";
 import { AsyncWorkScope, runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
   prepareGatewaySessionLifecycleEvent,
   type persistGatewaySessionLifecycleEvent,
 } from "./session-lifecycle-state.js";
-import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionStoreIdentity } from "./session-store-key.js";
 
 type LifecyclePersistenceParams = Parameters<typeof persistGatewaySessionLifecycleEvent>[0];
@@ -134,106 +126,6 @@ export function createSessionLifecyclePersistenceOwner() {
 
   return {
     observe,
-    observeTranscript(update: InternalSessionTranscriptUpdate, projection?: SessionRowProjection) {
-      const target = update.target;
-      const runId = readSessionTranscriptRunId(update.message);
-      if (!target?.storePath || !runId || !projection) {
-        return undefined;
-      }
-      const { agentId, sessionKey, storePath } = target;
-      const query = { key: sessionKey, agentId, storePath };
-      if (
-        !projection.capture(query)?.entry?.$backgroundTurn ||
-        !isVisibleAssistantResultEventForRun(update, runId)
-      ) {
-        return undefined;
-      }
-      const settling = pendingBySession.get(JSON.stringify([agentId, sessionKey]));
-      return track(async () => {
-        await settling;
-        const { deliverWorkflowResult, saveWorkflowResult } =
-          await import("./session-background-turn.js");
-        const source = projection.capture(query);
-        const route = source?.entry?.$backgroundTurn;
-        if (
-          !source?.entry ||
-          !route ||
-          !isSameSessionOccurrence(
-            { sessionId: source.entry.sessionId },
-            { sessionId: target.sessionId },
-          )
-        ) {
-          return;
-        }
-        const assertCurrent = () => {
-          const current = projection.capture(query)?.entry;
-          if (!current || !source.entry || !isSameSessionOccurrence(current, source.entry)) {
-            throw createAgentRunStaleLifecycleError();
-          }
-        };
-        if (matchesPersistedClientRunId(route.executionRunId ?? route.runId, runId)) {
-          if (
-            route.delivery !== "waiting" ||
-            !isSameSessionOccurrence({ sessionId: route.sourceId }, { sessionId: target.sessionId })
-          ) {
-            return;
-          }
-          if (
-            await deliverWorkflowResult(
-              route,
-              agentId,
-              storePath,
-              undefined,
-              sessionKey,
-              assertCurrent,
-            )
-          ) {
-            return;
-          }
-        }
-        const prior = projection.selectEntries({ parentSessionKey: source }).find((row) => {
-          const receipt = row.entry.$workflowResultUnavailable;
-          return (
-            row.agentId === agentId &&
-            row.storeTarget.storePath === source.storeTarget.storePath &&
-            row.entry.forkSource?.sessionKey === sessionKey &&
-            isSameSessionOccurrence(row.entry.forkSource, { sessionId: target.sessionId }) &&
-            typeof receipt === "object" &&
-            matchesPersistedClientRunId(receipt.executionRunId ?? receipt.runId, runId)
-          );
-        });
-        const receipt = prior?.entry.$workflowResultUnavailable;
-        if (!prior || typeof receipt !== "object") {
-          return;
-        }
-        const { patchSessionEntryCore } = await import("../config/sessions/session-accessor.js");
-        const scope = { sessionKey: prior.key, agentId, storePath };
-        const saved = await saveWorkflowResult(
-          {
-            ...receipt,
-            key: prior.key,
-            sourceId: target.sessionId,
-            sessionId: prior.entry.sessionId,
-            lifecycleRevision: prior.entry.lifecycleRevision,
-          },
-          agentId,
-          storePath,
-          undefined,
-          sessionKey,
-          assertCurrent,
-        );
-        if (saved.ok) {
-          await patchSessionEntryCore(
-            scope,
-            (entry) =>
-              isSameSessionOccurrence(entry, prior.entry)
-                ? { $workflowResultUnavailable: undefined }
-                : null,
-            { preserveActivity: true, requireWriteSuccess: true },
-          );
-        }
-      });
-    },
     persist: (params: LifecyclePersistenceParams) => {
       const preparedPersistence = prepared.get(params.event);
       if (preparedPersistence) {

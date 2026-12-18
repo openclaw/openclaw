@@ -131,7 +131,7 @@ export function observeMovedTurns(
         request,
         status: child.backgroundStatus,
         runId,
-        resultRunId: child.backgroundResultRunId,
+        afterEntryId: child.backgroundAfterEntryId,
         stop: canStop(row) ? stop : undefined,
       });
       child = row;

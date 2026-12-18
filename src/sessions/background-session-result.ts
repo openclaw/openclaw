@@ -33,60 +33,6 @@ export type BackgroundSessionResultProvenance =
   | { kind: typeof SUBAGENT_COMPLETION_RESULT_KIND }
   | { kind: "session"; sessionKey: string };
 
-export async function prepareBackgroundResultMessage(
-  scope: { agentId: string; sessionKey: string; sessionId: string; storePath: string },
-  params: {
-    text: string;
-    idempotencyKey: string;
-    prepareDisplayContent?: () => Promise<readonly Record<string, unknown>[] | undefined>;
-    displayOnly?: boolean;
-    provenance?: BackgroundSessionResultProvenance;
-    stopReason?: "stop" | "aborted";
-  },
-) {
-  const { storePath, sessionKey, sessionId, agentId } = scope;
-  const { text, idempotencyKey } = params;
-  const prior = await findTranscriptEvent(
-    scope,
-    { kind: "idempotency", key: idempotencyKey },
-    undefined,
-    "background-result",
-  );
-  const priorMessage = prior && readTranscriptEventMessage(prior.event);
-  const priorId = prior && readTranscriptEventId(prior.event);
-  if (prior && (!priorMessage || !priorId)) {
-    return { ok: false as const, reason: "background result transcript identity is unavailable" };
-  }
-  const displayContent = priorMessage
-    ? undefined
-    : (await params.prepareDisplayContent?.())?.map((block) => Object.assign({}, block));
-  const timestamp = Date.now();
-  const message = {
-    api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
-    provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
-    model: AUTOMATION_RESULT_MODEL,
-    usage: makeZeroUsageSnapshot(),
-    timestamp,
-    idempotencyKey,
-    ...(priorMessage ??
-      (params.displayOnly
-        ? { excludeFromContext: true }
-        : isSessionControllerWorkActive(storePath, [sessionKey, sessionId], agentId)
-          ? { excludeFromContext: true, openclawModelPlacement: "pending" as const }
-          : {})),
-    role: "assistant",
-    content: [{ type: "text", text }],
-    stopReason: params.stopReason ?? "stop",
-    ...(displayContent ? { [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent } : {}),
-    ...(params.provenance ? { openclawAutomation: params.provenance } : {}),
-  } satisfies SessionTranscriptAssistantMessage & {
-    idempotencyKey: string;
-    openclawAutomation?: BackgroundSessionResultProvenance;
-    openclawModelPlacement?: "pending";
-  };
-  return { ok: true as const, message, priorId, timestamp };
-}
-
 export async function commitBackgroundResultToSession(params: {
   agentId: string;
   sessionKey: string;
@@ -157,15 +103,42 @@ export async function commitBackgroundResultToSession(params: {
             sessionId,
             storePath,
           };
-          const prepared = await prepareBackgroundResultMessage(scope, {
-            ...params,
-            text,
-            idempotencyKey,
-          });
-          if (!prepared.ok) {
-            return prepared;
+          const prior = await findTranscriptEvent(
+            scope,
+            { kind: "idempotency", key: idempotencyKey },
+            undefined,
+            "background-result",
+          );
+          const priorMessage = prior && readTranscriptEventMessage(prior.event);
+          const priorId = prior && readTranscriptEventId(prior.event);
+          if (prior && (!priorMessage || !priorId)) {
+            return { ok: false, reason: "background result transcript identity is unavailable" };
           }
-          const { message, priorId, timestamp } = prepared;
+          const displayContent = priorMessage
+            ? undefined
+            : (await params.prepareDisplayContent?.())?.map((block) => Object.assign({}, block));
+          const message = {
+            role: "assistant",
+            content: [{ type: "text", text }],
+            ...(displayContent ? { [ASSISTANT_DISPLAY_CONTENT_FIELD]: displayContent } : {}),
+            api: OPENCLAW_TRANSCRIPT_ARTIFACT_API,
+            provider: OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER,
+            model: AUTOMATION_RESULT_MODEL,
+            usage: makeZeroUsageSnapshot(),
+            stopReason: "stop",
+            timestamp: Date.now(),
+            idempotencyKey,
+            ...(params.displayOnly
+              ? { excludeFromContext: true }
+              : isSessionControllerWorkActive(storePath, [sessionKey, sessionId], params.agentId)
+                ? { excludeFromContext: true, openclawModelPlacement: "pending" as const }
+                : {}),
+            ...(params.provenance ? { openclawAutomation: params.provenance } : {}),
+          } satisfies SessionTranscriptAssistantMessage & {
+            idempotencyKey: string;
+            openclawAutomation?: BackgroundSessionResultProvenance;
+            openclawModelPlacement?: "pending";
+          };
           owner.assertCurrent();
           params.assertCurrent?.();
           const committed = await persistSessionTranscriptTurn(scope, {
@@ -179,7 +152,13 @@ export async function commitBackgroundResultToSession(params: {
             },
             messages: [
               {
-                message,
+                message: priorMessage
+                  ? {
+                      ...priorMessage,
+                      content: message.content,
+                      ...(params.provenance ? { openclawAutomation: params.provenance } : {}),
+                    }
+                  : message,
                 idempotencyLookup: "scan",
                 ...(priorId
                   ? {
@@ -195,8 +174,8 @@ export async function commitBackgroundResultToSession(params: {
             ],
             touchSessionEntry: true,
             sessionLifecyclePatch: {
-              lastInteractionAt: timestamp,
-              lastActivityAt: timestamp,
+              lastInteractionAt: message.timestamp,
+              lastActivityAt: message.timestamp,
             },
             updateMode: "inline",
             publishWhen: params.prepareDisplayContent ? "always" : undefined,

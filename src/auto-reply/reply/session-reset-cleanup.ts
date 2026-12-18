@@ -1,5 +1,6 @@
 import { clearPreparedEmbeddedAgentSettings } from "../../agents/agent-project-settings.js";
 import { stopSessionExecProcesses } from "../../agents/bash-process-control.js";
+import { clearFinishedSessionsForScopes } from "../../agents/bash-process-registry.js";
 import { clearPromptCacheObservations } from "../../agents/embedded-agent-runner/prompt-cache-observability.js";
 import { clearEmbeddedSessionPromptStates } from "../../agents/embedded-agent-runner/session-prompt-state.js";
 import { killSessionSubagentRuns } from "../../agents/subagents/registry/subagent-control-kill.js";
@@ -170,6 +171,8 @@ export function clearCommittedSessionResetRuntimeState(params: {
     return;
   }
   try {
+    params.signal?.throwIfAborted();
+    clearFinishedSessionsForScopes([params.sessionKey], params.agentId);
     clearSessionResetRuntimeState([params.sessionKey, params.previousSessionEntry.sessionId], {
       cause: "reset",
       activeReplySessionId: params.previousSessionEntry.sessionId,

@@ -31,7 +31,6 @@ const enChatToolLabels = {
       taskTimedOut: "Timed out",
       taskInterrupted: "Interrupted",
       taskUnknown: "Status unavailable",
-      workflowResultUnavailable: "Couldn’t confirm the task result here. Check the original chat.",
 
       subagentResultDeliveryFailed: "Couldn’t deliver subagent result",
       subagentResultsDeliveryFailed: "Couldn’t deliver subagent results",

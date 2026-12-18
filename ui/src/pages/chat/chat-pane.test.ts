@@ -228,10 +228,6 @@ describe("chat pane header state", () => {
     expect(fork).not.toHaveBeenCalled();
     move()?.run();
     expect(fork).toHaveBeenCalledWith(undefined, "replacement");
-    state.sessionsResult = sessionsResult([{ ...row, workflowResultUnavailable: true }]);
-    expect(getPaneTestRuntime(pane).render().sessionChat!.error).toContain(
-      "Check the original chat",
-    );
     for (const backgroundRunId of ["replacement", "another"]) {
       state.sessionsResult = sessionsResult([{ ...row, movedRunId: "previous", backgroundRunId }]);
       expect(move()).toBeUndefined();

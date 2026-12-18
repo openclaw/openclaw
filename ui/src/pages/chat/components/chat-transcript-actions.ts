@@ -139,7 +139,6 @@ export function createTranscriptMessageOptions(
     widgetLayout: props.widgetLayout,
     displayFacts: actions.displayFacts,
     runActive: props.runActive,
-    backgroundAction: actions.backgroundAction,
     asyncQuestions: props.asyncQuestions,
     onOpenWorkspaceFile: actions.onOpenWorkspaceFile,
     onFindWorkspaceFile: actions.onFindWorkspaceFile,

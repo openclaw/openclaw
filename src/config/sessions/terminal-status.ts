@@ -21,8 +21,12 @@ export function recoverTerminalSessionEntryForVisibleTurn(entry: SessionEntry): 
   };
 }
 
+export function matchesLiveRunId(registered: string, requested: string): boolean {
+  return registered === requested;
+}
+
 export function matchesPersistedClientRunId(stored: string, wire: string): boolean {
-  return stored === wire || stored === wire.trim();
+  return matchesLiveRunId(stored, wire) || stored === wire.trim();
 }
 
 export function samePersistedSessionRun(

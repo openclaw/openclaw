@@ -254,7 +254,6 @@ export function projectChatTranscript(
     getExplicitToolExpansion(expandedToolCards, key) ??
     Boolean(readerExpandedWork?.has(key) || expandedToolCards.get(key));
   const {
-    beforeBackgroundResult,
     messageRowKeysById,
     transcriptMessageKeys,
     loadedReplySources,
@@ -551,7 +550,7 @@ export function projectChatTranscript(
     });
   if (!searchFiltering && props.backgroundWorkflows?.length) {
     for (const [index, task] of props.backgroundWorkflows.entries()) {
-      const key = `background:${task.sessionId}:${task.status}`;
+      const key = `background:${task.sessionId}`;
       const running = Boolean(task.runId);
       const completed = task.status === "done";
       const label = running
@@ -571,7 +570,7 @@ export function projectChatTranscript(
                 : t("chat.toolCards.taskInterrupted");
       const description =
         task.request || t("chat.toolCards.backgroundTask", { number: String(index + 1) });
-      const after = task.resultRunId ? beforeBackgroundResult?.get(task.resultRunId) : undefined;
+      const after = task.afterEntryId ? (messageRowKeysById.get(task.afterEntryId) ?? null) : null;
       appendContent(
         key,
         {

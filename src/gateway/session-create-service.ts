@@ -412,6 +412,7 @@ async function createGatewaySessionInScope(
   }
 
   let createdContext: CreatedGatewaySession | undefined;
+  let backgroundAfterEntryId: string | undefined;
   let atomicTarget:
     | { session: CreatedGatewaySession; expectedEntry: InternalSessionEntry }
     | undefined;
@@ -984,6 +985,15 @@ async function createGatewaySessionInScope(
           withCommit: preparedLifecycle?.withCommit,
           creationOperation,
         });
+        if (forkResult.ok && params.movedRunId) {
+          const { readTranscriptEventMessage, readTranscriptEventId } =
+            await import("../config/sessions/session-accessor.sqlite-read.js");
+          const { projectSessionDisplayMessage } = await import("./session-display-projection.js");
+          const lastVisible = forkResult.transcriptEvents.findLast(
+            (event) => projectSessionDisplayMessage(readTranscriptEventMessage(event)) !== null,
+          );
+          backgroundAfterEntryId = readTranscriptEventId(lastVisible);
+        }
         return forkResult.ok ? { ...patched, ...forkResult } : forkResult;
       },
       {
@@ -1065,6 +1075,7 @@ async function createGatewaySessionInScope(
       entry: projectPublicSessionEntry(created.entry),
       storePath: target.storePath,
       isNew: createdNewEntry,
+      ...(backgroundAfterEntryId ? { backgroundAfterEntryId } : {}),
     };
     if (!createdNewEntry && (params.agentRuntime !== undefined || params.model !== undefined)) {
       refreshSessionPatchQueuedSelection({

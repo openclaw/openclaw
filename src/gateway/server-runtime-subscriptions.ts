@@ -658,11 +658,6 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
           }
           const handler = await getTranscriptUpdateHandler();
           return (event) => {
-            void sessionLifecyclePersistence
-              .observeTranscript(event, params.getSessionRowProjection?.())
-              ?.catch(() => {
-                params.log.warn("The task result remains in the original conversation.");
-              });
             const task = handler(event);
             let publication = transcriptPublications.get(task);
             if (!publication) {

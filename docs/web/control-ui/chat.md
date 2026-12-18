@@ -199,10 +199,10 @@ To ask another question while OpenClaw works, choose **Run in background** next 
 The whole request continues, including later steps. For example, if you asked OpenClaw to run tests and fix failures, it still works through the fixes. Your unsent draft stays with you. A direct shell command runs on its own once it releases the chat. Select **View output** to inspect it.
 
 - Select **View progress** to see the original work, **Review** to open an approval, or **Stop** beside one task to cancel it. Stopping cannot undo completed changes.
-- Choose **View result** or **View details** in the conversation to return to a finished or stopped task. **Back to chat** takes you back.
+- The task stays where you moved it in the conversation. Choose **View result** to read its answer or **View details** to see why it stopped. **Back to chat** returns you to your other messages.
 - If the chat only offers **Open new chat**, the task finishes in the original chat.
 
-Moving an assistant request requires permission to fork the chat. OpenClaw continues from the last completed reply in a copy and saves the finished text reply there. Anyone who can read that copy can read its saved replies, including public link readers if you publish it. Progress and linked results still require access to their original chat. A restart can interrupt delivery.
+Moving an assistant request requires permission to fork the chat. Your conversation continues from the last completed reply. The original request and its answer stay together behind the task link. Opening it requires access to the original chat. A restart can interrupt a running task.
 
 ### Subagents and handoffs
 

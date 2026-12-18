@@ -5,6 +5,7 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ExecApprovalRequest } from "../../app/exec-approval.ts";
 import type { SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { nativeMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import {
   createTestTranscript,
@@ -41,17 +42,17 @@ function expectFooterContext(container: Element, surface: Element) {
   expect(surface.compareDocumentPosition(input)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
 }
 
-async function sizeTranscript(transcript: ReturnType<typeof createTestTranscript>) {
+async function sizeTranscript(transcript: ReturnType<typeof createTestTranscript>, height = 600) {
   const viewport = await waitForSolid(() =>
     expectDefined(transcript.scrollElement, "transcript viewport"),
   );
-  Object.defineProperty(viewport, "clientHeight", { configurable: true, value: 600 });
+  Object.defineProperty(viewport, "clientHeight", { configurable: true, value: height });
   for (const observer of resizeObservers) {
-    observer.emitTarget(viewport, 800, 600);
+    observer.emitTarget(viewport, 800, height);
   }
 }
 
-it("keeps approvals first and opens the selected result after another task finishes", async () => {
+it("prioritizes approvals while keeping results in move order between chat exchanges", async () => {
   const onOpenSessionLink = vi.fn();
   const task = (site: string) => ({
     agentId: "main",
@@ -61,40 +62,60 @@ it("keeps approvals first and opens the selected result after another task finis
     runId: site,
     status: "running" as const,
   });
-  const completed = { ...task("North"), status: "done" as const, runId: undefined };
-  const harbor = { ...task("Harbor"), status: "approval" as const };
+  const east = task("East");
+  const north = { ...task("North"), afterEntryId: "answer" };
+  const south = { ...task("South"), afterEntryId: "answer" };
+  const harbor = { ...task("Harbor"), status: "approval" as const, afterEntryId: "answer" };
   const transcript = createTestTranscript();
-  const container = renderChatView({
+  const props = {
     transcript,
     sessionKey: "agent:main:dashboard:latest",
-    messages: [{ role: "user", content: "Previous discussion", timestamp: 1500 }],
-    backgroundWorkflows: [completed, task("East"), task("South"), harbor],
+    messages: [
+      nativeMessage("user", "How many boxes?", 1000, { id: "question", runId: "first" }),
+      nativeMessage("assistant", "Six boxes.", 2000, { id: "answer", runId: "first" }),
+      nativeMessage("user", "Six times seven?", 3000, { id: "later", runId: "second" }),
+      nativeMessage(
+        "assistant",
+        "1440",
+        3500,
+        { id: "copied", idempotencyKey: "workflow-result:North" },
+        { provider: "openclaw", model: "automation-result" },
+      ),
+      nativeMessage("assistant", "Forty-two.", 4000, { id: "reply", runId: "second" }),
+    ],
     onOpenSessionLink,
-  });
-  await sizeTranscript(transcript);
+  };
+  const container = renderChatView({ ...props, backgroundWorkflows: [east, north, south, harbor] });
+  await sizeTranscript(transcript, 1000);
   const rows = () => container.querySelectorAll(".chat-background-task");
+  const history = () => container.querySelector(".chat-thread")?.textContent;
+  await waitForSolid(() =>
+    expect(history()).toMatch(
+      /Check East.*How many boxes.*Six boxes.*Check North.*Check South.*Six times seven.*Forty-two/s,
+    ),
+  );
   await waitForSolid(() => expect(rows()).toHaveLength(2));
+  expect(history()).not.toContain("1440");
   expect(rows()[0]?.textContent).toContain("Needs approval");
   rows()[0]?.querySelector("button")?.click();
   expect(onOpenSessionLink).toHaveBeenCalledWith({
     sessionKey: harbor.sessionKey,
     agentId: "main",
   });
+  const completed = { ...north, status: "done" as const, runId: undefined };
+  renderChatInto(container, { ...props, backgroundWorkflows: [east, completed, south, harbor] });
+  await waitForSolid(() =>
+    expect(history()).toMatch(
+      /Six boxes.*Check North.*View result.*Check South.*Six times seven.*Forty-two/s,
+    ),
+  );
   container
     .querySelector<HTMLButtonElement>(".chat-background-tasks [aria-expanded=false]")
     ?.click();
   await waitForSolid(() => expect(rows()).toHaveLength(3));
-  const result = await waitForSolid(() =>
-    expectDefined(
-      container.querySelector<HTMLButtonElement>(".chat-notice__task-link"),
-      "result link",
-    ),
-  );
-  expect(result.textContent).toContain("View result");
-  await waitForSolid(() =>
-    expect(container.querySelector(".chat-thread")?.textContent).toMatch(
-      /Previous discussion.*View result/s,
-    ),
+  const result = expectDefined(
+    container.querySelector<HTMLButtonElement>(".chat-notice__task-link"),
+    "result link",
   );
   result.click();
   expect(onOpenSessionLink).toHaveBeenLastCalledWith({

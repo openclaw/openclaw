@@ -1,5 +1,4 @@
 import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/normalization-core/string-coerce";
-import { normalizeAgentRunTerminalReplySnapshot } from "../agents/agent-run-terminal-reply.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -17,7 +16,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { getAgentRunContext, isCronOwnedRestartRun } from "../infra/agent-run-registry.js";
 import { measureDiagnosticsTimelineSpan } from "../infra/diagnostics-timeline.js";
-import { logWarn } from "../logger.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { readAgentRunProviderReview } from "../sessions/provider-review-terminal.js";
 import { readReplyOperationAcceptedUserReply } from "../sessions/reply-operation-accepted-reply.js";
@@ -27,6 +25,7 @@ import {
 } from "../sessions/session-agent-work-admission.js";
 import { findSessionControllerOperationByRunId } from "../sessions/session-controller.queries.js";
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
+import { emitSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
@@ -280,34 +279,13 @@ async function persistPreparedGatewaySessionLifecycleEvent(
     write,
     trace,
   );
-  const route = effects?.workflowDestination;
-  if (persisted && route) {
-    const reply = normalizeAgentRunTerminalReplySnapshot(params.event.data?.terminalReply);
-    const result =
-      persisted.status === "killed" && params.event.data?.stopReason !== "restart"
-        ? { interrupted: "A background task was stopped." }
-        : persisted.status === "done" && reply?.disposition === "visible" && !reply.truncated
-          ? reply.text
-          : persisted.status === "failed" || persisted.status === "timeout"
-            ? {
-                notice: "The background task couldn’t finish. Check the original chat for details.",
-              }
-            : undefined;
-    if (result || route.delivery === "waiting" || typeof route.delivery === "object") {
-      try {
-        const { deliverWorkflowResult } = await import("./session-background-turn.js");
-        await deliverWorkflowResult(
-          route,
-          sessionEntry.agentId,
-          sessionEntry.storePath,
-          result,
-          sessionEntry.canonicalKey,
-          params.assertCommitAllowed,
-        );
-      } catch {
-        logWarn("The task result remains in the original conversation.");
-      }
-    }
+  if (persisted && effects?.backgroundChatKey) {
+    emitSessionLifecycleEvent({
+      sessionKey: effects.backgroundChatKey,
+      agentId: sessionEntry.agentId,
+      reason: "updated",
+      scope: "runtime",
+    });
   }
   const { failedRun } = effects ?? {};
   if (persisted && failedRun && params.recordFailureNotice !== false) {

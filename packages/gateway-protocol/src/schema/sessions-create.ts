@@ -80,7 +80,7 @@ export const SessionsCreateParamsSchema = closedObject({
     Type.String({
       minLength: 1,
       description:
-        "Keep this request running in the parent and send its result to this fork. Requires forkFrom=last-completed.",
+        "Keep this request and its answer in the parent and link to it from this fork. Requires forkFrom=last-completed.",
     }),
   ),
   emitCommandHooks: Type.Optional(Type.Boolean()),
