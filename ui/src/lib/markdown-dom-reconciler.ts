@@ -200,6 +200,64 @@ function parseCanonical(
   return children(template.content);
 }
 
+function parseFragment(fragment: Fragment, prefix: string, selector: string | undefined) {
+  const { html, incremental, parsedHtml } = fragment;
+  const patch = typeof html === "string" ? undefined : html.rows;
+  if (
+    patch &&
+    incremental &&
+    !prefix &&
+    !fragment.prefix &&
+    parsedHtml &&
+    markdownContentHtml(parsedHtml) === patch.base
+  ) {
+    const tail = parseCanonical(patch.tail, "", true, selector);
+    const { marker, retained } = patch;
+    let joined = false;
+    function extend(nodes: CanonicalNode[], previous: CanonicalNode[]) {
+      for (const [i, node] of nodes.entries()) {
+        const prior = previous[i];
+        if (!prior || prior.tag !== node.tag || !node.tag) {
+          continue;
+        }
+        if (
+          (node.tag === "tbody" || node.tag === "ul") &&
+          node.canonical.startsWith("1:" + marker)
+        ) {
+          const cut = prior.children.length - 2;
+          const item = node.tag === "ul" ? "li" : "tr";
+          if (
+            cut < 1 ||
+            prior.children[cut]?.tag !== item ||
+            node.children[1]?.tag !== item ||
+            node.children[0]?.text !== "\n"
+          ) {
+            return;
+          }
+          const children = prior.children.slice(0, cut);
+          for (const child of node.children.slice(1)) {
+            child.key = children.length;
+            children.push(child);
+          }
+          node.children = children;
+          joined = true;
+        } else {
+          extend(node.children, prior.children);
+        }
+        if (joined) {
+          node.canonical = node.canonical.replace(marker, () => marker + retained);
+          return;
+        }
+      }
+    }
+    extend(tail, fragment.canonical);
+    if (joined) {
+      return tail;
+    }
+  }
+  return parseCanonical(html, prefix, incremental, selector);
+}
+
 function releaseSessionTitles(node: {
   children: RenderedNode[];
   releaseSessionTitles?: () => void;
@@ -485,10 +543,9 @@ export class MarkdownDomReconciler {
     const prefix = media?.prefix ?? "";
     for (const fragment of this.#fragments) {
       if (fragment.prefix !== prefix || fragment.parsedHtml !== fragment.html) {
-        fragment.canonical = parseCanonical(
-          fragment.html,
+        fragment.canonical = parseFragment(
+          fragment,
           prefix,
-          fragment.incremental,
           this.#registerSessionTitle ? this.#sessionTitleSelector : undefined,
         );
         fragment.prefix = prefix;
