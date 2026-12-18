@@ -22,6 +22,23 @@ function setup() {
   return { open, current, receive, tool };
 }
 describe("automatic Crabbox panel", () => {
+  it("keeps tool status and dismissal isolated across a reset of the same conversation", () => {
+    const { current, open, tool } = setup();
+    let sessionId = "first";
+    const notify = vi.fn();
+    const receive = watchCrabboxCalls(() => ({ ...current, sessionId }), open, notify);
+    const message = tool("crabbox");
+    receive(message);
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "first" }));
+    sessionId = "second";
+    receive({ ...message, data: { ...message.data, phase: "result" } });
+    expect(notify).toHaveBeenCalledTimes(1);
+    receive({ ...message, sessionId: "first" });
+    expect(notify).toHaveBeenCalledTimes(1);
+    receive(message);
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: "second" }));
+    expect(open).toHaveBeenCalledTimes(2);
+  });
   it("opens once per active run and respects manual dismissal during later tool calls", () => {
     const { current, receive, open, tool } = setup();
     current.placement = { providerId: "crabbox", state: "active" };

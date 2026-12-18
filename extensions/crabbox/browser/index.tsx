@@ -132,6 +132,9 @@ function Console(props: {
   }
   async function load(next = currentTab, quiet = false) {
     const id = ++generation;
+    if (next !== currentTab) {
+      setView((previous) => ({ ...previous, rows: [] }));
+    }
     currentTab = next;
     setTab(next);
     setError("");
@@ -329,7 +332,10 @@ function Console(props: {
   const output = () => result();
   const status = () => {
     const value = props.activity?.current();
-    return value && value.sessionKey === target.sessionKey && value.agentId === target.agentId
+    return value &&
+      value.sessionKey === target.sessionKey &&
+      value.sessionId === props.sessionId &&
+      value.agentId === target.agentId
       ? value
       : undefined;
   };

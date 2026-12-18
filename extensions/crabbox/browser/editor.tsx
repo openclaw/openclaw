@@ -81,6 +81,9 @@ function fieldsOf(route: Route) {
 function collect(form: HTMLFormElement, route: Route, choices: Choice[]) {
   const input: Params = { action: route.action };
   const data = new FormData(form);
+  if (data.has("background")) {
+    input.background = true;
+  }
   for (const { key, field } of choices) {
     if (field.type === "boolean") {
       const checked = data.has(key);
@@ -175,11 +178,7 @@ function Command(props: { ui: Control; route: Route; seed: Params; pending: bool
       if (!preview && props.ui.mode === "observe" && plan.access !== "read") {
         throw new Error("The console is read-only. Preview the command instead.");
       }
-      await props.ui.run({
-        ...request,
-        preview,
-        ...(!preview && new FormData(form).has("background") ? { background: true } : {}),
-      });
+      await props.ui.run({ ...request, preview });
     } catch (e) {
       setFailure(errorText(e));
     }

@@ -10,8 +10,12 @@ type View = Target & {
   sessionId?: string;
   placement: unknown;
 };
-export type ToolActivity = Target & { name: string; state: "running" | "finished" | "failed" };
-type Activity = ToolActivity & { call: string; run: string; sessionId?: string };
+export type ToolActivity = Target & {
+  sessionId?: string;
+  name: string;
+  state: "running" | "finished" | "failed";
+};
+type Activity = ToolActivity & { call: string; run: string };
 function active(value: unknown) {
   return record(value) && value.providerId === "crabbox" && value.state === "active";
 }
@@ -35,8 +39,8 @@ export function watchCrabboxCalls(
     }
   }
   function show(item: Activity) {
-    const { sessionKey, agentId, name, state, run } = item;
-    notify?.({ sessionKey, agentId, name, state });
+    const { sessionKey, sessionId, agentId, name, state, run } = item;
+    notify?.({ sessionKey, sessionId, agentId, name, state });
     if (!handled.has(run)) {
       remember(run);
       open({ sessionKey, agentId });
@@ -72,7 +76,7 @@ export function watchCrabboxCalls(
     ) {
       return;
     }
-    const run = JSON.stringify([sessionKey, runId]);
+    const run = JSON.stringify([sessionKey, sessionId, runId]);
     if (data.phase !== "start") {
       if (latest?.run === run && latest.call === call) {
         latest.state = data.isError === true ? "failed" : "finished";
