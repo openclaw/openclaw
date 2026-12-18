@@ -19,6 +19,11 @@ import {
   seedMcpOAuthStoreForTest,
   withMcpOAuthProviderForTest,
 } from "./mcp-oauth.test-support.js";
+import {
+  createMcpStartupBackoff,
+  recordMcpInitializeRetryDeadline,
+  resetMcpStartupBackoff,
+} from "./mcp-startup-backoff.js";
 import * as mcpTransport from "./mcp-transport.js";
 import { acquireNativeMcpServer } from "./native-mcp-runtime.js";
 
@@ -42,6 +47,8 @@ let initializes = 0;
 let remoteToolName = "probe";
 let reachable = false;
 let invalidListing = false;
+let initializeLimit: string | undefined;
+let initializeLimitAt = 3;
 let listRateLimit: string | null | undefined;
 let listRequests = 0;
 let listToolsGate: Promise<void> | undefined;
@@ -56,6 +63,8 @@ beforeEach(() => {
   remoteToolName = "probe";
   reachable = false;
   invalidListing = false;
+  initializeLimit = undefined;
+  initializeLimitAt = 3;
   listRateLimit = undefined;
   listRequests = 0;
   listToolsGate = undefined;
@@ -77,6 +86,12 @@ beforeEach(() => {
       };
       if (message.method === "initialize") {
         initializes += 1;
+        if (initializeLimit && serverName === "remote") {
+          return new Response("private upstream response", {
+            status: 429,
+            headers: { "retry-after": initializes < initializeLimitAt ? "0" : initializeLimit },
+          });
+        }
         if (!reachable && serverName === "remote") {
           return new Promise<Response>((_resolve, reject) => {
             init.signal?.addEventListener(
@@ -351,6 +366,95 @@ async function discover(runtime: SessionMcpRuntime) {
   }
   return { catalog: await pending, waitedMs: Date.now() - started };
 }
+
+it("keeps an active handshake deadline when other servers recover at the cache limit", async () => {
+  const startup = (server: string) =>
+    createMcpStartupBackoff({
+      identity: ["/workspace", undefined, undefined, server, "config"],
+      signal: new AbortController().signal,
+      runScoped: true,
+      recoveryRetryMs: 5_000,
+    });
+  try {
+    const limited = startup("limited");
+    const deadline = performance.now() + 120_000;
+    await expect(
+      limited.connect(async () => {
+        recordMcpInitializeRetryDeadline(deadline);
+        throw new Error("rate limited");
+      }),
+    ).rejects.toMatchObject({ retryAfterMs: deadline });
+    limited.dispose();
+    expect(startup("limited").get()?.retryAfterMs).toBe(deadline);
+    for (let i = 0; i < 1_024; i++) {
+      await startup(`recovered-${i}`).connect(async () => {
+        recordMcpInitializeRetryDeadline(performance.now() + 1);
+        vi.advanceTimersByTime(1);
+      });
+    }
+    expect(startup("limited").get()?.retryAfterMs).toBe(deadline);
+  } finally {
+    resetMcpStartupBackoff();
+  }
+});
+
+it("keeps the server deadline when connection timeout interrupts an initialize retry", async () => {
+  reachable = true;
+  initializeLimit = "120";
+  initializeLimitAt = 2;
+  const first = makeRuntime();
+  const pending = first.getCatalog();
+  await vi.dynamicImportSettled();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect((await pending).diagnostics?.[0]?.message).toContain("HTTP 429");
+  expect(initializes).toBe(2);
+  await first.dispose();
+
+  initializeLimit = undefined;
+  await vi.advanceTimersByTimeAsync(89_999);
+  const next = makeRuntime();
+  expect(toolNames(await next.getCatalog())).toEqual([]);
+  expect(initializes).toBe(2);
+  await vi.advanceTimersByTimeAsync(1);
+  await discover(next);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(toolNames(await next.getCatalog())).toEqual(["probe"]);
+  expect(initializes).toBe(3);
+});
+
+it.each(["embedded", "native"] as const)(
+  "honors a final initialize Retry-After after disposing a %s session",
+  async (mode) => {
+    reachable = true;
+    initializeLimit = "120";
+    const first = makeRuntime();
+    if (mode === "native") {
+      await expect(
+        acquireNativeMcpServer(first, "remote", {
+          capabilityContext: {},
+          capabilities: {},
+          roots: { roots: [] },
+          assertCurrent() {},
+        }),
+      ).rejects.toThrow();
+    }
+    expect((await first.getCatalog()).diagnostics?.[0]?.message).toContain("HTTP 429");
+    expect(initializes).toBe(3);
+    expect(listRequests).toBe(0);
+    await first.dispose();
+    initializeLimit = undefined;
+    const next = makeRuntime();
+    await vi.advanceTimersByTimeAsync(119_999);
+    expect(toolNames(await next.getCatalog())).toEqual([]);
+    expect(initializes).toBe(3);
+    await vi.advanceTimersByTimeAsync(1);
+    await discover(next);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(toolNames(await next.getCatalog())).toEqual(["probe"]);
+    expect(initializes).toBe(4);
+    expect(listRequests).toBe(1);
+  },
+);
 
 it.each([
   ...(["embedded", "native"] as const).flatMap((mode) =>
