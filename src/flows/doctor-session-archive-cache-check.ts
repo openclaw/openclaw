@@ -8,14 +8,12 @@ import { resolveExistingPreferredOpenClawTmpDir } from "../infra/tmp-openclaw-di
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
 const CHECK_ID = "core/doctor/session-archive-read-cache";
-// Include interrupted writes from the retired materializer, but no other names.
 const CACHE_FILE =
   /^[a-f0-9]{32}-\d+-\d+\.jsonl(?:\.\d+\.[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.tmp)?$/;
 
 function isPathInsideDir(targetPath: string, parentDir: string): boolean {
   try {
     const parent = fs.statSync(fs.realpathSync(parentDir), { bigint: true });
-    // Directory identity also handles case-insensitive filesystems that preserve spelling.
     for (let current = fs.realpathSync(targetPath); ; current = path.dirname(current)) {
       if (sameFsObject(fs.statSync(current, { bigint: true }), parent)) {
         return true;
@@ -40,8 +38,6 @@ function inspectCache(env: NodeJS.ProcessEnv = process.env) {
   }
   const directory = path.join(tmp, "session-archive-read-cache");
   const stateDir = isScopedStateRun(env) ? resolveStateDir(env) : undefined;
-  // Scoped runs (OPENCLAW_STATE_DIR or named OPENCLAW_PROFILE) must not inspect or delete
-  // files under the shared host temp root that may belong to another installation.
   if (stateDir && !isPathInsideDir(directory, stateDir)) {
     return undefined;
   }

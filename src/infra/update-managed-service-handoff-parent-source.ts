@@ -1,4 +1,3 @@
-// Embedded parent-lifetime checks for the sealed handoff helper.
 export const MANAGED_HANDOFF_PARENT_SOURCE = String.raw`
 function parentIdentityState() {
   return leaseStore.inspectProcessIdentity({ pid: params.parentPid, startIdentity: params.parentStartIdentity }, params.parentPid === process.ppid && !process.stdin.destroyed && !process.stdin.readableEnded);

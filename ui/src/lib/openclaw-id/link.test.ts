@@ -27,7 +27,6 @@ describe("Make reachable ceremony", () => {
     const kit = await ceremony.createKit();
     expect(kit.text).toMatch(/^OCK1-/);
     expect(kit.rootFingerprint).toMatch(/^[0-9A-Z]{5}(-[0-9A-Z]{5}){3}$/);
-    // The kit text alone recovers the same root.
     const recovered = await deriveRootSigner(await decodeKit(kit.text));
     expect(formatEd25519PublicKey(recovered.publicKey)).toBe(kit.rootPub);
 

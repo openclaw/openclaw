@@ -55,12 +55,10 @@ function hasCurrentStandingIntentsSchema(db: DatabaseSync): boolean {
     admittedSchemas.add(facts);
     return true;
   } catch {
-    // Cache observation cannot replace the schema owner's original SQL outcome.
     return false;
   }
 }
 
-/** The optional synchronous owner supplies write grants only when main-schema DDL is needed. */
 export function ensureOpenClawAgentStandingIntentsSchema(
   db: DatabaseSync,
   transact?: <T>(run: () => T) => T,
@@ -70,7 +68,6 @@ export function ensureOpenClawAgentStandingIntentsSchema(
       return;
     }
     const ensure = () => {
-      // Standalone ensures refresh admission again after acquiring the write transaction.
       if (hasCurrentStandingIntentsSchema(db)) {
         return;
       }
@@ -83,7 +80,6 @@ export function ensureOpenClawAgentStandingIntentsSchema(
           errorMessage: "OpenClaw standing-intents schema markers are missing.",
         },
       );
-      // TEMP objects must not redirect installation away from the canonical agent schema.
       // sqlite-allow-raw -- Canonical additive DDL only.
       db.exec(
         schemaSql.replaceAll(

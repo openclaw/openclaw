@@ -1,27 +1,3 @@
-/* Adapted from openclaw/carapace at 6c38d2a9b558104957d581033bce5a127632d60e.
- * MIT License, Copyright (c) 2026 openclaw.
- * Permission is hereby granted, free of charge, to any person obtaining a copy
- * of this software and associated documentation files (the "Software"), to deal
- * in the Software without restriction, including without limitation the rights
- * to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
- * copies of the Software, and to permit persons to whom the Software is
- * furnished to do so, subject to the following conditions:
- *
- * The above copyright notice and this permission notice shall be included in
- * all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
- * IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
- * FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
- * AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
- * LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
- * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
- * SOFTWARE.
- *
- * Control UI owns theme selection; Carapace owns the semantic component roles.
- * Keeping this bridge pointed at the resolved Control UI tokens makes every
- * shipped theme family, mode, and imported custom theme work without a
- * Carapace-side copy of the product theme catalog. */
 :root {
   --oc-bg-page: var(--bg);
   --oc-bg-surface: var(--card);
@@ -380,10 +356,6 @@ html[data-theme-resolved="light"] .oc-action-secondary:hover {
   white-space: nowrap;
 }
 
-/* Carapace's settings primitives assume a two-child grid row. Control UI's
- * established settings row also supports a leading artwork slot, so the
- * adapter retains that flex contract while sourcing its visual values from
- * Carapace semantic tokens. */
 .settings-page.oc-app-surface {
   background: transparent;
 }
@@ -401,7 +373,6 @@ html[data-theme-resolved="light"] .oc-action-secondary:hover {
   gap: var(--oc-space-3);
   padding: 0;
 
-  /* Center actions in a row; settings.css owns alignment when headers stack. */
   @media not all and (max-width: 640px) {
     align-items: center;
   }
@@ -540,9 +511,6 @@ html[data-theme-resolved="light"] .oc-action-secondary:hover {
   padding: 7px;
 }
 
-/* The Control UI radio carries selection as a class while Carapace's generic
- * item waits for aria-selected/is-active. Keep the shared helper's state
- * contract and apply Carapace's interactive surface at that adapter seam. */
 .settings-segmented__btn.oc-segmented-item.settings-segmented__btn--active {
   background: var(--oc-surface-interactive);
 }

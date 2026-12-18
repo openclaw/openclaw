@@ -33,8 +33,6 @@ export async function continueCapturedCatalogSession({
   attachments: ReturnType<typeof cloneChatAttachmentsForIndependentOwner>;
   draft: string;
 }): Promise<void> {
-  // The action module may finish loading after the pane changes; neither that
-  // stale capture nor a later RPC result may create a handoff for its successor.
   if (!isCurrent()) {
     return;
   }

@@ -14,7 +14,6 @@ export function observeQaLabSuiteSummary() {
         (value) => settled.resolve({ status: "fulfilled", value }),
         (reason: unknown) => settled.resolve({ status: "rejected", reason }),
       );
-      // The server awaits the same promise and publishes the verdict before the observer resumes.
       return validation;
     });
   return { spy, settled: settled.promise };

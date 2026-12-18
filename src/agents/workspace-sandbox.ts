@@ -6,6 +6,7 @@ import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.
 import { resolveUserPath } from "../utils.js";
 import {
   readAdmittedRunOperatorAuthority,
+  readPolicyPermissionCeiling,
   resolveAdmittedRunActiveAssertion,
 } from "./admitted-run-context.js";
 import { resolveSessionAgentIds } from "./agent-scope.js";
@@ -43,7 +44,6 @@ export type WorkspaceSandboxParams = Pick<
   | "workspaceDir"
 > & {
   admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
-  /** Placement execution policy never supplies Gateway-side filesystem or media roots. */
   placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
 };
 
@@ -55,7 +55,6 @@ function assertSandboxCwd(requestedCwd: string | undefined, workspaceDir: string
   }
 }
 
-/** Preserve prepared local projection roots without overriding a remote placement owner. */
 export function resolveHarnessWorkspace(
   workspaceDir: string,
   params: Pick<WorkspaceSandboxParams, "cwd" | "sessionRoot">,
@@ -86,7 +85,6 @@ export function resolveHarnessWorkspace(
   };
 }
 
-/** Retains placement custody across local workspace preparation and harness dispatch. */
 export async function preparePluginHarnessWorkspace(
   params: WorkspaceSandboxParams & { agentId: string },
 ) {
@@ -117,7 +115,6 @@ export async function preparePluginHarnessWorkspace(
   }
 }
 
-/** Resolves the shared workspace and sandbox policy used by native and plugin harnesses. */
 export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxParams) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.workspace.policy");
   const pluginExecutionAuthority = readAdmittedRunOperatorAuthority(params.admittedRunContext);
@@ -156,7 +153,6 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
       assertCurrent,
     );
     fullAccessConsentSessionId = entry?.fullAccessConsentSessionId;
-    // A separate policy key classifies the mode; the run session's own row fixes its requirement.
     if (sandboxSessionKey !== sessionKey) {
       grant = resolveSessionSandboxGrant({
         cfg: params.config,
@@ -230,8 +226,6 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
             ? (sandbox.workspaceCwd ?? sandbox.workspaceDir)
             : resolvedWorkspace;
         const requestedCwd = params.cwd ? resolveUserPath(params.cwd) : undefined;
-        // Recorded roots pin worktree/explicit-cwd boundaries; rootless sessions use
-        // the agent's canonical workspace as their permission boundary.
         const sessionPermissionRoot =
           participationCeiling?.source?.root ??
           (projectedWorkspace
@@ -240,6 +234,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         const sessionPermissionPolicy = await prepareRunSessionPermissionPolicy({
           root: sessionPermissionRoot,
           mode: params.permissionMode,
+          permissionCeiling: readPolicyPermissionCeiling(params.admittedRunContext),
           fullAccessConsentSessionId,
           pluginExecutionAuthority,
           config: params.config,
@@ -289,7 +284,6 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
     : withSandboxRuntimeStatusInWorker(
         {
           cfg: params.config,
-          // Independent policy sessions keep their own owner.
           agentId:
             params.sandboxAgentId ??
             (sandboxSessionKey === sessionKey ? sessionAgentId : undefined),

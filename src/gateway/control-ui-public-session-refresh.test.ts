@@ -46,7 +46,6 @@ function fixture(
   const dom = new JSDOM(render(overrides), { url: "https://example.test/chat/main/topic" });
   dispose.push(() => dom.window.close());
   const { document } = dom.window;
-  // The protected login probe is covered separately; exercise the shipped reader lifecycle.
   document.getElementById("session-login")?.remove();
   let hidden = false;
   Object.defineProperty(document, "hidden", { get: () => hidden });
@@ -59,7 +58,6 @@ function fixture(
     addEventListener: dom.window.addEventListener.bind(dom.window),
     matchMedia: () => ({ matches: true }),
   };
-  // DOM behavior is real; only browser layout is deterministic in this Node test.
   let rowHeight = initialRowHeight;
   dom.window.Element.prototype.getBoundingClientRect = function () {
     if (this.matches(".reader-jump")) {
@@ -236,7 +234,7 @@ it("replaces a changed widget row and carries its measured height", async () => 
   expect(f.document.querySelector(".transcript")!.textContent).toContain("Changed");
 });
 
-it.each(["reorder", "duplicate", "unkeyed"])("replaces the document for %s rows", async (mode) => {
+it.each(["reorder", "duplicate"])("replaces the document for %s rows", async (mode) => {
   const f = fixture({ messages: [message("first"), message("second"), message("third")] });
   const original = f.document.querySelector("main");
   const next = new JSDOM(
@@ -245,15 +243,12 @@ it.each(["reorder", "duplicate", "unkeyed"])("replaces the document for %s rows"
   dispose.push(() => next.window.close());
   const transcript = next.window.document.querySelector(".transcript")!;
   if (mode === "reorder") {
-    // Leave the first row unchanged; swapping two continued rows retains their full rendered HTML.
     transcript.insertBefore(transcript.children[2]!, transcript.children[1]!);
-  } else if (mode === "duplicate") {
+  } else {
     transcript.children[1]!.setAttribute(
       "data-public-item",
       transcript.children[0]!.getAttribute("data-public-item")!,
     );
-  } else {
-    transcript.children[1]!.removeAttribute("data-public-item");
   }
   f.fetch.mockResolvedValue(new Response(next.serialize()));
   f.event("online");

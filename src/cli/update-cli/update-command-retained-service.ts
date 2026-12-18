@@ -14,7 +14,6 @@ import {
 import { prepareUpdateCommandNativeGate } from "./update-command-native-gate.js";
 import { UpdateCommandRecoveryPendingError } from "./update-command-recovery-error.js";
 
-/** Real retained admission plus native-controller custody, never service health. */
 export async function withRetainedUpdateServiceAuthority<T>(
   params: {
     run: NonNullable<UpdateCommandOptions["run"]>;
@@ -24,8 +23,6 @@ export async function withRetainedUpdateServiceAuthority<T>(
   },
   operation: (assertCurrent: () => void) => Promise<T>,
 ): Promise<T> {
-  // The ordinary Windows runner has no persistent Job identity for a dead
-  // gate. Do not replace that missing custody with a reusable PID/taskkill claim.
   if (process.platform === "win32") {
     throw new UpdateCommandRecoveryPendingError(
       "Retained native recovery requires Windows Job custody.",
@@ -72,16 +69,12 @@ export async function withRetainedUpdateServiceAuthority<T>(
           input: gate.input,
           beforeInput: (pid) => {
             signal?.throwIfAborted();
-            // The parent fence is suspended. bind checks the same original A/B
-            // owners internally, then binds both child rows before opening stdin.
             bind(pid);
             nativeOptions.beforeInput?.(pid, command);
           },
           killProcessTree: true,
           requireProcessTreeExtinction: true,
         });
-        // Classify inside child custody: neither root may be released until
-        // a failed or successful native writer has settled safely.
         if (nativeResult.cleanup === "uncertain" || nativeResult.cleanup === "forced") {
           throw new CommandProcessCleanupError();
         }

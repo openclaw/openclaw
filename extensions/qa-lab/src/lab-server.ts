@@ -453,9 +453,6 @@ export async function startQaLabServer(
         if (req.method === "GET" && url.pathname === "/api/evidence") {
           const evidencePath =
             url.searchParams.get("path")?.trim() || runnerSnapshot.artifacts?.evidencePath;
-          // Build the model before sending any headers so a thrown QaEvidenceGalleryError
-          // still routes through writeQaLabServerError (writing headers first would make the
-          // error response throw ERR_HTTP_HEADERS_SENT and reset the connection).
           const evidence = evidencePath
             ? await buildQaEvidenceGalleryModel({ evidencePath, repoRoot })
             : null;
@@ -686,7 +683,6 @@ export async function startQaLabServer(
             error: null,
           };
           activeRun = (async () => {
-            // Keep generated artifacts visible when authenticated verdict validation fails.
             let artifacts: ReturnType<typeof createIdleQaRunnerSnapshot>["artifacts"] = null;
             try {
               const { runQaSuite } = await import("./suite-launch.runtime.js");
@@ -811,7 +807,6 @@ export async function startQaLabServer(
     await runnerModelCatalogPromise?.catch(() => undefined);
     await activeRun?.catch(() => undefined);
     let cleanupError: Error | undefined;
-    // Accepted runs and Gateway shutdown flush through the bus before it closes.
     try {
       await gateway?.stop();
     } catch (error) {

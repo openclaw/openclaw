@@ -16,7 +16,7 @@ scenario:
     - The agent replies through the regular Anthropic provider.
   docsRefs:
     - docs/concepts/model-providers.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/anthropic/register.runtime.ts
     - extensions/qa-lab/src/gateway-child.ts

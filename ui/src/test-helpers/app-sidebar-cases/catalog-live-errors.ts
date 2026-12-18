@@ -71,7 +71,6 @@ describe("AppSidebar session catalog request errors", () => {
       agentList([{ id: "roboclaw" }], "roboclaw"),
     );
     expect(context.agentSelection.state.selectedId).toBe("roboclaw");
-    // Establish selection from the current roster before exposing a stale snapshot.
     context.agents.state.client = {
       request: vi.fn(),
     } as unknown as GatewayBrowserClient;

@@ -87,7 +87,6 @@ export function resolveSlackChannelReadPolicy(params: {
   metadataResolved?: boolean;
   currentConversation?: boolean;
 }) {
-  // Same entries inbound uses: a resolved name key applies to its channel ID.
   const channels = resolveSlackBoundChannelEntries(
     params.account.accountId,
     params.account.config.channels,
@@ -217,7 +216,6 @@ function isSlackGroupDmTargetConfigured(
   });
 }
 
-/** Whether any policy entry is qualified by workspace, so unqualified reads need one. */
 export function hasSlackTeamScopedPolicy(account: ResolvedSlackAccount): boolean {
   return [
     ...Object.keys(account.config.channels ?? {}),

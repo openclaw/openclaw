@@ -2,13 +2,10 @@ import type {
   ChatInputReceipts,
   ChatPendingInputsPage,
   ChatPendingInputsDismissResult,
-  ChatSteerResult,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
-import { t } from "../../i18n/index.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
 import { resolveUiSelectedSessionAgentId } from "../../lib/sessions/session-key.ts";
-import { isInitialChatHistoryUnavailable, setChatError } from "./chat-history-state.ts";
 import {
   applyChatPendingInputs,
   clearChatPendingInputs,
@@ -24,7 +21,6 @@ import type {
   ChatPendingInputView,
   PendingInputRequest,
 } from "./chat-pending-inputs.types.ts";
-import { chatProviderReviewRow } from "./chat-provider-review.ts";
 import {
   readDeliveredQueuedChatSendForRun,
   removeDeliveredQueuedChatSendForRun,
@@ -50,38 +46,6 @@ export async function executePendingInputAction(
   action: ChatPendingInputAction,
 ): Promise<void> {
   const scope = { sessionKey: view.sessionKey, agentId: view.agentId };
-  if (action.kind === "steer-queued") {
-    if (chatProviderReviewRow(state)?.providerReview || isInitialChatHistoryUnavailable(state)) {
-      return;
-    }
-    const input = view.queuedInputs.find(
-      (item) => item.id === action.inputId && item.queued && item.state === "queued",
-    );
-    if (!input?.runId || view.cancelling?.has(action.inputId)) {
-      return;
-    }
-    setChatError(state, null);
-    const result = await client
-      .request<ChatSteerResult>("chat.steerNow", {
-        ...scope,
-        sessionId,
-        runId: input.runId,
-        retryQueued: true,
-      })
-      .catch(() => undefined);
-    if (!current()) {
-      return;
-    }
-    if (result?.status === "queued" && result.reason === "busy") {
-      setChatError(state, t("chat.pendingInputs.steerRefused.busy"));
-      return;
-    }
-    if (!result) {
-      setChatError(state, t("chat.pendingInputs.steerUnconfirmed"));
-    }
-    await requestPendingInputPage(state, view.before, "refresh");
-    return;
-  }
   if (action.kind === "copy") {
     const result = await client.request<{ text: string | null }>("chat.pendingInputs.own", {
       ...scope,
@@ -94,9 +58,6 @@ export async function executePendingInputAction(
   }
   if (action.kind === "steer") {
     await client.request("chat.steerNow", { ...scope, sessionId, runId: action.runId });
-    // A refused steer stays queued; the refreshed row shows why (listing and
-    // steering read the same controller state). If it changed in between, the
-    // row still offers "Send now" and the user can retry.
     if (current()) {
       await requestPendingInputPage(state, view.before, "refresh");
     }
@@ -125,7 +86,6 @@ export async function executePendingInputAction(
     "chat.pendingInputs.dismiss",
     { ...scope, sessionId, inputIds: [action.inputId] },
   );
-  // Route changes retain this connection's custody; a replacement Gateway owns its own copies.
   if (connectionIsCurrent()) {
     for (const runId of result.runIds) {
       const copy = readDeliveredQueuedChatSendForRun(state, runId, scope);
@@ -180,8 +140,6 @@ export async function fetchPendingInputPage(
       return;
     }
     const page = reconcilePendingInputPage(state, result.pendingInputs, result.inputReceipts);
-    // Navigation may still land, but a live update owns queue custody once it
-    // replaces the queued snapshot captured at request start.
     if (view.queuedInputs === queuedAtRequest) {
       view.queuedInputs = reconcileQueuedInputs(
         queuedAtRequest,
@@ -232,7 +190,5 @@ export async function restoreOwnCancelledInputs(
     if (view) {
       view.ownOnly = true;
     }
-  } catch {
-    // The history failure already owns presentation; an unavailable private queue adds no notice.
-  }
+  } catch {}
 }

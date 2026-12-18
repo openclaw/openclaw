@@ -29,7 +29,6 @@ function sessionClaimedByOtherRun(sessionId: string, runId: string): boolean {
   return runIds.length > 0 && !runIds.includes(runId);
 }
 
-/** Starts bounded observation after an effect, retaining the producer captured before it. */
 export async function waitForCapturedSessionNativeAttemptEnd(
   sessionId: string,
   timeoutMs: number | null,
@@ -66,7 +65,6 @@ export async function waitForCapturedSessionNativeAttemptEnd(
   }
 }
 
-/** Joins the exact native attempt and controller owner captured for a session run. */
 export async function waitForSessionRunEnd(
   sessionId: string,
   timeoutMs: number | null = 15_000,

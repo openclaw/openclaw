@@ -446,10 +446,10 @@ process.stdout.write(JSON.stringify(result));
                 Write-Host "[OK] Node.js $nodeVersion found" -ForegroundColor Green
                 $release = [version]([regex]::Match($nodeVersion, '\d+\.\d+\.\d+').Value)
                 if (-not $script:NodeSecurityWarningPrinted -and (
-                    ($release.Major -eq 24 -and $release -lt [version]'24.22.1') -or
-                    ($release.Major -eq 26 -and $release -lt [version]'26.12.1')
+                    ($release.Major -eq 24 -and $release -lt [version]'24.24.0') -or
+                    ($release.Major -eq 26 -and $release -lt [version]'26.15.1')
                 )) {
-                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion may trust TLS certificates signed with keys compromised in the October 2026 eMudhra incident. Upgrade to Node 24.22.1+ on the 24.x line or Node 26.12.1+. Continuing with this compatible runtime.")
+                    [Console]::Error.WriteLine("SECURITY WARNING: Node.js $nodeVersion is below the recommended security patch level and misses Node.js security fixes, including the critical JSON.parse memory corruption (CVE-2026-143945) on Node 26 before 26.15.1. Upgrade to Node 24.24.0+ on the 24.x line or Node 26.15.1+. Continuing with this compatible runtime.")
                     $script:NodeSecurityWarningPrinted = $true
                 }
                 return $true
@@ -2291,7 +2291,7 @@ function Install-OpenClawFromGit {
     if (-not (Test-Path $binDir)) {
         New-Item -ItemType Directory -Force -Path $binDir | Out-Null
     }
-    node $entryPath --version 2>$null | Out-Null
+    node $entryPath --version | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Write-Host "[!] Git replacement failed CLI verification" -ForegroundColor Red
         return $false
@@ -2589,7 +2589,7 @@ function Main {
                     Fail-Install
                     return
                 }
-                & $npmCandidate --version 2>$null | Out-Null
+                & $npmCandidate --version | Out-Null
                 if ($LASTEXITCODE -ne 0) {
                     Fail-Install
                     return

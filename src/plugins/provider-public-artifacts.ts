@@ -37,11 +37,9 @@ type ProviderPolicyRegistry = { plugins: readonly PluginManifestRecord[] };
 type ProviderPolicyMetadata = {
   manifestRegistry?: ProviderPolicyRegistry;
   loadManifestRegistry?: () => ProviderPolicyRegistry | undefined;
-  /** Direct result from this synchronous resolution; null records an observed miss. */
   directSurface?: BundledProviderPolicySurface | null;
 };
 
-/** Resolves provider policy hooks for a bundled provider or its owning plugin. */
 export function resolveBundledProviderPolicySurface(
   providerId: string,
   options: ProviderPolicyMetadata = {},
@@ -68,15 +66,12 @@ export function resolveBundledProviderPolicySurface(
   if (!ownerPlugin) {
     return null;
   }
-  // A stable plugin id can differ from its stock directory name. Use the
-  // registry-owned root basename so its pre-runtime policy stays discoverable.
   return (
     resolveDirectBundledProviderPolicySurface(ownerPlugin.id) ??
     resolveDirectBundledProviderPolicySurface(path.basename(ownerPlugin.rootDir))
   );
 }
 
-/** Resolves provider policy hooks from bundled or trusted official plugin artifacts. */
 export function resolveProviderPolicySurface(
   providerId: string,
   options: {
@@ -123,7 +118,6 @@ export function resolveProviderPolicySurface(
   );
 }
 
-/** Loads the first usable policy surface from caller-selected admitted owners. */
 function loadProviderPolicyArtifacts(owners: readonly PluginManifestRecord[]) {
   for (const owner of owners) {
     const surface = resolveProviderPolicySurfaceForOwner(owner);
@@ -135,7 +129,6 @@ function loadProviderPolicyArtifacts(owners: readonly PluginManifestRecord[]) {
   return owner ? { owner, surface: null } : null;
 }
 
-/** Prepare only the first usable admitted policy owner, preserving selection order. */
 export async function loadProviderPolicyArtifactsAsync(owners: readonly PluginManifestRecord[]) {
   return await withPluginSetupPreparation({}, async ({ assertCurrent }) => {
     for (const owner of owners) {
@@ -155,7 +148,6 @@ export async function loadProviderPolicyArtifactsAsync(owners: readonly PluginMa
   });
 }
 
-/** Source custody admits synchronous policy reads only from owners prepared in its scope. */
 export async function prepareTrustedExternalProviderPolicySurfaces(
   registry: ProviderPolicyRegistry,
 ): Promise<void> {
@@ -172,7 +164,6 @@ export async function prepareTrustedExternalProviderPolicySurfaces(
   });
 }
 
-/** Loads policy hooks from the selected bundled or host-verified official owner. */
 export function resolveProviderPolicySurfaceForOwner(
   record: PluginManifestRecord,
 ): ProviderPolicySurface | null {

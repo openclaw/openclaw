@@ -1,4 +1,3 @@
-// System prompts must reach resumed turns through argv.
 import { expect, it } from "vitest";
 import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
 import { buildCliArgs, resolveSystemPromptUsage } from "./helpers.js";

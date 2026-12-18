@@ -8,8 +8,6 @@ type StartDiagnostic = NonNullable<
 >;
 type StartFact = { lifecycleToken: symbol; diagnostic?: StartDiagnostic };
 
-// One Gateway service owns this bounded process snapshot. It is never persisted
-// or used to authorize capture, stop, or recovery of an archived session.
 let current: Map<number, StartFact> | undefined;
 
 export function beginConfiguredTranscriptStarts() {

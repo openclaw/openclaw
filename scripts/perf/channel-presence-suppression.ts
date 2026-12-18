@@ -1,13 +1,3 @@
-/**
- * Owner benchmark: suppressed ambient discovery with 40 synthetic channel plugins.
- * Run the same script in base and candidate checkouts, alternating revisions:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/channel-presence-suppression.ts \
- *   --iterations 5000 --mode timing --output .local/channel-presence-timing.json
- * Repeat with --mode allocation. Only the separate allocation pass enables the
- * inspector; its samples include objects collected by minor and major GC.
- * Discovery is prepared in memory; no operator state or plugin files are read.
- * This measures the real owner function, not whole-Gateway startup latency.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { Session } from "node:inspector/promises";

@@ -243,7 +243,6 @@ async function download(
           );
           response.once("close", () => clearTimeout(idleTimer));
           void (async () => {
-            // Native requests receive their socket before response headers.
             await Promise.resolve();
             if (behavior?.stall === "headers") {
               await waitForDownload(behavior.durationMs, signal);
@@ -358,7 +357,6 @@ async function download(
       spawn: () => {
         installations.push(Date.now());
         const child = Object.assign(new EventEmitter(), { pid: 1234 });
-        // Keep close delayed even after kill so the join must await actual settlement.
         setTimeout(
           () =>
             child.emit(

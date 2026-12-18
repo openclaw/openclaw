@@ -22,7 +22,6 @@ function ordinaryDocumentUrl(rawUrl, fileAccessAllowed) {
   );
 }
 
-/** Pure owner of the ordinary-document eligibility boundary. */
 export function tabEligibility(tab, { fileAccessAllowed = true, controlledBlank = false } = {}) {
   const urls = [tab?.url, tab?.pendingUrl].filter(
     (url) => typeof url === "string" && url.length > 0,
@@ -33,8 +32,6 @@ export function tabEligibility(tab, { fileAccessAllowed = true, controlledBlank 
   if (tab.incognito === true) {
     return { eligible: false, reason: "incognito" };
   }
-  // Chrome accepts a debugger attachment to a discarded tab but never answers
-  // its page commands, so it cannot be projected until Chrome reloads it.
   if (tab.discarded === true) {
     return { eligible: false, reason: "discarded" };
   }

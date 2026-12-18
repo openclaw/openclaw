@@ -12,8 +12,6 @@ import { isPathInsideWithRealpath } from "../security/scan-paths.js";
 import { resolveHookManifestMetadata } from "./frontmatter.js";
 import type { Hook, HookEntry, HookSource } from "./types.js";
 
-// Hook descriptors are small metadata. Bounding the pinned descriptor read also
-// covers files that grow after the boundary open validates their identity.
 const HOOK_METADATA_MAX_BYTES = 1024 * 1024;
 
 type HookDiscoveryWarning = (message: string) => void;
@@ -107,9 +105,7 @@ function loadHookFromDir(
     let baseDir = params.hookDir;
     try {
       baseDir = fs.realpathSync.native(params.hookDir);
-    } catch {
-      // keep the discovered path when realpath is unavailable
-    }
+    } catch {}
 
     return {
       hook: {
@@ -155,7 +151,6 @@ function loadHooksFromCandidate(
       );
       continue;
     }
-    // Pack entries are hook leaves, never another pack or a collection to scan.
     const hook = loadHookFromDir({ hookDir: resolvedHookDir, source, pluginId }, warn);
     if (hook) {
       hooks.push(hook);
@@ -170,8 +165,6 @@ export function loadHookEntriesFromDir(
   warn?: HookDiscoveryWarning,
 ): DiscoveredHookEntry[] {
   const { dir, source, pluginId } = params;
-  // Plugin policy selects roots even when their files disappear. Boundary checks
-  // belong to discovery, so atomic reload can retain the selected source fact.
   if (params.rootDir && !isPathInsideWithRealpath(params.rootDir, dir, { requireRealpath: true })) {
     warn?.(`Plugin hook path is missing or escapes plugin root (${pluginId}): ${dir}`);
     return [];
@@ -182,8 +175,6 @@ export function loadHookEntriesFromDir(
   const rootHooks = params.includeRoot
     ? loadHooksFromCandidate({ hookDir: dir, source, pluginId }, warn)
     : null;
-  // null means a collection. A recognized root with rejected hooks stays empty;
-  // falling back to children would execute code its manifest did not select.
   return (
     rootHooks ??
     fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -232,8 +223,6 @@ function withOpenedRootFileSync<T>(
     absolutePath: params.absolutePath,
     rootPath: params.rootPath,
     boundaryLabel: params.boundaryLabel,
-    // Operator hook dirs are commonly symlinked; fs-safe still rejects hops
-    // whose canonical target escapes the hook root.
     rejectSymlinks: false,
   });
   if (!opened.ok) {

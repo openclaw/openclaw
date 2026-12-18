@@ -16,8 +16,6 @@ type CronEventEditorDependencies = {
   notify: () => void;
 };
 
-// The editor owns discovery scope and form refresh; the source owns
-// catalog and diagnostics requests within that scope.
 export function createCronEventEditor(deps: CronEventEditorDependencies) {
   const source = createCronEventSource(() => deps.notify());
   let scopeKey = "";
@@ -82,8 +80,6 @@ export function createCronEventEditor(deps: CronEventEditorDependencies) {
       jobId: editingJob?.id,
       sourceIdentity,
       isCurrent: () =>
-        // Scope hydration can change the selected agent without replacing CronState.
-        // Recheck live editor fields before publishing, not only after the next render.
         (cron.cronForm.agentId.trim() ||
           deps.context().agentSelection.state.selectedId ||
           "main") === agentId &&

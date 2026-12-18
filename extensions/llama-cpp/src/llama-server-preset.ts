@@ -30,7 +30,6 @@ export type LlamaServerPresetOptions = {
   embeddingModelPath?: string;
   defaultEmbeddingModelPath?: string;
   mediaModels?: readonly ManagedLlamaModel[];
-  // Settings the router already passes to every model: its args and its effective environment.
   serviceSettings?: {
     args?: readonly string[];
     env?: Readonly<Record<string, string | undefined>>;
@@ -54,7 +53,6 @@ function normalizePresetName(name: string): string {
   return name.slice(0, colon + 1) + quantization.replace(/[a-z]/g, (char) => char.toUpperCase());
 }
 
-// Native INI uses CR/LF boundaries; Unicode separators stay inside comments and values.
 function readModelSections(contents: string) {
   const headers = [
     ...contents.matchAll(
@@ -74,7 +72,6 @@ function readModelSections(contents: string) {
   };
 }
 
-// Match native aliases so an old spelling cannot override an updated managed setting.
 const PRESET_KEY_ALIASES: Record<string, string> = {
   m: "model",
   LLAMA_ARG_MODEL: "model",
@@ -104,7 +101,6 @@ const PRESET_KEY_ALIASES: Record<string, string> = {
   LLAMA_ARG_KV_UNIFIED_PER_SLOT: "kv-unified-per-slot",
 };
 
-// Router CLI options override model sections in the pinned llama.cpp runtime.
 export function assertMediaPresetLimits(
   args: readonly string[],
   models: readonly { contextSize: number; imageMaxTokens: number }[],
@@ -142,19 +138,15 @@ function readSettingKeys(section: string | undefined): Set<string> {
   );
 }
 
-// Router children inherit the service env, so those keys count as configured too. A preset
-// key becomes a child CLI option, which llama.cpp applies over the inherited env value.
 function readServiceSettingKeys(service: LlamaServerPresetOptions["serviceSettings"]): Set<string> {
   const caseInsensitiveEnv = process.platform === "win32";
   const keys = [
     ...Object.entries(service?.env ?? {})
       .filter(([, value]) => value !== undefined)
-      // The env aliases are uppercase, so this matches `llama_arg_n_parallel` the way Windows does.
       .map(([key]) => (caseInsensitiveEnv ? key.toUpperCase() : key))
       .filter((key) => key.startsWith("LLAMA_ARG_")),
     ...(service?.args ?? [])
       .filter((arg) => arg.startsWith("-"))
-      // Native CLI normalizes underscores only in double-dash options.
       .map((arg) => (arg.startsWith("--") ? arg.slice(2).replaceAll("_", "-") : arg.slice(1))),
   ];
   return new Set(keys.map((key) => PRESET_KEY_ALIASES[key] ?? key));
@@ -251,7 +243,6 @@ export function hasLlamaCppDraftOverride(
 }
 
 function resolveModelSectionName(sections: Map<string, string>, id: string): string {
-  // Native presets sort raw names before resolving quantization aliases.
   return (
     [...sections.keys()]
       .filter((candidate) => normalizePresetName(candidate) === normalizePresetName(id))
@@ -356,9 +347,6 @@ export function buildLlamaServerPreset(
         sections.set(name, removeManagedDraft(section));
       }
     }
-    // batch-size/ubatch-size deliberately stay at llama.cpp's defaults. llama.cpp applies a cancel
-    // only between logical batches; on a 24-thread CPU run, 1024/512 cut cancel release from ~2.7 s
-    // to ~0.6 s but slowed 4k/8k prefill by ~10%. Tune via localService.args if needed.
     updateModelSection(
       sections,
       model.id,
@@ -398,13 +386,11 @@ export function buildLlamaServerPreset(
       ...readSettingKeys(sections.get("*")),
       ...readServiceSettingKeys(params.serviceSettings),
     ]);
-    // One slot bounds the vocabulary-sized output buffer to one input (ggml-org/llama.cpp#29388).
     const defaults: Record<string, string> = {
       parallel: "1",
       "ctx-size": String(DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE),
       "ubatch-size": String(DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE),
     };
-    // Explicit slots can divide total context; a per-slot cap can also auto-size it.
     if (configured.has("parallel") || configured.has("kv-unified-per-slot")) {
       delete defaults["ctx-size"];
     }

@@ -1,6 +1,6 @@
 # Docs pages
 
-Reference for pages under `docs/`. The [docs guide](../../../../docs/AGENTS.md) owns links, placeholders, generated pages, local preview, and translations; read it first. This file covers how a page is shaped and what it must be checked against. To restructure an existing page, use the [openclaw-refactor-docs](../../openclaw-refactor-docs/SKILL.md) skill for the workflow and this file for the standard.
+Reference for pages under `docs/`. The [docs guide](../../../../docs/AGENTS.md) owns links, placeholders, generated pages, local preview, and translations; read it first. This file covers how a page is shaped and what it must be checked against. To restructure an existing page, follow the [page restructuring workflow](refactor-docs.md).
 
 ## One page, one job
 

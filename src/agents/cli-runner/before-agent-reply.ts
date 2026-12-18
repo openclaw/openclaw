@@ -18,8 +18,6 @@ export async function runCliBeforeAgentReply(
   assertCurrent?: () => void,
 ): Promise<EmbeddedAgentRunResult | undefined> {
   const hookStartedAt = Date.now();
-  // Prompt-only inference cannot enter agent hooks: they may replace the turn
-  // or add side effects before the exact zero-tool process even starts.
   const hookResult =
     params.isolatedCompletion || params.controlOperation
       ? undefined
@@ -36,6 +34,7 @@ export async function runCliBeforeAgentReply(
             sessionId: params.sessionId,
             workspaceDir: params.workspaceDir,
             trigger: params.trigger,
+            inputProvenance: params.inputProvenance,
             ...buildAgentHookContextChannelFields(params),
             ...buildAgentHookContextIdentityFields(params),
           },
@@ -51,6 +50,7 @@ export async function runCliBeforeAgentReply(
               provider: params.provider,
               model: params.model ?? "",
             }),
+          diagnosticOwner: params.diagnosticOwner,
         });
   if (hookResult?.handled) {
     const finalText = hookResult.reply?.text ?? "";

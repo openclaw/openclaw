@@ -11,14 +11,12 @@ import {
 } from "./openai-tool-schema.js";
 import { withPreparedToolSchemaNormalization } from "./tool-schema-normalization-cache.js";
 
-/** Options for converting internal tool schemas to OpenAI Responses function tools. */
 interface ConvertResponsesToolsOptions {
   strict?: false;
   model?: Model;
   mutableParameters?: boolean;
 }
 
-/** Projects direct provider descriptors before resolving their strict policy. */
 export function convertResponsesToolPayload(
   tools: Tool[],
   options?: ConvertResponsesToolsOptions,
@@ -32,7 +30,6 @@ export function convertResponsesToolPayload(
   );
 }
 
-/** The transport has already resolved policy before descriptor projection. */
 export function prepareResponsesTools(
   tools: Tool[],
   strict: false | undefined,
@@ -57,7 +54,6 @@ function convertPreparedResponsesTools(
     extractToolSchemaModelCompat({ compat: model?.compat }),
   );
   return withPreparedToolSchemaNormalization(schemas, () =>
-    // Sort tools before request construction so prompt-cache bytes stay deterministic.
     sortPromptCacheToolsByName(projection.tools).map((tool) => {
       const result = prepareOpenAIFunctionTool(
         tool.name,
@@ -66,7 +62,6 @@ function convertPreparedResponsesTools(
         strict,
         mutableParameters,
       ).responses;
-      // Compatible endpoints can require strict to be absent; the SDK declares it required.
       return result as FunctionTool;
     }),
   );

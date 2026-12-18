@@ -65,8 +65,6 @@ describePosix("native correction preparation", () => {
       const selectedDir = join(f.root, ".local", "selected git");
       mkdirSync(selectedDir);
       const selected = join(selectedDir, "git");
-      // A configured Git may be a policy shim that resolves its backend via PATH.
-      // Preserve that search while leaving direct, unconfigured calls trapped.
       const quote = (value: string) => `'${value.replaceAll("'", "'\\''")}'`;
       writeFileSync(
         selected,
@@ -260,7 +258,6 @@ describePosix("native correction preparation", () => {
     ({ fork, authorization }) => {
       const f = fixture("approved");
       const result = f.shell(
-        // This fixture selects AWS; do not inherit the runner's hosted gate selector.
         "unset OPENCLAW_TESTBOX",
         "resolve_pr_gates_remote_mode() { echo crabbox-aws; }",
         "mark_pr_operation_side_effects_if_available() { :; }",

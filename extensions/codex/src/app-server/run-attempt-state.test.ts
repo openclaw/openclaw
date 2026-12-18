@@ -1,5 +1,4 @@
 import { createNativeSessionBindingScope } from "openclaw/plugin-sdk/agent-harness-session-runtime";
-// Codex tests cover run-attempt prompt state helpers.
 import { describe, expect, it } from "vitest";
 import {
   clearCodexBindingAfterInvalidImagePayload,

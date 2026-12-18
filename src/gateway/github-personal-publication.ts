@@ -322,9 +322,7 @@ export function createPersonalGitHubPublicationCoordinator(
       if (isAbortError(error) || error instanceof GitHubPublicationRecoveryPendingError) {
         try {
           await execution.interrupt();
-        } catch {
-          /* Permanent deletion or a newer execution already fenced this operation. */
-        }
+        } catch {}
         throw error;
       }
       const failure = resolveGitHubPublicationFailure(error);
@@ -406,7 +404,7 @@ export function createPersonalGitHubPublicationCoordinator(
           branch: target.branch,
           base_branch: target.baseBranch,
           source_head_commit: snapshot.sourceHeadCommit,
-          source_index_tree: snapshot.sourceIndexTree,
+          source_index_tree: snapshot.workspaceTree,
           workspace_tree: snapshot.workspaceTree,
           head_commit: null,
           pull_request_url: null,

@@ -121,8 +121,6 @@ it.each(["routed", "direct"] as const)(
           await f.invite(unseen);
           return prefs;
         });
-      // Router admission rejects an initially unauthorized batch before handler dispatch.
-      // Direct handlers have no router witness and must qualify each supplied target themselves.
       const keys = direct ? [invited, unseen, own] : [invited, own];
       const targets = keys.map((key) => ({ key }));
       const patch = { pinned: true };

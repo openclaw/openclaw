@@ -1,7 +1,3 @@
-// Compare real templates.catalog.detail responses on already-running isolated Gateways.
-// node --import ./scripts/tsx.mjs scripts/bench-template-detail.mts
-//   --baseline-config <path> --candidate-config <path> --output <path>
-// Both Gateways must use the same registry and workload. Never prints credentials.
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import { loadavg } from "node:os";

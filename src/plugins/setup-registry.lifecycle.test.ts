@@ -229,7 +229,6 @@ describe("plugin setup registry artifact lifecycle", () => {
         },
       ]);
       const live = result.providers[0]?.provider;
-      // Synchronous registration has returned; let its initiated disposal finish before cache teardown.
       await nextTurn();
       expect(process.listenerCount(`${event}-failed-setup`)).toBe(failedBefore);
       expect(cleaned).toEqual(["failed-setup"]);
@@ -277,7 +276,6 @@ describe("plugin setup registry artifact lifecycle", () => {
       expect(retained?.resolveConfigApiKey?.({ provider: "repeated-setup", env: {} })).toBe(
         "ready:1",
       );
-      // Registrations are cached per record; a new record generation re-registers the module.
       const nextGeneration = registry(...manifestRegistry.plugins.map((record) => ({ ...record })));
       expect(resolveSetup(cache, manifestRegistry).providers[0]?.provider).toBe(retained);
       const second = resolveSetup(cache, nextGeneration);

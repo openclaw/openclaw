@@ -1,8 +1,5 @@
 # Reaction lifecycle
 
-Reaction lifecycle proves that the OpenClaw bot acknowledges a group mention on
-the user's own Telegram message and that the user observes the emoji state.
-
 ## Sub-features
 
 - `reaction-ack` records the configured acknowledgement emoji.
@@ -49,8 +46,6 @@ Preconditions:
 ## Gotchas
 
 - `sutTotals.reaction` stays empty: the reaction update belongs to the QA user's message.
-- An empty row before the first `👀` is baseline state, not terminal cleanup.
 - Default `group-mentions` scope requires a group mention. It does not fire in DMs.
 - Status reactions are opt-in through root `messages.statusReactions.enabled`.
-- Group traffic may add unrelated rows. Match this run's sent message id.
 - Telegram permissions can make this feature unreachable; report that prerequisite explicitly.

@@ -15,7 +15,6 @@ afterEach(() => {
   cleanupSolid();
 });
 
-// What a sighted user reads: the chip without its screen-reader-only text.
 const visibleName = (container: HTMLElement) => {
   const chip = container.querySelector(".chat-subagents__model")!.cloneNode(true) as HTMLElement;
   chip.querySelectorAll(".sr-only").forEach((node) => node.remove());

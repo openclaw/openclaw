@@ -3,7 +3,6 @@ import type { DiagnosticLivenessWarningReason } from "../infra/diagnostic-events
 import { roundDiagnosticMetric } from "./diagnostic-metric.js";
 import { diagnosticLogger as diag } from "./diagnostic-runtime.js";
 
-// Standalone consumers sample native counters; the Gateway supplies its existing health snapshot.
 export const DEFAULT_LIVENESS_EVENT_LOOP_DELAY_WARN_MS = 1_000;
 const DEFAULT_LIVENESS_EVENT_LOOP_UTILIZATION_WARN = 0.95;
 const DEFAULT_LIVENESS_CPU_CORE_RATIO_WARN = 0.9;

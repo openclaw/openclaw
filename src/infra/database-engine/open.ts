@@ -65,7 +65,6 @@ function refusePostgresAnchor(db: DatabaseSync, schema: StoreSchema): void {
   }
 }
 
-/** Reuses the physical SQLite admission exchange across worker handles and idle reopen. */
 export function openEngineStore(ref: {
   anchor: DatabaseSync;
   schema: StoreSchema;
@@ -74,15 +73,11 @@ export function openEngineStore(ref: {
   prepareAnchor: () => void;
   inspectSqlite: () => { hasExistingData: boolean; hasEngineAnchor: boolean };
   existingOnly?: boolean;
-  /** Existing-state short leases may retain an idle PG transport in this worker. */
   reusePostgresConnection?: boolean;
-  /** Inspection admits the declared source schema without running its migration. */
   existingVersion?: boolean;
-  /** Bind owner-local state inside the new anchor transaction before connecting. */
   onFreshAnchor?: (anchor: DatabaseSync) => void;
   admitPostgres?: (db: PostgresSqlConnection, fresh: boolean) => void;
   beforeMigrate?: AdmittedStore["beforeMigrate"];
-  /** Family custody for schema writes; shared state defaults to its physical owner. */
   assertMigrationCurrent?: () => void;
   closeOnFailure?: (db: PostgresSqlConnection, error: unknown) => never;
 }): EngineConnection {
@@ -192,7 +187,6 @@ export function openEngineStore(ref: {
         )
       : undefined;
     if (readOnly) {
-      // Standby reads verify the current schema without creating or migrating either store.
       db.runTransaction(
         () => {
           admittedVersion = admit(false).version;
@@ -203,8 +197,6 @@ export function openEngineStore(ref: {
       );
     } else if (!known || (known.engine === "postgres" && known.version < schema.version)) {
       admitPostgresCapabilities(db);
-      // Bootstrap borrows opening custody; ordinary writes still require domain admission.
-      // Existing-only forbids creation; an unsealed port still needs writable schema admission.
       let migration: ReturnType<typeof beginUpdatePostgresMigration>;
       let assertMigrationCurrent: (() => void) | undefined;
       db.runTransaction(
@@ -301,7 +293,6 @@ export function openEngineStore(ref: {
         version: admittedVersion,
       });
     }
-    // Publish against the committed schema revision, after bootstrap/migration settles.
     publishSearch?.();
     for (const extension of Object.values(getAdmittedPostgresSchema(db)?.searchExtensions ?? {})) {
       admitPostgresSearch(

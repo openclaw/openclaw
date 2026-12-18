@@ -16,7 +16,6 @@ import { ensurePageState, getPageForTargetId } from "./pw-session.js";
 import { withSnapshotFrameGuard } from "./pw-snapshot-page.js";
 import { awaitActionWithAbort } from "./pw-tools-core.interactions.navigation.js";
 
-/** Returns visible page text without evaluating caller-provided JavaScript. */
 export async function getPageTextViaPlaywright(
   opts: CurrentDocumentPolicy & {
     cdpUrl: string;
@@ -40,7 +39,6 @@ export async function getPageTextViaPlaywright(
   const read = async () => {
     signal.throwIfAborted();
     const page = await getPageForTargetId(opts);
-    // Locators re-resolve after a navigation, so text read across one belongs to another document.
     return await withPageDocumentRead(
       page,
       { ...opts, signal },

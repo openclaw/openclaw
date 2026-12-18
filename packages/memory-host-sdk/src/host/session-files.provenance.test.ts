@@ -1,4 +1,3 @@
-// Memory Host SDK tests cover transcript provenance and recall-loop hygiene.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";

@@ -55,7 +55,6 @@ it.skipIf(process.platform === "win32").each([
     ]) {
       copyFileSync(join("scripts", script), join(harness, script));
     }
-    // Stop at the next phase boundary: prove admission without publishing.
     writeFileSync(
       join(harness, "lib/release-publish-children.sh"),
       `${readFileSync("scripts/lib/release-publish-children.sh", "utf8")}\nverify_release_tag_target() { echo admitted >> "$EVENTS"; exit 42; }\n`,
@@ -85,7 +84,6 @@ process.stdout.write(${JSON.stringify(Buffer.from(JSON.stringify({ version: main
       .flatMap((job) => job.steps ?? [])
       .find((step) => step.name === "Dispatch publish workflows");
     expect(dispatch?.run).toBeTruthy();
-    // GitHub resolves expressions before passing the run body to bash.
     const run = dispatch!.run!.replaceAll(/\$\{\{[^}]*\}\}/gu, "fixture");
     const result = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", run], {
       cwd: root,

@@ -30,7 +30,6 @@ type GatewayCliTransportRpcOpts = Omit<GatewayRpcOpts, "timeout"> & {
 
 const DEFAULT_GATEWAY_RPC_TIMEOUT_MS = 30_000;
 
-/** Database-free RPCs do not need the local store's credentials. */
 export async function prepareCliGatewayStateAccess(): Promise<void> {
   if (getDatabaseEngineSelection()) {
     return;
@@ -72,7 +71,6 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
 ) {
   assertGatewayCliMessageContext(method);
   const localPortOverride = resolveGatewayLocalPortOverride(opts);
-  // Progress is disabled for JSON output so stdout stays parseable.
   const showProgress = extra?.progress ?? opts.json !== true;
   const timeoutMs =
     extra?.timeoutMs !== undefined

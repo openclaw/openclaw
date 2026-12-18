@@ -1,6 +1,3 @@
-// Public embedding input contract for text and inline multimodal parts.
-
-/** Provider-facing input while preserving the plain text fallback. */
 export type EmbeddingInput = {
   text: string;
   parts?: Array<
@@ -43,7 +40,6 @@ function resolveModelInputFormat(model: string) {
   return MODEL_INPUT_FORMATS.find(({ pattern }) => pattern.test(model.trim()));
 }
 
-/** Advance the model's revision when its input format changes, for index and cache upgrades. */
 export function resolveEmbeddingInputFormatVersion(model: string): number {
   return resolveModelInputFormat(model)?.version ?? 0;
 }
@@ -95,7 +91,6 @@ export function formatEmbeddingModelInput(
   };
 }
 
-/** Return true when a chunk needs structured provider handling, not text splitting. */
 export function hasNonTextEmbeddingParts(input: EmbeddingInput | undefined): boolean {
   return input?.parts?.some((part) => part.type === "inline-data") ?? false;
 }

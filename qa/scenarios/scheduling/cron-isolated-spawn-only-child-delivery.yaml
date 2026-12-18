@@ -22,7 +22,7 @@ scenario:
     - Each child completes successfully and its exact reply reaches the QA channel once without leaking a heartbeat acknowledgment.
     - Cron history records each successful delivery before its one-shot job is retired.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/channels/qa-channel.md
     - docs/tools/subagents.md
   codeRefs:

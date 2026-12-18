@@ -94,8 +94,6 @@ export function createDiscordRecordingFixture({
     const beginSpeaking = (userId: string) => {
       const receive = vi.spyOn(getVoiceReceive(manager), "handleSpeakingStart");
       try {
-        // The SDK marks active speech before delivery; retain the real receive join
-        // while ongoing-input tests await transcription or capture transitions.
         getSessionConnection(entry).receiver.speaking.emit("start", userId);
         expect(receive).toHaveBeenCalledExactlyOnceWith(entry, userId);
         return expectDefined(receive.mock.results[0]?.value, "voice receive promise");

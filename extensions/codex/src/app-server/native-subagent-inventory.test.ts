@@ -359,11 +359,9 @@ describe("native pending assignment inventory through registered monitor admissi
         await completeInForeground(firstClient);
         await submitFollowup(firstClient);
       }
-      // Neither the follow-up start nor unobserved spawn gets another turn notification.
       await first.unregister();
       first.closeCaller();
       if (!followup) {
-        // Initial spawn result agent_id is never interpreted as submission_id.
         expect(await f.submissions()).toEqual([]);
       }
       expect(f.deliver).not.toHaveBeenCalled();
@@ -585,7 +583,6 @@ describe("native pending assignment inventory through registered monitor admissi
     await notifyChildStarted(client, "parent-thread", "child-thread", "/root/worker");
     await completeInForeground(client);
     await first.unregister();
-    // The next Gateway turn owns a fresh registration that has not observed the child.
     const history = threadRead({
       turnId: "child-turn",
       result: "Native result",
@@ -613,7 +610,6 @@ describe("native pending assignment inventory through registered monitor admissi
       });
     await expect(followup("worker")).resolves.toBeUndefined();
     await expect(followup("/root/worker")).resolves.toBeUndefined();
-    // Codex resolves only agent IDs and registered paths; the refusal names the usable ID.
     await expect(followup("Plato")).rejects.toThrow(
       "Codex native target is not currently identified. Pass the exact agent ID as the target; agent IDs for this thread: child-thread",
     );
@@ -643,7 +639,6 @@ describe("native pending assignment inventory through registered monitor admissi
         ...(assignment === "blocked" ? { recoveryBlocked: true as const } : {}),
       });
       await parent.unregister();
-      // Stop at exhaustion so fake time cannot expire the real transcript worker write.
       await vi.advanceTimersByTimeAsync(530_000);
       const attempts = f.deliver.mock.calls.length;
       expect(attempts).toBe({ empty: 0, blocked: 1, followup: 7 }[assignment]);

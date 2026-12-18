@@ -40,8 +40,6 @@ type ProviderUsageRefresh = ProviderUsageCacheIdentity & {
   promise: Promise<UsageSummary>;
 };
 
-// models.authStatus polls refreshable credentials; usage.status polls every usage provider.
-// Both read on one page load, so each agent keeps one entry per provider set.
 const usageCacheByAgentId = new Map<string, Map<string, ProviderUsageCacheEntry>>();
 const usageRefreshByAgentId = new Map<string, Map<string, ProviderUsageRefresh>>();
 
@@ -64,8 +62,6 @@ function scopeProviderUsageCredentialKey(
   credentialKey: string,
   providerIds: readonly UsageProviderId[],
 ): string {
-  // models.authStatus fingerprints every direct provider. Scope that evidence to
-  // this fetch set so usage.status can share the same credential-bound snapshot.
   // SAFETY: fingerprintProviderUsageCredentials always serializes this shape.
   const parsed = JSON.parse(credentialKey) as {
     direct: Array<[string, string | null]>;
@@ -83,8 +79,6 @@ function scopeProviderUsageCredentialKey(
 function mapProviderUsage(usage: UsageSummary, previous?: Map<string, ProviderUsageStatus>) {
   const usageByProvider = new Map<string, ProviderUsageStatus>();
   for (const snap of usage.providers) {
-    // Auth status has no usage-error field. Keep its last quota while usage.status
-    // still receives the provider's error in the unmodified summary.
     const retained = snap.error ? previous?.get(snap.provider) : undefined;
     if (retained) {
       usageByProvider.set(snap.provider, retained);
@@ -147,7 +141,6 @@ function scheduleProviderUsageRefresh(
   ) {
     return active.promise;
   }
-  // SWR replies and invalidation must retain publication and finalization ownership.
   const promise = trackAsyncWork(() =>
     loadProviderUsageSummary({
       providers: params.providerIds,
@@ -172,9 +165,6 @@ function scheduleProviderUsageRefresh(
         return usage;
       })
       .catch((err: unknown) => {
-        // Usage is auxiliary and stale data remains valid. A failed refresh
-        // publishes nothing, so a capable client keeps seeing the incomplete
-        // marker and reports it once its retry budget is spent.
         log.debug(
           `usage refresh failed: providers=${params.providerIds.join(",")} error=${formatForLog(err)}`,
         );
@@ -241,7 +231,6 @@ function resolveProviderUsageCacheRead(params: ProviderUsageCacheParams) {
   };
 }
 
-/** Ordinary reads stay nonblocking; post-run reads await only cold or stale usage. */
 export async function readProviderUsage(
   params: ProviderUsageCacheParams & { awaitRefresh?: boolean },
 ): Promise<{ usageByProvider: Map<string, ProviderUsageStatus>; refreshAt?: number }> {
@@ -259,7 +248,6 @@ export async function readProviderUsage(
       if (failed) {
         throw new Error(`Provider usage refresh failed for ${failed.provider}. Try again later.`);
       }
-      // Logout or credential replacement can retire an in-flight publication.
       published = resolveProviderUsageCacheRead(params).matching;
     } else {
       void refresh.catch(() => {});
@@ -274,7 +262,6 @@ export async function readProviderUsage(
   };
 }
 
-/** Shares the models.authStatus cache contract with the unscoped usage.status RPC. */
 export async function loadUsageStatusStaleWhileRevalidate(options: {
   config: OpenClawConfig;
   coldRead?: "refresh-marker";
@@ -307,7 +294,6 @@ export async function loadUsageStatusStaleWhileRevalidate(options: {
   if (!summary) {
     return { updatedAt: params.now, providers: [], refreshing: true };
   }
-  // This public RPC does not share models.authStatus’s gated profile identity.
   const providers = summary.providers.map(({ authProfileId: _authProfileId, ...usage }) => usage);
   return { ...summary, providers };
 }

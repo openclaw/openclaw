@@ -141,7 +141,6 @@ it.skipIf(process.platform === "win32")(
     mkdirSync(path.join(home, "workspace"), { recursive: true });
     writeFileSync(path.join(home, "openclaw.json"), "{}");
     writeFileSync(path.join(home, "workspace", "AGENTS.md"), "fixture");
-    // A disk-backed emptyDir with fsGroup is writable but lacks sticky protection.
     chmodSync(volume, 0o2777);
     mkdirSync(path.join(volume, "openclaw"), { mode: 0o700 });
     expect(() =>
@@ -164,7 +163,6 @@ it.skipIf(process.platform === "win32")(
     ]);
     const tmp = named(gateway.get("volumeMounts"), "tmp-volume");
     expect(tmp.get("mountPath")).toBe("/tmp");
-    // Moving the subPath mirrors a bind mount: the unsafe volume root is no longer an ancestor.
     const mounted = path.join(root, "tmp");
     const subPath = tmp.get("subPath");
     renameSync(path.join(volume, typeof subPath === "string" ? subPath : ""), mounted);

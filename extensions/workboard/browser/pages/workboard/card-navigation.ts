@@ -14,7 +14,6 @@ export function reconcileCardOverlays(
     state.detailCardId = null;
     state.detailCommentBody = "";
   }
-  // Preserve submitted input for retry if the pending save fails.
   if (!state.draftSaving && state.editingCardId && !remainsVisible(state.editingCardId)) {
     resetDraftState(state);
   }

@@ -1,14 +1,3 @@
-/**
- * Synthetic package-store capture and staging through the real owners.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/workspace-store-staging-measure.ts prepare .local/store-proof
- * [OPENCLAW_BENCH_BASELINE_DIR=<sparse original source>] node --expose-gc --import ./scripts/tsx.mjs scripts/perf/workspace-store-staging-measure.ts run .local/store-proof <label> [timing|allocation|cpu]
- * Run same-source A/A controls, then five interleaved A/B samples; allocation and
- * CPU profiles are separate passes. Both arms share immutable synthetic files.
- * Capture is cold owner state, not cold OS cache. No database, engine or Gateway
- * is involved: these owners read files and produce Git fast-import inputs.
- * Acceptance: identical authored bytes; exclude store bytes before the staged
- * limit; reduce capture hashes/bytes and normal stage writes without regression.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -100,8 +89,6 @@ if (mode === "prepare") {
       ? { ...captured.manifest, entries: [], directories: [] }
       : {
           ...captured.manifest,
-          // One authored edit and 1,000 newly downloaded store files; other bytes
-          // already belong to the accepted synthetic baseline.
           entries: captured.manifest.entries.filter(
             (entry) =>
               entry.path !== filename(0, "source") &&

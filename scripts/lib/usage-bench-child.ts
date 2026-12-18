@@ -1,4 +1,3 @@
-/** Seed durable synthetic Usage data, then hand it to a separate built Gateway. */
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { captureRuntimeConfigAsyncReader } from "../../src/config/config.js";
@@ -118,7 +117,6 @@ try {
       })),
     });
   }
-  // Close source-owned writers before the compiled process opens this durable state.
   await state.restoreEnv();
   const fixture: UsageBenchFixture = {
     channel: "usage-volume-fixture",

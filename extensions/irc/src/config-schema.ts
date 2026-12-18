@@ -9,7 +9,7 @@ import {
   buildMultiAccountChannelSchema,
   requireOpenAllowFrom,
 } from "openclaw/plugin-sdk/channel-config-schema";
-import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-core";
+import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-config-ui-hints";
 import type { ChannelConfigUiHint } from "openclaw/plugin-sdk/core";
 import { z } from "zod";
 
@@ -66,8 +66,6 @@ const IrcNickServSchema = z
     }
   });
 
-// Mirrors the core channel health-monitor leaf; the gateway supervisor reads
-// channels.irc.healthMonitor.enabled for any started account.
 const IrcHealthMonitorSchema = z
   .object({
     enabled: z.boolean().optional(),

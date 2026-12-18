@@ -90,7 +90,6 @@ export async function isTranscriptSelectionCurrent(
   return isTranscriptSelectionOwned(selection) && revision === selection.historicalRevision;
 }
 
-/** Read-only process facts; a retained stop/cleanup owner does not prove capture is armed. */
 export function readTranscriptCaptureSnapshot() {
   const captures = [...activeSessions.values()]
     .filter((entry) => entry.phase !== "terminal" && entry.phase !== "failed")
@@ -133,13 +132,10 @@ export function isTranscriptSessionStarting(sessionId: string): boolean {
 }
 
 async function settleTranscriptCaptureWork(entry: ActiveTranscriptsSession): Promise<void> {
-  // Capture pending append outcomes before summary shutdown can await inference.
   const settled = await Promise.allSettled([entry.appends.drain(), entry.summaryUpdates?.stop()]);
   throwIfSettledRejected(settled, "Transcript append and summary shutdown failed");
 }
 
-// Retain the exact owner on failure so stop can retry persistence without touching
-// the provider again. A stop in flight keeps its reservation until it settles.
 export function finalizeTranscriptCapture(params: {
   ctx: TranscriptsRuntimeContext;
   store: TranscriptsStore;
@@ -189,7 +185,6 @@ export function finalizeTranscriptCapture(params: {
     void released.catch(() => {});
   }
   const { persisted, released } = entry.finalization;
-  // An inline callback can run before its stop promise is installed; check after persistence.
   return params.providerCallback
     ? persisted.then((result) => (entry.providerStopping ? result : released))
     : released;
@@ -262,7 +257,6 @@ export function resolveTranscriptSourceOwnership(params: {
       );
     }
   }
-  // Model input cannot redirect a same-channel capture to another configured account.
   const sourceForResolution = trustedAccountId
     ? { ...params.source, accountId: trustedAccountId }
     : params.source;
@@ -333,8 +327,6 @@ export function stopTranscriptProviderCapture(params: {
     } finally {
       await summariesStopped;
     }
-    // Successful stops may drain final utterances. Fence only after failure, and
-    // never turn an authoritative terminal notification back into pending cleanup.
     if (
       error !== undefined &&
       activeSessions.get(entry.session.sessionId) === entry &&
@@ -359,7 +351,6 @@ export async function startTranscripts(params: {
   retry?: TranscriptStartRetry;
   existingSession?: TranscriptSessionDescriptor;
   existingSessionCondition?: Parameters<TranscriptsStore["writeSession"]>[1];
-  /** Configured capture retains the original choice before supplying its selected ID. */
   sessionIdOrigin?: "generated" | "supplied";
   onCaptureEnded?: () => void;
 }) {
@@ -378,7 +369,6 @@ export async function startTranscripts(params: {
     ...sourceFromParams(params.rawParams),
     ...(params.ctx.agentId ? { agentId: params.ctx.agentId } : {}),
   };
-  // Capture omissions before account resolution or provider handoff can replace them.
   const configuredSource = params.configuredLifecycle
     ? {
         providerId: requestedSource.providerId,
@@ -511,8 +501,6 @@ export async function startTranscripts(params: {
       }
       throw error;
     }
-    // A new capture admission adopts this row even if startup later restores the
-    // exact stopped tuple. Only continuation of its own live retry keeps custody.
     if (!params.retry) {
       revokeTranscriptStartRetries(params.ctx.stateDir, session);
     }
@@ -548,7 +536,6 @@ export async function startTranscripts(params: {
           abortSignal: startupAbort.signal,
           startupWaitMs: params.startupWaitMs,
           onUtterance: async (utterance) => {
-            // Reject empty speech and fence retired callbacks before any durable append.
             if (
               isTranscriptArtifactText(utterance.text) ||
               entry.phase === "terminal" ||
@@ -565,7 +552,6 @@ export async function startTranscripts(params: {
             );
           },
           onStatus: async (status) => {
-            // Payload ids/source are descriptive, never authority over another capture.
             if (status.active || entry.phase === "failed" || entry.phase === "terminal") {
               return;
             }
@@ -574,7 +560,6 @@ export async function startTranscripts(params: {
             }
             entry.phase = "terminal";
             entry.session = { ...session, stoppedAt: new Date().toISOString() };
-            // Awaiting start here would deadlock providers that notify inline.
             if (activeSessions.get(session.sessionId) === entry) {
               try {
                 await finalizeTranscriptCapture({ ...params, entry, providerCallback: true });
@@ -594,12 +579,8 @@ export async function startTranscripts(params: {
       entry.phase = "failed";
       throw error;
     }
-    // Provider failures retain cleanup ownership; only a successful result can
-    // transfer a live capture to this lifecycle for abort/stop retry handling.
-    // The capture now owns acquired.release, including failures that later finalization must join.
     providerScope.move();
     activeSessions.set(session.sessionId, entry);
-    // Retries and reopens retain the admitted title, including its absence.
     if (!existingSession && !session.title) {
       const title = truncateUtf16Safe(result.session.title?.trim() ?? "", 120);
       if (title) {
@@ -630,7 +611,6 @@ export async function startTranscripts(params: {
     return { status: "active" as const, session, providerId: provider.id };
   } catch (error) {
     const cleanupWasPending = entry.cleanupPending;
-    // Fence new speech before waiting for already accepted capture work.
     entry.cleanupPending = true;
     let failure = error;
     let settlementFailed = false;
@@ -662,18 +642,14 @@ export async function startTranscripts(params: {
         }
         await finalizeTranscriptCapture({ ...params, entry });
       }
-      // Failed reopening must not erase the durable stop time: the next bounded
-      // attempt still needs to find this same meeting, not create an empty sibling.
       if (entry.phase === "failed" && admission) {
         const restored = existingSession ?? {
           ...session,
           stoppedAt: new Date().toISOString(),
         };
         const { inputRevision } = await params.store.writeSession(restored, {
-          // Accepted speech may advance the summary revision; metadata custody must not change.
           expectedSessionRevision: admission.sessionRevision,
         });
-        // The write receipt binds authority before another writer can change the row.
         retry = {
           session: restored,
           revision: inputRevision,
@@ -686,8 +662,6 @@ export async function startTranscripts(params: {
         : cleanupError;
       retry = undefined;
     }
-    // Cleanup and restoration failures remain terminal admissions, never authority
-    // to start another provider behind retained cleanup or an unrestored tuple.
     if (!admission && failure instanceof TranscriptSessionConflictError) {
       throw new TranscriptStartError("id-conflict", failure);
     }

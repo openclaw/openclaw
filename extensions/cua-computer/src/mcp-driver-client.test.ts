@@ -14,7 +14,6 @@ import { ClickButton } from "./driver-client.js";
 import { projectedToolDetails } from "./driver-result.js";
 import { createCuaMcpDriver } from "./mcp-driver-client.js";
 
-// Load the real transport before timing socket behavior, including its cold module graph.
 if (process.platform !== "win32") {
   const { mcpStdioRuntime } = await import("openclaw/plugin-sdk/agent-harness-runtime");
   await mcpStdioRuntime.load();
@@ -30,7 +29,6 @@ type RpcRequest = {
 };
 
 async function createFakeEndpoint(handle: (request: RpcRequest) => void) {
-  // macOS sockaddr_un cannot hold the test runner's nested temporary path.
   const directory = await fs.mkdtemp(path.join(await fs.realpath("/tmp"), "oc-cua-mcp-"));
   onTestFinished(async () => await fs.rm(directory, { recursive: true, force: true }));
   const socketPath = path.join(directory, "daemon.sock");
@@ -64,7 +62,6 @@ async function createFakeEndpoint(handle: (request: RpcRequest) => void) {
     server.once("error", reject);
     server.listen(socketPath, resolve);
   });
-  // Later driver hooks dispose before socket cleanup, even when a test fails.
   onTestFinished(async () => {
     for (const connection of connections) {
       connection.destroy();
@@ -394,7 +391,6 @@ describe.runIf(process.platform !== "win32")("CUA MCP proxy transport", () => {
     const endpoint = await createSessionEndpoint((request) => {
       if (request.params?.name === "get_desktop_state") {
         streaming = request.stream(overflowChunks());
-        // Observe producer errors until the test checks them after the expected proxy retirement.
         void streaming.catch(() => {});
       }
     });

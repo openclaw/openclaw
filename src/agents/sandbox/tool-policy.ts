@@ -44,7 +44,6 @@ function mergeAllowlist(
   extra: string[] | undefined,
   defaultAllow: readonly string[],
 ): string[] {
-  // Preserve the existing sandbox meaning of `allow: []` => allow all.
   if (base?.length === 0) {
     return [];
   }
@@ -94,8 +93,6 @@ function expandResolvedPolicy(policy: SandboxToolPolicy) {
     raw: expandedDeny,
     normalize: normalizeToolPolicyName,
   });
-  // Shipped sandbox denies are security boundaries. Keep the old spelling
-  // fail-closed until Doctor rewrites it, without restoring a runtime alias.
   if (
     matchesAnyGlobPattern("image", denyPatterns) &&
     !matchesAnyGlobPattern("view_image", denyPatterns)
@@ -105,8 +102,6 @@ function expandResolvedPolicy(policy: SandboxToolPolicy) {
   const expandedDenyLower = expandedDeny.map(normalizeLowercaseStringOrEmpty);
   const expandedAllowLower = expandedAllow.map(normalizeLowercaseStringOrEmpty);
 
-  // `view_image` is essential for multimodal workflows; keep the existing sandbox
-  // behavior that auto-includes it for explicit allowlists unless it is denied.
   if (
     expandedAllow.length > 0 &&
     !expandedDenyLower.includes("view_image") &&
@@ -170,8 +165,6 @@ export function resolveSandboxToolPolicyForAgent(
     ...(alsoAllowConfig.values ?? []),
   ]);
 
-  // Host-bound tools that operate inside this placement are sandbox capabilities.
-  // Change defaults only; configured allow/deny lists retain their normal authority.
   const containedTools = new Set(options?.containedToolNames);
   const defaultAllow = uniqueStrings([...DEFAULT_TOOL_ALLOW, ...containedTools]);
   const resolvedAllow = mergeAllowlist(allowConfig.values, alsoAllowConfig.values, defaultAllow);

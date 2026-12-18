@@ -1,4 +1,3 @@
-// Documents model tool-support compatibility defaults.
 import { describe, expect, it } from "vitest";
 import { buildModelToolsUnavailablePrompt, supportsModelTools } from "./model-tool-support.js";
 

@@ -68,7 +68,6 @@ export function createQaChannelDriverLifecycle(
     state = { status: "stopped" };
   };
 
-  // QA scenario drivers await each transition; overlapping calls are best effort.
   return {
     get state() {
       return state;

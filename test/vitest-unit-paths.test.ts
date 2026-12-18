@@ -1,4 +1,3 @@
-// Vitest unit path tests validate unit test include and exclude paths.
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { isPlainRepoRelativePath } from "./vitest/vitest.include-patterns.ts";

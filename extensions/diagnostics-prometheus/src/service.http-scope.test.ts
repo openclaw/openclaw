@@ -1,4 +1,3 @@
-// Guards the Prometheus scrape route's own operator.read authorization.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMetricsHarness, withMetricsServer } from "./service.test-helpers.js";
 

@@ -1,4 +1,3 @@
-// Covers host binary discovery without spawning a resolver.
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -45,14 +44,9 @@ describe("detectBinary", () => {
               stdio: ["ignore", "pipe", "ignore"],
             }).trim().length > 0;
         } catch (error) {
-          // which signals missing or non-executable candidates with exit status 1.
           expect(error).toMatchObject({ status: 1, signal: null });
         }
         expect(expected).toBe(name === "lane-n1-executable");
-        runCommandWithTimeoutMock.mockResolvedValue({
-          code: expected ? 0 : 1,
-          stdout: expected ? path.join(root, name) : "",
-        });
         await expect(detectBinary(name)).resolves.toBe(expected);
       }
       expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
@@ -67,7 +61,6 @@ describe("detectBinary", () => {
       fs.writeFileSync(file, "");
       vi.stubEnv("PATH", root);
       vi.stubEnv("PATHEXT", ".EXE;.CMD");
-      runCommandWithTimeoutMock.mockResolvedValue({ code: 0, stdout: file });
       await withMockedWindowsPlatform(async () => {
         await expect(detectBinary(name)).resolves.toBe(true);
       });
@@ -81,13 +74,10 @@ describe("detectBinary", () => {
       const root = tempDirs.make("openclaw-binary-refresh-");
       const file = path.join(root, "lane-n1-installed");
       vi.stubEnv("PATH", root);
-      runCommandWithTimeoutMock.mockResolvedValue({ code: 1, stdout: "" });
       await expect(detectBinary("lane-n1-installed")).resolves.toBe(false);
       fs.writeFileSync(file, "", { mode: 0o755 });
-      runCommandWithTimeoutMock.mockResolvedValue({ code: 0, stdout: file });
       await expect(detectBinary("lane-n1-installed")).resolves.toBe(true);
       fs.unlinkSync(file);
-      runCommandWithTimeoutMock.mockResolvedValue({ code: 1, stdout: "" });
       await expect(detectBinary("lane-n1-installed")).resolves.toBe(false);
       expect(runCommandWithTimeoutMock).not.toHaveBeenCalled();
     },
@@ -181,7 +171,6 @@ describe.skipIf(process.platform === "win32")("detectBinary POSIX path traversal
             stdio: ["ignore", "pipe", "ignore"],
           }).trim().length > 0;
       } catch (error) {
-        // A lexical decoy must not satisfy lookup through the symlink's real parent.
         expect(error).toMatchObject({ status: 1, signal: null });
       }
       expect(expected).toBe(location === "actual");
@@ -201,9 +190,6 @@ describe.skipIf(process.platform === "win32")("detectBinary POSIX path traversal
         const link = path.join(root, "tool-link");
         fs.writeFileSync(file, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
         fs.symlinkSync(file, link);
-        // Do not use path.join: it would remove the invalid suffix from the fixture.
-        // macOS can reuse a successful X_OK lookup for later file/../ traversal.
-        // Check rejection before the positive controls warm that native lookup.
         await expect(detectBinary(`${file}${suffix}`)).resolves.toBe(false);
         await expect(detectBinary(`${link}${suffix}`)).resolves.toBe(false);
         await expect(detectBinary(file)).resolves.toBe(true);

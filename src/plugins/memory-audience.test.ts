@@ -293,14 +293,12 @@ it("fails closed with a respawn instruction for a spawned row missing its owner 
 });
 
 it("grants a conversation audience to a new child of a group row without a lifecycle revision", async () => {
-  // Channel-created group rows carry no lifecycle revision; the child records that absence.
   const { lifecycleRevision: _revision, ...group } = rootEntry("group");
   const child = { ...childEntry(group), parentSessionLifecycleRevision: undefined };
   fakeSessionOwner.rows.set(ROOT_KEY, group);
   const resolution = requireGrant(await resolveAt(CHILD_KEY, child, false));
   expect(resolution.audience).toEqual(conversation(group));
   assertSession(resolution.audience, CHILD_KEY);
-  // A reset that gives the parent a lifecycle revision ends the child's grant.
   fakeSessionOwner.rows.set(ROOT_KEY, { ...group, lifecycleRevision: randomUUID() });
   expect(() => assertCurrent(resolution.audience)).toThrow("no longer current");
 });
@@ -385,7 +383,6 @@ it("observes a child publication when its parent rejects preparation", async () 
   try {
     expect(() => prepareMemoryAudienceRead(grant.audience)).toThrow("released by its owner");
     publication.reject(new Error("Synthetic rejected child publication"));
-    // Drain the rejection turn: Vitest must see no unhandled publication failure.
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
@@ -511,7 +508,6 @@ it.each(["memory", "other", "reset", "abort"] as const)(
 
 const RUN_KEY = "agent:main:cron:job-1:run:run-session";
 
-// A scheduled run row records no spawn receipt; its execution context names the parent.
 function resolveScheduledRun(
   parent: FakeSessionRow,
   senderIsOwner: boolean,
@@ -538,7 +534,6 @@ it("grants a scheduled child its parent's audience, bound to the run session", a
   assertSession(grant.audience, RUN_KEY);
   const shared = requireGrant(await resolveScheduledRun(rootEntry(), false));
   expect(shared.audience).toMatchObject({ kind: "conversation", sessionKey: ROOT_KEY });
-  // A parent reset during the run revokes the grant before provider I/O.
   fakeSessionOwner.rows.set(ROOT_KEY, { ...parent, lifecycleRevision: randomUUID() });
   expect(() => assertCurrent(grant.audience)).toThrow("no longer current");
 });
@@ -591,8 +586,6 @@ it.each(["spawned-parent", "in-session", "other-parent"] as const)(
   },
 );
 
-// A child-placement run row carries its occurrence's admitted parent; cron copies
-// the parent's chat type onto it, so without the receipt a child roots there.
 function scheduledRunWithChild(params: {
   occurrenceOwner: boolean;
   spawnOwner: boolean;
@@ -622,7 +615,6 @@ it("grants a scheduled run's owner-spawned child its parent's owner-private audi
   const { parent, child } = scheduledRunWithChild({ occurrenceOwner: true, spawnOwner: true });
   const grant = requireGrant(await resolveAt(CHILD_KEY, child, false));
   expect(grant.audience).toEqual({ kind: "owner-private", agentId: AGENT_ID });
-  // The grant holds the parent incarnation: a later parent reset revokes it.
   fakeSessionOwner.rows.set(ROOT_KEY, { ...parent, lifecycleRevision: randomUUID() });
   expect(() => assertCurrent(grant.audience)).toThrow("no longer current");
 });
@@ -645,7 +637,6 @@ it.each([
   async (_name, params) => {
     const { run, child } = scheduledRunWithChild(params);
     const grant = requireGrant(await resolveAt(CHILD_KEY, child, true));
-    // Only the run row's own lineage applies, exactly as without a receipt.
     expect(grant.audience).toEqual(
       params.spawnOwner
         ? { kind: "owner-private", agentId: AGENT_ID }
@@ -658,3 +649,28 @@ it.each([
     );
   },
 );
+
+it("binds verified direct requester identity and its live source through delegation, never group identity", async () => {
+  const source = new AbortController();
+  const requester = {
+    profileId: "person-p",
+    requesterBound: true as const,
+    signal: source.signal,
+  };
+  const root = rootEntry();
+  const grant = requireGrant(await resolveAt(ROOT_KEY, root, true, { requester }));
+  expect(grant.audience.requesterProfileId).toBe("person-p");
+  fakeSessionOwner.rows.set(CHILD_KEY, childEntry(root));
+  const child = await delegate(grant.audience);
+  expect(child.audience.requesterProfileId).toBe("person-p");
+  source.abort(new Error("requester revoked"));
+  expect(() => assertCurrent(grant.audience)).toThrow("requester revoked");
+  expect(() => assertCurrent(child.audience)).toThrow("requester revoked");
+  // Shared roots never receive a sender's person partition, even with verified identity.
+  const group = requireGrant(await resolveAt(ROOT_KEY, rootEntry("group"), true, { requester }));
+  expect(group.audience.requesterProfileId).toBeUndefined();
+  expect(() => assertCurrent(group.audience)).not.toThrow();
+  child.release();
+  grant.release();
+  group.release();
+});

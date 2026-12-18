@@ -4,14 +4,12 @@ import { contract } from "./contract.js";
 import { hostJsonBoundary } from "./host-json-test-support.js";
 import type { LoadedRecord } from "./model.js";
 import { SampleVault } from "./vault.js";
-// Exercise the host's actual boundary through the SDK, not a copy of our budget helper.
 const isHostJson = hostJsonBoundary();
 it("real host JSON boundary is checked", async () => {
   expect(await isHostJson({ ok: true })).toBe(true);
   expect(await isHostJson({ text: "x".repeat(2 * 1024 * 1024) })).toBe(false);
 });
 
-// Synthetic evidence entries; a quote adds payload bytes.
 const evidenceList = (count: number, quote = "") =>
   Array.from({ length: count }, () => ({
     path: "sources/sample.txt",

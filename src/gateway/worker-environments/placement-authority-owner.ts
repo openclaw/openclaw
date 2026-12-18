@@ -84,7 +84,6 @@ export function placementAuthorityOwnerFor(
         key.startsWith("path:") &&
         candidate.identity.canonicalPath === identity.canonicalPath
       ) {
-        // First creation preserves readers acquired before the database file existed.
         placementAuthorityOwners.delete(key);
         candidate.identity = identity;
         placementAuthorityOwners.set(identity.key, candidate);
@@ -113,7 +112,6 @@ export function placementAuthorityOwnerFor(
   return owner;
 }
 
-/** Reserve before yielding: a local turn cannot enter while a durable writer or publisher owns it. */
 export function reserveLocalPlacementAdmission(owner: PlacementAuthorityOwner, sessionId: string) {
   const reservations = owner.localAdmissionReservations;
   reservations.set(sessionId, (reservations.get(sessionId) ?? 0) + 1);
@@ -127,7 +125,6 @@ export function reserveLocalPlacementAdmission(owner: PlacementAuthorityOwner, s
   };
 }
 
-/** Local release follows a queued dispatch/failure receipt before changing its claim. */
 export function reserveLocalPlacementMutation(owner: PlacementAuthorityOwner, sessionId: string) {
   const release = reserveLocalPlacementAdmission(owner, sessionId);
   const pending = owner.localMutationSettlements.get(sessionId) ?? new Set<Promise<void>>();
@@ -144,7 +141,6 @@ export function reserveLocalPlacementMutation(owner: PlacementAuthorityOwner, se
   };
 }
 
-/** Durable dispatch metadata cannot replace the local predecessor that its barrier is draining. */
 export function withLocalPlacementTurn(
   owner: PlacementAuthorityOwner,
   sessionId: string,
@@ -164,8 +160,6 @@ export function withLocalPlacementTurn(
   ) {
     const claim = current?.turnClaim;
     if (!claim || (claim.owner === "local" && claim.ownerEpoch === null)) {
-      // Local claims and releases never reach SQLite, so their in-memory stamp is the
-      // newest change; a persisted re-read must not move it back and fake a placement change.
       const updatedAtMs = Math.max(placement.updatedAtMs, current?.updatedAtMs ?? 0);
       return { ...placement, updatedAtMs, turnClaim: claim ? { ...claim } : null };
     }

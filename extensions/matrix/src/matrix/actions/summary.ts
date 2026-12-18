@@ -123,7 +123,6 @@ export async function fetchEventSummary(
     }
     return summarizeMatrixRawEvent(raw);
   } catch {
-    // Event not found, redacted, or inaccessible - return null
     return null;
   }
 }

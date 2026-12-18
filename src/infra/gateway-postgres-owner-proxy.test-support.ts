@@ -1,6 +1,5 @@
 import net from "node:net";
 
-/** Real PostgreSQL frames, with only delivery timing controlled by the test. */
 export async function createOwnerProxy(connection: string, stopAfterReady: number) {
   const target = new URL(connection);
   const upstream = { port: Number(target.port || 5432), host: target.hostname };
@@ -36,8 +35,6 @@ export async function createOwnerProxy(connection: string, stopAfterReady: numbe
         }
         const frame = pending.subarray(0, length);
         pending = pending.subarray(length);
-        // Startup ReadyForQuery is forwarded; the selected query's complete
-        // result can be retained together with a later server FATAL.
         if (ready >= stopAfterReady - 1 && stopAfterReady > 1) {
           retained.push(frame);
         } else if (ready < stopAfterReady) {
@@ -57,11 +54,7 @@ export async function createOwnerProxy(connection: string, stopAfterReady: numbe
     inbound.on("error", () => outbound.destroy());
     outbound.on("error", () => inbound.destroy());
     inbound.on("close", () => outbound.destroy());
-    // Keep the downstream open after server termination: the race proof must
-    // observe real FATAL bytes, not depend on a later TCP close notification.
   });
-  // Each fixture owns exactly one client; a routing mistake must fail within
-  // this listener rather than opening an unbounded chain of local sockets.
   server.maxConnections = 1;
   server.on("drop", () => {
     unexpectedConnections++;

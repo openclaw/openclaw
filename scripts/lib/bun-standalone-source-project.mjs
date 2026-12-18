@@ -4,7 +4,6 @@ import path from "node:path";
 const require = createRequire(import.meta.url);
 const { readTsconfig } = createRequire(require.resolve("tsdown"))("rolldown-plugin-dts/internal");
 
-/** Describe the native project without relocating the repository's inherited type inputs. */
 export function createStandaloneSourceProject({
   sourceRoot,
   runtimeRoot,
@@ -29,7 +28,6 @@ export function createStandaloneSourceProject({
   const { config } = readTsconfig(sourceConfig);
   const typeRoots = [];
   if (config.compilerOptions?.typeRoots === undefined) {
-    // Implicit ambient lookup belongs to the source config, not the staging directory.
     for (
       let typeDirectory = path.dirname(sourceConfig);
       ;
@@ -43,7 +41,6 @@ export function createStandaloneSourceProject({
   }
   return {
     extends: sourceConfig,
-    // Inherited outDir otherwise makes the relocated config directory the default rootDir.
     compilerOptions: {
       rootDir,
       allowJs: true,

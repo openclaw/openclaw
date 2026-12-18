@@ -40,11 +40,8 @@ export function readLegacyPluginModelCatalog(pathname: string): string | null {
   }
 }
 
-// The in-memory planning key retains the established owner encoding; generated
-// payloads themselves are persisted only in the agent SQLite cache.
 const PLUGIN_MODEL_CATALOG_FILE = "catalog.json";
 
-/** Recognizes canonical catalogs and recoverable atomic migration claims. */
 function isPluginModelCatalogMigrationFile(filename: string): boolean {
   return (
     filename === PLUGIN_MODEL_CATALOG_FILE ||
@@ -52,12 +49,10 @@ function isPluginModelCatalogMigrationFile(filename: string): boolean {
   );
 }
 
-/** Encodes the profile-relative path for a plugin-owned generated model catalog. */
 export function encodePluginModelCatalogRelativePath(pluginId: string): string {
   return `plugins/${encodeURIComponent(pluginId)}/${PLUGIN_MODEL_CATALOG_FILE}`;
 }
 
-/** Decodes the plugin id from a canonical generated catalog path. */
 export function decodePluginModelCatalogRelativePathPluginId(
   relativePath: string,
 ): string | undefined {

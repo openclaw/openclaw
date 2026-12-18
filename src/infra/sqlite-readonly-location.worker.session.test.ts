@@ -212,7 +212,6 @@ it.each(["close", "busy", "disconnect", "replacement", "rejection"] as const)(
         [message] = await sent;
       }
     }
-    // Incoming disconnect can precede retirement; stdin closes only after work and cleanup settle.
     await session.retired;
     expect(owners.cleanup).toHaveBeenCalledOnce();
     expect(session.child.exitCode).toBe(boundary === "close" ? 0 : 1);

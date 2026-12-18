@@ -55,7 +55,6 @@ suite.define(() => {
         await expect.poll(() => composers.count()).toBe(3);
         const historyLength = await page.evaluate(() => history.length);
         const drafts = ["Left draft stays unsent", "Active lower-right draft stays unsent"];
-        // Focus back before the first navigation can finish loading its route.
         await composers.evaluateAll((nodes, texts) => {
           for (const [index, text] of texts.entries()) {
             const node = nodes[index * 2];

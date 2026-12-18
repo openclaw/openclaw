@@ -45,7 +45,6 @@ export function resetAuthProfileUsageMocks() {
     const fresh = structuredClone(usageMocks.readFresh() ?? store);
     const previous = fresh.usageStats?.[profileId];
     const now = Date.now();
-    // Only transport is replaced: provider observations feed the same worker reducer.
     const next = reduceAuthProfileFailure(fresh.profiles[profileId], previous, reduction, now);
     if (next) {
       fresh.usageStats = { ...fresh.usageStats, [profileId]: next };

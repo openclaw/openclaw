@@ -12,7 +12,6 @@ export async function sandboxRecoverCommand(
     path: opts.path,
     recoveryId: opts.recoveryId ?? randomUUID(),
   };
-  // Print before admission so a lost response still leaves an inspectable recovery ID.
   if (!opts.json) {
     runtime.log("Recovery ID: " + input.recoveryId);
   }

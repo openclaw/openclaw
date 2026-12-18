@@ -1,7 +1,7 @@
-// Applies metadata defaults and plugin-dependent rules to a core-validated config.
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
 import { listAgentEntriesWithSource } from "../agents/agent-scope.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
@@ -33,6 +33,7 @@ import { collectMcpTransportIssues } from "./mcp-config-normalize.js";
 import { projectSkillWorkshopPluginPolicy } from "./skill-workshop-plugin-migration.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "./types.js";
 import {
+  appendChannelSchemaEnumHint,
   bundledChannelIds,
   collectChannelDmPolicyDependencyWarnings,
   hasChannelDmPolicyDependencyWarningCandidates,
@@ -41,8 +42,8 @@ import {
   collectDeniedWritePatchWarnings,
   collectRedactPatternWarnings,
 } from "./validation-core.js";
+import { mapJsonSchemaIssueToConfigIssue } from "./validation-issues.js";
 import {
-  formatChannelConfigIssueMessage,
   resolveDeferredChannelConfigWarning,
   validateExplicitPluginConfig,
 } from "./validation-plugin-config.js";
@@ -61,9 +62,7 @@ export type ValidateConfigWithPluginsParams = {
   env?: NodeJS.ProcessEnv;
   homedir?: () => string;
   pluginValidation?: "full" | "skip" | "core-only";
-  /** Runtime preserves inactive-owner startup; strict mode checks all declared targets for explicit validation and writes. */
   semanticValidation?: "runtime" | "strict";
-  /** Captured source, even during legacy repair; the candidate is validated separately. */
   mcpTransportBaseline?: OpenClawConfig;
   pluginMetadataSnapshot?: Pick<PluginMetadataSnapshot, "manifestRegistry">;
   loadPluginMetadataSnapshot?: (
@@ -74,7 +73,12 @@ export type ValidateConfigWithPluginsParams = {
   deferredPluginMigrations?: readonly DeferredPluginMigration[];
 };
 
-type ChannelSchema = { schema: Record<string, unknown>; pluginId?: string; origin: PluginOrigin };
+type ChannelSchema = {
+  schema: Record<string, unknown>;
+  pluginId?: string;
+  origin: PluginOrigin;
+  uiHints?: Readonly<Record<string, unknown>>;
+};
 
 type RegistryInfo = {
   registry: PluginManifestRegistry;
@@ -133,8 +137,6 @@ export function validatePreparedConfigWithPlugins(
         manifestRegistry:
           registryInfo?.registry ??
           (opts.pluginValidation === "core-only" ? { plugins: [] } : undefined),
-        // Catalog defaults must use the same metadata as later plugin validation;
-        // generic defaults erase omitted fields and create false runtime diffs.
         loadManifestRegistry:
           opts.pluginValidation === "core-only"
             ? undefined
@@ -242,6 +244,7 @@ export function validatePreparedConfigWithPlugins(
             schema: entry.configSchema,
             pluginId: entry.schemaPluginOrigin === "bundled" ? undefined : entry.schemaPluginId,
             origin: entry.schemaPluginOrigin,
+            uiHints: entry.schemaPluginOrigin === "bundled" ? entry.configUiHints : undefined,
           });
         }
       }
@@ -250,15 +253,12 @@ export function validatePreparedConfigWithPlugins(
     if (selected) {
       return selected;
     }
-    // A manifest without a schema keeps the generated fallback for this channel.
     const fallback = GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA.findLast(
       (entry) => entry.channelId === channelId,
     );
-    return fallback && { schema: fallback.schema, origin: "bundled" };
+    return fallback && { schema: fallback.schema, origin: "bundled", uiHints: fallback.uiHints };
   };
 
-  // Generic DM-policy/allowFrom dependency check on the raw user config (pre-defaults)
-  // so account inheritance matches the per-channel Zod refinements.
   const dmPolicyMetadata = hasChannelDmPolicyDependencyWarningCandidates(parsedConfig)
     ? collectChannelDmPolicyMetadata(
         ensureLoadedRegistryInfo().registry,
@@ -348,7 +348,6 @@ export function validatePreparedConfigWithPlugins(
       issues.push({ path: issuePath, message: "web_search provider must not be empty" });
       return;
     }
-    // Match the runtime's case-insensitive provider lookup.
     const normalizedProviderId = trimmed.toLowerCase();
     const activeProviderIds = collectActiveWebSearchProviderIds();
     if (activeProviderIds.includes(normalizedProviderId)) {
@@ -402,15 +401,14 @@ export function validatePreparedConfigWithPlugins(
     }
     const { registry } = ensureRegistry();
     if (!findUninspectedPluginDiagnostic(registry.diagnostics)) {
-      // Validate authored per-model overrides without filling defaults into these layers.
       const modelParamsSchemaValidations = ensureSchemaValidations();
       const scopes = [
-        { path: "agents.defaults", models: config.agents?.defaults?.models },
+        { path: ["agents", "defaults"], models: config.agents?.defaults?.models },
         ...listAgentEntriesWithSource(config).map(({ entry, source }) => ({
           path:
             source.kind === "entries"
-              ? `agents.entries.${source.key}`
-              : `agents.list.${source.index}`,
+              ? ["agents", "entries", source.key]
+              : ["agents", "list", source.index],
           models: entry.models,
         })),
       ];
@@ -424,12 +422,12 @@ export function validatePreparedConfigWithPlugins(
             if (!entry.params || parseProviderModelRef(ref)?.provider !== provider) {
               continue;
             }
-            const base = `${scope.path}.models.${ref}.params`;
+            const base = [...scope.path, "models", ref, "params"];
             const result = validatePreparedPluginSchemaValue(
               {
                 origin: plugin.origin,
                 schema: policy.modelParamsSchema,
-                cacheKey: `model-params:${plugin.id}:${base}`,
+                cacheKey: `model-params:${plugin.id}:${base.join(".")}`,
                 value: entry.params,
                 applyDefaults: false,
               },
@@ -437,12 +435,14 @@ export function validatePreparedConfigWithPlugins(
             );
             if (!result.ok) {
               issues.push(
-                ...result.errors.map((error) => ({
-                  path: error.path === "<root>" ? base : `${base}.${error.path}`,
-                  message: `invalid model params: ${error.message}`,
-                  allowedValues: error.allowedValues,
-                  allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-                })),
+                ...result.errors.map((error) =>
+                  mapJsonSchemaIssueToConfigIssue(
+                    error,
+                    base,
+                    entry.params,
+                    `invalid model params: ${error.message}`,
+                  ),
+                ),
               );
             }
           }
@@ -453,15 +453,12 @@ export function validatePreparedConfigWithPlugins(
     const suppressedModels = new Map<string, (typeof suppressions)[number]>();
     for (const suppression of suppressions) {
       const key = `${suppression.provider}/${suppression.model}`;
-      // Retired refs stay valid config: runtime refuses them and Doctor repairs them.
       if (!suppression.when && !suppression.retirement && !suppressedModels.has(key)) {
         suppressedModels.set(key, suppression);
       }
     }
     const seen = new Set<string>();
     for (const ref of configuredRefs) {
-      // Catalog suppressions hide chat model rows; image, video and music generation selections
-      // name generation models, which the chat catalog does not list.
       if (ref.capability === "media") {
         continue;
       }
@@ -565,30 +562,33 @@ export function validatePreparedConfigWithPlugins(
         warnings.push(deferredChannelWarning);
         continue;
       }
-      // channelSchema.schema can come from an external plugin's channelConfigs.*.schema
-      // (channel-config-metadata.ts merges every plugin origin, not just bundled), so it
-      // is untrusted manifest input and must use the isolation path instead of the
-      // throwing validator reserved for repo-owned schemas.
       const result = validatePreparedPluginSchemaValue(
         {
           origin: channelSchema.origin,
           schema: channelSchema.schema,
           cacheKey: `channel:${trimmed}`,
           value: config.channels[trimmed],
-          applyDefaults: true, // Always apply defaults for plugin schema validation;
-          // writeConfigFile persists persistCandidate, not validated.config
+          applyDefaults: true,
         },
         ensureSchemaValidations(),
       );
       if (!result.ok) {
+        const pluginId = channelSchema.pluginId && sanitizeForLog(channelSchema.pluginId).trim();
+        const prefix = pluginId ? `invalid config for plugin ${pluginId}` : "invalid config";
         for (const error of result.errors) {
-          issues.push({
-            path:
-              error.path === "<root>" ? `channels.${trimmed}` : `channels.${trimmed}.${error.path}`,
-            message: formatChannelConfigIssueMessage(error.message, channelSchema.pluginId),
-            allowedValues: error.allowedValues,
-            allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-          });
+          issues.push(
+            mapJsonSchemaIssueToConfigIssue(
+              error,
+              ["channels", trimmed],
+              config.channels[trimmed],
+              appendChannelSchemaEnumHint(
+                `${prefix}: ${error.message}`,
+                error,
+                channelSchema.uiHints,
+              ),
+              pluginId,
+            ),
+          );
         }
       } else {
         replaceChannelConfig(trimmed, result.value);
@@ -612,8 +612,6 @@ export function validatePreparedConfigWithPlugins(
     }
   }
 
-  // A default destination on a missing channel silently drops every route-less
-  // automation that uses it, so reject it at load time like `channels.<id>`.
   for (const { path, channel, globalFailureAlert } of listCronDefaultDestinationChannels(
     config.cron,
   )) {
@@ -625,7 +623,6 @@ export function validatePreparedConfigWithPlugins(
       path,
       message: `unknown channel id: ${channel} (install its channel plugin or correct this setting)`,
     };
-    // `cron.failureAlert` predates this check; keep existing configs loadable.
     (globalFailureAlert || hasStalePluginEvidence(channelId) ? warnings : issues).push(issue);
   }
 

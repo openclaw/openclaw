@@ -1,7 +1,5 @@
 import type { SessionObserverState } from "./session-observer-model.js";
 
-// The Control UI opens at most six live session subscriptions; matching that cap
-// prevents background observer calls from outgrowing the surface consuming them.
 const MAX_CONCURRENT_MODEL_SESSIONS = 6;
 
 export function createSessionObserverModelSlots(params: {
@@ -16,8 +14,6 @@ export function createSessionObserverModelSlots(params: {
       if (running.has(state) || running.size >= MAX_CONCURRENT_MODEL_SESSIONS) {
         return false;
       }
-      // Logical eviction can remove a state before its aborted work settles.
-      // Only the completion owner releases this physical reservation.
       running.add(state);
       return true;
     },

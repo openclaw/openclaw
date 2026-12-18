@@ -144,7 +144,6 @@ function migrateImage({
   operation: _operation,
   ...image
 }: LegacyWarmImageRecord): WarmImageRecord {
-  // Historical use includes background forks; it cannot establish actual demand.
   return { ...image, lastDemandAtMs: null, preparationKey: null, cacheKey: null, purpose: null };
 }
 
@@ -165,7 +164,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
     id: "crabbox-warm-profile-v3",
     label: "Crabbox warm profiles",
     doctorOnly: true,
-    // The host recovery inventory already includes shared plugin-state SQLite.
     collectBackupResources: () => [],
     async detectLegacyState({ context }) {
       const images = await context
@@ -252,8 +250,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
           continue;
         }
         try {
-          // The maintenance owner excludes the Gateway; compare again so a changed row
-          // cannot lose a paid capture or retirement obligation during publication.
           let changed = false;
           if (store.observe && store.compareAndApply) {
             const serialized = JSON.stringify(value);

@@ -34,8 +34,6 @@ export type OpenAiCompatiblePendingToolCall = {
   arguments: string;
 };
 
-// Provider failures reach this boundary as FailoverErrors and run budgets abort with a
-// TimeoutError; a bare abort is Gateway-owned cancellation, not an upstream provider timeout.
 function isGatewayRunCancellation(error: unknown): boolean {
   if (!error || typeof error !== "object" || isFailoverError(error) || !isAbortError(error)) {
     return false;
@@ -74,7 +72,6 @@ export function readOpenAiHttpRunTerminal(result: unknown): {
   const stopReasonRaw = meta?.stopReason;
   const stopReason = typeof stopReasonRaw === "string" ? stopReasonRaw : undefined;
   const runFailed = readAgentRunTerminalOutcome(result) === "failed";
-  // Other failures must not expose diagnostic payloads as assistant recovery text.
   const incompleteTurnText =
     runFailed &&
     stopReason === "length" &&
@@ -112,6 +109,7 @@ export async function runOpenAiCompatibleAgentCommand(params: {
   extraSystemPrompt?: string;
   modelOverride?: string;
   streamParams?: AgentStreamParams;
+  agentId: string;
   sessionKey: string;
   runId: string;
   messageChannel: string;
@@ -168,7 +166,6 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         ? AbortSignal.any([params.abortSignal, sourceSignal])
         : (params.abortSignal ?? sourceSignal);
     abortSignal?.throwIfAborted();
-    // A shared-secret owner is not an authenticated personal MCP requester.
     const mcpRequesterProfileId =
       normalizeOptionalString(params.requestAuth.user) &&
       !usesSharedSecretGatewayMethod(params.requestAuth.authMethod)
@@ -182,6 +179,8 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         extraSystemPrompt: params.extraSystemPrompt || undefined,
         model: params.modelOverride,
         streamParams: params.streamParams,
+        // Global keys still need the selected agent when several agents exist.
+        agentId: params.agentId,
         sessionKey: params.sessionKey,
         runId: params.runId,
         deliver: false,
@@ -196,7 +195,6 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         onAdmittedRunContext: (context) => {
           assertSourceCurrent();
           bindGatewayContextResolver(context, params.resolveGatewayContext);
-          // Admission takes request custody; the retained run keeps its original access grant.
           admitted = true;
         },
       },

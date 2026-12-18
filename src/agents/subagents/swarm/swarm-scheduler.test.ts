@@ -5,8 +5,6 @@ let PluginRuntimeCloseRetainedError: typeof import("../../../plugins/runtime-clo
 let scheduler: typeof import("./swarm-scheduler.js");
 let enqueueSwarmRun: typeof import("./swarm-scheduler.lifecycle.test-support.js").enqueueSwarmRun;
 
-// queueMicrotask-driven starts need real microtask turns; fake timers'
-// runAllTicks only drains nextTick, so flush the microtask queue explicitly.
 const flushMicrotasks = async () => {
   for (let i = 0; i < 8; i += 1) {
     await Promise.resolve();

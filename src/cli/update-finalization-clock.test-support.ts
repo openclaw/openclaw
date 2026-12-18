@@ -1,4 +1,3 @@
-// Data-module exports stay available to the executable fixture's import hooks after bundling.
 export const finalizationFixtureClockUrl = `data:text/javascript,${encodeURIComponent(`
 import { mock } from 'node:test';
 const realSetTimeout = globalThis.setTimeout;

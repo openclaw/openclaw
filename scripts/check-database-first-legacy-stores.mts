@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 
-// Guards database-first state ownership by blocking legacy store writes in runtime code.
 import { spawnSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import path from "node:path";
@@ -186,8 +185,6 @@ const fsSafePackageModulePattern =
 
 const bridgeMarkerPattern = /\btranscriptLocator\b|sqlite-transcript:\/\//u;
 
-// The restart handoff must survive its one cutover migration without leaving
-// filesystem fallback imports in the steady-state runtime owner.
 const legacyRestartSentinelMigrationPath = "src/infra/state-migrations.restart-sentinel.ts";
 const legacyRestartSentinelPreflightPath = "src/cli/program/config-guard.ts";
 const legacyRestartSentinelRuntimePath = "src/infra/restart-sentinel.ts";
@@ -208,12 +205,10 @@ const legacyRestartSentinelRuntimeImportSpecifiers = new Set([
 const legacyExecApprovalsMigrationPath = "src/infra/state-migrations.exec-approvals.ts";
 const legacyExecApprovalsConfigPath = "src/infra/exec-approvals-config.ts";
 const legacyExecApprovalsRuntimePath = "src/infra/exec-approvals-store.ts";
-// Stable oc:// URI identity, not a filesystem path; see the owning module.
 const stableExecApprovalsPolicyUriPath = "extensions/policy/src/exec-approvals-uri.ts";
 const legacyExecApprovalsFilenamePattern =
   /(?:^|[/\\])exec-approvals\.json(?:\.doctor-importing)?$/u;
 
-// All alternatives are stateless /u patterns; other flags would change this union.
 const legacyStorePattern = new RegExp(
   [
     /\bsessions\.json\b/u,
@@ -223,8 +218,6 @@ const legacyStorePattern = new RegExp(
     /\bcache\/[^"'`]*\.json\b/u,
     /\bagents\/[^"'`]+\/agent\/(?:auth|models)\.json\b/u,
     /\b(?:credentials\/oauth|github-copilot\.token|openrouter-models|auth-profiles|auth-state|exec-approvals|(?:openclaw-)?workspace-state)\.json\b/u,
-    // Dynamic template spans resolve to `*`, so the start alternative also
-    // catches `${workspaceKey}.attested` and `${workspaceDir}.attested`.
     /(?:^|[/\\])[^/\\"'`]+\.attested\b/u,
     /\btui\/last-session\.json\b/u,
     /\bcommitments\/commitments\.json\b/u,
@@ -316,8 +309,6 @@ function scopeForWrite<Value>(scopes: ScopeStack<Value>, name: string) {
   return scopeForRead(scopes, name) ?? lastScope(scopes);
 }
 
-// A destination can be inside its source. Capture every selected scope before
-// writing, so live Map iteration cannot consume newly created descendant aliases.
 function prepareObjectPropertyCopies<Value>(
   scopes: ScopeStack<Value>,
   sourceName: string,
@@ -507,7 +498,6 @@ function collectLegacyStoreSyntaxFacts(sourceFile: ts.SourceFile, relativePath: 
   const literalCandidates = new WeakMap<ts.Expression, string[]>();
   const createRequireBindings = new Set<string>();
   const bridgeNodes = new Set<ts.Node>();
-  // Type annotations can seed fs receivers too, including nested structural types.
   let hasFilesystemSource =
     /\btypeof\s+import\s*\(\s*["'](?:node:fs|node:fs\/promises|fs|fs\/promises)["']\s*\)/u.test(
       sourceFile.text,
@@ -829,9 +819,6 @@ function legacyCandidateTexts(
   return candidates;
 }
 
-/**
- * Finds database-first legacy-store violations in one TypeScript/JavaScript source file.
- */
 export function collectDatabaseFirstLegacyStoreViolations(
   _content: string,
   inputRelativePath: string,
@@ -844,8 +831,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
     return boundaryViolations;
   }
 
-  // Without a filesystem source, aliases and local wrappers cannot create a
-  // writer. Marker-bearing files keep the ordered walk (including wrapper replay).
   if (!syntax.hasFilesystemSource && syntax.bridgeNodes.size === 0) {
     return boundaryViolations;
   }
@@ -2664,7 +2649,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
     if (!ts.isObjectLiteralExpression(objectLiteral)) {
       return;
     }
-    // Later duplicate keys and unknown spreads clear captured methods in source order.
     const seenProperties = new Set<string>();
     for (const property of objectLiteral.properties) {
       if (ts.isSpreadAssignment(property)) {
@@ -4056,9 +4040,6 @@ export function collectDatabaseFirstLegacyStoreViolations(
   return violations;
 }
 
-/**
- * Runs the database-first legacy-store guard.
- */
 export async function main() {
   const repoRoot = resolveRepoRoot(import.meta.url);
   const {
@@ -4111,7 +4092,6 @@ export async function main() {
   }
   using parser = createNativeTypeScriptParser({ cwd: repoRoot });
   const violations = [];
-  // Amortize native root reloads while releasing syntax trees after each batch.
   const batchSize = 32;
   for (let offset = 0; offset < files.length; offset += batchSize) {
     const sources: Array<{ fileName: string; text: string }> = [];

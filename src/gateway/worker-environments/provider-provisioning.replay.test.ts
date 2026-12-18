@@ -121,7 +121,6 @@ describe("worker environment service provision replay", () => {
     await support.reopenWorkerEnvironmentStore();
 
     const restarted = support.createService(provider());
-    // A new caller must not replay an indeterminate allocation after losing authority.
     await expect(
       restarted.createWithRequest({
         profileId: "development",

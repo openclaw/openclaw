@@ -1,4 +1,3 @@
-/** Runs doctor-owned SQLite file compaction for migrated session stores. */
 import fs from "node:fs";
 import { safeStatSync } from "@openclaw/fs-safe/path";
 import type { SessionStoreTarget } from "../config/sessions/targets.js";
@@ -81,7 +80,6 @@ export async function compactDoctorSessionSqliteTarget(
       walSizeBeforeBytes: compact.before.walSizeBytes,
     };
   };
-  // The maintenance lease lives in shared state; never forward the agent database path.
   return options.operation === "import-finalize"
     ? withAgentDatabaseMaintenanceLease({ env: databaseOptions.env }, async (maintenance) => {
         await migrateOpenClawAgentDatabaseForMaintenance(

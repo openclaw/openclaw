@@ -1,4 +1,5 @@
 import "./test/dom.setup.ts";
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import type {
@@ -424,6 +425,42 @@ it("disambiguates a created board and its sibling before pinning through a stale
   expect(host.ui.pinNavigation).toHaveBeenCalledOnce();
 });
 
+it("skips unavailable reads and keeps refusals stopped across host updates and changes", async () => {
+  fixture.connection.canRead = false;
+  fixture.connection.canWrite = false;
+  fixture.connection.canAdmin = false;
+  await activate();
+  mountAccessory(createGatewaySession());
+  await change();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(request).not.toHaveBeenCalled();
+  expect(fixture.registrations.has("navigation/workboard")).toBe(false);
+
+  request.mockRejectedValue(
+    new GatewayProtocolRequestError({ code: "FORBIDDEN", message: "Access denied" }),
+  );
+  fixture.connection.canRead = true;
+  fixture.notify();
+  await tick();
+  const methods = () => request.mock.calls.map(([method]) => method).toSorted();
+  const reads = ["workboard.boards.list", "workboard.cards.list"];
+  expect(methods()).toEqual(reads);
+  for (let i = 0; i < 3; i++) {
+    fixture.notify();
+    await change();
+    await vi.advanceTimersByTimeAsync(20_000);
+  }
+  expect(methods()).toEqual(reads);
+
+  request.mockResolvedValue({ boards: [makeBoard("ops")], cards: [] });
+  fixture.connection.canWrite = true;
+  fixture.notify();
+  await tick();
+  expect(methods()).toEqual([...reads, ...reads].toSorted());
+  expect(fixture.registrations.has("navigation/workboard")).toBe(true);
+  expect(navigation("ops")).toBeDefined();
+});
+
 it("avoids accessory polling, recovers failed reads, and retires pending reads", async () => {
   const hostListeners = fixture.listeners.size;
   const { host } = fixture;
@@ -454,6 +491,8 @@ it("avoids accessory polling, recovers failed reads, and retires pending reads",
 
   currentCard = { ...card, metadata: { archivedAt: 1 } };
   await change();
+  expect(container.textContent).toContain(card.title);
+  await vi.advanceTimersByTimeAsync(2_000);
   expect(container.querySelector("a")).toBeNull();
 
   currentCard = card;

@@ -1,4 +1,3 @@
-// Anthropic provider tests cover stream events, tools, and message mapping.
 import type { ClientOptions } from "@anthropic-ai/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost } from "../host.js";
@@ -345,7 +344,47 @@ describe("Anthropic provider", () => {
     expect(result.usage.cost).not.toHaveProperty("totalOrigin");
   });
 
+  it.each([20, 25])(
+    "keeps split Anthropic iteration counters across nulls through output %i",
+    async (output) => {
+      const client = createAnthropicSseClient([
+        messageStart(wireUsage(50, 0, 6000, 0), "claude-fable-5"),
+        messageDelta({}, { output_tokens: 8, iterations: [wireUsage(50, 8, 6000, 0)] }),
+        messageDelta(
+          {},
+          {
+            input_tokens: null,
+            cache_read_input_tokens: null,
+            cache_creation_input_tokens: null,
+            output_tokens: 20,
+          },
+        ),
+        messageDelta({}, { output_tokens: 20 }),
+        ...messageEnd({ output_tokens: output }),
+      ]);
+      const result = await startStream(client, {
+        id: "claude-fable-5",
+        name: "Claude Fable 5",
+      }).result();
+      expect(result.usage).toMatchObject({
+        input: 50,
+        output,
+        cacheRead: 6000,
+        cacheWrite: 0,
+        totalTokens: 6050 + output,
+        contextUsage: { state: "available", promptTokens: 6050, totalTokens: 6050 + output },
+      });
+    },
+  );
+
   it.each([
+    {
+      name: "advances matching single-iteration context with terminal output",
+      initial: { ...wireUsage(50, 8, 6000, 0), iterations: [wireUsage(50, 8, 6000, 0)] },
+      final: { output_tokens: 20 },
+      expectedUsage: { output: 20, totalTokens: 6070 },
+      contextUsage: { state: "available", promptTokens: 6050, totalTokens: 6070 },
+    },
     {
       name: "keeps final context unavailable for a malformed final iteration",
       initial: wireUsage(12, 0, 120_000, 0),
@@ -391,32 +430,40 @@ describe("Anthropic provider", () => {
     expect(result.usage.contextUsage).toEqual(contextUsage);
   });
 
-  it("prices reported 1-hour cache writes at twice the input rate", async () => {
-    const client = createAnthropicSseClient([
-      messageStart(
-        {
-          ...wireUsage(100, 0, 0, 1_000_000),
-          cache_creation: {
-            ephemeral_5m_input_tokens: 600_000,
-            ephemeral_1h_input_tokens: 400_000,
+  it.each([1_000_000, null])(
+    "prices reported 1-hour cache writes at twice the input rate with aggregate %s",
+    async (aggregate) => {
+      const client = createAnthropicSseClient([
+        messageStart(
+          {
+            ...wireUsage(100, 0, 0, aggregate),
+            cache_creation: {
+              ephemeral_5m_input_tokens: 600_000,
+              ephemeral_1h_input_tokens: 400_000,
+            },
           },
-        },
-        "claude-sonnet-4-6",
-      ),
-      ...messageEnd({ output_tokens: 5 }),
-    ]);
+          "claude-sonnet-4-6",
+        ),
+        ...messageEnd({ output_tokens: 5 }),
+      ]);
 
-    const result = await startStream(client, {
-      cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
-    }).result();
+      const result = await startStream(client, {
+        cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+      }).result();
 
-    expect(result.usage).toMatchObject({
-      cacheWrite: 1_000_000,
-      cacheWrite1h: 400_000,
-      cacheWrite5m: 600_000,
-    });
-    expect(result.usage.cost.cacheWrite).toBeCloseTo(7.75, 10);
-  });
+      expect(result.usage).toMatchObject({
+        cacheWrite: 1_000_000,
+        cacheWrite1h: 400_000,
+        cacheWrite5m: 600_000,
+      });
+      expect(result.usage.contextUsage).toEqual({
+        state: "available",
+        promptTokens: 1_000_100,
+        totalTokens: 1_000_105,
+      });
+      expect(result.usage.cost.cacheWrite).toBeCloseTo(7.75, 10);
+    },
+  );
 
   it("pins Anthropic SDK retries to zero", async () => {
     const model = makeAnthropicModel();
@@ -665,8 +712,6 @@ describe("Anthropic provider", () => {
     });
     const { eventTypes, result } = await consumeStream(stream);
 
-    // Pre-boundary thinking/tool blocks must not replay or execute; text is
-    // the continuation prefix the fallback model built on.
     expect(result.stopReason).toBe("stop");
     expect(eventTypes).not.toContain("thinking_start");
     expect(eventTypes).not.toContain("toolcall_start");
@@ -714,12 +759,8 @@ describe("Anthropic provider", () => {
   });
 
   it("terminates the stream when the thrown error is a circular structure", async () => {
-    // Socket/HTTP layers raise self-referential error objects; a bare
-    // JSON.stringify in stream teardown throws and strands the run.
     const circular: Record<string, unknown> = { code: "ECONNRESET" };
     circular.self = circular;
-    // Transport layers reject with plain objects, not Error instances, which is
-    // what sends the formatter down the JSON.stringify branch.
     const asResponse = vi.fn().mockRejectedValue(circular);
     const client = {
       messages: {
@@ -731,8 +772,6 @@ describe("Anthropic provider", () => {
 
     expect(eventTypes).toEqual(["error"]);
     expect(result.stopReason).toBe("error");
-    // Keep salient transport fields while replacing the cycle, so the terminal
-    // diagnostic remains actionable without stranding the stream.
     expect(result.errorMessage).toBe('{"code":"ECONNRESET","self":"[Circular]"}');
   });
 

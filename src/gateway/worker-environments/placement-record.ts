@@ -112,7 +112,6 @@ type PlacementRecordBase<TurnClaim extends PersistedTurnClaim | null> =
     createdAtMs: number;
     updatedAtMs: number;
     stateChangedAtMs: number;
-    /** Process-local UI projection; deliberately absent from SQLite. */
     workspaceResultConflict?: WorkerWorkspaceResultConflict;
   };
 
@@ -202,9 +201,7 @@ export function reportPlacementTransition(
   try {
     sessionChanges.emit({ agentId: placement.agentId, sessionKey: placement.sessionKey });
     observer?.(placement);
-  } catch {
-    // Reporting cannot overturn the durable placement transition.
-  }
+  } catch {}
 }
 
 export function projectWorkerSessionTurnClaim(
@@ -334,8 +331,6 @@ type ValidatedPlacementRecordShape = {
 export function assertRecordShape(
   record: PlacementRecordShape,
 ): asserts record is ValidatedPlacementRecordShape {
-  // The explicit marker encodes node-owned folder state in the existing durable
-  // workspace field; it is never a transferable snapshot or a content hash.
   if (
     record.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF &&
     record.executionMode !== "worker-turn"

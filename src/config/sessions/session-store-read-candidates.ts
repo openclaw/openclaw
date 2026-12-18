@@ -48,7 +48,6 @@ export type SessionStoreReadCustody = {
   candidates: readonly SessionStoreReadCandidate[];
 };
 
-/** Registry receipts must retain the captured file generation through every spelling. */
 export function isSessionStoreSourceGenerationCurrent(
   captured: { path: string; identity: string; birthtime?: string },
   source: { path: string; physicalPath: string },
@@ -66,7 +65,6 @@ export function isSessionStoreSourceGenerationCurrent(
   }
 }
 
-/** Capture exact candidates before discovery yields; sibling families have no file identity. */
 export function captureSessionStoreCandidateIdentities(
   candidates: readonly SessionStoreReadCandidate[],
 ) {
@@ -80,7 +78,6 @@ export function captureSessionStoreCandidateIdentities(
   );
 }
 
-/** Families follow their directory; existing file aliases get separate exact captures. */
 export function captureSessionStoreReadCandidate(
   pathname: string,
   scope?: "sibling-family",
@@ -95,7 +92,6 @@ export function captureSessionStoreReadCandidate(
   return { path: capturedPath, physicalPath, ...(scope ? { scope } : {}) };
 }
 
-/** Re-resolve both sides so aliases that converge after file creation remain in custody. */
 export function isSessionStoreReadCandidateCurrent(candidate: SessionStoreReadCandidate): boolean {
   const currentPhysicalPath = captureSessionStoreReadCandidate(
     candidate.path,
@@ -125,8 +121,6 @@ function matchesSessionStoreReadCandidatePhysicalPath(
 function resolveCapturedSessionStoreReadCandidatePhysicalPath(
   candidate: SessionStoreReadCandidate,
 ): string {
-  // Family custody is anchored to its captured physical directory. Re-resolving that anchor
-  // would accept a directory that was replaced with a symlink after capture.
   if (candidate.scope || !isSymlinkFreeWindowsShortPath(candidate.physicalPath)) {
     return candidate.physicalPath;
   }
@@ -182,7 +176,6 @@ function matchesWindowsFileAlias(capturedPath: string, selectedPath: string): bo
   );
 }
 
-/** Native discovery may use only the captured lexical and physical family together. */
 export function assertSessionStoreReadCandidate(
   pathname: string,
   candidates: readonly SessionStoreReadCandidate[],
@@ -213,7 +206,6 @@ export function assertSessionStoreReadCandidate(
           { ...candidate, path: resolveCapturedSessionStoreReadCandidatePhysicalPath(candidate) },
           physicalPath,
         )) &&
-      // The exact selected path was resolved above in this synchronous assertion.
       (!candidate.scope && candidate.path === path.resolve(pathname)
         ? matchesSessionStoreReadCandidatePhysicalPath(candidate, physicalPath)
         : isSessionStoreReadCandidateCurrent(candidate))
@@ -229,7 +221,6 @@ export function assertSessionStoreReadCandidate(
   );
 }
 
-/** Unlisted siblings inherit absence only from a complete inventory of the original physical family. */
 function qualifyAbsentSessionStoreReadCandidate(
   pathname: string,
   captured: { candidates: readonly SessionStoreReadCandidate[]; familyListingComplete: boolean },

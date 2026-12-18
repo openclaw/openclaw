@@ -131,7 +131,6 @@ export async function initializeRepository(root: string, name: string, readme = 
 export async function settleWorkspaceRuns(
   ...scope: Parameters<typeof waitForCreatedSessionRun>
 ): Promise<void> {
-  // Admission retains dispatch/title custody even after error-path deregistration.
   expect(await waitForCreatedSessionRun(...scope)).toBe(true);
 }
 
@@ -142,17 +141,14 @@ export async function waitForCreatedSessionRun(
   abort = false,
 ) {
   const targets = [...rpcSourceTesting].map(([runId, entry]) => ({ runId, entry }));
-  const released = captureSessionControllerSettlement({
-    scope: storePath,
-    identities: [sessionKey],
-  });
+  const released = sessionKey
+    ? captureSessionControllerSettlement({ scope: storePath, identities: [sessionKey] })
+    : undefined;
   if (abort) {
     for (const { entry } of targets) {
       requestRpcSourceCancellation(entry, undefined);
     }
   }
-  // Removal may precede accepted persistence. Check terminal ownership after
-  // captured source custody settles, rather than retaining an early false result.
   if (released) {
     await withTimeout(released, WORKSPACE_TEST_DRAIN_TIMEOUT_MS, "worktree title run cleanup");
   }

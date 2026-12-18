@@ -7,6 +7,7 @@ import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const { gh } = vi.hoisted(() => ({ gh: vi.fn() }));
 vi.mock("node:child_process", () => ({ execFileSync: gh }));
+vi.mock("node:timers/promises", () => ({ setTimeout: async () => {} }));
 const nativeProcess =
   await vi.importActual<typeof import("node:child_process")>("node:child_process");
 
@@ -24,6 +25,7 @@ const originalExitCode = process.exitCode;
 type Dispatch = { endpoint: string; body: unknown };
 type Fixture = {
   tag?: string;
+  queuedReads?: number;
   current?: Record<string, unknown>;
   release?: Record<string, unknown>;
   signedTag?: Record<string, unknown>;
@@ -52,6 +54,7 @@ async function run(mode: "request" | "publish", fixture: Fixture = {}) {
   const directory = temps.make("windows-gateway-release-");
   const evidence = join(directory, "evidence.json");
   const dispatches: Dispatch[] = [];
+  let reads = 0;
   const parentPath =
     mode === "request" ? "openclaw-release-publish.yml" : "windows-gateway-release.yml";
   process.argv = [process.execPath, "scripts/windows-gateway-release.mjs", mode];
@@ -82,6 +85,7 @@ async function run(mode: "request" | "publish", fixture: Fixture = {}) {
     let value: unknown;
     if (endpoint.endsWith("/actions/runs/10")) {
       value = {
+        id: 10,
         repository: { full_name: core },
         head_repository: { full_name: core },
         path: `.github/workflows/${parentPath}`,
@@ -92,6 +96,7 @@ async function run(mode: "request" | "publish", fixture: Fixture = {}) {
         run_attempt: 1,
         run_number: 10,
         ...fixture.current,
+        ...(reads++ < (fixture.queuedReads ?? 0) ? { status: "queued" } : {}),
       };
     } else if (endpoint.endsWith(`/releases/tags/${releaseTag}`)) {
       value = {
@@ -110,13 +115,12 @@ async function run(mode: "request" | "publish", fixture: Fixture = {}) {
         ...fixture.signedTag,
       };
     } else if (endpoint.includes("windows-gateway-release.yml/runs")) {
+      const items = reads > (fixture.queuedReads ?? 0) ? (fixture.previous ?? []) : [];
       value = {
-        items: fixture.previous ?? [],
-        total_count: fixture.incompleteHistory ? 1 : (fixture.previous?.length ?? 0),
+        items,
+        total_count: fixture.incompleteHistory ? 1 : items.length,
       };
       if (fixture.largeHistory) {
-        // Exercise the real Node stdout cap with a fixed oversized API fixture.
-        // gh's projection omits irrelevant commit metadata before it is buffered.
         const history = [
           {
             id: 1,
@@ -157,6 +161,7 @@ async function run(mode: "request" | "publish", fixture: Fixture = {}) {
   });
   await import("../../scripts/windows-gateway-release.mjs");
   return {
+    reads,
     dispatches,
     status: process.exitCode ?? 0,
     evidence: existsSync(evidence) ? JSON.parse(readFileSync(evidence, "utf8")) : undefined,
@@ -179,10 +184,28 @@ describe("Gateway Store release handoff", () => {
     },
   );
 
+  it("waits for a queued parent before requesting once", async () => {
+    const result = await run("request", { queuedReads: 2 });
+    expect(result.status).toBe(0);
+    expect(result.reads).toBe(3);
+    expect(result.dispatches).toHaveLength(1);
+  });
+
+  it.each([
+    { queuedReads: 10, reads: 4 },
+    { queuedReads: 1, current: { id: 11 }, reads: 1 },
+  ])("bounds parent reads and rejects identity drift: %j", async (fixture) => {
+    const result = await run("request", fixture);
+    expect(result.status).toBe(1);
+    expect(result.reads).toBe(fixture.reads);
+    expect(result.dispatches).toEqual([]);
+  });
+
   it.each(["success", "failure", null])(
-    "reuses an existing request with conclusion %s instead of publishing twice",
+    "reuses a request visible after the parent starts (conclusion %s)",
     async (conclusion) => {
       const result = await run("request", {
+        queuedReads: 1,
         previous: [
           {
             id: 9,
@@ -226,8 +249,6 @@ describe("Gateway Store release handoff", () => {
       expect(console.log).toHaveBeenCalledWith(
         expect.stringContaining("publication is not complete yet"),
       );
-      // Any attempt to poll or inspect the not-yet-completed build is rejected by
-      // the fixture. This request must finish without consuming build lifetime.
     },
   );
 

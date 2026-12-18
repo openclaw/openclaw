@@ -43,7 +43,6 @@ export async function recordAgentProvenance(
 type AgentProvenanceReadOptions = Pick<OpenClawStateDatabaseOptions, "env" | "path">;
 const DISPLAY_PROVENANCE_BATCH_SIZE = 256;
 
-/** Read provenance for the selected presentation roster in bounded worker batches. */
 export async function readAgentProvenanceForDisplay(
   agentIds: readonly string[],
   options: AgentProvenanceReadOptions = {},
@@ -54,8 +53,6 @@ export async function readAgentProvenanceForDisplay(
   const context = captureOpenClawStateWorkerContext(options);
   const requestedIds = agentIds.map(normalizeAgentId);
   const records: AgentProvenance[] = [];
-  // Canonical IDs are bounded; chunking keeps roster growth below broker input
-  // admission limits while preserving caller order and the first read error.
   for (let offset = 0; offset < requestedIds.length; offset += DISPLAY_PROVENANCE_BATCH_SIZE) {
     const batch = await executeExistingOpenClawStateRead(
       { path: context.admission.databasePath, env: context.environment },

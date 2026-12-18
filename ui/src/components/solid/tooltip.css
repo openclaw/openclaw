@@ -36,7 +36,6 @@ openclaw-tooltip-provider {
   -webkit-user-select: none;
 }
 
-/* The shared overlay keyframes; transitions never settle on anchored surfaces in WebKitGTK 2.50. */
 .tooltip-surface[data-phase="opening"] {
   animation: oc-overlay-enter
     var(--openclaw-tooltip-popup-show-duration, var(--control-ui-transition-fast)) ease;

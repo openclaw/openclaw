@@ -3,8 +3,6 @@ import Foundation
 import OpenClawProtocol
 import OSLog
 
-/// All mutable output state and legacy player access are serialized by `lock`.
-/// Audio events and synchronous relay controls use the same critical section.
 final class RealtimeTalkOutput: @unchecked Sendable {
     private let lock = NSLock()
     private let player: RealtimePCMStreamingAudioPlayer?
@@ -77,8 +75,6 @@ final class RealtimeTalkOutput: @unchecked Sendable {
         return effects
     }
 
-    /// Do not let a newly routed frame overtake events buffered before relay creation. Once
-    /// startup has drained, non-audio/UI events never put audio behind the main consumer.
     func resetRouting(lifecycleGeneration: UInt64) {
         self.routingGeneration = lifecycleGeneration
         self.pendingStartupEvents = 0
@@ -102,7 +98,6 @@ final class RealtimeTalkOutput: @unchecked Sendable {
         }
     }
 
-    /// Caller holds the output lock (route or the main startup consumer).
     func handleAudioEvent(_ event: EventFrame) -> Bool {
         guard !self.isClosed, let relaySessionId = self.relaySessionId,
               event.event == "talk.event", let payload = event.payload?.dictionaryValue,
@@ -133,7 +128,6 @@ final class RealtimeTalkOutput: @unchecked Sendable {
 
     func handleOutputClear(_ payload: [String: AnyCodable]) {
         let clearIdentity = OutputIdentity(payload)
-        // Provider clears retire playback; only turn.cancelled acknowledges turn cancellation.
         let clearsSuppressed = self.awaitingOutputClear &&
             payload["talkEvent"]?.dictionaryValue?["type"]?.stringValue == "turn.cancelled" &&
             self.suppressedOutputIdentity == clearIdentity
@@ -147,8 +141,6 @@ final class RealtimeTalkOutput: @unchecked Sendable {
         let currentMatches = clearIdentity.turnId == nil || self.outputIdentity == clearIdentity
         guard clearsSuppressed || currentMatches else { return }
         let marks = self.takePendingPlaybackMarks()
-        // Cancellation already published the stopped state. A later clear with no
-        // active output only retires the fence; it must not emit a duplicate callback.
         if self.isOutputPlaying || self.outputIdentity != nil {
             self.stopOutputPlayback()
         }
@@ -174,8 +166,6 @@ final class RealtimeTalkOutput: @unchecked Sendable {
     }
 
     func markOutputPlaybackFinished() {
-        // Only drained playback completes output; elapsed time cannot prove the
-        // device finished queued audio. Publish the terminal transition once.
         guard self.isOutputPlaying else { return }
         self.isOutputPlaying = false
         self.outputIdentity = nil
@@ -274,7 +264,6 @@ final class RealtimeTalkOutput: @unchecked Sendable {
     }
 
     func reportSpeaking(_ speaking: Bool) {
-        // Only the per-chunk `true` floods; `false` comes from idempotent teardown paths.
         guard !(speaking && self.reportedSpeaking) else { return }
         self.reportedSpeaking = speaking
         self.emit(.speaking(speaking))
@@ -343,9 +332,6 @@ final class RealtimeTalkOutput: @unchecked Sendable {
         let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream(
             bufferingPolicy: .bufferingOldest(RealtimeTalkRelaySession.maxBufferedOutputChunks))
         self.outputContinuation = continuation
-        // Both paths check the generation under the output lock, so a stop cannot race a delayed
-        // task that starts an already-retired reply; cancellation through the detached owner below
-        // waits for a pool thread. Actor-bound legacy players remain for existing clients/fakes.
         let playback: Task<StreamingPlaybackResult, Never> = if let player {
             player.beginPlayback(stream: stream, sampleRate: sampleRate)
         } else {
@@ -381,14 +367,11 @@ final class RealtimeTalkOutput: @unchecked Sendable {
 
     private func handleOutputPlaybackFailure(_ message: String) {
         guard !self.isClosed else { return }
-        // Fence immediately; main may be busy, but no more audio can enter after failure.
         self.isClosed = true
         self.stopOutputPlayback()
         self.emit(.failure(message))
     }
 
-    /// Same PCM-time envelope as PCMPlaybackEnvelope, sampled by the UI at 30 Hz. Metering
-    /// and its timeline are output-lock-owned; publishing levels never gates scheduling.
     struct OutputEnvelope {
         private var timeline = PCMPlaybackTimeline()
         private var startedAt: Double?

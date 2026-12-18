@@ -1,4 +1,3 @@
-// Register the shared Git transport before any publication or run-lease consumer.
 // oxfmt-ignore
 import {
   SESSION_KEY,
@@ -235,7 +234,6 @@ describe("personal publication session lifecycle", () => {
       lifecycleRevision: "receipt-successor-generation",
       updatedAt: Date.now(),
     };
-    // Admit the competing agent writer before receipt cleanup locks the shared-state database.
     const database = openOpenClawAgentDatabase({
       agentId: "main",
       path: resolveSqliteTargetFromSessionStorePath(session.storePath, { agentId: "main" }).path,
@@ -243,7 +241,6 @@ describe("personal publication session lifecycle", () => {
     let injected = false;
     let receiptAdmitted = false;
     let nativeAbsent = false;
-    // A competing writer must not inherit the guarded reader's artifact-preserving context.
     const inWriterContext = AsyncLocalStorage.snapshot();
     const held = holdReceiptDeletion();
     const admission = probe.admission(operationAdmission, (nativeRequest, grant, admit) => {

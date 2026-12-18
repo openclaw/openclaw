@@ -1,4 +1,3 @@
-// Canonical GitHub facts and immutable identities shared by Barnacle decision owners.
 export const BARNACLE = new Map([
   [257215752, 2729701],
   [264559031, 2971289],
@@ -25,7 +24,6 @@ const PROTECTED = new Set([
 ]);
 const ROLES = new Set(["admin", "maintain", "write"]);
 const ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
-// REST timeline names: https://docs.github.com/en/rest/using-the-rest-api/issue-event-types.
 const ACTIVITY_EVENTS = new Set([
   "renamed",
   "reopened",
@@ -99,8 +97,6 @@ export function cheapProtection(pr, policy = "response") {
   return null;
 }
 
-// updated_at includes our own writes and review bots. Compare the actual
-// admission facts; human content edits are separately verified by the snapshot.
 export function admissionKey(item) {
   return JSON.stringify([
     item.state,
@@ -152,7 +148,6 @@ export function securityProtection(comments, pr) {
     if (comment.user?.id !== CLAWSWEEPER || comment.performed_via_github_app?.id !== 3306130) {
       continue;
     }
-    // Human text is explanatory; only the review owner's exact-head markers are authority.
     for (const marker of comment.body.matchAll(
       /<!--\s*clawsweeper-(security|verdict|review-state):([a-z-]+)([\s\S]*?)-->/g,
     )) {
@@ -261,6 +256,46 @@ export function reader(github, checksGithub, context, budget) {
     }
     throw new Error("Stale PR pagination incomplete after 100 pages; checkpoint unchanged");
   };
+  const repositoryIssues = async (params, initialMaxPages = 100) => {
+    const issues = new Map();
+    const visited = new Set();
+    let position = {};
+    let maxPages = initialMaxPages;
+    for (let page = 0; page < maxPages; page++) {
+      const { data, headers } = await call(github.rest.issues.listForRepo, {
+        ...params,
+        per_page: 100,
+        ...position,
+      });
+      for (const issue of data) {
+        if (!issues.has(issue.number)) {
+          issues.set(issue.number, issue);
+        }
+      }
+      const next = headers?.link?.match(/<([^>]+)>;\s*rel="next"/i)?.[1];
+      if (!next) {
+        return [...issues.values()];
+      }
+      const query = new URL(next).searchParams;
+      const key = ["after", "before", "page"].find((name) => query.get(name));
+      if (!key) {
+        throw new Error("Stale issue pagination missing position; checkpoint unchanged");
+      }
+      const value = query.get(key);
+      if (key === "page") {
+        maxPages = Math.min(maxPages, 100);
+      }
+      const marker = `${key}:${value}`;
+      if (visited.has(marker)) {
+        throw new Error("Stale issue pagination repeated a position; checkpoint unchanged");
+      }
+      visited.add(marker);
+      position = { [key]: value };
+    }
+    throw new Error(
+      `Stale issue pagination incomplete after ${maxPages} pages; checkpoint unchanged`,
+    );
+  };
   const graphql = async (query, variables) => {
     take("graphql");
     const response = await checksGithub.graphql(query, { ...context.repo, ...variables });
@@ -275,6 +310,7 @@ export function reader(github, checksGithub, context, budget) {
     github,
     call,
     pages,
+    repositoryIssues,
     graphql,
     reserve,
     init,
@@ -335,8 +371,6 @@ async function contentEdits(io, contents) {
     }
     protection = "incomplete-edit-history";
   };
-  // Bot comments need history even when REST timestamps match: a human can edit
-  // within the creation second. Human creation already covers that same instant.
   for (let offset = 0; offset < contents.length; offset += 25) {
     const batch = contents.slice(offset, offset + 25);
     if (batch.some((content) => !content.nodeId)) {

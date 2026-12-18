@@ -64,7 +64,6 @@ export async function listMSTeamsDirectoryGroupsLive(params: {
     ? normalizeStringEntries(rawQuery.split("/", 2))
     : [rawQuery, null];
 
-  // Canonical forms compare equal here; channel entries keep their original spelling.
   const normalizedChannelQuery = normalizeLowercaseStringOrEmpty(channelQuery).normalize("NFC");
   const { items: teams } = await listTeamsByNameWithPageInfo(token, teamQuery);
   const results: ChannelDirectoryEntry[] = [];

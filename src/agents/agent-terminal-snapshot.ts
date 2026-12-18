@@ -1,4 +1,3 @@
-/** Content-free observations from one completed agent attempt, not a cause classification. */
 export type AgentTerminalSnapshot = {
   version: 1;
   agentSuccess: "true" | "false" | "unknown";
@@ -29,7 +28,6 @@ export type AgentTerminalSnapshot = {
 const selectedAgentTerminal = Symbol("openclaw.selectedAgentTerminal");
 type SelectedAgentTerminalError = Error & { [selectedAgentTerminal]?: AgentTerminalSnapshot };
 
-/** Preserve error identity and policy while carrying this exact producer's optional observations. */
 export function withAgentTerminalSnapshot<T>(
   error: T,
   snapshot: AgentTerminalSnapshot | undefined,
@@ -40,7 +38,6 @@ export function withAgentTerminalSnapshot<T>(
   return error;
 }
 
-/** Read only the selected error itself; causes and earlier fallback errors are not selection. */
 export function readAgentTerminalSnapshot(error: unknown): AgentTerminalSnapshot | undefined {
   if (!(error instanceof Error) || !Object.isExtensible(error)) {
     return undefined;
@@ -54,7 +51,6 @@ export function readAgentTerminalSnapshot(error: unknown): AgentTerminalSnapshot
 const selectedPayloadTerminal = Symbol("openclaw.selectedPayloadTerminal");
 type SelectedTerminalPayload = { [selectedPayloadTerminal]?: AgentTerminalSnapshot };
 
-/** Only the native producer may tag the exact newly constructed failure payload. */
 export function withAgentTerminalPayloadSnapshot<T extends object>(
   payload: T,
   snapshot: AgentTerminalSnapshot | undefined,
@@ -68,14 +64,12 @@ export function withAgentTerminalPayloadSnapshot<T extends object>(
   return payload;
 }
 
-/** Clones, serialization, and replacement payloads deliberately do not inherit ownership. */
 export function readAgentTerminalPayloadSnapshot(
   payload: unknown,
 ): AgentTerminalSnapshot | undefined {
   if (!payload || typeof payload !== "object" || !Object.isExtensible(payload)) {
     return undefined;
   }
-  // The own-property check excludes inheritance; the optional field preserves untagged payloads.
   // SAFETY: Only the native producer writes this private symbol with AgentTerminalSnapshot values.
   const selected = payload as SelectedTerminalPayload;
   return Object.hasOwn(selected, selectedPayloadTerminal)

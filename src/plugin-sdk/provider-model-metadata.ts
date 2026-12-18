@@ -1,4 +1,3 @@
-/** Model descriptors and prompt metadata without runtime discovery or credential policy. */
 export { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 export { resolveModelServiceTierContextTokens } from "@openclaw/model-catalog-core/model-catalog-types";
 export {
@@ -13,10 +12,10 @@ export {
   supportsOpenAIResponsesFastMode,
 } from "../llm/providers/openai-fast-mode.js";
 export {
-  isGpt5ModelId,
   resolveGpt5PromptOverlayMode,
   resolveGpt5SystemPromptContribution,
 } from "../agents/gpt5-prompt-overlay.js";
+export { isGpt5ModelId } from "../agents/model-selection-profile-classes.js";
 export {
   buildManifestModelProviderConfig,
   findCatalogTemplate,

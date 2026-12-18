@@ -1,4 +1,3 @@
-// Control UI E2E proves model-aware /think completion in the rendered composer.
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
 import { installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -119,13 +118,11 @@ suite.define(() => {
         const { pickerBox, inputBox } = await page
           .locator(".agent-chat__input")
           .evaluate(async (input) => {
-            // The mobile composer animates its height when editing starts.
             await Promise.all(input.getAnimations().map((animation) => animation.finished));
             const menu = input.querySelector(".slash-menu[role='listbox']");
             if (!menu) {
               throw new Error("Missing thinking argument picker");
             }
-            // Sample both bounds in one frame, including while the host sheet moves.
             const bounds = (element: Element) => {
               const { x, y, width, height } = element.getBoundingClientRect();
               return { x, y, width, height };

@@ -28,12 +28,9 @@ describe.skipIf(skipBrokerTests)("spawn broker joined shutdown", () => {
       await child.ready();
       childPid = child.pid;
       expect(String((await once(child.stdout!, "data"))[0])).toBe("ready");
-      // The broker cannot process disconnect or perform its own graceful cleanup.
       process.kill(host.pid!, "SIGSTOP");
       const closing = host.close();
       expect(isPidDefinitelyDead(host.pid!)).toBe(false);
-      // A paused owner cannot settle native work. Resume it instead of treating
-      // a watchdog kill as proof that its cleanup ran.
       process.kill(host.pid!, "SIGCONT");
       await closing;
       stopped = isPidDefinitelyDead(childPid!);
@@ -56,19 +53,15 @@ describe.skipIf(skipBrokerTests)("spawn broker joined shutdown", () => {
     const host = createSpawnBrokerHost();
     try {
       await host.ready();
-      // Fill all but one of the broker's 512 child slots, in chunks under its pending-start cap.
       for (let filled = 0; filled < 511; filled += 128) {
         const fillers = Array.from({ length: Math.min(128, 511 - filled) }, () =>
           host.spawn("/bin/sleep", ["30"], { stdio: "ignore" }),
         );
         await Promise.all(fillers.map((child) => child.ready()));
       }
-      // Its group is gone by the time it closes, so the very next command must fit.
       const finished = host.spawn("/bin/true", [], { stdio: "ignore", detached: true });
       await finished.ready();
       await finished.waitForClose();
-      // The host refuses synchronously until the broker's close report retires its reservation.
-      // The broker sends that report as it decides custody, so it must admit the first retry.
       const spawnNext = () => host.spawn("/bin/true", [], { stdio: "ignore", detached: true });
       let next = spawnNext();
       while (next.notStarted) {
@@ -86,8 +79,6 @@ describe.skipIf(skipBrokerTests)("spawn broker joined shutdown", () => {
 
 describe.runIf(process.platform === "linux")("retained broker group custody", () => {
   it("releases a group once only zombies remain in it", async () => {
-    // The group leader exits but `sleep 30` (its parent after exec) never reaps it, as under a
-    // non-reaping PID 1. Its backgrounded member keeps the group alive until killed.
     const parent = spawn(
       "/bin/sh",
       ["-c", 'setsid /bin/sh -c "sleep 30 & echo \\$!; exit 0" & exec sleep 30'],

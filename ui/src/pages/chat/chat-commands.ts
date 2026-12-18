@@ -17,9 +17,11 @@ import type { clearChatHistory } from "./chat-history-clear.runtime.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
+import { transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
 import type { ChatExportResult } from "./export.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 import type { ChatScrollHost } from "./scroll.ts";
+import { lastUserMessageIndex } from "./stream-causal-boundary.ts";
 
 export type ChatCommandDispatchResult =
   | "completed"
@@ -60,7 +62,6 @@ export function requireChatSessionAction(
   host: ChatCommandHost,
   action: "abort" | "compact" | "reset",
 ): boolean {
-  // Typed Stop is session-scoped, so it needs sessions.abort even while a run is local.
   const access = readChatSessionActionAccess(currentSessionAccessSnapshot(host), false, {
     session: host.sessionsResult?.sessions.find((row) =>
       visibleSessionMatches(host, row.key, row.agentId ?? host.sessionsResultAgentId ?? undefined),
@@ -154,6 +155,13 @@ export type ChatCommandAdmission = ReturnType<
   ReturnType<typeof chatOutboxOwner>["admissions"]["beginRequest"]
 >;
 
+export function reserveSteerOrder(host: ChatCommandHost) {
+  return host.chatSubmissions?.reserveOrder(
+    transcriptMessageSourceKey(host.chatMessages[lastUserMessageIndex(host.chatMessages)]),
+    host.chatRunId ?? undefined,
+  );
+}
+
 export async function dispatchChatSlashCommand(
   host: ChatCommandHost,
   name: string,
@@ -189,14 +197,12 @@ export async function dispatchChatSlashCommand(
           runId,
         )
       : undefined;
+  const requestOrder = name === "steer" ? reserveSteerOrder(host) : undefined;
   let runtimeOwnsRequest = false;
   try {
-    const [{ dispatchCapturedChatSlashCommand }, { registerChatCommandResultsEnglish }] =
-      await Promise.all([
-        retryControlUiImport(() => import("./chat-command-dispatch.runtime.ts")),
-        retryControlUiImport(() => import("../../i18n/locales/en-chat-command-results.ts")),
-      ]);
-    registerChatCommandResultsEnglish();
+    const { dispatchCapturedChatSlashCommand } = await retryControlUiImport(
+      () => import("./chat-command-dispatch.runtime.ts"),
+    );
     if (!isCurrent() || request?.signal.aborted) {
       return "cancelled";
     }
@@ -210,6 +216,7 @@ export async function dispatchChatSlashCommand(
       isCurrent,
       runId,
       request,
+      requestOrder,
     );
   } catch (error) {
     if (isCurrent()) {

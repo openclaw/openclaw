@@ -56,7 +56,6 @@ describe("shared-state disposal ownership", () => {
       { owner: "after" },
     );
     cache.closeOpenClawStateDatabaseByPath(owner.path);
-    // The live reader must not consume the normal five-second write busy timeout.
     expect(elapsed).toBeLessThan(1_000);
   });
 
@@ -65,9 +64,9 @@ describe("shared-state disposal ownership", () => {
     async () => {
       const root = tempDirs.make("openclaw-state-unlinked-custody-");
       const owner = openOpenClawStateDatabase({ path: path.join(root, "old.sqlite") });
-      // Vitest runs outside admission's host; register the host's real identity descriptor.
       const descriptor = fs.openSync(owner.path, "r");
       const originalFile = fs.fstatSync(descriptor, { bigint: true });
+      await using heldFile = await fs.promises.open(owner.path, "r");
       const registry = sqliteDatabaseAdmissionState.registry;
       registry.retainDescriptorCustody(owner.path, descriptor, originalFile);
       await closeOpenClawStateDatabaseAsync();
@@ -84,7 +83,6 @@ describe("shared-state disposal ownership", () => {
 
       await expect(releaseOpenClawStateDatabaseCustody()).resolves.toBeUndefined();
       expect([...captureSqliteDatabaseDescriptorCustodyLocations()]).toEqual([]);
-      // Cleanup yields before this check; the number may now identify a different file.
       let remaining: fs.BigIntStats | undefined;
       try {
         remaining = fs.fstatSync(descriptor, { bigint: true });
@@ -92,6 +90,7 @@ describe("shared-state disposal ownership", () => {
         expect(error).toMatchObject({ code: "EBADF" });
       }
       expect([remaining?.dev, remaining?.ino]).not.toEqual([originalFile.dev, originalFile.ino]);
+      expect((await heldFile.stat()).nlink).toBe(0);
     },
   );
 

@@ -110,7 +110,6 @@ describe("visible session placement and authority", () => {
       expect(wireTool?.strict).toBe(false);
       const parameters = requireRecord(wireTool?.parameters, "Responses parameters");
       expect(parameters.required).not.toContain("placement");
-      // Exact synthetic campaign call; optional placement variants share the boundary.
       const request = {
         mode: "run",
         completionTarget: "parent",
@@ -551,7 +550,6 @@ describe("visible session placement and authority", () => {
       const placement = { state: "active" };
       const callGateway = vi.fn(async (method: string, request: unknown) => {
         if (method === "sessions.create") {
-          // Run the Gateway's own create-time source validation before accepting.
           const p = request as SessionsCreateParams;
           expect(Value.Check(SessionsCreateParamsSchema, p)).toBe(true);
           const initialTurn = resolveSessionCreateInitialTurn(p);

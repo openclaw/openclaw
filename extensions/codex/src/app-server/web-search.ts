@@ -26,11 +26,7 @@ export function buildCodexNativeWebSearchThreadConfig(
 ): JsonObject {
   const nativeConfig = config?.tools?.web?.search?.openaiCodex;
   const threadConfig: JsonObject = {
-    // Custom providers explicitly declaring the standalone endpoint use web.run;
-    // ordinary OpenAI traffic keeps hosted web_search.
     "features.standalone_web_search": standalone,
-    // Codex treats cached as a preference and resolves it to live for
-    // unrestricted permission profiles.
     web_search: nativeConfig?.mode === "live" ? "live" : "cached",
   };
   const allowedDomains = normalizeUniqueTrimmedStringList(nativeConfig?.allowedDomains);
@@ -88,8 +84,6 @@ export function resolveCodexWebSearchPlan(params: {
   }
   return {
     kind: "native-hosted",
-    // Native and managed search must stay mutually exclusive. In particular,
-    // exposing managed web_search here could bypass native allowed_domains.
     suppressManagedWebSearch: true,
     threadConfig: buildCodexNativeWebSearchThreadConfig(
       params.config,

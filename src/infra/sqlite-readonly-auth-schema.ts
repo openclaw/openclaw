@@ -12,7 +12,6 @@ export type SqliteAuthSchema = {
   state: AuthTableKind;
 };
 
-/** Project live owner facts; never retain a closed database's schema in the child. */
 export function captureSqliteAuthSchema(
   pathname: string,
   expectedIdentity: string,

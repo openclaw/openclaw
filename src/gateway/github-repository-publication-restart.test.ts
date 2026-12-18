@@ -34,7 +34,6 @@ vi.mock("./worker-environments/session-repository-checkpoints.js", () => ({
   withSessionRepositoryPublicationCheckpoint: (...args: unknown[]) => checkpoint(...args),
 }));
 
-// Cold reset imports are fixture preparation, outside the publication behavior's test budget.
 await import("./session-reset-service.js");
 await import("../agents/embedded-agent.js");
 
@@ -72,7 +71,6 @@ it.each(["reset", "move", "held", "store-busy", "retired-owner"] as const)(
         ...selection,
       },
     };
-    // The Gateway stops right after the push; the request waits for the owner to confirm again.
     const [ok] = await callPersonalPublicationRpc(person, "sessions.github.publish", request);
     expect(ok).toBe(false);
     const original = listRepositoryGitHubPublicationsInDatabase(openOpenClawStateDatabase().db, {
@@ -125,7 +123,6 @@ it.each(["reset", "move", "held", "store-busy", "retired-owner"] as const)(
           .prepare("SELECT owner FROM state_leases WHERE scope = ? AND lease_key = ?")
           .all("session-workspace-action", SESSION_ID),
       ).toEqual([]);
-      // Restarted agent workers release their leases through shared state.
       await closeOpenClawAgentDatabasesAsync(root);
       writer = new DatabaseSync(database.path);
       writer.exec("BEGIN IMMEDIATE");
@@ -259,8 +256,6 @@ it("returns the reopened receipt while recovery is publishing its checkpoint", a
   const first = await f.publish("retry-with-recovery");
   expect(first).toMatchObject({ status: "failed", code: "unavailable" });
   offline = false;
-  // Run a normal recovery pass after the retry reopens the durable receipt but
-  // before the foreground placement read returns. Only the mock network waits.
   const readPlacement = f.placements.getAsync.bind(f.placements);
   const placement = vi.spyOn(f.placements, "getAsync").mockImplementation(async (id) => {
     const value = await readPlacement(id);

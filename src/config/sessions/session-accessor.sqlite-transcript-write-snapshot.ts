@@ -42,7 +42,6 @@ export type TranscriptWriteViewGuard = {
   onPendingTransaction: (database: EngineConnection) => void;
 };
 
-/** Prepare without holding a transaction; fresh inserts recheck their original snapshot. */
 export async function prepareNativeLockedAppend<T>(
   scope: SessionTranscriptWriteScope,
   options: LockedTranscriptMessageAppendOptions<T>,
@@ -86,7 +85,6 @@ export async function prepareNativeLockedAppend<T>(
     return {
       ...retained,
       prepareMessageAfterIdempotencyCheck: () => {
-        // Replay and accepted-input custody keep their original preparation decision.
         const next = readTranscriptContextVersionInTransaction(current, resolved.sessionId);
         if (
           !fresh ||
@@ -142,7 +140,6 @@ export function runTranscriptWriteSnapshotSync<T>(
       result: value,
       lifecycleRevision,
       before,
-      // Hooks may write after the append. Reuse only within its unchanged native snapshot.
       after:
         postimage?.anchor.sessionId === resolved.sessionId &&
         getSqliteReadScopeRevision(database.db) === postimage.revision
@@ -153,7 +150,6 @@ export function runTranscriptWriteSnapshotSync<T>(
   const options = toDatabaseOptions(resolved);
   let result: Result<TranscriptWriteSnapshot<T>, TranscriptAppendRefusal>;
   if (transaction) {
-    // Worker callers own rollback and commit admission for this exact request.
     if (getOpenClawAgentDatabaseIfOpen(options) !== transaction || !transaction.db.isTransaction) {
       throw new Error("Transcript write lost its owning transaction");
     }
@@ -170,7 +166,6 @@ export function runTranscriptWriteSnapshotSync<T>(
       },
     });
   }
-  // A savepoint can return while its enclosing transaction still owns rollback.
   if (result.ok && connection && hasSqlitePostCommitScope(connection)) {
     view?.onPendingTransaction(connection);
   }

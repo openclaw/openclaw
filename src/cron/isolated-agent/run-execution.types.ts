@@ -8,7 +8,6 @@ import type { PreparedCronRunContext } from "./run-prepare.js";
 import type { CronRunContinuationSession } from "./run-session-state.js";
 import type { CronCompletedPromptRun, CronRunnerStartedInfo } from "./run.types.js";
 
-/** Inputs owned by one isolated cron execution. */
 export type CronRunExecutionParams = Pick<
   PreparedCronRunContext,
   | "cfgWithAgentDefaults"

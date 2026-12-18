@@ -46,13 +46,10 @@ function isOmlxPrefillMemoryPressureError(errorMessage: string): boolean {
   );
 }
 
-/** Detect explicit context-window overflow without confusing TPM rate limits. */
 export function isContextOverflowErrorFromTables(errorMessage?: string, status?: number): boolean {
   if (!errorMessage) {
     return false;
   }
-  // Groq uses 413 for TPM (tokens per minute) limits, which is a rate limit, not context
-  // overflow — unless the request alone exceeds the whole limit, which no wait can satisfy.
   if (
     (hasRateLimitTpmHint(errorMessage) && !isProviderRequestSizeCeilingError(errorMessage)) ||
     isReasoningConstraintErrorMessage(errorMessage)

@@ -38,8 +38,6 @@ CREATE INDEX idx_commitments_status_due
 CREATE INDEX idx_commitments_scope_dedupe
   ON commitments(agent_id, session_key, channel, dedupe_key, status);`;
 
-// Canonical v7-era shape: STRICT typing plus the two indexes added after the
-// table shipped. Retirement fingerprints are derived from this exact text.
 export const RETIRED_COMMITMENTS_SCHEMA_SQL = `
 CREATE TABLE commitments (${RETIRED_COMMITMENTS_COLUMNS_SQL.slice(1, -1)}
 ) STRICT;
@@ -50,7 +48,6 @@ CREATE INDEX idx_commitments_agent_sent
   ON commitments(agent_id, status, sent_at_ms, session_key);
 `;
 
-// The non-STRICT shape older releases actually wrote, without the later indexes.
 export const SHIPPED_RETIRED_COMMITMENTS_SCHEMA_SQL = `
 CREATE TABLE commitments (${RETIRED_COMMITMENTS_COLUMNS_SQL.slice(1, -1)}
 );

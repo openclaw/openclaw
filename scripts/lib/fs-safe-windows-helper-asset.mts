@@ -9,14 +9,12 @@ export function resolveFsSafePackageManifest(rootDir = process.cwd()): string {
   return fs.realpathSync(path.resolve(rootDir, "node_modules/@openclaw/fs-safe/package.json"));
 }
 
-/** The fs-safe command runtime resolves this executable beside its bundled module. */
 export function resolveFsSafeWindowsHelper(rootDir = process.cwd()): string {
   return fs.realpathSync(
     path.resolve(rootDir, "node_modules/@openclaw/fs-safe/dist/windows-security-helper.exe"),
   );
 }
 
-/** The fs-safe module whose package manifest lookup the sealed build inlines. */
 export function resolveFsSafeNativePath(rootDir = process.cwd()): string {
   return fs.realpathSync(
     path.join(path.dirname(resolveFsSafePackageManifest(rootDir)), "dist/native.js"),
@@ -52,8 +50,6 @@ export function createFsSafeWindowsHelperAssetPlugin(
         if (resolvedId !== nativePath) {
           return null;
         }
-        // Fallback diagnostics need the pinned manifest even when no native addon loads.
-        // Embed it before relocation; a runtime package lookup would escape the sealed bundle.
         if (code.split(NATIVE_MANIFEST_REQUIRE).length !== 2) {
           this.error("fs-safe native manifest lookup changed; update the sealed build transform");
         }

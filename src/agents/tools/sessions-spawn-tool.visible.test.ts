@@ -349,7 +349,7 @@ describe("sessions_spawn visible work receipts", () => {
       });
 
       const result = await tool.execute("visible-restricted", {
-        telegramPostingRestrictions: [], // Model arguments cannot clear host restrictions.
+        telegramPostingRestrictions: [],
         task: "inspect",
         label: "Track upstream fix",
         visible: true,

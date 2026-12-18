@@ -5,7 +5,7 @@ import type {
   ResponseOutputMessage,
   ResponseStreamEvent,
 } from "openai/resources/responses/responses.js";
-import { calculateCost } from "../model-utils.js";
+import { applyProviderReportedUsageCost, calculateCost } from "../model-utils.js";
 import {
   extendResponsesMessageText,
   renderResponsesMessageText,
@@ -59,7 +59,6 @@ export type ResponsesThinkingBlock = ThinkingContent & {
   [OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY]?: OpenAIResponsesReasoningReplayMetadata;
 };
 
-// The wire can report newer reasons than the installed SDK declares.
 function diagnosticIncompleteReason(reason: string | undefined) {
   switch (reason) {
     case "max_output_tokens":
@@ -189,7 +188,6 @@ export function createResponsesTerminalController(params: {
       if (block?.type !== "thinking") {
         continue;
       }
-      // Continuation retains this terminal item, whose ciphertext can differ from item.done.
       block.thinkingSignature = JSON.stringify(
         normalizeOpenAIResponsesReasoningReplayItem(item, model.api),
       );
@@ -264,8 +262,6 @@ export function createResponsesTerminalController(params: {
     started: { block: ToolCall; contentIndex: number } | undefined,
     validated: Pick<ToolCall, "name" | "arguments" | "argumentsSignature" | "async">,
   ): void => {
-    // Complete the same public block with authoritative identities and arguments;
-    // scratch JSON must never survive into transcript replay.
     const completed = { id: resolveResponsesToolCallId(item, started?.block.id), ...validated };
     const toolCall: ToolCall = started
       ? Object.assign(started.block, completed)
@@ -286,7 +282,6 @@ export function createResponsesTerminalController(params: {
     if (toolCall.async) {
       for (const index of pendingReasoning) {
         if (index < contentIndex) {
-          // Persistence freezes async prefixes; wait for the terminal reasoning snapshot.
           deferredToolCompletions.push(completion);
           return;
         }
@@ -302,7 +297,6 @@ export function createResponsesTerminalController(params: {
     for (const [outputIndex, item] of [...items.entries()].toReversed()) {
       const tracked = params.outputs.get(item, outputIndex);
       if (item.type === "reasoning") {
-        // Terminal snapshots only backfill streamed reasoning; missing reasoning is never emitted.
         hasCompletedLaterOutput ||= tracked !== undefined;
         continue;
       }
@@ -316,7 +310,6 @@ export function createResponsesTerminalController(params: {
       if (item.type === "function_call" && !completeToolCall) {
         continue;
       }
-      // Previously emitted content indexes cannot be reordered after a missing earlier item.
       if (hasCompletedLaterOutput) {
         throw new Error("Responses stream omitted an output item before completed output");
       }
@@ -332,8 +325,6 @@ export function createResponsesTerminalController(params: {
             if (!incoming.prose.startsWith(tracked.completedProse)) {
               continue;
             }
-            // Earlier cumulative items may add sources without replacing the newest
-            // item's prose or replay identity in their shared public block.
             const rendered = extendResponsesMessageText(
               {
                 prose: previous.prose.startsWith(incoming.prose) ? previous.prose : incoming.prose,
@@ -350,7 +341,6 @@ export function createResponsesTerminalController(params: {
                 tracked.completedProse !== previous.prose,
               );
               if (cursor?.index !== tracked.contentIndex) {
-                // Enriching earlier output must not reopen its sequential collapse boundary.
                 params.setLastTextBlock(cursor);
               }
             }
@@ -381,7 +371,6 @@ export function createResponsesTerminalController(params: {
     responseId = response.id,
   ) => {
     options?.onServiceTier?.(response.service_tier, response);
-    // The provider may omit access-program reporting. Never fill it from the request.
     const cyber = asOptionalRecord(asOptionalRecord(response)?.access_programs)?.cyber;
     if (
       cyber === null ||
@@ -408,7 +397,6 @@ export function createResponsesTerminalController(params: {
       };
     } else {
       output.usage.usageReport = { state: "unavailable" };
-      // A terminal response without usage measured nothing.
       output.usage.contextUsage = { state: "unavailable" };
     }
     calculateCost(model, output.usage);
@@ -418,6 +406,10 @@ export function createResponsesTerminalController(params: {
         ? options.resolveServiceTier(response.service_tier, options.serviceTier)
         : (response.service_tier ?? options.serviceTier);
       options.applyServiceTierPricing(output.usage, tier);
+    }
+    const billedTicks = asOptionalRecord(response.usage)?.cost_in_usd_ticks;
+    if (typeof billedTicks === "number") {
+      applyProviderReportedUsageCost(output.usage, billedTicks / 1e10);
     }
   };
   const finalizeResponse = (
@@ -460,8 +452,6 @@ export function createResponsesTerminalController(params: {
       timestamp: Date.now(),
       details: {
         eventType: terminalEventType,
-        // Keep the canonical status interpretation before tool validation replaces
-        // output.stopReason with an error. Conflicting statuses cannot authorize retry.
         stopReason: terminal.stopReason,
         ...(incompleteToolCallId ? { incompleteToolCallId } : {}),
         ...(terminalEventType === "response.incomplete"

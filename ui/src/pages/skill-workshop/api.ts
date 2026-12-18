@@ -20,7 +20,6 @@ export async function loadWorkshopSnapshot(client: GatewayBrowserClient, agentId
   return { list, changes };
 }
 
-/** `name` is the skill the mutation affects; a draft mutation also names the reviewed draft. */
 export type WorkshopMutation =
   | { method: "skills.workshop.archive"; name: string; undoRestoreChangeId?: string }
   | { method: "skills.workshop.restore"; name: string; versionId?: string }
@@ -30,11 +29,6 @@ export type WorkshopMutation =
       draftId: string;
     };
 
-/**
- * Undo reverts to the version saved before the change. A creation, or a restore of an archived
- * skill, had no live copy to save, so its undo archives. Changes outlive pruned versions, so a
- * change whose version is no longer retained offers no undo.
- */
 export function undoMutationFor(
   change: SkillWorkshopChange,
   list: SkillsWorkshopListResult,

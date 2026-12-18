@@ -184,7 +184,6 @@ it.each([true, undefined] as const)(
     const f = fixture();
     const dispatcher = createDispatcher();
     const sendFinalReply = dispatcher.sendFinalReply;
-    // A custom adapter can report aggregate delivery without tracking the caller's exact payload.
     dispatcher.sendFinalReply = vi.fn((payload) => sendFinalReply({ ...payload }));
     dispatcher.supportsSettledReceipt = supportsSettledReceipt;
     await dispatch(f, dispatcher);

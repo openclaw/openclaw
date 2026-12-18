@@ -47,7 +47,6 @@ export async function traceCss(page: Page) {
   };
 }
 
-// Each calling test file owns one browser and, if needed, one canonical temp directory.
 export function styleFixture(prefix: string, { required = false, ignoreCloseErrors = false } = {}) {
   const executablePath = resolvePlaywrightChromiumExecutablePath(chromium.executablePath());
   const available = canRunPlaywrightChromium(executablePath);

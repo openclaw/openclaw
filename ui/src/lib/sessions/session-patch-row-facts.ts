@@ -3,7 +3,6 @@ import type { SessionPatch, SessionPatchResult } from "./patch.ts";
 import { projectSessionArchiveFields } from "./session-archive-state.ts";
 import type { SessionPatchRowFact } from "./session-pending-rows.ts";
 
-/** Translate a committed patch receipt into the row fields its write confirmed. */
 export function projectSessionPatchRowFields(
   patch: SessionPatch,
   result: SessionPatchResult,
@@ -43,6 +42,13 @@ export function projectSessionPatchRowFields(
   if (patch.fastMode !== undefined) {
     fields.push({ fastMode: entry.fastMode });
   }
+  if (patch.sidebarParentKey !== undefined || patch.sidebarRoot !== undefined) {
+    fields.push({
+      sidebarRoot: entry.sidebarRoot,
+      sidebarParentKey: entry.$sidebarParentKey,
+      sidebarParentHidden: undefined,
+    });
+  }
   if (patch.archived !== undefined) {
     fields.push(projectSessionArchiveFields(patch.archived, entry));
   }
@@ -59,7 +65,7 @@ export function projectSessionPatchRowFields(
       fields.push({ [key]: entry[key] });
     }
   }
-  if (patch.pinned !== undefined || patch.unread === false) {
+  if (patch.pinned !== undefined || patch.sidebarParentKey || patch.unread === false) {
     const pin = { pinned: entry.pinned ?? entry.pinnedAt !== undefined, pinnedAt: entry.pinnedAt };
     const read = {
       unread: deriveSessionUnread(entry),
@@ -68,7 +74,11 @@ export function projectSessionPatchRowFields(
       agentStatus: entry.agentStatus,
     };
     fields.push(
-      patch.pinned === undefined ? read : patch.unread === false ? { ...pin, ...read } : pin,
+      patch.pinned === undefined && !patch.sidebarParentKey
+        ? read
+        : patch.unread === false
+          ? { ...pin, ...read }
+          : pin,
     );
   }
   return fields;

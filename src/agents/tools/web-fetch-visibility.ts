@@ -10,7 +10,6 @@ import {
 } from "../../../packages/markdown-core/src/html-scanner.js";
 import { readHtmlAttribute } from "./web-fetch-attributes.js";
 
-// Compile property matchers once: this list is checked for every styled element.
 const HIDDEN_STYLE_PATTERNS = (
   [
     ["display", /^\s*none\s*$/i],
@@ -21,7 +20,6 @@ const HIDDEN_STYLE_PATTERNS = (
     ["color", /^\s*transparent\s*$/i],
     ["color", /^\s*rgba\s*\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*0(?:\.0+)?\s*\)\s*$/i],
     ["color", /^\s*hsla\s*\(\s*[\d.]+\s*,\s*[\d.]+%?\s*,\s*[\d.]+%?\s*,\s*0(?:\.0+)?\s*\)\s*$/i],
-    // clip-path: none and inset(0%) remain visible.
     ["clip-path", /inset\s*\(\s*(?:0*\.\d+|[1-9]\d*(?:\.\d+)?)%/i],
     ["left", /^\s*-\d{4,}px\s*$/i],
     ["top", /^\s*-\d{4,}px\s*$/i],
@@ -79,7 +77,6 @@ function isTransformHidden(transform: string): boolean {
     ) {
       continue;
     }
-    // Only a collapsed X or Y axis hides text; a zero Z scale remains visible.
     if (values.some((value, axis) => axis < 2 && Number.parseFloat(value) === 0)) {
       return true;
     }
@@ -120,7 +117,6 @@ function shouldRemoveElement(tagName: string, attrs: string): boolean {
     return true;
   }
 
-  // Only skip plain ASCII attributes; every hint still uses the complete grammar.
   if (!VISIBILITY_ATTRIBUTE_HINT.test(attrs)) {
     return false;
   }
@@ -152,7 +148,6 @@ const OPAQUE_TEXT_ELEMENTS = new Set([
 ]);
 const MATH_TEXT_INTEGRATION_POINTS = new Set(["mi", "mo", "mn", "ms", "mtext"]);
 const SVG_HTML_INTEGRATION_POINTS = new Set(["foreignobject", "desc", "title"]);
-// These block starts both close paragraphs and bound omitted list items.
 const SHARED_SCOPE_BOUNDARIES = [
   "article",
   "aside",
@@ -188,8 +183,6 @@ const SHARED_SCOPE_BOUNDARIES = [
   "ul",
   "xmp",
 ];
-// HTML's li start-tag rule stops at special elements other than address, div, and p.
-// Foreign-content containers also retain scope; void elements never enter the stack.
 const LIST_ITEM_BOUNDARIES = new Set([
   ...SHARED_SCOPE_BOUNDARIES,
   ...OPAQUE_TEXT_ELEMENTS,
@@ -265,8 +258,6 @@ type OpenElement = {
 export async function sanitizeHtml(html: string): Promise<string> {
   let output = "";
   let cursor = 0;
-  // Scope facts belong to each open frame and restore when it closes. Indexed names
-  // avoid rescanning unchanged ancestry for malformed closers or repeated siblings.
   const elements: OpenElement[] = [
     {
       name: "",
@@ -294,7 +285,6 @@ export async function sanitizeHtml(html: string): Promise<string> {
   }
 
   function closeOptionalElement(index: number): void {
-    // Recovery cannot close a genuinely unclosed, non-optional hidden descendant.
     if (
       index > 0 &&
       elements[index]!.namespace === "html" &&
@@ -424,7 +414,6 @@ export async function sanitizeHtml(html: string): Promise<string> {
     } else if (name === "option" || name === "optgroup") {
       const scope = optionScope();
       const inSelect = scope.owner >= 0 && elements[scope.owner]!.name === "select";
-      // Body-mode datalist parsing only closes an option that is the current node.
       if (inSelect || elements.at(-1)!.name === "option") {
         closeOptionalElement(scope.option);
       }
@@ -528,8 +517,6 @@ export async function sanitizeHtml(html: string): Promise<string> {
           ? { contentEnd: html.length, end: html.length }
           : readRawTextBounds(html, parsed.name, read.next, "visibility");
       if (hiddenRoot < 0 && !shouldRemoveElement(parsed.name, parsed.attrs)) {
-        // Readability's DOM parser does not recognize double-escaped script data.
-        // Empty comments preserve token boundaries without retaining their hidden text.
         output +=
           parsed.name === "script"
             ? token +
