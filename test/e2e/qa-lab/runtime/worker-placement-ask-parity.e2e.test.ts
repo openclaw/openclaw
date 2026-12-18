@@ -3,6 +3,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { createQaGatewayChild } from "../../../../extensions/qa-lab/api.js";
+import { prepareNodeHostRuntime } from "../../../../src/node-host/runtime.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../../helpers/qa-gateway-test-lifetime.js";
 import { MODEL_REF, PROOF_TIMEOUT_MS } from "./cloud-worker-midturn-loss-fixture.js";
@@ -131,6 +132,13 @@ it.skipIf(process.platform === "win32")(
           mutateConfig: (config) => ({
             ...config,
             tools: { ...config.tools, exec: { ...config.tools?.exec, mode: "ask" as const } },
+            gateway: {
+              ...config.gateway,
+              nodes: {
+                ...config.gateway?.nodes,
+                commands: { allow: ["system.run", "system.run.prepare"] },
+              },
+            },
             models: {
               ...config.models,
               providers: { ...config.models?.providers, [providerId!]: providerConfig },
@@ -144,7 +152,14 @@ it.skipIf(process.platform === "win32")(
           identity: null,
           includeApprovals: true,
         });
+        // Like a real paired device, the node host also answers command review.
+        const pluginRuntime = await prepareNodeHostRuntime({
+          config: {},
+          env: { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "node-state") },
+          commands: ["system.run", "system.run.prepare"],
+        });
         node = await createPairedNodeWorkerHost({
+          pluginRuntime,
           gateway,
           operator,
           root,
