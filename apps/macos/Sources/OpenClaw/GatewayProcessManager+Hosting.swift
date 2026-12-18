@@ -609,6 +609,14 @@ extension GatewayProcessManager {
             generation: updateGeneration,
             selection: (hosting, port, allowUnconfigured),
             expectedService: custody) { return completion(activation) }
+        if let cli = GatewayLaunchAgentManager.installedServiceCLI(), cli.selectsRelease {
+            guard preservedRuntime == nil,
+                  cli.usesBundledPackage(stateDirectory: AppProfile.current.stateDirectoryURL()),
+                  let replacement = StaleGatewayServiceReplacement.replacing(cli, with: runtime)
+            else { throw GatewayHostingError(message: Installation.ownershipFailure) }
+            try await replacement.run()
+            return completion(await self.waitForGatewayReady() ? .ready : .failed(reason: self.lastFailureReason))
+        }
         return try await self.repairPreparedBundledRuntime(
             runtime: runtime, source: source, expectedService: custody, preservedRuntime: preservedRuntime)
     }

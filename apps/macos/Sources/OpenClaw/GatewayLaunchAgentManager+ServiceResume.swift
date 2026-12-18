@@ -108,7 +108,6 @@ extension GatewayLaunchAgentManager {
             throw GatewayHostingError(
                 message: "The retained Gateway uses Node; update it through its existing installation.")
         }
-        // The launcher selects the pending release at boot and keeps the original SQLite library.
         if cli.selectsRelease { return cli }
         var environment = cli.environment
         environment["OPENCLAW_SQLITE_LIBRARY"] = runtime.sqliteLibrary.path

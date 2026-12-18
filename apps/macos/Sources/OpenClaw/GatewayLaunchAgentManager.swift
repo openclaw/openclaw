@@ -30,7 +30,11 @@ enum GatewayLaunchAgentManager {
                 appManaged: true, installedRuntimePath: entry, stateDirectory: stateDirectory) == nil
             { return true }
 
-            guard self.selectsRelease else { return false }
+            guard self.selectsRelease, let executable = self.prefix.first,
+                  URL(fileURLWithPath: executable).lastPathComponent == "bun",
+                  GatewayLaunchAgentManager.bundledRuntimeReplacementError(
+                      appManaged: true, installedRuntimePath: executable, stateDirectory: stateDirectory) == nil
+            else { return false }
             let package = stateDirectory.appendingPathComponent("git-install/openclaw").resolvingSymlinksInPath()
             let build = package.deletingLastPathComponent().lastPathComponent
             let releases = stateDirectory.resolvingSymlinksInPath().appendingPathComponent("git-install/releases")

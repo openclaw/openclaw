@@ -680,16 +680,29 @@ struct PostUpdateBundledRuntimeTests {
         {"schemaVersion":1,"owner":"macos-app","displayName":"OpenClaw.app",
          "updateHint":"Update OpenClaw.app to update this Gateway."}
         """.utf8).write(to: marker)
+        let next = BundledRuntime(root: state.appendingPathComponent("runtime/next"))
         let resume = try GatewayLaunchAgentManager.updatedBundledResumeCLI(
-            retained, runtime: BundledRuntime(root: state.appendingPathComponent("runtime/next")), stateDirectory: state)
+            retained, runtime: next, stateDirectory: state)
         #expect(resume.selectsRelease)
         #expect(resume.sourcePrefix == source)
-        let cases: [(Bool, Bool, PostUpdateGatewayAction)] = [
-            (true, false, .prepareBundledRuntime),
-            (false, false, .none),
-            (true, true, .notify),
+        let pinned = GatewayLaunchAgentManager.InstalledServiceCLI(
+            prefix: ["/operator/node", package.appendingPathComponent("openclaw.mjs").path],
+            sqliteLibrary: nil,
+            selectsRelease: true)
+        #expect(!pinned.usesBundledPackage(stateDirectory: state))
+        let current = BundledRuntime(root: state.appendingPathComponent("runtime/previous"))
+        for bun in [current.bun, current.serviceBun] {
+            try FileManager.default.createDirectory(
+                at: bun.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data().write(to: bun)
+        }
+        let cases: [(Bool, Bool, Bool, PostUpdateGatewayAction)] = [
+            (true, false, false, .prepareBundledRuntime),
+            (true, false, true, .none),
+            (false, false, false, .none),
+            (true, true, false, .notify),
         ]
-        for (owned, resumed, expected) in cases {
+        for (owned, resumed, reconciling, expected) in cases {
             let resolution = await PostUpdateController.resolveGatewayAction(
                 context: PostUpdateRuntimeContext(
                     bundledApp: true,
@@ -697,10 +710,13 @@ struct PostUpdateBundledRuntimeTests {
                     hasService: resumed,
                     installedCLI: retained,
                     ownsManagedRuntime: owned,
-                    localCompanionVerified: resumed),
+                    localCompanionVerified: resumed,
+                    pausedRuntime: reconciling ? current : nil),
                 receipt: PostAppUpdateReceipt(
-                    fromVersion: "2026.12.13", toVersion: "2026.12.14", recordedAt: .distantPast,
-                    gatewayUpdateIncomplete: resumed))
+                    fromVersion: "2026.12.13", toVersion: reconciling ? "2026.12.13" : "2026.12.14",
+                    recordedAt: .distantPast,
+                    gatewayUpdateIncomplete: resumed),
+                reconciliationOnly: reconciling)
             {
                 .incompatible(location: package.path, found: "2026.12.13", required: "2026.12.14")
             }

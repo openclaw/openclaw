@@ -66,6 +66,7 @@ struct PostUpdateRuntimeContext {
     let installedCLI: GatewayLaunchAgentManager.InstalledServiceCLI?
     let ownsManagedRuntime: Bool
     var localCompanionVerified = false
+    var pausedRuntime: BundledRuntime?
 }
 
 struct PostUpdateGatewayResolution {
@@ -994,6 +995,12 @@ extension PostUpdateController {
                 prepareLocalCompanion: prepareCompanion,
                 serviceInstalled: true)
         }
+        if self.migrationOnlyLaunchCheck, AppStateStore.shared.isPaused, context.connectionMode == .local,
+           !context.hasService, context.installedCLI?.selectsRelease == true,
+           let runtime = try? BundledRuntime.seeded()
+        {
+            context.pausedRuntime = try? BundledRuntime.resolve(root: runtime.root, bundle: .main)
+        }
         context.localCompanionVerified = companionVerified
         if companionVerified, context.connectionMode == .local, context.installedCLI?.selectsRelease == true {
             let servicePID = await GatewayLaunchAgentManager.runningGatewayPID()
@@ -1091,7 +1098,10 @@ extension PostUpdateController {
         {
             let launcherOwnsActivation = context.installedCLI?.selectsRelease == true &&
                 !receipt.coreUpdatePending && !receipt.setupRecovery
-            if context.localCompanionVerified, reconciliationOnly {
+            let pausedLauncherIsCurrent = context.pausedRuntime.map {
+                context.installedCLI?.matchesBundledRuntime($0) == true
+            } ?? false
+            if reconciliationOnly, context.localCompanionVerified || pausedLauncherIsCurrent {
                 action = .none
             } else if context.localCompanionVerified,
                       launcherOwnsActivation || receipt.needsOnlyNotificationForVerifiedBundle
