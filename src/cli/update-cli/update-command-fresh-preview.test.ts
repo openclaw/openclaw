@@ -401,6 +401,11 @@ describe("update command admission with fresh state", () => {
         "Refresh shell completion cache (if needed)",
         "Restart the Gateway to activate the prepared release (without a Gateway service, at its next start)",
       ],
+      notes: expect.arrayContaining([
+        expect.stringContaining(
+          "When the serving build already matches the target, it normally prepares no release, updates plugins and restarts the Gateway only if plugins change.",
+        ),
+      ]),
     });
     expect(git(checkout, "rev-parse", "HEAD")).toBe(headBefore);
     expect(fs.existsSync(resolvePrefix())).toBe(false);
