@@ -26,6 +26,11 @@ import {
   LMSTUDIO_OPENAI_COMPAT_REASONING_EFFORTS,
 } from "./model-reasoning.js";
 
+type LmstudioModelInstance = {
+  id?: string;
+  config?: { context_length?: number } | null;
+};
+
 export type LmstudioModelWire = {
   type?: "llm" | "embedding";
   key?: string;
@@ -40,12 +45,7 @@ export type LmstudioModelWire = {
     trained_for_tool_use?: boolean;
     reasoning?: LmstudioReasoningCapabilityWire;
   };
-  loaded_instances?: Array<{
-    id?: string;
-    config?: {
-      context_length?: number;
-    } | null;
-  } | null>;
+  loaded_instances?: Array<LmstudioModelInstance | null>;
 };
 
 type LmstudioReasoningCapabilityWire = {
@@ -123,19 +123,24 @@ export function resolveLoadedContextWindow(
   return contextWindow;
 }
 
+type LmstudioListedModel = {
+  model: LmstudioModelWire;
+  instance?: LmstudioModelInstance;
+};
+
 // Resolve identity and instance metadata from the same task. A shared quantization
 // variant must never borrow a loaded instance or context window from another task.
 export function resolveLmstudioListedModel(params: {
   modelKey: string;
   models: LmstudioModelWire[];
   modelType?: LmstudioModelWire["type"];
-}): LmstudioModelWire | undefined {
+}): LmstudioListedModel | undefined {
   const modelKey = params.modelKey.trim();
   if (!modelKey) {
     return undefined;
   }
   const normalized = modelKey.toLowerCase();
-  let variant: LmstudioModelWire | undefined;
+  let match: LmstudioListedModel | undefined;
   let incompatible = false;
   for (const entry of params.models) {
     const key = entry.key?.trim();
@@ -143,7 +148,15 @@ export function resolveLmstudioListedModel(params: {
       continue;
     }
     const exact = key === modelKey;
-    if (!exact && (variant || !matchesLmstudioVariant(entry, normalized))) {
+    // A literal model key wins regardless of listing order. Only variants
+    // are case-insensitive; an instance ID can name a specific context budget.
+    const instance =
+      !exact && !match?.instance
+        ? entry.loaded_instances?.find(
+            (item) => typeof item?.id === "string" && item.id.trim() === modelKey,
+          )
+        : undefined;
+    if (!exact && !instance && (match || !matchesLmstudioVariant(entry, normalized))) {
       continue;
     }
     if (params.modelType && entry.type && entry.type !== params.modelType) {
@@ -151,15 +164,15 @@ export function resolveLmstudioListedModel(params: {
       continue;
     }
     if (exact) {
-      return entry;
+      return { model: entry };
     }
-    variant = entry;
+    match = { model: entry, instance: instance ?? undefined };
   }
   // Preserve unlisted keys for JIT loading, but skip preload for known mismatches.
-  if (!variant && incompatible) {
+  if (!match && incompatible) {
     throw new Error(`LM Studio model does not support ${params.modelType} inference`);
   }
-  return variant;
+  return match;
 }
 
 function matchesLmstudioVariant(entry: LmstudioModelWire, normalized: string): boolean {

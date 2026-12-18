@@ -14,8 +14,6 @@ import {
   bindUiPreferences,
   loadUiPreferences,
   patchSettings,
-  revokeDictationConsent,
-  reconcileStoredDictationChoice,
   settingsKeyForGateway,
   type UiPreferences,
   type UiSettings,
@@ -224,9 +222,6 @@ export function createApplicationTheme(
 
   const refresh = (options?: { notify?: boolean }) => {
     const next = loadUiPreferences(gateway.connection.gatewayUrl);
-    if (settings.gatewayUrl !== next.gatewayUrl || !next.dictationAudioEnabled) {
-      revokeDictationConsent();
-    }
     const changed = livePreferencesKey(next) !== livePreferencesKey(settings);
     const appearanceChanged = appearanceKey(next) !== appearanceKey(settings);
     settings = next;
@@ -245,11 +240,11 @@ export function createApplicationTheme(
     refresh,
   });
   const onStorage = (event: StorageEvent) => {
-    reconcileStoredDictationChoice(event);
-    const url = gateway.connection.gatewayUrl;
-    if (event.key === null || event.key === settingsKeyForGateway(url)) {
-      refresh();
-    } else if (event.key === backgroundPreferenceStorageKey(url)) {
+    if (
+      event.key === null ||
+      event.key === settingsKeyForGateway(gateway.connection.gatewayUrl) ||
+      event.key === backgroundPreferenceStorageKey(gateway.connection.gatewayUrl)
+    ) {
       refresh();
     }
   };

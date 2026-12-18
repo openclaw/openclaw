@@ -197,16 +197,19 @@ export function createSessionActivity(notify: () => void) {
       return;
     }
     if (summaryAttempts.size || summaryRetries.size) {
-      const visible = new Set(
-        currentResult.sessions
-          .filter((row) => row.activitySummary?.canEnsure === true)
-          .map(summaryRowKey),
-      );
-      for (const key of new Set([...summaryAttempts.keys(), ...summaryRetries])) {
-        if (!visible.has(key)) {
-          summaryAttempts.delete(key);
-          summaryRetries.delete(key);
+      // Any writable occurrence keeps a tracked key alive, even if its recap is current.
+      const unseen = new Set([...summaryAttempts.keys(), ...summaryRetries]);
+      for (const row of currentResult.sessions) {
+        if (row.activitySummary?.canEnsure === true) {
+          unseen.delete(summaryRowKey(row));
+          if (!unseen.size) {
+            break;
+          }
         }
+      }
+      for (const key of unseen) {
+        summaryAttempts.delete(key);
+        summaryRetries.delete(key);
       }
     }
     const candidates = currentResult.sessions.filter(needsSummary);

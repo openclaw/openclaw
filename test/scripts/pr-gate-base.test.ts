@@ -8,7 +8,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const describePosix = process.platform === "win32" ? describe.skip : describe;
 
 describePosix("native prepare-gates comparison base", () => {
-  it("accepts inherited growth at the captured fork but rejects new candidate growth", () => {
+  it("compares process lifecycle declarations against the captured fork and rejects new candidate changes", () => {
     const f = createMainRefreshFixture(tempDirs.make("openclaw-pr-gate-base-"));
     const quote = (value: string) => `'${value.replace(/'/gu, `'\\''`)}'`;
     const loader = quote(join(process.cwd(), "scripts/tsx.mjs"));
@@ -22,7 +22,7 @@ describePosix("native prepare-gates comparison base", () => {
         "shift",
         'case "$command" in',
         `  check) exec ${node} --import ${loader} ${quote(join(process.cwd(), "scripts/check.mts"))} "$@" ;;`,
-        '  check:assertion-safety) git diff --exit-code "$2" HEAD -- src/inherited.ts ;;',
+        '  check:runtime-process-lifecycle) git diff --exit-code "$2" HEAD -- src/inherited.ts ;;',
         "  *) exit 0 ;;",
         "esac",
         "",
@@ -46,7 +46,7 @@ describePosix("native prepare-gates comparison base", () => {
     const staleMain = f.git(f.canonical, "rev-parse", "HEAD");
     setFixture(f.canonical, 2);
     f.git(f.canonical, "add", "src/inherited.ts");
-    f.git(f.canonical, "commit", "-qm", "test: inherited main debt");
+    f.git(f.canonical, "commit", "-qm", "test: inherited main change");
     const integratedMain = f.git(f.canonical, "rev-parse", "HEAD");
     f.git(f.worktree, "merge", "--no-ff", integratedMain, "-m", "test: incorporate main");
     const candidate = f.git(f.worktree, "rev-parse", "HEAD");
@@ -68,7 +68,7 @@ describePosix("native prepare-gates comparison base", () => {
     expect(f.git(f.canonical, "rev-parse", "refs/remotes/origin/main")).toBe(staleMain);
 
     setFixture(f.worktree, 3);
-    f.git(f.worktree, "commit", "-qam", "test: candidate grows inherited debt");
+    f.git(f.worktree, "commit", "-qam", "test: candidate changes inherited file");
     const rejected = f.run("prepare-gates");
     expect(rejected.status, rejected.stdout + rejected.stderr).not.toBe(0);
     expect(readFileSync(stampPath, "utf8")).toBe(stamp);

@@ -371,7 +371,6 @@ sharing logs.
 
 ## Related
 
-- [Configuration reference](/plugins/reference/facetime)
 - [FaceTime recovery and removal](/plugins/facetime-recovery)
 - [Plugin management](/plugins/manage-plugins)
 - [Secrets](/gateway/secrets)

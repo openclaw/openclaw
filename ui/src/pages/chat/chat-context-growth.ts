@@ -26,7 +26,10 @@ export function contextGrowthSteps(messages: readonly unknown[]): ContextGrowthS
   let open: { cards: ToolCard[]; prompt: number } | undefined;
   for (const message of messages) {
     const record = asNullableRecord(message);
-    if (isContextCompactionMessage(message)) {
+    if (
+      asNullableRecord(record?.["__openclaw"])?.kind === "compaction" ||
+      isContextCompactionMessage(message)
+    ) {
       steps = [];
       open = undefined;
     } else if (record?.role === "user") {

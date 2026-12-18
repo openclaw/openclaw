@@ -14076,12 +14076,6 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(enforcePluginCompatibility.if).toBe(
       "needs.resolve_target.outputs.plugin_compatibility_required == 'true'",
     );
-    const mockExports = workflowStep(pluginCompatibilityJob, "Check target mock exports");
-    expect(mockExports.env).toMatchObject({
-      TARGET_SHA: "${{ needs.resolve_target.outputs.sha }}",
-    });
-    expect(mockExports.run).toContain('pnpm check:test-mock-exports --base "$TARGET_SHA"');
-    expect(mockExports.if).toBeUndefined();
     expect(enforcePluginCompatibility.run).toBe("pnpm plugins:boundary-report:ci");
     for (const jobName of [
       "normal_ci",

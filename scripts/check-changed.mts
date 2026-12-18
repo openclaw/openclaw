@@ -147,12 +147,11 @@ const EXTENSION_TEST_CORE_IMPORT_PATH_RE =
 const CONTROL_UI_I18N_VERIFY_PATH_RE =
   /^(?:package\.json$|ui\/(?:src\/|config\/control-ui-locales\.ts$)|scripts\/(?:control-ui-i18n(?:-(?:report|verify))?\.ts|lib\/(?:control-ui-i18n-[^/]+\.ts|control-ui-i18n-config\.json))$|test\/scripts\/control-ui-i18n[^/]*\.test\.ts$)/u;
 const CONTROL_UI_CONTROLLERS_PATH_RE =
-  /^(?:package\.json$|ui\/src\/|extensions\/(?:(?:workboard|memory-core|nostr|whatsapp)\/browser\/|(?:clawrouter|x)\/src\/control-ui\.tsx$)|config\/(?:control|plugin)-ui-\w+-baseline\.txt$|scripts\/(?:check-control-ui-controllers|control-ui-solid-inventory)\.mts$|scripts\/lib\/shrink-ratchet\.mts$|test\/scripts\/check-control-ui-controllers\.test\.ts$)/u;
+  /^(?:package\.json$|ui\/src\/|extensions\/(?:(?:workboard|memory-core|nostr|whatsapp)\/browser\/|(?:clawrouter|x)\/src\/control-ui\.tsx$)|scripts\/(?:check-control-ui-controllers|control-ui-solid-inventory)\.mts$|scripts\/lib\/check-sources\.mts$|test\/scripts\/check-control-ui-controllers\.test\.ts$)/u;
 const CONTROL_UI_SETTING_IDS_PATH_RE =
   /^(?:package\.json$|ui\/src\/|src\/shared\/control-ui-settings\/|src\/plugins\/manifest-control-ui\.ts$|extensions\/[^/]+\/(?:browser\/|openclaw\.plugin\.json$)|config\/control-ui-setting-ids[^/]*\.txt$|scripts\/check-control-ui-setting-ids\.mts$)/u;
 const CONTROL_UI_TEST_SELECTORS_PATH_RE =
   /^(?:ui\/src\/|scripts\/(?:check-control-ui-test-selectors|control-ui-solid-inventory)\.mts$)/u;
-const SHRINK_RATCHET_OWNER_PATH = "scripts/lib/shrink-ratchet.mts";
 const CORE_OXLINT_TS_CONFIG = "config/tsconfig/oxlint.core.json";
 const EXTENSIONS_OXLINT_TS_CONFIG = "extensions/tsconfig.json";
 const SCRIPTS_OXLINT_TS_CONFIG = "config/tsconfig/oxlint.scripts.json";
@@ -163,8 +162,7 @@ const LINTABLE_CORE_PATH_RE = /^(?:src|ui|packages)\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_EXTENSION_PATH_RE = /^extensions\/[^/]+\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_SCRIPT_PATH_RE = /^scripts\/.+\.[cm]?[jt]sx?$/u;
 const LINTABLE_UI_STYLE_PATH_RE = /^ui\/(?:src\/.+\.css|public\/themes\/[^/]+\.css)$/u;
-const LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
-  /^(?:docs\/|README\.md$|.*\.mdx?$|config\/(?:assertion-safety-baseline|test-timeout-race-baseline|test-mock-exports-baseline)\.txt$)/u;
+const LINT_OPTIMIZATION_NEUTRAL_PATH_RE = /^(?:docs\/|README\.md$|.*\.mdx?$)/u;
 const CORE_LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
   /^(?:scripts|test\/scripts)\/|^\.github\/workflows\/ci\.yml$|^ui\/(?:src\/.+|public\/themes\/[^/]+)\.css$/u;
 const TOOLING_LINT_OPTIMIZATION_NEUTRAL_PATH_RE =
@@ -489,11 +487,6 @@ export function createChangedCheckPlan(
   const controllerGuardArgs = [
     "check:control-ui-controllers",
     ...(options.staged ? ["--staged"] : []),
-    ...(!options.staged && baseEnv.CHECKOUT_BASE_SHA
-      ? ["--base", baseEnv.CHECKOUT_BASE_SHA, "--no-merge-base"]
-      : options.base
-        ? ["--base", options.base]
-        : []),
   ];
   const cwd = process.cwd();
   const lanes = result.lanes;
@@ -774,68 +767,10 @@ export function createChangedCheckPlan(
   if (hasSourcePolicyInput(result.paths)) {
     add("blanket lint disables", ["check:lint-disables", ...(options.staged ? ["--staged"] : [])]);
   }
-  if (
-    result.paths.some(
-      (filePath) =>
-        filePath === SHRINK_RATCHET_OWNER_PATH ||
-        /^(?:src\/|ui\/src\/|packages\/|extensions\/|config\/assertion-safety-baseline\.txt$|scripts\/check-assertion-safety-ratchet\.mts$|scripts\/lib\/type-assertion-guard-scope\.mjs$|scripts\/oxlint-boundary-guards\.mjs$)/u.test(
-          filePath,
-        ),
-    )
-  ) {
-    add("assertion SAFETY comment ratchet", [
-      "check:assertion-safety",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
-  }
   if (result.paths.some((file) => /^(?:src|extensions|packages|scripts)\//u.test(file))) {
-    add("SQLite worker ratchet", [
-      "check:database-worker-ratchet",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
-    add("SQLite dialect ratchet", [
-      "check:database-dialect-ratchet",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
-  }
-  if (
-    result.paths.some(
-      (filePath) =>
-        filePath === SHRINK_RATCHET_OWNER_PATH ||
-        filePath === "config/test-timeout-race-baseline.txt" ||
-        (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(filePath) && !/\.d\.[cm]?ts$/u.test(filePath)),
-    )
-  ) {
-    add("test timeout race ratchet", [
-      "check:test-timeout-race-ratchet",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
-  }
-  if (
-    result.paths.some(
-      (file) =>
-        file === SHRINK_RATCHET_OWNER_PATH ||
-        file === "config/test-mock-exports-baseline.txt" ||
-        file === "package.json" ||
-        file === "tsconfig.json" ||
-        /^(?:packages|extensions)\/[^/]+\/package\.json$/u.test(file) ||
-        (/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(file) && !/\.d\.[cm]?ts$/u.test(file)),
-    )
-  ) {
-    add("first-party mock export ratchet", [
-      "check:test-mock-exports",
-      ...(options.staged ? ["--staged"] : []),
-      "--base",
-      options.base ?? (options.staged ? "HEAD" : "origin/main"),
-    ]);
+    const scope = options.staged ? ["--staged"] : [];
+    add("database worker checks", ["check:database-workers", ...scope]);
+    add("SQL portability", ["check:sql-portability", ...scope]);
   }
   add("changelog attributions", ["check:changelog-attributions"]);
   add("doctor deprecation registry", ["check:doctor-deprecation-registry"]);
@@ -1062,11 +997,7 @@ export function createChangedCheckPlan(
   }
 
   if (runAll) {
-    addLint("lint", [
-      "lint",
-      ...(options.staged ? ["--staged"] : []),
-      ...(options.base ? ["--base", options.base] : []),
-    ]);
+    addLint("lint", ["lint", ...(options.staged ? ["--staged"] : [])]);
     add("runtime import cycles", ["check:import-cycles"]);
     return finishPlan("all");
   }

@@ -7,7 +7,6 @@ import { isTransientNetworkError } from "../../../infra/retryable-network-errors
 import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isRetryableAssistantError, isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
-import { allowDictationRecovery } from "../../dictation-audio.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
   findCliTerminalStopError,
@@ -292,9 +291,6 @@ export async function recoverEmbeddedRunAttempt(input: {
   const settledRunTools = input.contextRecoveryState.observeToolSettlement(
     currentAttemptReplaySafe && attempt.itemLifecycle.startedCount === 0 ? undefined : settledTools,
   );
-  if (!allowDictationRecovery(params, settledRunTools)) {
-    return { action: "proceed" };
-  }
   const currentAuthProfileId = runtime.lastProfileId ?? preparedRuntime.preferredProfileId;
   const currentAuthProfileIdSource =
     currentAuthProfileId && currentAuthProfileId === preparedRuntime.lockedProfileId

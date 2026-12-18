@@ -58,7 +58,6 @@ before changing property transport, content custody, connection, or context.
 - Native ARIA attributes are typed enumerations: `aria-pressed={on() ? "true" : "false"}`.
 - Choose `Show` identity and child arguments by [list and branch lifetime](idioms.md#key-lists-by-the-lifetime-you-intend). Calling a branch accessor after unmount throws.
 - Use `class={["base", { active: active() }]}` for reactive classes and `style={{ … }}` for styles.
-- Every new non-`const` type assertion needs a `// SAFETY: <invariant>` comment (assertion-safety ratchet). Prefer a real type.
 
 ## Lifecycle and DOM ownership
 

@@ -167,10 +167,7 @@ function parseCatalogInput(
     (modality): modality is "text" | "image" | "audio" =>
       modality === "text" ||
       modality === "image" ||
-      (modality === "audio" &&
-        (api === "openai-responses" ||
-          api === "openai-completions" ||
-          api === "google-generative-ai")),
+      (api === "openai-responses" && modality === "audio"),
   );
   return input.length > 0 ? input : ["text"];
 }
@@ -364,7 +361,6 @@ function buildRoutedModel(
     upstreamModel = upstream;
   } else if (cohereChat) {
     api = "openai-completions";
-    endpoint = cohereChat.endpoint;
     baseUrl = cohereChat.url.slice(0, -"/chat/completions".length);
     upstreamModel = upstream;
   } else if (provider.id === "cohere") {
