@@ -1,1 +1,1 @@
-export const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
+export { MAX_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/payload-limits.js";

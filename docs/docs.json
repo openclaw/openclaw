@@ -871,6 +871,10 @@
       "destination": "/tools/skills"
     },
     {
+      "source": "/tools/creating-skills",
+      "destination": "/tools/skills#create-a-skill"
+    },
+    {
       "source": "/skill-workshop",
       "destination": "/tools/skill-workshop"
     },
@@ -997,6 +1001,14 @@
     {
       "source": "/updating",
       "destination": "/install/updating"
+    },
+    {
+      "source": "/install/updating/rollback-and-recovery",
+      "destination": "/cli/update/repair-and-recovery"
+    },
+    {
+      "source": "/install/update-troubleshooting",
+      "destination": "/cli/update/repair-and-recovery"
     },
     {
       "source": "/voicewake",
@@ -1236,7 +1248,7 @@
     },
     {
       "source": "/ci/control-ui-size-budgets",
-      "destination": "/ci/pipeline#control-ui-size-budgets"
+      "destination": "/ci/pipeline#control-ui-assets"
     },
     {
       "source": "/ci/watching-pull-request-ci",
@@ -1574,11 +1586,9 @@
                     "group": "Updating",
                     "pages": [
                       "install/updating/update-methods",
-                      "install/updating/automatic-updates",
-                      "install/updating/rollback-and-recovery"
+                      "install/updating/automatic-updates"
                     ]
                   },
-                  "install/update-troubleshooting",
                   {
                     "group": "Migrating",
                     "pages": [
@@ -2121,7 +2131,6 @@
                   "tools/skill-workshop",
                   "tools/skill-workshop/personal-library",
                   "tools/self-learning",
-                  "tools/creating-skills",
                   "tools/skills-config",
                   "tools/slash-commands"
                 ]

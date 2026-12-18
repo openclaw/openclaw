@@ -1,3 +1,4 @@
+import { inheritAudioInputStream } from "@openclaw/ai/internal/model-request-body";
 import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
 import type { TransportStream } from "@openclaw/ai/transports";
 import {
@@ -25,6 +26,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { UsageProviderId } from "../infra/provider-usage.types.js";
 import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import type { PluginManifestRegistry } from "./manifest-registry.js";
+import { getPluginOriginalValue, getPluginValueInstance } from "./plugin-instance-scope.js";
 import type { PluginMetadataRegistryView } from "./plugin-metadata-snapshot.types.js";
 import {
   resolvePluginOwnedProviderAuthWith,
@@ -194,30 +196,22 @@ export function resolveProviderSystemPromptContribution(
       ...context,
       baseOverlay,
     }) ?? undefined;
-  return mergeProviderSystemPromptContributions(
-    mergeProviderSystemPromptContributions(baseOverlay, providerOverlay),
-    plugin?.resolveSystemPromptContribution?.(context) ?? undefined,
+  const contribution = plugin?.resolveSystemPromptContribution?.(context) ?? undefined;
+  const sections = [baseOverlay, providerOverlay, contribution].filter(
+    (part) => part !== undefined,
   );
-}
-
-function mergeProviderSystemPromptContributions(
-  base?: ProviderSystemPromptContribution,
-  override?: ProviderSystemPromptContribution,
-): ProviderSystemPromptContribution | undefined {
-  if (!base) {
-    return override;
+  if (sections.length < 2) {
+    return sections[0];
   }
-  if (!override) {
-    return base;
-  }
-  const stablePrefix = mergeUniquePromptSections(base.stablePrefix, override.stablePrefix);
-  const dynamicSuffix = mergeUniquePromptSections(base.dynamicSuffix, override.dynamicSuffix);
+  const stablePrefix = mergeUniquePromptSections(...sections.map((part) => part.stablePrefix));
+  const dynamicSuffix = mergeUniquePromptSections(...sections.map((part) => part.dynamicSuffix));
   return {
     ...(stablePrefix ? { stablePrefix } : {}),
     ...(dynamicSuffix ? { dynamicSuffix } : {}),
     sectionOverrides: {
-      ...base.sectionOverrides,
-      ...override.sectionOverrides,
+      ...baseOverlay?.sectionOverrides,
+      ...providerOverlay?.sectionOverrides,
+      ...contribution?.sectionOverrides,
     },
   };
 }
@@ -435,6 +429,10 @@ export function resolveProviderStreamFn(
   if (!streamFn) {
     return undefined;
   }
+  const instance = getPluginValueInstance(streamFn);
+  if (instance) {
+    inheritAudioInputStream(streamFn, getPluginOriginalValue(streamFn, instance));
+  }
   const strip = plugin?.supportsSystemPromptCacheBoundary
     ? undefined
     : createSystemPromptCacheBoundaryStripper();
@@ -444,7 +442,7 @@ export function resolveProviderStreamFn(
   const wrapped: TransportStream = (model, context, options) =>
     streamFn(model, strip ? strip(context) : context, options);
   wrapped.resolveOutputTokens = plugin?.resolveRequestOutputTokens;
-  return wrapped;
+  return inheritAudioInputStream(wrapped, streamFn);
 }
 
 export function resolveProviderTransportTurnStateWithPlugin(

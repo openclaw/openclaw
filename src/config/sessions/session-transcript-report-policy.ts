@@ -102,14 +102,9 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
     if (!this.byId.has(leafEntryId)) {
       return undefined;
     }
-    const branch = this.getBranch(leafEntryId);
-    return (function* () {
-      for (const entry of branch) {
-        if (entry.type === "custom" && (!candidates || candidates.has(entry.seq))) {
-          yield entry.seq;
-        }
-      }
-    })();
+    return this.projectBranch(leafEntryId, (entry) =>
+      entry.type === "custom" && (!candidates || candidates.has(entry.seq)) ? entry.seq : undefined,
+    );
   }
 
   readCustomBranch(

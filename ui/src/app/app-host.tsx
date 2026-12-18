@@ -79,6 +79,13 @@ export class ShellOwner
       .concat(this.routeOutlet?.renderedElements?.(tag) ?? []);
   }
   readonly elements: ShellOwnedElements = {};
+  get browserRestoreWidth() {
+    return this.shellChrome.panels.browserRestoreWidth;
+  }
+  readonly finishBrowserRestore = () => {
+    this.shellChrome.panels.finishBrowserRestore();
+    this.invalidate();
+  };
   commandPaletteTarget: CommandPaletteTargetDetail | undefined;
   navDrawerTrigger: HTMLElement | null = null;
   shellElement?: HTMLElement;
@@ -414,6 +421,9 @@ export class ShellOwner
   readonly shellComponentMounted = (element: HTMLElement): void => {
     queueMicrotask(() => {
       if (this.isConnected && element.isConnected) {
+        if (element === this.elements.browserPanel) {
+          this.shellChrome.panels.finishBrowserRestore();
+        }
         this.invalidate();
         this.readiness?.invalidate();
       }

@@ -229,17 +229,19 @@ Run `openclaw infer image providers` to see providers on this host.
 
 <!-- openclaw-plugin-inventory:image-end -->
 
-Use `action: "list"` to inspect available providers and models at runtime. The
-models it prints are examples, not the provider's full catalog: any model id the
-provider serves is accepted as `<provider>/<model id>`, and the provider's own
-error is final:
+Check `configured` before choosing a provider. The tool lists live models when
+available and examples otherwise. You can request any model the provider serves
+as `<provider>/<model id>`. The default may be older than the latest model.
 
 ```text
 /tool image_generate action=list
 ```
 
-Use `action: "status"` to inspect the active image-generation task for the
-current session:
+If Google shows `configured: no` with a [Google AI Ultra plan](/providers/google#google-ai-ultra-plan),
+image generation needs a separately billed Gemini API key. Signing in to the
+Gemini website won't configure the tool.
+
+Check the current session's active image task with `action: "status"`.
 
 ```text
 /tool image_generate action=status

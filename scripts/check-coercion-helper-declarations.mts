@@ -276,12 +276,6 @@ const EXCEPTIONAL_COERCION_HELPER_CARVE_OUTS = [
     reason: "Serialized standalone app closure cannot capture module imports.",
   },
   {
-    file: "scripts/lib/kova-report-gate.mts",
-    name: "isRecord",
-    kind: "function",
-    reason: "Copied standalone report gate cannot rely on workspace package resolution.",
-  },
-  {
     file: "scripts/lib/record-shared.mjs",
     name: "isRecord",
     kind: "function",

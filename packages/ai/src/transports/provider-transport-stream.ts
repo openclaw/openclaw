@@ -2,6 +2,7 @@ import type { Api, Model, SimpleStreamOptions, StreamFn } from "@openclaw/llm-co
 import { getAiTransportHost } from "../host.js";
 import { resolveAnthropicTransportOptions } from "./anthropic-transport-options.js";
 import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
+import { inheritAudioInputStream } from "./model-request-body.js";
 import { resolveOpenAICompletionsCompat } from "./openai-completions-compat.js";
 import { resolveManagedCompletionsOutput } from "./openai-completions-params.js";
 import { createOpenAICompletionsTransportStreamFn } from "./openai-completions-transport.js";
@@ -60,6 +61,7 @@ function createProviderOwnedGoogleTransportStreamFn(
       headers: resolveOpencodeSessionHeaders(requestModel, options),
     });
   wrapped.resolveOutputTokens = streamFn.resolveOutputTokens;
+  inheritAudioInputStream(wrapped, streamFn);
   return wrapped;
 }
 

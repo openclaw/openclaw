@@ -414,6 +414,7 @@ type PluginHarnessToolPolicyContext = Pick<
   | "messageChannel"
   | "conversationToolPolicy"
   | "requesterOrigin"
+  | "toolPolicyCeilingOrigin"
   | "operatorProfileId"
   | "conversationId"
   | "chatType"
@@ -639,6 +640,7 @@ export function resolvePluginHarnessToolPolicies(
     messageChannel: params.messageChannel,
     conversationToolPolicy: params.conversationToolPolicy,
     requesterOrigin: params.requesterOrigin,
+    toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     operatorProfileId: params.operatorProfileId,
     conversationId: params.conversationId,
     chatType: params.chatType,
@@ -666,6 +668,7 @@ export function resolvePluginHarnessToolPolicies(
   });
   const groupPolicyParams = {
     requesterOrigin: params.requesterOrigin,
+    toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
     conversationId: params.conversationId,
     chatType: params.chatType,
     config: params.config,

@@ -1,5 +1,23 @@
 # Team-shaped synthetic state
 
+## Revisit a retired measurement
+
+For an old investigation, use the revision that ran the experiment. Some
+drivers extract source text or load internal modules that have since changed.
+With the full repository history, set `driver` to the repo-relative path from
+the original write-up. These commands show the last archived copy and find
+the commit that added it.
+
+```sh
+snapshot=2a02ff261d67d23225137c6e732fd62fa61c63cb
+git show "$snapshot:$driver"
+git log -1 --diff-filter=A --format=%H "$snapshot" -- "$driver"
+```
+
+For a replay, use an isolated checkout of the recorded experiment revision
+with its matching dependencies, inputs and flags. The introduction commit is
+a starting point when the write-up omits the revision.
+
 ## Audit retention page reads
 
 `audit-retention-fixture.mjs` expands a small database created by the real audit
