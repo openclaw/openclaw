@@ -31,6 +31,8 @@ export type CliTerminalInterruption = {
 };
 
 export type CliNativeReply = {
+  commentary?: boolean;
+  answerStart?: number;
   line?: number;
   sourceText?: string;
   messageId?: string;

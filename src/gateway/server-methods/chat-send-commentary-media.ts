@@ -22,7 +22,10 @@ import {
   onInternalSessionTranscriptUpdate,
   readSessionTranscriptRunId,
 } from "../../sessions/transcript-events.js";
-import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../../shared/assistant-display-content.js";
+import {
+  ASSISTANT_DISPLAY_CONTENT_FIELD,
+  readAssistantDisplayContent,
+} from "../../shared/assistant-display-content.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readAssistantTextBlocksForPhase } from "../../shared/chat-message-content.js";
 import {
@@ -124,8 +127,7 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       readSessionTranscriptRunId(message) !== params.getRunId() ||
       !params.isCurrent() ||
       uncertainRewrite ||
-      !Array.isArray(message.content) ||
-      Array.isArray(message[ASSISTANT_DISPLAY_CONTENT_FIELD])
+      !Array.isArray(message.content)
     ) {
       return;
     }
@@ -135,13 +137,14 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
         ? delivery.mediaUrls.filter((url): url is string => typeof url === "string")
         : [],
     );
+    const content = readAssistantDisplayContent(message);
     const commentaryBlocks = new Set<unknown>(
-      readAssistantTextBlocksForPhase(message, "commentary"),
+      readAssistantTextBlocksForPhase({ ...message, content }, "commentary"),
     );
     const commentaryIndexes = new Set<number>();
     const mediaUrls = Array.from(
       new Set(
-        message.content.flatMap((value, index) => {
+        content.flatMap((value, index) => {
           const block = asOptionalRecord(value);
           if (commentaryBlocks.has(value)) {
             commentaryIndexes.add(index);
@@ -179,6 +182,7 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       }
     };
     const originalContent = structuredClone(message.content);
+    const originalDisplay = structuredClone(content);
     const previous = pending;
     pending = runWithOwnedSessionTranscriptWrite({ sessionTarget: scope }, () =>
       previous
@@ -258,7 +262,8 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                   if (
                     !currentMessage ||
                     readSessionTranscriptRunId(currentMessage) !== runId ||
-                    !isDeepStrictEqual(currentMessage.content, originalContent)
+                    !isDeepStrictEqual(currentMessage.content, originalContent) ||
+                    !isDeepStrictEqual(readAssistantDisplayContent(currentMessage), originalDisplay)
                   ) {
                     return undefined;
                   }
@@ -269,7 +274,7 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                     ]),
                   );
                   const displayContent: unknown[] = [];
-                  for (const [index, raw] of originalContent.entries()) {
+                  for (const [index, raw] of originalDisplay.entries()) {
                     const block = asOptionalRecord(raw);
                     if (!block || !commentaryIndexes.has(index) || typeof block.text !== "string") {
                       displayContent.push(raw);

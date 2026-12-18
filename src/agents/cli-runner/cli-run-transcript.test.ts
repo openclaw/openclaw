@@ -19,6 +19,8 @@ import {
 } from "../../sessions/transcript-events.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import type { CliNativeReply } from "../cli-output-contracts.js";
+import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import { resolveCliAssistantRows } from "./assistant-identity.js";
 import {
@@ -83,7 +85,7 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
   );
 }
 
-it("saves missing narration outside model context and gives transcript hooks each original reply", async () => {
+it.each([false, true])("keeps narration outside model context (rewrite=%s)", async (rewrite) => {
   const { persist, target } = await transcriptFixture("tool-narration");
   const registry = createEmptyPluginRegistry();
   registry.typedHooks.push({
@@ -96,15 +98,29 @@ it("saves missing narration outside model context and gives transcript hooks eac
         if (block.text.startsWith("Draft:")) {
           return { block: true };
         }
-        block.text = block.text.replaceAll("private ", "");
+        if (rewrite) {
+          block.text = block.text.replaceAll("private ", "");
+        }
       }
       return undefined;
     },
   });
   initializeGlobalHookRunner(registry);
   const before = { text: "Reading the private file.", timestamp: 10, offset: 0, line: 2 };
-  const draft = { cliSessionId: "session", externalId: "draft", text: before.text, timestamp: 10 };
-  const final = { ...draft, externalId: "final", text: "Two private colors.", line: 3 };
+  const draft = {
+    cliSessionId: "session",
+    externalId: "draft",
+    commentary: true,
+    text: before.text,
+    timestamp: 10,
+  };
+  const final = {
+    ...draft,
+    commentary: false,
+    externalId: "final",
+    text: "Two private colors.",
+    line: 3,
+  };
   const deliveryText = before.text + "\n\n" + final.text;
   await persist(
     resolveCliAssistantRows({
@@ -114,15 +130,19 @@ it("saves missing narration outside model context and gives transcript hooks eac
       sourceReplyWasDelivered: false,
     }),
   );
-  const expectedDraft = { content: [{ text: "Reading the file." }] };
-  const expectedFinal = { content: [{ text: "Two colors." }] };
+  const noteText = rewrite ? "Reading the file." : before.text;
+  const expectedDraft = { content: [{ text: noteText }] };
+  const expectedFinal = { content: [{ text: rewrite ? "Two colors." : final.text }] };
   expect(await transcriptMessages(target)).toMatchObject([
-    expectedDraft,
+    {
+      ...expectedDraft,
+      openclawStreamFallback: { source: "segment", replacementText: noteText },
+    },
     {
       ...expectedDraft,
       endTurn: false,
       excludeFromContext: true,
-      openclawStreamFallback: { source: "segment", replacementText: "Reading the file." },
+      openclawStreamFallback: { source: "segment", replacementText: noteText },
     },
     expectedFinal,
   ]);
@@ -372,3 +392,89 @@ it.each([
     ]);
   },
 );
+
+it("keys a completed Claude turn's pre-tool note as commentary and keeps the final answer ordinary", async () => {
+  const { persist, target, runParams } = await transcriptFixture("pretool-commentary");
+  const progressText = "Let me check the prices.";
+  const finalText = "Done.";
+  const replies = new Map<string, CliNativeReply>();
+  const parser = createClaudeParser({
+    onNativeReply: (reply) => replies.set(reply.externalId, reply),
+  });
+  parser.push(
+    joinJsonlFrames(
+      { type: "system", subtype: "init", session_id: "native" },
+      {
+        type: "assistant",
+        uuid: "progress-uuid",
+        message: {
+          id: "progress",
+          stop_reason: null,
+          content: [{ type: "text", text: progressText }],
+        },
+      },
+      {
+        type: "assistant",
+        uuid: "tool-uuid",
+        message: {
+          id: "progress",
+          stop_reason: null,
+          content: [{ type: "tool_use", id: "read", name: "Read", input: {} }],
+        },
+      },
+      {
+        type: "assistant",
+        uuid: "final-uuid",
+        message: { id: "final", stop_reason: null, content: [{ type: "text", text: finalText }] },
+      },
+      { type: "result", subtype: "success", result: finalText },
+      "",
+    ),
+  );
+  parser.finish();
+  const output = parser.getOutput();
+  if (!output) {
+    throw new Error("Expected completed CLI output");
+  }
+  await persist(
+    resolveCliAssistantRows({
+      output,
+      finalMessageText: finalText,
+      cliSessionId: "native",
+      nativeReplies: replies.values(),
+      sourceReplyWasDelivered: false,
+    }),
+  );
+  const messages = await transcriptMessages(target);
+  expect(messages).toHaveLength(2);
+  expect(messages[0]).toMatchObject({
+    content: [{ type: "text", text: progressText }],
+    openclawStreamFallback: {
+      source: "segment",
+      replacementText: progressText,
+      itemId: `cli-assistant:${runParams.runId}:interim:native:progress-uuid`,
+    },
+  });
+  expect(isIntermediateAssistantTranscriptMessage(messages[0])).toBe(true);
+  expect(messages[1]).toMatchObject({
+    content: [{ type: "text", text: finalText }],
+    __openclaw: { importedFrom: "claude-cli", cliSessionId: "native", externalId: "final-uuid" },
+  });
+  expect(isIntermediateAssistantTranscriptMessage(messages[1])).toBe(false);
+  expect(messages[1]).not.toHaveProperty("openclawStreamFallback");
+});
+
+it("leaves non-stop interim pre-tool notes unmarked", async () => {
+  const { persist, target } = await transcriptFixture("pretool-commentary-error");
+  await persist({
+    text: "Let me check.",
+    stopReason: "error",
+    nativeIdentity: { cliSessionId: "native", externalId: "progress-uuid" },
+    interim: true,
+    commentary: true,
+  });
+  const messages = await transcriptMessages(target);
+  expect(messages).toHaveLength(1);
+  expect(isIntermediateAssistantTranscriptMessage(messages[0])).toBe(false);
+  expect(messages[0]).not.toHaveProperty("openclawStreamFallback");
+});

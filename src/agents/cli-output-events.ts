@@ -214,12 +214,13 @@ export function projectCliTaggedReasoning(params: {
   currentText: string;
   hasNativeThinking: boolean;
   onThinkingDelta?: (delta: CliThinkingDelta) => void;
-  onVisibleText: (text: string) => void;
+  onVisibleText: (text: string, nativeId?: string) => void;
+  nativeId?: string;
 }): string {
   let text = params.currentText;
   for (const delta of params.deltas) {
     if (delta.kind === "text") {
-      params.onVisibleText(delta.text);
+      params.onVisibleText(delta.text, params.nativeId);
       continue;
     }
     text += delta.text;
