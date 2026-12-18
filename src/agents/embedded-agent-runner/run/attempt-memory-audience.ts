@@ -49,10 +49,10 @@ export async function resolveEmbeddedAttemptMemoryAudience(params: {
       sessionKey: params.sessionKey,
       sessionId: params.sessionId,
       senderIsOwner: run.senderIsOwner,
-      requester: readAdmittedRunOperatorAuthority(run.admittedRunContext),
       storePath: params.admission.storePath,
       resolveAgentStorePath: (hopAgentId) =>
         resolveSessionStorePathForScope({ agentId: hopAgentId }, run.config),
+      requester: readAdmittedRunOperatorAuthority(run.admittedRunContext),
       scheduledParent: readScheduledMemoryParent(run.admittedRunContext?.operationalRunInstance),
       assertCallerCurrent: params.assertCallerCurrent,
     },

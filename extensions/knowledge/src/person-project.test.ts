@@ -39,8 +39,8 @@ function fixture() {
       registerMemoryCapability: (capability: { providerRuntime?: MemoryProviderRuntime }) => {
         runtime = capability.providerRuntime;
       },
-      on: (name: string, callback: PromptHook) => {
-        if (name === "before_prompt_build") {
+      on: (name: string, callback: PromptHook, options?: { registrationId?: string }) => {
+        if (name === "before_prompt_build" && options?.registrationId === "standing-memory-index") {
           hook = callback;
         }
       },
@@ -125,7 +125,7 @@ function fixture() {
 it("a verified requester without a person grant cannot fall back to agent-private records", async () => {
   const f = fixture();
   await f.save(toolContext(f.api), "Legacy owner secret");
-  await expect(f.service.records({}, f.person("research"))).rejects.toThrow(
+  await expect(f.service.records_detail({}, f.person("research"))).rejects.toThrow(
     /explicit person.*grant.*Ask a Gateway administrator.*person_grants and person_grant/,
   );
 });
@@ -209,13 +209,13 @@ it("shares one person's project through native publication while withholding per
   const exact = await provider.get({ reference: result.hits[0]!.reference, lines: 200 });
   expect(exact.status).toBe("ok");
   expect(JSON.stringify(exact)).toContain("Orchid decision body.");
-  const fromB = (await f.service.record({ id: project.id }, b)).record!;
+  const fromB = (await f.service.record_detail({ id: project.id }, b)).record!;
   expect([fromB.id, fromB.revision, fromB.hash]).toEqual([
     project.id,
     project.revision,
     project.hash,
   ]);
-  expect((await f.service.records({}, b)).total).toBe(1);
+  expect((await f.service.records_detail({}, b)).total).toBe(1);
   expect(
     (
       await f.service.evidence_read(
@@ -230,7 +230,7 @@ it("shares one person's project through native publication while withholding per
   ).toContain("Shared original evidence");
   expect((await provider.search({ query: "Personal" })).hits).toEqual([]);
   expect(await provider.get({ reference: personalRef })).toEqual({ status: "not_found" });
-  expect((await f.service.record({ id: personal.id }, b)).record).toBeNull();
+  expect((await f.service.record_detail({ id: personal.id }, b)).record).toBeNull();
   await expect(
     f.service.evidence_read(
       { id: personal.id, path: upload.evidence!.path, sha256: upload.evidence!.sha256 },
@@ -279,7 +279,7 @@ it("shares one person's project through native publication while withholding per
   );
   // Membership remains an independent ceiling on the person grant.
   f.host.config.plugins.entries.knowledge.config.stores = { work: { agents: ["main"] } };
-  await expect(f.service.records({}, b)).rejects.toThrow(/person.*grant/);
+  await expect(f.service.records_detail({}, b)).rejects.toThrow(/person.*grant/);
 });
 
 it("revocation fences warmed provider leases and indexes and persists across a cold service restart", async () => {
@@ -298,11 +298,11 @@ it("revocation fences warmed provider leases and indexes and persists across a c
   expect(await f.index("research")).toBeUndefined();
   await f.restart();
   await expect(f.open("research")).rejects.toThrow(/person.*grant/);
-  await expect(f.service.record({ id: ref.id }, f.person("research"))).rejects.toThrow(
+  await expect(f.service.record_detail({ id: ref.id }, f.person("research"))).rejects.toThrow(
     /person.*grant/,
   );
   expect(await f.index("research")).toBeUndefined();
-  expect((await f.service.records({}, f.person())).total).toBe(1);
+  expect((await f.service.records_detail({}, f.person())).total).toBe(1);
 });
 
 it("stops an admitted writer on downgrade and an admitted reader on revocation", async () => {
@@ -330,7 +330,15 @@ it("stops an admitted writer on downgrade and an admitted reader on revocation",
   });
   const open = async (write: boolean) => {
     const opened = await stores.open(
-      featurePrincipal(caller, true, write, "main", stores.grantFor, stores.personGrantFor),
+      featurePrincipal(
+        caller,
+        true,
+        write,
+        "main",
+        stores.grantFor,
+        undefined,
+        stores.personGrantFor,
+      ),
       { provision: true },
     );
     if (opened.kind !== "ready") {
@@ -387,10 +395,10 @@ it("fences old person authority when a committed revocation loses its registry r
   expect(committed).toBeDefined();
   expect(committed?.personGrants[personGrantKey("person-p", "research")]).toBeUndefined();
   await expect(provider.get({ reference: ref })).rejects.toThrow(/person.*grant|authority/);
-  await expect(f.service.records({}, f.person("research"))).rejects.toThrow(/person.*grant/);
+  await expect(f.service.records_detail({}, f.person("research"))).rejects.toThrow(/person.*grant/);
   await expect(f.open("research")).rejects.toThrow(/person.*grant/);
   expect(await f.index("research")).toBeUndefined();
-  expect((await f.service.records({}, f.person())).total).toBe(1);
+  expect((await f.service.records_detail({}, f.person())).total).toBe(1);
 });
 
 it("rechecks the original administrator at registry publication and rejects stale grant revisions", async () => {
@@ -414,5 +422,5 @@ it("rechecks the original administrator at registry publication and rejects stal
   await f.grant("main", "personal");
   expect((await f.service.person_grant(input, f.admin)).outcome).toBe("conflict");
   await f.restart();
-  await expect(f.service.records({}, f.person("research"))).rejects.toThrow(/person.*grant/);
+  await expect(f.service.records_detail({}, f.person("research"))).rejects.toThrow(/person.*grant/);
 });

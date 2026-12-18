@@ -100,40 +100,36 @@ it("takes the canonical requester from admitted run authority, not the session o
     prepareAgentRunAdmission,
     createOperationalRunInstanceRef,
   } = await import("../../admitted-run-context.js");
-  const { withPostAdmissionExecutionOwnerBinding } =
-    await import("../../../audit/execution-owner-binding.js");
+  const { decideTurnGrant } = await import("../../../gateway/operator-admission.js");
   const { assertMemoryAudienceCurrent } = await import("../../../plugins/memory-audience.js");
   mocks.native = true;
   let current = true;
   const runId = randomUUID();
-  const prepared = withPostAdmissionExecutionOwnerBinding(
-    prepareAgentRunAdmission({
-      cfg: {},
-      facts: {
-        runId,
-        agentId: "main",
-        ingress: { kind: "system", boundary: "test", state: "present" },
-      },
-      operationalRunInstance: createOperationalRunInstanceRef(runId),
-      operatorAuthority: createAdmittedRunOperatorAuthority({
-        profileId: "canonical-person",
-        requesterBound: true,
-        scopes: ["operator.write"],
-        assertCurrent() {
-          if (!current) {
-            throw new Error("profile revoked");
-          }
-        },
-      }),
+  const prepared = prepareAgentRunAdmission({
+    cfg: {},
+    facts: {
+      runId,
+      agentId: "main",
+      ingress: { kind: "system", boundary: "test", state: "present" },
+    },
+    operationalRunInstance: createOperationalRunInstanceRef(runId),
+    operatorAuthority: createAdmittedRunOperatorAuthority({
+      profileId: "canonical-person",
+      requesterBound: true,
+      scopes: ["operator.write"],
+      canonicalIdentity: { profileId: "canonical-person" },
+      grant: decideTurnGrant(["operator.write"]),
     }),
-    () => {},
-  );
+  });
   const row = { ...entry(), chatType: "direct" as const };
   fakeSessionOwner.rows.set(ROOT_KEY, row);
   const admittedRunContext = await prepared.admit("embedded");
   try {
     const resolved = await resolveEmbeddedAttemptMemoryAudience({
       agentId: "main",
+      assertCallerCurrent() {
+        if (!current) throw new Error("profile revoked");
+      },
       sessionKey: ROOT_KEY,
       sessionId: row.sessionId,
       admission: { entry: row, storePath: STORE_PATH },

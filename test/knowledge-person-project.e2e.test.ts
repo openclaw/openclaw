@@ -101,12 +101,14 @@ it.each(["shared-owner", "verified-person"] as const)(
       config.gateway.controlUi = { allowedOrigins: ["https://knowledge-proof.example.test"] };
     }
     config.agents!.ownership = "explicit";
-    config.agents!.entries = { main: {}, research: {} };
+    // The publisher checks durable receipts. The specialist keeps the documented eight tools.
+    config.agents!.entries = { main: {}, research: { tools: { deny: ["knowledge_mutation"] } } };
     delete config.agents!.defaults!.models;
     config.agents!.defaults!.modelPolicy = { allow: ["person-proof/person-proof"] };
     config.tools = {
       allow: [
         "knowledge_save_page",
+        "knowledge_mutation",
         "knowledge_records",
         "knowledge_record",
         "knowledge_grep",
@@ -239,6 +241,25 @@ it.each(["shared-owner", "verified-person"] as const)(
       expect(command.output).toBeTypeOf("string");
       return command.output!;
     };
+    const checkPublication = async (requestId: string, output: string) => {
+      const saved = JSON.parse(output);
+      expect(saved).toMatchObject({
+        id: expect.stringMatching(/^[a-f0-9-]{36}$/),
+        revision: 1,
+        hash: expect.any(String),
+      });
+      const { receipt } = JSON.parse(
+        await turn("main", "knowledge_mutation", { requestId, includeFiles: false }),
+      );
+      expect(receipt).toMatchObject({
+        id: saved.id,
+        revision: saved.revision,
+        hash: saved.hash,
+        state: "published",
+        git: { state: "committed", commit: expect.any(String) },
+      });
+      return saved;
+    };
     const httpTurn = async (
       endpoint: "chat/completions" | "responses",
       name: string,
@@ -298,17 +319,15 @@ it.each(["shared-owner", "verified-person"] as const)(
           final: true,
         }),
       );
+      const personalRequest = randomUUID();
       const personal = await turn("main", "knowledge_save_page", {
-        requestId: randomUUID(),
+        requestId: personalRequest,
         title: "Private cedar sentinel",
         type: "note",
         body: "Private cedar body.",
         attachments: [personalUpload.evidence],
       });
-      expect(personal).toMatch(/"state"\s*:\s*"published"/);
-      expect(JSON.parse(personal).git.state).toBe("committed");
-      const id = /"id"\s*:\s*"([a-f0-9-]{36})"/.exec(personal)?.[1];
-      expect(id).toBeTruthy();
+      const { id } = await checkPublication(personalRequest, personal);
       await grant("main", "orchid");
       await grant("research", "orchid");
       const projectUpload = JSON.parse(
@@ -321,17 +340,16 @@ it.each(["shared-owner", "verified-person"] as const)(
           final: true,
         }),
       );
+      const projectRequest = randomUUID();
       const project = await turn("main", "knowledge_save_page", {
-        requestId: randomUUID(),
+        requestId: projectRequest,
         title: "Shared orchid sentinel",
         type: "note",
         body: "Shared orchid body.",
         attachments: [projectUpload.evidence],
       });
-      expect(project).toMatch(/"state"\s*:\s*"published"/);
+      const published = await checkPublication(projectRequest, project);
       expect(await turn("research", "knowledge_records", {})).toContain("Shared orchid sentinel");
-      const published = JSON.parse(project);
-      expect(published.git.state).toBe("committed");
       const retrieved = JSON.parse(
         await turn("research", "knowledge_record", { id: published.id, includeEvidence: true }),
       );
@@ -372,6 +390,7 @@ it.each(["shared-owner", "verified-person"] as const)(
         ["sessions_search", { query: "Private cedar" }],
         ["personal_instructions", { action: "read" }],
         ["gateway", { action: "config.get" }],
+        ["knowledge_mutation", { requestId: personalRequest, includeFiles: false }],
         ["knowledge_history", {}],
         ["knowledge_recent", {}],
         ["knowledge_revision", { sequence: 1 }],

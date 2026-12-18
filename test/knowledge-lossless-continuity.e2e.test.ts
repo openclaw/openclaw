@@ -1,6 +1,6 @@
 // Opt-in qualification: installs pinned LCM in disposable state; never downloads in ordinary PR tests.
 // Shared-owner continuity only. Person isolation is covered by knowledge-person-project.e2e.test.ts.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../packages/gateway-protocol/src/schema/users.js";
 import { writeToolCall } from "../src/gateway/gateway-provider-fixture.test-support.js";
@@ -131,7 +131,13 @@ it.runIf(process.env.OPENCLAW_KNOWLEDGE_LOSSLESS_CONTINUITY_PROOF === "1")(
           entries: { main: {}, research: {} },
         },
         tools: {
-          allow: ["knowledge_save_page", "knowledge_record", "knowledge_records", "lcm_grep"],
+          allow: [
+            "knowledge_save_page",
+            "knowledge_mutation",
+            "knowledge_record",
+            "knowledge_records",
+            "lcm_grep",
+          ],
           codeMode: false,
           toolSearch: false,
         },
@@ -160,6 +166,22 @@ it.runIf(process.env.OPENCLAW_KNOWLEDGE_LOSSLESS_CONTINUITY_PROOF === "1")(
       const output = name === "lcm_grep" ? { historyText: plan.output } : resultJson(plan.output);
       plan = undefined;
       return output;
+    };
+    const checkPublication = async (requestId: string, saved: Record<string, unknown>) => {
+      const receipt = (
+        await runTool("agent:main:continuity", "knowledge_mutation", {
+          requestId,
+          includeFiles: false,
+        })
+      ).receipt;
+      expect(receipt).toMatchObject({
+        state: "published",
+        id: saved.id,
+        revision: saved.revision,
+        hash: saved.hash,
+        git: { state: "committed", commit: expect.any(String) },
+      });
+      return receipt;
     };
     await runQaGatewayFixture(
       async () => {
@@ -214,20 +236,21 @@ it.runIf(process.env.OPENCLAW_KNOWLEDGE_LOSSLESS_CONTINUITY_PROOF === "1")(
           expect(granted.result.outcome).toBe("applied");
         }
         const source = "SYNTHETIC SOURCE: Harbor project selected the amber launch on Friday.";
+        const initialRequest = randomUUID();
         const saved = await runTool("agent:main:continuity", "knowledge_save_page", {
-          requestId: randomUUID(),
+          requestId: initialRequest,
           title: "Harbor launch",
           type: "note",
           body: "Harbor selected the amber launch on Friday.",
           source: { text: source, attribution: "Synthetic continuity fixture" },
         });
         expect(saved).toMatchObject({
-          state: "published",
+          id: expect.any(String),
           revision: 1,
-          git: { state: "committed" },
+          hash: expect.any(String),
         });
-        expect(saved.id).toBeTypeOf("string");
-        const recordArgs = { id: saved.id, metadataView: "full", includeEvidence: true };
+        await checkPublication(initialRequest, saved);
+        const recordArgs = { id: saved.id, includeEvidence: true };
         const before = await runTool("agent:main:continuity", "knowledge_record", recordArgs);
         expect(before.record).toMatchObject({
           id: saved.id,
@@ -282,10 +305,12 @@ it.runIf(process.env.OPENCLAW_KNOWLEDGE_LOSSLESS_CONTINUITY_PROOF === "1")(
           hash: saved.hash,
         });
         expect(JSON.stringify(recalled)).toContain(source);
-        expect(before.evidence).toBeInstanceOf(Array);
-        expect(before.evidence).toEqual(
-          expect.arrayContaining([expect.objectContaining({ verified: true })]),
-        );
+        // Verified citations omit the flag. Check the actual source bytes and
+        // require the same citation from the other agent after restart.
+        expect(before.evidence).toMatchObject([
+          { excerpt: source, sha256: createHash("sha256").update(source).digest("hex") },
+        ]);
+        expect(before.evidence).not.toContainEqual(expect.objectContaining({ verified: false }));
         expect(recalled.evidence).toEqual(before.evidence);
         expect(requests).toBeGreaterThanOrEqual(6);
         let savedOutputSeen!: () => void;
@@ -333,8 +358,11 @@ it.runIf(process.env.OPENCLAW_KNOWLEDGE_LOSSLESS_CONTINUITY_PROOF === "1")(
           signal,
         );
         const accepted = resultJson(plan.output);
-        expect(accepted.state).toBe("published");
-        expect(accepted.git).toMatchObject({ state: "committed" });
+        expect(accepted).toMatchObject({
+          id: expect.any(String),
+          revision: 1,
+          hash: expect.any(String),
+        });
         const interruptedPid = instance.child?.pid;
         await instance.crashGateway();
         await disconnectGatewayClient(client);
@@ -348,12 +376,14 @@ it.runIf(process.env.OPENCLAW_KNOWLEDGE_LOSSLESS_CONTINUITY_PROOF === "1")(
           scopes: ["operator.admin", "operator.read", "operator.write"],
         });
         await assertGatewayAgentsAdmitted(client, ["main", "research"]);
+        // Check the receipt before retrying so a replay cannot mask a lost publication.
+        const original = await checkPublication(interruptedArgs.requestId, accepted);
         const retried = await runTool(
           "agent:main:continuity",
           "knowledge_save_page",
           interruptedArgs,
         );
-        expect(retried.git).toEqual(accepted.git);
+        expect(await checkPublication(interruptedArgs.requestId, retried)).toEqual(original);
         expect([retried.id, retried.revision, retried.hash]).toEqual([
           accepted.id,
           accepted.revision,
