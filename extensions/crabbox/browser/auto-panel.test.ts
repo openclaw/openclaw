@@ -1,0 +1,133 @@
+import { describe, expect, it, vi } from "vitest";
+import { watchCrabboxCalls } from "./auto-panel.js";
+
+function setup() {
+  const open = vi.fn();
+  const key = "agent:lab:one";
+  const current = {
+    sessionKey: key,
+    agentId: "lab",
+    presented: true,
+    visible: true,
+    placement: undefined as unknown,
+  };
+  const receive = watchCrabboxCalls(() => current, open);
+  const tool = (name: string, runId = "a", args: unknown = {}) => ({
+    sessionKey: key,
+    agentId: "lab",
+    stream: "tool",
+    runId,
+    data: { phase: "start", name, args, toolCallId: "call-" + name },
+  });
+  return { open, current, receive, tool };
+}
+describe("automatic Crabbox panel", () => {
+  it("opens once per active run and respects manual dismissal during later tool calls", () => {
+    const { current, receive, open, tool } = setup();
+    current.placement = { providerId: "crabbox", state: "active" };
+    receive(tool("exec"));
+    receive(tool("exec"));
+    receive(tool("read"));
+    receive(tool("crabbox"));
+    expect(open).toHaveBeenCalledExactlyOnceWith({
+      sessionKey: current.sessionKey,
+      agentId: "lab",
+    });
+    receive(tool("read", "b"));
+    expect(open).toHaveBeenCalledTimes(2);
+  });
+  it("distinguishes real plugin tool starts from text, results, and unrelated tool names", () => {
+    const { receive, open, tool } = setup();
+    receive(tool("exec"));
+    receive(tool("crabbox_not_a_tool"));
+    receive({ ...tool("crabbox"), stream: "assistant" });
+    receive({ ...tool("crabbox"), data: { name: "crabbox", phase: "result" } });
+    expect(open).not.toHaveBeenCalled();
+    receive(tool("crabbox_lease"));
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+  it("does not steal focus from desktop or portal presentation", () => {
+    const { current, receive, open, tool } = setup();
+    current.placement = { providerId: "crabbox", state: "active" };
+    for (const presentation of ["desktop", "portal"]) {
+      receive(tool("crabbox", presentation, { action: "create", presentation }));
+      receive(tool("exec", presentation));
+    }
+    expect(open).not.toHaveBeenCalled();
+  });
+  it("ignores other agents and conversations, background views, hidden events and inactive placements", () => {
+    const { current, receive, open, tool } = setup();
+    receive({ ...tool("crabbox"), sessionKey: "agent:lab:two" });
+    receive({ ...tool("crabbox"), agentId: "other" });
+    current.presented = false;
+    receive(tool("crabbox"));
+    current.presented = true;
+    current.visible = false;
+    receive(tool("crabbox"));
+    current.visible = true;
+    receive({ ...tool("crabbox"), data: { ...tool("crabbox").data, display: false } });
+    for (const state of ["failed", "reclaimed", "local"]) {
+      current.placement = { providerId: "crabbox", state };
+      receive(tool("exec"));
+    }
+    current.placement = { providerId: "other", state: "active" };
+    receive(tool("read"));
+    expect(open).not.toHaveBeenCalled();
+    receive(tool("crabbox"));
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+});
+it("accepts native tool items and ignores late results, without forwarding arguments or output", () => {
+  const { current, tool } = setup();
+  current.placement = { state: "active", providerId: "crabbox" };
+  const notify = vi.fn(),
+    open = vi.fn();
+  const receive = watchCrabboxCalls(() => current, open, notify);
+  receive(tool("exec", "turn", { text: "sensitive" }));
+  const first = tool("exec", "turn");
+  const second = tool("read", "turn");
+  receive({ ...second, stream: "item", data: { ...second.data, kind: "tool" } });
+  receive({ ...first, data: { ...first.data, phase: "result" } });
+  expect(notify.mock.calls.map((x) => x[0].state)).toEqual(["running", "running"]);
+  receive({
+    ...second,
+    data: { ...second.data, phase: "result", isError: true, output: "sensitive" },
+  });
+  expect(notify).toHaveBeenLastCalledWith({
+    agentId: "lab",
+    sessionKey: "agent:lab:one",
+    name: "read",
+    state: "failed",
+  });
+  expect(JSON.stringify(notify.mock.calls)).not.toContain("sensitive");
+  expect(open).toHaveBeenCalledTimes(1);
+});
+
+it("resolves a filtered-out session once per run and drops a late result after navigation", async () => {
+  const { current, open, tool } = setup();
+  const read = vi.fn(async () => ({
+    session: { sessionId: "one", placement: { providerId: "crabbox", state: "active" } },
+  }));
+  const receive = watchCrabboxCalls(() => current, open, undefined, read);
+  receive(tool("exec"));
+  receive(tool("read"));
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(read).toHaveBeenCalledExactlyOnceWith("agent:lab:one");
+  expect(open).toHaveBeenCalledTimes(1);
+  receive(tool("exec", "b"));
+  current.sessionKey = "agent:lab:two";
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(open).toHaveBeenCalledTimes(1);
+});
+it("does not consult placement on explicit tool calls or when unneeded", () => {
+  const { current, open, tool } = setup();
+  const lookup = vi.fn();
+  const receive = watchCrabboxCalls(() => current, open, undefined, lookup);
+  receive(tool("crabbox"));
+  current.placement = { providerId: "other", state: "active" };
+  receive(tool("exec", "b"));
+  expect(lookup).not.toHaveBeenCalled();
+  expect(open).toHaveBeenCalledTimes(1);
+});
