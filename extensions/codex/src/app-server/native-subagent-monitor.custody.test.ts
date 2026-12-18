@@ -1702,6 +1702,55 @@ it("keeps the earlier deferred approval when the next completion has no start", 
   expect(custody.live()).toEqual([]);
 });
 
+it.each([
+  ["inProgress", false],
+  ["inProgress", true],
+  ["interrupted", false],
+  ["interrupted", true],
+] as const)(
+  "keeps B's completed turn through stale %s history (late result=%s)",
+  async (status, late) => {
+    const { client, custody, runtime, consume, submissionStore } = await startQueuedWorker();
+    const history = threadRead({
+      turnId: "turn-b",
+      status,
+      threadStatus: status === "inProgress" ? "active" : "idle",
+    });
+    history.thread.turns?.unshift(...(completedFollowupHistory().thread.turns ?? []));
+    const hold = createDeferred<typeof history>();
+    const reads = vi.fn(() => hold.promise);
+    client.setThreadReadFactory("child-thread", reads);
+    onTestFinished(() => hold.resolve(history));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(reads).toHaveBeenCalled();
+    client.setThreadRead("child-thread", new Error("Worker unloaded"));
+    const first = client.finishTurn("turn-b");
+    await vi.advanceTimersByTimeAsync(0);
+    await startTurn(client, "turn-c");
+    const later = completeTurn(client, "turn-c", "result C");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+    hold.resolve(history);
+    await Promise.all([first, later]);
+    if (late) {
+      await completeTurn(client, "turn-b", "result B");
+    }
+    await vi.advanceTimersByTimeAsync(17_000);
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
+        event.childSessionKey,
+        event.result,
+      ]),
+    ).toEqual([
+      [followupRunId, late ? "result B" : "Subagent completed without a final assistant message."],
+      ["codex-thread:child-thread:turn:turn-c", "result C"],
+    ]);
+    expect(consume).toHaveBeenCalledTimes(2);
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+
 it("routes the sole B final after C starts during recovery of empty B history", async () => {
   const { client, read, custody, runtime, expectBothDelivered } = await startQueuedWorker();
   const history = completedFollowupHistory();

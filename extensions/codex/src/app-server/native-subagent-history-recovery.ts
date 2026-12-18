@@ -415,6 +415,12 @@ export function systemErrorFallbackCompletion(childThreadId: string): RecoveredC
   };
 }
 
+export function awaitsFinalMessage(child: ChildState): boolean {
+  return Boolean(
+    child.nativeTurnId && child.fallbackCompletion && isNoFinalCompletion(child.fallbackCompletion),
+  );
+}
+
 export function retainTurnCompletion(
   target: { completion?: CodexServerNotification; completionSource?: "history" },
   notification: CodexServerNotification,

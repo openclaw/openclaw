@@ -37,6 +37,7 @@ import {
 } from "./native-subagent-delivery-receipts.js";
 import {
   CodexNativeSubagentHistoryRecovery,
+  awaitsFinalMessage,
   readNativeTurnEnd,
   readTurnCompletion,
   retainTurnCompletion,
@@ -1545,8 +1546,7 @@ class Monitor {
           child.deliveryReceipts === known.deliveryReceipts &&
           !child.terminal &&
           !child.cancellationRequested &&
-          child.fallbackCompletion &&
-          isNoFinalCompletion(child.fallbackCompletion)
+          awaitsFinalMessage(child)
         ) {
           return child;
         }
@@ -1737,6 +1737,7 @@ class Monitor {
     });
     if (
       recovery.interruptedTurnIds?.size &&
+      !awaitsFinalMessage(childState) &&
       this.childStates.get(childState.runId) === childState &&
       !childState.terminal &&
       this.isCurrentParent(state) &&
@@ -1768,6 +1769,12 @@ class Monitor {
     }
     if (recovery.agentPath) {
       this.registerAgentPath(state, childState.childThreadId, recovery.agentPath);
+    }
+    if (
+      awaitsFinalMessage(childState) &&
+      (recovery.threadState === "active" || recovery.resumable || recovery.interruptedTurnIds?.size)
+    ) {
+      return false;
     }
     childState.interruptedSuccessorId = recovery.interruptedSuccessorId;
     this.recordRecoveredChildTurn(state, childState, recovery);

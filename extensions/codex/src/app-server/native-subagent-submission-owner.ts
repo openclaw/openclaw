@@ -12,6 +12,7 @@ import {
   type NativeSubagentAssignment,
 } from "./native-subagent-assignment.js";
 import {
+  awaitsFinalMessage,
   readNativeTurnEnd,
   readTurnCompletion,
   retainTurnCompletion,
@@ -1349,8 +1350,15 @@ export class CodexNativeSubagentSubmissionOwner {
       if (!child) {
         return false;
       }
-      child.nativeTurnState = nativeState;
       child.completionCustody ??= completionCustody?.retain();
+      if (
+        (nativeState === "active" || nativeState === "interrupted") &&
+        child.nativeTurnId === receipt.submissionId &&
+        awaitsFinalMessage(child)
+      ) {
+        return true;
+      }
+      child.nativeTurnState = nativeState;
     } else {
       let pending = known.pendingTurns.find(
         (candidate) => candidate.turnId === receipt.submissionId,
