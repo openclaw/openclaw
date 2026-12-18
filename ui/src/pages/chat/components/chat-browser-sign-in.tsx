@@ -1,9 +1,12 @@
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { createSignal, onSettled, Show, untrack } from "solid-js";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { ApplicationGateway } from "../../../app/context-types.ts";
 import { showConfirmDialog } from "../../../components/confirm-dialog.ts";
 import { BROWSER_PANEL_TOGGLE_EVENT } from "../../../components/panel-toggle-contract.ts";
 import { registerBrowserEnglish } from "../../../i18n/locales/en-browser.ts";
+import { resolveGatewayReadRetryDelayMs } from "../../../lib/gateway-availability.ts";
+import { createPageRequestDelay } from "../../../lib/page-request.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 import { ChatActionCard } from "./chat-action-card.tsx";
@@ -25,12 +28,21 @@ export function BrowserSignIn(props: {
   const [error, setError] = createSignal("");
   let revision = 0;
   const request = (method: "GET" | "POST" | "DELETE", id?: string) =>
-    client.request<{ login?: { id: string } | null; pendingLoginId?: string }>("browser.request", {
+    client.request<{
+      login?: { id: string } | null;
+      pendingLoginId?: string;
+      pendingCancellationId?: string;
+    }>("browser.request", {
       method,
       path: method === "POST" ? "/login/view" : "/login",
       tabScope: { sessionKey },
       ...(id && { body: { id } }),
     });
+
+  const current = (version: number) =>
+    version === revision &&
+    source.snapshot.client === client &&
+    source.snapshot.phase === "connected";
 
   function display(id: string | null) {
     revision++;
@@ -46,10 +58,21 @@ export function BrowserSignIn(props: {
       const ignored = new Set<string>();
       ended = ignored;
       try {
-        const response = await request("GET");
-        if (version === revision) {
-          const id = response.pendingLoginId ?? response.login?.id;
-          display(id && !ignored.has(id) ? id : null);
+        const response = await request("GET").catch(async (err: unknown) => {
+          if (!current(version) || (err instanceof GatewayProtocolRequestError && !err.retryable)) {
+            return undefined;
+          }
+          await createPageRequestDelay(resolveGatewayReadRetryDelayMs(err)).ready;
+          return current(version) ? request("GET") : undefined;
+        });
+        if (!current(version) || !response) {
+          return;
+        }
+        const id = response.pendingLoginId ?? response.login?.id;
+        const closed = response.pendingCancellationId;
+        display(id && !ignored.has(id) ? id : null);
+        if (closed && !ignored.has(closed)) {
+          await request("DELETE", closed);
         }
       } catch {
         if (version === revision) {
@@ -90,10 +113,6 @@ export function BrowserSignIn(props: {
       return;
     }
     const version = revision;
-    const current = () =>
-      version === revision &&
-      source.snapshot.client === client &&
-      source.snapshot.phase === "connected";
     setBusy(true);
     try {
       if (
@@ -103,16 +122,16 @@ export function BrowserSignIn(props: {
           message: t("browser.cancelSignInMessage"),
           confirmLabel: t("browser.cancelSignIn"),
           cancelLabel: t("browser.keepSigningIn"),
-          canConfirm: current,
+          canConfirm: () => current(version),
         }))
       ) {
         return;
       }
-      if (!current()) {
+      if (!current(version)) {
         return;
       }
       await request(cancel ? "DELETE" : "POST", id);
-      if (current()) {
+      if (current(version)) {
         if (cancel) {
           display(null);
         } else {
@@ -123,11 +142,11 @@ export function BrowserSignIn(props: {
         }
       }
     } catch {
-      if (current()) {
+      if (current(version)) {
         setError(t(cancel ? "browser.signInNotifyFailed" : "browser.signInViewFailed"));
       }
     } finally {
-      if (current()) {
+      if (current(version)) {
         setBusy(false);
       }
     }

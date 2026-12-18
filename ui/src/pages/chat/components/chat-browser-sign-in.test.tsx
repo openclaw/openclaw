@@ -1,0 +1,53 @@
+/* @vitest-environment jsdom */
+import { expect, it, vi } from "vitest";
+import {
+  createApplicationGateway,
+  createApplicationGatewaySnapshot,
+} from "../../../test-helpers/application-context-fixtures.ts";
+import { createTestGatewayClient } from "../../../test-helpers/gateway-client.ts";
+import { mountSolid } from "../../../test-helpers/mount-solid.ts";
+import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
+import { BrowserSignIn } from "./chat-browser-sign-in.tsx";
+
+function mount(request: Parameters<typeof createTestGatewayClient>[0]) {
+  const sessionKey = "agent:main:chat";
+  const client = createTestGatewayClient(request);
+  const { gateway, publishEvent } = createApplicationGateway(
+    createApplicationGatewaySnapshot({ client, phase: "connected" }),
+  );
+  const view = mountSolid(() => (
+    <BrowserSignIn client={client} source={gateway} sessionKey={sessionKey} />
+  ));
+  return { view, publishEvent, sessionKey };
+}
+
+it("shows the sign-in request when the first status read after notification fails", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ login: null })
+    .mockRejectedValueOnce(new Error("Connection interrupted"))
+    .mockResolvedValue({ pendingLoginId: "pending" });
+  const { view, publishEvent, sessionKey } = mount(request);
+  await waitForSolid(() => expect(request).toHaveBeenCalledOnce());
+  publishEvent({ type: "event", event: "plugin.browser.login_requested", payload: sessionKey });
+  await waitForSolid(() =>
+    expect(view.getByRole("button", { name: "Open in browser" })).toBeTruthy(),
+  );
+});
+
+it("retries a closed tab’s pending cancellation when chat reopens", async () => {
+  const request = vi
+    .fn()
+    .mockResolvedValueOnce({ pendingCancellationId: "closed" })
+    .mockResolvedValue({ ok: true });
+  const { view, sessionKey } = mount(request);
+  await waitForSolid(() =>
+    expect(request).toHaveBeenCalledWith("browser.request", {
+      method: "DELETE",
+      path: "/login",
+      tabScope: { sessionKey },
+      body: { id: "closed" },
+    }),
+  );
+  expect(view.queryByRole("button", { name: "Open in browser" })).toBeNull();
+});
