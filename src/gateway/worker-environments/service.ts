@@ -28,6 +28,7 @@ import {
   createWorkerProviderCaller,
   createWorkerReconcileTrace,
 } from "./environment-operation.js";
+import { createGuestWorkerQueue } from "./guest-queue.js";
 import {
   joinInferenceOperations,
   registerWorkerInferenceSessionControl,
@@ -91,6 +92,16 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
   let maintenanceInFlight: Promise<void> | undefined;
 
   const trackOperation = createPendingPromiseTracker(activeOperations);
+  const guestQueue =
+    options.guestWorkers &&
+    createGuestWorkerQueue({
+      route: options.guestWorkers,
+      providerCallTimeoutMs: options.providerCallTimeoutMs,
+      store,
+      now,
+      signal: scope.signal,
+      isPaused: isReconciliationPaused,
+    });
 
   const withLock = <T>(environmentId: string, task: () => Promise<T>) =>
     trackOperation(operations.enqueue(environmentId, task));
@@ -353,6 +364,13 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     if (environmentId !== undefined) {
       return trackOperation(reconcilePass(environmentId));
     }
+    if (guestQueue) {
+      trackOperation(guestQueue.reconcile()).catch(() => {
+        if (!scope.signal.aborted) {
+          warn("Guest worker reconciliation failed; outstanding holds remain reserved");
+        }
+      });
+    }
     schedulePreparedRefill();
     if (options.maintainProviders && !maintenanceInFlight) {
       maintenanceInFlight = trackOperation(
@@ -567,6 +585,7 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
 
   const service = {
     ...sessionAttachments,
+    guestQueue,
     prepare: (request: { profileId: string; projectPath: string }, authorize?: () => void) =>
       trackOperation(prepareBuild(request, authorize)),
     isStopping: () => stopping,
