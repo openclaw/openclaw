@@ -13,7 +13,7 @@ export const readConfigFileSnapshotMock: Mock<(...args: unknown[]) => Promise<un
 export const writeConfigFileMock: Mock<(...args: unknown[]) => Promise<unknown>> = vi
   .fn()
   .mockResolvedValue(undefined);
-const replaceConfigFileMock: Mock<(...args: unknown[]) => Promise<unknown>> = vi.fn(
+export const replaceConfigFileMock: Mock<(...args: unknown[]) => Promise<unknown>> = vi.fn(
   async (params: { sourceConfig: OpenClawConfig }): Promise<ReplaceConfigFileResult> => {
     await writeConfigFileMock(params.sourceConfig);
     return {
@@ -48,7 +48,7 @@ vi.mock("./config-validation.js", () => ({
     };
     return {
       snapshot: { ...snapshot, sourceConfig: snapshot.sourceConfig ?? snapshot.config },
-      writeOptions: {},
+      writeOptions: { unsetPaths: [["legacy"]] },
     };
   },
 }));

@@ -158,7 +158,7 @@ without blocking the frame; the application waits for that sheet before mounting
 and replaces the static children in the same task as its first render.
 
 This frame contains no saved conversation or interactive controls. Earlier display
-of a retained transcript is a separate [design proposal](/reference/control-ui-warm-transcript-design).
+of a retained transcript is a separate [design proposal](https://github.com/openclaw/openclaw/blob/main/contributing/reference/control-ui-warm-transcript-design.md).
 
 ### Measure cold HTTP delivery
 
