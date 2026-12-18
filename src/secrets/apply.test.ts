@@ -1,3 +1,4 @@
+import fsNode from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -400,6 +401,34 @@ describe("secrets apply", () => {
     );
     await expect(fs.stat(`${file}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
     expect(result.warnings.join(" ")).toContain("models.json.bak.2");
+  });
+
+  it("warns about unreadable and oversized copies without stopping migration", async () => {
+    const unreadable = `${fixture.configPath}.bak`;
+    const oversized = `${fixture.configPath}.bak.1`;
+    await fs.copyFile(fixture.configPath, unreadable);
+    await fs.writeFile(oversized, "{}" + " ".repeat(16 * 1024 * 1024 - 1));
+    const openSync = fsNode.openSync;
+    vi.spyOn(fsNode, "openSync").mockImplementation((file, flags, mode) => {
+      if (file === unreadable) {
+        throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+      }
+      return openSync(file, flags, mode);
+    });
+
+    const result = await apply(targetPlan(createOpenAiProviderTarget()));
+
+    expect(result).toMatchObject({ mode: "write", changed: true });
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        "Couldn’t check openclaw.json.bak for old secrets. Review this copy separately.",
+        "Couldn’t check openclaw.json.bak.1 for old secrets. Review this copy separately.",
+      ]),
+    );
+    expect(await readJsonFile(fixture.configPath)).toHaveProperty(
+      "models.providers.openai.apiKey",
+      OPENAI_API_KEY_ENV_REF,
+    );
   });
 
   it.each(["object-to-json-text", "json-text-to-object"] as const)(
