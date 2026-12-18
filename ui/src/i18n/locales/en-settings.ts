@@ -2518,7 +2518,7 @@ const enSettings = {
         "Each agent uses its own model to import saved memories. Your original notes stay in place.",
       privateChats: "Past private chats aren’t searched automatically.",
       pending:
-        "Keep this page open while each agent imports its memories. This can take a few minutes.",
+        "Each agent is importing its memories. If you close this page, the switch continues when you return.",
       restart:
         "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
       paths:

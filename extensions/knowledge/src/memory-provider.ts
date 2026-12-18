@@ -376,7 +376,9 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   return {
                     status,
                     message:
-                      "Scoped vault validation; keyword index readiness is checked on search.",
+                      status === "ready"
+                        ? "Your saved memories are ready to search."
+                        : "Scoped vault validation; keyword index readiness is checked on search.",
                     details: {
                       records: facts.records,
                       issues: facts.issues,

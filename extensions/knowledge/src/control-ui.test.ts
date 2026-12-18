@@ -210,13 +210,37 @@ it.each([
   },
 );
 
-it("imports into every agent’s own session and refuses a partial upgrade", async () => {
+it("resumes accepted imports after reconnect without duplicating them and refuses partial success", async () => {
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
-  const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
-  const sends: unknown[] = [];
-  let queued = true;
+  let intent = {
+    id: "switch-attempt",
+    agents: ["ember", "birch"],
+    completed: [] as string[],
+    plan: undefined as { text: string; displayName: string; sources: string[] } | undefined,
+  };
+  const sessions = new Map<string, { key: string; sessionId: string }>();
+  const sends: Record<string, unknown>[] = [];
+  let disconnected = false;
+  let stopped = false;
+  let removed = false;
   const request = async (method: string, params: Record<string, unknown>) => {
+    if (method === "memory.knowledgeImport.state") {
+      if (params.operation === "plan") {
+        intent = {
+          ...intent,
+          plan: intent.plan ?? {
+            text: String(params.text),
+            displayName: String(params.displayName),
+            sources: params.sources as string[],
+          },
+        };
+      }
+      if (params.operation === "advance") {
+        intent = { ...intent, completed: [...intent.completed, String(params.agentId)] };
+      }
+      return { intent: structuredClone(intent) };
+    }
     if (method === "plugins.sessionAction") {
       return {
         ok: true,
@@ -226,27 +250,49 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
             : { missing: [] },
       };
     }
-    if (method === "sessions.list") {
-      return {
-        sessions: [
+    if (method === "sessions.create") {
+      if (removed) {
+        throw Object.assign(
+          new Error("The original creation incarnation is no longer available."),
           {
-            key: "agent:ember:dock:old",
-            displayName: "Scribe · Learn from Memory",
-            model: "old-model",
+            gatewayCode: "INVALID_REQUEST",
           },
-        ],
+        );
+      }
+      const key = String(params.idempotencyKey);
+      if (!sessions.has(key)) {
+        sessions.set(key, {
+          key: `agent:${String(params.agentId)}:dock:${sessions.size}`,
+          sessionId: key,
+        });
+      }
+      return sessions.get(key);
+    }
+    if (method === "sessions.describe") {
+      const session = [...sessions.values()].find((row) => row.key === params.key)!;
+      const run = sends.find((row) => row.sessionKey === session.key)?.idempotencyKey;
+      return {
+        session: { ...session, activeRunIds: run ? [run] : [], status: run ? "running" : "idle" },
+      };
+    }
+    if (method === "chat.history") {
+      const run = sends.find((row) => row.sessionKey === params.sessionKey)?.idempotencyKey;
+      return {
+        messages: [],
+        inputReceipts: run ? [{ runId: run, state: "consumed", cancelled: stopped }] : [],
       };
     }
     if (method === "chat.send") {
       sends.push(params);
-      return { runId: params.agentId };
+      return { runId: params.idempotencyKey };
     }
     if (method === "agent.wait") {
-      if (queued) {
-        queued = false;
-        return { status: "pending" };
+      if (!disconnected) {
+        disconnected = true;
+        throw new Error("Connection closed");
       }
-      const state = params.runId === "ember" ? "done" : "needs attention";
+      const state =
+        stopped || String(params.runId).includes("agent:ember:") ? "done" : "needs attention";
       return { status: "ok", terminalReply: { text: `Scribe status: ${state} — Files checked.` } };
     }
     throw new Error(method);
@@ -255,20 +301,29 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
     request,
     connection: { ...host.connection, canWrite: true },
     agents: { ...host.agents, rows: [{ id: "birch", name: "Birch Grove" }] },
-    sessions: { ...host.sessions, create },
   });
-  await expect(
-    action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow("Birch Grove couldn’t finish copying memories");
+  const invoke = () =>
+    action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal });
+  await expect(invoke()).rejects.toThrow("Connection closed");
+  await expect(invoke()).rejects.toThrow("Birch Grove couldn’t finish copying memories");
+  expect(sessions.size).toBe(2);
   expect(sends).toMatchObject(
-    ["ember", "birch"].map((agentId) => ({
+    ["ember", "birch"].map((agentId, index) => ({
       agentId,
-      sessionKey: `agent:${agentId}:dock:new`,
+      sessionKey: `agent:${agentId}:dock:${index}`,
       toolBindings: {
         knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
       },
     })),
   );
+  expect(intent.completed).toEqual(["ember"]);
+  stopped = true;
+  await expect(invoke()).rejects.toThrow("Birch Grove couldn’t finish copying memories");
+  expect(sends).toHaveLength(2);
+  removed = true;
+  await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+  expect(sends).toHaveLength(2);
+  expect(sends.every((send) => send.model === undefined)).toBe(true);
 });
 
 it("reports unsuccessful links as counts on a completed maintenance result", async () => {

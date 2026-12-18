@@ -26,6 +26,7 @@ import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-run
 import { registerMemoryCoreCli } from "./cli-metadata.js";
 import { configureMemoryCoreState } from "./src/dreaming-state.js";
 import { buildMemoryFlushPlan } from "./src/flush-plan.js";
+import { registerKnowledgeImportGateway } from "./src/knowledge-import-gateway.js";
 import {
   buildMemoryPromptSection,
   buildMemoryFileInstructions,
@@ -310,6 +311,7 @@ export default definePluginEntry({
     }
     configureMemoryCoreState(openKeyedStore);
     registerSessionBackfillGatewayMethods(api);
+    registerKnowledgeImportGateway(api);
     registerStandingIntents(api);
     if (!ownsMemory) {
       return;

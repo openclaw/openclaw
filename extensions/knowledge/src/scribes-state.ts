@@ -430,6 +430,67 @@ function readHistory(host: ScribeReader, session: ScribeSession, agentId: string
     .catch(() => undefined);
 }
 
+export async function readMemorySwitchRun(
+  host: ScribeReader,
+  agentId: string,
+  sessionKey: string,
+  sessionId: string,
+  runId: string,
+) {
+  const { session } = await host.request<{ session?: ScribeSession }>("sessions.describe", {
+    key: sessionKey,
+    agentId,
+  });
+  if (!session || session.sessionId !== sessionId) {
+    return { accepted: true, status: "stopped" as const };
+  }
+  const history = await host.request<
+    ScribeHistory & {
+      inputReceipts: { runId: string; cancelled?: boolean }[];
+    }
+  >("chat.history", { sessionKey, agentId, limit: 100, inputRunIds: [runId] });
+  if (!Array.isArray(history.inputReceipts)) {
+    throw new Error("The memory import receipt is unavailable.");
+  }
+  const receipt = history.inputReceipts.find((item) => item.runId === runId);
+  if (receipt?.cancelled) {
+    return { accepted: true, status: "stopped" as const };
+  }
+  const belongs = (message: unknown) => {
+    if (!isRecord(message)) {
+      return false;
+    }
+    const meta = message["__openclaw"];
+    const id = isRecord(meta) ? (meta.runId ?? meta.idempotencyKey) : message.idempotencyKey;
+    return id === runId || id === `${runId}:user`;
+  };
+  const exactSession = {
+    ...session,
+    activeRunIds: session.activeRunIds?.filter((id) => id === runId),
+    lastRunId: session.lastRunId === runId ? runId : undefined,
+    status: session.lastRunId === runId ? session.status : undefined,
+    startedAt: session.lastRunId === runId ? session.startedAt : undefined,
+  };
+  const messages = (history.messages ?? []).filter(belongs);
+  let cursor = history.olderCursor;
+  let report = selectMemoryReport(exactSession, { ...history, messages }, true, false);
+  while (!report.result && cursor) {
+    const older = await host.request<ScribeHistory>("chat.history", {
+      sessionKey,
+      agentId,
+      limit: 100,
+      cursor,
+    });
+    messages.unshift(...(older.messages ?? []).filter(belongs));
+    cursor = older.olderCursor;
+    report = selectMemoryReport(exactSession, { ...history, messages }, true, false);
+  }
+  return {
+    accepted: Boolean(receipt || messages.length),
+    status: report.state.status,
+  };
+}
+
 const verifiesSaves = (result?: ScribeResult) => result?.state === "done" || result?.state === "on";
 
 async function memoryReport(
