@@ -14,7 +14,6 @@ it("releases prepared PR identities when sessions retire and the owner stops", a
   });
   const prepare = (start: number, count: number, retire: boolean) => {
     for (let index = start; index < start + count; index++) {
-      // Flatten distinct source identities so the fixture cannot share a backing string.
       const bytes = Buffer.alloc(4096, 97 + (index % 26));
       bytes.write(`synthetic-repository-${index}:`);
       const target: ControlUiSessionPrTarget = {
@@ -37,7 +36,6 @@ it("releases prepared PR identities when sessions retire and the owner stops", a
     const before = process.memoryUsage().heapUsed;
     prepare(256, 5000, true);
     await collectForRetentionCheck("prepared-pr-retired");
-    // The broken index keeps >20 MiB after all source sessions have retired.
     expect(process.memoryUsage().heapUsed - before).toBeLessThan(8 * 1024 ** 2);
     prepare(5256, 5000, false);
     await owner.stop();

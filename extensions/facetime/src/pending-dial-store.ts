@@ -72,7 +72,6 @@ export class PendingFaceTimeDialStore {
       return clearing.then(() => undefined);
     }
     const { callUUIDAliases, ...stored } = pending;
-    // Capture the submitted state before waiting behind an earlier publication.
     const snapshot = {
       ...stored,
       ...(callUUIDAliases ? { callUUIDAliases: [...callUUIDAliases].toSorted() } : {}),

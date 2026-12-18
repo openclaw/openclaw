@@ -29,7 +29,6 @@ const enPersonalInstructions = {
 
 export const registerPersonalInstructionsEnglish = Object.assign(
   () => {
-    // Keep search labels eager; editor-only copy loads with the Profile component.
     Object.assign(
       en.profilePage.personalInstructions,
       enPersonalInstructions.profilePage.personalInstructions,

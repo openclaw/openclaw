@@ -18,11 +18,6 @@ import {
 import { isProfileRestartRequiredError } from "../server-context.lifecycle.js";
 import type { BrowserRequest, BrowserResponse } from "./types.js";
 
-/**
- * Chrome settings and password manager pages are for the operator only. Only a live
- * Control UI requester may list, open or use them; agent tools, the CLI and node
- * proxies reach routes without that requester and keep the default filter.
- */
 export function operatorPagesOption(req: BrowserRequest): OperatorBrowserPagesOption {
   return req.requester?.operatorUi === true && req.requester.isCurrent()
     ? { includeOperatorPages: true }
@@ -50,7 +45,6 @@ export function getProfileContext(
   }
 }
 
-/** Run one profile-scoped route transaction, restarting an unhealthy owned browser once. */
 export async function runProfileRouteOperation<T>(params: {
   profileCtx: ProfileContext;
   signal?: AbortSignal;
@@ -94,7 +88,6 @@ export function jsonError(res: BrowserResponse, status: number, message: string)
   res.status(status).json({ error: message });
 }
 
-/** Send a mapped browser-domain error while preserving validated metadata. */
 export function jsonBrowserError(res: BrowserResponse, error: BrowserErrorResponse) {
   res.status(error.status).json({
     error: error.message,
@@ -104,7 +97,6 @@ export function jsonBrowserError(res: BrowserResponse, error: BrowserErrorRespon
   });
 }
 
-/** Coerce route values to strings while treating nullish values as empty. */
 export function toStringOrEmpty(value: unknown) {
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
     return normalizeOptionalString(String(value)) ?? "";
@@ -112,13 +104,11 @@ export function toStringOrEmpty(value: unknown) {
   return "";
 }
 
-/** Return a canonical HTTP origin, or null when the route value is absent or invalid. */
 export function readHttpOrigin(value: unknown): string | null {
   const url = URL.parse(toStringOrEmpty(value));
   return url?.protocol === "http:" || url?.protocol === "https:" ? url.origin : null;
 }
 
-/** Coerce route boolean values from booleans or common string forms. */
 export function toBoolean(value: unknown) {
   return parseBooleanValue(
     typeof value === "number" ? String(value) : value,

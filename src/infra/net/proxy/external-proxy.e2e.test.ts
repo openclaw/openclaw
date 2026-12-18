@@ -67,7 +67,6 @@ function createTunnelProxy(seenConnectTargets: string[], tlsTargetPort?: number)
     socket.once("close", () => tunnelSockets.delete(socket));
   }
   const proxy = createServer((req, res) => {
-    // Both scenarios require HTTP to stay direct; only CONNECT may use this proxy.
     seenConnectTargets.push(req.url ?? "");
     res.writeHead(502);
     res.end("unexpected HTTP proxy request");

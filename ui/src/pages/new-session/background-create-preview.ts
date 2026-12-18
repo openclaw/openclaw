@@ -11,11 +11,6 @@ type Preview = {
   retry: () => void;
 };
 
-/**
- * Optimistic route preview for one draft's background start. The session key is
- * chosen before sending so its route shows the prompt while the Gateway prepares it;
- * Try again keeps that key, so an open route follows the same start.
- */
 export class BackgroundCreatePreview {
   private preview: Preview | undefined;
 
@@ -29,7 +24,6 @@ export class BackgroundCreatePreview {
     retry: () => void;
   }) {
     const { context, params } = options;
-    // A resumed request keeps its frozen key; an unkeyed resume has no preview.
     const key =
       params.key ??
       (options.resumed
@@ -65,10 +59,6 @@ export class BackgroundCreatePreview {
     }
   }
 
-  /**
-   * Completion runs after the accepted first turn is retained for display, so the
-   * route can mount the real conversation without an empty frame.
-   */
   admitBefore(complete: (key: string, runId?: string) => boolean) {
     return (key: string, runId?: string) => {
       this.clear();
@@ -76,7 +66,6 @@ export class BackgroundCreatePreview {
     };
   }
 
-  /** A failed start keeps its preview and key for Try again; any other end retires it. */
   settle(error: string | null, pending: boolean) {
     const preview = this.preview;
     if (!preview || pending) {
@@ -94,7 +83,6 @@ export class BackgroundCreatePreview {
     const preview = this.preview;
     this.preview = undefined;
     if (preview) {
-      // Retiring the preview hands its route to the real conversation owner.
       preview.creation.admitted = true;
       preview.handle.clear();
     }

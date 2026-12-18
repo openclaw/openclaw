@@ -1,11 +1,3 @@
-/**
- * Ordering for native stream work. Each update's compute -> append -> commit
- * runs as one task, since delta state commits only after Slack accepts it.
- * A compositor publish can land while a task runs (a card
- * released from inside a send, an event during a Slack call); it must not
- * wait for the task it is part of, and a release from inside the pacing
- * loop's send must not wait for the startup flush that holds that send.
- */
 export function createSlackNativeStreamOrder() {
   let tail: Promise<unknown> = Promise.resolve();
   let depth = 0;
@@ -28,7 +20,6 @@ export function createSlackNativeStreamOrder() {
   };
   return {
     run,
-    /** The pacing loop's send: a release inside it never waits on a flush. */
     runLoopSend: <T>(task: () => Promise<T>): Promise<T> =>
       run(async () => {
         loopSendInFlight = true;
@@ -58,7 +49,6 @@ export function createSlackNativeStreamOrder() {
         }
       }
     },
-    /** False when a release must wait for the next paced send. */
     async waitForFlushes(): Promise<boolean> {
       if (flushesPending > 0) {
         if (loopSendInFlight) {

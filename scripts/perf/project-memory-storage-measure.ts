@@ -1,15 +1,3 @@
-/**
- * Attribute Knowledge candidate work on the synthetic fixture created by
- * project-memory-bootstrap-measure.ts. Run serial A/A and A/B fresh processes:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/project-memory-storage-measure.ts
- *   --root <fixture> --iterations 20 [--allocation]
- * Add --edit-record <relative private record> to change an unselected record
- * before each warm sample and measure invalidation of the prepared vault.
- * This runs the real storage owner locally to measure worker-side allocations
- * and scan/SQLite phases; it does not measure transport or caller admission.
- * Acceptance: identical candidate bytes, fewer filesystem operations, improved
- * warm p50/p95 and CPU, no >20% allocation or cold-start regression.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

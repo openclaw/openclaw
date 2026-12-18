@@ -76,7 +76,6 @@ export function resolveExplicitSessionStorePath(params: {
   return storePath;
 }
 
-/** Selection failures reach the root CLI handler for shared JSON output and cleanup. */
 export function resolveCommandSessionStoreTargets(params: {
   cfg: OpenClawConfig;
   opts: SessionStoreSelectionOptions;
@@ -100,8 +99,6 @@ export function resolveCommandSessionStoreTargets(params: {
       },
     ];
   } catch (error) {
-    // The shared CLI failure owner already treats agent selection as an operator
-    // error; only the session-store surface wording is added here.
     if (error instanceof AgentSelectionRequiredError) {
       throw new AgentSelectionRequiredError(error.agentIds, SESSION_STORE_SELECTION_CONTEXT);
     }

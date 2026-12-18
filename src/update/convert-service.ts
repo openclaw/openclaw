@@ -3,8 +3,12 @@ import {
   readDaemonRuntimePinForInstall,
   withDaemonRuntimePinMigration,
 } from "../daemon/runtime-pin-state.js";
+import { resolveTaskName } from "../daemon/schtasks-layout.js";
+import { probeScheduledTaskExists } from "../daemon/schtasks-state-probe.js";
+import { findSystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import {
   gatewayServiceCommandMatchesRoot,
+  gatewayServiceCommandUsesTree,
   resolveServiceEntrypointIndex,
 } from "../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../daemon/service-reconciliation.js";
@@ -12,11 +16,9 @@ import { resolveManagedGatewayServiceCommand } from "../daemon/service-types.js"
 import { resolveGatewayService } from "../daemon/service.js";
 import { createNullWriter } from "../shared/null-writer.js";
 
-/** Rebind the next service start once, without stopping the serving Gateway. */
 export async function stageReleaseService(params: {
   runningRoot: string;
   launcher: string;
-  /** Replaces the service's Bun executable and its pin, e.g. an app's older per-build Bun. */
   runtime?: string;
   env: NodeJS.ProcessEnv;
   warn: (message: string) => void;
@@ -25,13 +27,33 @@ export async function stageReleaseService(params: {
   if ((await service.hasInstalledDefinition?.({ env: params.env })) === false) {
     return;
   }
-  const command = await service.readCommand(params.env, { requireEffective: true });
+  const command = await service
+    .readCommand(params.env, { requireEffective: true })
+    .catch(async (error: unknown) => {
+      const unit = findSystemdServiceAccountMismatch(error);
+      if (
+        unit &&
+        (await service
+          .readCommand(params.env, {
+            systemdReadTarget: { ...unit, scope: "system" },
+            requireEffective: true,
+            requireHostLauncher: true,
+          })
+          .then(() => false, findSystemdServiceAccountMismatch)) &&
+        !(await gatewayServiceCommandUsesTree(params.runningRoot, unit)) &&
+        (await gatewayServiceCommandMatchesRoot(params.runningRoot, unit)) === false
+      ) {
+        return null;
+      }
+      throw error;
+    });
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
     return;
   }
-  // System-owned definitions keep their existing entries, which forward to the launcher.
   const source = command.sourcePath?.replaceAll("\\", "/");
   if (
+    (process.platform === "win32" &&
+      probeScheduledTaskExists(resolveTaskName(params.env)) === false) ||
     source?.startsWith("/Library/LaunchDaemons/") ||
     source?.startsWith("/etc/systemd/") ||
     source?.startsWith("/usr/lib/systemd/") ||
@@ -63,8 +85,9 @@ export async function stageReleaseService(params: {
     command,
     expectedCommand,
     warn: params.warn,
-    install: async (definitionTransaction) => {
-      await service.stage({
+    keepOperatorEdits: process.platform === "linux",
+    install: (definitionTransaction) =>
+      service.stage({
         ...expectedCommand,
         env: params.env,
         stdout: createNullWriter(),
@@ -76,7 +99,6 @@ export async function stageReleaseService(params: {
         },
         definitionTransaction,
         warn: params.warn,
-      });
-    },
+      }),
   });
 }

@@ -17,7 +17,6 @@ const fixture = fileURLToPath(
   new URL("../../test/fixtures/tailscale-parent-loss-fixture.mjs", import.meta.url),
 );
 
-// Gateway death cannot join its surviving route owner or that owner's foreign child.
 async function waitForRouteExit(pid: number, signal: AbortSignal): Promise<void> {
   while (isProcessAlive(pid)) {
     try {

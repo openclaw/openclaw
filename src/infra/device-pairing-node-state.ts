@@ -11,7 +11,6 @@ import type { NodeApprovalSurface } from "./node-pairing-surface.js";
 
 export type { NodePairingGeneration } from "./device-pairing.js";
 
-/** Registry projection of a paired device's authenticated node-role state. */
 export type PairedDeviceNodeBinding = DevicePairingBinding;
 
 export async function resolveCurrentPairedDeviceNodeBinding(
@@ -39,7 +38,6 @@ export async function captureNodePairingGeneration(
   return resolveNodePairingState(await getPairedDevice(nodeId))?.generation ?? null;
 }
 
-/** Binds a connected session to the exact device key and node token used for authentication. */
 export async function captureAuthenticatedNodePairingState(params: {
   nodeId: string;
   publicKey: string;

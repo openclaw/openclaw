@@ -68,7 +68,6 @@ export function noteDoctorConfigPreflightIssues(
   }
   const warnings = snapshot.warnings ?? [];
   if (warnings.length > 0) {
-    // Non-interactive Gateway stdout is a log stream; preserve its structured logging contract.
     if (process.stdout.isTTY) {
       note(formatConfigIssueLines(warnings, "-").join("\n"), "Config warnings");
     } else {
@@ -165,7 +164,6 @@ function formatConfigKeyPath(parts: Array<string | number>): string {
   return out || "<root>";
 }
 
-/** Resolves a config path against a loose config tree, returning null for invalid traversal. */
 function resolveConfigPathTarget(root: unknown, pathLocal: Array<string | number>): unknown {
   let current: unknown = root;
   for (const part of pathLocal) {
@@ -184,11 +182,6 @@ function resolveConfigPathTarget(root: unknown, pathLocal: Array<string | number
   return current;
 }
 
-/**
- * Removes unknown config keys reported by schema validation.
- *
- * Runs after migrations; retained plugin inputs must survive until their owner can finish.
- */
 export function stripUnknownConfigKeys(
   config: OpenClawConfig,
   preservedPaths: readonly (readonly string[])[] = [],
@@ -216,8 +209,6 @@ export function stripUnknownConfigKeys(
       if (!(key in target)) {
         continue;
       }
-      // $include is authored parser syntax at every object depth, not a schema field.
-      // Doctor validates raw source, so stripping it would destroy include-owned config.
       if (key === INCLUDE_KEY) {
         continue;
       }
@@ -239,7 +230,6 @@ export function stripUnknownConfigKeys(
   return { config: next, removed };
 }
 
-/** Emits the final config advisories under the flow's prepared plugin metadata. */
 export async function noteConfigAdvisories(
   cfg: OpenClawConfig,
   runWithCurrentPluginMetadata: <T>(config: OpenClawConfig, run: () => T) => T,
@@ -269,7 +259,6 @@ export async function noteConfigAdvisories(
   noteDeprecatedConfiguredModels(cfg, runWithCurrentPluginMetadata);
 }
 
-/** Warns about configured refs whose catalog row is deprecated with a reason. Never rewrites. */
 function noteDeprecatedConfiguredModels(
   cfg: OpenClawConfig,
   runWithCurrentPluginMetadata: <T>(config: OpenClawConfig, run: () => T) => T,
@@ -298,8 +287,13 @@ function noteDeprecatedConfiguredModels(
   const warnings: string[] = [];
   for (const row of rows) {
     const paths = pathsByRef.get(`${row.provider}/${row.id}`);
-    if (paths && row.status === "deprecated" && row.statusReason) {
-      warnings.push(`- ${row.provider}/${row.id} (${paths.join(", ")}): ${row.statusReason}`);
+    if (paths && row.status === "deprecated") {
+      const reason =
+        row.statusReason ??
+        (row.replacedBy
+          ? `This model is deprecated. Consider ${row.provider}/${row.replacedBy}.`
+          : "This model is deprecated. Choose a replacement model.");
+      warnings.push(`- ${row.provider}/${row.id} (${paths.join(", ")}): ${reason}`);
     }
   }
   if (warnings.length > 0) {
@@ -307,7 +301,6 @@ function noteDeprecatedConfiguredModels(
   }
 }
 
-/** Warns when legacy OpenCode overrides shadow an active plugin-provided catalog. */
 function noteOpencodeProviderOverrides(
   cfg: OpenClawConfig,
   options: { opencodePluginActive?: boolean; opencodeGoPluginActive?: boolean } = {},
@@ -350,8 +343,6 @@ function isImplicitFallbackClobber(model: unknown): boolean {
     return primary !== undefined;
   }
   if (isRecord(model)) {
-    // Object with primary but no fallbacks key — intent is ambiguous; warn.
-    // Object with fallbacks: [] — explicit no-fallbacks; no warn.
     return (
       Object.hasOwn(model, "primary") && !Object.hasOwn(model, "fallbacks") && primary !== undefined
     );
@@ -406,7 +397,6 @@ function noteImplicitFallbackClobberWarnings(cfg: unknown): void {
   }
 }
 
-/** Emits a config include warning when an include path escapes the config directory. */
 function noteIncludeConfinementWarning(snapshot: {
   path?: string | null;
   issues?: Array<{ message: string }>;
@@ -431,7 +421,6 @@ function noteIncludeConfinementWarning(snapshot: {
   );
 }
 
-/** Warns when a trusted-proxy gateway has no public sandbox origin for widget/MCP-app frames. */
 function noteSandboxOriginProxyWarning(cfg: OpenClawConfig): void {
   if (cfg.gateway?.auth?.mode !== "trusted-proxy" || cfg.mcp?.apps?.sandboxOrigin) {
     return;
@@ -446,7 +435,6 @@ function noteSandboxOriginProxyWarning(cfg: OpenClawConfig): void {
   );
 }
 
-/** Warns when per-requester MCP OAuth cannot build a public callback URL. */
 function noteMcpOriginWarning(cfg: OpenClawConfig): void {
   const hasPerRequesterOAuth = Object.values(cfg.mcp?.servers ?? {}).some(
     (server) => server.oauth?.identity === "per-requester",

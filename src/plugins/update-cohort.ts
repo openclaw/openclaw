@@ -43,7 +43,6 @@ export type PluginCohortConvergenceResult = {
   remainingMissingPayloads: MissingPluginInstallPayload[];
 };
 
-/** Aligns managed plugin install sources and official packages with one core release cohort. */
 export async function convergePluginReleaseCohort(params: {
   config: OpenClawConfig;
   channel: UpdateChannel;
@@ -79,7 +78,6 @@ async function convergePluginReleaseCohortWithLease(
         env: params.env,
       }),
     );
-  // Resolve explicit source selection before channel sync can replace its shadowed record.
   if (params.config.plugins?.load?.paths?.length) {
     const index = loadFreshIndex(params.config);
     const resolver = createInstalledPluginOwnershipResolver(index, params.env);
@@ -144,7 +142,6 @@ async function convergePluginReleaseCohortWithLease(
     });
     installOwners = installOwners.filter((id) => !sourceBundledIds.has(id));
   }
-  // Without prior package owners there is no retired child policy to reconcile.
   const beforeIndex = installOwners.length ? loadFreshIndex(config) : undefined;
   const packageUpdateSnapshot = beforeIndex
     ? capturePluginPackageUpdateSnapshot({
@@ -159,7 +156,6 @@ async function convergePluginReleaseCohortWithLease(
   const installOwnerMigrations: Record<string, string> = {};
   const missingPayloads = (
     await collectMissingPluginInstallPayloads({
-      // Channel synchronization can replace npm paths with bundled sources.
       records: config.plugins?.installs ?? {},
       config,
       env: params.env,
@@ -210,8 +206,6 @@ async function convergePluginReleaseCohortWithLease(
   });
 
   if (beforeIndex && packageUpdateSnapshot) {
-    // Reinstall can restore the same path. Reconciliation needs new filesystem facts,
-    // including formerly missing files, without retiring a retained runtime generation.
     const afterIndex = loadFreshIndex(config);
     const reconciled = reconcilePluginPackageUpdateConfig({
       config,

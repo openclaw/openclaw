@@ -1,4 +1,3 @@
-// Update command tests cover update command orchestration and filesystem effects.
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";

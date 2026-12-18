@@ -196,7 +196,6 @@ describe("sandbox health", () => {
     expectNote("A gateway role requires a sandbox but Docker is not available");
     expectNote("gateway.roles.definitions.<role>.sandbox to inherit");
 
-    // A role requirement alone doesn't run the container or Codex namespace probe.
     resolveCodexHealthApi.mockReturnValue({ status: "not-configured" });
     await probeOnLinux(cfg);
     expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
@@ -215,7 +214,6 @@ describe("sandbox health", () => {
     await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("work");
     missing();
     await expect(checkSandboxImageRepairPending(cfg)).resolves.toBe("none");
-    // A custom image has no bundled script; the repair only warns about it.
     const custom = createSandboxConfig("all");
     custom.agents!.defaults!.sandbox!.docker = { image: "example/custom:1" };
     missing("example/custom:1");
@@ -293,7 +291,6 @@ describe("sandbox health", () => {
     if (!engine) {
       runExec.mockRejectedValue(new Error("Docker not installed"));
     }
-    // Neither the disabled nor the unconfigured outer sandbox selects a Codex runtime.
     resolveCodexHealthApi.mockReturnValue({ status: "not-configured" });
     await onPlatform(platform, () => noteCodexBwrapNamespaceWarnings(cfg));
     expect(runExec.mock.calls.some(([command]) => command === "unshare")).toBe(false);
@@ -563,7 +560,6 @@ describe("sandbox health", () => {
         expect(probeCodexWorkspaceWriteSandbox).not.toHaveBeenCalled();
       }
       if (scenario === "egress-enabled") {
-        // A saved sandboxMode=off row can still require the local Codex check.
         expect(resolveCodexHealthApi).toHaveBeenCalledOnce();
       }
       return;
@@ -647,7 +643,6 @@ describe("sandbox health", () => {
             }
             expectedRoot = null;
           } else {
-            // Do not discover an enclosing checkout above the fixture directory.
             cwd = path.join(fs.realpathSync(dirs.make("ocsbx-none-")), "node_modules", ".bin");
             fs.mkdirSync(cwd, { recursive: true });
             argv1 = path.join(cwd, "openclaw");

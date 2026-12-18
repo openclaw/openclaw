@@ -30,7 +30,6 @@ function waitForObservation<T>(
         return;
       }
       try {
-        // A producer can finish before an aborted worker wakes. Observe once more first.
         const value = observe();
         if (value !== undefined) {
           cleanup();
@@ -38,7 +37,6 @@ function waitForObservation<T>(
         } else if (signal.aborted) {
           abort();
         } else if (delay) {
-          // The injected delay owns its timer; its late completion cannot restart polling.
           void delay(5).then(check, fail);
         } else {
           timer = setTimeout(check, 5);
@@ -61,8 +59,6 @@ export async function waitForFile(filePath: string, signal: AbortSignal): Promis
   );
 }
 
-// writeFileSync can expose an open-truncate window, so wait for valid contents, not existence.
-// Inject a real delay when the caller controls execution deadlines with fake timers.
 export function waitForPidFile(
   filePath: string,
   signal: AbortSignal,
@@ -84,8 +80,6 @@ export function waitForPidFile(
   );
 }
 
-// An already-aborted signal still gets the initial observation. "reject" skips
-// only an abort event's final observation for foreign-process cleanup.
 export async function waitForDead(
   pid: number,
   signal: AbortSignal,
@@ -116,8 +110,6 @@ export function waitForFixtureFile(
         resolve();
       }
     };
-    // watchFile can adopt a newly created receipt in its first stat without an event.
-    // Poll the persistent state itself so readiness never depends on that race.
     const poll = setInterval(check, 50);
     void completion.then(
       () => {

@@ -51,8 +51,6 @@ export function validateWorkloadDefinition(value: unknown): WorkloadDefinition {
     }
     return { path: entry.path, sha256: entry.sha256, bytes: 0 };
   });
-  // Reuse the existing lane, path, runtime and oracle validation. This is not a
-  // timing manifest: placeholder sizes/seed never leave this validation boundary.
   const checked = validateNodeCacheManifest({
     ...value,
     version: 2,
@@ -75,7 +73,6 @@ export function validateWorkloadDefinition(value: unknown): WorkloadDefinition {
   ) {
     throw new Error("Workload definition requires unique cases and complete source identities");
   }
-  // Drop provenance and all other unknown fields instead of copying private input metadata.
   return {
     version: 1,
     kind: "node-cache-workload-definition",

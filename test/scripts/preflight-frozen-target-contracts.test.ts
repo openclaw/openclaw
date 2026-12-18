@@ -65,17 +65,13 @@ function fixture(
     "scripts/lib/plugin-prerelease-test-plan.mts",
     "scripts/plan-release-workflow-matrix.mjs",
     "scripts/plan-targeted-docker-lane-groups.mjs",
+    "scripts/lib/update-compat-contract.mjs",
   ]);
   if (support) {
     cpSync(join(repo, "scripts/e2e/lib"), join(toolingRoot, "scripts/e2e/lib"), {
       recursive: true,
     });
-    for (const file of [
-      "update-compat-contract.mjs",
-      "openclaw-e2e-instance.sh",
-      "docker-e2e-watchdog.mjs",
-      "direct-run.mjs",
-    ]) {
+    for (const file of ["openclaw-e2e-instance.sh", "docker-e2e-watchdog.mjs", "direct-run.mjs"]) {
       copyFileSync(join(repo, "scripts/lib", file), join(toolingRoot, "scripts/lib", file));
     }
   }
@@ -134,7 +130,7 @@ function fixture(
   return { root, selected, tooling, run, bin };
 }
 
-function survivorFiles(version = "2026.8.35", recipe = "config-recipe.mts") {
+function survivorFiles(version = "2026.8.35") {
   const dir = "scripts/e2e/lib/upgrade-survivor";
   const inertModule = [
     'import { writeFileSync } from "node:fs";',
@@ -146,7 +142,7 @@ function survivorFiles(version = "2026.8.35", recipe = "config-recipe.mts") {
     [`${dir}/run.sh`]: "printf executed > selected-code-executed\nexit 97\n",
     [`${dir}/assertions.mjs`]: inertModule,
     [`${dir}/probe-gateway.mjs`]: inertModule,
-    [`${dir}/${recipe}`]: inertModule,
+    [`${dir}/config-recipe.mts`]: inertModule,
   };
   for (const section of [
     "agents",
@@ -246,7 +242,6 @@ describe("update-channel switch contracts", () => {
           }
         }
       }
-      // Selection follows committed source, not a dirty working-tree replacement.
       writeFileSync(join(f.selected.root, target), "throw new Error('untrusted');");
       writeFileSync(join(f.selected.root, gitRoute), "unknownContract();");
       const result = f.run(
@@ -515,9 +510,9 @@ describe("frozen admission entry", () => {
     },
   );
 
-  it.each([{ scenarios: "base acpx-openclaw-tools-bridge", allow: false, supported: true }])(
+  it.each([{ scenarios: "base acpx-openclaw-tools-bridge", allow: false }])(
     "preserves inert-only survivor coverage for $scenarios with omissions $allow",
-    ({ scenarios, allow, supported }) => {
+    ({ scenarios, allow }) => {
       const catalog = [
         "base",
         "feishu-channel",
@@ -548,20 +543,7 @@ describe("frozen admission entry", () => {
         },
         { allowFrozenTargetScenarioOmissions: allow },
       );
-      if (!allow) {
-        expectRejected(result, "require authorized scenario omissions");
-        return;
-      }
-      expect(result.status, result.stderr).toBe(0);
-      const record = JSON.parse(result.stdout);
-      expect(record.docker).toEqual({
-        lanes: supported ? ["published-upgrade-survivor-2026.6.11"] : [],
-        omitted: ["published-upgrade-survivor-2026.6.11-acpx-openclaw-tools-bridge"],
-        status: supported ? "ADMITTED" : "NOT RUN",
-      });
-      expect(record.contracts.map((contract: { consumer: string }) => contract.consumer)).toEqual(
-        supported ? ["upgrade-survivor"] : [],
-      );
+      expectRejected(result, "require authorized scenario omissions");
     },
   );
 

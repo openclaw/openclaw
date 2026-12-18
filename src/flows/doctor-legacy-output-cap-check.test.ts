@@ -1,5 +1,3 @@
-// Doctor tells users whose config still pins a former onboarding output cap that the
-// default changed; it never rewrites the saved value.
 import { describe, expect, it } from "vitest";
 import { createTestRuntime } from "../commands/test-runtime-config-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";

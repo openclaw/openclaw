@@ -15,7 +15,6 @@ export async function captureOpenAIResponses<T>(run: () => Promise<T>): Promise<
     }
     requests.push((await new Request(input, init).json()) as Record<string, unknown>);
     const response = await realFetch(input, init);
-    // Await the clone before assertions; preserve the SDK's original response and stream.
     captures.push(
       response
         .clone()

@@ -158,28 +158,52 @@ export async function withNextcloudTalkOutboundFixture(
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ ocs: { meta: { statuscode: 100 }, data } }));
     };
-    await withServer(
-      (request, response) => {
-        void respond(request, response).catch(() => response.destroy());
-      },
-      async (baseUrl) => {
-        fixture.ctx.cfg = {
-          channels: {
-            "nextcloud-talk": {
-              accounts: {
-                work: {
-                  baseUrl: `${baseUrl}/cloud`,
-                  botSecret: "synthetic-bot-secret",
-                  apiUser: "login-alias",
-                  apiPassword: "synthetic-app-password",
-                  network: { dangerouslyAllowPrivateNetwork: true },
+    // The body may consume a network failure without observing its handler error.
+    // Close the server before joining handlers so no new work escapes the fixture.
+    const errors: unknown[] = [];
+    const handlers: Promise<void>[] = [];
+    try {
+      await withServer(
+        (request, response) => {
+          handlers.push(
+            respond(request, response).catch((error: unknown) => {
+              errors.push(error);
+              response.destroy();
+            }),
+          );
+        },
+        async (baseUrl) => {
+          fixture.ctx.cfg = {
+            channels: {
+              "nextcloud-talk": {
+                accounts: {
+                  work: {
+                    baseUrl: `${baseUrl}/cloud`,
+                    botSecret: "synthetic-bot-secret",
+                    apiUser: "login-alias",
+                    apiPassword: "synthetic-app-password",
+                    network: { dangerouslyAllowPrivateNetwork: true },
+                  },
                 },
               },
             },
-          },
-        };
-        await run(fixture);
-      },
-    );
+          };
+          try {
+            await run(fixture);
+          } catch (error) {
+            errors.push(error);
+          }
+        },
+      );
+    } catch (error) {
+      errors.push(error);
+    }
+    await Promise.all(handlers);
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(errors, "Nextcloud outbound fixture failed");
+    }
   });
 }

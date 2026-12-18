@@ -114,6 +114,18 @@ require("node:fs").cpSync(${JSON.stringify(modules)}, "node_modules", {recursive
     expect(readFileSync(join(fixture.tooling, "node_modules/.pnpm/lock.yaml"), "utf8")).toBe(
       "lockfileVersion: '6.0'\n",
     );
+
+    // Another checkout flips the selection back; the same dependency set must reuse the
+    // published install instead of creating and installing another full copy.
+    git("config", "openclaw.pr.toolingRoot", fixture.tooling);
+    writeFileSync(pnpm, `#!${process.execPath}\nprocess.exit(1);\n`);
+    expectRun(fixture, 0, "qualified bootstrap OK\n");
+    expect(git("config", "--get", "openclaw.pr.toolingRoot")).toBe(replacement);
+    expect(
+      git("worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((line) => line.includes("shared-pr-tooling-")),
+    ).toEqual([`worktree ${replacement}`]);
   },
 );
 
@@ -150,7 +162,6 @@ export { value, privateValue, local };
 console.log(value, privateValue, local, process.env.TOOLING_FIXTURE_PRELOADED);
 `,
   );
-  // Isolated pnpm links point out of package-local node_modules into the root store.
   const installed = fixture.writePackage(
     "fixture-pkg",
     'export default "workspace"; export { default as privateValue } from "private-pkg";',
@@ -162,7 +173,7 @@ console.log(value, privateValue, local, process.env.TOOLING_FIXTURE_PRELOADED);
   mkdirSync(join(donor, "node_modules"));
   const link = join(donor, "node_modules/fixture-pkg");
   symlinkSync(installed, link, directoryLink);
-  return { ...fixture, source, donor, entry, wrapper, installed, link, manifest };
+  return { ...fixture, source, donor, entry, wrapper, installed, manifest };
 }
 
 it("qualifies a donor independently of inherited hook Git context", () => {

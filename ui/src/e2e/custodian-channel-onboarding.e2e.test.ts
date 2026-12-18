@@ -1,4 +1,3 @@
-// Control UI tests cover the first-run model-to-channel onboarding handoff.
 import path from "node:path";
 import type { Page } from "playwright";
 import { beforeEach, expect, it } from "vitest";

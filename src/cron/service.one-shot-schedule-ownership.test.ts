@@ -53,7 +53,6 @@ function createCron(params: Partial<CronServiceDeps>) {
 }
 
 function createQueueBlocker() {
-  // The scheduler captures this reader on first use, before the blockers run.
   mockCronAvailableMemory(0);
   const started = createDeferred();
   const release = createDeferred();
@@ -319,8 +318,6 @@ it.for(["queued force", "scheduled", "due", "late force"] as const)(
         clock.setTime(atMs + 1);
         await expectDefined(releaseBlockers, "queued capacity release")();
       } else {
-        // A completed manual run leaves preservation provenance behind. An actual
-        // scheduled receipt must still be retired after uncertain execution.
         await expect(cron.run(job.id, "force")).resolves.toEqual({ ok: true, ran: true });
         expect((await cron.readJob(job.id))?.state.forcePreservedNextRunAtMs).toBe(atMs);
         interruptPayload = true;
@@ -348,8 +345,6 @@ it.for(["queued force", "scheduled", "due", "late force"] as const)(
           : undefined,
       );
 
-      // Reject the real terminal transaction, leaving the admitted receipt and
-      // running marker exactly as a crash before terminal persistence would.
       const database = openOpenClawStateDatabase().db;
       database.exec(`
           CREATE TRIGGER reject_borrowed_occurrence_terminal
@@ -480,7 +475,6 @@ it.each([
       expect(finishedEvents).toMatchObject([
         { ...removed, job: { name: "removed original one-shot" } },
       ]);
-      // Direct runs have no public request ID; history still identifies the canceled run.
       const runId =
         finishedEvents[0]?.runId ??
         `cron:${original.id}:${receipt.startedAtMs}:${receipt.receiptId}`;

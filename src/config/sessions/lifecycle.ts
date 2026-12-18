@@ -1,4 +1,3 @@
-// Session lifecycle timestamps prefer store metadata and fall back to transcript headers.
 import {
   resolveTimestamp,
   resolveSessionLifecycleTimestampsWithHeader,
@@ -32,8 +31,6 @@ export function isSessionLifecycleChangedGatewayError(error: unknown): boolean {
     Reflect.get(details, "reason") === SESSION_LIFECYCLE_CHANGED_ERROR_REASON
   );
 }
-
-// Transcript headers are read lazily to recover startedAt without parsing full files.
 
 type TerminalMainSessionTranscriptRegistryParams = {
   entry: SessionEntry | undefined;
@@ -91,17 +88,11 @@ export function resolveTerminalMainSessionTranscriptRegistryCheck(
     return undefined;
   }
   if (params.entry.status === "done") {
-    // Successful rows stay reusable: transcript writes can land after registry
-    // updates without making the session stale.
     return undefined;
   }
   if (params.entry.status === "failed") {
-    // Failed rows with a present transcript stay reusable for retry/recovery.
-    // Callers already rotate failed rows when the transcript is missing.
     return undefined;
   }
-  // updatedAt is touched after managed transcript appends; endedAt can predate
-  // healthy post-run transcript writes and would rotate valid sessions.
   const registryTimestampMs = resolvePositiveTimestamp(params.entry.updatedAt);
   if (registryTimestampMs === undefined) {
     return undefined;

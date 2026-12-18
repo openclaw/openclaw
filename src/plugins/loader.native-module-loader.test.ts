@@ -15,7 +15,6 @@ function writePreSplitSdkBridgeConsumerFixture() {
   const pluginRoot = tempDirs.make("openclaw-plugin-loader-");
   const write = (name: string, content: string) =>
     fs.writeFileSync(path.join(pluginRoot, name), content, "utf-8");
-  // Native ESM default imports retain raw CommonJS exports despite transpiler markers.
   write(
     "dependency.cjs",
     "module.exports = { __esModule: true, default: { answer: 17 }, answer: 42 };",
@@ -31,7 +30,6 @@ function writePreSplitSdkBridgeConsumerFixture() {
     id: "sdk-bridge-consumer",
     configSchema: { type: "object", additionalProperties: false, properties: {} },
   });
-  // Published 2026.7.2-beta.7 imports: private-local doctor and public channel aliases.
   const imports = {
     "runtime-doctor":
       "archiveLegacyStateSource, detectOpenClawStateDatabaseSchemaMigrations, repairOpenClawStateDatabaseSchema, detectPluginInstallPathIssue, formatPluginInstallPathIssue, removePluginFromConfig, createPluginStateSyncKeyedStore",

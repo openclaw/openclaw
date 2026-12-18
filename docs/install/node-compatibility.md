@@ -30,11 +30,16 @@ defaults; Node 26 remains recommended and Node 24 remains the CI runtime.
 
 The Bun opt-in runtime requires **Bun 1.4.4+** or the pinned OpenClaw fork; see [Bun compatibility](/install/bun-compatibility).
 
+The foreground Gateway enables V8's global external-memory accounting on Node
+with V8 13.6 or 14.6. V8 then considers external allocations such as Buffers
+alongside the JavaScript heap when scheduling major collections. Explicit V8
+startup options can override this behavior.
+
 ## How the gate decides
 
 Startup, doctor, Gateway runtime selection, update preflight, and installer runtime validation check the actual `node:sqlite` binding: it must be present, load a WAL-safe SQLite library, and preserve embedded and trailing NULs through TEXT, BLOB, and JSON round trips. The check uses an in-memory database and caches the current process result; checks of another executable run the same check in that executable with a bounded timeout. A build within the supported version table is refused if the check fails.
 
-Startup and Gateway runtime selection enforce the compatibility floors above. Node 24.22.1 and 26.12.1 are strongly recommended because they reject the public keys compromised in the October 2026 eMudhra incident, including when older roots are supplied explicitly. Compatible Node 24.16.0+ and 26.1.0+ releases below those security patch levels remain accepted when their SQLite checks pass. Startup prefers an already-installed patched Node; otherwise it prints one security warning to stderr and continues. It never downloads a runtime solely for the certificate patch. The warning leaves machine-readable stdout intact, including `--json`. Native browser and exact-process relay entrypoints keep their existing process ownership and warn without selecting another runtime. `openclaw update` and Doctor also report the risk rather than refusing solely for this recommendation. Plain `openclaw security audit` reports `runtime.node_security_patch` for the Node running the audit; it does not infer the Node used by a different Gateway service. Bun is checked under its own policy. Node 22, 23 and 25 remain unsupported.
+Startup and Gateway runtime selection enforce the compatibility floors above. Node 24.24.0 and 26.15.1 are strongly recommended. Node 26 before 26.15.1 is affected by CVE-2026-143945, a critical `JSON.parse` memory corruption that can let a remote attacker crash the process or run code; Node 24.24.0 and 26.15.0 carry the December 9, 2026 Node.js security fixes; and releases before 24.22.1/26.12.1 also trust public keys compromised in the October 2026 eMudhra incident, including when older roots are supplied explicitly. Compatible Node 24.16.0+ and 26.1.0+ releases below those security patch levels remain accepted when their SQLite checks pass. Startup prefers an already-installed patched Node; otherwise it prints one security warning to stderr and continues. It never downloads a runtime solely for a security patch. The warning leaves machine-readable stdout intact, including `--json`. Native browser entrypoints, exact-process relays, importing hosts and IPC children stay on their compatible runtime and warn in place. After upgrading, restart affected Node.js processes, including the Gateway. `openclaw update` and Doctor also report the risk rather than refusing solely for this recommendation. Plain `openclaw security audit` reports `runtime.node_security_patch` for the Node running the audit; it does not infer the Node used by a different Gateway service. Bun is checked under its own policy. Node 22, 23 and 25 remain unsupported.
 
 Installers retain the numeric Node requirement and add the check as a second gate. Package and Git update preflight also require the selected target's `engines.node` range numerically, including any fallback runtime. A passing check cannot relax another package's requirements: an older release may still enforce its version table at startup.
 
@@ -45,7 +50,7 @@ so the updater can run. If the ranges have no common supported release, the
 message identifies both ranges and asks you to select a compatible target.
 After selecting the runtime, continue through the retained absolute launcher so
 the updater rechecks prefix and service ownership before installation; follow the complete
-[recovery sequence](/install/update-troubleshooting#node-and-global-install-permissions).
+[recovery sequence](/cli/update/repair-and-recovery#node-and-global-install-permissions).
 
 ## Why the floors exist
 
@@ -78,7 +83,7 @@ Recommended, supported, and provisioned are three different things.
 | Platform        | Installer path                              | Node provisioned                                                                           |
 | --------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | Linux           | `install.sh`: apt/dnf/yum via NodeSource    | Node 24.x LTS.                                                                             |
-| Linux and macOS | Rootless `install-cli.sh`                   | Node 24.22.1 by default; existing runtime reuse and explicit version selection can differ. |
+| Linux and macOS | Rootless `install-cli.sh`                   | Node 24.24.0 by default; existing runtime reuse and explicit version selection can differ. |
 | macOS           | `install.sh`: Homebrew `node`               | Node 26; no exact patch pinned, and an existing supported Node can be retained.            |
 | Windows         | `install.ps1`: Chocolatey, Scoop, or winget | LTS package; no exact patch pinned, validated after installation.                          |
 | Windows         | `install.ps1`: portable fallback            | Latest 26.x Windows zip.                                                                   |
@@ -101,7 +106,7 @@ Rows identify the first effective release, including a beta when applicable. Rec
 
 | Release                              | Node requirement                                 | What changed and why                                                                                                                                                                                                                                             |
 | ------------------------------------ | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Unreleased (main)                    | `>=24.16.0 <25 \|\| >=26.1.0`                    | Restores the pre-security compatibility floors. Node 24.22.1/26.12.1 remain strongly recommended; update and security audit warn instead of refusing compatible older Node. SQLite safety checks and Bun 1.4.4 remain unchanged.                                 |
+| v2026.10.10                          | `>=24.16.0 <25 \|\| >=26.1.0`                    | Restores the pre-security compatibility floors. Node 24.22.1/26.12.1 remain strongly recommended; update and security audit warn instead of refusing compatible older Node. SQLite safety checks and Bun 1.4.4 remain unchanged.                                 |
 | v2026.10.6 and v2026.9.34            | `>=24.22.1 <25 \|\| >=26.12.1`                   | Requires the eMudhra compromised-key rejection releases, including for builds whose SQLite capability check passes. Preserves diagnostics/update recovery, SQLite safety checks, and well-formed future-major development labels. Node 22/23/25 remain excluded. |
 | v2026.9.3                            | `>=24.16.0 <25 \|\| >=26.1.0`                    | Raises the Node 24 floor and drops Node 22 and 25 to prevent embedded-NUL TEXT truncation; Node 23 remains excluded. Official Node-based support for macOS 11–13.4 and Linux ARMv7 provisioning ends. #140672                                                    |
 | v2026.8.2                            | `>=22.22.3 <23 \|\| >=24.15.0 <25 \|\| >=25.9.0` | Preserves supported RPM-owned Node packages with unsafe system SQLite and provisions a separate user-space runtime. The numeric range and loaded-library safety requirement stay unchanged. #134166                                                              |

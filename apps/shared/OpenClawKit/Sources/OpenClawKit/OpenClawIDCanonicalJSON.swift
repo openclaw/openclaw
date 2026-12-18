@@ -1,7 +1,5 @@
 import Foundation
 
-/// Strict JSON for the protocol's integer-only signed schemas, with RFC 8785 key/string encoding.
-/// Floating-point values are intentionally refused: none of the supported signed schemas permits them.
 indirect enum OpenClawIDCanonicalJSON: Sendable, Equatable {
     case object([String: Self]), array([Self]), string(String), integer(Int64), bool(Bool), null
 
@@ -79,7 +77,6 @@ indirect enum OpenClawIDCanonicalJSON: Sendable, Equatable {
         return result + "\""
     }
 
-    /// A bounded parser is needed because JSONDecoder/JSONSerialization discard duplicate members.
     private struct Parser {
         let bytes: [UInt8]
         var index = 0

@@ -73,7 +73,6 @@ export function createSessionRouteContext(
     basePath: "",
     chatSubmissions: createChatSubmissions(),
     placementStartup: { get: vi.fn(() => null) },
-    // These tests invoke the loader directly; there is no outlet-owned match.
     router,
     lifecycleAbortSignal: lifecycle.signal,
     gateway: {
@@ -144,8 +143,6 @@ export function installShortSessionResolver(
   return request;
 }
 
-// The router navigates with `options`, not the shareable `href`, so route-loader
-// coverage has to start from the same location the app actually pushes.
 export function sessionRouteLocation(target: ReturnType<typeof sessionNavigationTarget>) {
   return { pathname: target.options.pathname, search: target.options.search ?? "", hash: "" };
 }

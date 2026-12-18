@@ -40,7 +40,6 @@ export const pluginBindingGlobalState = resolveGlobalSingleton<PluginBindingGlob
       clear();
       return undefined;
     }
-    // Keep admitted decisions and their cache publication owned until settlement.
     state.resetting = Promise.allSettled([
       ...state.operations,
       ...(state.approvalTail ? [state.approvalTail] : []),
@@ -140,7 +139,6 @@ export function addPersistentApproval(entry: PluginBindingApprovalEntry): Promis
   return serializeApprovalOperation(async () => {
     const { runOpenClawStateWorkerOperation } =
       await import("../state/openclaw-state-worker-store.js");
-    // A failed write must never publish permission that did not reach disk.
     await runOpenClawStateWorkerOperation(context, (scope) =>
       scope.execute({ type: "plugins.conversationBindingApprovals.upsert", input: prepared }),
     );

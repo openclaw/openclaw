@@ -1,8 +1,3 @@
-// Native Windows Gateway proof: real RPC history reads and junction notification bursts.
-// Run with Node 26.12.1+: --root <new-output> --base <package> --head <package>
-// --base-sha <commit> --head-sha <commit> [--diagnostic] [--samples 5] [--pairs 200].
-// Use --warm-reads 100 for warm-tail investigations; raw per-read times are recorded.
-// Smaller sample counts are setup/diagnostic smoke runs, not performance campaigns.
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
@@ -208,7 +203,6 @@ async function run(kind, index) {
       await delay(200);
     }
     result.startupMs = performance.now() - boot;
-    // Readiness precedes deferred startup maintenance; exclude it from warm timings.
     while (
       !/post-ready\.startup-maintenance [\d.]+ms/.test(
         fs.readFileSync(path.join(fixture, "gateway.log"), "utf8"),
@@ -396,8 +390,6 @@ async function run(kind, index) {
         assert(values["replacement-marker"], "Supply the expected replacement marker");
         const text = JSON.stringify(changed.messages);
         assert(!text.includes(marker), "Retargeted alias returned stale original content");
-        // The resident metadata row can still select the old session ID, which
-        // has no transcript in this independently seeded replacement store.
         assert(
           changed.messages.length === 0 || text.includes(values["replacement-marker"]),
           "Unexpected replacement content",

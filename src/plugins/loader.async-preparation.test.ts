@@ -161,8 +161,6 @@ it.each([
           });
           if (mode === "async") {
             fs.writeFileSync(dependency, "exports.value = 'replacement';");
-            // A new installation root has its own bundled module identity. Reusing the same
-            // loaded export after an in-place edit intentionally requires a Gateway restart.
             const nextRoot = makePluginLoaderTempDir();
             fs.cpSync(bundled, nextRoot, { recursive: true });
             process.env.OPENCLAW_BUNDLED_PLUGINS_DIR = nextRoot;
@@ -467,7 +465,6 @@ it.each([
           ]),
         },
       });
-      // A strict caller reuses lenient registration work; a strict failure discards its registry.
       expect(Reflect.get(globalThis, counterKey)).toBe(first === "lenient" ? 1 : 2);
     } finally {
       Reflect.deleteProperty(globalThis, counterKey);

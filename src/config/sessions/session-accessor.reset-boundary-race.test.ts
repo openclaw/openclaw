@@ -33,7 +33,6 @@ vi.mock("../../state/openclaw-agent-execution.js", async (importOriginal) => {
           command.type === "session.lifecycle.reset" ||
           command.type === "session.lifecycle.project"
         ) {
-          // The snapshot is prepared, but the worker has not begun its transaction.
           const inject = transactionInjection.run;
           transactionInjection.run = null;
           inject?.();

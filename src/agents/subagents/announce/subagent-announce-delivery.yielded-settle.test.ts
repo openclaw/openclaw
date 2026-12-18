@@ -107,7 +107,6 @@ it.each`
       { expectedExistingSessionId: "requester-session-dm" },
       { replyExpectation: options.public ? "required" : "optional" },
     ]);
-    // The conversation's configured reply policy decides, not this handoff.
     expect(dispatch.mock.calls[0]?.[1]).not.toHaveProperty("sourceReplyDeliveryMode");
     expect(send).not.toHaveBeenCalled();
   },

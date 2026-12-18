@@ -64,7 +64,6 @@ it.each([false, true])(
       assert(opened?.type === "return", "Diffs did not open its registered Blob store");
       const store = opened.value;
       services = await startPluginServices({ registry: builder.registry, config });
-      // Establish the real store workers before testing the host's fixed drain deadline.
       await store.register("fixture-startup", new Uint8Array(), {});
       expect(await store.lookup("fixture-startup")).not.toBeNull();
       await store.delete("fixture-startup");
@@ -126,7 +125,6 @@ it.each([false, true])(
       const beforeSettlement = (gate: Promise<void>) =>
         awaitGateBeforeSettlement(gate, result, "Diffs settled before its fixture gate");
       await beforeSettlement(writeEntered.promise);
-      // The service stops background sweeps; the accepted tool still owns its late work.
       await services.stop();
       draining = instance.drain().then((value) => {
         settled.drain = true;

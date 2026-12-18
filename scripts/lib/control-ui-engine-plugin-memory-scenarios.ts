@@ -68,7 +68,6 @@ function createWorkboardFixture() {
   };
 }
 
-/** Production plugin bundles, matching the repeated-update flow in bench-plugin-views. */
 export function createEnginePluginMemoryScenarios(): EngineScenario[] {
   const workboard = createWorkboardFixture();
   const relay = createMcpRelayFixture(grantCount, now);

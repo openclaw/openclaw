@@ -188,7 +188,6 @@ it("refreshes foreign install facts and requires live authority before publishin
   const boot = publishMetadata(config);
   expect(await inventory(config)).not.toContainEqual(listedPlugin(id));
 
-  // Simulate a separate CLI process committing without this process's cache notifications.
   runOpenClawStateWriteTransaction(({ db }) => {
     db.prepare(
       "UPDATE config_machine_state SET value_json = json_set(value_json, '$.index.installRecords', json(?)) WHERE state_key = 'plugins.installedIndex'",

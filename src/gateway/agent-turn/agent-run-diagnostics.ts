@@ -4,7 +4,6 @@ import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { formatForLog } from "../ws-log.js";
 
-/** Capture privacy once for command output, failure diagnostics, and later RPC replay. */
 export function createAgentRunDiagnostics(
   sessionKey: string | undefined,
   isIncognitoEntry: boolean | undefined,
@@ -14,7 +13,6 @@ export function createAgentRunDiagnostics(
   const privateError = "Incognito agent error.";
   return {
     incognito,
-    // Gateway console output is copied to disk; the RPC response owns live reply delivery.
     runtime: incognito ? { log() {}, error() {}, exit: defaultRuntime.exit } : defaultRuntime,
     warning: (message: string) => (error: unknown) =>
       log.warn(`${message}: ${incognito ? privateError : formatForLog(error)}`),

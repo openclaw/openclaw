@@ -2,6 +2,22 @@ import { createMemorySearchDeadlineControl } from "openclaw/plugin-sdk/memory-co
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPausedDeadline } from "./paused-deadline.js";
 
+function startEmbeddingDeadline(
+  timeoutMs: number,
+  control?: ReturnType<typeof createMemorySearchDeadlineControl>,
+) {
+  const expire = vi.fn();
+  const deadline = createPausedDeadline({
+    kind: "embedding",
+    timeoutMs,
+    signal: new AbortController().signal,
+    control,
+    expire,
+  });
+  deadline.start();
+  return { deadline, expire };
+}
+
 describe("createPausedDeadline", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -11,20 +27,10 @@ describe("createPausedDeadline", () => {
   it("does not treat a wall-clock jump as an expired embedding pause budget", () => {
     vi.useFakeTimers();
     const wall = Date.now();
-    const controller = new AbortController();
-    let expired = false;
-    const deadline = createPausedDeadline({
-      kind: "embedding",
-      timeoutMs: 5_000,
-      signal: controller.signal,
-      expire: () => {
-        expired = true;
-      },
-    });
-    deadline.start();
+    const { deadline, expire } = startEmbeddingDeadline(5_000);
     vi.spyOn(Date, "now").mockReturnValue(wall + 120_000);
     expect(deadline.isExpired()).toBe(false);
-    expect(expired).toBe(false);
+    expect(expire).not.toHaveBeenCalled();
     deadline.close();
   });
 
@@ -34,23 +40,12 @@ describe("createPausedDeadline", () => {
     vi.spyOn(performance, "now").mockImplementation(() => mono);
     const wall = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(wall);
-    const controller = new AbortController();
-    let expired = false;
     const control = createMemorySearchDeadlineControl();
-    const deadline = createPausedDeadline({
-      kind: "embedding",
-      timeoutMs: 10_000,
-      signal: controller.signal,
-      control,
-      expire: () => {
-        expired = true;
-      },
-    });
-    deadline.start();
+    const { deadline, expire } = startEmbeddingDeadline(10_000, control);
     mono += 1_000;
     vi.spyOn(Date, "now").mockReturnValue(wall + 120_000);
     control.report("pause");
-    expect(expired).toBe(false);
+    expect(expire).not.toHaveBeenCalled();
     control.report("resume");
     expect(deadline.isExpired()).toBe(false);
     deadline.close();

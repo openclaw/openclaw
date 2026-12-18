@@ -9,7 +9,6 @@ import {
 } from "../shared/oauth-refresh-outcome.js";
 import { mutateMcpOAuthStore, readMcpOAuthStore } from "./mcp-oauth-store.js";
 
-/** Adapt the SDK token POST to its existing SQLite lease, not a second OAuth owner. */
 export function createMcpOAuthRefreshBoundary(
   options: Parameters<typeof mutateMcpOAuthStore>[0],
   assertCurrent?: () => void,
@@ -36,7 +35,7 @@ export function createMcpOAuthRefreshBoundary(
     assertTokens(tokens: OAuthTokens) {
       if (!dispatched) {
         return;
-      } // SDK issuer stamping is not a token exchange.
+      }
       if (
         !tokens.access_token.trim() ||
         (tokens.refresh_token !== undefined && !tokens.refresh_token.trim()) ||
@@ -66,7 +65,7 @@ export function createMcpOAuthRefreshBoundary(
         try {
           if (claimed) {
             throw unknown();
-          } // No SDK fallback may repeat a possibly consumed POST.
+          }
           await check();
           try {
             const result = await mutateMcpOAuthStore(
@@ -79,8 +78,6 @@ export function createMcpOAuthRefreshBoundary(
               throw unknown();
             }
           } catch (error) {
-            // A worker may commit and lose its reply. Reconcile under the same live lease
-            // so finish restores only our exact undispatched claim.
             await check();
             const current = await readMcpOAuthStore(options.storeKey, options.context);
             await check();
@@ -113,9 +110,6 @@ export function createMcpOAuthRefreshBoundary(
             headers: response.headers,
           });
         } catch (error) {
-          // A DNS or connect failure proves the final hop never sent the grant. An earlier
-          // same-origin redirect hop may have received it; replaying the grant after that rare
-          // redirect at worst ends in the same sign-in that this fence would require.
           if (dispatched && isProvenDeliveryNotSentError(error)) {
             dispatched = false;
           }
@@ -143,7 +137,6 @@ export function createMcpOAuthRefreshBoundary(
           assertCurrent ? { assertCurrent } : undefined,
         );
       }
-      // A started interactive sign-in replaces the grant; a dispatched claim stays fenced.
       if (failure && !redirected) {
         throw failure;
       }

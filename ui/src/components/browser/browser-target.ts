@@ -17,7 +17,6 @@ function isIdentifier(value: unknown, maxChars = 128): value is string {
   );
 }
 
-/** A partial descriptor cannot identify a browser; never guess its route. */
 export function readBrowserTabTarget(value: unknown): BrowserTabTarget | undefined {
   const tab = asNullableRecord(value);
   if (!isIdentifier(tab?.targetId) || !isIdentifier(tab.profile)) {

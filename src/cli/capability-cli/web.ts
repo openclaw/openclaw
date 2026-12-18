@@ -145,7 +145,6 @@ export function registerWebCapabilityCommands(capability: Command): void {
             result,
           };
         }
-        // A provider flag pins execution, rather than selecting the tool's fallback.
         const { resolveWebFetchDefinition } = await import("../../web-fetch/runtime.js");
         const resolved = resolveWebFetchDefinition({
           config: cfg,

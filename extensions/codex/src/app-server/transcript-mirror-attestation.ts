@@ -25,8 +25,6 @@ export function buildCodexMirrorDedupeIdentity(message: MirroredAgentMessage): s
   if (identity) {
     return identity;
   }
-  // Untagged callers dedupe role/content within their idempotency scope.
-  // Volatile metadata must not change that identity on a reordered retry.
   const payload = JSON.stringify({ role: message.role, content: message.content });
   return `${message.role}:${sha256Hex(payload).slice(0, 16)}`;
 }

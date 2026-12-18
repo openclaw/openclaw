@@ -3,9 +3,11 @@ import { symlink } from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { isDeepStrictEqual } from "node:util";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it as baseIt, onTestFinished, vi } from "vitest";
 import { expectBytesEqual } from "../../../test/helpers/file-snapshots.js";
-import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
+import { persistAccessProgramFallbackNotice } from "../../agents/access-program-notice.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import * as admissionTurn from "../../infra/sqlite-database-admission-turn.js";
@@ -15,6 +17,7 @@ import type { AssistantMessage } from "../../llm/types.js";
 import { registerSecretValueForRedaction } from "../../logging/secret-redaction-registry.js";
 import { resetSecretRedactionRegistryForTest } from "../../logging/secret-redaction-registry.test-support.js";
 import { onInternalSessionTranscriptUpdate } from "../../sessions/transcript-events.js";
+import { ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE } from "../../shared/access-program-notice.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
@@ -36,17 +39,28 @@ import {
   upsertSessionEntryCore,
 } from "./session-accessor.js";
 import { retainPreparedSessionEntryPredicate } from "./session-accessor.sqlite-entry-cache-publication-state.js";
-import { getSessionKysely } from "./session-accessor.sqlite-scope.js";
-import { appendAbortedSessionTranscriptPartial } from "./session-accessor.sqlite-transcript-reports.js";
+import { getSessionKysely, resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
+import {
+  appendAbortedSessionTranscriptPartial,
+  readLatestSessionTranscriptReport,
+} from "./session-accessor.sqlite-transcript-reports.js";
+import { prepareTranscriptReportSelection } from "./session-accessor.sqlite-transcript-reports.kernel.js";
+import { readTranscriptContextVersionInTransaction } from "./session-accessor.sqlite-transcript-state.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { createRetainedSkillsSnapshotFixture } from "./session-skills-snapshot.test-support.js";
-import { readTranscriptReportEvent } from "./session-transcript-report-read.js";
+import { readSessionTranscriptAnchorsAsync } from "./session-transcript-anchor-read.js";
+import * as reportReader from "./session-transcript-report-read.js";
+import {
+  canRuleOutTranscriptReport,
+  readTranscriptReportEvent,
+} from "./session-transcript-report-read.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import {
   createTranscriptEventInserter,
   createTranscriptPayloadUpdater,
   prepareTranscriptPayload,
 } from "./transcript-payload.js";
+import { withSessionTranscriptWriteAssertion } from "./transcript-write-context.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "./types.js";
 import { CURRENT_SESSION_VERSION } from "./version.js";
 
@@ -161,7 +175,160 @@ const expectReport = async (report: Parameters<typeof appendSessionTranscriptRep
 const expectAssistant = (message: AssistantMessage & { responseId: string }) =>
   expectReport({ kind: "assistant", message });
 
+it("records an Access fallback once outside model context and fences a replaced owner", async () => {
+  await seedEvents([messageEvent("root", null, { role: "user", content: "Reply once." })]);
+  const entry = loadSessionEntry(scope)!;
+  const params = {
+    scope: {
+      ...scope,
+      expectedOwner: {
+        lifecycleRevision: entry.lifecycleRevision,
+        activeWriterRunId: entry.activeWriterRunId,
+      },
+    },
+    fallback: { previous: "daybreak_blue", program: "standard" } as const,
+    noticeKey: "run:first",
+  };
+  await expect(persistAccessProgramFallbackNotice(params)).resolves.toBe(true);
+  await expect(persistAccessProgramFallbackNotice(params)).resolves.toBe(true);
+  const notices = async () =>
+    (await loadTranscriptEvents(scope)).filter(
+      (event) => asOptionalRecord(event)?.customType === ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE,
+    );
+  expect(await notices()).toEqual([
+    expect.objectContaining({
+      type: "custom_message",
+      customType: ACCESS_PROGRAM_FALLBACK_CUSTOM_TYPE,
+      content: "Access level `blue` not available on this model, falling back to `standard`.",
+      display: true,
+      excludeFromContext: true,
+    }),
+  ]);
+  expect(
+    (await readSessionTranscriptAnchorsAsync(scope, { entryIds: [], activePathEntryId: "root" }))
+      .onActivePath,
+  ).toBe(true);
+  await upsertSessionEntryCore(scope, { lifecycleRevision: "replacement" });
+  await expect(
+    persistAccessProgramFallbackNotice({ ...params, noticeKey: "run:second" }),
+  ).resolves.toBe(false);
+  expect(await notices()).toHaveLength(1);
+});
+
 describe("SQLite report payload selection", () => {
+  it("reads the active report without waiting for the physical writer and rejects a replaced lifecycle", async ({
+    signal,
+  }) => {
+    const db = await seedReports();
+    const before = transcriptSnapshot(db);
+    const entry = loadSessionEntry(scope);
+    if (!entry) {
+      throw new Error("Missing seeded session");
+    }
+    const target = {
+      ...scope,
+      expectedOwner: {
+        lifecycleRevision: entry.lifecycleRevision,
+        activeWriterRunId: entry.activeWriterRunId,
+      },
+    };
+    const { release, blocker } = await blockWriter();
+    try {
+      expect(
+        await withinTest(readLatestSessionTranscriptReport(target, ["status"]), signal),
+      ).toMatchObject({
+        ok: true,
+        value: selected,
+      });
+      expect(
+        await withinTest(readLatestSessionTranscriptReport(target, ["absent"]), signal),
+      ).toEqual({
+        ok: true,
+        value: undefined,
+      });
+      expect(transcriptSnapshot(db)).toEqual(before);
+    } finally {
+      release.resolve();
+      await blocker;
+    }
+    await upsertSessionEntryCore(scope, { lifecycleRevision: "replacement" });
+    expect(await readLatestSessionTranscriptReport(target, ["status"])).toMatchObject({
+      ok: false,
+      error: { code: "session-rebound" },
+    });
+    const storePath = agentDatabase().path;
+    await withSessionTranscriptWriteAssertion(
+      { ...scope, storePath, expectedOwner: { lifecycleRevision: "replacement" } },
+      () => {},
+      async () => {
+        await expect(
+          readLatestSessionTranscriptReport({ ...target, storePath }, ["status"]),
+        ).rejects.toThrow("writer claim changed");
+      },
+    );
+    expect(transcriptSnapshot(db)).toEqual(before);
+  });
+
+  it("checks the active branch when another branch has a matching report", async () => {
+    const db = await seedEvents([
+      messageEvent("root", null, { role: "user", content: "start" }),
+      { type: "custom_message", id: "off-branch", parentId: "root", ...statusReport("other") },
+      messageEvent("tail", "root", { role: "user", content: "active" }),
+    ]);
+    expect(canRuleOutTranscriptReport({ db }, scope.sessionId, ["absent"])).toBe(true);
+    expect(canRuleOutTranscriptReport({ db }, scope.sessionId, ["absent", "status"])).toBe(false);
+    expect(await readLatestSessionTranscriptReport(scope, ["status"])).toEqual({
+      ok: true,
+      value: undefined,
+    });
+    db.prepare(
+      "UPDATE transcript_events SET event_json = '{' WHERE session_id = ? AND seq = 1",
+    ).run(scope.sessionId);
+    await expect(readLatestSessionTranscriptReport(scope, ["absent"])).rejects.toThrow();
+  });
+
+  it("reuses compressed report identities only until the transcript is rewritten", async () => {
+    const reports = (first: string) =>
+      [first, "other"].map((runId, index) => ({
+        type: "custom_message",
+        id: "report-" + index,
+        parentId: index ? "report-0" : null,
+        customType: "status",
+        content: body,
+        display: true,
+        details: { runId },
+      }));
+    const db = await seedEvents(reports("first"));
+    expect(transcriptSnapshot(db).events.filter((event) => event.event_zstd !== null)).toHaveLength(
+      2,
+    );
+    const select = (customRunId: string) => {
+      const database = agentDatabase();
+      const version = readTranscriptContextVersionInTransaction(database, scope.sessionId);
+      return prepareTranscriptReportSelection(
+        database,
+        resolveSqliteTranscriptScope(scope),
+        {
+          kind: "custom",
+          customTypes: ["status"],
+          customRunId,
+        },
+        version.generation,
+      ).latest;
+    };
+    using read = vi.spyOn(reportReader, "readTranscriptReportEvent");
+    expect(select("new")).toBeUndefined();
+    expect(read).toHaveBeenCalledTimes(2);
+    read.mockClear();
+    expect(select("next")).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    expect(select("first")?.details).toEqual({ runId: "first" });
+    expect(read).toHaveBeenCalledOnce();
+    await replaceTranscriptEvents(scope, [header, ...reports("replacement")]);
+    expect(select("replacement")?.details).toEqual({ runId: "replacement" });
+    expect(select("first")).toBeUndefined();
+  });
+
   it("reuses the compiled payload read across sessions and sequences", async () => {
     const db = await seedReports();
     using compile = vi.spyOn(getSessionKysely(db).getExecutor(), "compileQuery");
@@ -226,10 +393,12 @@ describe("SQLite report payload selection", () => {
     const rejected = expect(report).rejects.toThrow(/target changed|identity|physical file/i);
     try {
       await awaitGateBeforeSettlement(queued.promise, report, "Report settled before queueing");
+      const lookup = readLatestSessionTranscriptReport(scope, ["status"]);
+      const staleRead = expect(lookup).rejects.toThrow(/target changed|identity|physical file/i);
       renameSync(databasePath, retired);
       renameSync(replacement, databasePath);
       release.resolve();
-      await Promise.all([blocker, rejected]);
+      await Promise.all([blocker, rejected, staleRead]);
       expect(selectReport).not.toHaveBeenCalled();
       expectBytesEqual(readFileSync(databasePath), readFileSync(retired), "replacement database");
     } finally {
@@ -456,7 +625,6 @@ describe("SQLite report payload selection", () => {
     "keeps %s reporting independent of unselected compressed bodies",
     async (kind) => {
       const db = await seedReports();
-      // Unselected bodies are unavailable; their recorded navigation still supports report decisions.
       const changed = db
         .prepare(
           "UPDATE transcript_events SET event_zstd = x'010203' WHERE session_id = ? AND event_zstd IS NOT NULL AND seq != 3 AND seq != ?",
@@ -495,7 +663,6 @@ describe("SQLite report payload selection", () => {
       admitSqliteSchema(other);
       const selectReport = vi.fn((latest: { content: unknown } | undefined) => {
         if (selectReport.mock.calls.length === 1) {
-          // Force the actual selection-to-commit race without a timer or worker test hook.
           insertEvent(other, 6, {
             type: "custom_message",
             id: "competitor",
@@ -581,6 +748,9 @@ describe("SQLite report payload selection", () => {
         selectReport.mockClear();
       }
       const before = transcriptSnapshot(db);
+      await expect(readLatestSessionTranscriptReport(scope, ["absent"])).rejects.toThrow(
+        kind === "compressed facts" ? "Invalid compressed transcript report facts" : SyntaxError,
+      );
       await expect(appendSessionTranscriptReport(scope, report)).rejects.toThrow(
         kind === "compressed facts" ? "Invalid compressed transcript report facts" : SyntaxError,
       );

@@ -242,7 +242,6 @@ describe("Agent-specific tool filtering", () => {
       modelId: "claude-opus-4-6-thinking",
     });
 
-    // A session lists message on every turn; the profile still decides the rest.
     const toolNames = tools.map((t) => t.name);
     expect(toolNames.toSorted()).toEqual(["gateway", "message", "session_status"]);
   });
@@ -284,7 +283,6 @@ describe("Agent-specific tool filtering", () => {
     for (const name of ["exec", "process"]) {
       expect(nonOwnerTools.map((tool) => tool.name)).not.toContain(name);
     }
-    // Owner-only tools keep their definitions for prompt-cache stability; calls are gated.
     await expectOwnerGated(nonOwnerTools, ...ownerOnly);
   });
 
@@ -323,6 +321,30 @@ describe("Agent-specific tool filtering", () => {
     expectToolNames(names, ["read"], ["exec", "write", "apply_patch", "edit"]);
   });
 
+  it("applies the admitted group's tool policy in sessions whose key names no group", () => {
+    const cfg = groupConfig(
+      { "-1001000000001": { tools: { deny: ["exec", "process"] } } },
+      "telegram",
+    );
+    for (const sessionKey of ["agent:main:fork:7a0f6c7e", "agent:main:main"]) {
+      const tools = createMainSessionTools(cfg, {
+        sessionKey,
+        messageProvider: "telegram",
+        requesterOrigin: {
+          sessionKey,
+          messageProvider: "telegram",
+          chatType: "group",
+          groupId: "-1001000000001",
+          senderId: "5151",
+        },
+      });
+      const exec = tools.find((t) => t.name === "exec");
+      expect(exec && isAgentToolExecutionAvailable(exec), sessionKey).toBe(false);
+      const read = tools.find((t) => t.name === "read");
+      expect(read && isAgentToolExecutionAvailable(read), sessionKey).toBe(true);
+    }
+  });
+
   it("should prefer scoped group candidates before wildcard tool policy", () => {
     const cfg = groupConfig(
       {
@@ -336,7 +358,6 @@ describe("Agent-specific tool filtering", () => {
       sessionKey: "agent:main:feishu:group:oc_group_chat:topic:om_topic_root:sender:ou_topic_user",
       messageProvider: "feishu",
     });
-    // The group's scoped policy refuses exec on this turn; the session keeps it listed.
     const exec = tools.find((t) => t.name === "exec");
     expect(exec && isAgentToolExecutionAvailable(exec)).toBe(false);
     const read = tools.find((t) => t.name === "read");

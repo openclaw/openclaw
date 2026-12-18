@@ -67,7 +67,6 @@ export async function run(
   return state.deps.runSchedulerOwned ? state.deps.runSchedulerOwned(execute) : execute();
 }
 
-/** Consuming an exit and queuing its payload share the receipt commit. */
 export async function runOnExit(state: CronServiceState, id: string, opts: OnExitRunOptions) {
   const generation = state.lifecycleGeneration;
   const execute = async () => {
@@ -78,8 +77,8 @@ export async function runOnExit(state: CronServiceState, id: string, opts: OnExi
       opts.commitGuard();
     };
     try {
+      let retriedWithoutWait = false;
       while (!opts.signal.aborted && !state.stopped && generation === state.lifecycleGeneration) {
-        const waited = await racePromiseWithAbortSignal(waitForCronJobRun(state, id), opts.signal);
         const result = await requestManualCronRun(state, id, "force", {
           onExit: { ...opts, commitGuard },
           commitGuard,
@@ -87,9 +86,18 @@ export async function runOnExit(state: CronServiceState, id: string, opts: OnExi
         if ("requested" in result) {
           return await result.requested.completion;
         }
-        if (!waited || !(result.ok && "reason" in result && result.reason === "already-running")) {
+        if (!(result.ok && "reason" in result && result.reason === "already-running")) {
           return result;
         }
+        const waited = await racePromiseWithAbortSignal(waitForCronJobRun(state, id), opts.signal);
+        if (waited) {
+          retriedWithoutWait = false;
+          continue;
+        }
+        if (retriedWithoutWait) {
+          return result;
+        }
+        retriedWithoutWait = true;
       }
     } catch (error) {
       if (!isAbortError(error)) {
@@ -101,7 +109,6 @@ export async function runOnExit(state: CronServiceState, id: string, opts: OnExi
   return state.deps.runSchedulerOwned ? state.deps.runSchedulerOwned(execute) : execute();
 }
 
-/** Acknowledgement follows the durable request; the execution belongs to cron. */
 export async function enqueueRun(
   state: CronServiceState,
   id: string,
@@ -150,7 +157,6 @@ export async function enqueueRun(
         });
       state.queuedManualRuns.set(runId, completion);
       if (opts?.event) {
-        // Ingress owns the immutable event until activation and tombstone commit together.
         await result.requested.activation;
         if (!eventTransferred) {
           return result.requested.completion;
@@ -164,10 +170,6 @@ export async function enqueueRun(
   });
 }
 
-/**
- * Resolves true once an accepted manual run has written its terminal history row,
- * or false when the timeout or caller signal ends the wait first.
- */
 export async function waitForManualRun(
   state: CronServiceState,
   runId: string,
@@ -185,7 +187,6 @@ export async function waitForManualRun(
   const timer = setSafeTimeout(() => resolve(false), timeoutMs);
   const onAbort = () => resolve(false);
   signal?.addEventListener("abort", onAbort, { once: true });
-  // Background failures are logged by the run owner; the waiter only needs settlement.
   settled.then(
     () => resolve(true),
     () => resolve(true),
@@ -198,7 +199,6 @@ export async function waitForManualRun(
   }
 }
 
-/** Enqueues manual wake text through the cron wake API. */
 export function wakeNow(state: CronServiceState, opts: Parameters<typeof wake>[1]) {
   return wake(state, opts);
 }

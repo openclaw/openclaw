@@ -12,7 +12,6 @@ import {
 } from "./runtime/gateway-request-scope.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
-/** Bind system operations and their awaited effects to the admitted plugin and Gateway. */
 export function createPluginSystemRuntime(params: {
   state: PluginRegistryState;
   record: PluginRecord;

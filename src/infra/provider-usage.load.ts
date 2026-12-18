@@ -1,4 +1,9 @@
 import { ensureAuthProfileStoreAsync, type AuthProfileStore } from "../agents/auth-profiles.js";
+import {
+  describeIneligibleProviderAuth,
+  INELIGIBLE_PROVIDER_AUTH_LABELS,
+} from "../agents/auth-profiles/order.js";
+import { resolveEnvApiKey, resolveUsableCustomProviderApiKey } from "../agents/model-auth.js";
 import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
 import { getRuntimeConfig, type OpenClawConfig } from "../config/config.js";
 import {
@@ -23,7 +28,6 @@ import type {
   UsageSummary,
 } from "./provider-usage.types.js";
 
-/** Loads usage snapshots from configured provider auth and plugin-backed usage hooks. */
 export async function loadProviderUsageSummary(
   opts: {
     timeoutMs?: number;
@@ -102,7 +106,23 @@ export async function loadProviderUsageSummary(
             !auth ||
             (opts.requiredAuthProfileId && auth.authProfileId !== opts.requiredAuthProfileId)
           ) {
-            return undefined;
+            if (
+              !opts.requiredAuthProfileId &&
+              (resolveEnvApiKey(provider, env, { config, workspaceDir: opts.workspaceDir })
+                ?.apiKey ||
+                resolveUsableCustomProviderApiKey({ cfg: config, provider, env })?.apiKey)
+            ) {
+              return undefined;
+            }
+            const unavailable = describeIneligibleProviderAuth({
+              cfg: config,
+              store: await getAuthStore(),
+              provider,
+              requiredAuthProfileId: opts.requiredAuthProfileId,
+            });
+            return unavailable
+              ? failureSnapshot(provider, INELIGIBLE_PROVIDER_AUTH_LABELS[unavailable.reasonCode])
+              : undefined;
           }
           const snapshot = await resolveProviderUsageSnapshotWithPlugin({
             provider: auth.hookProvider ?? auth.provider,

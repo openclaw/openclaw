@@ -400,7 +400,7 @@ describe("gateway-cli coverage", () => {
           },
         ],
         summary: {
-          byType: {}, // Selection rebuilds the summary from events.
+          byType: {},
         },
       },
     };
@@ -535,7 +535,6 @@ describe("gateway-cli coverage", () => {
       },
       async () => {
         resetLogger();
-        // A relative namespace suffix must not acquire the current home prefix.
         const cwd = vi.spyOn(process, "cwd").mockReturnValue(userProfile);
         try {
           for (const filename of ["first.zip", "second.zip"]) {

@@ -70,7 +70,6 @@ export async function assembleXThread(options: {
     }
     await fetchPosts([options.mention.conversation_id]);
     let ancestor: XPost | undefined = options.mention;
-    // The root is fetched explicitly; bound ancestor reads to the configured context budget.
     for (let depth = 0; ancestor && depth < maxPosts; depth++) {
       const parentId = ancestor.referenced_tweets?.find(
         (reference) => reference.type === "replied_to",
@@ -89,8 +88,6 @@ export async function assembleXThread(options: {
     budgetTruncated = true;
   }
 
-  // The bot's user token may read protected accounts it follows. Filter before
-  // selecting the root, label, and bounded context for a guest's public reply.
   for (const post of posts.values()) {
     if (!mayInclude(post)) {
       posts.delete(post.id);

@@ -66,7 +66,7 @@ export type SidebarPanelDefinitionParams = {
   contextDetails?: ChatContextPanelProps["details"];
   subagentsAvailable: boolean;
   processesShowRequest?: () => ChatProcessShowRequest | undefined;
-  onBackToProcessDetails?: () => void;
+  onBackToProcessDetails?: (instanceId: string, source: HTMLButtonElement) => void;
   subagentsShowRequest?: () => string | null | undefined;
   onSubagentSessionSelect: (
     sessionKey: string,
@@ -122,7 +122,6 @@ export type SidebarPanelDefinitionParams = {
   isPluginPanelPresented: (slot: SidebarSlotId) => PresentationValue;
 };
 
-/** The retained panel chooses its native view from the existing sidebar slot. */
 export type SidebarPanelData = SidebarPanelDefinitionParams & {
   workspaceState: SessionWorkspaceState;
   detailContent: SidebarSelection | null;

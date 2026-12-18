@@ -8,7 +8,6 @@ const fetchWithSsrFGuard = ssrf.fetchWithSsrFGuard;
 
 beforeEach(async () => {
   network.clear();
-  // The budget suite reloads modules to prove shared ledger ownership.
   const [ssrfRuntime, runtimeFetch] = await Promise.all([
     import("openclaw/plugin-sdk/ssrf-runtime"),
     import("openclaw/plugin-sdk/runtime-fetch"),

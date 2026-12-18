@@ -15,7 +15,6 @@ import { getAsyncWorkSignal, trackAsyncWork } from "../shared/async-work-scope.j
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 
-/** Hosted Doctor keeps its synchronous checks and process-global state outside the Gateway. */
 export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
   const signal = resolveCommandProcessSignal(getAsyncWorkSignal());
   signal?.throwIfAborted();
@@ -48,7 +47,6 @@ export async function runDoctorProcess(runtime: RuntimeEnv): Promise<void> {
       state.pending = state.pending.slice(newline + 1);
     }
   };
-  // Hosted diagnosis is read-only. Bound its lifetime, then join process-tree cleanup.
   const worker = trackAsyncWork(() =>
     runOutsideCommandProcessScope(() =>
       runUtf8CommandWithTimeout([process.execPath, ...resolveRuntimeWorkerArgv(workerUrl)], {

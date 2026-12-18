@@ -50,7 +50,6 @@ export async function runManagedSetupCli(socketPath) {
   }
   let copy;
   if (argv[0] === "cp") {
-    // The source belongs to the Gateway namespace, not the host controller.
     const destinationIndex = argv.findIndex((arg) => arg.includes(":/"));
     if (destinationIndex < 2) {
       throw new Error("expected cp LOCAL SANDBOX:REMOTE");

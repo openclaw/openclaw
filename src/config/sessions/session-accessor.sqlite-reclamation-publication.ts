@@ -11,7 +11,6 @@ import type {
 import type { SessionNativeBindingDeletion } from "./session-native-binding.types.js";
 import type { SessionEntry } from "./types.js";
 
-/** Native ownership follows actual removed rows, including maintenance's optimistic skips. */
 export function collectReclamationDeletionEntries(
   plan: SessionNativeBindingDeletion["plan"],
   result?: SqliteSessionReclamationResult,

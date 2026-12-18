@@ -37,7 +37,6 @@ registerOpenClawStateDatabaseLifecycleListener((event) => {
   }
 });
 
-/** Uses the live Gateway owner when present; embedded runtimes share the same lightweight DB. */
 export function resolveSessionWorkerPlacementContext(
   owner?: GatewayRequestContext,
 ): SessionWorkerPlacementContext {

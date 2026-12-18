@@ -33,7 +33,6 @@ function collectSecretRepresentations(
     add(value);
     const streamed = streamedCredentials?.includes(value);
     if (streamed) {
-      // JSON Unicode escapes represent UTF-16 code units, including surrogate pairs.
       add(
         value.replace(
           /[\s\S]/g,
@@ -52,9 +51,7 @@ function collectSecretRepresentations(
         new URLSearchParams([["value", value]]).toString().slice("value=".length),
         PERCENT_ESCAPE,
       );
-    } catch {
-      // Lone UTF-16 surrogates still retain raw and JSON exact-value coverage.
-    }
+    } catch {}
   }
 
   return [...representations];
@@ -87,8 +84,6 @@ type SourceSpan = [start: number, end: number];
 type SpanStream = Generator<SourceSpan, void>;
 type ClippedEscape = { text: string; opensNestedEscape: boolean };
 
-// A literal + represents a space only in form data. Never reinterpret a + produced
-// by %2B as a space. JSON strings may contain an already-escaped reflection.
 function* decodedEscapes(text: string, form: boolean, numericEntities = false) {
   const escapes =
     /\\{1,2}(?:u([\da-fA-F]{4})|\/)|\\(["\\bfnrt])|%(?:[0-7][\da-fA-F]|[cCdD][\da-fA-F]%[89aAbB][\da-fA-F]|[eE][\da-fA-F](?:%[89aAbB][\da-fA-F]){2}|[fF][0-4](?:%[89aAbB][\da-fA-F]){3})|\+|&#(?:[0-9]+|[xX][\da-fA-F]+);/gu;
@@ -112,7 +107,7 @@ function* decodedEscapes(text: string, form: boolean, numericEntities = false) {
       try {
         value = decodeURIComponent(source);
       } catch {
-        continue; // Invalid UTF-8 has no decoded equivalent.
+        continue;
       }
     } else if (match[2]) {
       value = JSON_SHORT_ESCAPES[match[2]]!;
@@ -124,7 +119,6 @@ function* decodedEscapes(text: string, form: boolean, numericEntities = false) {
 }
 
 function decodeForMatching(text: string, form: boolean, numericEntities = false): string {
-  // Bound temporary pieces even for an entirely percent-encoded capture blob.
   const pieces: string[] = [];
   let result = "";
   let cursor = 0;
@@ -159,9 +153,6 @@ function truncatedSecretStart(
   representations: readonly SecretRepresentation[],
   fragment?: ClippedEscape,
 ): number {
-  // If the last encoded character was clipped, check the bytes/digits against
-  // the *next* credential character. An unrelated dangling escape is not a match.
-  // Only the trailing candidate-sized window can contain a clipped value.
   const offset = Math.max(from, text.length - (representations[0]?.[0].length ?? 0) - 12);
   const suffix = text.slice(offset);
   let earliest = suffix.length;
@@ -216,8 +207,6 @@ function* exactSpans(
 }
 
 function* mergeSpans(streams: SpanStream[]): SpanStream {
-  // Merge matches in original source order; never decode or replace a marker
-  // emitted by another view. Track offsets for matches, not for every escape.
   const heads = streams.map((stream) => stream.next());
   let pending: SourceSpan | undefined;
   while (true) {
@@ -261,9 +250,6 @@ function* decodedSpans(
   const escapes = decodedEscapes(text, form, numericEntities);
   let next = escapes.next();
   let extra = 0;
-  // Overlaps are merged before projection, so both endpoints advance monotonically, even for a
-  // clipped suffix. At each endpoint, extra is the UTF-16 length removed by preceding escapes.
-  // Adding it maps back one layer; composing those offsets recovers the original source range.
   const sourceOffset = (index: number) => {
     while (!next.done && next.value.start - extra + next.value.value.length <= index) {
       extra += next.value.end - next.value.start - next.value.value.length;
@@ -271,8 +257,6 @@ function* decodedSpans(
     }
     return index + extra;
   };
-  // Identify unfinished escapes on the wire, not '%' or '\' decoded from a
-  // complete escape. A second JSON backslash can itself be escaped in the source.
   const partial = truncated ? PARTIAL_SOURCE_ESCAPE.exec(text.slice(-12))?.[0] : undefined;
   const tail = partial && decodeForMatching(partial, form);
   const direct =
@@ -285,7 +269,6 @@ function* decodedSpans(
           truncated,
           tail ? { text: tail, opensNestedEscape: tail === outerEscape } : undefined,
         );
-  // Stop at a stable view or the work limit. A decoded plus stays literal.
   const spans =
     passesLeft > 1 &&
     decoded !== text &&
@@ -307,7 +290,6 @@ function* decodedSpans(
   for (const [start, end] of spans) {
     const sourceStart = sourceOffset(start);
     const sourceEnd = sourceOffset(end);
-    // A nested layer adds a match only if it decoded bytes inside that span.
     if (passesLeft === MAX_DECODE_PASSES || sourceEnd - sourceStart !== end - start) {
       yield [sourceStart, sourceEnd];
     }
@@ -343,7 +325,6 @@ function createRedactionSpanMatcher(
   };
 }
 
-/** Match only active values, without diagnostic patterns or replacement-string ambiguity. */
 export function createExactSecretValueMatcher(
   values: readonly string[],
 ): (text: string) => boolean {
@@ -381,7 +362,6 @@ function atWordBoundary(text: string, start: number, end: number): boolean {
 }
 
 function* literalSpans(text: string, value: string, short: boolean): SpanStream {
-  // Include overlaps: two matching credentials can share bytes in a reflected message.
   for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
     const end = at + value.length;
     if (!short || atWordBoundary(text, at, end)) {
@@ -390,7 +370,6 @@ function* literalSpans(text: string, value: string, short: boolean): SpanStream 
   }
 }
 
-/** Only full known values. Normalize at most eight escape layers; allow up to two base64 layers. */
 export function createNormalizedSecretRedactor(
   values: readonly string[],
 ): (text: string) => string {
@@ -425,7 +404,6 @@ export function createNormalizedSecretRedactor(
   function* matchingSpans(text: string): SpanStream {
     const streams = [...literals].map(([v, short]) => literalSpans(text, v, short));
     function* hexSpans(): SpanStream {
-      // Fold only ASCII hex; Unicode case conversion can change source offsets.
       const lower = text.replace(/[A-F]/gu, (c) => c.toLowerCase());
       yield* mergeSpans([...hex].map(([v, short]) => literalSpans(lower, v, short)));
     }
@@ -477,8 +455,6 @@ export function collectRequestHeaderSecretValues(
   headers: HeadersInit,
   options?: { includeCookieComponents?: boolean },
 ): string[] {
-  // Arbitrary configured headers can carry credentials. Authorization intermediaries
-  // can also reflect the credential without its scheme, so redact both scoped forms.
   const entries =
     headers instanceof Headers
       ? [...headers.entries()]
@@ -518,8 +494,6 @@ export function collectRequestHeaderSecretValues(
       if (
         bytes.toString("base64").replace(/[=]+$/u, "") === credentialComponent.replace(/[=]+$/u, "")
       ) {
-        // RFC 7617: proxies may reflect the decoded pair or password. The first
-        // colon separates them; deployed Basic credentials use UTF-8 or Latin-1.
         for (const encoding of ["utf8", "latin1"] as const) {
           const pair = bytes.toString(encoding);
           const separator = pair.indexOf(":");

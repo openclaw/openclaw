@@ -65,7 +65,6 @@ function readWithdrawalResult(
   return receipt.outcome as SessionPendingInputWithdrawalResult;
 }
 
-/** The caller retains live cancellation authority until withdrawal commits. */
 async function withdrawSessionPendingInputs(
   scope: WithdrawalScope,
   selection: WithdrawalSelection,
@@ -186,7 +185,6 @@ export async function discardSessionPendingInput(
   return (await withdrawSessionPendingInputs(scope, { runId }, assertCurrent)) === true;
 }
 
-/** Hide retired custody without deleting its content or replay fence. */
 export async function dismissRetiredSessionPendingInputs(
   scope: WithdrawalScope,
   inputIds: readonly string[],

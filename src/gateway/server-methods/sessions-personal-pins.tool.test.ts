@@ -45,7 +45,6 @@ it("agent tools read and write the original signed-in person's ordered pins; sel
     ).resolves.toMatchObject({
       entries: { [pref]: [layout[0]] },
     });
-    // The original tool request can finish its personal write; a new list cannot disclose another person's draft.
     const write = preferences.setCanonicalUserPreferences;
     using intercept = vi
       .spyOn(preferences, "setCanonicalUserPreferences")

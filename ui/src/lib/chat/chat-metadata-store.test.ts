@@ -9,7 +9,11 @@ import {
   type GatewayRequestHandler,
   type GatewayRequestMock,
 } from "../../test-helpers/gateway-client.ts";
-import { beginModelCatalogRead, publishModelCatalogResult } from "../model-catalog-cache.ts";
+import {
+  beginModelCatalogRead,
+  beginModelCatalogSnapshot,
+  publishModelCatalogResult,
+} from "../model-catalog-cache.ts";
 import { loadModelCatalog, peekModelCatalog } from "../model-catalog-store.ts";
 import {
   invalidateChatMetadataForSessionEvent,
@@ -122,6 +126,23 @@ afterEach(async () => {
 });
 
 describe("chat metadata store", () => {
+  it("keeps the startup catalog when cron bindings load and refreshes on a catalog change", async () => {
+    mount(retained);
+    const snapshot = beginModelCatalogSnapshot(client, retained);
+    const startup = refresh({ kind: "startup" });
+    invalidateChatMetadataForSessionEvent(client, { reason: "cron-bindings-loaded" }, {});
+    publishModelCatalogResult(snapshot, retained, { models });
+    const catalog = await startup.catalog;
+    expect(catalogRequest).not.toHaveBeenCalled();
+    expect(catalog).toEqual({ models });
+
+    invalidateChatMetadataStore(client, agentScope, undefined, "refresh", {
+      commandsChanged: false,
+    });
+    expect(await refresh({ kind: "startup" }).catalog).toEqual({ models: [] });
+    expect(catalogRequest).toHaveBeenCalledOnce();
+  });
+
   it.each([
     { reason: "patch", released: true, sessionKey: retained.sessionKey },
     { reason: "patch", sessionKey: retained.sessionKey },

@@ -278,7 +278,6 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
           });
           return;
         }
-        // Refuse revoked peer trust before handing message content to the host.
         assertCurrent();
         await dispatchInboundDirectDm({
           channelIngress: "unsupported",
@@ -294,7 +293,6 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
           ...dispatchContent,
           messageId: message.id,
           commandAuthorized: false,
-          // ReefMessageFlow invokes ingress only after peer trust and guard approval.
           inboundAccessAuthorized: true,
           assertAuthority: assertCurrent,
           deliver: async (payload) => {
@@ -343,7 +341,6 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
             authority.signal.throwIfAborted();
             notice.recovery.assertCurrent();
           };
-          // Reservation may yield; check trust before handing the notice to the host.
           assertCurrent();
           await dispatchInboundDirectDm({
             channelIngress: "unsupported",
@@ -388,8 +385,6 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
             throw dispatchFailure;
           }
           if (notice.allowResend && isRephrasedReefResend(resendText, notice.originalTextHash)) {
-            // A guard-recovery send gets one attempt. Its own rejection must
-            // notify the agent but never open another automatic resend turn.
             await flow.send(notice.peer, resendText, {
               replyTo: notice.messageId,
               expectedRecipient: notice.recipient,
@@ -424,9 +419,6 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
         });
         await receiptNotifier.notifyRejections(await trust.pendingOutboundRejections());
       };
-      // Attempt the peer-key refresh before recovery can dispatch an agent
-      // turn. The lifecycle activates only after that attempt is classified.
-      // The lifecycle owns both the ordering and the reconcile failure policy.
       const activate = async () => {
         await receiptNotifier.notifyRejections(await trust.pendingOutboundRejections());
         if (ctx.abortSignal.aborted) {
@@ -476,9 +468,6 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
           scheduler: ctx.scheduler,
           startInbox: (signal) => inbox.start(signal),
           reconcile: async (signal) => {
-            // The overdue sweep must run even while the relay is unreachable:
-            // that outage is exactly when queued sends go unconfirmed, and the
-            // notices themselves are local.
             let reconcileError: Error | undefined;
             try {
               await reconcile(signal);
@@ -488,9 +477,6 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
             signal.throwIfAborted();
             await notifyOverdueReefDeliveries({ trust, ownerNotice });
             signal.throwIfAborted();
-            // Re-attempts parked inbox entries (pending owner reviews, guard
-            // outages) so an owner decision completes delivery within one
-            // reconcile interval without waiting for a socket reconnect.
             try {
               await inbox.poll(signal);
             } catch (error) {

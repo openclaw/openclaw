@@ -12,7 +12,6 @@ it("serves raw preview assets with immutable caching without caching documents o
     await mkdir(path.join(root, "assets"));
     await writeFile(path.join(root, "index.html"), "<!doctype html><title>Cache fixture</title>");
     await writeFile(path.join(root, "assets", "entry-abcdefgh.js"), "export const ready = true;");
-    // Production sidecars can be present, but this preview server never negotiates them.
     for (const [extension, body] of [
       ["gz", gzipSync("unused gzip sidecar")],
       ["br", brotliCompressSync("unused Brotli sidecar")],

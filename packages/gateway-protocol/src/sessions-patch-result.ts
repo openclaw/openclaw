@@ -1,4 +1,3 @@
-// Local structural result keeps this package independent of core session types.
 export type SessionsPatchResult = {
   ok: true;
   path: string;
@@ -13,6 +12,6 @@ export type SessionsPatchResult = {
     contextWindow?: string;
     contextWindows?: Array<{ id: string; label: string; contextWindow: number }>;
     thinkingLevel?: string;
-    thinkingLevels?: Array<{ id: string; label: string }>;
+    thinkingLevels?: Array<{ id: string; label: string; fallback?: boolean }>;
   };
 };

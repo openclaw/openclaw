@@ -296,7 +296,6 @@ it.each([
       action,
       ...(channel ? { channel } : {}),
       target,
-      // A canonical target overrides a contradictory legacy alias when routing the message.
       ...(action === "read" && channel === undefined ? { channelId: "100000000000000004" } : {}),
       ...(action === "send" ? {} : { messageId: "100000000000000002" }),
       message: "Updated scheduled message",

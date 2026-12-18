@@ -13,8 +13,6 @@ export const backupRunOperations = {
     context: WorkerWriteOperationContext,
   ) => {
     const options = context.stateOptions();
-    // A best-effort ledger must not initialize or change a refused backup source.
-    // An already-admitted writer carries ownership; cold admission stays read-only.
     if (!isOpenClawStateDatabaseOpen(options.path)) {
       const existing = withExistingOpenClawStateDatabaseArtifactPreservingReadOnly(({ db }) => {
         assertOpenClawStateDatabaseOwner(db, { pathname: options.path });

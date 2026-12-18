@@ -8,7 +8,7 @@ and closeout on `main` are separate state transitions; never imply that
 publishing stable also advanced `main`.
 
 Closeout requires the original successful stable/full FRV with soak and blocking
-performance, including any recorded [release-tooling policy](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers)
+performance, including any recorded [release-tooling policy](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers)
 decisions. Closeout reuses the successful publisher's waiver verdict for that
 manifest; it does not re-evaluate the grants under later tooling. An original
 published receipt-recovery aggregate is also eligible: closeout
@@ -134,7 +134,7 @@ ClawHub work and its owner/run/attempt as a separate follow-up.
    `appPlatforms.macos: withdrawn`, `apps: pending`, and
    `appcastWithdrawal: { commit, reason }` instead of the feed link checks;
    replay preserves those fields byte-for-byte. Any other feed mismatch still
-   fails. The later hotfix release (for example `2026.9.7`) verifies its own
+   fails. The later patch release (for example `2026.9.7`) verifies its own
    appcast at its own closeout; the withdrawn record is never rewritten.
 9. Finish with the [release retrospective](retrospective.md): once core publication,
    platform assets, and this closeout are terminal, write the report and open

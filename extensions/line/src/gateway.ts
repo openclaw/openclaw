@@ -34,9 +34,6 @@ export const lineGatewayAdapter: NonNullable<ChannelPlugin<ResolvedLineAccount>[
       if (displayName) {
         lineBotLabel = ` (${displayName})`;
       }
-      // Startup is where an operator is actually watching, and reaching the same
-      // report through status costs them a flag they have no reason to try when
-      // nothing looks wrong. The probe already has the answer here.
       const delivery = describeLineWebhookDelivery({
         webhook: probe.ok ? probe.webhook : undefined,
       });

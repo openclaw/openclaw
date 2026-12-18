@@ -100,7 +100,6 @@ function signalError(signal: AbortSignal): Error {
     : new Error("node worker desktop launch aborted");
 }
 
-/** Directly runs one provider-attested launcher without replay. */
 async function invokeNodeWorkerDesktopLaunch(params: {
   paramsJSON?: string | null;
   signal?: AbortSignal;
@@ -122,9 +121,7 @@ async function invokeNodeWorkerDesktopLaunch(params: {
     }
     try {
       child.kill("SIGKILL");
-    } catch {
-      // The terminal error still owns this one-shot launch result.
-    }
+    } catch {}
     settled = true;
     throw error;
   };
@@ -173,7 +170,6 @@ function workspaceTransferDiagnostic(error: NodeWorkerWorkspaceTransferError): s
   )}`;
 }
 
-/** Dispatches the non-advertised worker control contract before public node commands. */
 export async function invokeNodeWorkerSupervisorCommand(params: {
   command: string;
   paramsJSON?: string | null;
@@ -358,8 +354,6 @@ export async function invokeNodeWorkerSupervisorCommand(params: {
         : invalid || bundleInstallFailure || capacityFailure
           ? error.message
           : "node worker supervisor command failed";
-    // Supervisor replies stay generic so node-local details never reach the Gateway; the
-    // node log keeps the redacted, bounded cause for every command.
     logWarn(
       workspaceCommand
         ? `node workspace command failed (${params.command}, ${code}): ${boundedWorkerError(message, WORKSPACE_DIAGNOSTIC_MAX_CHARS)}`
@@ -390,7 +384,6 @@ function parseNodeWorkerPortalStreamInput(raw?: string | null) {
   return { ticket: value.ticket, attachPath: value.attachPath, port: value.port };
 }
 
-/** Runs a private worker portal stream against its exact enrolled Gateway owner. */
 async function invokeNodeWorkerPortalStream(
   params: Parameters<typeof invokeNodeWorkerDesktopStream>[0],
 ): Promise<void> {

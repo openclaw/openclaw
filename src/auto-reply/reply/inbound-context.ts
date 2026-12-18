@@ -62,8 +62,6 @@ function resolveCanonicalInboundText(
       normalizeTextField(ctx.BodyForCommands) ??
       ctx.CommandBody ??
       rawText);
-  // Literal input has no executable projection, including before command handlers
-  // run or when media enrichment forces text projection again.
   return {
     commandText: ctx.CommandInterpretationSuppressed === true ? "" : commandText,
     agentText,
@@ -72,8 +70,6 @@ function resolveCanonicalInboundText(
 }
 
 function foldDeprecatedPromptContextFields(ctx: MsgContext): void {
-  // Deprecated SDK field names fold here so third-party channel plugins keep working.
-  // Runtime reads only the channel-named fields; remove this with the deprecated fields.
   if (ctx.ChannelPromptContext === undefined && ctx.UntrustedContext !== undefined) {
     ctx.ChannelPromptContext = ctx.UntrustedContext;
   }
@@ -93,7 +89,6 @@ function applySupplementalContext(ctx: MsgContext): void {
     supplemental.channelStructuredContext === undefined &&
     supplemental.untrustedContext !== undefined
   ) {
-    // Fold the deprecated supplemental SDK key before projecting the canonical context shape.
     supplemental.channelStructuredContext = supplemental.untrustedContext;
   }
   delete supplemental.untrustedContext;
@@ -150,7 +145,6 @@ function finalizeInboundContextImpl<T extends Record<string, unknown>>(
   }
 
   Object.assign(normalized, resolveCanonicalInboundText(normalized, opts));
-  // Keep the shipped aliases as projections at the public context boundary.
   normalized.BodyForAgent = normalized.agentText;
   normalized.BodyForCommands = normalized.commandText;
 
@@ -159,7 +153,6 @@ function finalizeInboundContextImpl<T extends Record<string, unknown>>(
     normalized.ConversationLabel = label;
   }
 
-  // Always set. Default-deny when upstream forgets to populate it.
   const suppressCommands = normalized.CommandInterpretationSuppressed === true;
   normalized.CommandAuthorized = !suppressCommands && normalized.CommandAuthorized === true;
   normalized.CommandTurn = suppressCommands
@@ -206,7 +199,6 @@ export function finalizeInboundContext<T extends Record<string, unknown>>(
     FinalizedRuntimeMsgContext;
 }
 
-/** Preserve SDK media projections while exposing the finalizer's prepared command fact. */
 export function finalizeInboundContextForSdk<T extends Record<string, unknown>>(
   ctx: T,
   opts: FinalizeInboundContextOptions = {},

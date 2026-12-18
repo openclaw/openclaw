@@ -6,7 +6,6 @@ function ownerEntries(value: ReadonlyMap<string, readonly string[]>) {
   return [...value].map(([id, owners]) => [id, [...owners]] as const);
 }
 
-/** Verifies the manifest-derived fields of a trimmed metadata fixture agree. */
 export function assertPluginMetadataSnapshotConsistency(snapshot: PluginMetadataSnapshot): void {
   const plugins = snapshot.manifestRegistry.plugins;
   assert.deepEqual(

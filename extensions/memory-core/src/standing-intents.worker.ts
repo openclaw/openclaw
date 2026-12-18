@@ -28,7 +28,6 @@ import {
 import type { StandingIntentWorkerOperations } from "./standing-intents-model.js";
 import { standingIntentSearchSchema } from "./standing-intents-search.js";
 
-/** The canonical agent executor retains and closes this connection. */
 export function bindSqliteWorkerBackend(
   _input: undefined,
   context: {
@@ -47,7 +46,6 @@ export function bindSqliteWorkerBackend(
         },
       });
     } catch (error) {
-      // A refused commit must not retain deadlines from its rolled-back transitions.
       invalidateStandingIntentLifecycle(db);
       throw error;
     }
@@ -66,7 +64,6 @@ export function bindSqliteWorkerBackend(
       context.admitSearchExtensions({ "memory.standing-intents": definition });
     }
   } else {
-    // Keep first-use installation durable if the following business transaction fails.
     withSqlitePostCommitPublications(db, () =>
       ensureOpenClawAgentStandingIntentsSchema(db, transact),
     );
@@ -77,7 +74,6 @@ export function bindSqliteWorkerBackend(
         value,
         nextDueAt: getStandingIntentLifecycleDeadline(db),
       });
-      // Absence survives until an owner write; there is no effect to transact or authorize.
       if (command.type === "match" && hasNoActiveStandingIntents(db)) {
         return result([]);
       }

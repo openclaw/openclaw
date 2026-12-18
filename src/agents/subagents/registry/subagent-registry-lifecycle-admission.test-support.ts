@@ -96,8 +96,6 @@ export function registerRequesterDatabaseAdmissionTests({
     },
   );
 
-  // The source check before continuation admission throws this type when a newer owner took
-  // the batch. The lifecycle owner yields to that owner: no failure warning, no settlement.
   it("yields a superseded wake attempt without a failure warning or settlement", async () => {
     const { entry, controller, warn, settleWake, read } = fixture();
     settleWake.mockImplementation(async () => {
@@ -112,7 +110,6 @@ export function registerRequesterDatabaseAdmissionTests({
       cleanup: "keep",
       completedAt: 5_000,
     });
-    // The wake's rejection reaches the owner's catch inside this root work.
     await join();
     expect(settleWake).toHaveBeenCalledOnce();
     expect(warn.mock.calls.map(([message]) => message)).not.toContain(

@@ -32,7 +32,6 @@ export function resolveCurrentUserProfileDisplay(
       ...(profile.invitePending ? { invitePending: true as const } : {}),
     };
   } catch {
-    // A missing or deleted profile remains unresolved; raw senders never reach this lookup.
     return { kind: "unresolved" };
   }
 }

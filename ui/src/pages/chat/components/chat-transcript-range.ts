@@ -11,8 +11,6 @@ export function extractTranscriptRange(
   rowIndexesByKey: ReadonlyMap<string, number>,
   retainedRowKeys: readonly (string | null)[],
 ): number[] {
-  // Keep both overscan neighbors in the first measurement pass. Truncating
-  // completed rows can require another cold render before the same paint.
   const indexes = defaultRangeExtractor(range);
   for (const key of retainedRowKeys) {
     const index = key === null ? undefined : rowIndexesByKey.get(key);
@@ -38,8 +36,6 @@ export function previewTranscriptRowKeys(
     rangeExtractor: (range) => extractTranscriptRange(range, nextIndexes, [focusedRowKey]),
   });
   preview.scrollElement = virtualizer.scrollElement;
-  // Isolate the fork's key-anchor transition so teardown selection cannot
-  // advance the model owned by connected DOM.
   preview.setOptions({
     ...preview.options,
     count: nextRows.length,

@@ -7,18 +7,10 @@ import {
 import { withTimeout } from "openclaw/plugin-sdk/text-utility-runtime";
 
 export const MSTEAMS_REQUEST_TIMEOUT_MS = 30_000;
-// SharePoint PUTs are data-plane transfers: keep a base stall bound, then add
-// slow-transfer budget so valid large uploads do not hit a fixed cutoff.
 const MSTEAMS_SHAREPOINT_UPLOAD_BASE_TIMEOUT_MS = 5 * 60_000;
 const MSTEAMS_SHAREPOINT_UPLOAD_MIN_BYTES_PER_SECOND = 256 * 1024;
 
-// Cap optional enrichment (team identity, quotes, thread history) before agent
-// dispatch. The Teams SDK still holds the webhook open for the agent turn, so
-// this budget alone cannot prevent retries.
 const MSTEAMS_INBOUND_ENRICHMENT_TIMEOUT_MS = 10_000;
-// Inbound media is message content, not enrichment. Authenticated Bot Framework
-// attachment views (pasted images) were measured completing in 31-50s for a
-// 663 KB image, so give the transfer chain generous headroom.
 const MSTEAMS_INBOUND_MEDIA_TIMEOUT_MS = 120_000;
 
 export type MSTeamsRequestDeadline = ProviderOperationDeadline;
@@ -37,7 +29,6 @@ export function createMSTeamsInboundMediaDeadline(): MSTeamsRequestDeadline {
   });
 }
 
-/** Per-request timeout: the operation deadline's remaining budget, else the default request cap. */
 export function resolveMSTeamsRequestTimeoutMs(deadline?: MSTeamsRequestDeadline): number {
   return deadline
     ? resolveProviderOperationTimeoutMs({
@@ -47,7 +38,6 @@ export function resolveMSTeamsRequestTimeoutMs(deadline?: MSTeamsRequestDeadline
     : MSTEAMS_REQUEST_TIMEOUT_MS;
 }
 
-/** Bound non-abortable SDK and credential work to the same operation deadline as fetches. */
 export async function withMSTeamsRequestDeadline<T>(params: {
   deadline?: MSTeamsRequestDeadline;
   label: string;
@@ -80,8 +70,6 @@ export async function withMSTeamsAbortableRequestTimeout<T>(params: {
 }): Promise<T> {
   const controller = new AbortController();
   const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, MSTEAMS_REQUEST_TIMEOUT_MS, 1);
-  // Defer callback setup so withTimeout arms first; synchronous token-provider
-  // work must count against the request deadline.
   const work = Promise.resolve().then(() => params.work(controller.signal));
   try {
     return await withTimeout(work, timeoutMs, {

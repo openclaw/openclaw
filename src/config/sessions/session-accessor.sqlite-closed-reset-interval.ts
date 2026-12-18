@@ -1,4 +1,3 @@
-// Closed reset intervals locate the (previous reset, this reset] window around an older event.
 import { executeSqliteQueryTakeFirstSync } from "../../infra/kysely-sync.js";
 import {
   getActiveTranscriptKysely,
@@ -24,7 +23,6 @@ function selectActiveResetRows(projection: CurrentTranscriptProjection) {
     .where("identity.event_type", "=", "reset");
 }
 
-/** Closed interval (previous reset, this reset] for an active-path event outside the latest window. */
 export function resolveClosedResetInterval(
   projection: CurrentTranscriptProjection,
   target: { activePosition: number; eventType: string },

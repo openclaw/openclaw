@@ -6,7 +6,6 @@ export type CustodianStructuredQuestion = SchemaContract<
   Omit<SystemAgentChatQuestion, "isOther"> & { isOther: boolean }
 >;
 
-/** Normalize display text; the Gateway owns the question and option contract. */
 export function parseCustodianQuestion(
   value: SystemAgentChatQuestion | undefined,
 ): CustodianStructuredQuestion | null {

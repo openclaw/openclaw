@@ -98,7 +98,6 @@ it("owns every compiled branch without changing persisted text", async () => {
   configureMemoryWikiCompiledCacheStore(store);
   const config = resolveMemoryWikiConfig({ vault: { path: "/wiki" } });
   activateOwner(config, "vault");
-  // The real projection slices its snippet from a much larger source page.
   const snapshot = createSnapshot(
     "漢字-é-😀-e\u0301-\ud800-x-\udc00" + "x".repeat(2 * 1024 * 1024),
   );
@@ -120,7 +119,6 @@ it("owns every compiled branch without changing persisted text", async () => {
     null,
     async () => {
       await expect(loadCache(config)).resolves.toBeNull();
-      // Publish persisted bytes, not compiler input changed during the commit.
       claim.text = "changed during commit";
     },
     async () => identity,
@@ -133,7 +131,6 @@ it("owns every compiled branch without changing persisted text", async () => {
   assert.ok(blob);
   expect(gunzipSync(blob).toString("utf8")).toBe(serialized);
 
-  // All nested branches must detach from compiler state.
   digestPage.aliases[0] = "changed alias";
   digestPage.personCard.handles[0] = "changed handle";
   relationship.note = "changed relationship";
@@ -145,7 +142,6 @@ it("owns every compiled branch without changing persisted text", async () => {
   insight.preferenceSignals[0] = "changed preference";
   expect(JSON.stringify(await loadCache(config))).toBe(serialized);
 
-  // Reload must preserve Unicode, lone surrogates, and the durable generation.
   configureMemoryWikiCompiledCacheStore(undefined);
   configureMemoryWikiCompiledCacheStore(store);
   activateOwner(config, identity.vaultGeneration, identity.compiledCachePublicationId);

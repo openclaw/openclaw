@@ -1,4 +1,3 @@
-/** Projects closed execution independently of later reply delivery. */
 export function resolveAgentTurnExecutionStatus(
   outcome?: { kind: "aborted" | "rejected" } | { kind: "settled"; status: "ok" | "failed" },
 ) {

@@ -37,7 +37,6 @@ describe("prepared session tool-call persistence", () => {
             timestamp: Date.now(),
           });
         }
-        // The next run replays the transcript; it must hold the bytes the provider already saw.
         const stored = SessionManager.open(fixture.target)
           .buildSessionContext()
           .messages.find((message) => message.role === "assistant");

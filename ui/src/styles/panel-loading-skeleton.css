@@ -63,7 +63,6 @@ openclaw-panel-loading-skeleton {
     box-sizing: border-box;
   }
 
-  /* Shadow-root parents cannot use document-global shimmer styles. */
   .skeleton {
     position: relative;
     overflow: hidden;
@@ -210,8 +209,6 @@ openclaw-panel-loading-skeleton {
     border-radius: 8px;
   }
 
-  /* Mirrors board.css: a 38px tab strip over a 12-column grid with 56px rows,
-       so the placeholder occupies the same footprint as the widgets it precedes. */
   .board-tabs {
     display: flex;
     gap: 14px;
@@ -289,7 +286,6 @@ openclaw-panel-loading-skeleton {
   }
 }
 
-/* Keep the settled panel background through brief cached-view preparation, across native roots. */
 [data-cached-session] {
   --panel-loading-grace: 0s;
 }

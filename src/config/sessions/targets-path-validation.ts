@@ -30,7 +30,6 @@ export function shouldSkipDiscoveryError(err: unknown): boolean {
 }
 
 export function createRealAgentsRootResolver(): (agentsRoot: string) => string | undefined {
-  // Freeze successes and skippable failures for one discovery pass; each caller gets a fresh cache.
   const realAgentsRoots = new Map<string, string | undefined>();
   return (agentsRoot) => {
     if (realAgentsRoots.has(agentsRoot)) {
@@ -156,8 +155,6 @@ export function toDiscoveredSessionStoreTarget(
   }
   return {
     agentId,
-    // Keep the actual on-disk store path so retired/manual agent dirs remain discoverable
-    // even if their directory name no longer round-trips through normalizeAgentId().
     storePath,
   };
 }

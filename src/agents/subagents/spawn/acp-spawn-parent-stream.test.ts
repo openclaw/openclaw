@@ -5,6 +5,7 @@ import { startAcpSpawnParentStreamRelay } from "./acp-spawn-parent-stream.js";
 
 const { enqueueSessionEventMock } = vi.hoisted(() => ({
   enqueueSessionEventMock: vi.fn((_text: string, _options: Record<string, unknown>) => ({
+    cancel: () => false,
     settled: Promise.resolve({ status: "completed" }),
   })),
 }));

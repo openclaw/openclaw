@@ -19,7 +19,6 @@ function systemdCgroupEventsPath(controlGroup: string): string {
 export function isSystemdControlGroupEmpty(controlGroup: string): boolean {
   const file = systemdCgroupEventsPath(controlGroup);
   try {
-    // cgroup v2 populated includes descendants, unlike MainPID or cgroup.procs.
     const events = fs.readFileSync(file, "utf8");
     const populated = /^populated ([01])$/mu.exec(events)?.[1];
     if (populated === undefined) {

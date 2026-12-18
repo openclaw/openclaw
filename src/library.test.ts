@@ -1,4 +1,3 @@
-// Tests library entrypoint exports and package boundary behavior.
 import { readFileSync } from "node:fs";
 import { transformSync } from "esbuild";
 import { describe, expect, it } from "vitest";

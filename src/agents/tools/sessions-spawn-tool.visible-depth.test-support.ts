@@ -5,7 +5,6 @@ import type { createSessionsSpawnTool as SpawnToolFactory } from "./sessions-spa
 
 type SpawnOptions = NonNullable<Parameters<typeof SpawnToolFactory>[0]>;
 
-/** Registers spawn-admission tests for sessions created by a visible spawn. */
 export function registerSessionsSpawnVisibleDepthTests({
   createTool,
   makeDir,
@@ -20,8 +19,6 @@ export function registerSessionsSpawnVisibleDepthTests({
       { agentId: "main", sessionKey: "agent:main:main", storePath },
       { sessionId: "root", updatedAt: 1 },
     );
-    // A real visible spawn keeps sessions_spawn at the depth cap, so admission
-    // is the only guard on its own spawns.
     await upsertSessionEntryCore(
       { agentId: "main", sessionKey: childKey, storePath },
       {

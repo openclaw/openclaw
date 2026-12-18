@@ -1,5 +1,3 @@
-// Lazy attachment cache resolves local/remote media bytes and temporary files
-// under local-root and SSRF policy.
 import { realpathSync, statSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -41,7 +39,6 @@ type MediaBufferResult = {
   mime?: string;
   fileName: string;
   size: number;
-  /** Set only when bytes came from an approved local read under the root policy. */
   localPath?: string;
 };
 
@@ -86,13 +83,11 @@ function localFileSkipError(index: number, error: FsSafeError): MediaUnderstandi
 
 let defaultLocalPathRoots: readonly string[] | undefined;
 
-// A media:// URL is a local-store identity, never a remote fetch target.
 function inboundStoreRef(url: string | undefined): string | undefined {
   const value = normalizeMediaReferenceSource(url ?? "");
   return value && classifyMediaReferenceSource(value).isMediaStoreUrl ? value : undefined;
 }
 
-/** Returns the attachment URL only when it is an HTTP(S) remote source. */
 function remoteFetchUrl(url: string | undefined): string | undefined {
   const value = normalizeMediaReferenceSource(url ?? "");
   return value && classifyMediaReferenceSource(value).isHttpUrl ? value : undefined;
@@ -100,8 +95,6 @@ function remoteFetchUrl(url: string | undefined): string | undefined {
 
 function concreteMime(mime: string | undefined): string | undefined {
   const normalized = mime?.trim();
-  // octet-stream is a non-answer, not a concrete type; a generic download
-  // header must not shadow the attachment fact's declared MIME.
   if (!normalized || normalized.endsWith("/*") || normalized === "application/octet-stream") {
     return undefined;
   }
@@ -109,9 +102,6 @@ function concreteMime(mime: string | undefined): string | undefined {
 }
 
 function getDefaultLocalPathRoots(): readonly string[] {
-  // Default local roots are process-stable inbound attachment locations; merge
-  // once and reuse for cache instances. Shared isolation parents (the shared
-  // sandboxes tree) are excluded so sibling sandboxes stay unreadable.
   defaultLocalPathRoots ??= mergeInboundPathRoots(getSessionSafeDefaultMediaLocalRoots());
   return defaultLocalPathRoots;
 }
@@ -141,7 +131,6 @@ function resolveUsableLocalCandidate(
   }
 }
 
-/** Local/remote access policy used by the lazy media-understanding attachment cache. */
 export type MediaAttachmentCacheOptions = {
   localPathRoots?: readonly string[];
   includeDefaultLocalPathRoots?: boolean;
@@ -149,12 +138,6 @@ export type MediaAttachmentCacheOptions = {
   workspaceDir?: string;
 };
 
-/**
- * Lazy resolver for media-understanding attachments.
- *
- * The cache prefers allowed local paths, falls back to remote URLs when a local path is blocked
- * or missing, and owns any temporary files created for providers that require a filesystem path.
- */
 export class MediaAttachmentCache {
   private readonly entries = new Map<number, AttachmentCacheEntry>();
   private readonly stagedPaths = new Set<string>();
@@ -175,7 +158,6 @@ export class MediaAttachmentCache {
     }
   }
 
-  /** Returns attachment bytes, MIME hint, filename, and size within the requested byte limit. */
   async getBuffer(params: {
     attachmentIndex: number;
     maxBytes: number;
@@ -220,8 +202,6 @@ export class MediaAttachmentCache {
       const classification = await classifyAttachmentBytes({
         buffer: fetched.buffer,
         name: fetched.fileName ?? url,
-        // Channel-declared MIME leads; the transport Content-Type stays a
-        // secondary hint so byte detection can refine stale declarations.
         declaredMime: concreteMime(entry.attachment.mime),
         additionalMimeHints: [fetched.contentType, fetched.headerContentType],
       });
@@ -249,7 +229,6 @@ export class MediaAttachmentCache {
     }
   }
 
-  /** Reads the entry's currently resolved local file, or undefined once it is ruled out. */
   private async readEntryLocalBuffer(
     entry: AttachmentCacheEntry,
     params: { attachmentIndex: number; maxBytes: number },
@@ -299,8 +278,6 @@ export class MediaAttachmentCache {
       mime: classification.mime,
       fileName: path.basename(filePath) || `media-${params.attachmentIndex + 1}`,
       size: buffer.length,
-      // Root-checked resolution the agent may be pointed at; remote-fetched
-      // buffers never carry one so a blocked path cannot reach the prompt.
       localPath: filePath,
     };
     return entry.bufferResult;
@@ -350,7 +327,6 @@ export class MediaAttachmentCache {
     return true;
   }
 
-  /** Returns a local path for providers that cannot accept buffers, creating a temp file if needed. */
   async getPath(params: Parameters<MediaAttachmentCache["getBuffer"]>[0]): Promise<string> {
     const entry = await this.ensureEntry(params.attachmentIndex);
     params.signal?.throwIfAborted();
@@ -387,7 +363,6 @@ export class MediaAttachmentCache {
     await fs
       .writeFile(tmpPath, bufferResult.buffer, { signal: params.signal })
       .catch(async (error: unknown) => {
-        // A failed attempt cannot remove another borrower's file; retain failed removals for cleanup.
         await this.removeStagedPath(tmpPath);
         throw error;
       });
@@ -395,7 +370,6 @@ export class MediaAttachmentCache {
     return tmpPath;
   }
 
-  /** Removes temporary files created by `getPath`; callers should run this after provider use. */
   async cleanup(): Promise<void> {
     const paths = [...this.stagedPaths];
     for (const entry of this.entries.values()) {
@@ -418,7 +392,6 @@ export class MediaAttachmentCache {
     this.stagedPaths.delete(tmpPath);
   }
 
-  /** Drops this cache's bytes after terminal file processing; earlier borrowers keep ownership. */
   releaseBuffer(attachmentIndex: number): void {
     const entry = this.entries.get(attachmentIndex);
     if (entry) {
@@ -466,14 +439,12 @@ export class MediaAttachmentCache {
     return path.resolve(rawPath);
   }
 
-  /** Transfers a newly validated handle to the caller; cached path metadata needs no open. */
   private async prepareLocalFile(entry: AttachmentCacheEntry): Promise<OpenResult | undefined> {
     if (!entry.resolvedPath) {
       return undefined;
     }
     if (!isInboundPathAllowed({ filePath: entry.resolvedPath, roots: this.localPathRoots })) {
       const canonicalRoots = await this.getCanonicalLocalPathRoots();
-      // Roots may already be canonical while macOS attachments still use /tmp or /var aliases.
       const candidatePath = entry.resolvedPath;
       const canonicalPath = await fs.realpath(candidatePath).catch(() => candidatePath);
       if (!isInboundPathAllowed({ filePath: canonicalPath, roots: canonicalRoots })) {

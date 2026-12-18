@@ -537,7 +537,6 @@ describe("redirect boundaries", () => {
     );
     const signal = await started.promise;
 
-    // Keep the deadline/cleanup ordering independent of event-loop starvation.
     await vi.advanceTimersByTimeAsync(1);
     expect(signal.aborted).toBe(true);
     expect(close).toHaveBeenCalledOnce();

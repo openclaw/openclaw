@@ -16,7 +16,6 @@ export type OpenAIUltraWireObservation = {
 };
 
 export const OPENAI_ULTRA_NORMAL_EFFORT = "medium";
-// Skill Workshop reviews run as session forks, which src/agents/session-fork-run.ts runs with thinkLevel "low".
 const SKILL_WORKSHOP_REVIEW_EFFORT = "low";
 
 function logUltraProgress(message: string): void {
@@ -37,8 +36,6 @@ export function assertOpenAIUltraWireEffort(params: {
     if (!dispatch || params.ultraRuns.has(dispatch.runId)) {
       return "max";
     }
-    // Skill Workshop reviews run after the session idles, under their own run, with the
-    // review owner's fixed thinking level instead of the session's Ultra level.
     if (dispatch.runId.startsWith("skill-workshop-review:")) {
       return SKILL_WORKSHOP_REVIEW_EFFORT;
     }

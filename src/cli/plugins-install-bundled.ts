@@ -1,6 +1,5 @@
 import { findBundledPluginSource } from "../plugins/bundled-sources.js";
 
-/** Config recovery and execution must select the same source for --bundled. */
 export function resolveBundledInstallOption(
   raw: string,
   opts: { bundled?: boolean; marketplace?: string },

@@ -5,7 +5,6 @@ type VisitorRuntimeConfig = ReturnType<PluginRuntime["config"]["current"]>;
 export type GatewayRoles = NonNullable<VisitorRuntimeConfig["gateway"]>["roles"];
 type GatewayRole = NonNullable<GatewayRoles>["definitions"][string];
 
-/** Match the Gateway's current assignment/default fallback, not a person's display identity. */
 export function profileUsesVisitorRole(
   roles: GatewayRoles,
   profile: { id: string; role?: string | null },
@@ -32,7 +31,6 @@ export function isRestrictedVisitorRole(role: GatewayRole): boolean {
   );
 }
 
-/** Visitor Access manages the configured default; other assigned roles remain independently owned. */
 export function resolveVisitorRole(config: VisitorRuntimeConfig): string {
   const roles = config.gateway?.roles;
   const name = roles?.default;

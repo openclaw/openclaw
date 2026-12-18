@@ -5,7 +5,6 @@ type HandshakeAuthLogState = {
   suppressedSinceLastLog: number;
 };
 
-/** Per-key log limiter that reports suppressed auth attempts on the next emitted log. */
 export class HandshakeAuthLogLimiter {
   private readonly entries = new Map<string, HandshakeAuthLogState>();
 
@@ -19,7 +18,6 @@ export class HandshakeAuthLogLimiter {
     },
     nowMs?: number,
   ): string | undefined {
-    // Credential mismatches and auth rate limits must log every attempt.
     if (
       params.authProvided !== "none" ||
       (params.reason !== "token_missing" && params.reason !== "password_missing")
@@ -49,8 +47,6 @@ export class HandshakeAuthLogLimiter {
     if (params.code !== 4008 || params.reason !== "native authorization unavailable") {
       return "";
     }
-    // Peer-reported diagnostics are not native identity or authorization evidence.
-    // Reconnects change connection ids and source ports, not this bounded group.
     const key = JSON.stringify([
       "native-auth-unavailable",
       params.remoteAddr ?? "?",

@@ -5,7 +5,6 @@ import { formatTimeAgo } from "../../infra/format-time/format-relative.ts";
 import { resolveNodePairApprovalScopes } from "../../infra/node-pairing-authz.js";
 import type { PairedNode, PendingRequest } from "../../shared/node-list-types.js";
 
-/** Render pending pairing requests and command details with sanitized node values. */
 export function renderPendingPairingRequestsTable(params: {
   pending: PendingRequest[];
   paired: PairedNode[];

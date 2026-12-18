@@ -1,30 +1,13 @@
-/**
- * Real native participant writes and their post-commit lifecycle notifications.
- * Seeds 10,000 sessions, then rotates count-only contributions through ten hot
- * sessions. One real lifecycle listener counts publications; no simulated socket
- * fanout, Gateway latency, or whole-Gateway savings are claimed.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-participant-emission-measure.ts \
- *   --output .local/participant-candidate --iterations 3000
- * Add --allocation for a separate sampled-allocation pass including collected
- * objects. Alternate fresh baseline/candidate processes. --owner-file <path>
- * substitutes a saved session-accessor.sqlite-participants.native.ts while keeping
- * its imports in this checkout. This workload measures only the native writer.
- * Acceptance: unchanged public participant projection and exact aggregate counts,
- * fewer lifecycle notifications, and no material CPU/allocation regression.
- * Setup, warmup, final-state verification and cleanup are outside the measured
- * window. Results and synthetic state remain in --output for caller-owned cleanup.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -143,9 +126,7 @@ try {
   if (inspector) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
     inspector.disconnect();
-    const bytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + bytes(child), 0);
-    allocatedBytes = bytes(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
   }
   assert.deepEqual(
     scopes.map((scope) => loadSessionEntry(scope)),

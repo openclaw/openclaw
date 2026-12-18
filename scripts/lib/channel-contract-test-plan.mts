@@ -1,4 +1,3 @@
-// Builds balanced Vitest shard plans for channel plugin contract tests.
 import { relative } from "node:path";
 import { listTrackedTestFiles } from "./list-test-files.mts";
 import { assignWeightedTestFiles } from "./weighted-test-shards.mts";
@@ -6,7 +5,6 @@ import { assignWeightedTestFiles } from "./weighted-test-shards.mts";
 const CONTRACT_FILE_WEIGHTS = new Map([
   ["channel-import-guardrails.test.ts", 18],
   ["outbound-payload.contract.test.ts", 18],
-  // Loads every bundled channel plugin surface in one file.
   ["plugin-shape.contract.test.ts", 48],
   ["plugins-core.catalog.paths.contract.test.ts", 28],
   ["plugins-core.catalog.entries.contract.test.ts", 16],
@@ -30,7 +28,6 @@ function resolveContractFileWeight(file: string) {
   return CONTRACT_FILE_WEIGHTS.get(name) ?? 8;
 }
 
-/** Create balanced channel contract test shards for CI check planning. */
 export function createChannelContractTestShards() {
   const rootDir = "src/channels/plugins/contracts";
   const suffixes = ["a", "b"];

@@ -22,7 +22,6 @@ import {
 } from "./session-meta-keys.js";
 import type { AcpSessionEntryBinding, AcpSessionRow } from "./session-meta-read.types.js";
 
-/** Each result stays bound to the entry lifecycle captured by the row reader. */
 export async function readAcpSessionMetaForEntries(
   params: {
     entries: readonly {
@@ -85,7 +84,6 @@ export async function readAcpSessionMetaForEntries(
   return result.rows.map((row) => (row ? rowToAcpSessionMeta(row) : null));
 }
 
-/** Read metadata for an already selected entry without loading its session row again. */
 export async function readAcpSessionMetaForEntryAsync(params: {
   sessionKey: string;
   agentId?: string;

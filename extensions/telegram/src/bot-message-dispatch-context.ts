@@ -52,7 +52,6 @@ function resolveDispatchTelegramThreadSpec(params: {
   const payloadThreadId =
     parseStrictPositiveInteger(params.ctxPayload.MessageThreadId) ??
     parseStrictPositiveInteger(params.ctxPayload.TransportThreadId);
-  // Missing forum IDs are normalized to General; topic-scoped turn facts are more specific.
   const recoveredThreadId = scopedThreadId ?? payloadThreadId;
   return recoveredThreadId == null || recoveredThreadId === params.threadSpec.id
     ? params.threadSpec
@@ -101,8 +100,6 @@ export async function resolveDispatchTelegramContext(params: {
     if (messageThreadId === threadSpec.id && transportThreadId === threadSpec.id) {
       return params.context;
     }
-    // This payload owns private host admission state outside its enumerable fields.
-    // Normalize routing in place so a plugin-visible copier is never needed.
     Object.assign(params.context.ctxPayload, {
       MessageThreadId: threadSpec.id,
       TransportThreadId: threadSpec.id,
@@ -193,8 +190,6 @@ export async function resolveDispatchTelegramContext(params: {
     action: "record_voice",
   });
   if (threadSpec.id != null) {
-    // Keep the admitted payload object intact; replacing it would discard the
-    // host-only participant carrier before canonical run admission.
     Object.assign(params.context.ctxPayload, {
       From: recoveredFrom,
       InboundHistory: recoveredInboundHistory,

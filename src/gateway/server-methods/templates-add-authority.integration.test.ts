@@ -20,29 +20,32 @@ import { resolveDefaultPluginExtensionsDir } from "../../plugins/install-paths.j
 import { readPersistedInstalledPluginIndexInstallRecordsAsync } from "../../plugins/installed-plugin-index-records.js";
 import type { PluginLifecycleRuntimeApply } from "../../plugins/lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
+import { TemplateAddMutationError } from "../../templates/add-mutation-error.js";
 import type { withResolvedClawHubSource } from "../../templates/clawhub-source.js";
 import {
   buildGatewayTemplateAddPlan,
+  planTemplateAddForGateway,
   projectGatewayTemplateAddPlan,
 } from "../../templates/gateway-add-plan.js";
+import { templateSourceDirectory } from "../../templates/manifest-contract.js";
 import { readTemplateManifestFile } from "../../templates/reader.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { templatesAddHandlers } from "./templates-add.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
 const { resolveSource, greeting, instructionFailure, checkpointFailure } = vi.hoisted(() => ({
-  checkpointFailure: { pending: false, intent: false },
+  checkpointFailure: { pending: false, intent: false, afterIntent: false },
   instructionFailure: { pending: false, edited: false, interrupted: false, soulWritten: false },
   resolveSource: vi.fn(),
   greeting: vi.fn(async () => {}),
 }));
 // mock-isolation: Fail the configured session write before commit; admission,
-// config publication, disk instructions and the fresh retry use their real owners.
+
 vi.mock("../session-create-target.js", async (original) => {
   const owner = await original<typeof import("../session-create-target.js")>();
   return {
     ...owner,
-    checkpointSessionCreateTarget: (
+    checkpointSessionCreateTarget: async (
       ...args: Parameters<typeof owner.checkpointSessionCreateTarget>
     ) => {
       if (
@@ -52,7 +55,15 @@ vi.mock("../session-create-target.js", async (original) => {
         checkpointFailure.pending = false;
         throw new Error("Fixture configured checkpoint failed before commit");
       }
-      return owner.checkpointSessionCreateTarget(...args);
+      const entry = await owner.checkpointSessionCreateTarget(...args);
+      if (checkpointFailure.afterIntent && args[2].preparing) {
+        checkpointFailure.afterIntent = false;
+        throw new TemplateAddMutationError(
+          "agent_session_outcome_uncertain",
+          "Interrupted after intent",
+        );
+      }
+      return entry;
     },
   };
 });
@@ -64,7 +75,7 @@ const pluginIo = vi.hoisted(() => ({
   staged: vi.fn(async (_directory: string) => {}),
 }));
 // mock-isolation: Inject one disk write failure; real filesystem ownership, rollback,
-// canonical continuation and the subsequent request remain unchanged.
+
 vi.mock("../../infra/fs-safe.js", async (original) => {
   const filesystem = await original<typeof import("../../infra/fs-safe.js")>();
   return {
@@ -103,7 +114,7 @@ vi.mock("../../infra/fs-safe.js", async (original) => {
   };
 });
 // mock-isolation: Fixed registry responses only; all probes, artifact transactions,
-// Template consent, installed-index writes and config publication remain real.
+
 vi.mock("../../infra/clawhub-packages.js", async (original) => ({
   ...(await original<typeof import("../../infra/clawhub-packages.js")>()),
   fetchClawHubPackageDetail: pluginIo.detail,
@@ -123,8 +134,7 @@ vi.mock("../../plugins/official-external-plugin-catalog.js", async (original) =>
   })),
 }));
 // mock-isolation: Suspend the genuine installer after staging and its original
-// artifact review, before publication. Preserve the private transaction carrier
-// and every original final-effect guard; never emulate an authority check here.
+
 vi.mock("../../plugins/install.runtime.js", async (original) => {
   const runtime = await original<typeof import("../../plugins/install.runtime.js")>();
   return {
@@ -145,10 +155,11 @@ vi.mock("../../plugins/install.runtime.js", async (original) => {
   };
 });
 // mock-isolation: Registry delivery is held external I/O. Request authority, planning,
-// config writes, leases, ordinary admission and session finalization stay real.
+
 vi.mock("../../templates/clawhub-source.js", async (original) => ({
   ...(await original<typeof import("../../templates/clawhub-source.js")>()),
   withResolvedClawHubSource: resolveSource,
+  prefetchClawHubSource: () => ({ discard: async () => {} }),
 }));
 // mock-isolation: No model runs here; canonical session preparation/finalization is real.
 vi.mock("./agents-onboarding.js", async (original) => ({
@@ -179,6 +190,10 @@ it.each([
   "allowed",
   "source-retry",
   "initialization-retry",
+  "legacy-script-retry",
+  "cli-legacy-script-retry",
+  "preparing-legacy-script-retry",
+  "cli-preparing-legacy-script-retry",
   "instruction-retry",
   "instruction-edited",
   "checkpoint-retry",
@@ -215,6 +230,13 @@ it.each([
     instructionFailure.interrupted = boundary === "instruction-interrupted";
     checkpointFailure.pending = boundary.startsWith("checkpoint-") || boundary === "intent-retry";
     checkpointFailure.intent = boundary === "intent-retry";
+    const preparing = boundary.includes("preparing-");
+    checkpointFailure.afterIntent = preparing;
+    const upgrade = boundary.endsWith("legacy-script-retry");
+    const script = { source: "brief.py", path: "scripts/brief.py" };
+    if (upgrade) {
+      await fs.writeFile(path.join(root, script.source), "print(1)");
+    }
     const manifestPath = path.join(root, "CLAW.md");
     await fs.writeFile(
       manifestPath,
@@ -223,6 +245,7 @@ it.each([
           schemaVersion: 1,
           agent: { id: agentId, name: "Verified Authority Fixture" },
           workspace: {
+            ...(upgrade ? { files: [script] } : {}),
             bootstrapFiles: {
               "SOUL.md": { source: "SOUL.md" },
               "IDENTITY.md": { source: "IDENTITY.md" },
@@ -249,7 +272,7 @@ it.each([
       config,
     );
     expect(review.blockers).toEqual([]);
-    const persist = vi.fn(async () => source);
+    let delivered = source;
     let downloadFailed = false;
     resolveSource.mockImplementation(
       async (input: Parameters<typeof withResolvedClawHubSource>[0]) => {
@@ -257,7 +280,7 @@ it.each([
           downloadFailed = true;
           throw new Error("Temporary registry download failure");
         }
-        return { value: await input.run(source, trust, persist), ...trust };
+        return { value: await input.run(delivered, trust, async () => delivered), ...trust };
       },
     );
     let writes = 0;
@@ -273,7 +296,7 @@ it.each([
       writes += 1;
       config = event.sourceConfig;
       setRuntimeConfigSnapshot(config);
-      if (boundary === "initialization-retry" && writes === 2) {
+      if (!preparing && (upgrade || boundary === "initialization-retry") && writes === 2) {
         claim.settle("failed");
       } else {
         claim.settle("applied");
@@ -283,7 +306,10 @@ it.each([
     const broadcast = vi.fn();
     const options = {
       req: { type: "req", id: "original-admin-add", method: "templates.add.apply" },
-      params: { source: coordinate, agentId, planIntegrity: review.planIntegrity },
+      params:
+        upgrade && !boundary.startsWith("cli-")
+          ? { source: coordinate, agentId, mode: "chat" }
+          : { source: coordinate, agentId, planIntegrity: review.planIntegrity },
       respond,
       client: {
         connId: "original-administrator",
@@ -322,6 +348,7 @@ it.each([
       let retainedSessionId: string | undefined;
       if (
         boundary === "source-retry" ||
+        upgrade ||
         boundary === "initialization-retry" ||
         boundary === "instruction-retry" ||
         boundary.startsWith("checkpoint-") ||
@@ -339,6 +366,34 @@ it.each([
         expect(retainedSessionId).toBeTruthy();
         expect(greeting).not.toHaveBeenCalled();
         const workspace = config.agents!.entries![agentId]!.workspace!;
+        if (upgrade) {
+          expect(
+            (await readSessionEntryReadOnlyInWorker({ agentId, sessionKey }))
+              ?.templateInitialization?.[preparing ? "preparing" : "configured"],
+          ).toBeDefined();
+          const cache = state.statePath(templateSourceDirectory(source.source.integrity.slice(7)));
+          await fs.cp(root, cache, { recursive: true });
+          const filtered = await readTemplateManifestFile(root, [script.path]);
+          if (!filtered.ok) {
+            throw new Error("Invalid retry source");
+          }
+          const digest = source.snapshot.workspaceSources.find(
+            (f) => f.sourcePath === script.source,
+          )!.digest;
+          delivered = {
+            ...filtered,
+            source: {
+              ...source.source,
+              withheldWorkspacePaths: [script.path],
+              scripts: [{ path: script.path, digest }],
+            },
+          };
+          if (preparing) {
+            expect(await fs.readdir(workspace)).not.toContain("SOUL.md");
+          } else {
+            expect(await fs.readFile(path.join(workspace, script.path), "utf8")).toBe("print(1)");
+          }
+        }
         if (boundary === "intent-retry") {
           expect(writes).toBe(1);
           expect(await fs.readdir(workspace)).not.toContain("SOUL.md");
@@ -367,6 +422,33 @@ it.each([
           setRuntimeConfigSnapshot(config);
         }
         await closeOpenClawStateDatabaseAsync();
+        if (boundary.startsWith("cli-")) {
+          const retry = await planTemplateAddForGateway({
+            config,
+            source: coordinate,
+            agentId,
+            sourceMcpServers: {},
+          });
+          expect(retry.blockers).toEqual([]);
+          options.params = { source: coordinate, agentId, planIntegrity: retry.planIntegrity };
+        }
+        if (preparing) {
+          const partial = path.join(workspace, script.path);
+          await fs.cp(path.join(root, script.source), partial);
+          respond.mockClear();
+          await templatesAddHandlers["templates.add.apply"]!({
+            ...options,
+            req: { ...options.req, id: "partially-written-retry" },
+          });
+          expect(respond.mock.calls[0]?.[1]).toMatchObject({
+            status: "partial",
+            error: { message: expect.stringContaining(script.path) },
+          });
+          expect(greeting).not.toHaveBeenCalled();
+          expect(await fs.readFile(partial, "utf8")).toBe("print(1)");
+          await fs.rename(partial, state.path("saved-brief.py"));
+          await closeOpenClawStateDatabaseAsync();
+        }
         respond.mockClear();
         await templatesAddHandlers["templates.add.apply"]!({
           ...options,
@@ -405,6 +487,11 @@ it.each([
       const entry = await readSessionEntryReadOnlyInWorker({ agentId, sessionKey });
       expect(entry?.sessionId).toBeTruthy();
       const workspace = stored.agents!.entries![agentId]!.workspace!;
+      if (preparing) {
+        await expect(fs.stat(path.join(workspace, script.path))).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      }
       if (retainedSessionId) {
         expect(entry?.sessionId).toBe(retainedSessionId);
       }
@@ -536,7 +623,7 @@ it("publishes a Template plugin artifact through its original request", async ()
         getRuntimeConfigWriteApplication(event)?.claim()?.settle("applied");
       });
       // mock-isolation: Runtime activation is a supplied Gateway dependency;
-      // reload ownership, expected-source checks and persistent effects stay real.
+
       const activate = vi.fn<PluginLifecycleRuntimeApply>(async (input) => {
         input.assertInvokerOwned?.();
         return {
@@ -600,7 +687,6 @@ it("publishes a Template plugin artifact through its original request", async ()
             pluginId
           ],
         ).toBeFalsy();
-        // Verified instructions are ready before optional plugin installation.
         expect(greeting).toHaveBeenCalledOnce();
         expect(
           (await readSessionEntryReadOnlyInWorker({ agentId, sessionKey }))?.initializationPending,
@@ -644,7 +730,6 @@ it("loads pre-Template stored session bytes without pending fields and permits o
   await withOpenClawTestState({ label: "template-session-compatibility" }, async () => {
     const config: OpenClawConfig = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(config);
-    // Fixed persisted bytes, not an entry produced by the new creation path.
     const entry = parseCanonicalSqliteSessionEntry({
       entry_json:
         '{"sessionId":"existing-session","updatedAt":1780000000000,"label":"Existing conversation","delivery":{"kind":"none"}}',

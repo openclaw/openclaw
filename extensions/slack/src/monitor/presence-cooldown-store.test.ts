@@ -38,7 +38,6 @@ describe("openSlackPresenceCooldownStore", () => {
         if (!options) {
           throw new Error("expected the cooldown store options");
         }
-        // Publish a backdated row through the native owner, not an unobserved SQL update.
         const clock = vi.spyOn(Date, "now").mockReturnValue(1);
         try {
           createPluginStateSyncKeyedStoreForTests<number>("slack", options).register(
