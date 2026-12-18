@@ -132,3 +132,16 @@ it.each(["😀", "🇺🇸", "👩🏽‍💻", "e\u0301"])(
     );
   },
 );
+
+it("masks credentials before display truncation without changing the execution plan", () => {
+  const command = "PGPASSWORD=hunter2 psql -h db.internal";
+  const preview = "x".repeat(16 * 1024 - 14) + " ghp_" + "a".repeat(36);
+  const systemRunPlan = runPlan(command, preview, ["sh", "-c", command]);
+  const request = { command: "", host: "node" as const, systemRunPlan };
+  const original = structuredClone(request);
+  const display = resolveExecApprovalCommandDisplay(request);
+  expect(display.commandText).toBe("PGPASSWORD=*** psql -h db.internal");
+  expect(display.commandPreview).toContain("ghp_");
+  expect(display.commandPreview).not.toContain("ghp_aaaaaaaa");
+  expect(request).toEqual(original);
+});

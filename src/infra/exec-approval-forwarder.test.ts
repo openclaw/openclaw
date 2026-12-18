@@ -552,6 +552,10 @@ describe("exec approval forwarder", () => {
   );
 
   it.each<{ request: Partial<ExecApprovalRequest["request"]>; expectedText: string }>([
+    {
+      request: { command: "PGPASSWORD=hunter2 psql" },
+      expectedText: "Command: `PGPASSWORD=*** psql`",
+    },
     { request: { ask: "always" }, expectedText: "Reply with: /approve req-1 allow-once|deny" },
     {
       request: { command: "bash safe\u200B.sh" },
