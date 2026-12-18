@@ -654,23 +654,41 @@ it("names the missing and unexpected fields when rejecting worker tool arguments
   expect(execute).not.toHaveBeenCalled();
 });
 
-it.each(["tool count", "definition bytes"] as const)(
-  "rejects an oversized issued surface (%s)",
-  async (kind) => {
-    const tools =
-      kind === "tool count"
-        ? Array.from({ length: 257 }, (_, index) =>
-            tool(`t${index}`, undefined, { description: "", parameters: Type.Object({}) }),
-          )
-        : [
-            tool("remote", undefined, {
-              description: "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES + 1),
-            }),
-          ];
-    const { runtime } = fixture(tools);
-    await expect(runtime.getSurface(identity)).rejects.toThrow();
-  },
-);
+it("checks the worker tool count before projecting definitions", async () => {
+  const tools = Array.from({ length: 256 }, (_, index) => tool(`t${index}`));
+  const { runtime } = fixture(tools);
+  expect((await runtime.getSurface(identity)).tools).toHaveLength(256);
+  const describe = vi.fn(() => "private description");
+  Object.defineProperty(tools[0]!, "description", { get: describe });
+  const oversized = fixture([...tools, tool("extra")]);
+  await expect(oversized.runtime.getSurface(identity)).rejects.toThrow(
+    new Error("Worker tool surface is invalid (257 tools exceed the limit of 256)"),
+  );
+  expect(describe).not.toHaveBeenCalled();
+});
+
+it("identifies a rejected definition without copying its name or contents", async () => {
+  const { runtime } = fixture([
+    tool("first"),
+    tool("private-name", undefined, {
+      description: "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES + 1),
+    }),
+  ]);
+  await expect(runtime.getSurface(identity)).rejects.toThrow(
+    new Error("Worker tool surface is invalid (tool 2 of 2, definition.description)"),
+  );
+});
+
+it("distinguishes invalid catalog metadata from a rejected tool", async () => {
+  const tools = [tool()];
+  const { runtime } = fixture(tools, async () => ({
+    ...preparedTools(tools),
+    policy: { ...policy, imageSanitization: { maxBytes: 0 } },
+  }));
+  await expect(runtime.getSurface(identity)).rejects.toThrow(
+    new Error("Worker tool surface is invalid (catalog metadata)"),
+  );
+});
 
 it.each(["owner", "signal"] as const)(
   "rejects lost %s authority during preparation and later surface reads",
