@@ -48,8 +48,7 @@ already recorded as damaged before it clears the quarantine.
 
 | When                                                     | Check                                                                                                                                                                                  |
 | -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Startup with a matching, recent clean-close seal         | Reuse the sealed facts. No scan.                                                                                                                                                       |
-| Agent startup with a current schema and no reusable seal | SQLite WAL recovery, schema and ownership checks, and bounded header checks. No integrity or foreign-key scan.                                                                         |
+| Agent startup with a current schema                      | SQLite WAL recovery, schema and ownership checks, and bounded header checks. No integrity or foreign-key scan.                                                                         |
 | Startup that needs a schema or index repair              | Schema validation and repair. No integrity or quick check.                                                                                                                             |
 | Ordinary open or reopen of a current schema              | Bounded admission. Full verification is recorded as `deferred` / `pending`; nothing schedules it.                                                                                      |
 | Another live process already admitted the same file      | On Linux, macOS, and Windows, reuse that admission when PID, start time, and lease provenance (host, boot, platform, build, inode) match. Schema checks still run.                     |
@@ -67,59 +66,30 @@ The migration default does not compare untouched indexes with their tables. An
 index/table mismatch outside the migration scope needs `--full-integrity-check`.
 See [migration integrity checks](https://github.com/openclaw/openclaw/blob/main/contributing/install/updating/implementation-background.md#migration-integrity-checks).
 
-### Clean-close seals
+### Admission across restarts
 
-A clean shutdown writes a `<database>.seal` file beside each database, for example
-`openclaw.sqlite.seal`. The seal is written only after the last writer settles, a
-`TRUNCATE` checkpoint completes, and the database closes. It records the admitted
-schema and integrity facts, the time and kind of the last verification, and the
-physical file metadata. It is reconstructible metadata, not database state or a
-backup.
+Admitted facts last only for the process. A new process admits each database
+again: a current schema takes bounded admission and full verification stays owed
+until Doctor or explicit verification runs it. On close, the owner settles the
+last writer, runs a `TRUNCATE` checkpoint, and closes the database.
 
-The next start reuses a seal only when all of these match:
+Earlier releases wrote a `<database>.seal` file beside each database on clean
+close. Current releases neither write nor read it, and ignore a leftover file.
+Update rollback, state-upgrade replay, and restore still treat it as a companion
+file of the database.
 
-- The JSON parses and its checksum matches.
-- Device, inode, birthtime, byte size, modification time, and schema identity match
-  the current file.
-- WAL and rollback-journal files are absent or empty.
-- The last full verification is no more than seven days old. Clean closes and seal
-  reuse do not advance that time.
-- The schema, admission policy, and SQLite compile features match. Runtime
-  versions, SQLite version, and application version do not invalidate a seal.
+At admission, `no-proof` means the process holds no completed verification for
+the file. It is diagnostic, not evidence of corruption.
 
-The owner deletes the seal before the first write after admission. A crash, a
-killed writer, an external file change, or restoring a different file prevents
-reuse. Without a usable seal, a current schema takes bounded admission and full
-verification stays owed until Doctor or explicit verification runs it.
-
-A seal can miss silent corruption that preserves all compared metadata; the next
-full verification catches it.
-
-At admission, logs report why a seal was not reused:
-
-| Reason              | Meaning                                                                                       |
-| ------------------- | --------------------------------------------------------------------------------------------- |
-| `no-proof`          | No seal was found.                                                                            |
-| `malformed-proof`   | The seal did not parse or its checksum failed.                                                |
-| `expired-proof`     | The last full verification is older than seven days.                                          |
-| `file-mismatch`     | The file metadata changed.                                                                    |
-| `journal-present`   | A WAL or rollback journal is not empty.                                                       |
-| `feature-mismatch`  | SQLite compile features changed.                                                              |
-| `schema-mismatch`   | The schema identity changed. Canonical SQL changes can cause this at the same schema version. |
-| `policy-mismatch`   | The admission policy changed.                                                                 |
-| `identity-mismatch` | A legacy seal's combined identity differs.                                                    |
-
-An agent `active-leases` close receipt means another lease still blocks the
-seal; it names the first blocking lease's ID, process ID, and kind. A `written`
-receipt can follow once idle retained handles close.
+An agent `active-leases` close receipt means this handle closed while another
+lease still holds the path; it names the first blocking lease's ID, process ID,
+and kind. A `clean` receipt can follow once idle retained handles close.
 
 ### Version migrations keep full verification
 
 An agent database version migration checks only the schema catalog and the tables
-it declares, and keeps the file's last full-verification time; the seven-day limit
-still runs from that check. A replaced file, a non-empty journal, a quick-only or
-expired verification, a policy or feature change, a missing seal, or a same-version
-repair leaves full verification owed. Damage in a table that a migration changes
+it declares, and keeps the file's last full-verification time within the process.
+A same-version repair leaves full verification owed. Damage in a table that a migration changes
 without declaring stays unchecked until the next full verification.
 
 ### Startup on multi-agent hosts
@@ -169,7 +139,7 @@ the Gateway before you run `openclaw doctor --fix` or restore the database from 
 verified backup, then restart.
 
 Startup `database-readiness` diagnostics report `statePreflightMs` and
-`agentPreflightMs` separately, and `stateSealCount` reports shared-state seal reuse.
+`agentPreflightMs` separately.
 
 Integrity-child timeout and incomplete-exit errors include `lastObservedPhase`:
 

@@ -95,8 +95,11 @@ and starts nothing until accepted.
 
 ### Let one agent start sessions as you
 
-**Dangerous.** A worker can use tools that you have denied to the agent that starts it.
-Give this permission only to an agent you trust to act as you.
+**Dangerous.** This agent can speak as you and start workers with tools you
+denied it. Enable this only for an agent you trust to both start workers and
+message them as you. The Gateway rejects the old
+`--dangerously-allow-sessions-as-user` option; remove it and its agent ID before
+upgrading.
 
 Start the Gateway with the ID of one existing agent you trust, such as `research`.
 OpenClaw rejects agents whose creation record names another agent or a template as
@@ -104,7 +107,7 @@ the creator. Agents without a creation record, including those installed with
 Template Add, are accepted.
 
 ```sh
-openclaw gateway run --dangerously-allow-sessions-as-user research
+openclaw gateway run --dangerously-allow-worker-messages-as-user research
 ```
 
 As an administrator, start from a top-level chat you created with that agent. It
@@ -116,25 +119,28 @@ chat identified by the returned `key`:
 openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' --json
 ```
 
-Ask the agent directly to start work. On eligible requests, `sessions_create`
-starts a top-level session as you by default. The worker uses its own tools,
-model, and [new-session permission mode](/gateway/permission-modes#session-root-and-defaults).
-A top-level worker has no parent link, so `tree` [visibility](#visibility) can
-leave it out of reach. If the coordinator cannot message the worker later, put
-the brief in `message` when creating the chat.
+Omit `user`. The worker starts with its own tools, model, and
+[default permissions](/gateway/permission-modes#session-root-and-defaults). It
+sees your profile but cannot pass on your authority. History and previews can
+show the `sessions_send` marker; the transcript keeps the source chat key.
+
+Include a `message` at creation if [visibility](#visibility) prevents later
+sends. Otherwise, use `sessions_send` with the returned `sessionKey`. A
+[narrower coordinator](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session)
+limits those sends, including revisions.
+
+A top-level worker has no parent link. With a zero timeout, its answer stays in
+the worker chat; read it later with `sessions_history` if permitted, or use a
+positive timeout to wait inline. Resend an opening brief that never started
+after a restart.
 
 Stopping the coordinator cancels an opening message the worker has not accepted
 yet. After the worker accepts it, stop the worker in its own chat.
 
-If a coordinator plugin needs a parent link for follow-ups or restart recovery,
-leave the startup option off. With the option on, `asUser: false` creates a child
-session under normal delegation rules.
-
-Omit `user` when acting as the owner. A sandboxed coordinator, a turn someone else
-steered, or a request from another session cannot start a session as you. In
-those cases, omitting `asUser` creates a child under normal delegation rules, and
-`asUser: true` returns an error instead. To turn the feature off, restart the
-Gateway without the flag.
+Sandboxed, steered, and relayed requests default to child delegation. Set
+`asUser: true` to require a top-level chat or `asUser: false` for a child.
+Plugins relying on parent links should track `sessionKey` and `sessionId` before
+enabling this option. Restart without the flag to disable it.
 
 ## Listing and reading sessions
 
@@ -400,7 +406,7 @@ produces a notice asking for a new request. In history, an input that stays
 
 - **Fire-and-forget (default):** omit `timeoutSeconds` or set it to `0` to return after admission without waiting.
 - **Wait for reply:** set `timeoutSeconds` above 0 and get the response inline.
-- **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so messages that arrive during one turn are read in that turn. The message is labelled with its sender and carries no authority; the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"`. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A waiting send (`timeoutSeconds` above 0) and `mode: "followup"` start separate turns. `mode: "steer"` joins the active run when it accepts, otherwise starts a new turn. An idle recipient starts a new turn. Default self-sends start a new turn; `mode: "steer"` can steer the active self-session. A send from a session with a narrower permission mode than the recipient's starts its own turn (`targetDisposition: "queued"`) instead of joining, except sends to the sender's own child and a supervised child's report to its completion owner; see [Requests from a narrower session](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session).
+- **Message a busy session:** a `timeoutSeconds: 0` send joins the recipient's active run at its next step, so messages that arrive during one turn are read in that turn. Except for [trusted owner requests](#let-one-agent-start-sessions-as-you), the message is labelled with its sender. It carries no authority; the active run keeps its owner's permissions. The result reports `targetDisposition: "steered"`. A default send to the caller's own busy child (a subagent or a session it created) steers the child's active run whatever `timeoutSeconds` is. A waiting send (`timeoutSeconds` above 0) and `mode: "followup"` start separate turns. `mode: "steer"` joins the active run when it accepts, otherwise starts a new turn. An idle recipient starts a new turn. Default self-sends start a new turn; `mode: "steer"` can steer the active self-session. A send from a session with a narrower permission mode than the recipient's starts its own turn (`targetDisposition: "queued"`) instead of joining, except sends to the sender's own child and a supervised child's report to its completion owner; see [Requests from a narrower session](/gateway/config-tools/sessions-and-subagents#requests-from-a-narrower-session).
 - **Continue a paused child task:** send without `mode`. When the caller controls a native child paused by `sessions_yield`, the task resumes with its identity and original completion recipient. `mode: "resume"` requires this behavior. `mode: "followup"` starts a separate turn and leaves a task paused for its children intact; for a task paused with `waitFor: "message"`, the followup answers it and the task settles as done without an announcement.
 
 If admission rejects a new turn for your native child, the send returns an error.
@@ -450,7 +456,7 @@ A waited send that finishes without visible assistant text returns `status: "no_
 
 Thread-scoped chat sessions, such as keys ending in `:thread:<id>`, are not valid `sessions_send` targets. Use the parent channel session key so tool-routed messages stay out of human-facing threads. Set `tools.sessions.allowThreadTargets: true` to allow thread and topic targets.
 
-Messages and delayed replies are marked as inter-session data in the receiving prompt (`[Inter-session message ... isUser=false]`) and in transcript provenance. Treat them as tool-routed data, not end-user instructions.
+Except for [trusted owner requests](#let-one-agent-start-sessions-as-you), messages and delayed replies are marked as inter-session data in the receiving prompt (`[Inter-session message ... isUser=false]`) and in transcript provenance. Treat them as tool-routed data, not end-user instructions.
 
 Agent scripts can use the operator CLI to start a session or send a message, but
 the receiver cannot tell the message came from an agent. Use the session tool when

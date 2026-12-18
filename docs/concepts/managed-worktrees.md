@@ -318,7 +318,7 @@ If the recorded branch has commits HEAD lacks, is checked out elsewhere, or is b
 
 ### Cleanup rules
 
-- **Scratch:** `.openclaw/tmp/` entries in worktrees, project checkouts, agent workspaces, and sandbox workspaces are deleted after **24 hours** unchanged, along with `node-coverage-*` runtime temp directories. Not configurable. Only live or queued runs protect them. Expired items show `file expired (scratch cleaned after 24 h)`. Symlinks are not followed. Other paths, such as `.openclaw/<name>`, are not scratch.
+- **Scratch:** `.openclaw/tmp/` entries in worktrees, project checkouts, agent workspaces, and sandbox workspaces are deleted after **24 hours** unchanged, along with `node-coverage-*` runtime temp directories. Not configurable. Only live or queued runs protect them. Expired items show `file expired (scratch cleaned after 24 h)`. Symlinks are not followed. High Btrfs metadata reservations on the state volume defer scratch cleanup only; host I/O pressure also defers worktree removal. Other paths, such as `.openclaw/<name>`, are not scratch.
 - **Run end:** removes the worktree without force only when `git status --porcelain` is empty and `git log HEAD --not --remotes --oneline` is empty. Otherwise it records why it kept it.
 - **Idle:** Workboard and session worktrees idle for 7 days (plus up to an hour) are snapshotted and removed, even if dirty. Archived or missing owners are eligible at once. Live or queued work protects them.
 - **Count:** enforces `worktreeMaxCount` ([eviction policy](#capacity-and-eviction)).

@@ -1519,10 +1519,10 @@ Doctor migrations, then update without the flag.
 The default can miss an index/table mismatch in an untouched table. Use the full
 check when you need that coverage; it can take considerably longer on large
 databases. A successful quick check is never recorded as a full verification.
-Ordinary post-migration Doctor/update opens with no seal use bounded admission
+Ordinary post-migration Doctor/update opens use bounded admission
 when the agent schema is current and there is no corruption evidence. They retain
 that file-bound admission across same-process reopens, including an incomplete
-checkpoint, without claiming a full verification or publishing a seal. Gateway
+checkpoint, without claiming a full verification. Gateway
 startup and runtime opens run no integrity or foreign-key scan; SQLite reports
 corruption when it reads a damaged page. Explicit FULL policy retains its
 required checks. Whole-file checks required by
