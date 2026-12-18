@@ -315,11 +315,12 @@ function primaryAccountRoute(job: CronStoredJob) {
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     return null;
   }
-  return resolveCronDeliveryPlan(
+  const route = resolveCronDeliveryPlan(
     job.delivery?.mode === "none" && !cronDeliveryUsesDefaultDestination(job, "announce")
       ? { ...job, delivery: { ...job.delivery, mode: "announce" } }
       : job,
   );
+  return route.target === "owner" && route.channel === "last" ? null : route;
 }
 
 function accountOriginSession(

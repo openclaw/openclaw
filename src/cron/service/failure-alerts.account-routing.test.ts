@@ -1,11 +1,13 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
+import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { updateSessionLastRoute } from "../../config/sessions/session-accessor.js";
 import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import {
   createChannelTestPluginBase,
   createDirectOutboundTestAdapter,
@@ -304,6 +306,58 @@ it.each(["known", "unknown", "pinned"] as const)(
     });
   },
 );
+
+it("keeps an owner-selected account when pinning its existing delivery channel", async () => {
+  const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+    pluginId: "telegram",
+    artifactBasename: "api.ts",
+  });
+  setActivePluginRegistry(
+    createTestRegistry([
+      { pluginId: "telegram", plugin: telegramPlugin, source: "test" },
+      testPlugin("slack", [], ["slack"]),
+    ]),
+  );
+  await withCronGatewayState(async (fixture) => {
+    fixture.cfg.channels = {
+      telegram: {
+        defaultAccount: "alerts",
+        accounts: {
+          alerts: { botToken: "alerts-token" },
+          reports: { botToken: "reports-token" },
+        },
+      },
+      slack: { enabled: true },
+    };
+    fixture.cfg.commands = { ownerAllowFrom: ["telegram:123456789"] };
+    fixture.state.deps.resolveStoredDeliveryContext = (route) =>
+      resolveCronStoredDeliveryContext({ cfg: fixture.cfg, ...route, fallbackToMain: true });
+    await updateSessionLastRoute({
+      storePath: resolveSessionStorePathCore(fixture.cfg.session?.store, { agentId: "main" }),
+      sessionKey: resolveAgentMainSessionKey({ cfg: fixture.cfg, agentId: "main" }),
+      channel: "slack",
+      to: "C123",
+      accountId: "default",
+    });
+    const job = await fixture.cron.add(
+      makeCronJob({
+        agentId: "main",
+        delivery: { mode: "announce", target: "owner", accountId: "reports" },
+      }),
+    );
+    const resolve = (candidate: CronJob) =>
+      resolveDeliveryTarget(fixture.cfg, "main", {
+        ...candidate.delivery,
+        sessionKey: candidate.sessionKey,
+        sessionTarget: candidate.sessionTarget,
+      });
+    const expected = { ok: true, channel: "telegram", to: "123456789", accountId: "reports" };
+    expect(await resolve(job)).toMatchObject(expected);
+    await fixture.cron.update(job.id, { delivery: { channel: "telegram" } });
+    const stored = expectDefined(await readJob(fixture, job.id), "owner report");
+    expect(await resolve(stored)).toMatchObject(expected);
+  });
+});
 
 it("retargets a declared report without replacing retained alert policy", async () => {
   await withCronGatewayState(async (fixture) => {
