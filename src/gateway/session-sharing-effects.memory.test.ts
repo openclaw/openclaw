@@ -16,18 +16,11 @@ import { sessionCompanionHandlers } from "./session-companion-rpc.js";
 import type { SessionCompanionService } from "./session-companion.js";
 import { sharingPolicyClient } from "./session-sharing.test-utils.js";
 
-vi.mock("node:sqlite", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:sqlite")>()),
-  DatabaseSync: vi.fn(function () {
-    throw new Error("Memory Gateway effects opened SQLite");
-  }),
-}));
-vi.mock("node:worker_threads", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:worker_threads")>()),
-  Worker: vi.fn(function () {
-    throw new Error("Memory Gateway effects allocated a worker");
-  }),
-}));
+const memoryIO = await vi.hoisted(
+  () => import("../test-utils/memory-session-io-guard.test-support.js"),
+);
+vi.mock("node:sqlite", memoryIO.sqlite("Memory Gateway effects opened SQLite"));
+vi.mock("node:worker_threads", memoryIO.worker("Memory Gateway effects allocated a worker"));
 const projection = vi.hoisted(() => ({
   needsMembershipPreparation() {
     throw new Error("Incognito suggestions used durable membership discovery");

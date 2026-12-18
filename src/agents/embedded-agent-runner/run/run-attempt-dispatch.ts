@@ -97,7 +97,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     runtime.providerRuntimeHandle,
   );
 
-  params.assertModelInput?.(effectiveModel);
   const { resumeAfterEngineCompaction, afterRepetition } = sessionPromptState.activePrompt;
   delete sessionPromptState.activePrompt.resumeAfterEngineCompaction;
   delete sessionPromptState.activePrompt.afterRepetition;

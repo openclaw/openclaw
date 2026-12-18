@@ -43,13 +43,11 @@ import type {
   RespondFn,
   SessionMutationAuthorization,
 } from "./server-methods/types.js";
-import { defaultSessionCompanionContextReader } from "./session-companion-context.js";
 import { sessionCompanionHandlers } from "./session-companion-rpc.js";
 import {
   companionRuntimeConfig,
   observeCompanionCleanup,
   publishCompanionRuntime,
-  readCompanionSeed,
 } from "./session-companion-runtime.test-support.js";
 import { createSessionCompanion } from "./session-companion.js";
 import { resolveSessionMutationAuthorization } from "./session-sharing.js";
@@ -287,11 +285,15 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
   await publishCompanionRuntime(cfg, process.env.OPENCLAW_CONFIG_PATH);
   const settleCleanup = observeCompanionCleanup();
   runLoop.mockReset().mockImplementation(async (_refresh, { runParams }) => {
-    expect(JSON.stringify(await readCompanionSeed(runParams.sessionTarget))).toContain(
+    // The fork runs on a detached copy of the source transcript.
+    expect(JSON.stringify(runParams.sessionManager?.buildSessionContext().messages)).toContain(
       "Original private context",
     );
     const assertSourceCurrent = runParams.preparedRunAdmission?.assertSourceCurrent;
     assert(assertSourceCurrent, "Expected the real prepared source assertion");
+    // History and search tools read only this session, acting as the asking operator.
+    expect(runParams.sessionReadScopeKey).toBe(sessionKey);
+    expect(runParams.preparedRunAdmission?.readOperatorAuthority?.()).toBeDefined();
     if (pause) {
       entered.resolve();
       await resume.promise;
@@ -302,13 +304,11 @@ it("retains an unbound memory Side chat source for durable writes and refuses a 
       () => ({ label: pause ? "Unexpected write" : "After" }),
       { workerGuard: { source: assertSourceCurrent } },
     );
-    return { meta: { durationMs: 1, finalAssistantVisibleText: "Answer" } };
+    return { payloads: [{ text: "Answer" }], meta: { durationMs: 1 } };
   });
   const companion = createSessionCompanion({
     scheduler: createTestGatewayScheduler(createGatewaySchedulerClock(10).clock),
     getConfig: () => cfg,
-    contextReader: defaultSessionCompanionContextReader,
-    sessionObserver: { getCompanionSnapshotAsync: async () => ({ agentId: "main", notes: [] }) },
   });
   context.sessionCompanion = companion;
   try {
