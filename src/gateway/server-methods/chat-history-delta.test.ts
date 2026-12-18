@@ -710,6 +710,34 @@ it("enriches reply previews on refresh, then resumes the cursor", async () => {
   assert(page.deltaCursor, "Reply page must resume incremental history");
   expect(await readDelta(scope, page.deltaCursor)).toMatchObject({ messages: [] });
 });
+it("restores hidden activity when delivery arrives after a silent snapshot", async () => {
+  const { scope } = await createTranscript();
+  const run = { __openclaw: { runId: "check" } };
+  await appendMessage(scope, { ...processCall("poll"), ...run, stopReason: "toolUse" }, "call");
+  await appendMessage(scope, {
+    ...run,
+    role: "assistant",
+    content: "NO_REPLY",
+    stopReason: "stop",
+  });
+  const silent = await readTail(scope);
+  assert(silent.deltaCursor);
+  expect(silent.messages[0]).toHaveProperty("__openclaw.silentTurnActivity", true);
+  const delivery = {
+    ...textMessage("assistant", mirrorText),
+    ...run,
+    provider: "openclaw",
+    model: "delivery-mirror",
+  };
+  await appendMessage(scope, delivery, "delivered");
+  expect(await readResponse(scope, silent.deltaCursor)).toEqual({ kind: "reset" });
+  const live = projectSessionMessagePayload({ sessionKey, message: delivery });
+  expect(live.requiresHistoryReset).toBe(true);
+  const refreshed = await readTail(scope);
+  expect(refreshed.messages).toMatchObject(historyIds("call", "delivered"));
+  expect(refreshed.messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity");
+});
+
 it.each([
   ["before answer", true, false, false, true, ["source"]],
   ["after answer", false, false, false, true, ["source"]],
