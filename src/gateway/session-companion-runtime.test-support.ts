@@ -20,7 +20,8 @@ export function companionRuntimeConfig(
       defaults: {
         ...cfg.agents?.defaults,
         workspace: workspaceDir,
-        model: cfg.agents?.defaults?.model ?? `${provider}/${models[0]}`,
+        // Gateway test harnesses default to a model this fixture does not register.
+        model: `${provider}/${models[0]}`,
       },
     },
     models: {

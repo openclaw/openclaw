@@ -41,6 +41,7 @@ import {
 } from "./session-companion-runtime.test-support.js";
 import { createSessionCompanion, type SessionCompanionService } from "./session-companion.js";
 import { writeSessionStore } from "./test-helpers.js";
+import { getGatewayTestHoistedState } from "./test-helpers.runtime-state.js";
 import {
   directSessionReq,
   getGatewayConfigModule,
@@ -554,9 +555,19 @@ async function createCompanion(runModel?: () => Promise<string>) {
     resolveAgentWorkspaceDir(originalConfig, "main"),
   );
   await publishCompanionRuntime(cfg, process.env.OPENCLAW_CONFIG_PATH);
+  // The Gateway test harness stubs the side fork for /btw tests; Side chat here needs the real one.
+  const { runSessionSideFork } = await vi.importActual<
+    typeof import("../agents/session-side-fork.js")
+  >("../agents/session-side-fork.js");
+  const sideFork = getGatewayTestHoistedState().runSessionSideFork;
+  // The harness types its stub loosely; this test only feeds it Side chat requests.
+  sideFork.mockImplementation((params) =>
+    runSessionSideFork(params as Parameters<typeof runSessionSideFork>[0]),
+  );
   const settleCleanup = observeCompanionCleanup();
   cleanups.push(async () => {
     await settleCleanup();
+    sideFork.mockReset();
     runLoop.mockReset();
     await resetPreparedModelRuntimeSnapshotsForTest();
   });
