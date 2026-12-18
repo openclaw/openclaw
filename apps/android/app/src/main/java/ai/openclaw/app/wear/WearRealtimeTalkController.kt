@@ -375,6 +375,10 @@ internal class WearRealtimeTalkController(
           fail("Invalid Watch audio frame", expectedOwner = owner, expectedSessionId = currentSessionId)
           return
         }
+        if (bytes.size > OUTPUT_AUDIO_BYTE_CAPACITY) {
+          failOutputLink(owner, currentSessionId)
+          return
+        }
         val queued =
           synchronized(lifecycleStateLock) {
             if (!isCurrent(owner, currentSessionId)) return

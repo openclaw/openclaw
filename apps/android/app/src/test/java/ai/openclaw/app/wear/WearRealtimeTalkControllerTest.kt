@@ -2059,7 +2059,7 @@ class WearRealtimeTalkControllerTest {
           onForceCloseWatchChannel = { forcedChannelCloses += it.nodeId },
         )
       assertTrue(controller.start("watch-a", "session-a", "attempt-a", "de"))
-      val audio = ByteArray(1024 * 1024 + 4)
+      val audio = ByteArray(1024 * 1024 + 2)
       controller.handleGatewayEvent(
         "talk.event",
         """{"relaySessionId":"relay-1","type":"audio","audioBase64":"${Base64.encodeToString(audio, Base64.NO_WRAP)}"}""",
