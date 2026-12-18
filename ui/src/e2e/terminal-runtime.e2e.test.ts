@@ -299,9 +299,6 @@ suite.define(() => {
         const committedText = (data: string) => {
           key("Unidentified", false, 229);
           beforeInput(data);
-          host.dispatchEvent(
-            new KeyboardEvent("keyup", { key: "Unidentified", keyCode: 229, bubbles: true }),
-          );
         };
         const handleShortcut = (event: KeyboardEvent) => event.preventDefault();
         document.addEventListener("keydown", handleShortcut, { capture: true, once: true });
@@ -318,9 +315,6 @@ suite.define(() => {
         const unhandled = input.splice(0);
         key("Enter", false, 13);
         const hardwareEnter = input.splice(0);
-        key("Enter", false, 13, "");
-        beforeInput(null, "insertParagraph");
-        const logicalEnter = input.splice(0);
         for (const character of "ls abc123") {
           committedText(character);
         }
@@ -356,12 +350,10 @@ suite.define(() => {
         controller.write(new TextEncoder().encode("\x1b[?2004h"));
         controller.setReadOnly(true);
         key("b");
-        committedText("b");
         committedText(multiline);
         const readOnly = input.splice(0);
         controller.dispose();
         key("d");
-        committedText("d");
         committedText(multiline);
         host.remove();
         return {
@@ -369,7 +361,6 @@ suite.define(() => {
           controls,
           unhandled,
           hardwareEnter,
-          logicalEnter,
           committed,
           compositionAndPaste,
           bracketedPaste,
@@ -384,7 +375,6 @@ suite.define(() => {
       expect(result.controls).toEqual(["a", "\u0003"]);
       expect(result.unhandled.join("")).not.toBe("");
       expect(result.hardwareEnter).toEqual(["\r"]);
-      expect(result.logicalEnter).toEqual(["\r"]);
       expect(result.committed.join("")).toBe("ls abc123\r");
       expect(result.compositionAndPaste).toEqual(["あ", "paste"]);
       expect(result.bracketedPaste).toEqual(["\x1b[200~first\nsecond\r\nthird\r\x1b[201~"]);

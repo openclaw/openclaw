@@ -1,5 +1,5 @@
 diff --git a/dist/ghostty-web.js b/dist/ghostty-web.js
-index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b811a3e1c 100644
+index a4ca427b95288e70c782ce303013cd644893dcec..9253ac861bbf35af51ecdd8b6b1e7ef644be945a 100644
 --- a/dist/ghostty-web.js
 +++ b/dist/ghostty-web.js
 @@ -1,4 +1,4 @@
@@ -8,28 +8,6 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
  const d = 80;
  var e = /* @__PURE__ */ ((Q) => (Q[Q.BOLD = 1] = "BOLD", Q[Q.ITALIC = 2] = "ITALIC", Q[Q.UNDERLINE = 4] = "UNDERLINE", Q[Q.STRIKETHROUGH = 8] = "STRIKETHROUGH", Q[Q.INVERSE = 16] = "INVERSE", Q[Q.INVISIBLE = 32] = "INVISIBLE", Q[Q.BLINK = 64] = "BLINK", Q[Q.FAINT = 128] = "FAINT", Q))(e || {});
  class q {
-@@ -6,10 +6,10 @@ class q {
-     this.exports = A.exports, this.memory = this.exports.memory;
-   }
-   createKeyEncoder() {
--    return new V(this.exports);
-+    return new W(this.exports);
-   }
-   createTerminal(A = 80, B = 24, g) {
--    return new W(this.exports, this.memory, A, B, g);
-+    return new Z(this.exports, this.memory, A, B, g);
-   }
-   static async load(A) {
-     if (A)
-@@ -67,7 +67,7 @@ class q {
-     return new q(E);
-   }
- }
--class V {
-+class W {
-   constructor(A) {
-     this.encoder = 0, this.exports = A;
-     const B = this.exports.ghostty_wasm_alloc_opaque(), g = this.exports.ghostty_key_encoder_new(0, B);
 @@ -81,7 +81,7 @@ class V {
      new DataView(this.exports.memory.buffer).setUint8(g, typeof B == "boolean" ? B ? 1 : 0 : B), this.exports.ghostty_key_encoder_setopt(this.encoder, A, g), this.exports.ghostty_wasm_free_u8(g);
    }
@@ -56,46 +34,34 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
    }
    /** Mark render state as clean after rendering */
    clearDirty() {
-@@ -454,7 +454,7 @@ const z = class K {
+@@ -548,7 +548,7 @@ class m {
+     } else
+       C = this.bufferType === "normal" ? A - g : A, E = B.getLine(C), I = B.isRowWrapped(C);
+     if (E)
+-      return new j(E, I, B.cols);
++      return new u(E, I, B.cols);
    }
- };
- z.CELL_SIZE = 16;
--let W = z;
-+let Z = z;
- class J {
-   constructor() {
-     this.listeners = [], this.event = (A) => (this.listeners.push(A), {
-@@ -472,7 +472,7 @@ class J {
-     this.listeners = [];
+   getNullCell() {
+     return this.nullCell;
+@@ -557,7 +557,7 @@ class m {
+     return this.terminal.wasmTerm;
    }
  }
--class Z {
+-class j {
 +class u {
-   constructor(A) {
-     this.bufferChangeEmitter = new J(), this.terminal = A;
+   constructor(A, B, g) {
+     this.cells = A, this._isWrapped = B, this._length = g;
    }
-@@ -671,7 +671,10 @@ class l {
+@@ -671,7 +671,7 @@ class l {
      return (this.cell.flags & e.FAINT) !== 0;
    }
  }
 -const u = {
-+function V(Q, A) {
-+  return A ? "\x1B[200~" + Q + "\x1B[201~" : Q;
-+}
-+const P = {
++const j = {
    // Letters
    KeyA: o.A,
    KeyB: o.B,
-@@ -792,7 +795,7 @@ const u = {
-   F23: o.F23,
-   F24: o.F24
- };
--class P {
-+class v {
-   /**
-    * Create a new InputHandler
-    * @param ghostty - Ghostty instance (for creating KeyEncoder)
-@@ -804,7 +807,7 @@ class P {
+@@ -804,7 +804,7 @@ class P {
     * @param getMode - Optional callback to query terminal mode state (for application cursor mode)
     */
    constructor(A, B, g, E, C, I, D) {
@@ -104,7 +70,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
    }
    /**
     * Set custom key event handler (for runtime updates)
-@@ -816,7 +819,7 @@ class P {
+@@ -816,7 +816,7 @@ class P {
     * Attach keyboard event listeners to container
     */
    attach() {
@@ -113,30 +79,30 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
    }
    /**
     * Map KeyboardEvent.code to USB HID Key enum value
-@@ -824,7 +827,7 @@ class P {
+@@ -824,7 +824,7 @@ class P {
     * @returns Key enum value or null if unmapped
     */
    mapKeyCode(A) {
 -    return u[A] ?? null;
-+    return P[A] ?? null;
++    return j[A] ?? null;
    }
    /**
     * Extract modifier flags from KeyboardEvent
-@@ -848,8 +851,12 @@ class P {
+@@ -848,8 +848,12 @@ class P {
     * @param event - KeyboardEvent
     */
    handleKeyDown(A) {
 -    if (this.isDisposed || this.isComposing || A.isComposing || A.keyCode === 229)
 +    if (this.isDisposed || (this.pendingTextInput = !1, this.isComposing || A.isComposing))
-+      return;
+       return;
 +    if (A.keyCode === 229) {
 +      this.customKeyEventHandler && this.customKeyEventHandler(A) && A.preventDefault(), this.pendingTextInput = !A.defaultPrevented;
-       return;
++      return;
 +    }
      if (this.onKeyCallback && this.onKeyCallback({ key: A.key, domEvent: A }), this.customKeyEventHandler && this.customKeyEventHandler(A)) {
        A.preventDefault();
        return;
-@@ -860,7 +867,7 @@ class P {
+@@ -860,7 +864,7 @@ class P {
        A.preventDefault(), this.onDataCallback(A.key);
        return;
      }
@@ -145,7 +111,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
      if (B === null)
        return;
      const g = this.extractModifiers(A);
-@@ -943,7 +950,7 @@ class P {
+@@ -943,7 +947,7 @@ class P {
      try {
        if (this.getModeCallback) {
          const w = this.getModeCallback(1);
@@ -154,7 +120,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
        }
        const C = A.key.length === 1 && A.key.charCodeAt(0) < 128 ? A.key.toLowerCase() : void 0, I = this.encoder.encode({
          action: E,
-@@ -956,6 +963,15 @@ class P {
+@@ -956,6 +960,15 @@ class P {
        console.warn("Failed to encode key:", A.code, C);
      }
    }
@@ -164,13 +130,13 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
 +      return;
 +    const B = this.pendingTextInput;
 +    this.pendingTextInput = !1, !A.defaultPrevented && (A.preventDefault(), B && !this.isComposing && !A.isComposing && A.inputType === "insertText" && A.data && this.onDataCallback(
-+      V(A.data, /[\r\n]/.test(A.data) && (((g = this.getModeCallback) == null ? void 0 : g.call(this, 2004)) ?? !1))
++      /[\r\n]/.test(A.data) && ((g = this.getModeCallback) != null && g.call(this, 2004)) ? "\x1B[200~" + A.data + "\x1B[201~" : A.data
 +    ));
 +  }
    /**
     * Handle paste event from clipboard
     * @param event - ClipboardEvent
-@@ -980,7 +996,7 @@ class P {
+@@ -980,7 +993,7 @@ class P {
     * Handle compositionstart event
     */
    handleCompositionStart(A) {
@@ -179,7 +145,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
    }
    /**
     * Handle compositionupdate event
-@@ -1006,7 +1022,7 @@ class P {
+@@ -1006,7 +1019,7 @@ class P {
     * Dispose the InputHandler and remove event listeners
     */
    dispose() {
@@ -188,25 +154,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
    }
    /**
     * Check if handler is disposed
-@@ -1015,7 +1031,7 @@ class P {
-     return !this.isDisposed;
-   }
- }
--class v {
-+class X {
-   // Terminal instance for buffer access
-   constructor(A) {
-     this.terminal = A, this.providers = [], this.linkCache = /* @__PURE__ */ new Map(), this.scannedRows = /* @__PURE__ */ new Set();
-@@ -1130,7 +1146,7 @@ class v {
-     this.providers = [];
-   }
- }
--class X {
-+class _ {
-   constructor(A) {
-     this.terminal = A;
-   }
-@@ -1188,8 +1204,8 @@ class X {
+@@ -1188,8 +1201,8 @@ class X {
          const N = E.getLine(s);
          if (!N || N.length === 0)
            break;
@@ -217,7 +165,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
            break;
          C = s, I = 0;
          for (let M = N.length - 1; M >= 0; M--) {
-@@ -1218,24 +1234,24 @@ class X {
+@@ -1218,24 +1231,24 @@ class X {
          let s = D + 1;
          const N = E.length;
          for (; s < N; ) {
@@ -250,7 +198,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
              s++;
            else
              break;
-@@ -1250,7 +1266,7 @@ class X {
+@@ -1250,7 +1263,7 @@ class X {
    dispose() {
    }
  }
@@ -259,7 +207,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
    constructor(A) {
      this.terminal = A;
    }
-@@ -1303,9 +1319,9 @@ const n = class r {
+@@ -1303,9 +1316,9 @@ const n = class r {
    dispose() {
    }
  };
@@ -268,20 +216,11 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
 -let _ = n;
 +H.URL_REGEX = /(?:https?:\/\/|mailto:|ftp:\/\/|ssh:\/\/|git:\/\/|tel:|magnet:|gemini:\/\/|gopher:\/\/|news:)[\w\-.~:\/?#@!$&*+,;=%]+/gi;
 +H.TRAILING_PUNCTUATION = /[.,;!?)\]]+$/;
-+let $ = H;
++let _ = H;
  const f = {
    foreground: "#d4d4d4",
    background: "#1e1e1e",
-@@ -1332,7 +1348,7 @@ const f = {
-   brightCyan: "#29b8db",
-   brightWhite: "#ffffff"
- };
--class $ {
-+class AA {
-   constructor(A, B = {}) {
-     this.cursorVisible = !0, this.lastCursorPosition = { x: 0, y: 0 }, this.lastViewportY = 0, this.currentBuffer = null, this.currentSelectionCoords = null, this.hoveredHyperlinkId = 0, this.previousHoveredHyperlinkId = 0, this.hoveredLinkRange = null, this.previousHoveredLinkRange = null, this.canvas = A;
-     const g = A.getContext("2d", { alpha: !0 });
-@@ -1410,21 +1426,21 @@ class $ {
+@@ -1410,21 +1423,21 @@ class $ {
          t && this.renderLine(t, this.lastCursorPosition.y, D.cols);
        }
      }
@@ -307,7 +246,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
      if (a) {
        for (let t = 0; t < D.rows; t++) {
          let c = null;
-@@ -1448,7 +1464,7 @@ class $ {
+@@ -1448,7 +1461,7 @@ class $ {
        }
        this.previousHoveredHyperlinkId = this.hoveredHyperlinkId;
      }
@@ -316,7 +255,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
        if (this.previousHoveredLinkRange)
          for (let t = this.previousHoveredLinkRange.startY; t <= this.previousHoveredLinkRange.endY; t++)
            M.add(t);
-@@ -1459,7 +1475,7 @@ class $ {
+@@ -1459,7 +1472,7 @@ class $ {
      }
      const G = /* @__PURE__ */ new Set();
      for (let t = 0; t < D.rows; t++)
@@ -325,7 +264,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
      for (let t = 0; t < D.rows; t++) {
        if (!G.has(t))
          continue;
-@@ -1520,7 +1536,7 @@ class $ {
+@@ -1520,7 +1533,7 @@ class $ {
     * Selection foreground color is applied here to match the selection background.
     */
    renderCellText(A, B, g) {
@@ -334,7 +273,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
      const E = B * this.metrics.width, C = g * this.metrics.height, I = this.metrics.width * A.width;
      if (A.flags & e.INVISIBLE)
        return;
-@@ -1529,13 +1545,13 @@ class $ {
+@@ -1529,13 +1542,13 @@ class $ {
      if (A.flags & e.ITALIC && (i += "italic "), A.flags & e.BOLD && (i += "bold "), this.ctx.font = `${i}${this.fontSize}px ${this.fontFamily}`, D)
        this.ctx.fillStyle = this.theme.selectionForeground;
      else {
@@ -351,7 +290,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
        const M = C + this.metrics.baseline + 2;
        this.ctx.strokeStyle = this.ctx.fillStyle, this.ctx.lineWidth = 1, this.ctx.beginPath(), this.ctx.moveTo(E, M), this.ctx.lineTo(E + I, M), this.ctx.stroke();
      }
-@@ -1550,8 +1566,8 @@ class $ {
+@@ -1550,8 +1563,8 @@ class $ {
      if (this.hoveredLinkRange) {
        const M = this.hoveredLinkRange;
        if (g === M.startY && B >= M.startX && (g < M.endY || B <= M.endX) || g > M.startY && g < M.endY || g === M.endY && B <= M.endX && (g > M.startY || B >= M.startX)) {
@@ -362,7 +301,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
        }
      }
    }
-@@ -1652,10 +1668,10 @@ class $ {
+@@ -1652,10 +1665,10 @@ class $ {
      const C = this.ctx, I = this.canvas.height / this.devicePixelRatio, D = this.canvas.width / this.devicePixelRatio, i = 8, w = D - i - 4, s = 4, N = I - s * 2;
      if (C.fillStyle = this.theme.background, C.fillRect(w - 2, 0, i + 6, I), E <= 0 || B === 0)
        return;
@@ -375,7 +314,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
    }
    getMetrics() {
      return { ...this.metrics };
-@@ -1724,7 +1740,7 @@ class $ {
+@@ -1724,7 +1737,7 @@ class $ {
  const L = class Y {
    // ms between scroll steps
    constructor(A, B, g, E) {
@@ -384,7 +323,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
    }
    // pixels from edge to trigger scroll
    /**
-@@ -1774,25 +1790,25 @@ const L = class Y {
+@@ -1774,25 +1787,25 @@ const L = class Y {
          continue;
        let w = -1;
        const s = D === B ? A : 0, N = D === E ? g : i.length - 1;
@@ -418,7 +357,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
  `);
      }
      return I;
-@@ -1900,7 +1916,7 @@ const L = class Y {
+@@ -1900,7 +1913,7 @@ const L = class Y {
     * Cleanup resources
     */
    dispose() {
@@ -427,7 +366,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
    }
    // ==========================================================================
    // Private Methods
-@@ -1940,9 +1956,9 @@ const L = class Y {
+@@ -1940,9 +1953,9 @@ const L = class Y {
            this.selectionEnd = { col: i.col, absoluteRow: w }, this.requestRender();
          }
        }
@@ -439,7 +378,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
        if (this.isSelecting) {
          this.isSelecting = !1, this.stopAutoScroll();
          const g = this.getSelection();
-@@ -2070,21 +2086,23 @@ const L = class Y {
+@@ -2070,21 +2083,23 @@ const L = class Y {
     * Copy text to clipboard
     */
    async copyToClipboard(A) {
@@ -473,18 +412,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
    }
    /**
     * Request a render update (triggers selection overlay redraw)
-@@ -2095,8 +2113,8 @@ const L = class Y {
- L.AUTO_SCROLL_EDGE_SIZE = 30;
- L.AUTO_SCROLL_SPEED = 3;
- L.AUTO_SCROLL_INTERVAL = 50;
--let AA = L;
--class IA {
-+let QA = L;
-+class DA {
-   // 200ms fade animation
-   constructor(A = {}) {
-     this.unicode = {
-@@ -2152,8 +2170,8 @@ class IA {
+@@ -2152,8 +2167,8 @@ class IA {
          }
        else
          w = i + D;
@@ -495,7 +423,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
      }, this.handleWheel = (g) => {
        var C, I, D;
        if (g.preventDefault(), g.stopPropagation(), this.customWheelEventHandler && this.customWheelEventHandler(g))
-@@ -2180,20 +2198,20 @@ class IA {
+@@ -2180,15 +2195,15 @@ class IA {
        const E = this.wasmTerm.getScrollbackLength();
        if (E === 0)
          return;
@@ -515,13 +443,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
          }
        }
      }, this.handleMouseUp = () => {
-       this.isDraggingScrollbar && (this.isDraggingScrollbar = !1, this.scrollbarDragStart = null, this.canvas && (this.canvas.style.userSelect = "", this.canvas.style.webkitUserSelect = ""), this.scrollbarVisible && this.getScrollbackLength() > 0 && this.showScrollbar());
--    }, this.ghostty = A.ghostty ?? CA();
-+    }, this.ghostty = A.ghostty ?? IA();
-     const B = {
-       cols: A.cols ?? 80,
-       rows: A.rows ?? 24,
-@@ -2206,6 +2224,7 @@ class IA {
+@@ -2206,6 +2221,7 @@ class IA {
        allowTransparency: A.allowTransparency ?? !1,
        convertEol: A.convertEol ?? !1,
        disableStdin: A.disableStdin ?? !1,
@@ -529,16 +451,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
        smoothScrollDuration: A.smoothScrollDuration ?? 100
        // Default: 100ms smooth scroll
      };
-@@ -2214,7 +2233,7 @@ class IA {
-         const I = g[E];
-         return g[E] = C, this.isOpen && this.handleOptionChange(E, C, I), !0;
-       }
--    }), this.cols = this.options.cols, this.rows = this.options.rows, this.buffer = new Z(this);
-+    }), this.cols = this.options.cols, this.rows = this.options.rows, this.buffer = new u(this);
-   }
-   // ==========================================================================
-   // Option Change Handling (for mutable options)
-@@ -2327,7 +2346,7 @@ class IA {
+@@ -2327,7 +2343,7 @@ class IA {
        throw new Error("Terminal has been disposed");
      this.element = A, this.isOpen = !0;
      try {
@@ -547,50 +460,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
        const B = this.buildWasmConfig();
        this.wasmTerm = this.ghostty.createTerminal(this.cols, this.rows, B), this.canvas = document.createElement("canvas"), this.canvas.style.display = "block", A.appendChild(this.canvas), this.textarea = document.createElement("textarea"), this.textarea.setAttribute("autocorrect", "off"), this.textarea.setAttribute("autocapitalize", "off"), this.textarea.setAttribute("spellcheck", "false"), this.textarea.setAttribute("tabindex", "0"), this.textarea.setAttribute("aria-label", "Terminal input"), this.textarea.style.position = "absolute", this.textarea.style.left = "0", this.textarea.style.top = "0", this.textarea.style.width = "1px", this.textarea.style.height = "1px", this.textarea.style.padding = "0", this.textarea.style.border = "none", this.textarea.style.margin = "0", this.textarea.style.opacity = "0", this.textarea.style.clipPath = "inset(50%)", this.textarea.style.overflow = "hidden", this.textarea.style.whiteSpace = "nowrap", this.textarea.style.resize = "none", A.appendChild(this.textarea);
        const g = this.textarea;
-@@ -2335,13 +2354,13 @@ class IA {
-         E.preventDefault(), g.focus();
-       }), this.canvas.addEventListener("touchend", (E) => {
-         E.preventDefault(), g.focus();
--      }), this.renderer = new $(this.canvas, {
-+      }), this.renderer = new AA(this.canvas, {
-         fontSize: this.options.fontSize,
-         fontFamily: this.options.fontFamily,
-         cursorStyle: this.options.cursorStyle,
-         cursorBlink: this.options.cursorBlink,
-         theme: this.options.theme
--      }), this.renderer.resize(this.cols, this.rows), this.inputHandler = new P(
-+      }), this.renderer.resize(this.cols, this.rows), this.inputHandler = new v(
-         this.ghostty,
-         A,
-         (E) => {
-@@ -2358,7 +2377,7 @@ class IA {
-           var C;
-           return ((C = this.wasmTerm) == null ? void 0 : C.getMode(E, !1)) ?? !1;
-         }
--      ), this.selectionManager = new AA(
-+      ), this.selectionManager = new QA(
-         this,
-         this.renderer,
-         this.wasmTerm,
-@@ -2370,7 +2389,7 @@ class IA {
-         E.preventDefault(), E.stopPropagation();
-         const C = (I = E.clipboardData) == null ? void 0 : I.getData("text");
-         C && this.paste(C);
--      }), this.linkDetector = new v(this), this.linkDetector.registerProvider(new X(this)), this.linkDetector.registerProvider(new _(this)), A.addEventListener("mousedown", this.handleMouseDown, { capture: !0 }), A.addEventListener("mousemove", this.handleMouseMove), A.addEventListener("mouseleave", this.handleMouseLeave), A.addEventListener("click", this.handleClick), document.addEventListener("mouseup", this.handleMouseUp), A.addEventListener("wheel", this.handleWheel, { passive: !1, capture: !0 }), this.renderer.render(this.wasmTerm, !0, this.viewportY, this, this.scrollbarOpacity), this.startRenderLoop(), this.focus();
-+      }), this.linkDetector = new X(this), this.linkDetector.registerProvider(new _(this)), this.linkDetector.registerProvider(new $(this)), A.addEventListener("mousedown", this.handleMouseDown, { capture: !0 }), A.addEventListener("mousemove", this.handleMouseMove), A.addEventListener("mouseleave", this.handleMouseLeave), A.addEventListener("click", this.handleClick), document.addEventListener("mouseup", this.handleMouseUp), A.addEventListener("wheel", this.handleWheel, { passive: !1, capture: !0 }), this.renderer.render(this.wasmTerm, !0, this.viewportY, this, this.scrollbarOpacity), this.startRenderLoop(), this.focus();
-     } catch (B) {
-       throw this.isOpen = !1, this.cleanupComponents(), new Error(`Failed to open terminal: ${B}`);
-     }
-@@ -2405,7 +2424,7 @@ class IA {
-    * Paste text into terminal (triggers bracketed paste if supported)
-    */
-   paste(A) {
--    this.assertOpen(), !this.options.disableStdin && (this.wasmTerm.hasBracketedPaste() ? this.dataEmitter.fire("\x1B[200~" + A + "\x1B[201~") : this.dataEmitter.fire(A));
-+    this.assertOpen(), !this.options.disableStdin && this.dataEmitter.fire(V(A, this.wasmTerm.hasBracketedPaste()));
-   }
-   /**
-    * Input data into terminal (as if typed by user)
-@@ -2685,9 +2704,9 @@ class IA {
+@@ -2685,9 +2701,9 @@ class IA {
      let I = 0, D = null;
      const i = this.getViewportY(), w = Math.max(0, Math.floor(i));
      if (w > 0) {
@@ -602,7 +472,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
          D = this.wasmTerm.getScrollbackLine(G);
        } else {
          const G = C - w;
-@@ -2699,32 +2718,32 @@ class IA {
+@@ -2699,32 +2715,32 @@ class IA {
      const s = this.renderer.hoveredHyperlinkId || 0;
      I !== s && this.renderer.setHoveredHyperlinkId(I);
      const N = this.wasmTerm.getScrollbackLength();
@@ -648,7 +518,7 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
      });
    }
    /**
-@@ -2736,7 +2755,7 @@ class IA {
+@@ -2736,7 +2752,7 @@ class IA {
      const B = this.wasmTerm.getScrollbackLength();
      if (B === 0)
        return;
@@ -657,81 +527,26 @@ index a4ca427b95288e70c782ce303013cd644893dcec..11041a9b182d8010d966b76fe729d09b
      this.scrollToLine(Math.max(0, Math.min(B, a)));
    }
    /**
-@@ -2834,8 +2853,8 @@ class IA {
-     return this.assertOpen(), this.wasmTerm.hasMouseTracking();
-   }
- }
--const QA = 2, BA = 1, gA = 15, EA = 100;
--class DA {
-+const BA = 2, gA = 1, EA = 15, CA = 100;
-+class oA {
-   constructor() {
-     this._isResizing = !1;
-   }
-@@ -2902,8 +2921,8 @@ class DA {
+@@ -2902,8 +2918,8 @@ class DA {
      const C = window.getComputedStyle(E), I = Number.parseInt(C.getPropertyValue("padding-top")) || 0, D = Number.parseInt(C.getPropertyValue("padding-bottom")) || 0, i = Number.parseInt(C.getPropertyValue("padding-left")) || 0, w = Number.parseInt(C.getPropertyValue("padding-right")) || 0, s = E.clientWidth, N = E.clientHeight;
      if (s === 0 || N === 0)
        return;
 -    const k = s - i - w - gA, M = N - I - D, a = Math.max(QA, Math.floor(k / g.width)), h = Math.max(BA, Math.floor(M / g.height));
 -    return { cols: a, rows: h };
-+    const h = s - i - w - EA, M = N - I - D, a = Math.max(BA, Math.floor(h / g.width)), k = Math.max(gA, Math.floor(M / g.height));
++    const h = s - i - w - gA, M = N - I - D, a = Math.max(QA, Math.floor(h / g.width)), k = Math.max(BA, Math.floor(M / g.height));
 +    return { cols: a, rows: k };
    }
    /**
     * Observe the terminal's container for resize events
-@@ -2919,15 +2938,15 @@ class DA {
-     (A = this._terminal) != null && A.element && (this._resizeObserver || (this._resizeObserver = new ResizeObserver((B) => {
-       this._isResizing || !B[0] || (this._resizeDebounceTimer && clearTimeout(this._resizeDebounceTimer), this._resizeDebounceTimer = setTimeout(() => {
-         this.fit();
--      }, EA));
-+      }, CA));
-     }), this._resizeObserver.observe(this._terminal.element)));
-   }
- }
- let R = null;
--async function oA() {
-+async function iA() {
-   R || (R = await q.load());
- }
--function CA() {
-+function IA() {
-   if (!R)
-     throw new Error(
-       `ghostty-web not initialized. Call init() before creating Terminal instances.
-@@ -2944,20 +2963,20 @@ For tests, pass a Ghostty instance directly:
-   return R;
- }
- export {
--  $ as CanvasRenderer,
-+  AA as CanvasRenderer,
-   e as CellFlags,
-   J as EventEmitter,
--  DA as FitAddon,
-+  oA as FitAddon,
-   q as Ghostty,
--  W as GhosttyTerminal,
--  P as InputHandler,
--  V as KeyEncoder,
+@@ -2952,7 +2968,7 @@ export {
+   W as GhosttyTerminal,
+   P as InputHandler,
+   V as KeyEncoder,
 -  H as KeyEncoderOption,
--  v as LinkDetector,
--  X as OSC8LinkProvider,
--  AA as SelectionManager,
--  IA as Terminal,
--  _ as UrlRegexProvider,
--  CA as getGhostty,
--  oA as init
-+  Z as GhosttyTerminal,
-+  v as InputHandler,
-+  W as KeyEncoder,
 +  O as KeyEncoderOption,
-+  X as LinkDetector,
-+  _ as OSC8LinkProvider,
-+  QA as SelectionManager,
-+  DA as Terminal,
-+  $ as UrlRegexProvider,
-+  IA as getGhostty,
-+  iA as init
- };
+   v as LinkDetector,
+   X as OSC8LinkProvider,
+   AA as SelectionManager,
 diff --git a/dist/index.d.ts b/dist/index.d.ts
 index 9a381e807fd75ed7ea1c98003974b37ced9bb828..14387301e5c2321e2c452b1d47e8a061402528c5 100644
 --- a/dist/index.d.ts
