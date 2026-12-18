@@ -163,6 +163,7 @@ it("preserves an explicit zero timeout in the saved payload", async () => {
 });
 
 function patchOf(call: Record<string, unknown>) {
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- verify omitted fields on the wire
   return requireRecord(JSON.parse(JSON.stringify(call.patch)), "cron.update patch");
 }
 
