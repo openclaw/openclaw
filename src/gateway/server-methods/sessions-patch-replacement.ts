@@ -26,7 +26,6 @@ import type {
 } from "./sessions-patch-types.js";
 import type { SessionMutationAuthorization } from "./types.js";
 
-/** Select the canonical replacement and report no-op status selections without touching activity. */
 export function prepareSessionPatchReplacement(params: {
   existingEntry: SessionEntry | undefined;
   projectedEntry: SessionEntry;
@@ -74,7 +73,6 @@ export function prepareSessionPatchReplacement(params: {
       accessChanged:
         params.primaryKey !== params.canonicalKey ||
         previousSessionKeys.length > 0 ||
-        // Revisionless mutations retain conservative access invalidation.
         !params.existingEntry?.lifecycleRevision?.trim() ||
         hasSessionReadAccessChanged(params.existingEntry, params.projectedEntry),
       entry: params.labelOwners.replaceEntry(
@@ -119,6 +117,7 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
     "spawnedBy",
     "parentSessionKey",
     "sidebarRoot",
+    "$sidebarParentKey",
     "archivedAt",
     ...fields,
   ];
@@ -135,7 +134,6 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
   return {
     fields,
     guardFields,
-    // A stale conditional acknowledgment returns its read snapshot without committing.
     snapshotFields: targets.some(
       (target) =>
         target.fullPatch.unread === false && target.fullPatch.expectedMarkedUnreadAt !== undefined,
@@ -145,7 +143,6 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
   };
 }
 
-/** Field-only preparation reads committed metadata; replacement preparation retains its writer. */
 export function createSessionPatchGroupWriter(params: {
   store: Omit<
     Parameters<typeof applySessionEntryCanonicalReplacements<GroupAdmissionResult>>[0],
@@ -195,8 +192,6 @@ export function createSessionPatchGroupWriter(params: {
           receipt.outcome.archiveUndoToken = receipt.token;
         }
         if (entry && replacement.archiveUndo?.kind === "undo") {
-          // The writer alone knows whether this occurrence cleared a shared pin.
-          // Read back its actual postimage, never the client's projected result.
           replacement.entry.pinnedAt = entry.pinnedAt;
         }
         if (entry && store.fieldPatch) {
@@ -212,7 +207,6 @@ export function createSessionPatchGroupWriter(params: {
       ...store,
       onCommittedEntries,
       update: (entries) => {
-        // Archive removal belongs to maintenance; only restore prepares a checkout here.
         const needsExternalPreparation =
           typeof patch.agentRuntime === "string" ||
           typeof patch.model === "string" ||
@@ -222,7 +216,6 @@ export function createSessionPatchGroupWriter(params: {
         if (needsExternalPreparation) {
           return { result: { kind: "detached", snapshot: entries } };
         }
-        // Complete replacements keep admission; field patches validate and merge at commit.
         params.timing?.mark("projection");
         return params.project(entries, "admitted", catalog).then((operation) => {
           projected = operation;
@@ -243,8 +236,6 @@ export function createSessionPatchGroupWriter(params: {
           ...store,
           onCommittedEntries,
           update: (entries) => {
-            // External preparation owns detached rows, not permission to
-            // overwrite a changed target, alias, or requested-label owner.
             assertLifecycleTargetSnapshotUnchanged(admitted.snapshot, entries, "session patch");
             return operation;
           },

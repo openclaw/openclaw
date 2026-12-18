@@ -1,19 +1,34 @@
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 
-/** Presentation-only marker set by the boundary that refuses an expected action. */
-export const EXPECTED_CHAT_REFUSAL = Symbol("expected-chat-refusal");
-
 export type ChatErrorState = ReturnType<typeof createChatErrorState>;
 
+type ErrorSlot = { message: string | null; detail?: unknown; dashboardDefault?: string };
+
 export function createChatErrorState() {
-  let lastError: { message: string | null; detail?: unknown } = { message: null };
-  let chatError: { message: string | null; detail?: unknown } = { message: null };
+  let lastError: ErrorSlot = { message: null };
+  let chatError: ErrorSlot = { message: null };
   let render: (() => void) | undefined;
   const publish = () => {
     render?.();
   };
+  const pausedError = () => (lastError.dashboardDefault ? lastError.message : null);
+  const clearError = (matches: (error: ErrorSlot) => boolean) => {
+    let cleared = false;
+    if (matches(lastError)) {
+      lastError = { message: null };
+      cleared = true;
+    }
+    if (matches(chatError)) {
+      chatError = { message: null };
+      cleared = true;
+    }
+    if (cleared) {
+      publish();
+    }
+  };
   return {
     readErrors: () => ({
+      pausedError: pausedError(),
       lastError: lastError.message,
       lastErrorDetail: lastError.detail,
       chatError: chatError.message,
@@ -41,31 +56,28 @@ export function createChatErrorState() {
       chatError = { message };
       publish();
     },
-    setRecoverableChatError(message: string, detail?: unknown): () => void {
+    get pausedError() {
+      return pausedError();
+    },
+    clearDashboardDefaultError(key: string) {
+      clearError((error) => error.dashboardDefault === key);
+    },
+    setRecoverableChatError(
+      message: string,
+      detail?: unknown,
+      dashboardDefault?: string,
+    ): () => void {
       const error = {
         message,
+        dashboardDefault,
         detail:
           detail instanceof GatewayRequestError && detail.gatewayCode === "FORBIDDEN"
-            ? EXPECTED_CHAT_REFUSAL
+            ? undefined
             : detail,
       };
       lastError = chatError = error;
       publish();
-      return () => {
-        // Every assignment retires ownership, including another writer's identical message.
-        let cleared = false;
-        if (lastError === error) {
-          lastError = { message: null };
-          cleared = true;
-        }
-        if (chatError === error) {
-          chatError = { message: null };
-          cleared = true;
-        }
-        if (cleared) {
-          publish();
-        }
-      };
+      return () => clearError((value) => value === error);
     },
   };
 }

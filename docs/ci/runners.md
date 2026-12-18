@@ -79,7 +79,7 @@ Use the 32-class only for a named command with measured memory need, a verified
 smaller-runner OOM, or a controlled comparison showing lower total billed cost.
 Record the evidence before allocation. The explicit full-suite Testbox PR gate
 retains this exception; ordinary remote commands and changed gates use 16-class.
-See [remote proof](/reference/test/remote-proof#testbox-runner-sizing) for selection.
+See [remote proof](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/remote-proof.md#testbox-runner-sizing) for selection.
 A failed test, queue delay, or generic timeout does not justify promotion.
 
 General proof defaults to 60 minutes including hydration. The existing
@@ -416,15 +416,21 @@ reuse, dispatch, and execution-plan jobs, always use `ubuntu-24.04`. Reusable
 live/E2E source admission and candidate evidence binding use the same label.
 Full Release Validation honors `OPENCLAW_RELEASE_RUNNER_GROUP`; the reusable
 workflow honors its `runner_group` input. Release Decision, Diagnostic Drain,
-and the nightly watcher keep their 720-minute budgets. The current reusable
-release watcher uses `blacksmith-2vcpu-ubuntu-2404` independently of backend and
-runner-group settings; it retains the `runner_label` input for caller compatibility.
-Both release callers pin the merged Blacksmith watcher definition and run
-without Boat provisioning or cleanup jobs. Historical immutable watcher pins
-retain their original routing. The nightly watcher is unchanged: when
-`OPENCLAW_CI_RUNNER_BACKEND=boat`, a short hosted job provisions its Boat VM
-and registers an ephemeral organization runner. Native Boat CI has a six-hour
-limit, so the nightly watcher uses a regular VM instead.
+and the nightly watcher keep their 720-minute budgets. The new reusable release
+watcher provisions a regular Boat VM, registers one ephemeral organization runner
+for its decision or drain job, and removes both after the job finishes or fails.
+It retains the `runner_label` input for caller compatibility. Native Boat CI has
+a six-hour limit, so these watchers use regular VMs instead.
+
+Both release callers pin the managed Boat watcher definition, pass the two Boat
+secrets, and set `source_admitted` from successful target resolution after
+qualification. Each watcher owns its provisioning and cleanup; the callers retain
+their existing preparation prerequisites and qualification SHA bindings.
+Provisioning requires the execution-plan artifact before any Boat allocation.
+Historical immutable watcher pins retain their original routing. The nightly
+watcher is unchanged:
+when `OPENCLAW_CI_RUNNER_BACKEND=boat`,
+a short hosted job provisions its Boat VM and registers an ephemeral runner.
 
 This route requires the repository secrets `BOAT_API_KEY` and
 `BOAT_RUNNER_APP_PRIVATE_KEY`, plus the variables `BOAT_ORG`,
@@ -433,12 +439,40 @@ GitHub App with organization self-hosted runner write access and a dedicated
 runner group. `OPENCLAW_RELEASE_RUNNER_GROUP` continues to select the existing
 hosted runners. App token creation must succeed before a VM is provisioned;
 a missing app ID or private key stops provisioning.
-The Boat runner group must admit the nightly workflow on `main`; Release
-Decision and Diagnostic Drain no longer use that group. Full Release Validation
-pins the reviewed Blacksmith watcher definition from its immutable `release-ci/`
-refs; the watcher checks out the caller's pinned tooling and admitted verifier.
-When changing the watcher definition, update both caller pins together. Install
-a Crabbox release supporting
+The Boat runner group must admit the nightly workflow on `main` and the exact
+`openclaw/openclaw/.github/workflows/full-release-state-watcher.yml@<commit-sha>`
+revision used by both callers. Update that allowlist entry together with both
+caller pins. The watcher checks out the caller's pinned tooling and admitted
+verifier.
+
+After a watcher fails, cleanup removes its runner. A selective Watch retry fails
+promptly on a hosted runner instead of queuing against that deleted allocation.
+Re-run **Provision Boat decision watcher** or **Provision Boat drain watcher** to
+recover earlier allocations before creating a replacement. GitHub reruns its
+Watch, startup watchdog, and cleanup dependents in the same attempt; do not rerun
+Watch separately afterward. If the watchdog cancelled the parent, inspect both
+watcher results and rerun the provisioning job for every interrupted role that
+lacks a valid result. Recovering only one role does not restore the other role’s
+missing decision or diagnostics. Recovery uses the same authenticated receipts as the nightly
+runner, including original job logs after full reruns remove artifacts. Missing or
+invalid allocation evidence still requires manual reconciliation.
+
+A hosted startup watchdog waits five minutes for the current watcher to start on
+its unique runner. Before cancelling the parent, it checks all attempts and waits for each role’s
+newest provisioning job to settle so cancellation cannot interrupt VM receipt creation.
+This settlement wait is bounded at 45 minutes. If GitHub cannot confirm settlement,
+the watchdog reports uncertainty instead of interrupting an unknown allocation.
+Settle both provisioning jobs or reconcile their VMs before manually cancelling. Cleanup waits for Watch to terminate before removing the runner and VM;
+it never deletes a VM while Watch is still running.
+
+An in-place provisioning retry resumes the same immutable execution plan and its
+existing child checks. Cancelling the parent does not cancel independent child
+runs. Before abandoning it and starting a replacement parent, use
+`pnpm frv cancel --run <parent-run-id>` to settle the authenticated owned tree;
+reused or borrowed checks remain untouched. If automatic cancellation fails, use
+that same controller and confirm **Remove Boat watcher** finishes before retrying.
+
+Install a Crabbox release supporting
 `actions register --receipt` and `actions unregister --receipt` before enabling
 the backend. The provisioning preflight rejects older clients before creating
 a VM.
@@ -451,6 +485,36 @@ independently, including after failed provisioning. A hard interruption before
 outputs reach GitHub can prevent automated cleanup; the provider expiry limits
 compute lifetime, but does not prove data deletion. An unconfirmed deletion
 reports its operation ID for reconciliation with `boat deletion status`.
+
+Provisioning also saves these public cleanup receipts as separate 30-day
+artifacts named `boat-release-<run-id>-<attempt>-<role>-vm` and
+`boat-release-<run-id>-<attempt>-<role>-runner`. The VM receipt is uploaded before
+runner registration; a registration failure still uploads any validated runner
+receipt it produced. Download receipts from the original attempt when recovery
+needs its allocation identity. An interrupted or failed upload can leave no
+artifact, so artifact absence does not prove that no resource was created.
+Full workflow reruns remove the preceding attempt's artifacts. The provisioner
+also writes each authenticated receipt as a bounded machine-readable entry in
+its job log. Recovery reads that original job's log when an artifact is absent;
+it verifies the same signature and allocation identity before cleanup. If both
+VM receipt copies are missing or unavailable, recovery stops for manual reconciliation.
+The hosted provisioner authenticates each artifact receipt with an HMAC using
+the existing Boat API key and source SHA. Recovery verifies it before resource
+cleanup because other jobs in the run can upload artifacts. A missing or invalid
+signature, including after rotating the Boat key, requires manual reconciliation
+and a new workflow run. Same-run cleanup still uses the original job outputs.
+
+Before a watcher or nightly retry allocates another runner, its hosted recovery step checks
+all earlier attempts. An allocation step that never started needs no cleanup.
+Otherwise, recovery downloads the original public receipts and uses the existing
+cleanup helper with their original attempt, including when a previous cleanup
+partly succeeded. A missing runner receipt is accepted only after confirming that
+its unique runner name is no longer registered. A missing or expired VM receipt
+after provisioning started stops the retry for manual reconciliation; it never
+authorizes a replacement allocation. After manually reconciling a VM whose
+receipt cannot be recovered, start a new workflow run. The recovery step is
+separate from provisioning so a failed recovery does not make a later retry look
+like another partially created VM.
 
 Mantis Discord and web UI actor authorization, request resolution, ref validation,
 and ordinary proof orchestration use `ubuntu-24.04`. This preserves access for all
@@ -537,15 +601,16 @@ canonical-main admission, protected environments, commands, and 120-minute deadl
 
 Plugin Prerelease prepares hourly extension jobs for the repository-wide Boat
 backend. Only file-bounded extension shards qualify for Boat. Mixed extension
-batches use GitHub-hosted runners after observed Boat RAM and swap exhaustion; their
-parallelism and file inventory are unchanged. The manifest translates the resolved physical two-CPU Blacksmith class
+batches use GitHub-hosted runners after observed Boat RAM and swap exhaustion.
+The manifest translates the resolved physical two-CPU Blacksmith class
 to `boat` (four CPUs, 8 GiB) and the four-CPU class to `boat-large` (eight CPUs,
 16 GiB). Canonical scheduled first attempts use the same account start budget
-as ordinary CI: at most 20 jobs per run, with daily, hourly, and minute headroom.
-Missing or unavailable limits select no Boat jobs. Overflow uses
+as ordinary CI, with daily, hourly, and minute headroom. The hourly workflow
+admits at most two eligible Boat jobs per run within the 14-job matrix limit.
+Missing or unavailable limits
+select no Boat jobs. Overflow uses
 `ubuntu-24.04`; inactive matrices consume no allowance. This is a snapshot,
-not an atomic reservation across concurrent workflows. Logical planner labels
-and test concurrency stay unchanged. Manual dispatches and retries use
+not an atomic reservation across concurrent workflows. Manual dispatches and retries use
 `ubuntu-24.04`; runner groups, coverage,
 runtime policies, artifact identities and deadlines are unchanged.
 
@@ -723,7 +788,7 @@ gh variable set OPENCLAW_CI_RUNNER_BACKEND --repo openclaw/openclaw --body githu
 
 The `github` override also routes Full Release Validation orchestration, npm qualification, live QA, performance, package Telegram, and OpenWebUI jobs to GitHub-hosted Ubuntu. The release runtime-pair lane deliberately has no hosted fallback. Existing explicit hosted-runner inputs remain supported. The performance and QA Lab transport workflows also select `ubuntu-24.04` in `boat` mode, preserving their runner-group overrides. Runner placement changes; coverage, artifact identities, approvals, worker limits, and timeouts do not. Already-running jobs are not moved. Keep OpenWebUI disk requirements and performance baseline hardware differences in mind when interpreting hosted results.
 
-Hosted `ci.yml` paths use the same setup exercised by manual dispatches and fork pull requests. Fork PRs use the logical `github` check profile even when repository variables are unavailable, so broad core lint and test-type workloads retain hosted stripes instead of falling back to oversized all-in-one jobs that need trusted caches. Fork attempts plan Node shards with `github`, including when the backend variable is unavailable. Failed-job-only fork retries keep their first-attempt matrix on hosted runners, where the shard executor clamps overlapping children to one. Frozen targets opt into this event-aware profile through `hosted-runner-profile-contract-v1`; targets without the marker retain their historical workload shape. Blacksmith-only Docker and sticky-disk steps are skipped, dependency setup uses the ordinary Actions pnpm-store cache, and low-memory Android builds use separate Gradle processes. Hybrid attempt-1 Blacksmith Node and plateau lanes restore the exact workspace dependency archive from the trusted warmer. Eligibility uses the actual runner environment, so hosted lanes and retries stay on the ordinary store cache. The exact key includes the resolved Node patch, OS, architecture, and semantic dependency inputs; a different runner image safely misses and follows the existing store-install path. The Node toolchain itself is also cached through that API: Blacksmith's image tracks an older runner-images snapshot whose toolcache Node patches (measured 2026-08-16: 20.20.0, 22.22.0, 24.13.0) sit just under this repo's `engines` floor, so every job otherwise re-downloads Node from nodejs.org. Restores are prefix-keyed and saves carry the resolved patch, because an exact-key hit suppresses the post-job save and would pin the first payload forever once the floor advanced past it. A restored payload below the floor is rejected, pruned, and replaced. Vitest transform and Node compile caches still use the upstream Actions cache API; their Linux-only `runner.os != 'Windows'` conditions do not exclude Blacksmith labels, and the trusted warmer alone publishes each backend-local protected seed. The warmer's selected runner route determines whether that publication reaches Blacksmith's cache or GitHub's cache. Core oxlint keeps five fixed hosted stripes with one lint thread per process. The large agents, Gateway, infrastructure, and UI targets run in separate processes within their assigned stripe so native semantic caches are released before neighboring targets run. This isolation applies to explicit core-stripe invocations. Automatic full lint, including the published Git updater preflight, retains its original five aggregated core Programs even when CI environment variables are inherited. Ordinary non-frozen hybrid push/PR runs group stripes 1+2 and 3+4+5 sequentially across two jobs. Eligible first attempts and admitted qualification dispatches use the Blacksmith 16-class for both packed rows; hosted assignment placed them on the measured critical path. The first row took 621 seconds on the 8-class, including 568 seconds of lint; the second later exceeded its 15-minute job limit while running stripes 3, 4, and 5. Both retain four actual CPUs and the existing memory policy for larger bounded checks. Other admitted unpaired stripes use the 8-class. The aggregate gate follows the critical-control routing above: ordinary same-repository hybrid runs use hosted Ubuntu, while forks stay hosted and existing dispatch, qualification, release and other backend overrides remain. The available GitHub override, retries, ordinary manual dispatches, and other repositories retain hosted routing. A failing stripe stops its row. The `github` profile, frozen targets, manual dispatches, and release gates retain five jobs; GitHub plugin stripes keep their existing owners. Plugin lint ownership is described below; script lint and optional UI and format checks stay in the existing `check-lint` row. Extension type-aware lint discovers `extensions/tsconfig.json` for plugin tests and helpers, retaining imported dependencies and shared ambient declarations without adding unrelated core/UI/package source roots. Plugin production files keep their existing package-boundary projects. Eligible core-source and test changes in pull requests reuse the local changed-check selector. On current targets with stripe support on `github` or `hybrid`, each of the five `check-test-types-core-*` rows validates the complete core graph boundary, then compiles the changed tests' consuming graphs that belong to its assigned stripe. Stripe membership is assigned before narrowing, so empty intersections stay empty and the union preserves every selected consumer. Ambiguous compiler ownership or a removed test selects every registered core test graph across those same five stripes. The additional-boundary lane transfers its core graph check to these required type rows, and `check-test-types` owns only the extensions/root/scripts tail. Full runs use the same five stripes without consumer narrowing. Frozen targets retain two paired rows for stripes 1+2 and 3+4, with stripe 5 in the central row. Targets without stripe support and the all-Blacksmith profile keep the full central path. Each core type row preserves at most two concurrent compiler children and one builder per child. Core checks retain the standalone resource policy; the remaining type commands retain their existing environment. A failed boundary or compiler stops its row before another command starts.
+Hosted `ci.yml` paths use the same setup exercised by manual dispatches and fork pull requests. Fork PRs use the logical `github` check profile even when repository variables are unavailable, so broad core lint and test-type workloads retain hosted stripes instead of falling back to oversized all-in-one jobs that need trusted caches. Fork attempts plan Node shards with `github`, including when the backend variable is unavailable. Failed-job-only fork retries keep their first-attempt matrix on hosted runners, where the shard executor clamps overlapping children to one. Frozen targets opt into this event-aware profile through `hosted-runner-profile-contract-v1`; targets without the marker retain their historical workload shape. Blacksmith-only Docker and sticky-disk steps are skipped, dependency setup uses the ordinary Actions pnpm-store cache, and low-memory Android builds use separate Gradle processes. Hybrid attempt-1 Blacksmith Node and plateau lanes restore the exact workspace dependency archive from the trusted warmer. Eligibility uses the actual runner environment, so hosted lanes and retries stay on the ordinary store cache. The exact key includes the resolved Node patch, OS, architecture, and semantic dependency inputs; a different runner image safely misses and follows the existing store-install path. The Node toolchain itself is also cached through that API: Blacksmith's image tracks an older runner-images snapshot whose toolcache Node patches (measured 2026-08-16: 20.20.0, 22.22.0, 24.13.0) sit just under this repo's `engines` floor, so every job otherwise re-downloads Node from nodejs.org. Restores are prefix-keyed and saves carry the resolved patch, because an exact-key hit suppresses the post-job save and would pin the first payload forever once the floor advanced past it. A restored payload below the floor is rejected, pruned, and replaced. Vitest transform and Node compile caches still use the upstream Actions cache API; their Linux-only `runner.os != 'Windows'` conditions do not exclude Blacksmith labels, and the trusted warmer alone publishes each backend-local protected seed. The warmer's selected runner route determines whether that publication reaches Blacksmith's cache or GitHub's cache. Core oxlint keeps five fixed hosted stripes with one lint thread per process. The large agents, Gateway, infrastructure, and UI targets run in separate processes within their assigned stripe so native semantic caches are released before neighboring targets run. This isolation applies to explicit core-stripe invocations. Serial, full Gateway lint on hosted Linux checks `server-methods` and `worker-environments` separately from the rest of `src/gateway` so the native checker can release its working set. File-selected checks keep their original scope. Automatic full lint, including the published Git updater preflight, retains its original five aggregated core Programs even when CI environment variables are inherited. Ordinary non-frozen hybrid push/PR runs group stripes 1+2 and 3+4+5 sequentially across two jobs. Eligible first attempts and admitted qualification dispatches use the Blacksmith 16-class for both packed rows; hosted assignment placed them on the measured critical path. The first row took 621 seconds on the 8-class, including 568 seconds of lint; the second later exceeded its 15-minute job limit while running stripes 3, 4, and 5. Both retain four actual CPUs and the existing memory policy for larger bounded checks. Other admitted unpaired stripes use the 8-class. The aggregate gate follows the critical-control routing above: ordinary same-repository hybrid runs use hosted Ubuntu, while forks stay hosted and existing dispatch, qualification, release and other backend overrides remain. The available GitHub override, retries, ordinary manual dispatches, and other repositories retain hosted routing. A failing stripe stops its row. The `github` profile, frozen targets, manual dispatches, and release gates retain five jobs; GitHub plugin stripes keep their existing owners. Plugin lint ownership is described below; script lint and optional UI and format checks stay in the existing `check-lint` row. Extension type-aware lint discovers `extensions/tsconfig.json` for plugin tests and helpers, retaining imported dependencies and shared ambient declarations without adding unrelated core/UI/package source roots. Plugin production files keep their existing package-boundary projects. Eligible core-source and test changes in pull requests reuse the local changed-check selector. On current targets with stripe support on `github` or `hybrid`, each of the five `check-test-types-core-*` rows validates the complete core graph boundary, then compiles the changed tests' consuming graphs that belong to its assigned stripe. Stripe membership is assigned before narrowing, so empty intersections stay empty and the union preserves every selected consumer. Ambiguous compiler ownership or a removed test selects every registered core test graph across those same five stripes. The additional-boundary lane transfers its core graph check to these required type rows, and `check-test-types` owns only the extensions/root/scripts tail. Full runs use the same five stripes without consumer narrowing. Frozen targets retain two paired rows for stripes 1+2 and 3+4, with stripe 5 in the central row. Targets without stripe support and the all-Blacksmith profile keep the full central path. Each core type row preserves at most two concurrent compiler children and one builder per child. Core checks retain the standalone resource policy; the remaining type commands retain their existing environment. A failed boundary or compiler stops its row before another command starts.
 
 The `agents-sessions` graph owns root `src/agents/session-*.test.ts(x)` tests and the complete `src/agents/sessions/`, `src/agents/session-maintenance/`, `src/agents/subagents/`, and `src/config/sessions/` test subtrees, keeping session runtime, recovery, subagent, and storage tests together. The `agents-tools` graph also owns shell/tool tests, nested sandbox tests, managed-worktree tests, and the complete security and secrets test subtrees. The `agents-other` graph owns the remaining nested agents test subtrees and every root-level model catalog, selection, fallback, and auth test (`src/agents/model-*.test.ts(x)`), plus a few listed root-level prepared-runtime and workspace tests; `agents-root` keeps the remaining root-level agents tests. The `config-cli` graph owns configuration, hook, and CLI tests except the separately owned session, daemon, cron, program, and update subtrees. The `cli-update` graph owns `src/cli/update-cli/` and root `src/cli/update*.test.ts(x)` tests; `commands` owns `src/cli/program/`. Root-level Gateway session tests belong to `gateway-root`; `gateway-server` owns root-level `server*.test.ts(x)` tests and the complete `src/gateway/server/` test subtree. The `gateway-methods` graph owns `src/gateway/server-methods/`; `gateway-other` owns `src/gateway/worker-environments/`, the node-side `src/node-host/` and `src/worker/` test subtrees, and the remaining nested Gateway tests. The `infra` graph owns infrastructure and media tests; `state-logging` owns audit, state, logging, and shared tests plus the root-level `src/infra/sqlite-*` and `src/infra/state-migrations*` tests. The `plugin-sdk` graph owns the complete `src/plugin-sdk/` and `src/channels/` test subtrees; `messaging` owns auto-reply and outbound infrastructure tests. The `services-cron` graph owns cron CLI (the nested `src/cli/cron-cli/` tests and root `src/cli/cron*.test.ts(x)` tests) and cron tests; `services` owns daemon CLI, daemon, process, system-agent, skills, and infrastructure update tests. New graph splits are appended to the shared registry so existing stripe assignments stay stable. The core-test boundary guard requires every test root exactly once across the registered graphs and reports graphs above 720 roots; the root budget fails local checks and is a warning in GitHub Actions. The inventory regression test warns at the same limit so a rebalance gets scheduled. The graphs keep their existing stripe assignments and compiler concurrency; moved tests follow their new graph's stripe. Changed-test selection still checks every consuming graph.
 

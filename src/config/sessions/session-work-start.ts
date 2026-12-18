@@ -24,16 +24,13 @@ type SessionWorkStartEntry = Pick<
   Partial<Pick<InternalSessionEntry, "updatedAt">>;
 
 type SessionWorkStartOptions = {
-  /** Already-accepted transcript/delivery results settle without dispatching new model work. */
-  purpose?: "accepted-result-settlement";
+  purpose?: "accepted-result-settlement" | "lifecycle-reset";
   expectedSessionId?: string;
-  /** Only workspace preparers and lifecycle cancellation may enter pending sessions. */
   allowPendingWorkspace?: true;
   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
   runId?: string;
 };
 
-/** Stable Gateway error detail for stale session lifecycle requests. */
 export const SESSION_LIFECYCLE_CHANGED_ERROR_REASON = "session-changed";
 
 type SessionWorkStartBlockReason =
@@ -63,7 +60,6 @@ function matchesWorkTarget(entry: WorkTargetEntry, expectedSessionId: string) {
   return entry?.sessionId === expectedSessionId;
 }
 
-/** An explicit caller target binds retries, row checks and cancellation to the same session. */
 export function captureSessionWorkTarget({ expectedSessionId }: { expectedSessionId?: string }) {
   if (expectedSessionId === undefined) {
     return undefined;
@@ -75,7 +71,6 @@ export function captureSessionWorkTarget({ expectedSessionId }: { expectedSessio
   };
 }
 
-/** One work-start policy gates ordinary new work. */
 export function resolveSessionWorkStartBlock(
   sessionKey: string,
   entry: SessionWorkStartEntry | null | undefined,
@@ -111,12 +106,12 @@ export function resolveSessionWorkStartBlock(
       true,
     );
   }
-  if (entry?.providerReview && options?.purpose !== "accepted-result-settlement") {
+  if (entry?.providerReview && !options?.purpose) {
     try {
       if (!options?.providerReviewAcknowledgment) {
         return new SessionWorkStartError(
           "provider_review",
-          `Session "${sessionKey}" is paused as a precaution. Review the provider findings in chat before continuing.`,
+          `Session "${sessionKey}" is paused as a precaution. Review the provider findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).`,
         );
       }
       assertProviderReviewAcknowledgment(options.providerReviewAcknowledgment, {

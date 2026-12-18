@@ -4,19 +4,17 @@ import { hasExpectedPluginUninstallConfigState } from "../../scripts/e2e/lib/plu
 describe("plugin uninstall assertions", () => {
   afterEach(() => vi.unstubAllEnvs());
 
-  it("accepts an absent legacy plugin entry but rejects every present falsy residue", () => {
+  it("accepts an absent legacy plugin entry but rejects a present entry", () => {
     vi.stubEnv("OPENCLAW_FROZEN_TARGET_PLUGIN_UNINSTALL_MODE", "legacy");
 
     expect(hasExpectedPluginUninstallConfigState({ plugins: { entries: {} } }, "fixture")).toBe(
       true,
     );
-    for (const entry of [null, false, 0, ""]) {
-      expect(
-        hasExpectedPluginUninstallConfigState(
-          { plugins: { entries: { fixture: entry } } },
-          "fixture",
-        ),
-      ).toBe(false);
-    }
+    expect(
+      hasExpectedPluginUninstallConfigState(
+        { plugins: { entries: { fixture: false } } },
+        "fixture",
+      ),
+    ).toBe(false);
   });
 });

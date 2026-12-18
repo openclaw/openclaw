@@ -103,8 +103,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
     }
 
     var gatewaySnapshot: DashboardGatewaySnapshot?
-    var notificationPermission = "notDetermined"
-    var notificationTestOutcome: TestNotificationOutcome?
+    var notificationStatus = DashboardNotificationsSnapshot(permission: "notDetermined", test: nil)
     private(set) var notificationSourceID: String {
         get { self.documentHost.sourceID }
         set { self.documentHost.sourceID = newValue }
@@ -220,7 +219,7 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
 
         let readingDataStore = browserSessionLease?.session == nil && !isolatesReadingTabs
             ? websiteDataStore : WKWebsiteDataStore.nonPersistent()
-        let dashboardPane = BrowserProfileImportBannerView.makeDashboardPane(webView: self.webView)
+        let dashboardPane = Self.makeDashboardPane(webView: self.webView)
         self.nativeBrowser = DashboardNativeBrowserHost(
             dashboardWebView: self.webView,
             container: dashboardPane,
@@ -487,9 +486,11 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
                 window.setFrame(WindowPlacement.centeredFrame(size: DashboardWindowLayout.windowSize), display: false)
             }
         }
+        // Give the document keyboard input before AppKit shows the window. Otherwise its
+        // initial key-view traversal selects the first link in an already loaded page.
+        window?.makeFirstResponder(self.webView)
         AppActivation.shared.showWindow(controller: self)
         AppActivation.shared.makeKeyAndOrderFront(window: window)
-        window?.makeFirstResponder(self.webView)
         AppActivation.shared.orderFrontRegardless(window: window)
         AppActivation.shared.activate()
         self.requestBrowserProfileImportOfferIfNeeded()
@@ -702,6 +703,16 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         return self.webView
     }
 
+    static func makeDashboardPane(webView: NSView) -> NSView {
+        let container = NSView()
+        // WebKit resizes the inspected view directly when its inspector docks.
+        // Keep the dashboard frame flexible so layout preserves the docked split.
+        webView.frame = container.bounds
+        webView.autoresizingMask = [.width, .height]
+        container.addSubview(webView)
+        return container
+    }
+
     private static func makeWindow(
         contentView: NSView,
         title: String,
@@ -717,6 +728,8 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
         let container = DashboardWindowContentView(frame: NSRect(origin: .zero, size: DashboardWindowLayout.windowSize))
         contentView.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(contentView)
+        // WebKit restores the web view superview's constraints after fullscreen exit, even after window reuse.
+        BrowserProfileImportBannerView.install(in: container)
         let topDragRegion = DashboardWindowDragRegionView()
         topDragRegion.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(topDragRegion)
@@ -797,10 +810,18 @@ final class DashboardWindowController: NSWindowController, WKNavigationDelegate,
             refreshGatewayHealth()
             return
         }
-        self.showDashboardFailure(
-            error,
-            message: error.localizedDescription,
-            detail: String(localized: "Choose Reload to try again."))
+        let detail = if self.auth.usesBrowserIdentity, nsError.domain == NSURLErrorDomain,
+                        [NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed, NSURLErrorCannotConnectToHost]
+                            .contains(nsError.code)
+        {
+            String(localized: """
+            Sign-in uses this web address, not your SSH connection. Connect this Mac to a network \
+            that can reach it, then choose Reload.
+            """)
+        } else {
+            String(localized: "Choose Reload to try again.")
+        }
+        self.showDashboardFailure(error, message: error.localizedDescription, detail: detail)
     }
 
     private func showDashboardFailure(_ error: Error, message: String, detail: String) {
@@ -846,11 +867,17 @@ extension DashboardWindowController {
         message: String,
         detail: String? = nil,
         present: Bool = true,
-        preservingPendingCommands: Bool = false)
+        preservingPendingCommands: Bool = false,
+        offersSignIn: Bool = false)
     {
         self.signedOut = nil
         self.showFailureHTML(
-            DashboardFailurePage.html(title: title, message: message, detail: detail, url: nil),
+            DashboardFailurePage.html(
+                title: title,
+                message: message,
+                detail: detail,
+                url: nil,
+                primaryButton: offersSignIn ? DashboardFailurePage.openClawIDSignInAgainButton : nil),
             present: present,
             preservingPendingCommands: preservingPendingCommands)
     }

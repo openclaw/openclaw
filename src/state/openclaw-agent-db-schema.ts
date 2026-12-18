@@ -117,6 +117,11 @@ import {
   SESSION_ENTRY_SNAPSHOTS_SCHEMA_VERSION,
   withoutSessionEntrySnapshotsSchema,
 } from "./openclaw-agent-session-snapshots-schema.js";
+import {
+  hasSessionWindowOrphans,
+  repairSessionWindowOrphans,
+  sessionWindowOrphansBlockMigration,
+} from "./openclaw-agent-session-window-repair.js";
 import { migrateAgentStorageInTransaction } from "./openclaw-agent-storage-migration.js";
 import { withLegacyAgentStorageSchema } from "./openclaw-agent-storage-schema.js";
 import {
@@ -128,6 +133,8 @@ import {
   withoutTrajectoryPayloadColumns,
 } from "./openclaw-agent-trajectory-storage-migration.js";
 import { migrateAgentWriteLayoutInTransaction } from "./openclaw-agent-write-layout-migration.js";
+import { readOpenClawDatabaseQuarantineFailure } from "./openclaw-quarantine-store.js";
+import { agentReaderFloor } from "./openclaw-schema-versions.js";
 import { getOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { normalizeSqliteText } from "./openclaw-state-db-schema-repair.js";
@@ -154,23 +161,48 @@ function ensureAgentSchema(
 ): void {
   const warnings: string[] = [];
   const schemaSql = getOpenClawAgentMigrationSchema(targetVersion);
-  // FK enforcement must be off before BEGIN: PRAGMA foreign_keys is a silent
-  // no-op inside a transaction, and legacy owner-table rebuilds would otherwise
-  // cascade-delete their children. Steady-state enforcement is restored below.
+  const recordedVersion = readExistingAgentSchemaMeta(db)?.schemaVersion;
+  if (
+    typeof recordedVersion === "number" &&
+    sessionWindowOrphansBlockMigration({
+      foundVersion: recordedVersion,
+      supportedVersion: targetVersion,
+      versionMigrationOnly,
+    }) &&
+    hasSessionWindowOrphans(db)
+  ) {
+    // The migration validates session_windows; orphans move to a backup instead of blocking it.
+    // Report the committed repair now: a later migration failure must not hide its backup.
+    const changes = repairSessionWindowOrphans(
+      db,
+      pathname,
+      () => {
+        maintenanceLease.assertAgentDatabaseMaintenanceAuthority();
+        assertExistingAgentSchemaOwner(readExistingAgentSchemaMeta(db), agentId, pathname);
+      },
+      integrityCheck !== undefined,
+    );
+    for (const change of changes) {
+      const message = `Agent ${agentId}: ${change}`;
+      agentDbLog.warn(message);
+      onMigrationWarning?.(message);
+    }
+  }
   db.exec("PRAGMA foreign_keys = OFF; PRAGMA legacy_alter_table = OFF;");
   let created = false;
   try {
     const mutate = () => {
-      // A competing initializer may claim an unowned file while BEGIN waits.
-      // Read its authoritative owner and schema only after acquiring the writer lock.
       invalidateSqliteSchemaFacts(db);
       const metadata = readExistingAgentSchemaMeta(db);
       assertExistingAgentSchemaOwner(metadata, agentId, pathname);
       const previousVersion = assertSupportedAgentSchemaVersion(db, pathname);
-      const integrity = resolveSchemaMigrationIntegrityCheck(
-        { kind: "agent", foundVersion: previousVersion, supportedVersion: targetVersion },
-        integrityCheck,
-      );
+      const migration = {
+        kind: "agent" as const,
+        foundVersion: previousVersion,
+        supportedVersion: targetVersion,
+        versionMigrationOnly,
+      };
+      const checkRebuiltTables = integrityCheck !== undefined;
       const isEmptyDatabase = previousVersion === 0 && !hasAgentDatabaseApplicationSchema(db);
       const schemaMigration =
         previousVersion < targetVersion && (previousVersion > 0 || metadata !== null);
@@ -182,7 +214,6 @@ function ensureAgentSchema(
       }
       if (previousVersion > targetVersion) {
         if (targetVersion === OPENCLAW_AGENT_SCHEMA_VERSION) {
-          // A compatible newer writer owns its version and floor; runtime open must not rewrite either.
           assertOpenClawAgentCurrentRuntimeSchema(db, { agentId, pathname });
           return;
         }
@@ -212,10 +243,14 @@ function ensureAgentSchema(
         interruptHistoricalPendingInputs(db, previousVersion);
       }
       if (isEmptyDatabase && targetVersion === OPENCLAW_AGENT_SCHEMA_VERSION) {
-        // Canonical creation has no legacy rows or definitions to converge or repair.
         db.exec(schemaSql);
         db.exec(`PRAGMA user_version = ${targetVersion};`);
-        persistAgentSchemaMetadata(db, agentId, targetVersion);
+        persistAgentSchemaMetadata(
+          db,
+          agentId,
+          targetVersion,
+          agentReaderFloor(undefined, targetVersion),
+        );
         created = true;
         return;
       }
@@ -293,13 +328,8 @@ function ensureAgentSchema(
           migrateAgentPendingInputEndingsInTransaction(db);
         }
         migrateSessionAccessVersionSteps(db, crossesVersion);
-        // Historical rebuilds also converge indexes. Later version steps own
-        // only their declared tables; additive index repair stays at admission.
         if (previousVersion < CANONICAL_SESSION_WRITER_VALIDATION_SCHEMA_VERSION) {
-          repairCanonicalSqliteIndexes(db, pathname, schemaSql, {
-            verifyPhysicalIntegrity: false,
-            integrity,
-          });
+          repairCanonicalSqliteIndexes(db, pathname, schemaSql, { checkRebuiltTables });
         }
         finishAgentSchemaMigration(
           db,
@@ -309,23 +339,19 @@ function ensureAgentSchema(
           schemaSql,
           identityMigration,
           assertMigration,
-          schemaMigration
-            ? {
-                tables: resolveSchemaMigrationIntegrityTables({
-                  kind: "agent",
-                  foundVersion: previousVersion,
-                  supportedVersion: targetVersion,
-                }),
-                // A schema-only step owns only its declared relations; the next start checks the rest.
-                ...(integrity.schemaOnly
-                  ? {
-                      foreignKeyTables: (integrity.tables ?? []).filter((table) =>
-                        tableExists(db, table),
-                      ),
-                    }
-                  : {}),
-              }
-            : undefined,
+          {
+            // A requested check verifies the tables this migration rewrote.
+            tables:
+              schemaMigration && integrityCheck
+                ? resolveSchemaMigrationIntegrityTables(migration)
+                : undefined,
+            foreignKeyTables:
+              identityMigration && integrityCheck !== "full" && previousVersion > 0
+                ? resolveSchemaMigrationIntegrityTables(migration).filter((table) =>
+                    tableExists(db, table),
+                  )
+                : undefined,
+          },
         );
       };
       if (
@@ -337,8 +363,6 @@ function ensureAgentSchema(
           { agentId, pathname, version: previousVersion },
           getOpenClawAgentMigrationSchema(previousVersion),
         );
-        // Schema-25 writers predate later startup columns; read-only session
-        // readers refuse a migrated database that still lacks them.
         if (!versionMigrationOnly) {
           ensureSessionAdditiveColumns(db);
         }
@@ -352,8 +376,6 @@ function ensureAgentSchema(
         targetVersion >= CANONICAL_SESSION_VALIDATION_SCHEMA_VERSION
       ) {
         if (previousVersion >= CANONICAL_SESSION_VALIDATION_SCHEMA_VERSION) {
-          // Keep schema-21's admitted additive repairs before its exact-shape
-          // preflight; the storage cutover must not retire those upgrade paths.
           migrateRetiredAgentStateLeaseSchema(db, pathname, targetVersion);
           ensureSessionAdditiveColumns(db);
           ensureSessionEntryValidityProjection(db);
@@ -364,10 +386,7 @@ function ensureAgentSchema(
           }
         }
         const previousSchema = getOpenClawAgentMigrationSchema(previousVersion);
-        repairCanonicalSqliteIndexes(db, pathname, previousSchema, {
-          verifyPhysicalIntegrity: false,
-          integrity,
-        });
+        repairCanonicalSqliteIndexes(db, pathname, previousSchema, { checkRebuiltTables });
         assertAgentSchemaVersion(
           db,
           { agentId, pathname, version: previousVersion },
@@ -385,10 +404,14 @@ function ensureAgentSchema(
       if (previousVersion === AGENT_MEDIA_SCHEMA_VERSION) {
         ensureSessionAdditiveColumns(db);
         ensureLegacySessionEntryValidityTriggers(db);
-        assertSqliteIntegrity(db, pathname, integrity);
+        if (integrityCheck) {
+          assertSqliteIntegrity(
+            db,
+            pathname,
+            resolveSchemaMigrationIntegrityCheck(migration, integrityCheck),
+          );
+        }
         migrateMemoryChunkMetadataSchema(db);
-        // Validate before CREATE IF NOT EXISTS can conceal missing required storage.
-        // The finalizer repairs canonical indexes after the remaining migrations.
         assertOpenClawAgentSchemaContains(
           db,
           pathname,
@@ -407,11 +430,7 @@ function ensureAgentSchema(
           migrateMemoryChunkMetadataSchema(db);
           db.exec(schemaSql);
         }
-        // Repair canonical indexes after the same-version additive schema changes.
-        repairCanonicalSqliteIndexes(db, pathname, schemaSql, {
-          verifyPhysicalIntegrity: false,
-          integrity: integrityCheck ? integrity : undefined,
-        });
+        repairCanonicalSqliteIndexes(db, pathname, schemaSql, { checkRebuiltTables });
         if (previousVersion === 16) {
           repairAndAssertOpenClawAgentV16Validity(db, pathname, schemaSql);
         }
@@ -419,7 +438,10 @@ function ensureAgentSchema(
           db,
           agentId,
           targetVersion,
-          metadata?.minReader ?? previousVersion,
+          agentReaderFloor(
+            { version: previousVersion, minReader: metadata?.minReader },
+            targetVersion,
+          ),
         );
         assertAgentSchemaVersion(db, { agentId, pathname, version: targetVersion }, schemaSql);
         maintenanceAuthority.assertAgentDatabaseMaintenanceAuthorityIfPresent();
@@ -443,7 +465,6 @@ function ensureAgentSchema(
       if (targetVersion >= 19) {
         migrateSessionCreatorNamespaces(db, previousVersion);
       }
-      // Creator migration rewrites entry_json and invalidates its stored validity.
       ensureSessionEntryValidityProjection(db);
       maintenanceAuthority.renewAgentDatabaseMaintenanceAuthorityIfPresent();
       db.exec(migrationSchemaSql);
@@ -481,7 +502,6 @@ function ensureAgentSchema(
     }
   }
   if (created && (isSqliteSchemaAdmissionCold(db) || getAdmittedSqliteSchemaFacts(db))) {
-    // Tracked handles retain creator facts; DDL and transaction rollback invalidate them.
     admitSqliteSchema(db);
     adoptCanonicalSessionValidationSchema(db);
   }
@@ -492,37 +512,42 @@ function ensureAgentSchema(
   }
 }
 
-/** Initialize agent schema/ownership metadata on an independently managed connection. */
 export function ensureOpenClawAgentDatabaseSchema(
   db: DatabaseSync,
-  options: OpenClawAgentDatabaseOptions & {
-    register?: boolean;
-    integrityCheck?: "quick" | "full";
-  },
+  options: Parameters<typeof ensureOpenClawAgentDatabaseSchemaSteps>[1],
 ): void {
   runSqliteIntegrityOperationSync(ensureOpenClawAgentDatabaseSchemaSteps(db, options));
 }
 
-/** Share one schema sequence between synchronous callers and leased maintenance. */
 export function* ensureOpenClawAgentDatabaseSchemaSteps(
   db: DatabaseSync,
   options: OpenClawAgentDatabaseOptions & {
     register?: boolean;
     onMigrationWarning?: (warning: string) => void;
-    /** Finish only the declared version step; ordinary admission owns additive repairs. */
     versionMigrationOnly?: boolean;
     integrityCheck?: "quick" | "full";
   },
 ): SqliteIntegrityOperation<void> {
   const agentId = normalizeAgentId(options.agentId);
   const databaseOptions = { ...options, agentId };
-  // The opened file owns its identity; lexical resolution can change a symlink/.. locator.
   const pathname = db.location() ?? resolveOpenClawAgentSqlitePath(databaseOptions);
-  // The version prelude already revoked and verified this source under the same custody.
   if (!options.versionMigrationOnly) {
     revokeSqliteDatabaseAdmissions(db);
   }
-  // Historical non-STRICT values need repair before version readers decode metadata.
+  const foundVersion = readSqliteUserVersion(db);
+  // Without a requested check, a store recorded as damaged waits for checked Doctor recovery
+  // before any migration write, including text normalization.
+  const quarantined =
+    !options.integrityCheck &&
+    foundVersion > 0 &&
+    foundVersion < OPENCLAW_AGENT_SCHEMA_VERSION &&
+    readOpenClawDatabaseQuarantineFailure("agent", pathname, {
+      env: databaseOptions.env,
+      fresh: true,
+    });
+  if (quarantined) {
+    throw quarantined;
+  }
   if (
     getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance &&
     maintenanceLease.agentDatabaseMaintenanceAuthority.getStore()
@@ -570,7 +595,6 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
       { env: databaseOptions.env, initializationAgentPaths: [pathname] },
     );
   };
-  // Check admission now; hold shared state only for commit so maintenance heartbeats can run.
   withRegistrationFence(() => undefined);
   if (db.location() && !options.versionMigrationOnly) {
     maintenanceAuthority.invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
@@ -587,8 +611,6 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
           withCommit: withRegistrationFence,
         })
       : run();
-  // The version-phase owner admitted every selected database before its scoped
-  // checkpoint, under the same Doctor custody retained through this write.
   if (!options.versionMigrationOnly && readSqliteUserVersion(db) !== AGENT_MEDIA_SCHEMA_VERSION) {
     const integrity = agentDatabaseIntegrityBeforeMutationSteps(db, agentId, pathname, {
       integrityCheck: options.integrityCheck,
@@ -602,7 +624,6 @@ export function* ensureOpenClawAgentDatabaseSchemaSteps(
         } catch (error) {
           failure = { error };
         }
-        // Resuming integrity can repair indexes before the outer schema phase runs.
         step = withIntegrityMutation(() =>
           failure ? integrity.throw(failure.error) : integrity.next(),
         );

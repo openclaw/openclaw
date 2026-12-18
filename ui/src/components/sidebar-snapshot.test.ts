@@ -563,7 +563,6 @@ describe("sidebar snapshot lifecycle", () => {
 
     test.snapshotOwner.capture();
     await deleteStoredChatSnapshot(sessionKey);
-    // Cross-tab retirement may precede this tab's live roster update.
     await vi.advanceTimersByTimeAsync(500);
     const store = new SessionSnapshotStore();
     store.connect();

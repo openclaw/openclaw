@@ -17,8 +17,6 @@ export function describeIMessageAutomationFailure(
   if (!code) {
     return undefined;
   }
-  // A timeout is not proof of denial. Guidance must not change retry classification
-  // or trigger another send; the RPC's structured disposition remains authoritative.
   const reason =
     code === "-1743"
       ? "Messages Automation was denied."

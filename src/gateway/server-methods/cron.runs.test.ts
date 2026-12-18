@@ -86,12 +86,17 @@ async function withCronHistory(
     query: (
       params: Record<string, unknown>,
       client?: GatewayClient,
-      method?: "cron.runs" | "cron.list" | "cron.get",
+      method?: "cron.runs" | "cron.list" | "cron.get" | "cron.update",
     ) => Promise<ReturnType<typeof vi.fn<RespondFn>>>;
     viewer: GatewayClient;
     owner: GatewayClient;
   }) => Promise<void>,
-  options: { unresolvedDefault?: boolean; agentId?: string; scheduled?: boolean } = {},
+  options: {
+    unresolvedDefault?: boolean;
+    agentId?: string;
+    scheduled?: boolean;
+    humanOwned?: boolean;
+  } = {},
 ) {
   await withOpenClawTestState(profileState, async (state) => {
     const agentId = options.agentId ?? "main";
@@ -138,6 +143,18 @@ async function withCronHistory(
           },
           options.scheduled
             ? {
+                ...(options.humanOwned
+                  ? {
+                      createdActor: {
+                        type: "human",
+                        source: "profile",
+                        id: expectDefined(
+                          (sessionKey === ownKey ? owner : foreign).authenticatedUserProfile,
+                          "human owner",
+                        ).profileId,
+                      } as const,
+                    }
+                  : {}),
                 scheduledToolPolicy: {
                   version: 1,
                   mode: "account",
@@ -185,7 +202,7 @@ async function withCronHistory(
       const query = (
         params: Record<string, unknown>,
         client = owner,
-        method: "cron.runs" | "cron.list" | "cron.get" = "cron.runs",
+        method: "cron.runs" | "cron.list" | "cron.get" | "cron.update" = "cron.runs",
       ) => invokeCron(context, method, params, { client });
       const recordRun = (entry: CronRunLogEntry, suffix: string, runAgentId = agentId) =>
         persistRuns([

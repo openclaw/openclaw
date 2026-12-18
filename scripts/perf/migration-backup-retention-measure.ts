@@ -1,14 +1,3 @@
-/**
- * Synthetic native update-finish retention proof; never use operator state.
- * node --import ./scripts/tsx.mjs scripts/perf/migration-backup-retention-measure.ts seed .local/retention 35840
- * node --import ./scripts/tsx.mjs scripts/perf/migration-backup-retention-measure.ts run .local/retention label [allocation]
- * Compare pinned checkouts with five interleaved pairs and separate A/A controls.
- * Setup uses real Doctor backup/verification owners outside the measured window.
- * The native receipt is a synthetic external-supervisor input: migration completed,
- * candidate accepted, rollback journal retired. No health verification is fabricated.
- * Acceptance: eligible backup bytes reclaimed, source unchanged, summary recorded.
- * Report the added finish latency/CPU/allocation; this is reclamation, not a speedup.
- */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -16,7 +5,7 @@ import { Session } from "node:inspector/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const [mode, directory, argument = "35840", sampling] = process.argv.slice(2);
 assert.ok(directory && (mode === "seed" || mode === "run"));
@@ -166,8 +155,7 @@ if (mode === "seed") {
   const cpu = process.cpuUsage(cpuBefore);
   let allocatedBytes: number | undefined;
   if (sampling === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
     inspector.disconnect();
   }
   const retainedBytes = backups.reduce(
@@ -195,7 +183,6 @@ if (mode === "seed") {
   };
   fs.writeFileSync(path.join(root, `${argument}.json`), JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report));
-  // Only these synthetic originals belong to this measurement; never scan by suffix.
   for (const backup of backups) {
     fs.rmSync(backup.path, { force: true });
   }

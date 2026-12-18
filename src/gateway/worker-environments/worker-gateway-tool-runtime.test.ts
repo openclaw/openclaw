@@ -1,6 +1,7 @@
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { assert, expect, it, onTestFinished, vi } from "vitest";
+import { WORKER_PROTOCOL_FEATURES } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import {
   isWorkerGatewayToolFrameWithinBudget,
   WORKER_GATEWAY_MCP_GUEST_RESULT_PROTOCOL_FEATURE,
@@ -12,7 +13,15 @@ import {
 import { WORKER_PROTOCOL_MAX_PAYLOAD_BYTES } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { PlacedSessionsSpawnSchema } from "../../../packages/gateway-protocol/src/schema/worker-session-tools.js";
 import { validateWorkerGatewayToolResponseFrame } from "../../../packages/gateway-protocol/src/worker-response-validators.js";
-import { bindAgentToolExecutionLocation } from "../../agents/agent-tool-metadata.js";
+import {
+  gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
+  markAgentToolExecutionUnavailable,
+} from "../../agents/agent-tool-availability.js";
+import {
+  bindAgentToolExecutionLocation,
+  copyAgentToolMetadata,
+} from "../../agents/agent-tool-metadata.js";
 import {
   buildBlockedToolResult,
   wrapToolWithBeforeToolCallHook,
@@ -24,6 +33,8 @@ import {
 } from "../../agents/code-mode.test-support.js";
 import { projectMcpCallToolResult } from "../../agents/mcp-content.js";
 import { stringEnum } from "../../agents/schema/string-enum.js";
+import { bindToolPolicyNames } from "../../agents/tool-operation-identity.js";
+import { isToolOperationAdmitted } from "../../agents/tool-operation-scope.js";
 import { createToolSurfacePresentationForTest } from "../../agents/tool-surface-plan.test-support.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { createSessionsYieldTool } from "../../agents/tools/sessions-yield-tool.js";
@@ -193,7 +204,6 @@ async function gatewayMcpProxy(
   const [proxy] = createWorkerGatewayToolProxies(surface, {
     invokeGatewayTool: async (params) => {
       const payload = await runtime.invoke(mcpIdentity, params, sink);
-      // Cross the serialization and validation boundary used by the worker WebSocket.
       const wire = JSON.stringify({ type: "res", id: "r1", ok: true, payload });
       inspectWire?.(wire);
       const frame: unknown = JSON.parse(wire);
@@ -260,7 +270,6 @@ it.each(["node", "quickjs"] as const)(
             ok: true as const,
             payload,
           }));
-          // Fixed transport I/O: losing the response does not stop Gateway execution.
           return await Promise.race([response, disconnected.promise]);
         },
         cancelGatewayTool: async (params) => ({
@@ -329,6 +338,32 @@ it("returns the Gateway action denial to Code Mode before the MCP tool executes"
   expect(execute).not.toHaveBeenCalled();
 });
 
+it("returns an execution-gated MCP refusal to the worker Code Mode guest", async () => {
+  onTestFinished(resetCodeModeTestState);
+  const execute = vi.fn<AnyAgentTool["execute"]>();
+  const source = mcpTool({
+    name: "docs__write",
+    serverName: "docs",
+    toolName: "write",
+    execute,
+  });
+  bindAgentToolExecutionLocation(source, { kind: "gateway" });
+  const reason = "This turn cannot execute docs writes.";
+  const gated = markAgentToolExecutionUnavailable(
+    copyAgentToolMetadata(source, gateAgentToolExecution(source, reason)),
+  );
+  const proxy = await gatewayMcpProxy(fixture([gated]).runtime);
+  const result = await createCatalogCodeModeHarness([proxy]).complete(
+    "return await MCP.docs.write();",
+  );
+  expect(result.status).toBe("completed");
+  expect(result.value).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: reason }],
+  });
+  expect(execute).not.toHaveBeenCalled();
+});
+
 it.each(["marked", "oversized", "unmarked"])(
   "handles a %s MCP resource refusal",
   async (scenario) => {
@@ -379,38 +414,177 @@ it.each(["legacy worker", "oversized guest result"])(
   },
 );
 
-it("prepares deferred discovery guidance with the model tool projection", async () => {
+it.each(["current", "legacy"])("projects marked plugin tools for a %s worker", async (version) => {
+  const current = version === "current";
+  const worker = current
+    ? { ...identity, protocolFeatures: [...WORKER_PROTOCOL_FEATURES] }
+    : identity;
+  const marked = tool("plugin_lookup");
+  setPluginToolMeta(marked, { pluginId: "fixture", optional: false, alwaysLoadedRank: -1 });
   const { runtime } = fixture([], async () => ({
-    tools: [tool("web_fetch")],
+    tools: [marked, tool("web_fetch")],
     policy,
     presentation: createToolSurfacePresentationForTest({
       tools: { codeMode: false, toolSearch: { enabled: true, mode: "directory" } },
     }),
   }));
-  const projection = await runtime.getPromptProjection(identity);
+  const surface = await runtime.getSurface(worker);
+  const [proxy] = createWorkerGatewayToolProxies(surface, {
+    invokeGatewayTool: vi.fn(),
+    cancelGatewayTool: vi.fn(),
+  });
+  const projection = await runtime.getPromptProjection(worker);
   expect(projection.tools.map(({ name }) => name)).toEqual([
     "tool_search",
     "tool_describe",
     "dispatch_action",
+    ...(current ? ["plugin_lookup"] : []),
   ]);
+  assert.isDefined(proxy);
+  expect(getPluginToolMeta(proxy)?.alwaysLoadedRank).toBe(current ? -1 : undefined);
   const guidance = projection.toolSchemaDirectoryPrompt;
-  expect(guidance?.split("\n")[0]).toBe("Deferred tools: web_fetch");
-  expect(guidance).toContain("not directly callable: call dispatch_action");
+  expect(guidance?.split("\n")[0]).toBe(
+    current ? "Deferred tools: web_fetch" : "Deferred tools: plugin_lookup, web_fetch",
+  );
+  expect(guidance).toContain("Call dispatch_action");
   expect(guidance).not.toContain("Call a unique name directly");
 });
 
-it("carries the run-granted listing that the cached deferred directory omits", async () => {
-  const { runtime } = fixture([], async () => ({
-    tools: [tool("web_fetch"), tool("skill_library")],
-    policy,
-    presentation: createToolSurfacePresentationForTest({
-      tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
-    }),
-  }));
-  const projection = await runtime.getPromptProjection(identity);
-  expect(projection.toolSchemaDirectoryPrompt?.split("\n")[0]).toBe("Deferred tools: web_fetch");
-  expect(projection.toolSchemaDirectoryPrompt).not.toContain("skill_library");
-  expect(projection.runGrantedToolDirectory).toContain("- skill_library (core)");
+it.each([
+  { toolsAllow: undefined, granted: true },
+  { toolsAllow: ["web_fetch"], granted: false },
+])(
+  "carries the run-granted listing only for a callable grant (toolsAllow=$toolsAllow)",
+  async ({ toolsAllow, granted }) => {
+    const { runtime } = fixture([], async () => ({
+      tools: [tool("web_fetch"), tool("skill_library")],
+      policy,
+      presentation: createToolSurfacePresentationForTest({
+        tools: { codeMode: false, toolSearch: { enabled: true, mode: "tools" } },
+      }),
+    }));
+    await runtime.getSurface(identity);
+    runtime.applyPromptToolsAllow(toolsAllow);
+    const projection = await runtime.getPromptProjection(identity);
+    expect(projection.toolSchemaDirectoryPrompt?.split("\n")[0]).toBe("Deferred tools: web_fetch");
+    expect(projection.toolSchemaDirectoryPrompt).not.toContain("skill_library");
+    if (granted) {
+      expect(projection.runGrantedToolDirectory).toContain("- skill_library (core)");
+    } else {
+      expect(projection.runGrantedToolDirectory).not.toContain("skill_library");
+    }
+  },
+);
+
+it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
+  "keeps every definition and refuses calls a prompt-hook allowlist omits (toolsAllow=$toolsAllow)",
+  async ({ toolsAllow }) => {
+    const execute = vi.fn<AnyAgentTool["execute"]>();
+    const source = tool("remote", execute);
+    const reason = "This turn cannot execute remote.";
+    const gated = markAgentToolExecutionUnavailable(
+      copyAgentToolMetadata(source, gateAgentToolExecution(source, reason)),
+    );
+    const { runtime } = fixture([gated, tool("ready"), tool("other")]);
+    const surface = await runtime.getSurface(identity);
+    const gatedRequest = request(surface);
+    const otherRequest = request(surface, "other", 2);
+    const projection = await runtime.getPromptProjection(identity);
+    expect(projection.tools.map(({ name }) => name)).toContain("remote");
+    expect(projection.tools.filter(isAgentToolExecutionAvailable).map(({ name }) => name)).toEqual([
+      "ready",
+      "other",
+    ]);
+
+    expect(runtime.applyPromptToolsAllow(toolsAllow)).toEqual(
+      toolsAllow ? ["ready"] : ["ready", "other"],
+    );
+    expect(surface.tools.map(({ definition }) => definition.name)).toEqual([
+      "remote",
+      "ready",
+      "other",
+    ]);
+    const updatedProjection = await runtime.getPromptProjection(identity);
+    expect(updatedProjection.tools.map(({ name }) => name)).toEqual(["remote", "ready", "other"]);
+    expect(
+      updatedProjection.tools.filter(isAgentToolExecutionAvailable).map(({ name }) => name),
+    ).toEqual(toolsAllow ? ["ready"] : ["ready", "other"]);
+    await expect(runtime.invoke(identity, gatedRequest, sink)).resolves.toMatchObject({
+      content: [{ type: "text", text: reason }],
+      details: { gated: true },
+    });
+    expect(execute).not.toHaveBeenCalled();
+
+    if (toolsAllow) {
+      expect(surface.tools.find(({ definition }) => definition.name === "other")?.execution).toBe(
+        "gateway",
+      );
+      expect(runtime.applyPromptToolsAllow(["remote", "ready", "other"])).toEqual(["ready"]);
+      await expect(runtime.invoke(identity, otherRequest, sink)).resolves.toMatchObject({
+        details: { gated: true },
+      });
+    }
+  },
+);
+
+it("keeps listed tools unavailable after an empty prompt grant", async () => {
+  const { runtime, invoke } = await issued([tool("ready")]);
+  const before = await runtime.getPromptProjection(identity);
+  expect(runtime.applyPromptToolsAllow([])).toEqual([]);
+  const after = await runtime.getPromptProjection(identity);
+  expect(after.tools).toEqual(before.tools);
+  expect(runtime.applyPromptToolsAllow(["ready"])).toEqual([]);
+  await expect(invoke()).resolves.toMatchObject({ details: { gated: true } });
+  expect(after.tools.filter(isAgentToolExecutionAvailable)).toEqual([]);
+  expect(before.tools.filter(isAgentToolExecutionAvailable)).toHaveLength(1);
+});
+
+it("narrows an issued handle and its inherited operations without removing definitions", async () => {
+  const history = bindToolPolicyNames(
+    tool("history", async () => ({
+      ...success,
+      details: { list: isToolOperationAdmitted("list"), read: isToolOperationAdmitted("revision") },
+    })),
+    ["list", "revision"],
+  );
+  const { runtime, surface, invoke } = await issued([history, tool("other")]);
+  runtime.applyPromptToolsAllow(["list"]);
+  expect(surface.tools.map(({ definition }) => definition.name)).toEqual(["history", "other"]);
+  expect(runtime.getInheritedToolNames(() => true)).toEqual(["list"]);
+  await expect(invoke()).resolves.toMatchObject({ details: { list: true, read: false } });
+});
+
+it("filters launch names in candidate order against current handles and turn authority", async () => {
+  const { runtime, revoke } = await issued([
+    markAgentToolExecutionUnavailable(tool("shared")),
+    tool("shared"),
+    tool("refused"),
+    tool("extra"),
+    tool("first"),
+  ]);
+  const names = new Set(["first", "missing", "shared", "refused"]);
+  expect([...runtime.filterCallableToolNames(names)]).toEqual(["first", "shared", "refused"]);
+  runtime.applyPromptToolsAllow(["first", "shared", "extra"]);
+  expect([...runtime.filterCallableToolNames(names)]).toEqual(["first", "shared"]);
+  revoke();
+  expect(() => runtime.filterCallableToolNames(names)).toThrow("turn authority lost");
+});
+
+it("answers a prompt-hook refusal of a placement tool at the Gateway", async () => {
+  const execute = vi.fn<AnyAgentTool["execute"]>();
+  const exec = tool("exec", execute);
+  bindAgentToolExecutionLocation(exec, { kind: "placement" });
+  const { runtime } = fixture([exec, tool("ready")]);
+  const surface = await runtime.getSurface(identity);
+  const execRequest = request(surface, "exec-call", 0);
+  expect(runtime.applyPromptToolsAllow(["ready"])).toEqual(["ready"]);
+  expect(surface.tools.find(({ definition }) => definition.name === "exec")?.execution).toBe(
+    "gateway",
+  );
+  await expect(runtime.invoke(identity, execRequest, sink)).resolves.toMatchObject({
+    details: { gated: true },
+  });
+  expect(execute).not.toHaveBeenCalled();
 });
 
 it("issues one finite surface and invokes only an issued Gateway handle with valid arguments", async () => {
@@ -480,23 +654,41 @@ it("names the missing and unexpected fields when rejecting worker tool arguments
   expect(execute).not.toHaveBeenCalled();
 });
 
-it.each(["tool count", "definition bytes"] as const)(
-  "rejects an oversized issued surface (%s)",
-  async (kind) => {
-    const tools =
-      kind === "tool count"
-        ? Array.from({ length: 257 }, (_, index) =>
-            tool(`t${index}`, undefined, { description: "", parameters: Type.Object({}) }),
-          )
-        : [
-            tool("remote", undefined, {
-              description: "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES + 1),
-            }),
-          ];
-    const { runtime } = fixture(tools);
-    await expect(runtime.getSurface(identity)).rejects.toThrow();
-  },
-);
+it("checks the worker tool count before projecting definitions", async () => {
+  const tools = Array.from({ length: 256 }, (_, index) => tool(`t${index}`));
+  const { runtime } = fixture(tools);
+  expect((await runtime.getSurface(identity)).tools).toHaveLength(256);
+  const describe = vi.fn(() => "private description");
+  Object.defineProperty(tools[0]!, "description", { get: describe });
+  const oversized = fixture([...tools, tool("extra")]);
+  await expect(oversized.runtime.getSurface(identity)).rejects.toThrow(
+    new Error("Worker tool surface is invalid (257 tools exceed the limit of 256)"),
+  );
+  expect(describe).not.toHaveBeenCalled();
+});
+
+it("identifies a rejected definition without copying its name or contents", async () => {
+  const { runtime } = fixture([
+    tool("first"),
+    tool("private-name", undefined, {
+      description: "x".repeat(WORKER_PROTOCOL_MAX_PAYLOAD_BYTES + 1),
+    }),
+  ]);
+  await expect(runtime.getSurface(identity)).rejects.toThrow(
+    new Error("Worker tool surface is invalid (tool 2 of 2, definition.description)"),
+  );
+});
+
+it("distinguishes invalid catalog metadata from a rejected tool", async () => {
+  const tools = [tool()];
+  const { runtime } = fixture(tools, async () => ({
+    ...preparedTools(tools),
+    policy: { ...policy, imageSanitization: { maxBytes: 0 } },
+  }));
+  await expect(runtime.getSurface(identity)).rejects.toThrow(
+    new Error("Worker tool surface is invalid (catalog metadata)"),
+  );
+});
 
 it.each(["owner", "signal"] as const)(
   "rejects lost %s authority during preparation and later surface reads",
@@ -535,7 +727,6 @@ it.each(["before execution", "during execution", "before publication"] as const)
       f.revoke();
     }
     completion.resolve(success);
-    // Let tool settlement run, then revoke before the caller's awaited result resumes.
     if (stage === "before publication") {
       queueMicrotask(f.revoke);
     }

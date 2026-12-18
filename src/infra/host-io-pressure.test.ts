@@ -21,8 +21,12 @@ async function kernelFixture(removalRoot?: string) {
   vi.spyOn(fs, "open").mockImplementation((target, flags, mode) =>
     open(path.join(root, String(target)), flags, mode),
   );
-  vi.spyOn(fs, "readdir").mockImplementation((_target, options) => readdir(btrfs, options));
+  vi.spyOn(fs, "readdir").mockImplementation((target, options) =>
+    readdir(path.join(root, String(target)), options),
+  );
   return {
+    root,
+    volumeDir: path.dirname(stats),
     probe: createHostIoPressureProbe(removalRoot),
     psi: (some: number, full: number, sustained = 0) =>
       fs.writeFile(
@@ -62,15 +66,18 @@ it("brakes when the Gateway's own async IO probe stalls", async () => {
 
 it("uses fresh and in-progress btrfs commits without retaining historical pressure", async () => {
   const fixture = await kernelFixture();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
   await fixture.psi(0, 0);
   await fixture.stats(100, 20000, 8000);
   expect(await fixture.probe()).toBe(true);
   expect(await fixture.probe()).toBe(false);
+  clock.mockReturnValue(300_000);
   await fixture.stats(102, 24000, 2);
   expect(await fixture.probe()).toBe(true);
+  clock.mockReturnValue(301_000);
   await fixture.stats(103, 24002, 2);
   expect(await fixture.probe()).toBe(false);
-  // One 9,251 ms commit followed by nine 2 ms commits must not average away.
+  clock.mockReturnValue(311_000);
   await fixture.stats(113, 33271, 2);
   expect(await fixture.probe()).toBe(true);
   expect(await fixture.probe()).toBe(false);
@@ -80,11 +87,53 @@ it("uses fresh and in-progress btrfs commits without retaining historical pressu
   expect(await fixture.probe()).toBe(false);
 });
 
+it("admits cleanup after repeated backoffs with frequent short btrfs commits", async () => {
+  const fixture = await kernelFixture();
+  const clock = vi.spyOn(performance, "now").mockReturnValue(0);
+  await fixture.psi(5, 0, 5);
+  await fixture.stats(100, 20_000, 1_500);
+  expect(await fixture.probe()).toBe(true);
+  for (const interval of [1, 2]) {
+    clock.mockReturnValue(interval * 300_000);
+    await fixture.stats(100 + interval * 45, 20_000 + interval * 21_000, 467);
+    expect(await fixture.probe()).toBe(false);
+  }
+});
+
 it("keeps paced cleanup available without Linux counters", async () => {
   const fixture = await kernelFixture();
   expect(await fixture.probe()).toBe(false);
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   expect(await fixture.probe()).toBe(false);
+});
+
+it("defers idle work until metadata reservations on the state volume recover", async () => {
+  const fixture = await kernelFixture();
+  const device = path.join(fixture.volumeDir, "devices", "disk", "dev");
+  const counter = path.join(fixture.volumeDir, "allocation", "metadata", "bytes_may_use");
+  await fs.mkdir(path.dirname(device), { recursive: true });
+  await fs.mkdir(path.dirname(counter), { recursive: true });
+  await fs.writeFile(device, "0:0\n");
+  await fs.writeFile(path.join(fixture.root, "state"), "");
+  await fixture.psi(20, 0, 30);
+  await fixture.stats(1, 1_500, 1_500);
+  vi.spyOn(fs, "readFile")
+    .mockResolvedValueOnce("mnt_id: 42\n")
+    .mockResolvedValueOnce("42 1 0:99 / /state rw - btrfs . rw\n");
+  const reservationRoot = vi.fn(() => "/state");
+  const probe = createHostIoPressureProbe({ reservationRoot });
+  expect(reservationRoot).not.toHaveBeenCalled();
+  const sample = async (gib: number) => {
+    await fs.writeFile(counter, String(gib * 1024 ** 3));
+    return probe();
+  };
+  expect(await sample(1)).toBe(true);
+  await fixture.stats(2, 2_100, 600);
+  expect(await sample(1)).toBe(false);
+  expect(await sample(40)).toBe(true);
+  expect(await sample(30)).toBe(true);
+  expect(await sample(19)).toBe(false);
+  expect(reservationRoot).toHaveBeenCalledOnce();
 });
 
 it("brakes retirement on a fresh 600 ms commit below the reservation watermark", async () => {

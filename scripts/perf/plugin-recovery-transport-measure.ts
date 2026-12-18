@@ -1,11 +1,3 @@
-/**
- * Recovery resolver transport: 40 plugins with 250 captured path aliases each.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-recovery-transport-measure.ts timing 4000
- * Repeat with allocation; run alternating baseline/candidate processes on the same host.
- * Measures the real resolver codec, excluding filesystem capture and Gateway latency.
- * Acceptance: identical resolution/isolation, lower allocation, no material CPU regression.
- * Sampling includes collected objects; CPU/GC results come from separate untraced timing runs.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -14,7 +6,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { restorePluginRecoverySourceResolver } from "../../src/plugins/plugin-generation-source-lookup.js";
 import { GenerationCodec } from "../../src/plugins/plugin-generation-worker-codec.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const [mode = "timing", rawIterations = "4000"] = process.argv.slice(2);
 const iterations = Number(rawIterations);
@@ -82,8 +74,7 @@ try {
   observer.disconnect();
   let sampledBytes: number | undefined;
   if (mode === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   }
   global.gc();
   console.log(

@@ -40,7 +40,9 @@ export async function discoverLlamaServerProvider(
       const discovery = await discoverLlamaServer({
         server,
         signal: ctx.signal,
+        captureServingLimits: true,
         useRuntimeDefaults: false,
+        configuredModels: configured?.models,
         baseUrl: configured?.baseUrl,
         requireAppListener: server.id === LLAMA_APP_SERVER.id && !configured,
         apiKey,
@@ -85,6 +87,7 @@ export async function prepareLlamaServerDynamicModel(
   const discovery = await discoverLlamaServer({
     server,
     baseUrl: ctx.providerConfig?.baseUrl,
+    configuredModels: ctx.config?.models?.providers?.[server.id]?.models,
     apiKey: hasLlamaServerAuthorizationHeader(headers) ? undefined : apiKey,
     headers,
     allowPrivateNetwork: ctx.providerConfig?.request?.allowPrivateNetwork,

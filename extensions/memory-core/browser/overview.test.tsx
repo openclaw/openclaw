@@ -76,16 +76,7 @@ type MemoryOverviewProps = Parameters<ReturnType<typeof createMemoryOverview>>[0
 const overviewContext = (props = snapshot()) =>
   contextForTest(props, { components: createTestComponents() });
 
-type OverviewPayload = DoctorMemoryStatusPayload & {
-  dreaming: NonNullable<DoctorMemoryStatusPayload["dreaming"]>;
-};
-function fixturePayload(): OverviewPayload {
-  const phaseBase = {
-    enabled: true,
-    cron: "0 3 * * *",
-    managedCronPresent: true,
-    nextRunAtMs: Date.now() + 60_000,
-  };
+function fixturePayload(): DoctorMemoryStatusPayload {
   return {
     agentId: "main",
     provider: "local",
@@ -96,38 +87,6 @@ function fixturePayload(): OverviewPayload {
       buildInfo: "b10357 (689e227db)",
       model: { id: "embedding-model" },
       endpoints: { metrics: "ready" },
-    },
-    dreaming: {
-      enabled: true,
-      timezone: "Europe/Vienna",
-      verboseLogging: false,
-      storageMode: "inline",
-      separateReports: false,
-      shortTermCount: 4,
-      recallSignalCount: 8,
-      dailySignalCount: 3,
-      groundedSignalCount: 2,
-      totalSignalCount: 13,
-      phaseSignalCount: 7,
-      lightPhaseHitCount: 5,
-      remPhaseHitCount: 2,
-      promotedTotal: 21,
-      promotedToday: 3,
-      shortTermEntries: [],
-      signalEntries: [],
-      promotedEntries: [],
-      phases: {
-        light: { ...phaseBase, lookbackDays: 7, limit: 20 },
-        deep: {
-          ...phaseBase,
-          limit: 10,
-          minScore: 0.7,
-          minRecallCount: 3,
-          minUniqueQueries: 2,
-          recencyHalfLifeDays: 14,
-        },
-        rem: { ...phaseBase, lookbackDays: 30, limit: 10, minPatternStrength: 0.6 },
-      },
     },
   };
 }
@@ -205,10 +164,6 @@ describe("MemoryOverview", () => {
     expectText(container, [
       "Memory is awake",
       "memory-core · hybrid search",
-      "Sleep schedule",
-      "Europe/Vienna",
-      "Promoted",
-      "21",
       "b10357 (689e227db)",
       "metrics=ready",
     ]);
@@ -273,27 +228,9 @@ describe("MemoryOverview", () => {
     expectText(
       container,
       ["Memory is hibernating", "selected memory engine is disabled", "Open settings"],
-      ["Engine health", "Sleep schedule"],
+      ["Engine health"],
     );
     expect(container.querySelector('[data-reading="true"]')).toBeNull();
-  });
-
-  it.each([false, true])("reports phase eligibility with dream cycle enabled=%s", (enabled) => {
-    const payload = fixturePayload();
-    payload.dreaming.enabled = enabled;
-    payload.dreaming.phases.light.managedCronPresent = !enabled;
-    const container = renderOverview({ kind: "ready", payload });
-    const phaseRows = [...container.querySelectorAll(".settings-row")].filter((row) =>
-      (enabled ? /Light phase/ : /Light phase|Deep phase|REM phase/).test(row.textContent ?? ""),
-    );
-    expect(phaseRows).toHaveLength(enabled ? 1 : 3);
-    for (const row of phaseRows) {
-      expectText(
-        row,
-        [enabled ? "Not scheduled" : "Disabled"],
-        enabled ? ["Enabled", "next "] : ["next "],
-      );
-    }
   });
 
   it("explains readiness freshness and offers an inline test when no recent check is available", () => {
@@ -337,18 +274,6 @@ describe("MemoryOverview", () => {
     );
     expect(container.textContent?.includes("Embeddings")).toBe(!neutral);
     expect(container.textContent?.includes(diagnostic.error)).toBe(!neutral);
-  });
-
-  it("states one sweep once when every phase shares its cadence", () => {
-    const payload = fixturePayload();
-    const dreaming = payload.dreaming!;
-    const shared = { cron: "0 3 * * *", nextRunAtMs: 1000, managedCronPresent: true };
-    Object.assign(dreaming.phases.light, shared);
-    Object.assign(dreaming.phases.rem, shared);
-    Object.assign(dreaming.phases.deep, shared);
-    const container = renderOverview({ kind: "ready", payload });
-    expect(container.textContent?.match(/0 3 \* \* \*/g)).toHaveLength(1);
-    expect(container.textContent).not.toContain("Explore memory");
   });
 
   it("opens Settings from the hibernating status", () => {
@@ -443,7 +368,7 @@ describe("Memory overview request presentation", () => {
     expect(f.container.textContent).toContain("OpenClaw Memory · hybrid search");
     const button = findButton(f.container, /^Test$/)!;
     button.click();
-    await waitForSolid(() => expect(button.disabled).toBe(true));
+    await waitForSolid(() => expect(button.getAttribute("aria-disabled")).toBe("true"));
     expect(f.container.textContent).toContain("accepted-engine");
     expect(findButton(f.container, /Testing/)).toBe(button);
     expect(f.request).toHaveBeenLastCalledWith("doctor.memory.status", {
@@ -451,7 +376,31 @@ describe("Memory overview request presentation", () => {
       probe: true,
     });
     await settle(f, 1, "probed-engine");
-    expect(findButton(f.container, /^Test$/)?.disabled).toBe(false);
+    expect(findButton(f.container, /^Test$/)?.hasAttribute("aria-disabled")).toBe(false);
+  });
+
+  it("lets Test supersede a held status refresh without repeating the probe", async () => {
+    const f = fixture();
+    await settle(f, 0, "accepted-engine");
+    const refresh = findButton(f.container, /^Refresh status$/)!;
+    const test = findButton(f.container, /^Test$/)!;
+    refresh.click();
+    await waitForSolid(() => expect(refresh.getAttribute("aria-disabled")).toBe("true"));
+    expect(test.hasAttribute("aria-disabled")).toBe(false);
+
+    test.click();
+    test.click();
+    expect(f.request.mock.calls).toEqual([
+      ["doctor.memory.status", { agentId: "main" }],
+      ["doctor.memory.status", { agentId: "main" }],
+      ["doctor.memory.status", { agentId: "main", probe: true }],
+    ]);
+    await settle(f, 2, "probed-engine");
+    f.pending[1]!.resolve(payload("stale-refresh"));
+    await f.pending[1]!.promise;
+    flush();
+    expect(f.container.textContent).toContain("probed-engine");
+    expect(f.container.textContent).not.toContain("stale-refresh");
   });
 
   it("keeps the accepted cards and focused refresh control until the new status arrives", async () => {
@@ -524,7 +473,7 @@ describe("Memory overview request presentation", () => {
         kind === "off"
           ? "Memory is hibernating"
           : kind === "offline"
-            ? "Gateway is offline"
+            ? "This page isn’t connected to the Gateway, so it can’t show memory status."
             : "Waking memory",
       ],
       ["retired-engine", "Testing"],

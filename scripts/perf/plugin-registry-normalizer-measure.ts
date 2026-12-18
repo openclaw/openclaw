@@ -1,9 +1,3 @@
-// Owner microbench: 40 plugins, two interleaved manifest views, changing enabled policy.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-registry-normalizer-measure.ts timing 4000
-// Repeat with allocation; --normalizer-module <path> selects a saved baseline owner module.
-// Compose the same normalizer + config normalization calls as normalizePluginsConfigWithRegistry.
-// Warm 100 calls; compare alternating revisions in separate processes. Accept lower CPU and
-// allocated bytes with identical alias/policy results. This does not measure Gateway latency.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -15,7 +9,7 @@ import { parseArgs } from "node:util";
 import { normalizePluginsConfigWithResolverCore } from "../../src/plugins/config-normalization-shared.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
 import { freezeTrustedJsonSnapshot } from "../../src/shared/immutable-data.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -95,8 +89,7 @@ try {
   observer.disconnect();
   let sampledBytes: number | undefined;
   if (mode === "allocation") {
-    const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    sampledBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   }
   global.gc();
   console.log(

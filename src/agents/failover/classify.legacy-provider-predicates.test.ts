@@ -1,8 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import type { FailoverReason } from "./signal.js";
 
 const hoisted = vi.hoisted(() => ({
-  classifyProviderFailoverSignalWithPlugin: vi.fn((): FailoverReason | null => null),
+  classifyProviderFailoverSignalWithPlugin: vi.fn(),
 }));
 vi.mock("../../plugins/provider-failover.js", () => hoisted);
 

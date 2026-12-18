@@ -1,12 +1,3 @@
-/**
- * Measure the real package-boundary worker after preparing its declarations.
- * Run: node --import ./scripts/tsx.mjs scripts/perf/extension-boundary-compile-measure.mts
- * REV_OR_SNAPSHOT_DIRECTORY_URL CONFIG [--count] [--manifest]. Use --warm as CONFIG
- * to measure package-boundary preparation with already-current SDK receipts.
- * Snapshots contain the worker/emitter, or the receipt input owner for --warm, at
- * their repository-relative paths. Alternate sources in fresh processes; use
- * external GNU time for CPU and peak RSS. Count runs are separate.
- */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -25,10 +16,12 @@ if (!revision || !config) {
   throw new Error("Expected a revision and prepared package-boundary config");
 }
 const sources = new Map(
-  (warm
-    ? ["scripts/lib/extension-boundary-inputs.mts"]
-    : ["scripts/lib/native-declaration-emitter.mts", "scripts/compile-extension-boundary.mts"]
-  ).map((owner) => [
+  [
+    "scripts/lib/native-declaration-filesystem.mts",
+    ...(warm
+      ? ["scripts/lib/extension-boundary-inputs.mts"]
+      : ["scripts/lib/native-declaration-emitter.mts", "scripts/compile-extension-boundary.mts"]),
+  ].map((owner) => [
     pathToFileURL(path.join(root, owner)).href,
     revision.startsWith("file:")
       ? fs.readFileSync(path.join(fileURLToPath(revision), owner), "utf8")
@@ -116,8 +109,6 @@ try {
         .update(JSON.stringify(lookups))
         .digest("hex");
     const consumed = new Set(inputs.map((file) => path.resolve(root, file)));
-    // Native resolution may repeat a positive existence probe for an already-read file.
-    // Keep every other lookup, including negatives and positive probes outside the inputs.
     const semanticLookups = result.lookups.filter((lookup) => {
       const file = path.resolve(root, lookup.path);
       return !(

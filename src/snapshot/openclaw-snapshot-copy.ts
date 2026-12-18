@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { containsAsciiControlCharacter } from "@openclaw/normalization-core/string-normalization";
 import { resolveStateDir } from "../config/paths.js";
-import { embedSessionColdArchivesInSnapshot } from "../config/sessions/session-cold-storage-backup.js";
+import { prepareSessionArchiveSnapshot } from "../config/sessions/session-cold-storage-backup.js";
+import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import {
   createVerifiedSqliteSnapshot,
   type SqliteSnapshotValidator,
@@ -63,38 +64,38 @@ export function buildSnapshotValidator(
   };
 }
 
-/** Produce the canonical sanitized, compact, verified copy used by every snapshot provider. */
 export async function createOpenClawSnapshotCopy(params: {
   database: SnapshotDatabaseRef;
   targetPath: string;
 }): Promise<{ identity: SnapshotDatabaseIdentity; path: string; userVersion: number }> {
   assertNotUpdateCapturePath(params.database.path, resolveStateDir());
   const identity = normalizeSnapshotIdentity(params.database.identity);
-  const result = await createVerifiedSqliteSnapshot({
-    sourcePath: params.database.path,
-    targetPath: params.targetPath,
-    requireNonEmptySource: identity.role !== "generic",
-    transform: async (database) => {
-      if (identity.role === "global") {
-        sanitizeOpenClawGlobalStateSnapshot(database);
-      } else if (identity.role === "agent") {
-        sanitizeOpenClawStateLeaseRows(database);
-      }
-      await embedSessionColdArchivesInSnapshot({
-        database,
-        sourceStorePath: params.database.path,
-      });
-    },
-    validate:
-      identity.role === "global"
-        ? (database, pathname) => assertOpenClawStateDatabaseForMaintenance(database, { pathname })
-        : identity.role === "agent"
+  const embed = await prepareSessionArchiveSnapshot(params.database.path);
+  const result = await withSessionColdBackupCustody(() =>
+    createVerifiedSqliteSnapshot({
+      sourcePath: params.database.path,
+      targetPath: params.targetPath,
+      requireNonEmptySource: identity.role !== "generic",
+      transform: async (database) => {
+        if (identity.role === "global") {
+          sanitizeOpenClawGlobalStateSnapshot(database);
+        } else if (identity.role === "agent") {
+          sanitizeOpenClawStateLeaseRows(database);
+        }
+        await embed(database);
+      },
+      validate:
+        identity.role === "global"
           ? (database, pathname) =>
-              assertOpenClawAgentDatabaseForMaintenance(database, {
-                pathname,
-                agentId: identity.agentId,
-              })
-          : undefined,
-  });
+              assertOpenClawStateDatabaseForMaintenance(database, { pathname })
+          : identity.role === "agent"
+            ? (database, pathname) =>
+                assertOpenClawAgentDatabaseForMaintenance(database, {
+                  pathname,
+                  agentId: identity.agentId,
+                })
+            : undefined,
+    }),
+  );
   return { identity, ...result };
 }

@@ -142,7 +142,6 @@ it.each(["available", "unavailable", "published-failure"])(
       fs.writeFileSync(path.join(root, "openclaw.mjs"), "");
       fs.writeFileSync(path.join(root, "dist/cli/daemon-cli.js"), "export {};\n");
     }
-    // Fixture exports stop at startup rejection; the packaged lane owns restoration proof.
     fs.writeFileSync(
       path.join(baseline, "dist/cli/daemon-cli.js"),
       `globalThis[Symbol.for('openclaw.workerCpuSources')] = {};

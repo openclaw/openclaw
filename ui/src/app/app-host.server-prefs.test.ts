@@ -87,7 +87,6 @@ describe("OpenClaw shell locale preferences", () => {
   });
 });
 
-// Reset only between realms: each pending drain keeps its original module state.
 async function loadPreferenceRealm(scope: string) {
   vi.resetModules();
   const prefs = await import("./server-prefs.ts");
@@ -184,7 +183,6 @@ describe("profile preference ACK publication across browser realms", () => {
         const bWriter = b.writer(serverFixture.connect("profile-a").request);
         const wantedB = identical || beforeCommit ? wantedA : cancelled ? [] : ["route:plugins"];
         if (mode === "published-read") {
-          // A different writer can publish a confirmed read without settling A's outbox.
           await bWriter.state.client!.request("users.prefs.set", {
             entries: { [pinsKey]: wantedB },
             expectedEntries: { [pinsKey]: server[pinsKey] },
@@ -224,7 +222,6 @@ describe("profile preference ACK publication across browser realms", () => {
           }
           expect(aAfterCommit).not.toHaveBeenCalled();
         }
-        // A later reconciliation must not consume a cache rolled backward by that stale receipt.
         a.apply();
         expect(a.read()).toEqual(wantedB);
         expect(lastSeenPins()).toEqual(expectedServer);

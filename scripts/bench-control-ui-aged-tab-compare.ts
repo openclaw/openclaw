@@ -1,4 +1,3 @@
-// Rotated same-document aging comparison with an independent identical-build control.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile, unlink, writeFile } from "node:fs/promises";
@@ -494,8 +493,6 @@ async function checkpoint(arms: Arm[], stage: string) {
   const states: Array<{ arm: Arm["name"]; state: Awaited<ReturnType<typeof matchState>> }> = [];
   for (const arm of arms) {
     await matchState(arm);
-    // Churn evicts the probe pane. Match its previously used lazy picker as well
-    // as session keys before comparing an initial and retained document.
     const picker = allActions.find((action) => action.id === "model-picker")!;
     await picker.prepare(arm);
     await picker.run(arm);
@@ -603,7 +600,6 @@ for (const engine of engines) {
       }
     }
     if (values.heap && engine !== "firefox") {
-      // Forced GC and native wrapper inspection run only after all timing.
       for (const arm of arms) {
         await captureMemory(arm, `${arm.name}-aged`);
       }

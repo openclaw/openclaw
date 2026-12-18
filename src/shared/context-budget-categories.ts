@@ -16,7 +16,9 @@ export type ContextGroup = {
     | "openclaw"
     | "mcp"
     | "client"
-    | "unknown-tools";
+    | "unknown-tools"
+    | "latest-steps"
+    | "earlier-steps";
   name?: string;
   path?: string;
   tokens: number | null;
@@ -52,6 +54,7 @@ function toolGroups(
     sourceName?: string;
     serverName?: string;
     schemaChars: number | null;
+    summaryChars?: number;
   }>,
 ): ContextGroup[] {
   const groups = new Map<string, ContextGroup>();
@@ -72,16 +75,13 @@ function toolGroups(
     group.entries.push({
       key: tool.name,
       name: tool.name,
-      tokens: tool.schemaChars === null ? null : estimate(tool.schemaChars),
+      tokens:
+        tool.schemaChars === null ? null : estimate(tool.schemaChars + (tool.summaryChars ?? 0)),
     });
   }
   return Array.from(groups.values(), (group) => ({ ...group, tokens: sumTokens(group.entries) }));
 }
 
-/**
- * Prompt-budget categories shared by the Control UI popover and the chat `/context` card.
- * Character estimates, not provider tokenization. Deferred schemas never enter consumed totals.
- */
 export function buildContextBudgetCategories(
   report: SessionSystemPromptReport,
   used: number,
@@ -119,9 +119,11 @@ export function buildContextBudgetCategories(
   const fileChars = report.injectedWorkspaceFiles.some((file) => file.injectedChars === null)
     ? null
     : report.injectedWorkspaceFiles.reduce((sum, file) => sum + (file.injectedChars ?? 0), 0);
-  const fixed = estimate(report.systemPrompt.chars + report.tools.schemaChars);
-  // Do not call an inconsistent estimate "zero messages", or count embedded
-  // files/skills twice as both their own category and the whole system prompt.
+  const summaryChars = report.tools.entries.reduce(
+    (sum, tool) => sum + (tool.summaryChars ?? 0),
+    0,
+  );
+  const fixed = estimate(report.systemPrompt.chars + report.tools.schemaChars + summaryChars);
   return [
     {
       id: "messages",
@@ -136,7 +138,7 @@ export function buildContextBudgetCategories(
     },
     {
       id: "tools",
-      tokens: estimate(report.tools.schemaChars + report.tools.listChars),
+      tokens: estimate(report.tools.schemaChars + report.tools.listChars + summaryChars),
       entries: tools.flatMap((group) => group.entries),
       groups: tools,
     },

@@ -122,8 +122,9 @@ Sandbox Common Smoke runs daily at 05:23 UTC and retains PR and manual runs.
 Plugin NPM Release runs its nonpublishing metadata and unpublished-package pack
 preview hourly. Schedules cannot enter its manual-only approval or publication
 jobs. Vitest Cache Warm runs at minute 17 of every hour, retaining its manual
-and repository-dispatch recovery paths. The warmer is independent. Its
-completion before CI is not guaranteed.
+and repository-dispatch recovery paths. The macOS dependency publisher checks
+for its exact pnpm store before restoring an archive. On a miss it restores
+and publishes as usual. The warmer runs independently of CI.
 
 ### Restore per-push CI
 
@@ -223,13 +224,15 @@ Those variables do not disable weekly store releases. Store runs use the
 existing `ios-store-release` and `android-store-release` environments and their
 credentials; environment approval rules still apply.
 
-**Mobile Store Release Notifications** observes completed weekly attempts and
-posts one short status message per platform with the run link. Successful runs
+Each store workflow has a final notification job that runs after qualification
+and upload, including when qualification fails and upload is skipped. It posts
+one short status message per platform with the run link, without depending on a
+separate `workflow_run` event. Successful releases
 say **iOS release uploaded successfully** or **Android release uploaded successfully**;
 other outcomes say **iOS release needs attention** or **Android release needs attention**. Manual store
 releases, daily distributions, and screenshot-only runs stay silent. A rerun
-posts its own result with the attempt number. Reporting success requires a successful run
-and a successful upload job and step; it does not mean the app is publicly
+posts its own result with the attempt number. Reporting success requires successful
+qualification and upload jobs and a successful upload step; it does not mean the app is publicly
 available. Cancellation, timeout, skipped releases, and unconfirmed outcomes
 report that the release needs attention. Details come from job/step metadata, never raw logs. If the combined
 preparation/upload command fails, store acceptance is unconfirmed; the notifier
@@ -240,11 +243,13 @@ channel and save its URL as `DISCORD_MOBILE_RELEASE_WEBHOOK_URL` in each of the
 `ios-store-release` and `android-store-release` **GitHub environments**. Each
 notification job enters its matching environment and receives only the webhook
 secret; it does not access signing assets or run release code. It checks out
-trusted default-branch notification code, reads only
-the completed attempt's job metadata, disables mentions and link embeds, and waits for Discord
+the scheduled main revision's notification code, reads only
+the current attempt's job metadata, disables mentions and link embeds, and waits for Discord
 to confirm message creation. Transient delivery errors receive bounded retries;
 an ambiguous network failure can produce a duplicate message. Exhausted retries
-or a missing webhook fail only the notification workflow, never rerun an upload.
+or a missing webhook fail the notification job and its parent workflow; they
+never rerun an upload. Check the upload job's result separately when notification
+delivery fails.
 
 The schedule is best-effort: GitHub can delay or drop a scheduled run. There is
 no missed-run watchdog, and no completion notification if a run never starts.
@@ -295,33 +300,25 @@ gh run list --workflow full-release-validation.yml --event workflow_dispatch \
 `OpenClaw Performance` is the product/runtime performance workflow. It runs daily on `main` and can be dispatched manually:
 
 ```bash
-gh workflow run openclaw-performance.yml --ref main -f profile=diagnostic -f repeat=3
-gh workflow run openclaw-performance.yml --ref main -f profile=smoke -f repeat=1 -f deep_profile=true -f live_openai_candidate=true
-gh workflow run openclaw-performance.yml --ref main -f target_ref=v2026.5.2 -f profile=diagnostic -f repeat=3
+gh workflow run openclaw-performance.yml --ref main -f mode=qa-lab -f profile=diagnostic -f repeat=3
+gh workflow run openclaw-performance.yml --ref main -f mode=qa-lab -f profile=smoke -f repeat=1 -f deep_profile=true -f live_openai_candidate=true
 ```
 
-Manual dispatch normally benchmarks the workflow ref. Set `target_ref` to benchmark a release tag or another branch with the current workflow implementation. Published report paths and latest pointers are keyed by the tested ref, and each `index.md` records the tested ref/SHA, workflow ref/SHA, Kova ref, profile, lane auth mode, model, repeat count, and scenario filters.
+Manual dispatch normally benchmarks the workflow ref. Set `target_ref` to benchmark another candidate with the current workflow implementation. Candidates must support the current QA fixture contract; this does not provide a compatibility harness for historical release tags. QA Lab owns the performance workloads, resource collection, report construction, and acceptance policy inside this repository. The trusted harness revision and tested OpenClaw revision are recorded separately; there is no separately pinned performance evaluator.
 
-The workflow installs OCM from a pinned release and Kova from `openclaw/Kova` at the pinned `kova_ref` input, then runs three lanes:
+The `qa-lab` mode runs three lanes:
 
-- `mock-provider`: Kova diagnostic scenarios against a local-build runtime with fixed fake OpenAI-compatible auth.
-- `mock-deep-profile`: CPU/heap/trace profiling for startup, gateway, and agent-turn hotspots. Runs on schedule, or on dispatch with `deep_profile=true`.
-- `live-openai-candidate`: a real OpenAI `openai/gpt-5.6-luna` agent turn. Selected on schedule, or on dispatch with `live_openai_candidate=true`. Candidates ineligible for live credentials are skipped. For a selected, eligible lane, missing `OPENAI_API_KEY` fails the lane rather than skipping it.
+- `mock-provider`: repeatable startup, bundled-plugin, Gateway, and local agent cold/warm measurements with the in-repo mock provider.
+- `mock-deep-profile`: diagnostic CPU/heap/trace artifacts. Runs on schedule, or on dispatch with `deep_profile=true`. Instrumented measurements are not ordinary acceptance baselines.
+- `live-openai-candidate`: a real local agent turn using the workflow-selected OpenAI model. Selected on schedule, or on dispatch with `live_openai_candidate=true`. Candidates ineligible for live credentials are skipped. A selected, eligible lane fails when its required credentials are missing.
 
-Before tolerating a partial Kova verdict, the report gate requires aggregate RSS and CPU samples to match the individual records, including repeated measurements. A missing or substituted sample keeps the gate nonzero even when the sample count matches.
+QA performance evidence records selected scenario/fixture coverage, every requested repeat, phase-scoped raw samples, process roles, target and harness identities, and cleanup outcomes. Missing required measurements or incomplete execution cannot become a passing result. Local agent CLI turns and Gateway session turns remain separate workloads.
 
-OpenClaw-native source checks run in the separate `source_performance` job, in parallel with the Kova lanes after `resolve_target`: gateway boot timing and memory across default, skipped-channel, internal-hook, and fifty-plugin startup cases; bundled plugin import RSS, repeated mock-OpenAI `channel-chat-baseline` hello loops, CLI startup commands against the booted gateway, and the SQLite state smoke performance check. When the previous published mock-provider source report is available for the tested ref, the source summary compares current RSS and heap values against that baseline and marks large RSS increases as `watch`. The publisher includes these source artifacts in the `mock-provider` report bundle, with the Markdown summary at `source/index.md` and raw JSON beside it.
+OpenClaw-native source checks run in the separate `source_performance` job, alongside the QA lanes after `resolve_target`: Gateway boot timing and memory across default, skipped-channel, internal-hook, and fifty-plugin startup cases; bundled plugin import RSS, repeated mock-provider `channel-chat-baseline` hello loops, CLI startup commands against the booted Gateway, and the SQLite state smoke performance check. Source comparisons retain their advisory interpretation and are not substituted for a required QA workload.
 
-Every lane uploads its complete GitHub artifact, including CPU, heap, trace, and compressed diagnostic bundles. A separate publisher job downloads and validates those artifacts, then mints short-lived ClawSweeper GitHub App tokens scoped to contents and pull-request operations in `openclaw/clawgrit-reports`. It opens a run-specific pull request and requests a squash merge under the repository's branch rules. Reports become available on `main` after the merge: `report.json`, `report.md`, `index.md`, source-check artifacts, and bundle metadata/checksums live under `openclaw-performance/<tested-ref>/<run-id>-<attempt>/<lane>/`; the full diagnostic archive stays in the linked Actions artifact. The publisher rejects any report file over 50 MB before attempting a push. The current tested-ref pointer is `openclaw-performance/<tested-ref>/latest-<lane>.json`; publishers for each lane queue across workflow runs so their report PRs do not race on this pointer. Scheduled runs and `profile=release` dispatches fail if app-token creation or report publication fails. Manual non-release dispatches keep publication advisory and retain the GitHub artifacts when authentication or publishing fails. The previous source baseline is fetched anonymously from the public reports repository, so a successful baseline fetch does not prove publisher authentication.
+Every selected lane retains its native QA report and diagnostic artifacts. A separate publisher consumes the completed artifacts and publishes reports to `openclaw/clawgrit-reports` through the existing report-PR transport. Report paths retain the tested ref and workflow run/attempt. Current QA measurements start a new baseline series; historical external-evaluator results are not relabeled as QA measurements.
 
-All explicit Performance workflow Git commands use the pinned Git lifecycle owner,
-prepared in `RUNNER_TEMP` before each job's selected checkout. Target resolution,
-Kova revision/install Git, source revision and baseline Git, and local publisher
-operations remain unbounded. The initial reports fetch has a 120-second deadline;
-the shared PR publisher bounds its base fetches at 120 seconds and branch pushes
-at 60 seconds. The owner drains the entire Git process tree before reads,
-checkout reuse, artifact consumers, outputs, or retry; exclusive reports fetches
-reclaim only invocation-created locks after extinction.
+All explicit workflow Git operations continue through the existing Git lifecycle owner. Target/harness resolution, source-baseline access, artifact consumers, report preparation, and publication retain their existing process-settlement and transport controls.
 
 Report preparation fetches are anonymous. App tokens are created only after a
 new report is prepared. The shared publisher temporarily stores a masked Basic
@@ -358,7 +355,7 @@ gh workflow run openclaw-performance.yml --ref main \
 One job builds the selected source once, runs the mock provider, then optionally
 runs OpenAI with a real key. Each run seeds 1,000 sessions across 32 agents and
 completes 96 turns alongside session updates, history reads, subscriptions, and
-64 check rounds. Dreaming is disabled; normal indexing, recaps, and the database
+64 check rounds. Normal indexing, recaps, and the database
 idle retention policy remain unchanged. The live run denies tools and caps model
 output at 128 tokens. Results include load-phase main-thread and Worker CPU
 profiles. The two providers are different workloads, not a before/after speed
@@ -367,8 +364,8 @@ comparison.
 Live execution requires the default-branch workflow and the tested SHA to equal
 the workflow SHA. A requested live run fails if that condition or
 `OPENAI_API_KEY` is missing. Omit `live_openai_candidate` for mock-only evidence.
-This mode runs no Kova lanes, source-check jobs, or report publication, and is not
-selected by the daily schedule. See [Gateway concurrency](/reference/test/performance#benchmarks)
+This mode runs no QA performance lanes, source-check jobs, or report publication, and is not
+selected by the daily schedule. See [Gateway concurrency](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/performance.md#benchmarks)
 for local invocation and result interpretation.
 
 ### Vitest paired benchmark
@@ -386,7 +383,7 @@ gh workflow run openclaw-performance.yml \
 
 Both inputs must be lowercase full SHAs, `target_ref` must equal the workflow
 SHA selected by `--ref`, and reruns are refused. Dispatch a fresh workflow run
-instead of retrying an attempt. Kova, source checks, report publication, and
+instead of retrying an attempt. QA performance, source checks, report publication, and
 their artifact-only guard stay skipped in this mode. The benchmark job has
 read-only repository permission, does not receive secrets, does not restore or
 save Actions caches, and checks out the helper, candidate, and baseline with
@@ -695,7 +692,7 @@ See [Security review checks](/ci/pipeline#security-review-checks).
 
 QA Lab has dedicated CI lanes outside the main smart-scoped workflow. Agentic parity is nested under the broad QA and release harnesses, not a standalone PR workflow. Use `Full Release Validation` with `rerun_group=qa-parity` when parity should ride with a broad validation run.
 
-- The `QA-Lab - All Lanes` workflow runs nightly on `main` and on manual dispatch; it fans out mock parity plus live Matrix, Telegram, Discord, WhatsApp, and Slack jobs. Live jobs use the `qa-live-shared` environment; Telegram, Discord, WhatsApp, and Slack use Convex leases, while Matrix provisions disposable local credentials.
+- `QA-Lab - All Lanes` runs mock parity, live runtime checks, Matrix, Telegram, and Slack nightly on `main`. Nightly Discord checks are paused until a voice channel is reserved. Nightly WhatsApp checks are paused until credentials are available. Both lanes remain available on manual dispatch. Live channel jobs use the `qa-live-shared` environment. Matrix provisions disposable local credentials and the other channels use Convex leases.
 - Manual and scheduled aggregate runs retain the default `all` concurrency scope. Trusted release calls use separate `matrix` and `buzz` scopes so those lanes can run together for one target SHA; Matrix calls for the same SHA still serialize, while Buzz calls serialize across SHAs because they share pooled credentials.
 - Release Matrix catalog validation uses GitHub-hosted Ubuntu in `github` and `boat` modes and the 4-vCPU Blacksmith class otherwise, with a 90-minute job budget. Changes to that timeout, runner size, or concurrency require a matching workflow guard and exact-candidate release proof.
 - `QA Profile Evidence` balances taxonomy category groups across eight isolated jobs, keeps non-isolating live channels on one shard, then asks QA Lab to merge their validated evidence into one attested `qa-evidence.json`. A timed-out or missing shard always fails aggregation; `allow_failures` applies only when every shard completed and produced valid evidence. Direct `Maturity scorecard` dispatches default `allow_failures` on so incomplete evidence can still render a diagnostic docs artifact. A terminal result gate runs after optional generated-PR publication and fails the run when any scenario failed or remained blocked; reusable release calls remain strict by default.
@@ -882,11 +879,13 @@ site renderer or cross-page link validation.
 
 ### Docs Agent
 
-The `Docs Agent` workflow keeps existing docs aligned with recently landed changes. It has no pure schedule. An opted-in full main-push CI run can admit automatic writes; hourly main-tier CI cannot. With `OPENCLAW_CI_ON_PUSH` unset, use explicit non-bot Docs Agent dispatch to run it. A read-only job verifies the upstream CI workflow, exact completed run attempt, current main SHA, successful aggregate, and successful revision-confirmation step before the write-capable job is admitted. That producer step is absent/skipped for main-tier runs, security-only pushes, failed full CI, and manual validation of another target or reduced scope. Ordinary bot pushes remain excluded.
+The `Docs Agent` workflow keeps existing docs aligned with recently landed changes. It has no pure schedule. An opted-in full main-push CI run can admit automatic writes; hourly main-tier CI cannot. With `OPENCLAW_CI_ON_PUSH` unset, use explicit non-bot Docs Agent dispatch to run it. A read-only job verifies the upstream CI workflow, exact completed run attempt, current main SHA, successful aggregate, and successful revision-confirmation step before the agent is admitted. That producer step is absent/skipped for main-tier runs, security-only pushes, failed full CI, and manual validation of another target or reduced scope. Ordinary bot pushes remain excluded.
 
-Only the admitted write job occupies the non-canceling docs concurrency slot, so a skipped push cannot displace pending eligible automatic or manual work. Workflow-run invocations recheck main freshness and inspect exact-attempt job evidence for up to 100 recent runs. A queued or active write job, or a recent attempt that actually ran the agent, counts toward the one-hour cadence. Canceled and skipped workflows, denied verification, and completed writer gates that skipped the agent do not count. When admitted, the agent reviews from the source SHA of the previous successful write job whose agent step succeeded to current `main`.
+The agent and the write token never share a runner. `update-docs` runs Codex in its workspace-write sandbox with `contents: read` and uploads only the diff of tracked files as an artifact. `commit-docs` holds `contents: write` on a fresh runner and checkout of the main SHA supplied by the trusted verification job, and treats that patch as untrusted: it stages the patch in the index, rejects anything other than content edits to existing regular files under `docs/**`, `README.md`, and exact `CHANGELOG/<version>.md` mirror regenerations, and only then writes those files, runs `pnpm check:docs`, commits, and pushes. The write job installs its own dependencies without restoring CI caches. Ignored files such as `node_modules/`, temporary files, and processes left by the agent stay on the review runner. `commit-docs` is skipped when the agent leaves no diff.
 
-Failed agent attempts can throttle another attempt within the hour, but do not advance the review base. If history evidence cannot be read, the gate fails before running the agent.
+The existing `update-docs` job identity keeps earlier successful runs usable as cadence history. Only the admitted review job occupies the non-canceling docs concurrency slot, so a skipped push cannot displace pending eligible automatic or manual work. Workflow-run invocations recheck main freshness and inspect exact-attempt job evidence for up to 100 recent runs. A queued or active review job, or a recent attempt that actually ran the agent, counts toward the one-hour cadence. Canceled and skipped workflows, denied verification, and completed review gates that skipped the agent do not count. When admitted, the agent reviews from the source SHA of the previous run whose agent step succeeded, and whose write job succeeded or had no patch to write, to current `main`.
+
+Failed agent attempts and failed write jobs can throttle another attempt within the hour, but do not advance the review base. If history evidence cannot be read, the gate fails before running the agent.
 
 ### Duplicate PRs After Merge
 
@@ -953,6 +952,9 @@ remains: a successful named CI gate, or a product check with a successful aggreg
 
 Security/P0/P1, current maintainer authors/assignees, `no-stale`, `bad-barnacle`,
 pinned/hold/in-progress labels and `clawsweeper:queueable-fix` are protected.
+On PRs, `merge-risk: 🚨 security-boundary` describes merge risk; by itself it does
+not block an inactivity warning or closure after the full notice grace. It still
+protects issues and Barnacle’s non-stale responses.
 Issues with `enhancement` retain their existing exemption.
 `clawsweeper:source-repro` and `clawsweeper:fix-shape-clear` describe review evidence,
 not ownership holds. Alone, they do not block the inactivity lifecycle or existing

@@ -1,22 +1,3 @@
-/**
- * Measure the real Gateway cron projection or tool-progress snapshot owner.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/gateway-snapshot-freeze-measure.mjs \
- *   --root . --workload cron --mode timing --operations 2000
- * Repeat with --workload progress and --mode allocation in separate processes.
- * --root selects a source checkout. --cron-subject / --progress-subject select
- * preserved baseline modules beside their originals (relative imports unchanged).
- * Use the same tooling and fixtures for both
- * revisions, five counterbalanced serial pairs, and A/A controls before calling
- * a GC/tail change adverse. Set TMPDIR to the lane's isolated scratch directory.
- *
- * Cron: 10,000 owner-frozen jobs, rotating 200-row pages, alternating full/compact
- * presentation; each request changes the page and misses the presentation cache.
- * Progress: fresh snapshots of tool results with 32 nested records and arrays.
- * Setup/imports are excluded. Timing is untraced; allocation sampling includes
- * collected objects and must not be used for timing decisions. Accept preserved
- * output/isolation and less CPU or allocation under the lane's decision rules.
- * This is an owner microbenchmark, not whole-Gateway throughput evidence.
- */
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -26,6 +7,7 @@ import { PerformanceObserver } from "node:perf_hooks";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -135,12 +117,7 @@ try {
   await nextTurn();
   const profiler = values.mode === "allocation" ? new Session() : undefined;
   if (profiler) {
-    profiler.connect();
-    await profiler.post("HeapProfiler.startSampling", {
-      samplingInterval: 16_384,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(profiler, 16_384);
   }
   const pauses = [];
   const observer = new PerformanceObserver((list) => pauses.push(...list.getEntries()));
@@ -167,8 +144,7 @@ try {
   observer.disconnect();
   let allocatedBytes;
   if (profiler) {
-    const { profile } = await profiler.post("HeapProfiler.stopSampling");
-    allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+    allocatedBytes = sumHeapSamples(await profiler.post("HeapProfiler.stopSampling"));
     profiler.disconnect();
   }
   assert(last);

@@ -1,20 +1,3 @@
-/**
- * Synthetic utility-warning owner benchmark (Node 26):
- * node --import ./scripts/tsx.mjs scripts/perf/agent-roster-validation-measure.mjs
- *   --subject ./src/status/utility-model-warnings.ts --mode timing --operations 200
- *
- * Run five alternating baseline/candidate pairs and four identical-source A/A
- * pairs. Use --mode allocation separately; use --trace-gc-nvp with --mode promotion
- * and sum GC records' promoted fields only between ROSTER_BEGIN and ROSTER_END. Never use
- * traced timing for gates. A frozen baseline module may be passed with --subject;
- * retain its relative imports against the same source tree. No Gateway or live state.
- *
- * Workload: 115 enabled plugins, 200 agents sharing an API utility provider, and a
- * fresh parsed config per change under the real metadata compatibility scope.
- * Each change invokes the production warning collector. Accept identical warnings
- * and fewer owner scans; use paired CPU/allocation, GC/op and latency under v5.6.
- * Tail percentiles below 200/1,000 observations are context for p95/p99 respectively.
- */
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -24,6 +7,7 @@ import { monitorEventLoopDelay, PerformanceObserver } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -77,7 +61,6 @@ try {
     },
     resolveInstalledPluginIndexPolicyHash(config),
   );
-  // Match the production owner: immutable indexes admit cached inventory facts.
   finalizePluginMetadataSnapshot(snapshot);
   const serialized = JSON.stringify(config);
   let descriptors = 0;
@@ -106,12 +89,7 @@ try {
       descriptors = 0;
       const profiler = values.mode === "allocation" ? new Session() : undefined;
       if (profiler) {
-        profiler.connect();
-        await profiler.post("HeapProfiler.startSampling", {
-          samplingInterval: 16384,
-          includeObjectsCollectedByMajorGC: true,
-          includeObjectsCollectedByMinorGC: true,
-        });
+        await startCollectedHeapSampling(profiler, 16384);
       }
       const pauses = [];
       const observer = new PerformanceObserver((list) => pauses.push(...list.getEntries()));
@@ -139,8 +117,7 @@ try {
       observer.disconnect();
       let allocatedBytes;
       if (profiler) {
-        const { profile } = await profiler.post("HeapProfiler.stopSampling");
-        allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+        allocatedBytes = sumHeapSamples(await profiler.post("HeapProfiler.stopSampling"));
         profiler.disconnect();
       }
       const summarize = (samples) => {

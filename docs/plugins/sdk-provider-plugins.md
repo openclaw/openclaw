@@ -172,6 +172,39 @@ Port `0` in `redirectUrl` asks for a free port; read the bound redirect from the
 returned `redirectUrl` and use it in both the authorization URL and the token
 exchange.
 
+## Report sign-in failures
+
+Name what went wrong with a `ProviderAuthFailure` from
+`openclaw/plugin-sdk/provider-auth` instead of free-form `Error` text. Core owns
+what the user does next: every reason maps to one recovery (`retry`, `restart`,
+`fix-paste`, `open-settings`, `wait`, or `admin`), and surfaces such as the
+Control UI read `failure.recovery` to pick their single action. Plugins never
+choose the recovery.
+
+```ts
+throw new ProviderAuthFailure("device_code_denied");
+throw new ProviderAuthFailure("refresh_rejected", {
+  providerDetail: binding.error,
+  retryAfterMs: 30_000,
+});
+```
+
+Valid reasons: `consent_denied`, `admin_blocked`, `device_code_expired`,
+`device_code_denied`, `paste_wrong_attempt`, `paste_sign_in_page`,
+`paste_no_code`, `callback_port_busy`, `secure_origin_unavailable`,
+`relay_denied`, `grant_rejected`, `client_misconfigured`, `scope_missing`,
+`network`, `provider_unavailable`, `rate_limited`, `timed_out`,
+`host_network_blocked`, `refresh_rejected`, `account_unavailable`.
+
+`providerDetail` is one bounded provider-worded sentence with no commands;
+without it the message falls back to core's sentence for the reason.
+`retryAfterMs` carries a provider-supplied wait hint. For redirect, callback, or
+paste failures that only expose an RFC 6749 `error=` value, map them with
+`providerAuthFailureFromOAuthError` rather than inventing a reason. Plugins
+published against an SDK without this class may throw a plain `Error` named
+`ProviderAuthFailure` with the same fields; core reads those by shape through
+the `cause` chain.
+
 ## Declare physical credential ownership
 
 Normal providers use agent-scoped profiles and configured provider credentials by
@@ -290,6 +323,9 @@ not retain or close the shared pool; the Gateway owns its shutdown.
       "name": "Acme AI",
       "description": "Acme AI model provider",
       "providers": ["acme-ai"],
+      "providerNames": {
+        "acme-ai": "Acme AI"
+      },
       "modelSupport": {
         "modelPrefixes": ["acme-"]
       },
@@ -325,6 +361,8 @@ not retain or close the shared pool; the Gateway owns its shutdown.
     ```
     </CodeGroup>
 
+    `providerNames` is the name people see for each provider id, in error
+    messages and model pickers, instead of the id.
     `setup.providers[].envVars` lets OpenClaw detect credentials without
     loading your plugin runtime. Add `providerAuthAliases` when a provider
     variant should reuse another provider id's auth. `modelSupport` is
@@ -695,6 +733,24 @@ it belongs to the same account. This capability does not retry HTTP 401, replay
 conversations, or transfer refresh grants to a transport.
 
 ## Provider stream decorators
+
+Provider model-profile policy has two optional synchronous hooks, also available
+from the existing `provider-policy-api` artifact:
+
+- `resolveModelProfileClasses` receives the selected provider and original model
+  ID, runtime, task, and existing classes. Return replacement classes or
+  `undefined` to preserve them. Preserve unrelated classes. This runs before one
+  profile selection; it does not select a provider, model, or credential.
+- `prepareModelProfileExtraParams` receives validated common chat defaults and
+  configured params after alias normalization. Return the full params object.
+  Lower defaults only when neither accepted spelling is an own property;
+  explicit `undefined`, `null`, and `false` retain their existing meaning.
+  Per-call overrides are applied afterward. This hook must not perform I/O.
+
+The host binds these hooks during selected-owner preparation and carries the
+resolved profile into request preparation. Status uses the same lightweight
+policy and profile resolver without starting a harness. A native prompt profile
+does not replace the original transport profile or provider owner.
 
 `wrapStreamFn` receives optional request context for provider-owned behavior:
 

@@ -11,12 +11,21 @@ read_when:
 The tool repeat guard stops a model that calls the same tool with the same
 arguments again and again. It is on by default.
 
+<a id="repeated-tool-errors" />
+
 ## How it works
 
-The guard compares each tool call with the call before it. It compares only the
-tool name and the canonical arguments (key order does not matter). It never
-compares results, so a repeated failing call and a repeated successful call
-count the same way.
+The guard compares each tool call with the call before it. It matches the tool
+name and the arguments the model supplied, ignoring key order. It doesn't compare
+results, so repeated calls count the same whether they succeed or fail.
+
+For the embedded agent's built-in shell `exec` tool, changing only the display
+`title` or an otherwise unused `description` string doesn't reset the count.
+This also applies to the shell arguments in a standard nested Tool Search call;
+the dispatcher's own arguments still count. If a before-tool hook, session
+extension, or trusted policy can use either label to decide what runs, the guard
+compares all arguments. This exception doesn't change what `exec` runs or how the
+guard compares other tools.
 
 - **3rd identical call in a row:** the call runs. OpenClaw adds a system note to
   its result that names the tool and tells the model to change its approach.
@@ -36,8 +45,14 @@ Some tools poll or wait, so identical calls are expected. These tools declare
 
 - `wait` (Code Mode)
 - `process` with `poll`, `log` or `list`
-- `agents_wait`, `sessions_yield`, and `subagents` with `list` or `wait`
+- `agents_wait` and `subagents` with `list`
 - `computer` with `screenshot` or `wait`
+
+`sessions_yield` is **not** exempt. Its calls count by name and arguments,
+regardless of the result. Repeated calls returning `nothing_pending` or
+`already_pending` therefore reach the same limit. A normal child-completion
+yield ends the current attempt; the resumed attempt starts with a fresh guard.
+Within one attempt, different calls reset the streak as described above.
 
 A plugin tool can declare `repeatable: true`, or `repeatable: { actions: [...] }`
 to skip only calls whose `action` argument is listed.

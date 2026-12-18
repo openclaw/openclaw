@@ -60,7 +60,11 @@ The proxy's destination trust and exported subprocess CA bundle exclude the emSi
 
 Upstream connections honor the Gateway's `HTTPS_PROXY` and `HTTP_PROXY` environment settings and `NO_PROXY` exclusions, including loopback destinations, using the same routing rules as Gateway outbound traffic. This also applies to `bypassHosts` tunnels and permitted loopback HTTP requests: without a matching `NO_PROXY` exclusion, a loopback HTTP target is forwarded to `HTTP_PROXY`, where its address refers to the upstream proxy's loopback interface. HTTPS destinations use CONNECT through the upstream proxy, keeping substituted secrets inside destination TLS. Destination allowlists and secret bindings still apply to the destination, not the proxy hop. With no proxy environment configured, connections remain direct. Restart the Gateway after changing its proxy environment.
 
-Each secret must also name the exact HTTPS hosts where substitution is allowed. Hostnames are stored lowercase in ASCII/punycode form and matched exactly; wildcards, suffix matching, and ports are not supported. A secret with no allowed hosts is never substituted. Bind a host without replacing the stored value:
+Each secret must also name the exact HTTPS hosts where substitution is allowed. Hostnames are stored lowercase in ASCII/punycode form and matched exactly; wildcards, suffix matching, and ports are not supported. A secret with no allowed hosts is never substituted.
+
+In **Settings → Secrets**, open the protected entry’s action menu and choose **Edit allowed hosts**. Save an empty list to remove every binding without replacing the value. If another administrator changes the entry, reopen the editor to review the current hosts before saving.
+
+To bind a host from the CLI without replacing the stored value:
 
 ```bash
 openclaw secrets store set OPENAI_API_KEY --allow-host api.openai.com

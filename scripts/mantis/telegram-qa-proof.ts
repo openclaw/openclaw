@@ -130,8 +130,6 @@ export function verifyTelegramQaFiles(
   const observed = telegramQaObservationsSchema.parse(
     JSON.parse(files["qa-observations.json"]!.toString()),
   );
-  // The trusted canonical YAML runner owns assertion semantics. This layer checks
-  // complete provenance and carries its result; it does not create another judge.
   return {
     assertion_outcome: result.status,
     observations: [

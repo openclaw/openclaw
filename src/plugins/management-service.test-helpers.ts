@@ -66,6 +66,7 @@ export function metadataSnapshot(params: {
     },
     byPluginId: new Map([[id, manifest]]),
     plugins: [manifest],
+    manifestRegistry: { plugins: [manifest], diagnostics: base.diagnostics },
   };
 }
 
@@ -74,6 +75,7 @@ export const emptyMetadataSnapshot = () => ({
   byPluginId: new Map(),
   plugins: [],
   diagnostics: [],
+  manifestRegistry: { plugins: [], diagnostics: [] },
   normalizePluginId: (pluginId: string) => pluginId,
 });
 

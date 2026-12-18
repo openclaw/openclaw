@@ -1,5 +1,3 @@
-// Keyless Linux full composition; run through the documented network-none runner.
-// Inference itself must run on the paired node. Not live-model/cloud bootstrap proof.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -86,8 +84,6 @@ async function describeSession(gateway: GatewayHandle, key = SESSION_KEY) {
   return ((await gateway.call("sessions.describe", { key })) as { session: Session }).session;
 }
 
-// The ordinary first-party route supplies only a synthetic Gateway availability key.
-// Actual inference must use the worker command bearer; no forced harness or client injection.
 describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server composition", () => {
   it(
     "selects the exact admitted Full worker, resumes, cancels, and joins cleanup",
@@ -138,7 +134,6 @@ describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server co
               executablePath: process.execPath,
               argsPrefix: ["dist/index.js"],
               cwd: process.cwd(),
-              // Managed workspace admission needs disk-backed scratch, not the runner’s /tmp tmpfs.
               tempParentDir: root,
               usePackagedPlugins: false,
             },
@@ -152,13 +147,11 @@ describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server co
             controlUiEnabled: false,
             runtimePreloads: [catalogPreload.href],
             runtimeEnvPatch: {
-              // No ambient credentials: these are newly authored synthetic sources.
               OPENAI_API_KEY: GATEWAY_BEARER,
               CODEX_HOME: staged.sourceHome,
             },
             mutateConfig: (config) => {
               config.auth = {};
-              // Keep unrelated remote metadata/utility services outside this provider proof.
               config.models = { mode: "merge", providers: {}, catalogRefresh: { enabled: false } };
               const defaults = (config.agents!.defaults ??= {});
               defaults.models = { [MODEL_REF]: {} };
@@ -364,8 +357,6 @@ describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server co
               ),
             );
           const expectNativeCleanup = async () => {
-            // Foreign PIDs expose no fixture exit signal: observe eventual extinction
-            // before stopping the node, so teardown cannot supply the missing cleanup.
             await vi.waitFor(async () => {
               const seen = await observations();
               expect(seen.length).toBeGreaterThan(0);
@@ -404,7 +395,6 @@ describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server co
                 { runId, timeoutMs: TIMEOUT_MS },
                 { timeoutMs: TIMEOUT_MS + 5_000 },
               );
-              // Queued follow-ups return pending immediately, before their owner runs.
               expect(result.status).not.toBe("pending");
               return result;
             }, WAIT);
@@ -488,7 +478,6 @@ describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server co
             await expectNativeCleanup();
             const observed = (await observations()).at(-1)!;
             const providerCount = provider.requests.length;
-            // Read the actual worker-owned store using its observed native binary, never resume it.
             await withCodexNativeThreadReader(
               {
                 command: observed.executable,
@@ -591,8 +580,6 @@ describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server co
             try {
               const heldAuth = await waitForHeldAuth(marker, outcome);
               expect(provider.requests).toHaveLength(requestCount);
-              // Existing write settlement forbids ordinary reassignment while pending.
-              // Observe that owner, rather than abandoning data to manufacture a move.
               await expect(
                 gateway.call(
                   "sessions.move",
@@ -610,26 +597,24 @@ describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server co
               ).rejects.toThrow("pending cloud workspace result");
               const helperExit = receipts.waitForExit(marker).then(() => Date.now());
               const nativeExit = expectNativeCleanup().then(() => Date.now());
-              // The saved narrower mode cannot restart this Full-only carrier.
-              // Its existing permission owner reports failure and stops the captured run.
-              await expect(
-                gateway.call("sessions.patch", { key, permissionMode: "workspace" }),
-              ).rejects.toThrow(
-                "Permissions were saved, but could not be applied to the active run",
-              );
+              await gateway.call("sessions.patch", { key, permissionMode: "workspace" });
               expect((await describeSession(gateway, key)).permissionMode).toBe("workspace");
+              for (const entry of heldAuth) {
+                expect(processIsAlive(entry.helperPid)).toBe(true);
+              }
+              expect(await client.request("chat.abort", { sessionKey: key, runId })).toMatchObject({
+                aborted: true,
+              });
               expect(await outcome).toMatchObject({ status: "error" });
               const [exitedAt, nativeExitedAt] = await withinTest(
                 Promise.all([helperExit, nativeExit]),
                 signal,
               );
               for (const entry of heldAuth) {
-                // Native command-auth expires at 5s: prove owner cancellation, not timeout.
                 expect(exitedAt - entry.startedAt).toBeLessThan(4_000);
                 expect(nativeExitedAt - entry.startedAt).toBeLessThan(4_000);
                 expect(processIsAlive(entry.helperPid)).toBe(false);
               }
-              // A late helper release cannot revive the withdrawn real owner.
               receipts.release(marker, "continue");
               expect(provider.requests).toHaveLength(requestCount);
               await expect(
@@ -651,7 +636,6 @@ describe.skipIf(process.platform !== "linux")("Codex worker-hosted app-server co
               await fs.rm(staged.authGate, { force: true });
               receipts.release(marker, "continue");
             }
-            // A subsequent attempt on the withdrawn placement must not begin another effect.
             const beforeForbidden = {
               requests: provider.requests.length,
               auth: (await observations()).length,

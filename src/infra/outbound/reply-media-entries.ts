@@ -11,7 +11,6 @@ function mediaReferenceKeys(urls: readonly string[]): string[] {
   return [...new Set(urls.map(normalizeMediaReferenceForComparison).filter(Boolean))];
 }
 
-/** Record an accepted modifier decision without retaining a stale media snapshot. */
 export function recordReplyPayloadMediaSelectionChange(
   previousMediaUrls: readonly string[],
   payload: ReplyPayload,
@@ -24,7 +23,6 @@ export function recordReplyPayloadMediaSelectionChange(
     : setReplyPayloadMetadata(payload, { replyMediaSelectionChanged: true });
 }
 
-/** Recover media without undoing modifiers or duplicating a current prepared reference. */
 export function preserveReplyPayloadMediaSelectionCore(
   source: ReplyPayload,
   recovered: ReplyPayload,
@@ -64,7 +62,6 @@ export function preserveReplyPayloadMediaSelectionCore(
     : payload;
 }
 
-/** Preserve attachment associations before media URLs are filtered or deduplicated. */
 export function collectReplyMediaEntries(
   payload: Pick<ReplyPayload, "mediaUrls" | "mediaUrl" | "attachments">,
   projectedMediaUrls?: readonly string[],
@@ -87,7 +84,6 @@ export function collectReplyMediaEntries(
     if (reference && !attachmentByReference.has(reference)) {
       attachmentByReference.set(reference, attachment);
     }
-    // Compact referenced records do not identify other media through their array positions.
     positionalAttachments.push(reference ? undefined : attachment);
   }
   const mediaEntries = [
