@@ -19,7 +19,7 @@ export const DEFAULT_LIVE_VIDEO_MODELS: Record<string, string> = {
   zai: "zai/cogvideox-3",
 };
 
-const REMOTE_URL_VIDEO_TO_VIDEO_PROVIDERS = new Set(["alibaba", "qwen", "xai"]);
+const NO_BUFFER_VIDEO_TO_VIDEO_PROVIDERS = new Set(["alibaba", "google", "qwen", "xai"]);
 
 type LiveVideoModel = { providerId: string; modelRef: string };
 
@@ -44,7 +44,7 @@ export function resolveLiveVideoResolution(
 
 export function canRunBufferBackedVideoToVideoLiveLane(params: LiveVideoModel): boolean {
   const providerId = normalizeLowercaseStringOrEmpty(params.providerId);
-  if (REMOTE_URL_VIDEO_TO_VIDEO_PROVIDERS.has(providerId)) {
+  if (NO_BUFFER_VIDEO_TO_VIDEO_PROVIDERS.has(providerId)) {
     return false;
   }
   if (providerId !== "runway") {

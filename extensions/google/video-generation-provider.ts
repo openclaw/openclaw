@@ -282,8 +282,6 @@ export const googleVideoGenerationProvider: VideoGenerationProvider = {
       httpOptions: {
         ...httpOptions,
         fetch: async (resource, init) => {
-          // The SDK passes a Request. Preserve its serialized JSON and cancellation
-          // while using the same guarded transport as file polling and download.
           const request = new Request(resource, init ?? undefined);
           const { response, release } = await fetchWithSsrFGuard({
             url: request.url,

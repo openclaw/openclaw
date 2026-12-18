@@ -8,7 +8,7 @@ import type {
 
 export type GenerateVideoParams = Omit<VideoGenerationRequest, "provider" | "model"> & {
   modelOverride?: string;
-  autoProviderFallback?: boolean;
+  autoProviderFallback?: boolean | "when-unconfigured";
 };
 
 export type GenerateVideoRuntimeResult = Omit<VideoGenerationResult, "model"> & {

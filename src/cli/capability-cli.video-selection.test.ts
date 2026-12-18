@@ -77,13 +77,11 @@ describe("capability cli video model selection", () => {
     vi.clearAllMocks();
     submissions = [];
     mocks.providers = [
-      // A configured, failing non-Google primary.
       videoProvider("acme", submissions, {
         defaultModel: "acme-video",
-        models: ["acme-video"],
+        models: ["acme-video", "studio/acme-video"],
         fail: "acme quota exhausted",
       }),
-      // Credentialed Google that would be auto-detectable if it declared a default.
       videoProvider("google", submissions, {
         defaultModel: "gemini-omni-1.2-flash",
         models: ["gemini-omni-1.2-flash"],
@@ -114,6 +112,7 @@ describe("capability cli video model selection", () => {
   it.each([
     ["object", { primary: "acme/acme-video" }],
     ["string", "acme/acme-video"],
+    ["model name", "acme-video"],
   ] as const)("keeps a configured non-Google %s primary away from Google", async (_form, video) => {
     await expect(
       generate({ agents: { defaults: { mediaModels: { video } } } } as OpenClawConfig),
@@ -121,6 +120,13 @@ describe("capability cli video model selection", () => {
 
     expect(errors()).toContain("acme quota exhausted");
     expect(submissions).toEqual([{ provider: "acme", model: "acme-video" }]);
+  });
+
+  it("does not replace an unknown saved model with a credentialed provider", async () => {
+    await expect(
+      generate({ agents: { defaults: { mediaModels: { video: "missing-model" } } } }),
+    ).rejects.toThrow("exit 1");
+    expect(submissions).toEqual([]);
   });
 
   it("does not move a configured retired Veo primary to Omni", async () => {
@@ -136,15 +142,19 @@ describe("capability cli video model selection", () => {
     expect(submissions).toEqual([]);
   });
 
-  it("uses a configured Google fallback", async () => {
+  it.each([
+    ["acme/acme-video", OMNI, "acme-video"],
+    ["acme-video", "gemini-omni-1.2-flash", "acme-video"],
+    ["studio/acme-video", OMNI, "studio/acme-video"],
+  ])("tries %s before configured fallback %s", async (primary, fallback, expectedModel) => {
     const output = await generate({
       agents: {
-        defaults: { mediaModels: { video: { primary: "acme/acme-video", fallbacks: [OMNI] } } },
+        defaults: { mediaModels: { video: { primary, fallbacks: [fallback] } } },
       },
     });
 
     expect(submissions).toEqual([
-      { provider: "acme", model: "acme-video" },
+      { provider: "acme", model: expectedModel },
       { provider: "google", model: "gemini-omni-1.2-flash" },
     ]);
     expect(mocks.runtime.writeJson.mock.calls[0]?.[0]).toMatchObject({ provider: "google" });

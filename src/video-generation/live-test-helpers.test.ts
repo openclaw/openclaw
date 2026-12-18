@@ -20,6 +20,7 @@ describe("video-generation live-test helpers", () => {
 
   it("runs buffer-backed video-to-video only for supported providers/models", () => {
     for (const [providerId, modelRef, expected] of [
+      ["google", "google/gemini-omni-1.2-flash", false],
       ["runway", "runway/aleph2", true],
       ["runway", "runway/gen4.5", false],
       ["alibaba", "alibaba/wan2.6-r2v", false],

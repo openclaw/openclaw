@@ -143,7 +143,7 @@ export async function runMediaGenerationCandidates<TProvider extends object, TRe
     agentDir?: string;
     authStore?: AuthProfileStore;
     modelOverride?: string;
-    autoProviderFallback?: boolean;
+    autoProviderFallback?: CapabilityModelCandidatesParams["autoProviderFallback"];
   };
   capability: "image" | "music" | "video";
   listProviders: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
@@ -300,7 +300,7 @@ type CapabilityModelCandidatesParams = {
   parseModelRef: (raw: string | undefined) => ParsedProviderModelRef | null;
   agentDir?: string;
   listProviders?: (cfg?: OpenClawConfig) => CapabilityProviderCandidate[];
-  autoProviderFallback?: boolean;
+  autoProviderFallback?: boolean | "when-unconfigured";
 };
 
 function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParams): {
@@ -352,11 +352,17 @@ function prepareCapabilityModelCandidates(params: CapabilityModelCandidatesParam
     );
   }
 
-  const autoProviderFallbackEnabled = params.autoProviderFallback ?? true;
-  add(resolveAgentModelPrimaryValue(params.modelConfig), autoProviderFallbackEnabled);
-  for (const fallback of resolveAgentModelFallbackValues(params.modelConfig)) {
-    add(fallback, autoProviderFallbackEnabled);
+  const primary = resolveAgentModelPrimaryValue(params.modelConfig);
+  const fallbacks = resolveAgentModelFallbackValues(params.modelConfig);
+  const resolveNames = params.autoProviderFallback !== false;
+  add(primary, resolveNames);
+  for (const fallback of fallbacks) {
+    add(fallback, resolveNames);
   }
+  const autoProviderFallbackEnabled =
+    params.autoProviderFallback === "when-unconfigured"
+      ? !primary && !fallbacks.some((entry) => entry.trim().length > 0)
+      : resolveNames;
   return {
     candidates,
     add,
