@@ -381,41 +381,22 @@ See [Image Generation](/tools/image-generation) for shared tool parameters, prov
 
 ## Video generation
 
-The bundled `google` plugin also registers video generation through the shared
-`video_generate` tool.
+Select `google/gemini-omni-1.2-flash` for a single request or configure it as a primary model or fallback. A Gemini API key alone never selects Google for video.
 
-- Select `google/gemini-omni-1.2-flash` to use Gemini Omni Flash through the Interactions API.
-- Requires a Gemini API key on a paid-tier project. Google doesn't offer
-  Omni on the free tier ([pricing](https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash));
-  without paid access, choose another video provider.
-- Modes: text-to-video and image-to-video with one local image. With the
-  default `first_frame` role, OpenClaw asks Omni in the prompt to use the image
-  as the starting frame; Google lets the model decide how to use a single
-  image, so the first frame isn't guaranteed to match it. With the
-  `reference_image` role the image is sent without that instruction, as a
-  style and subject guide. Other roles such as `last_frame`, remote image
-  URLs, and video inputs are rejected.
-- Supports `aspectRatio` (`16:9`, `9:16`) and `resolution` (`360P`, `720P`, `1080P`, `4K`)
-- Supported durations: **3 to 15 seconds** (other values snap to the nearest allowed value; Omni defaults to 10 seconds)
-- Videos always include generated audio. The `audio` toggle is reported as ignored.
-- Each request creates a stored interaction on Google's side, because the
-  video is delivered by URI and Google requires storage for that. Google keeps
-  the prompt and any reference image you send, not only the generated video,
-  for its [interaction retention period](https://aistudio.google.com/docs/interactions-overview#data-storage-retention),
-  which you can shorten or delete in AI Studio. If that doesn't work for you,
-  use another video provider.
-- A Gemini key alone does not enable automatic video generation. Select Omni
-  for a single request or add it to `agents.defaults.mediaModels.video` as
-  the primary model or a fallback.
-- A custom `models.providers.google.baseUrl` must serve both the Gemini
-  Interactions API and the Files API (file status and download). Endpoints
-  that only serve the retired Veo `predictLongRunning` API don't work; use one
-  that serves both, or choose another video provider.
-- Google shut down the Veo 3.1 Preview models on October 22, 2026. Requests for
-  `google/veo-*` models fail before any request is sent; switch to
-  `google/gemini-omni-1.2-flash`.
+| Setting    | Value                                                                                                                                                             |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Access     | Paid Gemini API project ([pricing](https://aistudio.google.com/docs/pricing#gemini-omni-1.2-flash))                                                               |
+| Inputs     | Text and optionally one local image. Remote image URLs and video inputs are unsupported.                                                                          |
+| Image role | `first_frame` (default) asks Omni to start with the image, without guaranteeing a match. `reference_image` guides style and subject. `last_frame` is unsupported. |
+| Options    | `aspectRatio` (`16:9`, `9:16`), `resolution` (`360P`, `720P`, `1080P`, `4K`)                                                                                      |
+| Duration   | 3 to 15 seconds, rounded to the nearest supported value. Omni defaults to 10 seconds.                                                                             |
+| Audio      | Always generated. OpenClaw reports the `audio` option as ignored.                                                                                                 |
 
-To use Google as the default video provider:
+Google stores the prompt and any reference image because URI delivery requires a stored interaction. Review [Google's retention policy](https://aistudio.google.com/docs/interactions-overview#data-storage-retention) before sending private material.
+
+Replace retired `google/veo-*` selections with Omni. OpenClaw rejects them before sending a request. If you set `models.providers.google.baseUrl`, the endpoint must support both Interactions and Files for creation, status checks, and download. Veo-only proxies cannot serve Omni.
+
+To make Omni the primary video model, use this configuration.
 
 ```json5
 {
