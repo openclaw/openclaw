@@ -1101,6 +1101,25 @@ detached_target() {
   case $3 in *[!0-9a-fA-F]*) return 1 ;; esac
   case \${#3} in 40|64) checkout_target=$3 ;; *) return 1 ;; esac
 }
+branch_start() {
+  shift "$global_count"
+  [ "$#" = 4 ] || return 1
+  case $1:$2 in
+    switch:-c|switch:-C|switch:--create|switch:--force-create|checkout:-b|checkout:-B) ;;
+    *) return 1 ;;
+  esac
+  case $3 in ''|-*) return 1 ;; esac
+  case $4 in ''|-*|HEAD|@|*..*|*[!a-zA-Z0-9_./-]*) return 1 ;; esac
+  revision=$4^{commit}
+}
+leaves_detached_head() {
+  if ! detached_target "$@"; then
+    branch_start "$@" || return 1
+    # A branch or tag can name the current commit. Missing commits may arrive during preparation.
+    checkout_target=$(query_repository resolve "$@") || checkout_target=
+  fi
+  query_repository detached_move "$@"
+}
 prepare_checkout_blobs() {
   [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
   detached_target "$@" && [ "$checkout_target" = "$missing" ] || return 0
@@ -1190,7 +1209,7 @@ if ! is_probe "$@"; then
     log_min_parents=
     log_max_parents=
     log_tips=
-    if detached_target "$@" && query_repository detached_move "$@"; then wide_walk=1; fi
+    if leaves_detached_head "$@"; then wide_walk=1; fi
     if [ "$command" = log ] || [ "$command" = bundle ] || [ "$wide_walk" = 1 ] || zero_context_show "$@"; then
       if shared_blobless_repository "$@"; then
         log_repository=shared
