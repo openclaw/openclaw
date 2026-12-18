@@ -633,12 +633,9 @@ The low-level Gateway `sessions.send` RPC has a different contract: its JSON
 to keep the receiver's configured budget; bound the CLI wait separately with
 [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
-An accepted result keeps target admission separate from reply delivery.
-`targetDisposition` is `queued` for a new turn or `steered` for input accepted by an active turn;
-`delivery.status` describes only the later reply delivery as `pending` or `skipped`.
-Only a send to your own child, or a self-send, can be `pending`. An inline reply has
-`delivery.status: "skipped"` and starts no additional requester turn.
-Neither field is a target-completion receipt.
+An accepted result does not confirm completion. `targetDisposition` is `queued` for a new turn or `steered` for input accepted by an active turn.
+Only sends to yourself or your own child can have `delivery.status: "pending"`. Inline replies report `skipped` and start no requester turn.
+For a busy automation, use the returned `sessionKey` with `sessions_history` to find the reply in the original run while its history remains visible.
 If the target accepts the message but the caller's role cannot observe the target's run
 (for example a session-scoped role without `operator.write`), the result is still
 `status: "accepted"`, with `delivery.status: "skipped"` and
