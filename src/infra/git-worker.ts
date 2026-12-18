@@ -24,6 +24,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
 import type { DiffReadTiming } from "./diff-read-timing.js";
 import { withContentGitSlot } from "./git-content-budget.js";
+import { runWorkspaceGitCommand } from "./git-exec.js";
 import { startGitOperationTiming } from "./git-operation-timing.js";
 import { isLocalOnlyGit, withLocalOnlyGit } from "./git-transport-policy.js";
 import { restoreGitWorkerFailure, serializeGitWorkerFailure } from "./git-worker-context.js";
@@ -35,7 +36,6 @@ import type {
   GitWorkerResult,
 } from "./git-worker-contract.js";
 import { GIT_WORKER_HOST_BATCH_LIMIT, WORKSPACE_GIT_INPUT_REFUSED } from "./git-worker-contract.js";
-import { runWorkspaceGitCommand } from "./git-worker-workspace-command.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";

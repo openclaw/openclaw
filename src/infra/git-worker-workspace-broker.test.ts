@@ -13,8 +13,8 @@ import { runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import { createSpawnBrokerHost } from "../process/spawn-broker/host.js";
 import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
+import { runWorkspaceGitCommand } from "./git-exec.js";
 import { exists, settle } from "./git-worker-lifecycle.test-support.js";
-import { runWorkspaceGitCommand } from "./git-worker-workspace-command.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(async () => {
