@@ -608,10 +608,6 @@ final class NodeAppModel {
     var openChatRequestID: Int = 0
     @ObservationIgnored private var consumedOpenChatRequestID: Int = 0
     private(set) var pendingLiveVoiceStart = false
-    var newChatRequestID: Int = 0
-    // RootTabs has one chat destination; keep its acknowledgement here so recreating
-    // that destination cannot replay a request that the prior view already handled.
-    @ObservationIgnored private var consumedNewChatRequestID: Int = 0
     var dashboardNavigationRequestID: Int = 0
     @ObservationIgnored private var consumedDashboardNavigationRequestID: Int = 0
     var gatewaySetupRequestID: Int = 0
@@ -3811,7 +3807,7 @@ extension NodeAppModel {
     }
 
     var canStartNewChat: Bool {
-        self.gatewayAgentRoster != nil && self.activeAgentID != nil
+        self.isOperatorGatewayConnected && self.gatewayAgentRoster != nil && self.activeAgentID != nil
     }
 
     func isSelectableChatDraft(sessionKey: String) -> Bool {
@@ -3825,7 +3821,8 @@ extension NodeAppModel {
         in viewModel: OpenClawChatViewModel,
         selecting agentID: String? = nil,
         focusComposer: Bool = false,
-        quoting excerpt: OpenClawChatReplyTarget? = nil) -> Bool
+        quoting excerpt: OpenClawChatReplyTarget? = nil,
+        onAccepted: (() -> Void)? = nil) -> Bool
     {
         guard let target = agentID ?? self.activeAgentID,
               self.selectableGatewayAgents?.contains(where: { $0.id == target }) == true
@@ -3835,7 +3832,8 @@ extension NodeAppModel {
         guard viewModel.startNewChatDraft(
             agentID: isRestartingSameDraft ? nil : target,
             focusComposer: focusComposer,
-            quoting: excerpt)
+            quoting: excerpt,
+            onAccepted: onAccepted)
         else { return false }
         if let agentID {
             self.setSelectedAgentId(agentID, preservingFocusedChatSession: true)
@@ -3843,17 +3841,29 @@ extension NodeAppModel {
         return true
     }
 
-    func requestNewChat() {
-        self.newChatRequestID &+= 1
-    }
-
-    func consumeNewChatRequest(_ requestID: Int) -> Bool {
-        guard requestID != 0,
-              requestID == self.newChatRequestID,
-              requestID != self.consumedNewChatRequestID
-        else { return false }
-        self.consumedNewChatRequestID = requestID
-        return true
+    @discardableResult
+    func requestNewChat(from source: OpenClawChatViewModel? = nil, onAccepted: (() -> Void)? = nil) -> Bool {
+        if self.canStartNewChat {
+            if source == nil {
+                self.chatPresentation.sync(appModel: self)
+            }
+            if let viewModel = self.chatPresentation.viewModel,
+               source == nil || (source === viewModel && viewModel.sessionKey == self.chatSessionKey),
+               self.chatPresentation.isCurrent(appModel: self),
+               self.startNewChatDraft(
+                   in: viewModel,
+                   focusComposer: UIDevice.current.userInterfaceIdiom == .phone,
+                   onAccepted: onAccepted)
+            {
+                self.chatPresentation.sync(appModel: self)
+                return true
+            }
+        }
+        self.toasts.post(OpenClawToast(
+            String(localized: "Couldn’t start a new chat."),
+            systemImage: "exclamationmark.bubble",
+            kind: .warning))
+        return false
     }
 
     func consumeDashboardNavigationRequest(_ requestID: Int) -> Bool {

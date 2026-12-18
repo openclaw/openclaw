@@ -603,13 +603,19 @@ extension OpenClawChatViewModel {
     private func validateSendDraft(_ draft: SendDraft) async -> Bool {
         let command = draft.trimmed.lowercased()
         if command == "/new", let openNewChat {
-            if input == draft.input { input = "" }
-            self.flushComposerDraftText()
-            self.recordSuccessfulInput(
-                draft.trimmed,
-                submittedRevision: draft.composerRevision,
-                sessionKey: draft.composerSessionKey)
-            openNewChat()
+            guard isCurrentSession(draft.session) else { return false }
+            _ = openNewChat {
+                if self.input == draft.input,
+                   self.composerRevision(for: draft.session.key) == draft.composerRevision
+                {
+                    self.input = ""
+                }
+                self.flushComposerDraftText()
+                self.recordSuccessfulInput(
+                    draft.trimmed,
+                    submittedRevision: draft.composerRevision,
+                    sessionKey: draft.composerSessionKey)
+            }
             return false
         }
         if localSessionCommands.contains(command) {

@@ -1330,7 +1330,6 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         let model = NodeAppModel(restoringSavedGatewayRoute: true)
         defer { model.voiceWake.stop() }
         #expect(model.chatSessionKey == "agent:research:main")
-        #expect(model.newChatRequestID == 0)
         #expect(model.connectedGatewayID == stableID)
         #expect(model.selectedAgentId == "research")
         let cache = try #require(await model.prepareChatOfflineStore())

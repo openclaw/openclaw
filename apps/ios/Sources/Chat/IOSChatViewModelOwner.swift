@@ -182,7 +182,10 @@ final class IOSChatViewModelOwner {
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
         viewModel.statusStrip.toasts = appModel.toasts
-        viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
+        viewModel.openNewChat = { [weak appModel, weak viewModel] onAccepted in
+            guard let appModel, let viewModel else { return false }
+            return appModel.requestNewChat(from: viewModel, onAccepted: onAccepted)
+        }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)

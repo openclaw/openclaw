@@ -53,6 +53,12 @@ extension OpenClawChatViewModel {
             revision: self.composerRevisionsBySession[self.visibleComposerKey, default: 0])
     }
 
+    func takeNewChatComposer() -> NewChatComposer {
+        let composer = self.newChatComposer
+        if composer.excerpt != nil { self.clearReplyTarget() }
+        return composer
+    }
+
     public func inheritNewChatDraft(from previous: OpenClawChatViewModel) {
         guard previous.isTransportDetached, !self.isTransportDetached else { return }
         for (key, pending) in previous.composerDraftSync.unsavedDrafts {

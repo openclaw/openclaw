@@ -293,21 +293,28 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.selectableGatewayAgents == nil)
         #expect(!app.showsGatewayAgentRosterRetry)
         #expect(!app.canStartNewChat)
+        #expect(!app.requestNewChat())
 
         await app.refreshGatewayOverviewIfConnected()
         #expect(app.showsGatewayAgentRosterRetry)
         #expect(!app.canStartNewChat)
+        #expect(!app.requestNewChat())
 
         await app.retryGatewayAgentRoster()
         #expect(app.showsGatewayAgentRosterRetry)
         #expect(!app.isRetryingGatewayAgentRoster)
         #expect(!app.canStartNewChat)
+        #expect(!app.requestNewChat())
 
         await app.retryGatewayAgentRoster()
         #expect(!app.showsGatewayAgentRosterRetry)
         #expect(!app.isRetryingGatewayAgentRoster)
         #expect(app.selectableGatewayAgents?.map(\.id) == (recoversWithEmptyRoster ? [] : ["agent-b"]))
         #expect(app.canStartNewChat == !recoversWithEmptyRoster)
+        #expect(app.chatPresentation.viewModel == nil)
+        if recoversWithEmptyRoster {
+            #expect(!app.requestNewChat())
+        }
         #expect(app.gatewayDefaultAgentId == "agent-a")
 
         await app.retryGatewayAgentRoster()

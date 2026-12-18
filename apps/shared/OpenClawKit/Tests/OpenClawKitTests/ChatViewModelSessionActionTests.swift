@@ -811,15 +811,22 @@ struct ChatViewModelSessionActionTests {
         #expect(await transport.createdParentKeys() == [key])
     }
 
-    @Test func `slash new opens the host new chat page without creating a session`() async {
+    @Test(arguments: [false, true])
+    func `slash new clears the composer only when the host accepts`(accepts: Bool) async {
         let transport = SessionActionTransport(directCreateSupported: true)
         let viewModel = OpenClawChatViewModel(sessionKey: "agent:worker:ordinary", transport: transport)
         var openedNewChat = 0
-        viewModel.openNewChat = { openedNewChat += 1 }
+        viewModel.openNewChat = { onAccepted in
+            openedNewChat += 1
+            if accepts {
+                onAccepted()
+            }
+            return accepts
+        }
         viewModel.input = "/new"
         await viewModel.send()?.value
         #expect(openedNewChat == 1)
-        #expect(viewModel.input.isEmpty)
+        #expect(viewModel.input == (accepts ? "" : "/new"))
         #expect(viewModel.sessionKey == "agent:worker:ordinary")
         #expect(await transport.createdParentKeys().isEmpty)
     }

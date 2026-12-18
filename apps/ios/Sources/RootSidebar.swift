@@ -124,8 +124,9 @@ struct RootSidebar: View {
 
     private var newChatButton: some View {
         Button {
-            self.appModel.requestNewChat()
-            self.selectSidebarDestination(.chat)
+            if self.appModel.requestNewChat() {
+                self.selectSidebarDestination(.chat)
+            }
         } label: {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
@@ -146,7 +147,7 @@ struct RootSidebar: View {
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: Capsule())
-        .disabled(!self.appModel.isOperatorGatewayConnected || !self.appModel.canStartNewChat)
+        .disabled(!self.appModel.canStartNewChat)
         .accessibilityLabel(String(localized: "New Chat"))
     }
 

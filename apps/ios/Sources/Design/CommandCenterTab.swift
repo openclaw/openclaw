@@ -385,8 +385,9 @@ struct CommandSessionsScreen: View {
                 Spacer(minLength: 8)
 
                 Button {
-                    self.appModel.requestNewChat()
-                    self.openChat()
+                    if self.appModel.requestNewChat() {
+                        self.openChat()
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "plus")
@@ -403,7 +404,7 @@ struct CommandSessionsScreen: View {
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Capsule())
-                .disabled(!self.appModel.isOperatorGatewayConnected)
+                .disabled(!self.appModel.canStartNewChat)
                 .accessibilityIdentifier("Sessions.NewChat")
             }
         }

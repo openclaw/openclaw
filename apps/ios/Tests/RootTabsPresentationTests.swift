@@ -1,10 +1,10 @@
-import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 import Testing
 import UIKit
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 @MainActor
 struct RootTabsPresentationTests {
@@ -92,17 +92,37 @@ struct RootTabsPresentationTests {
         #expect(RootSidebar.gatewayName(serverName: nil, remoteAddress: "\n") == "Connection")
     }
 
-    @Test func `new chat request is consumed once by the active chat owner`() {
+    @Test func `slash new rejected after submission preserves the source composer`() async throws {
         let appModel = NodeAppModel()
+        appModel.enterScreenshotFixtureMode()
+        let owner = appModel.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            appModel.focusChatSession(nil)
+        }
+        appModel.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+        let sourceKey = "agent:main:slash-new-test"
+        appModel.openChat(sessionKey: sourceKey)
+        owner.sync(appModel: appModel)
+        let chat = try #require(owner.viewModel)
+        await chat.composerDraftSync.load?.value
+        chat.input = " /new "
+        let send = try #require(chat.send())
 
-        appModel.requestNewChat()
-        let firstRequestID = appModel.newChatRequestID
-        #expect(appModel.consumeNewChatRequest(firstRequestID))
-        #expect(!appModel.consumeNewChatRequest(firstRequestID))
+        appModel.applyGatewayAgentRoster([])
+        await send.value
 
-        appModel.requestNewChat()
-        #expect(!appModel.consumeNewChatRequest(firstRequestID))
-        #expect(appModel.consumeNewChatRequest(appModel.newChatRequestID))
+        #expect(appModel.chatSessionKey == sourceKey)
+        #expect(chat.input == " /new ")
+        #expect(appModel.toasts.current != nil)
+
+        appModel.applyGatewayAgentRoster([AgentSummary(id: "main", name: "Main")])
+        #expect(appModel.chatSessionKey == sourceKey)
+        #expect(chat.input == " /new ")
+        await chat.send()?.value
+        #expect(owner.viewModel?.isNewChatDraft == true)
+        #expect(owner.viewModel?.input == "")
+        #expect(appModel.chatSessionKey != sourceKey)
     }
 
     @Test func `session roster loads every gateway page beyond the former thousand-row ceiling`() async throws {
