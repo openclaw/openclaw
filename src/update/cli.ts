@@ -5,7 +5,7 @@ import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-
 import { formatCliCommand } from "../cli/command-format.js";
 import { recordCliGatewayRunFailure } from "../cli/failure-output.js";
 import { quoteCliArg, quotePowerShellArg } from "../cli/quote-cli-arg.js";
-import { registerSignalExitGate } from "../cli/signal-exit-barrier.js";
+import { runWithSignalExitAbort } from "../cli/signal-exit-barrier.js";
 import { isTerminalInteractive } from "../cli/terminal-interactivity.js";
 import {
   assertGlobalUpdateOwner,
@@ -37,7 +37,6 @@ import { finishUpdateRunRecord, type UpdateRunRecord } from "../infra/update-run
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { releaseOpenClawStateDatabaseCustody } from "../state/openclaw-state-db-cache.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { VERSION } from "../version.js";
@@ -668,13 +667,8 @@ async function followRun(
     }
     return trial === null ? "none" : (trial?.phase ?? "unreadable");
   };
-  const interrupt = new AbortController();
-  const finished = createDeferredCore();
   const stopped = `Update ${runId} keeps running in the Gateway. Run ${formatCliCommand("openclaw update status")} to see the result.`;
-  const releaseExitGate = registerSignalExitGate(finished.promise, () =>
-    interrupt.abort(new Error(stopped)),
-  );
-  try {
+  return await runWithSignalExitAbort({ reason: new Error(stopped) }, async (signal) => {
     while (remainingUpdateBudget(deadline) > 0) {
       try {
         record =
@@ -684,11 +678,11 @@ async function followRun(
               method: "update.runs.get",
               params: { runId },
               timeoutMs: 10_000,
-              signal: interrupt.signal,
+              signal,
             })
           ).run ?? prepared;
       } catch (error) {
-        interrupt.signal.throwIfAborted();
+        signal.throwIfAborted();
         if (error === deadline.expired) {
           break;
         }
@@ -717,8 +711,8 @@ async function followRun(
         }
       }
       await sleep(Math.min(POLL_MS, remainingUpdateBudget(deadline)), undefined, {
-        signal: interrupt.signal,
-      }).catch(() => interrupt.signal.throwIfAborted());
+        signal,
+      }).catch(() => signal.throwIfAborted());
     }
     await readTrialPhase();
     if (record && rollback) {
@@ -726,10 +720,7 @@ async function followRun(
       record.verification = { rollbackOutcome: { status: "succeeded", reason: rollback } };
     }
     return record;
-  } finally {
-    releaseExitGate();
-    finished.resolve();
-  }
+  });
 }
 
 async function updateWithoutGateway(
@@ -759,29 +750,25 @@ async function updateWithoutGateway(
       currentVersion: VERSION,
       ...(await installStatus()).status,
     }).channel;
-  const interrupt = new AbortController();
-  const finished = createDeferredCore();
-  const releaseExitGate = registerSignalExitGate(finished.promise, () => interrupt.abort());
-  const outcome = await prepareUpdate({
-    runId,
-    runningRoot: opts.runningRoot,
-    firstDevSwitch: opts.firstDevSwitch,
-    runningVersion: VERSION,
-    channel,
-    requestedChannel: opts.channel,
-    sha: opts.sha,
-    tag: opts.tag,
-    gitPin: pin
-      ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
-      : undefined,
-    timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
-    acceptCapabilities: opts.acceptCapabilities,
-    onProgress,
-    signal: interrupt.signal,
-  }).finally(() => {
-    releaseExitGate();
-    finished.resolve();
-  });
+  const outcome = await runWithSignalExitAbort({ hangup: true }, (signal) =>
+    prepareUpdate({
+      runId,
+      runningRoot: opts.runningRoot,
+      firstDevSwitch: opts.firstDevSwitch,
+      runningVersion: VERSION,
+      channel,
+      requestedChannel: opts.channel,
+      sha: opts.sha,
+      tag: opts.tag,
+      gitPin: pin
+        ? { ref: pin, yes: opts.yes, json: opts.json, previousChannel: opts.storedChannel }
+        : undefined,
+      timeoutMs: opts.timeoutMs === undefined ? undefined : requireUpdateBudget(deadline),
+      acceptCapabilities: opts.acceptCapabilities,
+      onProgress,
+      signal,
+    }),
+  );
   if (outcome.status === "failed" || (opts.firstDevSwitch && outcome.status === "pending")) {
     return outcome.record;
   }

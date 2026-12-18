@@ -564,12 +564,6 @@ export async function prepareUpdate(params: {
           verdict.detail,
         );
       }
-      if (params.signal?.aborted) {
-        return await fail(
-          "interrupted",
-          "The update was interrupted before activation. The current version is still running.",
-        );
-      }
       await verifyServingRelease(serving);
       releaseRoot = await publishStaging(staging);
       staging = undefined;
@@ -627,6 +621,9 @@ export async function prepareUpdate(params: {
             detail: `The npm entry could not be attached to the resident launcher: ${formatErrorMessage(error)}. It remains a separate CLI.`,
           });
         }
+      }
+      if (params.signal?.aborted) {
+        return await fail("interrupted", "Update interrupted. The current version keeps running.");
       }
       const record = await recordPhase("activating", {
         after: {
