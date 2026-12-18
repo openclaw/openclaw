@@ -10,6 +10,7 @@ import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { deferSqliteSnapshotCleanupAfterRead } from "../infra/sqlite-readonly-location-cleanup.js";
+import { readSourceSidecars } from "../infra/sqlite-readonly-location.js";
 import { prepareSqliteReadOnlyLocation } from "../infra/sqlite-snapshot-source.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
 import { resolvePathJournalPolicy } from "../infra/sqlite-wal-filesystem.js";
@@ -321,6 +322,15 @@ export async function preflightOpenClawDatabaseSchemas(
         let stateLocation =
           activeSnapshot?.location ?? (liveState || assertStateSource ? statePath : undefined);
         options.signal?.throwIfAborted();
+        const sidecars =
+          stateLocation === undefined &&
+          options.preferStateWalRead === true &&
+          options.preserveSourceArtifacts !== false &&
+          purpose === "maintenance" &&
+          options.scope === "state"
+            ? readSourceSidecars(realpathSync.native(statePath))
+            : undefined;
+        const preferStateWalRead = sidecars?.wal && sidecars.shm && !sidecars.journal;
         const input: StateSchemaInspectionInput = {
           pathname: statePath,
           supportedVersion: supportedVersions.state,
@@ -328,9 +338,11 @@ export async function preflightOpenClawDatabaseSchemas(
           verifyCurrentSchemaShape: options.verifyCurrentSchemaShape,
           scope: options.scope,
           purpose,
+          ...(preferStateWalRead ? { preserveSourceArtifacts: true } : {}),
         };
         const inspectSource =
-          stateLocation === undefined && options.preserveSourceArtifacts === false;
+          stateLocation === undefined &&
+          (options.preserveSourceArtifacts === false || preferStateWalRead);
         await using reader =
           !assertStateSource &&
           (purpose === "runtime" || inspectSource) &&

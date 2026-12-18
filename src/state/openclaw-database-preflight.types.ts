@@ -91,6 +91,7 @@ export type OpenClawDatabasePreflightOptions = {
   onAgentInspection?: (stats: AgentDatabasePreflightStats) => void;
   onRegisteredAgentDatabases?: (targets: readonly { agentId: string; path: string }[]) => void;
   scope?: "state";
+  preferStateWalRead?: boolean;
   signal?: AbortSignal;
   preserveSourceArtifacts?: boolean;
   skipCorruptAgentStores?: boolean;

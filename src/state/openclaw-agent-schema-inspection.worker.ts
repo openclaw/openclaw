@@ -76,7 +76,9 @@ async function inspectRequest(request: InspectionRequest): Promise<void> {
           { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS, waitForAdmission: true },
         );
       } else {
-        inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect)?.value;
+        inspection = tryInspectSqliteReadOnlyInProcess(input.pathname, inspect, {
+          preserveSourceArtifacts: input.preserveSourceArtifacts,
+        })?.value;
       }
       send({
         requestId,

@@ -193,7 +193,12 @@ async function gatherDaemonStatusImpl(
       getOpenClawDatabaseReadinessFailure,
     } = await import("../../state/openclaw-database-preflight.js");
     const stateEnv = mergeGatewayServiceEnv(process.env, targetServiceCommand);
-    const schemas = await preflightOpenClawDatabaseSchemas({ env: stateEnv, scope: "state" });
+    const schemas = await preflightOpenClawDatabaseSchemas({
+      env: stateEnv,
+      scope: "state",
+      preferStateWalRead: true,
+      signal: opts.signal,
+    });
     if (schemas.incompatible.length > 0) {
       throw new OpenClawDatabaseSchemaPreflightError(schemas.incompatible);
     }
