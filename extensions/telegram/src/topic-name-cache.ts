@@ -442,11 +442,11 @@ export async function readTelegramSessionTopic(
       }
       store = new Map([[key, entry]]);
     }
+    await retirePendingTopics({ store, cacheId: scope.cacheId }, scope, chatId, key);
   } catch {
     logVerbose("telegram: current topic metadata unavailable");
     return undefined;
   }
-  await retirePendingTopics({ store, cacheId: scope.cacheId }, scope, chatId, key);
   return topicForListing(store.get(key), scope, kind);
 }
 

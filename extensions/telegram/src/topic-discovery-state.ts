@@ -80,6 +80,7 @@ export async function readDeletedTelegramTopics(
   accountId: string,
   chatId: string,
   cfg: OpenClawConfig,
+  candidates?: readonly number[],
 ) {
   const deleted = new Set<number>();
   const direct = !chatId.startsWith("-");
@@ -88,6 +89,10 @@ export async function readDeletedTelegramTopics(
     return { deleted, botUserId };
   }
   const prefix = deletionPrefix(accountId, chatId, botUserId);
+  if (candidates) {
+    const receipts = await readTelegramTopicDeletions(candidates.map((id) => prefix + id));
+    return { deleted: new Set(candidates.filter((id) => receipts.has(prefix + id))), botUserId };
+  }
   for await (const { key } of deletionEntries(prefix)) {
     deleted.add(Number(key.slice(prefix.length)));
   }

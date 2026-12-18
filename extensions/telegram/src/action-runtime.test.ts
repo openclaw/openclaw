@@ -388,6 +388,84 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests.map(({ method }) => method)).toEqual(["createForumTopic"]);
   });
 
+  function interruptTopicHistoryScan() {
+    const local = getTelegramRuntime().state;
+    const open = local.openKeyedStoreV2.bind(local);
+    const queries: string[][] = [];
+    const spy = vi.spyOn(local, "openKeyedStoreV2").mockImplementation((opts, authority) => {
+      const store = open(opts, authority);
+      if (opts.namespace === "telegram.topic-discovery") {
+        vi.spyOn(store, "entriesInKeyRange").mockRejectedValue(new Error("History unavailable"));
+        const lookup = store.lookupMany.bind(store);
+        vi.spyOn(store, "lookupMany").mockImplementation((keys) => {
+          queries.push([...keys]);
+          return lookup(keys);
+        });
+      }
+      return store;
+    });
+    return { queries, restore: () => spy.mockRestore() };
+  }
+
+  it("keeps the current address when legacy deletion history cannot be read", async () => {
+    cfg.channels!.telegram!.allowFrom = ["456"];
+    const accountId = "default";
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+    const local = getTelegramRuntime().state;
+    const cache = local.openKeyedStoreV2({
+      namespace: `telegram.topic-name-cache.${scope.cacheId}`,
+      maxEntries: 2048,
+    });
+    await cache.register("456:77", {
+      name: "Earlier",
+      observedByBotId: 123456,
+      observedAt: 16,
+      updatedAt: 17,
+    });
+    resetTelegramTopicNameCacheForTest();
+    const target = "456:topic:77";
+    const history = interruptTopicHistoryScan();
+    try {
+      expect(await listCurrentTopic(target)).toEqual(
+        expect.objectContaining({
+          threads: [{ target, threadId: "77", thread: { source: "session" } }],
+        }),
+      );
+      const deletionKey = telegramTopicDeletionKey(accountId, "456", 77, 123456);
+      await openTelegramTopicProgress().register(deletionKey, true);
+      expect(await listCurrentTopic(target)).toMatchObject({ threads: [] });
+      expect(history.queries).toEqual([[deletionKey], [deletionKey]]);
+      await expect(readTelegramTopicSnapshot("456", scope, "dm")).rejects.toThrow(
+        "History unavailable",
+      );
+    } finally {
+      history.restore();
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it("checks only configured keys in deletion history before applying the topic limit", async () => {
+    const accountId = "default";
+    cfg.channels!.telegram!.direct = {
+      "456": { topics: { "77": {}, "78": {}, "79": {}, "80": { enabled: false } } },
+    };
+    const key = (id: number) => telegramTopicDeletionKey(accountId, "456", id, 123456);
+    const progress = openTelegramTopicProgress();
+    await progress.register(key(77), { cleanup: { cache: [] } });
+    await progress.register(key(78), { retainedBinding: true });
+    await progress.register(telegramTopicDeletionKey(accountId, "456", 79, 654321), true);
+    const history = interruptTopicHistoryScan();
+    try {
+      expect(
+        await listTelegramDirectoryPeersFromConfig({ cfg, accountId, query: "topics:456", limit: 1 }),
+      ).toEqual([{ kind: "user", id: "456:topic:79", threadOwnerId: "123456" }]);
+      expect(history.queries).toEqual([[key(77), key(78), key(79)]]);
+    } finally {
+      history.restore();
+    }
+    expect(requests).toEqual([]);
+  });
+
   it("reads every deletion page for the requested forum only", async () => {
     const store = openTelegramTopicProgress();
     const ids = Array.from({ length: 257 }, (_, index) => index + 2);
