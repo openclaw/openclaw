@@ -483,6 +483,30 @@ describe("buildGatewayReloadPlan", () => {
     expect(plan.restartChannels).toEqual(new Set(dynamic ? [] : ["mattermost"]));
   });
 
+  it("refreshes a wildcard service for added and removed channel model maps without reconnecting live channels", () => {
+    const plugin = { ...telegramPlugin, reload: { noopPrefixes: ["channels.modelByChannel"] } };
+    setActivePluginRegistry(
+      exporterRegistry(
+        ["channels.modelByChannel.*.support"],
+        [{ pluginId: plugin.id, plugin, source: "test" }],
+      ),
+    );
+    const before = { channels: { modelByChannel: {} } };
+    const after = { channels: { modelByChannel: { discord: { support: "fixture/next" } } } };
+    for (const [prev, next] of [
+      [before, after],
+      [after, before],
+    ] as const) {
+      const paths = diffGatewayReloadPaths(prev, next, listConfigReloadRefinementPrefixes());
+      const plan = buildGatewayReloadPlan(paths);
+      expect(plan.restartChannels).toEqual(new Set());
+      expect(plan.restartServices).toEqual(new Set(["exporter"]));
+    }
+    expect(
+      isNoopGatewayReloadPlan(buildGatewayReloadPlan(["channels.modelByChannel.discord.other"])),
+    ).toBe(true);
+  });
+
   it("shared policy refresh subsumes scoped restarts", () => {
     const path = "messages.inbound";
     const plan = buildGatewayReloadPlan(["channels.mattermost.accounts.alpha.enabled", path]);
