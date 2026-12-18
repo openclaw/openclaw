@@ -111,8 +111,8 @@ function estimateFileSeconds(moduleId: string): number {
 }
 
 const FRV_UI_OVERFLOW = new Set([
-  "extensions/qa-lab/src/control-ui-automation-management.real-gateway.e2e.test.ts",
-  "ui/src/e2e/chat-collaborator-scroll.real-gateway.e2e.test.ts",
+  "ui/src/e2e/chat-widget-sandbox.real-gateway.e2e.test.ts",
+  "ui/src/e2e/required-human-action.real-gateway.e2e.test.ts",
 ]);
 
 export class UiE2eSequencer extends BaseSequencer {
