@@ -416,7 +416,11 @@ export async function cleanupManagedOutgoingMediaRecords(params?: {
         unavailable: false,
       },
       async (scope, assertCurrent) => {
-        const index = await readManagedOutgoingAttachmentIndex(scope, messageIds);
+        const index = await readManagedOutgoingAttachmentIndex(
+          scope,
+          messageIds,
+          scheduled ? { records, assertCurrent } : undefined,
+        );
         assertCurrent();
         return index ?? false;
       },
@@ -605,10 +609,38 @@ async function loadPendingPreparedAttachmentIds(stateDir: string): Promise<Set<s
 async function readManagedOutgoingAttachmentIndex(
   scope: SessionTranscriptReadScope,
   messageIds: Set<string>,
+  scheduled?: { records: ReadonlyMap<string, ManagedImageRecord>; assertCurrent: () => void },
 ): Promise<Set<string> | null> {
   const index = new Set<string>();
   const requestedIds = [...messageIds];
+  const collect = (messages: readonly unknown[]) => {
+    for (const message of messages) {
+      const messageId = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
+      if (typeof messageId !== "string" || !messageIds.has(messageId)) {
+        continue;
+      }
+      for (const ref of collectManagedOutgoingAttachmentRefs(
+        readAssistantDisplayContent(message),
+        scope.sessionKey,
+      )) {
+        index.add(buildManagedOutgoingAttachmentRefKey(messageId, ref.attachmentId));
+      }
+    }
+  };
   try {
+    if (scheduled && requestedIds.length <= SOURCE_PAGE_MAX_MESSAGES) {
+      const candidates = await readSessionMessagesWithSourceAsync(scope, {
+        mode: "probe-active-ids",
+        messageIds: requestedIds,
+      });
+      scheduled.assertCurrent();
+      collect(candidates.messages);
+      if ([...scheduled.records.keys()].every((ref) => index.has(ref))) {
+        return index;
+      }
+      // A partial match can never authorize deletion. Check the usual source pages again.
+      index.clear();
+    }
     for (let start = 0; start < requestedIds.length; start += SOURCE_PAGE_MAX_MESSAGES) {
       const pages = iterateSessionTranscriptSourcePages(readSessionMessagesWithSourceAsync, scope, {
         allowResetArchiveFallback: true,
@@ -616,18 +648,7 @@ async function readManagedOutgoingAttachmentIndex(
         messageIds: requestedIds.slice(start, start + SOURCE_PAGE_MAX_MESSAGES),
       });
       for await (const { messages } of pages) {
-        for (const message of messages) {
-          const messageId = asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.id;
-          if (typeof messageId !== "string" || !messageIds.has(messageId)) {
-            continue;
-          }
-          for (const ref of collectManagedOutgoingAttachmentRefs(
-            readAssistantDisplayContent(message),
-            scope.sessionKey,
-          )) {
-            index.add(buildManagedOutgoingAttachmentRefKey(messageId, ref.attachmentId));
-          }
-        }
+        collect(messages);
       }
     }
   } catch (error) {

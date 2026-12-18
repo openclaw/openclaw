@@ -5,7 +5,10 @@ import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { readSessionTranscriptSourcePageFromProjection } from "./session-accessor.sqlite-history-source.js";
+import {
+  readActiveMessageCandidates,
+  readSessionTranscriptSourcePageFromProjection,
+} from "./session-accessor.sqlite-history-source.js";
 import { importSqliteSessionRowsBatch } from "./session-accessor.sqlite-import.js";
 import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
 import {
@@ -108,6 +111,48 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
       return result.value;
     };
 
+    const probe = (ids: string[]) => {
+      const result = withOpenClawAgentDatabaseReadOnly((database) => {
+        const snapshot = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+          const tracker = trackSqliteStatementExecutions(
+            requireNativeSqliteDatabase(database.db),
+            ["count", "payload"],
+            (sql) => {
+              if (sql.includes('as "event_count"')) {
+                return "count";
+              }
+              return sql.includes('"event"."event_zstd"') ? "payload" : null;
+            },
+          );
+          try {
+            const events = readActiveMessageCandidates(projection, ids);
+            return {
+              ids: events.map(({ event }) => (event as { id?: string }).id),
+              counts: { ...tracker.counts },
+            };
+          } finally {
+            tracker.restore();
+          }
+        });
+        assert(snapshot.kind === "value");
+        return snapshot.value;
+      }, options);
+      assert(result.found);
+      return result.value;
+    };
+
+    expect(probe(["msg-42"])).toEqual({
+      ids: ["msg-42"],
+      counts: { count: 0, payload: 1 },
+    });
+    for (const ids of [
+      ["msg-42", "absent-id"],
+      ["off-path-msg"],
+      Array.from({ length: 129 }, () => "msg-42"),
+    ]) {
+      expect(probe(ids)).toEqual({ ids: [], counts: { count: 0, payload: 0 } });
+    }
+
     const matched = readPage(["msg-42", "off-path-msg", "absent-id"]);
     expect(matched.ids).toEqual(["msg-42", "off-path-msg"]);
     expect(matched.counts.coverageProbe).toBe(1);
@@ -140,6 +185,7 @@ it("uses indexed identity lookups for messageIds and falls back when identities 
       ).run(scope.sessionId, "msg-15");
     }, options);
 
+    expect(probe(["msg-15"]).ids).toEqual([]);
     const withUnindexed = readPage(["msg-42"]);
     expect(withUnindexed.ids).toEqual(["msg-15", "msg-42"]);
     expect(withUnindexed.counts.coverageProbe).toBe(1);
