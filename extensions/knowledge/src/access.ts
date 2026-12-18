@@ -49,7 +49,7 @@ export function featurePrincipal(
   write: boolean,
   operatorAgent: string | undefined,
   grants: GrantLookup,
-  requiredVisibility?: "private",
+  requirePrivateAccess?: boolean,
   personGrants: PersonGrantLookup = () => undefined,
 ): (admitted?: Principal) => Principal {
   const audience = context.source === "tool" ? context.tool.memoryAudience : undefined;
@@ -96,7 +96,11 @@ export function featurePrincipal(
       throw denied();
     }
     const principal = audiencePrincipal(audience, grants, write, admitted, personGrants);
-    if (requiredVisibility && principal.scope.visibility !== requiredVisibility) {
+    if (
+      requirePrivateAccess &&
+      principal.scope.visibility !== "private" &&
+      principal.scope.visibility !== "space"
+    ) {
       throw new Error(
         "This conversation needs permission to save to the agent's private Knowledge.",
       );

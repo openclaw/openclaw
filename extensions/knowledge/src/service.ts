@@ -173,7 +173,7 @@ export function createKnowledgeService(
       context: FeatureInvocationContext,
       mode: "read" | "write" | "progress",
       work: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
-      options?: { whenEmpty?: () => T; requiredVisibility?: "private" },
+      options?: { whenEmpty?: () => T; requirePrivateAccess?: boolean },
     ): Promise<T> => {
       const write = mode !== "read";
       if (write && !policy.writesEnabled) {
@@ -186,7 +186,7 @@ export function createKnowledgeService(
           write,
           agent ?? stores.defaultAgent(),
           stores.grantFor,
-          options?.requiredVisibility,
+          options?.requirePrivateAccess,
           stores.personGrantFor,
         ),
         { provision: context.source === "tool" },
@@ -400,7 +400,7 @@ export function createKnowledgeService(
             context,
             "write",
             (runtime, access) => importLanceDbMemories(tool, runtime, access, context.signal),
-            { requiredVisibility: "private" },
+            { requirePrivateAccess: true },
           );
           const next = typeof observe === "function" ? await observe(result) : undefined;
           return typeof next === "string" ? { ...result, nextAction: next } : result;
@@ -615,7 +615,7 @@ export function createKnowledgeService(
               };
             });
           },
-          { requiredVisibility: "private" },
+          { requirePrivateAccess: true },
         );
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
