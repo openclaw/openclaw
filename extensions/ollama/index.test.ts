@@ -1096,44 +1096,6 @@ describe("ollama plugin", () => {
     expect(model?.contextTokens).toBeUndefined();
   });
 
-  it("wraps OpenAI-compatible payloads with num_ctx for Ollama compat routes", async () => {
-    const provider = registerProvider();
-    const payloadResult = Promise.resolve();
-    const onPayload = vi.fn((payload: unknown) => {
-      expect(payload).toEqual({ options: { temperature: 0.1, num_ctx: 32_768 } });
-      return payloadResult;
-    });
-    const baseStreamFn = vi.fn(async (_model, _context, options) => {
-      const payload: Record<string, unknown> = { options: { temperature: 0.1 } };
-      await expect(options?.onPayload?.(payload, _model)).resolves.toBeUndefined();
-      return {} as never;
-    });
-    const wrapped = provider.wrapStreamFn?.({
-      config: ollamaConfig({
-        api: "openai-completions",
-        baseUrl: "http://127.0.0.1:11434/v1",
-        models: [],
-      }),
-      provider: "ollama",
-      modelId: "qwen3:32b",
-      model: {
-        api: "openai-completions",
-        provider: "ollama",
-        id: "qwen3:32b",
-        baseUrl: "http://127.0.0.1:11434/v1",
-        contextWindow: 202_752,
-        contextTokens: 32_768,
-      },
-      streamFn: baseStreamFn,
-    });
-    if (!wrapped) {
-      throw new Error("expected Ollama OpenAI-compatible stream wrapper");
-    }
-    await wrapped({} as never, { messages: [] }, { onPayload });
-    expect(baseStreamFn).toHaveBeenCalledTimes(1);
-    expect(onPayload).toHaveBeenCalledOnce();
-  });
-
   it("does not start the ollama stream after cancellation during wrapper preparation", async () => {
     const api = "ollama";
     const provider = registerProvider();

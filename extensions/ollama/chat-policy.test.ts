@@ -1,9 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { createModel } from "./model.test-support.js";
+import { buildOllamaChatRequest } from "./src/stream.runtime.js";
 
 const localBaseUrl = "http://127.0.0.1:11434";
 const cloudBaseUrl = "https://ollama.com";
@@ -60,4 +61,58 @@ it("selects Ollama chat limits and off effort before serializing compatible requ
   expect(resolve({ provider: "ollama-cloud" })).toBeUndefined();
   expect(resolve({ id: "remote:cloud" })).toBeUndefined();
   expect(resolve({ api: "ollama" })).toBeUndefined();
+});
+
+it.each([undefined, 0.5])("wraps compatible chat with num_ctx=%s", async (numCtx) => {
+  const provider = registerProvider();
+  const payloadResult = Promise.resolve();
+  const onPayload = vi.fn((payload: unknown) => {
+    expect(payload).toEqual({ options: { temperature: 0.1, num_ctx: 32_768 } });
+    return payloadResult;
+  });
+  const baseStreamFn = vi.fn(async (_model, _context, options) => {
+    const payload: Record<string, unknown> = { options: { temperature: 0.1 } };
+    await expect(options?.onPayload?.(payload, _model)).resolves.toBeUndefined();
+    return {} as never;
+  });
+  const wrapped = provider.wrapStreamFn?.({
+    config: {
+      models: {
+        providers: {
+          ollama: {
+            api: "openai-completions",
+            baseUrl: "http://127.0.0.1:11434/v1",
+            models: [],
+          },
+        },
+      },
+    },
+    provider: "ollama",
+    modelId: "qwen3:32b",
+    model: {
+      ...createModel("qwen3:32b", "qwen3:32b"),
+      api: "openai-completions",
+      provider: "ollama",
+      id: "qwen3:32b",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      contextWindow: 202_752,
+      contextTokens: 32_768,
+      ...(numCtx === undefined ? {} : { params: { num_ctx: numCtx } }),
+    },
+    streamFn: baseStreamFn,
+  });
+  if (!wrapped) {
+    throw new Error("expected Ollama OpenAI-compatible stream wrapper");
+  }
+  await wrapped({} as never, { messages: [] }, { onPayload });
+  expect(baseStreamFn).toHaveBeenCalledTimes(1);
+  expect(onPayload).toHaveBeenCalledOnce();
+});
+
+it("defaults a bare request to streaming and removes the Ollama prefix", () => {
+  expect(buildOllamaChatRequest({ modelId: "ollama/qwen3", messages: [] })).toEqual({
+    model: "qwen3",
+    messages: [],
+    stream: true,
+  });
 });

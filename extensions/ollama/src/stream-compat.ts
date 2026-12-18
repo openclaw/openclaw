@@ -195,7 +195,7 @@ export function resolveOllamaConfiguredThink(
 
 export function resolveOllamaConfiguredNumCtx(model: ProviderRuntimeModel): number | undefined {
   const raw = model.params?.num_ctx;
-  if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
+  if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 1) {
     return undefined;
   }
   return Math.floor(raw);
