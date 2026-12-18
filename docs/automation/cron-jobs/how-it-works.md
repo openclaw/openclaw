@@ -67,7 +67,7 @@ How the Gateway scheduler runs a job, what it keeps between runs, and how a repe
 
     Recurring restart retries retain the existing error-backoff floor, and their saved next-run time includes that delay. The interruption does not increase the failure streak. One-shot restart retries retain their short refire delay. Startup pacing can delay admission while preserving the pending retry's scheduled time.
 
-    Stopping a running isolated job (Stop or `sessions.abort`), or deleting or resetting its session, cancels the run; it is not a restart. The run is recorded as an error that names the stop, does not increase the failure streak or send a failure alert, and is not retried. A recurring job keeps its next scheduled run; a one-shot job ends.
+    Stopping a running isolated job (Stop or `sessions.abort`), or deleting or resetting its session, cancels the run; it is not a restart. The run is recorded as an error that names the stop, does not increase the failure streak, and is not retried. A run reporting possible changes can still trigger a plain warning. A recurring job keeps its next scheduled run; a one-shot job ends.
 
     Queued timed requests can resume after restart. Queued manual or event requests whose transient payload was lost record a skipped outcome instead of reconstructing the payload. Catch-up limits and delays still pace overdue scheduling. A terminal result with `deleteAfterRun` deletes the job only when completion is `succeeded`.
 
