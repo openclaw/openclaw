@@ -94,6 +94,8 @@ export type InventoryProps = SharedProps & {
   query: string;
   onTabChange: (tab: PluginSettingsTab) => void;
   onQueryChange: (query: string) => void;
+  exploreHref?: string;
+  onOpenCatalog?: () => void;
   pluginHref: (pluginId: string) => string;
   onOpenPlugin: (pluginId: string) => void;
 };

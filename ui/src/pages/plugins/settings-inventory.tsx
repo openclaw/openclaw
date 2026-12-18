@@ -181,20 +181,38 @@ export function renderPluginSettingsInventory(props: InventoryProps): JSX.Elemen
   return (
     <SettingsPage carapace={true}>
       <div class="plugins-settings-content">
-        <HubTabs
-          id="plugin-settings"
-          active={props.tab}
-          tabs={[
-            { value: "installed", label: t("pluginsPage.settingsInstalled") },
-            { value: "advanced", label: t("pluginsPage.advanced") },
-          ]}
-          ariaLabel={t("pluginsPage.settingsTabs")}
-          panelId="plugin-settings-panel"
-          variant="sub"
-          class="plugins-settings-tabs"
-          carapace
-          onSelect={props.onTabChange}
-        />
+        <div class="plugins-settings-toolbar">
+          <HubTabs
+            id="plugin-settings"
+            active={props.tab}
+            tabs={[
+              { value: "installed", label: t("pluginsPage.settingsInstalled") },
+              { value: "advanced", label: t("pluginsPage.advanced") },
+            ]}
+            ariaLabel={t("pluginsPage.settingsTabs")}
+            panelId="plugin-settings-panel"
+            variant="sub"
+            class="plugins-settings-tabs"
+            carapace
+            onSelect={props.onTabChange}
+          />
+          <Show when={props.exploreHref}>
+            {(href) => (
+              <a
+                class="btn oc-action plugins-settings-explore"
+                href={href()}
+                onClick={(event: MouseEvent) => {
+                  const openCatalog = props.onOpenCatalog;
+                  if (openCatalog) {
+                    handleNavigationClick(event, openCatalog);
+                  }
+                }}
+              >
+                {t("pluginsPage.exploreTitle")}
+              </a>
+            )}
+          </Show>
+        </div>
         <div
           id="plugin-settings-panel"
           role="tabpanel"
