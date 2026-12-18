@@ -20,10 +20,7 @@ import { findModelInCatalog } from "./model-catalog-lookup.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelKey, type ModelRef } from "./model-ref-shared.js";
 import { resolveConfiguredModelPolicyAllow } from "./model-selection-shared.js";
-import {
-  findNativeOwnedCatalogEntry,
-  resolveNativeOwnedRuntimeModel,
-} from "./native-owned-model.js";
+import { resolveNativeOwnedRuntimeModel } from "./native-owned-model.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
 import { hasCurrentPreparedModelCatalogReplacement } from "./prepared-model-runtime.lifecycle.js";
@@ -589,16 +586,17 @@ export async function preparePublishedModelRuntimeChoice(params: {
               undefined
           );
         }));
-  // A native model can share its logical ID with an API route that has
-  // different capabilities. Check the selected runtime again after publication.
+  // The logical row may belong to a different runtime. Select the
+  // capability donor on both the original and replacement catalogs.
+  const { selectModelCatalogRuntimeEntry } = await import("./model-catalog-view.js");
   const supportsChat = (snapshot: ModelCatalogSnapshot, row: ModelCatalogEntry) => {
-    const selected =
-      findNativeOwnedCatalogEntry({
-        catalog: snapshot,
-        provider: row.provider,
-        modelId: row.id,
-        runtimeId,
-      }) ?? row;
+    const selected = runtimeId
+      ? selectModelCatalogRuntimeEntry({
+          entry: row,
+          routeVariants: snapshot.routeVariants,
+          runtimeId,
+        }).entry
+      : row;
     return selected.inference?.chat !== false;
   };
   if (!supportsChat(decisions.snapshot, entry)) {

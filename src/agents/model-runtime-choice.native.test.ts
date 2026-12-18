@@ -18,6 +18,7 @@ import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareModelChoice, preparePublishedModelRuntimeChoice } from "./model-runtime-choice.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
 import { bindPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
+import { recordPreparedModelCatalogReplacement } from "./prepared-model-runtime.lifecycle.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -844,6 +845,60 @@ it.each([
       kind: chat ? "resolved" : "automatic",
       ref: { provider: "fixture", model: "voice" },
     });
+  },
+);
+
+it.each([true, false])(
+  "checks the selected API twin when a native row leads (chat=%s)",
+  async (chat) => {
+    let current = true;
+    const makeOwner = (apiChat: boolean, isCurrent = () => true) => {
+      const native = {
+        provider: "fixture",
+        name: "Native",
+        id: "model",
+        nativeRuntime: "native-test",
+        inference: { chat: !apiChat },
+      };
+      const api: ModelCatalogEntry = {
+        provider: "fixture",
+        id: "model",
+        name: "API",
+        api: "openai-completions",
+        inference: { chat: apiChat },
+      };
+      return createModelRuntimeChoiceOwnerFixture(custom, isCurrent, {
+        modelCatalog: { entries: [native], routeVariants: [native, api] },
+      });
+    };
+    const owner = makeOwner(chat, () => current);
+    published.owner = owner;
+    const choice = await preparePublishedModelRuntimeChoice({
+      ...request,
+      cfg: custom,
+      runtimeId: "openclaw",
+    });
+    if (!chat) {
+      expect(choice).toMatchObject({
+        kind: "unavailable",
+        message: expect.stringContaining("doesn't support chat"),
+      });
+      return;
+    }
+    expect(choice.kind).toBe("ready");
+    if (choice.kind !== "ready") {
+      throw new Error("API twin unavailable");
+    }
+    expect(choice.validate()).toBeUndefined();
+    current = false;
+    for (const available of [true, false]) {
+      const replacement = makeOwner(available);
+      recordPreparedModelCatalogReplacement(owner, replacement);
+      published.owner = replacement;
+      expect(choice.validate()).toEqual(
+        available ? undefined : expect.stringContaining("not available"),
+      );
+    }
   },
 );
 

@@ -3,7 +3,7 @@ import { createNativeModelOwnedRuntimeModel, resolveDefaultModelMaxTokens } from
 import { assertModelSupportsChat } from "./failover/error.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 
-export function findNativeOwnedCatalogEntry(params: {
+function findNativeOwnedCatalogEntry(params: {
   catalog: Pick<ModelCatalogSnapshot, "entries" | "routeVariants"> | undefined;
   provider: string;
   modelId: string;
