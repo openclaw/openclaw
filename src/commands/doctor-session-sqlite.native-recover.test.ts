@@ -61,3 +61,23 @@ it("still recovers the default-layout store of an agent with a custom agentDir",
     expect(report.targets.map((target) => target.sqlitePath)).toContain(defaultPath);
   });
 });
+
+it("recovers a corrupt custom agentDir store when the session store is also custom", async () => {
+  await withOpenClawTestState({ label: "doctor-native-recover-store" }, async (state) => {
+    const env = state.env;
+    const agentDir = path.join(env.OPENCLAW_STATE_DIR!, "custom-main");
+    fs.mkdirSync(agentDir, { recursive: true });
+    const cfg = {
+      session: { store: path.join(env.OPENCLAW_STATE_DIR!, "shared", "sessions.json") },
+      agents: { entries: { main: { agentDir } } },
+    };
+    const dbPath = path.join(agentDir, "openclaw-agent.sqlite");
+    openOpenClawAgentDatabase({ agentId: "main", path: dbPath, env });
+    await closeOpenClawAgentDatabasesAsync();
+    malform(dbPath);
+
+    const report = await runDoctorSessionSqlite({ cfg, env, mode: "recover", agent: "main" });
+
+    expect(report.targets.map((target) => target.sqlitePath)).toContain(dbPath);
+  });
+});
