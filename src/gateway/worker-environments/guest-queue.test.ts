@@ -1,6 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { chatRef } from "../../sessions/chat-ref.js";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "../server-plugin-in-process-dispatch.test-support.js";
+import { prepareGatewaySessionAccessAuthority } from "../session-access-authority.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { createSessionRowProjection } from "../session-row-projection.js";
 import type { GuestWorkerRequest, GuestWorkerRoute } from "./guest-queue.js";
 import type { GuestWorkerTicket } from "./guest-ticket.js";
 import {
@@ -12,13 +21,20 @@ import {
 } from "./service.test-support.js";
 
 const day = 86_400_000;
-function job(index: number, principal = index): GuestWorkerRequest {
+function job(index: number, principal = index) {
   return {
     operationId: testState.nowMs + ":job-" + index,
-    principalId: "person-" + principal,
-    chat: chatRef({ agentId: "agent", storePath: "/state/agent", sessionKey: "session-" + index }),
+    authority: {
+      creator: { profileId: "person-" + principal, storePath: "/state/agent" },
+      target: {
+        agentId: "agent",
+        sessionKey: "session-" + index,
+        sessionId: "incarnation-" + index,
+      },
+      assertCurrent: () => {},
+    },
     intentDigest: "a".repeat(64),
-  };
+  } satisfies GuestWorkerRequest;
 }
 function receipt(ticket: { operationId: string }, seconds: number) {
   return {
@@ -49,6 +65,114 @@ describe("guest worker queue", () => {
   it("leaves ordinary worker profiles outside guest admission", () => {
     expect(createService(createProvider()).guestQueue).toBeUndefined();
   });
+  it("uses the authenticated creator and current stored session, never an ordinary write grant", async () => {
+    const { queue } = setup();
+    const owner = ensureProfileForEmail("creator@example.test");
+    const other = ensureProfileForEmail("reader@example.test");
+    const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main" });
+    const sessionKey = "agent:main:creator-job";
+    const scope = { agentId: "main", storePath, sessionKey };
+    const entry = {
+      sessionId: "first-session",
+      lifecycleRevision: "first-revision",
+      updatedAt: 1,
+      visibility: "shared" as const,
+      createdActor: { type: "human" as const, source: "profile" as const, id: owner.id },
+    };
+    const cfg = {
+      ...testState.config,
+      agents: { entries: { main: {} } },
+      session: { store: storePath },
+    };
+    await replaceSessionEntry(scope, entry);
+    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    const context = bindSessionRowProjection(
+      createContext([], () => cfg),
+      () => projection,
+    );
+    const releases: Array<() => void> = [];
+    const revoked = new AbortController();
+    const prepare = async (profileId: string, ownSessionOnly: boolean) => {
+      const client = createOperatorClient({
+        profileId,
+        scopes: [ownSessionOnly ? "operator.sessions.write" : "operator.write"],
+      });
+      client.internal = { ...client.internal, authenticatedOperator: true };
+      const result = await prepareGatewaySessionAccessAuthority({
+        policy: { mode: "write", allowOwnSessionScope: true },
+        ownSessionOnly,
+        context,
+        client,
+        requestParams: { sessionKey },
+        assertInvocationCurrent: () => revoked.signal.throwIfAborted(),
+      });
+      releases.push(result.authority.release);
+      return result.creatorAccess;
+    };
+    try {
+      await projection.ensureMaterialized();
+      const request = {
+        operationId: testState.nowMs + ":creator-job",
+        intentDigest: "a".repeat(64),
+        authority: await prepare(owner.id, true),
+      };
+      expect(await queue.submit(request)).toMatchObject({ principalId: owner.id });
+      expect(await queue.status(request)).toMatchObject({ outcome: null });
+      await expect(prepare(other.id, true)).rejects.toThrow();
+      const broad = await prepare(owner.id, false);
+      await expect(queue.status({ ...request, authority: broad })).rejects.toThrow(
+        /authenticated session creator/,
+      );
+      expect(await queue.cancel(request)).toMatchObject({ outcome: "cancelled" });
+      await replaceSessionEntry(scope, {
+        ...entry,
+        sessionId: "next-session",
+        lifecycleRevision: "next-revision",
+      });
+      await projection.ensureMaterialized();
+      await expect(queue.status(request)).rejects.toThrow();
+      const replacement = { ...request, authority: await prepare(owner.id, true) };
+      expect(await queue.status(replacement)).toBeUndefined();
+      revoked.abort(new Error("revoked"));
+      await expect(queue.status(replacement)).rejects.toThrow("revoked");
+    } finally {
+      for (const release of releases) {
+        release();
+      }
+      projection.dispose();
+    }
+  });
+  it("reads only the requested creator ticket without admitting or expiring work", async () => {
+    const { queue, launch } = setup();
+    const first = job(1);
+    const missing = job(2, 1);
+    expect(await queue.status(missing)).toBeUndefined();
+    const submitted = await queue.submit(first);
+    expect(await queue.status(first)).toEqual(submitted);
+    testState.nowMs += 1_801_000;
+    expect(await queue.status(missing)).toBeUndefined();
+    expect(await queue.status(first)).toEqual(submitted);
+    expect(launch).not.toHaveBeenCalled();
+  });
+  it("requires a current creator at submission, cancellation and status delivery", async () => {
+    const { queue } = setup();
+    const request = job(1);
+    const other = { ...request, authority: undefined };
+    for (const method of ["submit", "cancel", "status"] as const) {
+      await expect(queue[method](other)).rejects.toThrow(/authenticated session creator/);
+    }
+    await queue.submit(request);
+    const revoked = new AbortController();
+    const scoped = {
+      ...request,
+      authority: { ...request.authority, assertCurrent: () => revoked.signal.throwIfAborted() },
+    };
+    const reading = queue.status(scoped);
+    revoked.abort(new Error("revoked"));
+    await expect(reading).rejects.toThrow("revoked");
+    await expect(queue.cancel(scoped)).rejects.toThrow("revoked");
+    expect(await queue.status(request)).toMatchObject({ outcome: null });
+  });
   it("keeps one place across sessions and rejects a changed operation", async () => {
     const { queue, launch } = setup();
     const requests = Array.from({ length: 12 }, (_, i) => job(i, 1));
@@ -61,13 +185,27 @@ describe("guest worker queue", () => {
     });
     for (const changed of [
       { agentId: "other" },
-      { storePath: "/state/other" },
+      { sessionId: "recreated" },
+      { lifecycleRevision: "new-revision" },
       { sessionKey: "other" },
     ]) {
-      const foreign = { ...first, chat: chatRef({ ...first.chat, ...changed }) };
+      const foreign = {
+        ...first,
+        authority: { ...first.authority, target: { ...first.authority.target, ...changed } },
+      };
+      expect(await queue.status(foreign)).toBeUndefined();
       await expect(queue.submit(foreign)).rejects.toThrow(/another request/);
       await expect(queue.cancel(foreign)).rejects.toThrow(/another request/);
     }
+    for (const creator of [
+      { profileId: "person-2", storePath: "/state/agent" },
+      { profileId: "person-1", storePath: "/state/other" },
+    ]) {
+      const other = { ...first, authority: { ...first.authority, creator } };
+      expect(await queue.status(other)).toBeUndefined();
+      await expect(queue.cancel(other)).rejects.toThrow(/another request/);
+    }
+    expect(await queue.status({ ...first, intentDigest: "b".repeat(64) })).toBeUndefined();
     await expect(queue.submit({ ...first, intentDigest: "b".repeat(64) })).rejects.toThrow(
       /another request/,
     );
@@ -101,14 +239,17 @@ describe("guest worker queue", () => {
     await queue.submit(first);
     await queue.submit(second);
     await queue.submit(third);
-    await expect(queue.cancel({ ...second, principalId: first.principalId })).rejects.toThrow(
-      /another request/,
-    );
+    await expect(
+      queue.cancel({
+        ...second,
+        authority: { ...second.authority, creator: first.authority.creator },
+      }),
+    ).rejects.toThrow(/another request/);
     expect(await queue.cancel(second)).toMatchObject({
       outcome: "cancelled",
       chargedSeconds: 0,
     });
-    revoked.add(third.principalId);
+    revoked.add(third.authority.creator.profileId);
     testState.nowMs += 1800 * 1000;
     await queue.reconcile();
     expect(await queue.submit(first)).toMatchObject({ outcome: "expired", chargedSeconds: 0 });
@@ -136,7 +277,12 @@ describe("guest worker queue", () => {
     await queue.submit(third);
     await queue.reconcile();
     expect(launch.mock.calls.map(([t]) => t.operationId)).toEqual([second.operationId]);
-    await queue.cancel(first);
+    expect(await queue.status(first)).toMatchObject({ heldSeconds: 1800, stopRequested: false });
+    expect(await queue.cancel(first)).toMatchObject({
+      heldSeconds: 1800,
+      stopRequested: true,
+      outcome: null,
+    });
     await queue.reconcile();
     expect(observe).toHaveBeenCalledWith(
       expect.objectContaining({ operationId: first.operationId, stopRequested: true }),
@@ -197,7 +343,7 @@ describe("guest worker queue", () => {
     await queue.submit(second);
     await service.reconcileOnce();
     await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
-    revoked.add(second.principalId);
+    revoked.add(second.authority.creator.profileId);
     await expect(queue.reconcile()).rejects.toThrow(/lookup failed/);
     expect(observed).toMatchObject([{ operationId: second.operationId, stopRequested: true }]);
     revoked.clear();

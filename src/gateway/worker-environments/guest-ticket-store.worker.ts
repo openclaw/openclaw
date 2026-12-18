@@ -7,8 +7,9 @@ import {
 import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { createSqliteSchemaEnsurer } from "../../infra/sqlite-schema-ensure.js";
 import { ensureStatePostgresFragment } from "../../state/openclaw-state-db-engine.js";
+import { tableExists } from "../../state/openclaw-state-db-schema-helpers.js";
 import { getOpenClawStateFeatureSchemaSql } from "../../state/openclaw-state-feature-schema.js";
-import type { GuestTicketCommand, GuestWorkerTicket } from "./guest-ticket.js";
+import type { GuestTicketCommand, GuestWorkerJob, GuestWorkerTicket } from "./guest-ticket.js";
 
 const table = "worker_guest_tickets";
 const dayMs = 86_400_000;
@@ -51,6 +52,24 @@ function ticket(row: Row): GuestWorkerTicket {
     outcome: row.outcome,
     chargedSeconds: row.charged_seconds,
   };
+}
+
+export function readOwnGuestTicket(db: EngineConnection, job: GuestWorkerJob) {
+  if (!tableExists(db, table)) {
+    return undefined;
+  }
+  const query = getNodeSqliteKysely<{ worker_guest_tickets: Row }>(db);
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    query
+      .selectFrom(table)
+      .selectAll()
+      .where("operation_id", "=", job.operationId)
+      .where("principal_id", "=", job.principalId)
+      .where("chat_digest", "=", job.chatDigest)
+      .where("intent_digest", "=", job.intentDigest),
+  );
+  return row ? ticket(row) : undefined;
 }
 
 export function applyGuestTicketCommand(

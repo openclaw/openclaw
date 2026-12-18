@@ -1,7 +1,7 @@
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
-import type { ChatRef } from "../../sessions/chat-ref.js";
+import type { GatewaySessionCreatorAccess } from "../session-access-authority.js";
 import type {
   GuestWorkerJob,
   GuestWorkerLimits,
@@ -10,25 +10,33 @@ import type {
 } from "./guest-ticket.js";
 import type { WorkerEnvironmentStore } from "./store.js";
 
-export type GuestWorkerRequest = Omit<GuestWorkerJob, "chatDigest"> & { chat: ChatRef };
+export type GuestWorkerRequest = Pick<GuestWorkerJob, "operationId" | "intentDigest"> & {
+  authority: GatewaySessionCreatorAccess | undefined;
+};
 
-function bindJob({
-  operationId,
-  principalId,
-  chat,
-  intentDigest,
-}: GuestWorkerRequest): GuestWorkerJob {
-  if (
-    !principalId.trim() ||
-    principalId.length > 256 ||
-    !chat.agentId.trim() ||
-    !chat.storePath.trim() ||
-    !chat.sessionKey.trim() ||
-    !/^[a-f0-9]{64}$/.test(intentDigest)
-  ) {
-    throw new Error("Invalid guest worker identity or intent");
+function bindJob({ operationId, intentDigest, authority }: GuestWorkerRequest) {
+  if (!authority) {
+    throw new Error("Guest worker requests require the authenticated session creator");
   }
-  return { operationId, principalId, intentDigest, chatDigest: sha256StableValue(chat).digest };
+  authority.assertCurrent();
+  if (!/^[a-f0-9]{64}$/.test(intentDigest)) {
+    throw new Error("Invalid guest worker intent");
+  }
+  const { profileId, storePath } = authority.creator;
+  const { agentId, sessionKey, sessionId, lifecycleRevision } = authority.target;
+  const request: GuestWorkerJob = {
+    operationId,
+    principalId: profileId,
+    intentDigest,
+    chatDigest: sha256StableValue({
+      agentId,
+      storePath,
+      sessionKey,
+      sessionId,
+      lifecycleRevision: lifecycleRevision ?? null,
+    }).digest,
+  };
+  return { request, assertCurrent: authority.assertCurrent };
 }
 
 export type GuestWorkerRoute = {
@@ -77,10 +85,18 @@ export function createGuestWorkerQueue({
       throw new Error("Guest worker request is no longer authorized");
     }
   };
+  const bindRequest = (job: GuestWorkerRequest) => {
+    const { request, assertCurrent } = bindJob(job);
+    const check = () => {
+      assertCurrent();
+      authorize(request);
+    };
+    return { request, check };
+  };
   const launching = new Map<string, AbortController>();
   const lookups = new Map<string, { stopping: boolean; controller: AbortController }>();
-  const cancel = async (job: GuestWorkerJob) => {
-    const [ticket] = await store.guestTicket({ kind: "cancel", job }, active);
+  const cancel = async (job: GuestWorkerJob, assertCurrent = active) => {
+    const [ticket] = await store.guestTicket({ kind: "cancel", job }, assertCurrent);
     if (ticket?.stopRequested) {
       launching.get(ticket.operationId)?.abort();
     }
@@ -203,17 +219,31 @@ export function createGuestWorkerQueue({
   }
   return {
     async submit(job: GuestWorkerRequest) {
-      const request = bindJob(job);
+      const { request, check } = bindRequest(job);
       const [ticket] = await store.guestTicket(
         { kind: "submit", job: request, queueSeconds: limits.queueSeconds },
-        () => authorize(request),
+        check,
       );
+      check();
+      return ticket;
+    },
+    async status(job: GuestWorkerRequest) {
+      active();
+      const { request, assertCurrent } = bindJob(job);
+      const ticket = await store.readGuestTicket(request);
+      assertCurrent();
+      active();
+      if (ticket) {
+        authorize(ticket);
+      }
       return ticket;
     },
     async cancel(job: GuestWorkerRequest) {
-      const request = bindJob(job);
-      authorize(request);
-      return cancel(request);
+      const { request, check } = bindRequest(job);
+      check();
+      const ticket = await cancel(request, check);
+      check();
+      return ticket;
     },
     reconcile() {
       pass ??= Promise.resolve().then(drain);
