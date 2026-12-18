@@ -390,8 +390,10 @@ sidebarTitle: "Voice and speech"
 
     Gateway-relay WebRTC paces microphone audio against a continuous sample
     clock, so timer delays do not accumulate during longer calls. After a scheduler
-    pause, queued audio resumes at its normal pace while timestamps account for
-    the elapsed gap. Calls conceal
+    pause, queued audio resumes while timestamps account for the elapsed gap.
+    Audio queued beyond 400 ms, such as speech captured while the call connects,
+    is sent at twice the normal pace until 400 ms remain, so later speech waits
+    at most about 400 ms. Paced GPT-Live WebSocket PCM input shares this clock. Calls conceal
     malformed incoming audio packets and continue playing later audio. One
     rejected audio packet send does not end an otherwise connected call. Unusable
     codec state, unexpected stream changes, and terminal connection states still
