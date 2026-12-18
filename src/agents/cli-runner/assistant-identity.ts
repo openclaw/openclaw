@@ -67,7 +67,6 @@ function includeStreamedNarration(
 
 export function resolveCliAssistantRows(params: {
   output: CliOutput;
-  finalMessageText?: string;
   deliveryText?: string;
   cliSessionId?: string;
   nativeReplies: Iterable<CliNativeReply>;

@@ -484,7 +484,6 @@ it.each([
       .toBe(live.at(-1)?.trim());
     const rows = resolveCliAssistantRows({
       output,
-      finalMessageText: preparedReply.nativeFinalText,
       cliSessionId: output.sessionId,
       nativeReplies: collector.replies.values(),
       sourceReplyWasDelivered: false,
@@ -585,7 +584,6 @@ it("retains a held response across a warning, trailing thinking and later silent
   await persist(
     resolveCliAssistantRows({
       output,
-      finalMessageText: output.rawFinalText ?? output.text,
       cliSessionId: sessionId,
       nativeReplies: collector.replies.values(),
       sourceReplyWasDelivered: false,
