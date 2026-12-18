@@ -156,7 +156,7 @@ describe("Slack interaction lifecycle", () => {
         delivered: phase === "after delivery",
         error: "Profile unavailable",
       });
-      await settled.promise;
+      await nextTurn();
       if (phase !== "before start" && phase !== "after logging reload") {
         expect(respond).not.toHaveBeenCalled();
       } else {

@@ -76,6 +76,7 @@ it.each([
     const { api, builder, record, system } = fixture(id, { origin, trustedOfficialInstall });
     expect(system).not.toHaveProperty("captureChannelInteractionTargetV1");
     api.registerChannel({ plugin: createChannelTestPluginBase({ id }) });
+    expect(api.runtime.system).not.toHaveProperty("captureChannelInteractionTargetV1");
     markPluginRegistryActive(builder.registry);
     const current: typeof system & Partial<ChannelInteractionBindingV1> = api.runtime.system;
     if (!supported) {
@@ -103,10 +104,13 @@ it.each([
       interaction: { context: source.context, reauthorize: expect.any(Function) },
       assertCurrent: expect.any(Function),
     });
-    const retained = host.capture.mock.calls[0]?.[2]?.interaction;
+    const captured = host.capture.mock.calls[0]?.[2];
+    const retained = captured?.interaction;
+    captured?.assertCurrent?.();
     expect(instance.hasActiveCall).toBe(false);
     await expect(retained?.reauthorize()).resolves.toEqual({ senderName: "Ada" });
     revokePluginRecord(builder.registry, record);
+    expect(() => captured?.assertCurrent?.()).toThrow("no longer active");
     await expect(async () => retained?.reauthorize()).rejects.toThrow("reloaded or disabled");
     expect(source.reauthorize).toHaveBeenCalledOnce();
     expect(() => capture(target.agentId, target.sessionKey, source)).toThrow(

@@ -5,14 +5,22 @@ import type { SessionEventInteraction } from "../../auto-reply/reply/session-eve
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createLazyRuntimeNamedExport } from "../../shared/lazy-runtime.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
+import type { PluginRecord } from "../registry-types.js";
 import { getPluginRuntimeGatewayRequestScope } from "./gateway-request-scope.js";
 
 declare const capturedTarget: unique symbol;
 export type SessionEventTarget = { readonly [capturedTarget]: true };
 
+export type ChannelInteractionOwner = Pick<
+  PluginRecord,
+  "id" | "origin" | "trustedOfficialInstall"
+> & {
+  assertCurrent: () => void;
+};
+
 const targets = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginSessionEventTargets"),
-  () => new WeakMap<SessionEventTarget, { target: HostTarget; interaction: boolean }>(),
+  () => new WeakMap<SessionEventTarget, { target: HostTarget; owner?: ChannelInteractionOwner }>(),
 );
 
 const loadCaptureSessionEventTarget = createLazyRuntimeNamedExport(
@@ -20,14 +28,19 @@ const loadCaptureSessionEventTarget = createLazyRuntimeNamedExport(
   "captureSessionEventTargetForHost",
 );
 
-function assertInteractionProducer(scope: ReturnType<typeof getPluginRuntimeGatewayRequestScope>) {
+function assertInteractionProducer(
+  scope: ReturnType<typeof getPluginRuntimeGatewayRequestScope>,
+  owner: ChannelInteractionOwner,
+) {
   if (
-    scope?.pluginId !== "slack" ||
-    !scope.assertSystemOwnerCurrent ||
-    (scope.pluginOrigin !== "bundled" && !scope.pluginTrustedOfficialInstall)
+    !scope?.assertSystemOwnerCurrent ||
+    scope.pluginId !== owner.id ||
+    scope.pluginOrigin !== owner.origin ||
+    Boolean(scope.pluginTrustedOfficialInstall) !== Boolean(owner.trustedOfficialInstall)
   ) {
     throw new Error("A channel interaction requires its registered channel owner");
   }
+  owner.assertCurrent();
 }
 
 export function captureSessionEventTarget(
@@ -38,38 +51,49 @@ export function captureSessionEventTarget(
 }
 
 export type ChannelInteractionBindingV1 = {
-  captureChannelInteractionTargetV1: typeof captureChannelInteractionTargetV1;
+  captureChannelInteractionTargetV1: (
+    agentId: string,
+    sessionKey: string,
+    interaction: SessionEventInteraction,
+  ) => Promise<SessionEventTarget>;
 };
 
 export async function captureChannelInteractionTargetV1(
+  owner: ChannelInteractionOwner,
   agentId: string,
   sessionKey: string,
   interaction: SessionEventInteraction,
 ): Promise<SessionEventTarget> {
-  assertInteractionProducer(getPluginRuntimeGatewayRequestScope());
+  assertInteractionProducer(getPluginRuntimeGatewayRequestScope(), owner);
   if (!interaction || typeof interaction.reauthorize !== "function") {
     throw new Error("Channel interaction requires a current access check");
   }
-  return captureTarget(agentId, sessionKey, interaction);
+  return captureTarget(agentId, sessionKey, { interaction, owner });
 }
 
 async function captureTarget(
   agentId: string,
   sessionKey: string,
-  interaction?: SessionEventInteraction,
+  binding?: { interaction: SessionEventInteraction; owner: ChannelInteractionOwner },
 ): Promise<SessionEventTarget> {
-  const assertCurrent = getPluginRuntimeGatewayRequestScope()?.assertSystemOwnerCurrent;
+  const assertSystemCurrent = getPluginRuntimeGatewayRequestScope()?.assertSystemOwnerCurrent;
+  const assertCurrent = binding
+    ? () => {
+        assertSystemCurrent?.();
+        binding.owner.assertCurrent();
+      }
+    : assertSystemCurrent;
   assertCurrent?.();
   const captureSessionEventTargetForHost = await loadCaptureSessionEventTarget();
   assertCurrent?.();
   const target = await captureSessionEventTargetForHost(agentId, sessionKey, {
     assertCurrent,
-    interaction,
+    interaction: binding?.interaction,
   });
   assertCurrent?.();
   // SAFETY: This mint registers the fresh handle in the private WeakMap; redemption rejects copies and validates the host-captured target.
   const handle = Object.freeze({}) as SessionEventTarget;
-  targets.set(handle, { target, interaction: interaction !== undefined });
+  targets.set(handle, { target, owner: binding?.owner });
   return handle;
 }
 
@@ -95,8 +119,8 @@ function enqueueSessionEvent(
   const assertCurrent = scope?.assertSystemOwnerCurrent;
   assertCurrent?.();
   const captured = options.expectedTarget ? targets.get(options.expectedTarget) : undefined;
-  if (captured?.interaction) {
-    assertInteractionProducer(scope);
+  if (captured?.owner) {
+    assertInteractionProducer(scope, captured.owner);
   }
   const expectedTarget = captured?.target;
   if (options.expectedTarget && !expectedTarget) {

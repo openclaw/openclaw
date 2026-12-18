@@ -1401,6 +1401,54 @@ describe("registerSlackInteractionEvents", () => {
     });
   });
 
+  it("keeps a workspace-qualified modal in its session room when DMs are disabled", async () => {
+    const teamId = "T11111111";
+    const userId = "U12345678";
+    const sessionKey =
+      "agent:main:slack:channel:team:t11111111:channel:c01234567:thread:1712345678.123456";
+    let allowed = true;
+    const { ctx, submit } = setupInteractions({
+      installationIdentity: { kind: "workspace", teamId },
+      dmEnabled: false,
+      isChannelAllowed: (room) =>
+        allowed && room.teamId === teamId && room.channelId === "C01234567",
+    });
+    Object.assign(ctx, { teamId });
+    await submit(
+      modalView({ callback_id: "openclaw:routing_form" }, { sessionKey, userId }),
+      userId,
+    );
+    expectSessionEvent("main", sessionKey, userId);
+    const source = captureInteraction.mock.calls[0]?.[2];
+    expect(source?.context).toMatchObject({
+      ChatType: "channel",
+      ChatId: "C01234567",
+      GroupSpace: teamId,
+    });
+    expect(eventOptions().deliveryContext).not.toHaveProperty("to", expect.any(String));
+    await expect(source?.reauthorize()).resolves.toEqual({ senderName: undefined });
+    allowed = false;
+    await expect(source?.reauthorize()).resolves.toBe(false);
+  });
+
+  it("does not route a modal for another workspace as a direct message", async () => {
+    const teamId = "T11111111";
+    const userId = "U12345678";
+    const { ctx, close } = setupInteractions({
+      installationIdentity: { kind: "workspace", teamId },
+    });
+    Object.assign(ctx, { teamId });
+    await close(
+      modalView(
+        { callback_id: "openclaw:routing_form" },
+        { sessionKey: "agent:main:slack:channel:team:t22222222:channel:c01234567", userId },
+      ),
+      userId,
+    );
+    expect(ack).toHaveBeenCalledOnce();
+    expectNotCalled(captureInteraction, enqueueEvent, dispatchPlugin);
+  });
+
   it("captures modal close events and enqueues view closed event", async () => {
     const { ctx, close, resolveSessionKey } = interactionContext();
     const trackEvent = vi.fn();

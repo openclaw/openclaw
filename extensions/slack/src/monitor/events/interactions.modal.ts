@@ -9,6 +9,7 @@ import {
   type SlackInteractiveHandlerResult,
 } from "../../interactive-dispatch.js";
 import { parseSlackModalPrivateMetadata } from "../../modal-metadata.js";
+import { parseSlackTarget } from "../../target-parsing.js";
 import type { SlackMessageEvent } from "../../types.js";
 import { authorizeSlackSystemEventSender } from "../auth.js";
 import type { SlackMonitorContext } from "../context.js";
@@ -41,12 +42,24 @@ type SlackModalEventHandlerArgs = { ack: () => Promise<void>; body: unknown } & 
 
 const OPENCLAW_MODAL_CALLBACK_PREFIX = "openclaw:";
 
-function resolveSlackModalSessionChannel(sessionKey: string) {
+function resolveSlackModalSessionChannel(sessionKey: string, teamId: string) {
   const { baseSessionKey } = parseThreadSessionSuffix(sessionKey);
   const route = parseAgentSessionKey(baseSessionKey)?.rest;
-  return route
-    ? /^slack:(?:channel|group):([CG][A-Z0-9]+)$/i.exec(route)?.[1]?.toUpperCase()
-    : undefined;
+  const peer = route && /^slack:(?:channel|group):(.+)$/i.exec(route)?.[1];
+  if (!peer) {
+    return undefined;
+  }
+  try {
+    const target = parseSlackTarget(peer);
+    if (target?.teamId && target.teamId.toUpperCase() !== teamId) {
+      return null;
+    }
+    return target?.kind === "channel" && /^[CG][A-Z0-9]+$/i.test(target.id)
+      ? target.id.toUpperCase()
+      : undefined;
+  } catch {
+    return null;
+  }
 }
 
 function resolveSlackPluginSystemEventPayload(
@@ -264,8 +277,12 @@ export function registerModalLifecycleHandler(params: {
 
       const sessionChannelId =
         !sessionRouting.channelId && !eventScope && metadata.sessionKey
-          ? resolveSlackModalSessionChannel(metadata.sessionKey)
+          ? resolveSlackModalSessionChannel(metadata.sessionKey, runtimeCtx.teamId)
           : undefined;
+      if (sessionChannelId === null) {
+        runtimeCtx.runtime.log?.("slack:interaction drop modal reason=invalid-session-room");
+        return;
+      }
       const channelId = sessionRouting.channelId ?? sessionChannelId;
       const auth = await authorizeSlackSystemEventSender({
         ctx: runtimeCtx,

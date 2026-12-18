@@ -12,7 +12,10 @@ import { createRuntimeBase } from "./runtime-base.js";
 import { captureChannelInteractionTargetV1 } from "./runtime-session-events.js";
 
 const host = vi.hoisted(() => ({
-  capture: vi.fn<(...args: unknown[]) => Promise<SessionEventTarget>>(),
+  capture:
+    vi.fn<
+      typeof import("../../auto-reply/reply/session-event-target.js").captureSessionEventTargetForHost
+    >(),
   enqueue: vi.fn(),
 }));
 // mock-isolation: Verify the public adapter contract without admitting model work or reading live sessions.
@@ -96,8 +99,18 @@ describe("plugin session-event boundary", () => {
     const context = buildChannelInboundEventContext(
       ingressMessage("slack", address.sessionKey, "U1"),
     );
+    let current = true;
+    const owner = {
+      id: "slack",
+      origin: "bundled" as const,
+      assertCurrent() {
+        if (!current) {
+          throw new Error("retired channel");
+        }
+      },
+    };
     const capture = () =>
-      captureChannelInteractionTargetV1(address.agentId, address.sessionKey, {
+      captureChannelInteractionTargetV1(owner, address.agentId, address.sessionKey, {
         context,
         reauthorize: async () => ({}),
       });
@@ -114,23 +127,26 @@ describe("plugin session-event boundary", () => {
       ),
     ).rejects.toThrow("channel interaction");
     expect(host.capture).not.toHaveBeenCalled();
-    const expectedTarget = await withPluginRuntimeGatewayRequestScope(
-      {
-        isWebchatConnect: () => false,
-        assertSystemOwnerCurrent: () => {},
-        pluginId: "slack",
-        pluginOrigin: "bundled",
-      },
-      capture,
-    );
+    const registered = {
+      isWebchatConnect: () => false,
+      assertSystemOwnerCurrent: () => {},
+      pluginId: "slack",
+      pluginOrigin: "bundled" as const,
+    };
+    const expectedTarget = await withPluginRuntimeGatewayRequestScope(registered, capture);
+    const assertCurrent = host.capture.mock.calls[0]?.[2]?.assertCurrent;
+    expect(assertCurrent).toBeTypeOf("function");
+    const enqueue = () =>
+      system().enqueueSessionEvent("Interaction", { ...address, expectedTarget });
+    expect(() => inOwnerScope(enqueue)).toThrow("channel interaction");
     expect(() =>
-      inOwnerScope(() =>
-        system().enqueueSessionEvent("Interaction", {
-          ...address,
-          expectedTarget,
-        }),
-      ),
+      withPluginRuntimeGatewayRequestScope({ ...registered, pluginOrigin: "global" }, enqueue),
     ).toThrow("channel interaction");
+    current = false;
+    expect(() => assertCurrent?.()).toThrow("retired channel");
+    expect(() => withPluginRuntimeGatewayRequestScope(registered, enqueue)).toThrow(
+      "retired channel",
+    );
     expect(host.enqueue).not.toHaveBeenCalled();
   });
 

@@ -1,4 +1,4 @@
-import { getPluginInstance } from "./plugin-instance-scope.js";
+import type { PluginInstanceHandle } from "./plugin-instance-scope.js";
 import {
   capturePluginLifecycleAuthority,
   isPluginRecordActive,
@@ -14,12 +14,14 @@ import {
 import {
   captureChannelInteractionTargetV1,
   type ChannelInteractionBindingV1,
+  type ChannelInteractionOwner,
 } from "./runtime/runtime-session-events.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
 export function createPluginSystemRuntime(params: {
   state: PluginRegistryState;
   record: PluginRecord;
+  interactionOwner: (ChannelInteractionOwner & { instance: PluginInstanceHandle }) | undefined;
   system: PluginRuntime["system"];
   currentRegistry: () => PluginRegistry;
   assertRuntimeCurrent: () => void;
@@ -28,6 +30,7 @@ export function createPluginSystemRuntime(params: {
   const {
     state: { registry, registryParams },
     record,
+    interactionOwner,
     system,
     currentRegistry,
     assertRuntimeCurrent,
@@ -74,20 +77,13 @@ export function createPluginSystemRuntime(params: {
       ),
     );
   };
-  const interactionOwner =
-    pluginId === "slack" &&
-    (record.origin === "bundled" || record.trustedOfficialInstall) &&
-    isPluginRecordActive(registry, record) &&
-    registry.channels.some((entry) => entry.pluginId === pluginId && entry.plugin.id === pluginId)
-      ? getPluginInstance(record)
-      : undefined;
   const interaction: ChannelInteractionBindingV1 | undefined = interactionOwner
     ? {
         captureChannelInteractionTargetV1: (agentId, sessionKey, source) =>
           route(() =>
-            captureChannelInteractionTargetV1(agentId, sessionKey, {
+            captureChannelInteractionTargetV1(interactionOwner, agentId, sessionKey, {
               context: source.context,
-              reauthorize: interactionOwner.wrap(source.reauthorize),
+              reauthorize: interactionOwner.instance.wrap(source.reauthorize),
             }),
           ),
       }
