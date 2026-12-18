@@ -523,7 +523,7 @@ describe("searchSessionTranscripts", () => {
             AND f.session_id NOT IN (SELECT session_id FROM session_transcript_index_state WHERE needs_rebuild!=0)
             ${options.sessionId ? "AND f.session_id=?" : ""}
             ${options.role ? "AND f.role=?" : ""}
-          ORDER BY ${options.order === "recent" ? "f.timestamp DESC, f.rowid DESC" : "rank ASC, f.timestamp DESC, f.message_id ASC"}
+          ORDER BY ${options.order === "recent" ? "coalesce(CAST(f.timestamp AS REAL), 0) DESC, f.rowid DESC" : "rank ASC, f.timestamp DESC, f.message_id ASC"}
           LIMIT ?`,
           )
           .all(
@@ -626,6 +626,11 @@ describe("searchSessionTranscripts", () => {
       expect(snippets).toBe(4);
 
       const recent = await filtered(true, "recent");
+      expect(recent.hits.map((hit) => hit.messageId)).toEqual([
+        "generation-079",
+        "generation-078",
+        "generation-077",
+      ]);
       expect(recent).toEqual(
         searchSessionTranscriptsReadOnlySync({
           agentId: "main",
