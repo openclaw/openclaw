@@ -32,6 +32,8 @@ const enAccess = {
     kitReplace: "Replace recovery kit",
     kitClear: "Clear recovery kit",
     kitClearConfirm: "Disable this recovery kit",
+    kitBrowserHandoff:
+      "To save or replace your recovery kit, open {hostname} in a browser approved for your account. Go to People → Remote access → Your devices.",
     kitHelp:
       "Use your kit to add a device without waiting for approval. Replacing or clearing it stops the previous kit from working.",
     kitFailed: "The kit could not be registered. Check your account and start again.",

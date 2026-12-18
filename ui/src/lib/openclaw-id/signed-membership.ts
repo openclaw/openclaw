@@ -26,9 +26,17 @@ function isNativeSigner(
   );
 }
 
-function nativeMembershipSigner() {
+function nativeMembershipHandler(): unknown {
   const handlers = webKitHostWindow()?.webkit?.messageHandlers;
-  const handler: unknown = handlers && Reflect.get(handlers, "openclawIdSignMembership");
+  return handlers && Reflect.get(handlers, "openclawIdSignMembership");
+}
+
+export function isNativeMembershipDashboard() {
+  return nativeMembershipHandler() !== undefined;
+}
+
+function nativeMembershipSigner() {
+  const handler = nativeMembershipHandler();
   if (handler === undefined) {
     return;
   }

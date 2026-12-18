@@ -8,6 +8,7 @@ import {
   type MembershipInvite,
   type MembershipMutation,
 } from "../../lib/openclaw-id/membership.ts";
+import { isNativeMembershipDashboard } from "../../lib/openclaw-id/signed-membership.ts";
 import { createTimeout } from "../../lib/reactive/timers.ts";
 import type { AccessHost, AccessRequest } from "./access-host.ts";
 import type { AccessParams } from "./access-location.ts";
@@ -188,6 +189,7 @@ export function MembershipPanel(props: {
     disposed = true;
     stopKit?.();
   });
+  const nativeDashboard = isNativeMembershipDashboard();
   const owner = () => props.inventory.role === "owner";
   const members = createMemo(() => membersOf(props.inventory));
   const ownerDevices = createMemo(() =>
@@ -565,11 +567,17 @@ export function MembershipPanel(props: {
                 <p class="ocid-access__hint">
                   {roleText("yourRole", { role: roleName(self().role) })}
                 </p>
-                <p class="ocid-access__hint">{roleText("kitHelp")}</p>
+                <p class="ocid-access__hint">
+                  {nativeDashboard
+                    ? roleText("kitBrowserHandoff", { hostname: props.inventory.hostname })
+                    : roleText("kitHelp")}
+                </p>
                 <div class="ocid-access__actions">
-                  <button type="button" class="btn btn--sm" disabled={disabled()} onClick={kit}>
-                    {roleText(self().recoveryKit ? "kitReplace" : "kitSave")}
-                  </button>
+                  <Show when={!nativeDashboard}>
+                    <button type="button" class="btn btn--sm" disabled={disabled()} onClick={kit}>
+                      {roleText(self().recoveryKit ? "kitReplace" : "kitSave")}
+                    </button>
+                  </Show>
                   <Show when={self().recoveryKit}>
                     <Show
                       when={clearing() === version()}

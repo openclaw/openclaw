@@ -10,10 +10,14 @@ vi.mock("../../components/solid/select-picker.tsx", async () => ({
   Picker: (await import("./role-picker.test-support.tsx")).TestPicker,
 }));
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 const identity = {
   clawId: "claw-1",
+  hostname: "claw.example.test",
   generation: "gen-1",
   rootPin: "root-pin",
   accountId: "acct-a",
@@ -130,8 +134,22 @@ it("approves the displayed member, code and revision without re-reading or signi
   expect(request.mock.calls.map(([method]) => method)).not.toContain("openclawId.authority");
 });
 
+it("directs a native member to an approved browser instead of opening a local kit popup", async () => {
+  vi.stubGlobal("webkit", {
+    messageHandlers: { openclawIdSignMembership: { postMessage: vi.fn() } },
+  });
+  const { container } = setup(true);
+  await waitForSolid(() =>
+    expect(container.textContent).toContain(
+      "open claw.example.test in a browser approved for your account",
+    ),
+  );
+  expect(button(container, "Save recovery kit")).toBeUndefined();
+  expect(button(container, "Replace recovery kit")).toBeUndefined();
+});
+
 it("offers both service commands for a v2 node invitation", async () => {
-  const { container, mutate } = setup();
+  const { container, mutate, inventory } = setup();
   const url = "openclaw-node://claw.example.test/join#v=2&inviteId=node";
   mutate.mockResolvedValue({
     inviteId: "node",
@@ -148,6 +166,12 @@ it("offers both service commands for a v2 node invitation", async () => {
   input.value = "Builder";
   input.dispatchEvent(new Event("input", { bubbles: true }));
   flush();
+  Object.assign(inventory, {
+    invites: [
+      ...inventory.invites,
+      { inviteId: "node", kind: "node", label: "Builder", expiresAtMs: Date.now() + 60_000 },
+    ],
+  });
   button(document.body, "Create invite")!.click();
   const suffix = `node join '${url}' --discovery-url 'https://discovery.example.test' --service`;
   await waitForSolid(() =>
