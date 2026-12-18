@@ -31,6 +31,7 @@ beforeAll(() => {
     ...Object.fromEntries(globalInputs.map((file) => [file, file.endsWith(".json") ? "{}" : ""])),
     "package.json": "{}",
     "pnpm-lock.yaml": "",
+    "docs/ci.md": "# CI fixture\n",
     "src/agents/live-provider-owner.ts": "export const value = 1;\n",
     "src/agents/live-model-filter.test.ts": 'import "./live-provider-owner.js";\n',
     "src/cron/service.stream-trigger.test.ts": "export {};\n",
@@ -80,7 +81,9 @@ describe("CI changed Node test plan", () => {
           `Unresolved changed-owner test plan: ${mode}`,
         );
       }
-      expect(resolveChangedNodeTestTargets(["docs/ci.md"])).toEqual([...smokeTestFiles].toSorted());
+      expect(resolveChangedNodeTestTargets(["docs/ci.md"], { cwd })).toEqual(
+        [...smokeTestFiles].toSorted(),
+      );
     } finally {
       plan.mockRestore();
     }
