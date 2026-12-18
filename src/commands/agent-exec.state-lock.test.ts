@@ -157,12 +157,12 @@ describe("agent exec retained-state ownership", () => {
       let resume: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
       let reportFailure: (() => void) | undefined;
       let stateDir = "";
-      const waiting = createDeferred();
+      const waiting = createDeferred<AbortSignal | undefined>();
       const held = createDeferred();
       const waitForIdle = admission.waitForGatewayRootWorkIdle;
       vi.spyOn(admission, "waitForGatewayRootWorkIdle").mockImplementationOnce((params) => {
         const drain = waitForIdle(params);
-        waiting.resolve();
+        waiting.resolve(params.signal);
         return drain;
       });
       const sibling = admission.tryBeginGatewayRootWorkAdmission("test:exec-sibling");
@@ -236,6 +236,7 @@ describe("agent exec retained-state ownership", () => {
         if (late) {
           assert.ok(reportFailure);
           reportFailure();
+          expect((await waiting.promise)?.aborted).toBe(false);
         }
         expect.soft(custody?.isCurrent()).toBe(true);
         expect.soft(resume?.()).toBe(!uncertain);
@@ -290,6 +291,51 @@ describe("agent exec retained-state ownership", () => {
       }
     },
   );
+
+  it("retains temporary state when a detached cleanup times out during the drain", async () => {
+    const held = createDeferred();
+    const waiting = createDeferred<AbortSignal | undefined>();
+    const idle = admission.waitForGatewayRootWorkIdle;
+    vi.spyOn(admission, "waitForGatewayRootWorkIdle").mockImplementationOnce((params) => {
+      const drain = idle(params);
+      waiting.resolve(params.signal);
+      return drain;
+    });
+    let detached: Promise<void> | undefined;
+    let stateDir: string | undefined;
+    const command = runExec("inspect", {}, createTestRuntime(), async () => {
+      stateDir = process.env.OPENCLAW_STATE_DIR!;
+      const sibling = admission.tryBeginGatewayIndependentRootWorkAdmission("test:held-cleanup", {
+        detachedWork: true,
+      });
+      assert.ok(sibling);
+      const info = { runId: "sibling", sessionId: "test", step: "cleanup", log: { warn: vi.fn() } };
+      detached = sibling
+        .run(async () => {
+          await waiting.promise;
+          await runAgentCleanupStep({ ...info, timeoutMs: 1, cleanup: () => held.promise });
+        })
+        .finally(sibling.release);
+      throw cleanupError;
+    });
+    try {
+      const signal = await Promise.race([waiting.promise, command.then(() => undefined)]);
+      assert.ok(signal && detached && stateDir);
+      await detached;
+      expect(signal.aborted).toBe(true);
+      expect((await command).exitCode).toBe(1);
+      expect(admission.getActiveGatewayRootWorkCount()).toBe(1);
+      expect((await fs.stat(stateDir)).isDirectory()).toBe(true);
+    } finally {
+      held.resolve();
+      await detached;
+      await command;
+      await idle({});
+      if (stateDir) {
+        await fs.rm(stateDir, { recursive: true, force: true });
+      }
+    }
+  });
 
   it("holds and releases state ownership around the run", async () => {
     const { stateDir } = stateFixture();

@@ -352,7 +352,11 @@ export async function agentExecCommand(
 
   if (temporaryDatabaseScope && !runtimeCleanup.mayHavePendingCleanup) {
     const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
-    await waitForLocalBackgroundWork(abortSignal, runtimeCleanup.stopBackgroundAdmission);
+    await waitForLocalBackgroundWork(
+      abortSignal,
+      runtimeCleanup.stopBackgroundAdmission,
+      runtimeCleanup.cleanupTimeout,
+    );
   }
   let cleanupError: unknown =
     runtimeCleanup.outcome === "uncertain"

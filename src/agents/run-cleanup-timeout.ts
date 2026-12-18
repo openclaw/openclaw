@@ -10,7 +10,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { trackAsyncWork } from "../shared/async-work-scope.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
-type CleanupFailure = "rejected" | "unknown";
+type CleanupFailure = "rejected" | "timeout" | "unknown";
 
 const oneShotCleanup = resolveGlobalSingleton(
   Symbol.for("openclaw.oneShotCleanupOutcome"),
@@ -33,11 +33,15 @@ export function captureAgentCleanupScope(): <T>(operation: () => T) => T {
 export function createAgentCleanupScope(options?: { ownsOfflineState: boolean }) {
   let failure: CleanupFailure | undefined;
   const admission = new AbortController();
+  const timeout = new AbortController();
   const recordFailure = (kind: CleanupFailure = "unknown") => {
-    // A timeout can keep its own root alive. A later rejection must not
-    // turn that uncertainty into permission to wait for all roots.
-    if (failure !== "unknown") {
+    if (!failure || failure === "rejected") {
       failure = kind;
+    }
+    // A timed-out cleanup can hold its own root even after the command
+    // starts draining. A settled failure must let healthy siblings finish.
+    if (kind === "timeout") {
+      timeout.abort();
     }
     if (options?.ownsOfflineState) {
       admission.abort();
@@ -45,12 +49,13 @@ export function createAgentCleanupScope(options?: { ownsOfflineState: boolean })
   };
   return {
     recordFailure,
+    cleanupTimeout: timeout.signal,
     stopBackgroundAdmission: () => admission.abort(),
     get outcome(): "closed" | "uncertain" {
       return failure ? "uncertain" : "closed";
     },
     get mayHavePendingCleanup(): boolean {
-      return failure === "unknown";
+      return failure === "unknown" || failure === "timeout";
     },
     async run<T>(operation: () => Promise<T>): Promise<T> {
       const parent = oneShotCleanup.getStore();
@@ -185,7 +190,7 @@ async function settleAgentCleanupStep(
     { ref: false },
   );
   if (result === "timeout") {
-    recordAgentCleanupFailure();
+    oneShotCleanup.getStore()?.fail("timeout");
     const getTimeoutDetails = params.getTimeoutDetails;
     let details: string;
     try {

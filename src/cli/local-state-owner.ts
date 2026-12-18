@@ -68,10 +68,14 @@ class LocalStateOwnerError extends Error {
 export async function waitForLocalBackgroundWork(
   signal: AbortSignal | undefined,
   stopBackgroundAdmission: () => void,
+  cleanupTimeout?: AbortSignal,
 ): Promise<void> {
   await waitForGatewayRootWorkIdle({
     onWaitEnd: stopBackgroundAdmission,
-    signal,
+    signal:
+      signal && cleanupTimeout
+        ? AbortSignal.any([signal, cleanupTimeout])
+        : (signal ?? cleanupTimeout),
     onWaiting: (count) =>
       process.stderr.write(
         `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
@@ -79,7 +83,10 @@ export async function waitForLocalBackgroundWork(
   });
   const { peekSessionMcpRuntimeManager } =
     await import("../agents/agent-bundle-mcp-manager-cleanup.js");
-  await peekSessionMcpRuntimeManager()?.disposeAll();
+  // A pending MCP disposal may be the very cleanup that timed out.
+  if (!cleanupTimeout?.aborted) {
+    await peekSessionMcpRuntimeManager()?.disposeAll();
+  }
 }
 
 export async function runWithLocalStateOwner<T>(params: {

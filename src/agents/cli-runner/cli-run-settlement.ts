@@ -214,7 +214,6 @@ export async function settleCliPreparationError(
     });
   } finally {
     const reportCleanupError = (cleanupError: unknown) => {
-      recordAgentCleanupFailure();
       log.warn(`bundle-mcp preparation cleanup failed: ${formatErrorMessage(cleanupError)}`);
     };
     try {
@@ -225,6 +224,13 @@ export async function settleCliPreparationError(
   }
 }
 
+// runCliCleanup classifies rejection and timeout itself. Only a failure
+// before it runs or an MCP callback can leave cleanup unaccounted for.
+function failCleanupImport(error: unknown): never {
+  recordAgentCleanupFailure();
+  throw error;
+}
+
 async function retireCliRunMcpRuntime(
   params: RunCliAgentParams,
   onError: (error: unknown) => void,
@@ -232,13 +238,18 @@ async function retireCliRunMcpRuntime(
   if (params.cleanupBundleMcpOnRunEnd !== true) {
     return;
   }
-  const { retireSessionMcpRuntime } = await import("../agent-bundle-mcp-tools.js");
+  const { retireSessionMcpRuntime } = await import("../agent-bundle-mcp-tools.js").catch(
+    failCleanupImport,
+  );
   await runCliCleanup(params, "cli-bundle-mcp-retire", async () => {
     await retireSessionMcpRuntime({
       sessionId: params.sessionId,
       reason: "cli-run-end",
       preserveActiveLeases: true,
-      onError,
+      onError: (error) => {
+        recordAgentCleanupFailure();
+        onError(error);
+      },
     });
   });
 }
@@ -270,11 +281,8 @@ export async function settlePreparedCliRun(params: {
   }
   let cleanupError: Error | undefined;
   let requiredBackendCleanupFailed = false;
-  const asCleanupError = (error: unknown) =>
-    error instanceof Error ? error : new Error(formatErrorMessage(error));
   const recordCleanupError = (error: unknown) => {
-    recordAgentCleanupFailure();
-    cleanupError ??= asCleanupError(error);
+    cleanupError ??= error instanceof Error ? error : new Error(formatErrorMessage(error));
   };
   try {
     await runCliCleanup(
@@ -286,16 +294,16 @@ export async function settlePreparedCliRun(params: {
       "required",
     );
   } catch (error) {
-    // runCliCleanup already recorded whether the release rejected or timed
-    // out. Reporting it again as unknown would skip draining live siblings.
     requiredBackendCleanupFailed = true;
-    cleanupError = asCleanupError(error);
+    recordCleanupError(error);
   }
   const preserveRequiredCleanupStop = (error: unknown) =>
     requiredBackendCleanupFailed ? preserveCliRequiredCleanupStop(error) : error;
   if (runParams.cleanupCliLiveSessionOnRunEnd === true) {
     try {
-      const { closeCliLiveSession } = await import("./cli-live-session-registry.js");
+      const { closeCliLiveSession } = await import("./cli-live-session-registry.js").catch(
+        failCleanupImport,
+      );
       await closeCliLiveSession(context, "restart");
     } catch (error) {
       recordCleanupError(error);
