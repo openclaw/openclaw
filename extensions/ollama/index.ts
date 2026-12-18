@@ -60,7 +60,7 @@ import {
 } from "./src/discovery-shared.js";
 import { ollamaMediaUnderstandingProvider } from "./src/media-understanding-provider.js";
 import { formatOllamaModelPullHint } from "./src/model-errors.js";
-import { normalizeOllamaWireModelId } from "./src/model-id.js";
+import { getOllamaLatestDedupeKey, normalizeOllamaWireModelId } from "./src/model-id.js";
 import {
   createLazyOllamaNodeHostCommands,
   createLazyOllamaNodeInferenceTool,
@@ -409,6 +409,7 @@ async function resolveRequestedDynamicOllamaModel(params: {
   modelId: string;
   showApiKey?: string;
   listedParameterCount?: number;
+  excludedFromChat?: boolean;
   capContextTokens?: boolean;
 }): Promise<ProviderRuntimeModel | undefined> {
   const showBaseUrl = readProviderBaseUrl(params.providerConfig) ?? OLLAMA_DEFAULT_BASE_URL;
@@ -423,7 +424,12 @@ async function resolveRequestedDynamicOllamaModel(params: {
         }
       : {}),
   });
-  if (!hasOllamaChatModelShowInfo(showInfo)) {
+  // A count alone cannot reverse a task exclusion from the same server.
+  // A fresh explicit completion capability can.
+  if (
+    !hasOllamaChatModelShowInfo(showInfo) ||
+    (params.excludedFromChat && !showInfo.capabilities?.includes("completion"))
+  ) {
     return undefined;
   }
   const definition = buildOllamaModelDefinition(
@@ -982,8 +988,20 @@ export default definePluginEntry({
         } else if (!isLocalOllamaBaseUrl(baseUrl)) {
           discoveryApiKey = readConcreteOllamaApiKey(process.env.OLLAMA_API_KEY);
         }
+        let listed = false;
         const provider = await buildLocalOllamaProvider(baseUrl, {
           quiet: true,
+          // Select before probing and filtering. Otherwise a rejected task
+          // looks unlisted and large catalogs can hide the requested model.
+          selectModel(models) {
+            const id = ctx.modelId;
+            const key = getOllamaLatestDedupeKey(id);
+            const match =
+              models.find((model) => model.name === id) ??
+              models.find((model) => getOllamaLatestDedupeKey(model.name) === key);
+            listed = match !== undefined;
+            return match;
+          },
           ...(providerConfig?.headers
             ? {
                 headers: omitNullRequestHeaders(
@@ -1024,6 +1042,7 @@ export default definePluginEntry({
                 modelId: ctx.modelId,
                 showApiKey: discoveryApiKey,
                 listedParameterCount: discoveredModel?.parameterCount,
+                excludedFromChat: listed && !discoveredModel,
                 capContextTokens: true,
               });
         const preparedModel =

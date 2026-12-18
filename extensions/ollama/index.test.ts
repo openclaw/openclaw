@@ -779,6 +779,7 @@ describe("ollama plugin", () => {
     expect(resolved?.baseUrl).toBe("https://ollama.example.com/v1");
     expect(discoveryMock).toHaveBeenCalledWith("https://ollama.example.com/v1", {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "ollama-live",
     });
   });
@@ -825,10 +826,12 @@ describe("ollama plugin", () => {
     await expect(firstPrepared).resolves.toMatchObject({ id: modelId, name: "First tenant model" });
     expect(discoveryMock).toHaveBeenNthCalledWith(1, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "first-tenant-access",
     });
     expect(discoveryMock).toHaveBeenNthCalledWith(2, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "second-tenant-access",
     });
   });
@@ -853,6 +856,7 @@ describe("ollama plugin", () => {
     expect(resolved?.id).toBe("secretref-dynamic-model");
     expect(discoveryMock).toHaveBeenCalledWith(baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: secretValue,
     });
     expect(showMock).toHaveBeenCalledWith(baseUrl, "secretref-dynamic-model", {
@@ -896,6 +900,7 @@ describe("ollama plugin", () => {
     await expect(provider.prepareDynamicModel?.(context as never)).resolves.toBeUndefined();
     expect(discoveryMock).toHaveBeenNthCalledWith(2, baseUrl, {
       quiet: true,
+      selectModel: expect.any(Function),
       apiKey: "rotated-managed-access",
     });
     expect(discoveryMock).toHaveBeenCalledTimes(2);
