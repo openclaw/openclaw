@@ -1146,19 +1146,16 @@ jobs:
           if [[ "$RELEASE_GATE" == "true" ]]; then
             [[ "$PULL_REQUEST_NUMBER" =~ ^[1-9][0-9]*$ ]]
             gh api "repos/$GITHUB_REPOSITORY/pulls/$PULL_REQUEST_NUMBER" \
-              --jq '{state,head:.head.sha,branch:.head.ref,repository:.head.repo.full_name,author:.user.login,base:.base.ref,baseRepository:.base.repo.full_name,fullUi:any(.labels[]?; .name == "ci:full")}' > "$RUNNER_TEMP/qualification-pr.json"
+              --jq '{state,head:.head.sha,branch:.head.ref,repository:.head.repo.full_name,base:.base.ref,baseRepository:.base.repo.full_name,fullUi:any(.labels[]?; .name == "ci:full")}' > "$RUNNER_TEMP/qualification-pr.json"
             jq -e --arg sha "$TARGET_REF" --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
               '.state == "open" and .head == $sha and .branch == $branch and .repository == $repo and .baseRepository == $repo and .base == "main"' "$RUNNER_TEMP/qualification-pr.json"
-            source_author="$(jq -r .author "$RUNNER_TEMP/qualification-pr.json")"
             if [[ "$CI_SHAPE" == "default" ]]; then
               printf 'full_ui=%s\n' "$(jq -r .fullUi "$RUNNER_TEMP/qualification-pr.json")" >> "$GITHUB_OUTPUT"
             fi
           else
             [[ "$RELEASE_GATE" == "false" && -z "$PULL_REQUEST_NUMBER" && "$CI_SHAPE" == "main" && "$VALIDATION_TIER" == "main" ]]
             [[ "$GITHUB_REF" == "refs/heads/main" && "$GITHUB_REF_NAME" == "main" ]]
-            source_author="$GITHUB_ACTOR"
           fi
-          echo "source_author=$source_author" >> "$GITHUB_OUTPUT"
           echo "eligible=true" >> "$GITHUB_OUTPUT"
 
       - name: Resolve logical runner profile
@@ -1166,7 +1163,6 @@ jobs:
         env:
           CONFIGURED_RUNNER_PROFILE: ${{ vars.OPENCLAW_CI_RUNNER_BACKEND }}
           HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || '' }}
-          SOURCE_AUTHOR: ${{ steps.qualification_dispatch.outputs.source_author || github.event.pull_request.user.login || github.event.head_commit.author.username || '' }}
           REQUESTED_RUNNER_PROFILE: ${{ inputs.runner_backend || 'default' }}
           QUALIFICATION_DISPATCH: ${{ steps.qualification_dispatch.outputs.eligible || 'false' }}
           CI_SHAPE: ${{ inputs.ci_shape || 'default' }}
