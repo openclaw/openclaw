@@ -109,6 +109,100 @@ calls receive it as quoted background in their instructions. It keeps
 the newest 16 entries, up to 800 characters per entry and 8,000 UTF-8 bytes in
 total. Saved transcripts and chat display do not change.
 
+A client that starts a Gateway-relay call can pass `sessionContext` to
+`talk.session.create` to give the realtime model background for that one call,
+such as who a phone bridge is calling and why. The Gateway appends up to 4,000
+UTF-8 bytes of plain text after `talk.realtime.instructions` and the profile
+context, inside a `<session_context>` block. The configured instructions and
+consult routing stay in force, and the next session starts without that context
+unless its client sends it again, including a session that replaces this one
+for a voice change.
+
+Session context is trusted caller input. The realtime model reads it alongside
+the configured instructions, so a client should write it itself and not pass
+through text it has not vetted, such as a caller-supplied name. It can change
+how the model speaks and, with the default `provider-direct` routing, when the
+model chooses to consult the agent. It cannot widen what a consult may do: tool
+access and approvals are enforced by the Gateway outside the prompt. The
+backing agent does not receive session context in consult runs. Realtime models
+that take no assistant instructions, such as live translation, reject it.
+
+### Session context grant
+
+Because session context becomes system text for the realtime model, Talk access
+alone does not admit it. The caller needs `operator.talk.context` in addition
+to `operator.talk`. `operator.write` does not include it, and the CLI defaults,
+setup codes, mobile handoffs, and built-in role presets do not carry it; only
+`operator.admin` satisfies it implicitly. A request that sends `sessionContext`
+without the grant is refused before any provider session is opened:
+
+```json
+{
+  "code": "FORBIDDEN",
+  "message": "missing scope: operator.talk.context",
+  "details": {
+    "code": "MISSING_SCOPE",
+    "missingScope": "operator.talk.context",
+    "requiredScopes": ["operator.talk", "operator.talk.context"]
+  }
+}
+```
+
+Requests without `sessionContext` are admitted exactly as before.
+
+Grant the scope per integration, to the one credential that needs it:
+
+- **Paired device (recommended for a bridge):** pair the integration as its own
+  device and have it connect with
+  `scopes: ["operator.talk", "operator.talk.context"]`. Pairing follows the
+  usual [approval rules](/gateway/pairing). A remote device, or any device when
+  `gateway.nodes.pairing.autoApproveLocal` is `false`, waits as a pending
+  request until an administrator approves it:
+
+  ```bash
+  openclaw devices list
+  openclaw devices approve <requestId>
+  ```
+
+  The approver must hold `operator.talk.context` or `operator.admin`. A device
+  that is already paired with `operator.talk` cannot add the scope with its
+  device token: that connect is refused with a scope mismatch and its approved
+  scopes stay as they were. It has to ask again with a Gateway credential,
+  which files a scope upgrade that goes through the same approval. To take the
+  grant away, remove the device and pair it again without the scope:
+
+  ```bash
+  openclaw devices remove <deviceId>
+  ```
+
+- **Verified identity:** add the scope to that identity's entry in
+  `gateway.auth.identityScopes` for trusted-proxy or Tailscale logins:
+
+  ```json5
+  {
+    gateway: {
+      auth: {
+        identityScopes: {
+          "phone-bridge@example.com": ["operator.talk", "operator.talk.context"],
+        },
+      },
+    },
+  }
+  ```
+
+- **Named role:** a role caps its members at the scopes it lists. Members of a
+  named role who should send session context also need `operator.talk.context`
+  in `gateway.roles.definitions.<name>.scopes`, or **Talk call context** enabled
+  for that role in **Settings → Team → Roles**.
+
+The Gateway's shared token or password is trusted operator access: whoever
+holds it can approve pairings, including its own, and a local connection that
+presents it is approved silently unless
+`gateway.nodes.pairing.autoApproveLocal` is `false`. It does not separate a
+bridge from an administrator, so let the integration run on its own device
+token. See [Operator scopes](/gateway/operator-scopes) for how connection
+scopes are resolved.
+
 Generated agent-consult prompts are hidden from chat but kept in model history,
 raw archives, and [session exports](/tools/slash-commands). Chat-backed Talk
 shows the spoken answer once; the internal consult answer stays in the raw

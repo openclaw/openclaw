@@ -40,6 +40,12 @@ it.each([
   ["write", "pairing", false],
   ["write", "talk.secrets", false],
   ["talk.secrets", "talk.secrets", true],
+  ["admin", "talk.context", true],
+  ["talk.context", "talk.context", true],
+  ["write", "talk.context", false],
+  ["talk", "talk.context", false],
+  ["talk.secrets", "talk.context", false],
+  ["talk.context", "talk", false],
 ] as const)("checks %s granting %s without broadening authority", (grant, request, permitted) => {
   const scope = ` operator.${request} \t`;
   const expected = permitted ? null : scope;

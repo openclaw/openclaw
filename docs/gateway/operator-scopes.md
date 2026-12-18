@@ -42,6 +42,14 @@ require the `node` role.
 | `operator.questions`      | Listing, reading, answering, and resolving interactive questions.                                                                       | none                                                                   |
 | `operator.talk`           | Creating, steering, and closing Talk sessions without general Gateway write access.                                                     | none                                                                   |
 | `operator.talk.secrets`   | Reading Talk configuration with secrets included.                                                                                       | none                                                                   |
+| `operator.talk.context`   | Giving one Gateway-relayed Talk session its own `sessionContext`. No default connection or setup profile carries it.                    | none                                                                   |
+
+`operator.talk.context` is a separate grant, not a broader Talk level. Session
+context becomes part of the realtime model's system text for that call, so
+`operator.talk` and `operator.write` do not include it, and CLI defaults,
+setup codes, and mobile handoffs do not request it. Grant it only to an
+integration you trust to shape the realtime prompt for its own calls, such as a
+phone bridge. See [Talk session context](/nodes/talk/realtime-sessions#session-context-grant).
 
 Unknown future `operator.*` scopes require an exact match unless the caller
 holds `operator.admin`. Session scopes do not grant general diagnostics,
@@ -788,6 +796,7 @@ negotiated scopes, not `client.id` or `client.mode`.
 | `projects.searchRemote`                                      | `operator.write`.                                                                                                                                                                                                                                                                                           |
 | `talk.config`                                                | `operator.read`; `includeSecrets: true` also needs `operator.talk.secrets`.                                                                                                                                                                                                                                 |
 | `talk.client.*`, `talk.session.*`, `talk.speak`, `talk.mode` | `operator.talk` or `operator.write`.                                                                                                                                                                                                                                                                        |
+| `talk.session.create` with `sessionContext`                  | Also `operator.talk.context`; `operator.talk` and `operator.write` do not satisfy it. Requests without the field are admitted as before.                                                                                                                                                                    |
 | `audit.run.inspect`                                          | `operator.read`. Returns pseudonymized execution-identity context to every reader; use separate Gateways to keep it private.                                                                                                                                                                                |
 | `device.pair.approve`                                        | `operator.pairing`, plus [device approval rules](#device-pairing-approvals).                                                                                                                                                                                                                                |
 | `node.pair.approve`                                          | `operator.pairing`, plus [command-derived scopes](#node-pairing-approvals).                                                                                                                                                                                                                                 |
@@ -839,13 +848,13 @@ without **Retry**; an administrator must change the role first.
 Exception: the owner profile issued on the Gateway host by `openclaw dashboard`
 or graphical onboarding carries a single-use bootstrap for that browser.
 
-| Request                                                                                                                                                                                          | Approver needs                                                |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- |
-| No operator role                                                                                                                                                                                 | No operator scope approval                                    |
-| Non-operator role (for example `node`)                                                                                                                                                           | `operator.admin`                                              |
-| `operator.read`, `operator.write`, `operator.approvals`, `operator.sessions.read`, `operator.sessions.write`, `operator.questions`, `operator.pairing`, `operator.talk`, `operator.talk.secrets` | That scope, or `operator.admin`                               |
-| `operator.admin`                                                                                                                                                                                 | `operator.admin`                                              |
-| Repair with no explicit scopes                                                                                                                                                                   | The existing token's scopes; `operator.admin` if admin-scoped |
+| Request                                                                                                                                                                                                                   | Approver needs                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| No operator role                                                                                                                                                                                                          | No operator scope approval                                    |
+| Non-operator role (for example `node`)                                                                                                                                                                                    | `operator.admin`                                              |
+| `operator.read`, `operator.write`, `operator.approvals`, `operator.sessions.read`, `operator.sessions.write`, `operator.questions`, `operator.pairing`, `operator.talk`, `operator.talk.secrets`, `operator.talk.context` | That scope, or `operator.admin`                               |
+| `operator.admin`                                                                                                                                                                                                          | `operator.admin`                                              |
+| Repair with no explicit scopes                                                                                                                                                                                            | The existing token's scopes; `operator.admin` if admin-scoped |
 
 Non-admin shared-secret and trusted-proxy sessions can approve operator-device
 requests only within their own scopes.
