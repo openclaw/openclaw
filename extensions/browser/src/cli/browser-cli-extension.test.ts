@@ -247,6 +247,31 @@ describe("browser extension pairing Gateway URL", () => {
     expect(output.log).not.toHaveBeenCalled();
   });
 
+  it("returns listener-bound metadata only on a versioned request through the lazy CLI", async () => {
+    const port = 21117;
+    configMocks.read.mockReturnValue({
+      browser: { profiles: { custom: { driver: "extension", cdpPort: port, color: "#00AA00" } } },
+    });
+    const { registerBrowserCli } = await import("./browser-cli.js");
+    const program = new Command();
+    const args = ["browser", "extension", "cdp", "--json", "--auth-version", "3"];
+    registerBrowserCli(program, ["node", "openclaw", ...args]);
+    await program.parseAsync(args, { from: "user" });
+    const metadata = output.json.mock.calls[0]?.[0];
+    expect(metadata).toMatchObject({
+      schemaVersion: 1,
+      minimumAuthVersion: 3,
+      owner: expect.stringMatching(/.+/),
+      profile: "custom",
+      auth: {
+        version: 3,
+        audience: `relay:${port}`,
+        keyId: relayKeyIdFromHex(relayMocks.relayKey),
+      },
+    });
+    expect(JSON.stringify(metadata)).not.toContain(relayMocks.relayKey);
+  });
+
   it("prints an explicit warned legacy bearer only while legacy auth is enabled", async () => {
     await run(["cdp", "--legacy-bearer", "--json"]);
 

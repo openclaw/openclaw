@@ -36,12 +36,6 @@ export function createPopupMessageHandler({
   const chrome = globalThis.chrome;
   let pairingGeneration = 0;
 
-  const assertPairingCurrent = (generation) => {
-    if (generation !== pairingGeneration) {
-      throw new Error("Pairing was superseded by a newer request.");
-    }
-  };
-
   async function applyPairing({
     pairing,
     pairingString,
@@ -49,85 +43,83 @@ export function createPopupMessageHandler({
     source = "manual",
     isCurrent = () => true,
   }) {
+    const generation = pairingGeneration;
+    const pairingIsCurrent = () => generation === pairingGeneration && isCurrent();
     await requireAutomationAllowed();
-    if (!isCurrent()) {
-      return { ok: false };
-    }
     const parsed = pairing ?? parsePairingString(pairingString);
     if (!parsed) {
       return { ok: false, error: "Invalid pairing string." };
     }
-    if (source === "native" && (await getConfig()).relayUrl) {
-      return { ok: false, existing: true };
-    }
-    if (source === "manual") {
-      await onManualPairing();
-    }
-    if (!isCurrent()) {
-      return { ok: false };
-    }
-    const generation = ++pairingGeneration;
-    const pairingIsCurrent = () => generation === pairingGeneration && isCurrent();
-    const assertCurrent = () => {
-      assertPairingCurrent(generation);
-      if (!isCurrent()) {
-        throw new Error("Automatic pairing was canceled.");
-      }
-    };
-    suspendRelayConnections();
-    closeRelaySocket();
     await accessReady;
-    if (!isCurrent()) {
-      return { ok: false };
-    }
-    assertPairingCurrent(generation);
     return await runAccessMutation(async () => {
-      if (!isCurrent()) {
+      const currentPairing = await getConfig();
+      if (!pairingIsCurrent()) {
         return { ok: false };
       }
-      assertPairingCurrent(generation);
-      if (source === "native" && (await getConfig()).relayUrl) {
+      if (
+        (source === "native" && currentPairing.relayUrl) ||
+        (source === "native-migration" &&
+          (currentPairing.authVersion !== 2 ||
+            currentPairing.relayUrl !== parsed.relayUrl ||
+            currentPairing.token !== parsed.token))
+      ) {
         return { ok: false, existing: true };
       }
-      if (!isCurrent()) {
+      const saved = currentPairing.relayUrl ? new URL(currentPairing.relayUrl) : null;
+      const next = new URL(parsed.relayUrl);
+      const upgrade =
+        currentPairing.authVersion === 2 &&
+        parsed.listener &&
+        currentPairing.token === parsed.token &&
+        saved?.origin === next.origin &&
+        saved.pathname === next.pathname &&
+        (saved.searchParams.get("profile") === next.searchParams.get("profile") ||
+          (!saved.searchParams.has("profile") &&
+            (saved.pathname === "/extension" ||
+              parsed.defaultProfile === next.searchParams.get("profile"))));
+      const candidate = upgrade ? { ...parsed, gatewayUrl: currentPairing.gatewayUrl } : parsed;
+      const pairingAccessMode = upgrade ? currentPairing.accessMode : accessMode;
+      const normalizedMode =
+        pairingAccessMode === ACCESS_MODE_SELECTED ? ACCESS_MODE_SELECTED : ACCESS_MODE_ALL;
+      await pairingConfigStore.save(
+        candidate,
+        upgrade ? currentPairing.groupColor : "orange",
+        normalizedMode,
+      );
+      if (!pairingIsCurrent()) {
+        if (source === "native" && !isCurrent()) {
+          await pairingConfigStore.clear();
+        }
         return { ok: false };
       }
-      assertPairingCurrent(generation);
+      if (source === "manual") {
+        await onManualPairing();
+      }
+      if (!pairingIsCurrent()) {
+        return { ok: false };
+      }
       suspendRelayConnections();
       closeRelaySocket();
-      const normalizedMode =
-        accessMode === ACCESS_MODE_SELECTED ? ACCESS_MODE_SELECTED : ACCESS_MODE_ALL;
       const downgrading =
         policy.mode === ACCESS_MODE_ALL && normalizedMode === ACCESS_MODE_SELECTED;
       if (downgrading) {
         policy.beginTransition();
       }
       try {
-        await pairingConfigStore.save(parsed, "orange", normalizedMode);
-        assertCurrent();
         await reconcileAccessMode(normalizedMode, { transitioning: downgrading });
-        assertCurrent();
-        policy.setEnabled(true);
-        resetRelayState();
-        resumeRelayConnections();
-        await connectRelay(pairingIsCurrent);
         if (!pairingIsCurrent()) {
-          closeRelaySocket();
-          setBadge("off");
-          assertCurrent();
+          return { ok: false };
         }
-      } catch (error) {
+        policy.setEnabled(true);
+      } finally {
         if (downgrading) {
           policy.endTransition();
         }
-        if (source === "native" && !isCurrent()) {
-          policy.setEnabled(false);
-          closeRelaySocket();
-          setBadge("off");
-          await pairingConfigStore.clear();
-          return { ok: false };
+        if (pairingIsCurrent()) {
+          resetRelayState();
+          resumeRelayConnections();
+          await connectRelay(pairingIsCurrent);
         }
-        throw error;
       }
       return { ok: true };
     });

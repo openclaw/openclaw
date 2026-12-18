@@ -22,6 +22,8 @@ contracts for [model request hooks](/plugins/hooks/prompt-and-session#final-mode
 plus `PluginMetricFamilyDeclaration`, `PluginMetricLabels`, `PluginMetrics`, and
 `PluginMetricFamily` for [plugin metrics](/gateway/prometheus#plugin-metric-families).
 
+`gateway-config-runtime.resolveLocalHostIdentityV1()` returns the durable non-secret identity of the local credential owner. It uses the existing device-identity owner and does not expose key material. Versioned browser CDP discovery returns this identity so clients can retain protocol requirements across relay-key rotation.
+
 Gateway adapters use the existing `core` or `gateway-runtime`
 `GatewayRequestHandlerOptions.context.githubPublicationService` contract for
 GitHub publication. Prepare its required capabilities with

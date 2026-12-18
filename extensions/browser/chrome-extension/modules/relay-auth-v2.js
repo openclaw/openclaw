@@ -1,5 +1,4 @@
 import {
-  RELAY_AUTH_VERSION,
   canonicalRelayAuthProofBytes,
   computeRelayAuthProof,
   deriveRelayAuthKeyId,
@@ -8,10 +7,10 @@ import {
   randomRelayBase64Url,
   relayBytesFromBase64Url,
   requireRelayCrypto,
+  extensionRelayListenerKind,
+  isRelayListenerAudience,
 } from "./relay-auth-v2-crypto.js";
 import { hasExactKeys, parseStrictJsonObject } from "./strict-json.js";
-
-export const EXTENSION_RELAY_V2_PROTOCOL = "openclaw-extension-relay.v2";
 
 const CHALLENGE_LIFETIME_MS = 10_000;
 const MAX_CLOCK_SKEW_MS = 30_000;
@@ -57,6 +56,7 @@ function assertSafeTimestamp(value, field) {
 export async function createExtensionRelayAuthClient({
   token,
   relayUrl,
+  listener,
   cryptoApi = globalThis.crypto,
   now = () => Date.now(),
   clientNonce,
@@ -67,6 +67,14 @@ export async function createExtensionRelayAuthClient({
   const nonce = clientNonce ?? randomRelayBase64Url(runtime, 32);
   relayBytesFromBase64Url(nonce, 32, "clientNonce");
   const resource = extensionRelayAuthResource(relayUrl);
+  const url = new URL(relayUrl);
+  const listenerKind = extensionRelayListenerKind(url);
+  const bound = listener !== undefined;
+  const authVersion = bound ? 3 : 2;
+  const challengeKeys = bound ? [...CHALLENGE_KEYS, "audience"] : CHALLENGE_KEYS;
+  if (bound && !isRelayListenerAudience(listener, listenerKind)) {
+    throw new Error("Re-pair the extension to establish the browser relay listener.");
+  }
   let state = "new";
   let challenge = null;
   let clientProof = null;
@@ -82,7 +90,7 @@ export async function createExtensionRelayAuthClient({
         return fail(new Error("relay auth hello is out of sequence"));
       }
       state = "waiting-challenge";
-      return { type: "auth.hello", v: RELAY_AUTH_VERSION, keyId, clientNonce: nonce };
+      return { type: "auth.hello", v: authVersion, keyId, clientNonce: nonce };
     },
     async acceptChallenge(message) {
       if (state !== "waiting-challenge") {
@@ -90,13 +98,14 @@ export async function createExtensionRelayAuthClient({
       }
       state = "verifying-challenge";
       try {
-        if (!hasExactKeys(message, CHALLENGE_KEYS) || message.type !== "auth.challenge") {
+        if (!hasExactKeys(message, challengeKeys) || message.type !== "auth.challenge") {
           throw new Error("invalid relay auth challenge shape");
         }
         if (
-          message.v !== RELAY_AUTH_VERSION ||
+          message.v !== authVersion ||
           message.keyId !== keyId ||
           message.clientNonce !== nonce ||
+          (bound && message.audience !== listener) ||
           message.role !== "extension" ||
           message.transport !== "websocket" ||
           message.method !== "GET" ||
@@ -129,6 +138,7 @@ export async function createExtensionRelayAuthClient({
           serverNonce: message.serverNonce,
           issuedAtMs: message.issuedAtMs,
           expiresAtMs: message.expiresAtMs,
+          audience: message.audience,
           role: message.role,
           transport: message.transport,
           method: message.method,
@@ -149,7 +159,7 @@ export async function createExtensionRelayAuthClient({
         state = "waiting-ok";
         return {
           type: "auth.response",
-          v: RELAY_AUTH_VERSION,
+          v: authVersion,
           sessionId: fields.sessionId,
           clientProof,
         };
@@ -166,7 +176,7 @@ export async function createExtensionRelayAuthClient({
         if (
           !hasExactKeys(message, OK_KEYS) ||
           message.type !== "auth.ok" ||
-          message.v !== RELAY_AUTH_VERSION ||
+          message.v !== authVersion ||
           message.sessionId !== challenge.sessionId
         ) {
           throw new Error("invalid relay auth ok binding");
