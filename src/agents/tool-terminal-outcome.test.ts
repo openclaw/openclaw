@@ -885,7 +885,7 @@ describe("tool terminal outcome observer", () => {
         sessionKey: "agent:main:cron:direct-origin-proof",
         coreBuiltinToolNames,
       });
-      const turns: Array<Array<Record<string, unknown>>> = [
+      const turns: Array<Parameters<typeof responseStream>[0]> = [
         [makeToolCall("call_skill", "skills_read", { name: "missing-skill" })],
         [makeToolCall("call_write", "write", { path: "DECISIONS.md", content: "updated" })],
         [{ type: "text" as const, text: "NO_REPLY" }],
@@ -1334,6 +1334,9 @@ describe("tool terminal outcome observer", () => {
         {
           hookName: "before_tool_call",
           handler: async (event) =>
+            typeof event === "object" &&
+            event !== null &&
+            "toolName" in event &&
             event.toolName === "skills_read"
               ? { block: true, blockReason: "skills_read blocked by policy" }
               : undefined,
@@ -1526,22 +1529,18 @@ describe("tool terminal outcome observer", () => {
       catalogRef,
       tools: [skillsRead, gatedTarget],
     });
-    const turns: Array<Array<Record<string, unknown>>> = [
+    const turns: Array<Parameters<typeof responseStream>[0]> = [
       [
-        {
-          type: "toolCall",
-          id: "call_skill_missing",
-          name: "dispatch_action",
-          arguments: { id: "skills_read", args: { name: "missing-skill" } },
-        },
+        makeToolCall("call_skill_missing", "dispatch_action", {
+          id: "skills_read",
+          args: { name: "missing-skill" },
+        }),
       ],
       [
-        {
-          type: "toolCall",
-          id: "call_gated_library",
-          name: "dispatch_action",
-          arguments: { id: "skill_library", args: { action: "list" } },
-        },
+        makeToolCall("call_gated_library", "dispatch_action", {
+          id: "skill_library",
+          args: { action: "list" },
+        }),
       ],
       [{ type: "text" as const, text: "NO_REPLY" }],
     ];
