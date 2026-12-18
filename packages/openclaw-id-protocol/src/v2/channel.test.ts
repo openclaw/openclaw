@@ -82,6 +82,7 @@ it("does not sign for another connection, endpoint, route, grant or enrollment",
     },
     { grantId: "rejoined" },
     { role: "member" as const },
+    { role: "node" as const },
     { keys: other.signer.keys },
   ]) {
     const browser = await beginBrowserChannel(context, nativeMlDsa87, device);
@@ -136,4 +137,13 @@ it("withholds the receipt if access ends while the Gateway signs it", async () =
   sendingReceipt = true;
   await expect(server.finish(response, () => admitted)).rejects.toThrow();
   expect(admitted).toBe(false);
+});
+
+it("requires mutual proof under the dedicated node role", async () => {
+  const { context, sign, signer } = await fixture();
+  const node = { ...context, role: "node" as const };
+  const client = await beginBrowserChannel(node, nativeMlDsa87, signer.sign);
+  const server = await answerBrowserChannel(node, client.hello, sign, nativeMlDsa87);
+  const proof = await client.respond(server.challenge);
+  expect(await client.accept(await server.finish(proof, () => true))).toBe(true);
 });
