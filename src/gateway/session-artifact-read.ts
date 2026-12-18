@@ -461,7 +461,6 @@ export function readArtifactSummariesFromProjection(
         kind: "list" as const,
         artifacts: files.result.artifacts.filter((_, index) => mask[index] === 1),
       };
-      // The role filter runs after numbering. Keep the full count for a later append.
       cache.set(key, {
         ...files,
         result,

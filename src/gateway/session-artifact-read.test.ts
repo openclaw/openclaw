@@ -221,14 +221,12 @@ it("reuses the file list for assistant outputs without exposing attachments or r
     await append("followup", "out", "user");
     await waitForSessionTranscriptProjection(scope);
     files();
-    // The full list is current and the assistant entry still points at the first revision.
     const refreshed = outputs();
     expect(refreshed).toEqual(filtered);
     expect(outputs().value).toBe(refreshed.value);
     await append("answer", "followup", "assistant");
     await waitForSessionTranscriptProjection(scope);
     const extended = outputs();
-    // The extension can also read the cached boundary's metadata.
     expect(extended.eventRows).toBeLessThan(4);
     expect(extended.value.artifacts.map((row) => row.title)).toEqual([
       "image 3",
