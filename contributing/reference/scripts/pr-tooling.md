@@ -259,8 +259,13 @@ repeat this preflight:
 
 ```bash
 git clone --filter=blob:none --single-branch --branch main \
+  --config maintenance.auto=false \
   https://github.com/openclaw/openclaw.git /allowed/workspace/openclaw
 ```
+
+`--config maintenance.auto=false` turns off foreground `git maintenance run --auto`.
+If `.git/objects/pack` keeps growing across fetches, stop and clone again.
+Do not `git gc` that directory.
 
 Keep full commit history (no `--depth`) and a full working tree (no `--sparse`);
 historical blobs can stay omitted. `--single-branch` alone does **not** limit blob

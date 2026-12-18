@@ -98,7 +98,7 @@ Tools run on the host for the main session unless you configure sandboxing. Read
 The repository is a pnpm workspace. Plain `npm install` at the repository root is not supported.
 
 ```bash
-git clone https://github.com/openclaw/openclaw.git
+git clone --single-branch --filter=blob:none --config maintenance.auto=false https://github.com/openclaw/openclaw.git
 cd openclaw
 pnpm install
 pnpm build

@@ -61,7 +61,7 @@ Measured on this template against a real R2 bucket: about 2.4 seconds from write
     Clone OpenClaw and enter the template directory:
 
     ```bash
-    git clone https://github.com/openclaw/openclaw.git
+    git clone --single-branch --filter=blob:none --config maintenance.auto=false https://github.com/openclaw/openclaw.git
     cd openclaw/scripts/cloudflare
     npm install
     npx wrangler login

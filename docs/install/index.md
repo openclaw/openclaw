@@ -168,7 +168,7 @@ If you already manage Node yourself:
 For contributors or anyone who wants to run from a local checkout:
 
 ```bash
-git clone https://github.com/openclaw/openclaw.git
+git clone --single-branch --filter=blob:none --config maintenance.auto=false https://github.com/openclaw/openclaw.git
 cd openclaw
 corepack enable
 pnpm install && pnpm build && pnpm ui:build
