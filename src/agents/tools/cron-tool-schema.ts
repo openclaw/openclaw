@@ -280,7 +280,7 @@ function createCronPayloadSchema(params: {
           'Tool policy override. Omit on add or set null on update to use the default: plain agentTurn jobs store ["*"] and inherit their owner conversation policy; scripts, triggers, and captured app authority store creator tools. This normalization is expected, not a reason to edit or recreate the job. [] disables all tools; omit on update to preserve the existing policy.',
         ),
       },
-      { additionalProperties: true },
+      { description: "Work to run. Put sessionTarget on the job alongside payload." },
     ),
   );
 }
@@ -419,6 +419,11 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
     Type.Object(
       {
         name: Type.Optional(Type.String({ description: "Job name" })),
+        enabled: Type.Optional(
+          Type.Boolean({
+            description: "Omit on add to run on schedule. False pauses automatic runs.",
+          }),
+        ),
         declarationKey: Type.Optional(
           Type.String({
             description: "Key to avoid duplicate declarations (add only).",
@@ -474,6 +479,10 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
           }),
         ),
         ...(triggersEnabled ? { trigger: createCronTriggerSchema() } : {}),
+        payload: createCronPayloadSchema({
+          triggersEnabled,
+          management: management && options?.allowCommandJobs !== false,
+        }),
         sessionTarget: Type.Optional(
           Type.String({
             description:
@@ -484,16 +493,11 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
           deprecated: true,
           description: "Deprecated. Omit this field and use the schedule to control job timing.",
         }),
-        payload: createCronPayloadSchema({
-          triggersEnabled,
-          management: management && options?.allowCommandJobs !== false,
-        }),
         delivery: createCronDeliverySchema(),
         ...(management || !options?.agentSessionKey?.trim()
           ? { agentId: nullableStringSchema("Agent id, or null to clear it") }
           : {}),
         description: Type.Optional(Type.String({ description: "Human description" })),
-        enabled: Type.Optional(Type.Boolean()),
         deleteAfterRun: Type.Optional(
           Type.Boolean({
             description:
@@ -504,7 +508,6 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
         failureAlert: createCronFailureAlertSchema(),
       },
       {
-        additionalProperties: true,
         description:
           'Job fields. action="add": full job. action="update": partial patch — only supplied fields change; null clears.',
       },

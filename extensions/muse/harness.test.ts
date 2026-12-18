@@ -1041,9 +1041,29 @@ describe("Muse native MSP harness", () => {
         expect(choices).toEqual([]);
         expect(requests).toContainEqual(expect.objectContaining({ method: "turn/interrupt" }));
         expect(requests).toContainEqual({ event: "terminal", terminal: "cancelled" });
+        // Approval display fields must never carry a lone surrogate when the
+        // length bound falls inside an astral pair; keep short values verbatim.
+        const truncated = vi.fn<typeof params.hostCapabilities.requestApproval>(async () => ({
+          decision,
+        }));
+        params.hostCapabilities = { ...params.hostCapabilities, requestApproval: truncated };
+        await run({ prompt: "approval" });
+        const display = truncated.mock.calls[0]![0];
+        expect(display.title).toBe("Muse: shell");
+        expect(display.description).toBe("pwd");
+        expect(display.detail).toBe('{"command":"pwd"}');
       } else {
         expectFailure(result, "denied");
         expect(choices).toEqual(["server-only"]);
+        // The fixture's approval-settle tool name puts the 80-UTF-16-unit title cut
+        // inside an astral pair; the approval display must never carry a lone surrogate.
+        await run({ prompt: "approval-settle" });
+        const display = requestApproval.mock.calls.at(-1)![0];
+        expect(display.title.endsWith("...")).toBe(true);
+        expect(display.title.length).toBeLessThanOrEqual(80);
+        expect(display.title.isWellFormed()).toBe(true);
+        expect(display.description.isWellFormed()).toBe(true);
+        expect(display.detail!.isWellFormed()).toBe(true);
       }
     },
   );
