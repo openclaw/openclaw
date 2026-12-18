@@ -26,6 +26,7 @@
 /scripts/github/guard-review.mjs @openclaw/openclaw-secops
 /scripts/github/guard-shared.mjs @openclaw/openclaw-secops
 /scripts/lib/bounded-response.mjs @openclaw/openclaw-secops
+/scripts/lib/pnpm-lockfile-documents.mjs @openclaw/openclaw-secops
 /scripts/lib/release-version.mjs @openclaw/openclaw-secops
 
 # Release workflow and its supporting release-path checks.

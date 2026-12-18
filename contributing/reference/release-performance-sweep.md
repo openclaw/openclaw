@@ -167,7 +167,9 @@ Amazon Bedrock, Bedrock Mantle, Slack, OpenShell sandbox, Anthropic Vertex,
 Matrix, and WhatsApp moved out of the core dependency path so their dependency
 cones install with those plugins instead of every core install.
 
-## Kova agent turn summary
+## Historical agent turn summary
+
+These results were collected with the retired external performance evaluator, not QA Lab. Compare future QA Lab measurements only after accounting for their workload and measurement-window definitions.
 
 The April stable line contains two different stories. Earlier April was slow
 but recognizable. Late April became a regression cliff. `v2026.5.2` is where
@@ -176,34 +178,34 @@ consistently in the supplied sweep.
 
 Earlier published context:
 
-| Release      | Kova | Cold turn | Warm turn | Agent peak RSS |
-| ------------ | ---- | --------: | --------: | -------------: |
-| `v2026.4.10` | FAIL |  11,031ms |   7,962ms |        679.0MB |
-| `v2026.4.12` | FAIL |  11,965ms |   8,289ms |        713.5MB |
-| `v2026.4.14` | FAIL |   9,819ms |   7,458ms |        686.2MB |
-| `v2026.4.20` | FAIL |  22,314ms |  18,811ms |        810.8MB |
-| `v2026.4.22` | FAIL |   9,630ms |   7,459ms |        743.0MB |
+| Release      | Harness | Cold turn | Warm turn | Agent peak RSS |
+| ------------ | ------- | --------: | --------: | -------------: |
+| `v2026.4.10` | FAIL    |  11,031ms |   7,962ms |        679.0MB |
+| `v2026.4.12` | FAIL    |  11,965ms |   8,289ms |        713.5MB |
+| `v2026.4.14` | FAIL    |   9,819ms |   7,458ms |        686.2MB |
+| `v2026.4.20` | FAIL    |  22,314ms |  18,811ms |        810.8MB |
+| `v2026.4.22` | FAIL    |   9,630ms |   7,459ms |        743.0MB |
 
 Supplied sweep:
 
-| Release             | Kova | Cold turn | Warm turn | Agent peak RSS |
-| ------------------- | ---- | --------: | --------: | -------------: |
-| `v2026.4.23`        | FAIL |  47,847ms |   8,010ms |      1,082.7MB |
-| `v2026.4.24`        | FAIL |  48,264ms |  25,483ms |        996.0MB |
-| `v2026.4.25`        | FAIL |  81,080ms |  59,172ms |      1,113.9MB |
-| `v2026.4.26`        | FAIL |  76,771ms |  54,941ms |      1,140.8MB |
-| `v2026.4.27`        | FAIL |  60,902ms |  33,699ms |      1,156.0MB |
-| `v2026.4.29`        | FAIL |  94,031ms |  57,334ms |      3,613.7MB |
-| `v2026.5.2`         | PASS |   3,897ms |   3,610ms |        613.7MB |
-| `v2026.5.7`         | PASS |   3,923ms |   3,693ms |        654.1MB |
-| `v2026.5.12`        | PASS |   7,248ms |   6,629ms |        834.8MB |
-| `v2026.5.18`        | PASS |   3,301ms |   2,913ms |        630.3MB |
-| `v2026.5.20`        | PASS |   3,413ms |   2,952ms |        643.2MB |
-| `v2026.5.22`        | PASS |   4,494ms |   4,093ms |        654.3MB |
-| `v2026.5.26`        | PASS |   2,626ms |   2,282ms |        660.4MB |
-| `v2026.5.27-beta.1` | PASS |   2,575ms |   2,217ms |        635.3MB |
-| `v2026.5.27`        | PASS |   2,231ms |   2,226ms |        649.0MB |
-| `v2026.5.28`        | PASS |   1,908ms |   1,870ms |        581.0MB |
+| Release             | Harness | Cold turn | Warm turn | Agent peak RSS |
+| ------------------- | ------- | --------: | --------: | -------------: |
+| `v2026.4.23`        | FAIL    |  47,847ms |   8,010ms |      1,082.7MB |
+| `v2026.4.24`        | FAIL    |  48,264ms |  25,483ms |        996.0MB |
+| `v2026.4.25`        | FAIL    |  81,080ms |  59,172ms |      1,113.9MB |
+| `v2026.4.26`        | FAIL    |  76,771ms |  54,941ms |      1,140.8MB |
+| `v2026.4.27`        | FAIL    |  60,902ms |  33,699ms |      1,156.0MB |
+| `v2026.4.29`        | FAIL    |  94,031ms |  57,334ms |      3,613.7MB |
+| `v2026.5.2`         | PASS    |   3,897ms |   3,610ms |        613.7MB |
+| `v2026.5.7`         | PASS    |   3,923ms |   3,693ms |        654.1MB |
+| `v2026.5.12`        | PASS    |   7,248ms |   6,629ms |        834.8MB |
+| `v2026.5.18`        | PASS    |   3,301ms |   2,913ms |        630.3MB |
+| `v2026.5.20`        | PASS    |   3,413ms |   2,952ms |        643.2MB |
+| `v2026.5.22`        | PASS    |   4,494ms |   4,093ms |        654.3MB |
+| `v2026.5.26`        | PASS    |   2,626ms |   2,282ms |        660.4MB |
+| `v2026.5.27-beta.1` | PASS    |   2,575ms |   2,217ms |        635.3MB |
+| `v2026.5.27`        | PASS    |   2,231ms |   2,226ms |        649.0MB |
+| `v2026.5.28`        | PASS    |   1,908ms |   1,870ms |        581.0MB |
 
 <a id="source-probes" />
 

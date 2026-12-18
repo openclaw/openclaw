@@ -245,7 +245,7 @@ retained legacy installer's swap behavior, which the candidate's resident
 updater does not use; those modes are removed.
 
 After the Docker cell, the same job reuses its verified candidate tarball for the
-[native systemd survivor flow](/help/testing-updates-plugins#native-systemd-update-matrix),
+[native systemd survivor flow](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md#native-systemd-update-matrix),
 initially against published `2026.10.9`. Its separate fifteen-minute step requires
 the installed updater to replace and verify the real user service, preserve the
 shared survivor seed, and stop the owned service after proof. It adds no runner
