@@ -82,6 +82,7 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
       !listTelegramAccountIds(current).includes(params.accountId) ||
       !isDeepStrictEqual(mergeTelegramAccountConfig(current, params.accountId), accountConfig) ||
       accountConfig.enabled === false ||
+      telegramTopicCreationBlock({ cfg: current, accountId: params.accountId }) !== undefined ||
       !matchesBot(current)
     ) {
       throw new Error("Telegram account or policy changed; send a new /fork request.");
