@@ -186,7 +186,7 @@ Native platform publication remains independent and follows its own gates.
 All-group cross-OS qualification requires all nine Linux/Windows/macOS
 install/upgrade pairs. Focused recovery may select individual lanes but does
 not itself qualify publication. Eligible failures and explicit not-run exemptions
-may use only the [checked-in release-tooling policy](../../../../docs/reference/full-release-validation/evidence.md#release-tooling-waivers),
+may use only the [checked-in release-tooling policy](../../../../contributing/reference/full-release-validation/evidence.md#release-tooling-waivers),
 evaluated within FRV under the grant’s exact scope. All other hard gates and
 soak remain mandatory.
 
@@ -275,7 +275,7 @@ For declaration build errors, use the package producer's
 `OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm build:package`.
 Label local results as local. If you skipped the stage or used different settings
 or a different Git comparison base, mark it unverified and name its hosted job.
-For hosted proof, follow the [npm source and package build readback](../../../../docs/reference/full-release-validation/dispatch.md#check-the-hosted-npm-source-and-package-build)
+For hosted proof, follow the [npm source and package build readback](../../../../contributing/reference/full-release-validation/dispatch.md#check-the-hosted-npm-source-and-package-build)
 on the active FRV producer or an optional standalone diagnostic.
 
 For PR preparation/landing or observed hosted-runner stalls, use

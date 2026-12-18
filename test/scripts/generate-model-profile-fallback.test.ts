@@ -265,6 +265,7 @@ it.each([
   ["mistral", "api-reasoning", "medium"],
   ["ollama", "cloud-thinking", "minimal"],
   ["qwen", "qwen-4-max", "adaptive"],
+  ["qwen", "token-plan-qwen-4-max", "adaptive"],
   ["qwen", "token-plan-thinking-only", "medium"],
   ["vllm", "nemotron-3-super", "high"],
   ["zai", "glm-binary", "high"],
@@ -334,6 +335,7 @@ it.each([
     ],
   },
   { providerId: "qwen", slug: "qwen-4-max", ids: ["qwen4-max"] },
+  { providerId: "qwen", slug: "token-plan-qwen-4-max", ids: ["qwen4-max"] },
   { providerId: "zai", slug: "glm-binary", ids: ["glm-5-turbo", "glm-5v-turbo", "glm-5.1"] },
   { providerId: "zai", slug: "glm-5-2", ids: ["glm-5.2"] },
   {

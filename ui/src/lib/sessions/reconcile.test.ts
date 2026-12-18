@@ -397,3 +397,28 @@ it.each([false, true])("reconciles thinking metadata (clear override: %s)", (cle
     { ...result.sessions[0], updatedAt: 2, thinkingLevel: clear ? undefined : "ultra" },
   ]);
 });
+
+it("retains both opaque Matrix rows when the second conversation has older activity", () => {
+  const first = sessionRow({ key: "agent:main:main:thread:$Ab", sessionId: "first", updatedAt: 3 });
+  const second = sessionRow({
+    key: "agent:main:main:thread:$ab",
+    sessionId: "second",
+    updatedAt: 2,
+  });
+  const current = buildResult(first);
+  const inserted = reconcileSessionHistory(current, second, undefined);
+  expect(inserted?.sessions).toEqual(expect.arrayContaining([first, second]));
+  expect(inserted?.sessions).toHaveLength(2);
+  const changed = reconcileSessionChanged(inserted ?? null, {
+    sessionKey: second.key,
+    reason: "patch",
+    updatedAt: 4,
+    label: "Second thread",
+  }).result;
+  expect(changed?.sessions.find((row) => row.key === first.key)).toBe(first);
+  expect(changed?.sessions.find((row) => row.key === second.key)).toMatchObject({
+    sessionId: "second",
+    label: "Second thread",
+    updatedAt: 4,
+  });
+});

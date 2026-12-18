@@ -166,7 +166,8 @@ describe("install-cli.sh", () => {
       const expectedWarnings = ["24.22.1", "26.15.0"].includes(version) ? 1 : 0;
       expect(result.stderr.match(/SECURITY WARNING:/g) ?? []).toHaveLength(expectedWarnings);
       if (expectedWarnings) {
-        expect(result.stderr).toContain("JSON.parse memory corruption (CVE-2026-143945)");
+        expect(result.stderr.includes("CVE-2026-143945")).toBe(version === "26.15.0");
+        expect(result.stderr).toContain("Restart all affected Node.js processes after upgrading.");
         expect(result.stderr).toContain("Node 24.24.0+ on the 24.x line or Node 26.15.1+");
       }
     },

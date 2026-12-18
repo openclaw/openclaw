@@ -32,7 +32,11 @@ import {
 } from "../../scripts/lib/update-first-hop-lanes.mjs";
 import { parseUpgradeSurvivorScenarios } from "../../scripts/lib/upgrade-survivor-policy.mjs";
 import { measureInstalledPackageTree } from "../../scripts/measure-installed-package.mts";
-import { createReleaseWorkflowMatrixPlan } from "../../scripts/plan-release-workflow-matrix.mjs";
+import {
+  createReleaseCheckSelection,
+  createReleaseWorkflowMatrixPlan,
+} from "../../scripts/plan-release-workflow-matrix.mjs";
+import { planTargetedDockerLaneGroups } from "../../scripts/plan-targeted-docker-lane-groups.mjs";
 import { shellEscape } from "../../src/shared/shell-quote.js";
 import { withEnv } from "../../src/test-utils/env.js";
 import { createBoundedChildOutput } from "../helpers/bounded-child-output.js";
@@ -4024,6 +4028,10 @@ fi
 }
 
 function runReleaseSurvivorProfileStep(params: {
+  workflowSha?: string;
+  rerunGroup?: string;
+  phase?: string;
+  supportsReleaseUpdate?: boolean;
   candidateVersion?: string;
   published?: boolean;
   soak?: boolean;
@@ -4068,9 +4076,14 @@ if (tool === "gh") {
       GITHUB_OUTPUT: output,
       GITHUB_REPOSITORY: "openclaw/openclaw",
       CANDIDATE_PUBLISHED: String(params.published ?? false),
+      GITHUB_SHA: params.workflowSha ?? "a".repeat(40),
+      RELEASE_PHASE: params.phase ?? "candidate",
+      PACKAGE_ACCEPTANCE_LANES: createReleaseCheckSelection({
+        rerunGroup: params.rerunGroup ?? "all",
+      }).package_acceptance_lanes,
       CANDIDATE_SOURCE_SHA: "a".repeat(40),
       CANDIDATE_VERSION: params.candidateVersion ?? "2026.9.3",
-      CANDIDATE_REF: params.ref ?? "main",
+      CANDIDATE_REF: params.ref ?? "a".repeat(40),
       PACKAGE_ACCEPTANCE_PACKAGE_SPEC: params.override ?? "",
       TARGET_CONTEXT_REF: params.context ?? "",
       RUN_RELEASE_SOAK: String(params.soak ?? false),
@@ -4083,6 +4096,9 @@ if (tool === "gh") {
               "run.sh",
               "legacy-operator-state.mjs",
               "custom-plugin-siblings.mjs",
+              "release-update.mjs",
+              "schema-downgrade-source.mjs",
+              ...(params.supportsReleaseUpdate === false ? [] : ["release-fixture.mjs"]),
               ...(params.supportsPackageRecovery === false
                 ? []
                 : ["package-activation-recovery.mjs"]),
@@ -12560,11 +12576,49 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
   );
 
   it.each([false, true])(
+    "selects one source-bound Gateway update outside published baseline expansion (soak=%s)",
+    (soak) => {
+      const { result, output } = runReleaseSurvivorProfileStep({ soak });
+      expect(result.status, result.stderr).toBe(0);
+      const groups = planTargetedDockerLaneGroups({
+        lanes: output.package_acceptance_lanes,
+        upgradeSurvivorBaselines: "2026.8.1 2026.9.1",
+        upgradeSurvivorScenarios: output.scenarios,
+      });
+      expect(groups.filter((group) => group.docker_lanes === "release-update-survivor")).toEqual([
+        { docker_lanes: "release-update-survivor", label: "release-update-survivor" },
+      ]);
+    },
+  );
+
+  it.each([
+    { name: "missing fixture", supportsReleaseUpdate: false },
+    { name: "different ref", ref: "b".repeat(40) },
+    { name: "different tooling", workflowSha: "b".repeat(40) },
+    { name: "different version", candidateVersion: "2026.9.3-beta.1" },
+    { name: "published", published: true },
+    { name: "override", override: "openclaw@next" },
+    { name: "historical", candidateVersion: "2026.8.2" },
+    { name: "extended stable", context: "refs/heads/extended-stable/2026.9.33" },
+    { name: "tag", context: "refs/tags/v2026.9.3" },
+    { name: "qualified smoke", rerunGroup: "qualified-package" },
+    { name: "unbound source", phase: "all" },
+  ])("preserves the package lane list for $name", (params) => {
+    const { result, output } = runReleaseSurvivorProfileStep(params);
+    expect(result.status, result.stderr).toBe(0);
+    expect(output.package_acceptance_lanes).toBe(
+      createReleaseCheckSelection({ rerunGroup: params.rerunGroup ?? "all" })
+        .package_acceptance_lanes,
+    );
+  });
+
+  it.each([false, true])(
     "selects the candidate-compatible upgrade survivor profile for current source (soak=%s)",
     (soak) => {
       const { result, output, calls } = runReleaseSurvivorProfileStep({ soak });
       expect(result.status, result.stderr).toBe(0);
       expect(output).toEqual({
+        package_acceptance_lanes: `${createReleaseCheckSelection().package_acceptance_lanes} release-update-survivor`,
         baselines: "supported-lines",
         scenarios: soak
           ? parseUpgradeSurvivorScenarios("reported-issues").join(" ")
@@ -12612,7 +12666,11 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
   ])("keeps the candidate-compatible upgrade survivor predecessor for $name", (params) => {
     const { result, output } = runReleaseSurvivorProfileStep(params);
     expect(result.status, result.stderr).toBe(0);
-    expect(output).toEqual({ baselines: "", scenarios: "base" });
+    expect(output).toEqual({
+      baselines: "",
+      scenarios: "base",
+      package_acceptance_lanes: createReleaseCheckSelection().package_acceptance_lanes,
+    });
   });
 
   it("does not send recovery scenarios to a current-line source without the recovery harness", () => {
@@ -12761,8 +12819,11 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "package_sha256: ${{ needs.resolve_target.outputs.package_acceptance_package_spec == '' && needs.prepare_release_package.outputs.package_sha256 || '' }}",
       "suite_profile: custom",
     ]);
+    expect(releaseChecks.job("prepare_release_package").outputs?.package_acceptance_lanes).toBe(
+      "${{ steps.upgrade_survivor_profile.outputs.package_acceptance_lanes }}",
+    );
     expect(packageAcceptanceJob.with?.docker_lanes).toBe(
-      "${{ needs.resolve_target.outputs.package_acceptance_lanes }}",
+      "${{ needs.prepare_release_package.outputs.package_acceptance_lanes }}",
     );
     const selection = runReleaseChecksInputValidation("full", "false", "package");
     expect(selection.result.status, selection.result.stderr).toBe(0);

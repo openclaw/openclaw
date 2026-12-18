@@ -4,6 +4,7 @@ import {
   GatewayErrorDetailCodes,
   errorShape,
   validateUsersLinkEmailParams,
+  validateUsersCreateParams,
   validateUsersMergeParams,
   validateUsersListParams,
   validateUsersPrefsGetParams,
@@ -60,6 +61,7 @@ import {
   readResidentUserProfileRevision,
 } from "../../state/user-profile-list.js";
 import {
+  createCanonicalUserProfile,
   linkCanonicalUserProfileEmail,
   mergeCanonicalUserProfiles,
   setCanonicalUserProfileAvatar,
@@ -596,6 +598,18 @@ export const usersHandlers: GatewayRequestHandlers = {
       respond(false, undefined, profileError(error));
     }
   },
+  "users.create": defineValidatedGatewayMethod(
+    "users.create",
+    validateUsersCreateParams,
+    async (options) => {
+      const assertCurrent = await prepareUserProfileAdministration(options);
+      const profileId = await createCanonicalUserProfile(options.params.displayName, {
+        assertCurrent,
+      });
+      options.respond(true, { profileId });
+    },
+    profileError,
+  ),
   "users.merge": defineValidatedGatewayHandler(
     "users.merge",
     validateUsersMergeParams,
