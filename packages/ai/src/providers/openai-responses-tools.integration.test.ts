@@ -6,7 +6,7 @@ import {
   createResponsesLoopbackServer,
   responsesLoopbackModel,
 } from "../transports/openai-responses-loopback.test-support.js";
-import type { Context, Tool } from "../types.js";
+import type { Context, Model, Tool } from "../types.js";
 import { registerBuiltInApiProviders } from "./register-builtins.js";
 
 const options = { apiKey: "synthetic-key", cacheRetention: "none" as const };
@@ -79,7 +79,7 @@ it.each([
     configureAiTransportHost({
       resolveProviderRequestCapabilities: () => ({ ...capabilities, endpointClass }),
     });
-    const model = {
+    const model: Model = {
       ...responsesLoopbackModel,
       api: scenario.api,
       compat: { supportsStrictMode },
