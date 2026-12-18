@@ -172,11 +172,16 @@ export async function prepareUpdate(params: {
     const diagnostic = output ? stripAnsi(output).trim() : undefined;
     let detail = diagnostic;
     if (diagnostic && diagnostic.length > UPDATE_RUN_TEXT_LIMIT) {
-      const errorStart = diagnostic.search(/^(?:npm (?:error|ERR!) )?\w*Error(?: \[[^\]]+\])?:/mu);
-      detail =
-        errorStart === -1
-          ? sliceUtf16Safe(diagnostic, -UPDATE_RUN_TEXT_LIMIT)
-          : sliceUtf16Safe(diagnostic, errorStart, errorStart + UPDATE_RUN_TEXT_LIMIT);
+      const error = /^(?:npm (?:error|ERR!) )?\w*Error(?: \[[^\]]+\])?:[^\n]*/mu.exec(diagnostic);
+      if (error) {
+        const causeEnd = error.index + Math.min(error[0].length, UPDATE_RUN_TEXT_LIMIT);
+        const earliest = Math.max(0, causeEnd - UPDATE_RUN_TEXT_LIMIT);
+        const start = earliest === 0 ? 0 : diagnostic.indexOf("\n", earliest - 1) + 1;
+        const end = Math.max(causeEnd, diagnostic.lastIndexOf("\n", start + UPDATE_RUN_TEXT_LIMIT));
+        detail = sliceUtf16Safe(diagnostic, start, end);
+      } else {
+        detail = sliceUtf16Safe(diagnostic, -UPDATE_RUN_TEXT_LIMIT);
+      }
     }
     const skipped = reason === "cancelled" || reason === "downgrade-confirmation-required";
     const record = await finishRun({

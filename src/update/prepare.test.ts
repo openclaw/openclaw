@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
+import { stripAnsi } from "../../packages/terminal-core/src/ansi.js";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
@@ -847,103 +848,139 @@ if (args[0] === 'pack') {
   });
 });
 
-it("keeps a real npm lifecycle failure readable without changing its diagnostics", async () => {
-  const pkg = path.join(root, "pkg");
-  const staging = path.join(root, "staging");
-  await Promise.all([pkg, staging].map((dir) => fs.mkdir(dir)));
-  await fs.writeFile(
-    path.join(pkg, "package.json"),
-    JSON.stringify({
-      name: "openclaw",
-      version: "2026.11.21",
-      scripts: { postinstall: "node install.cjs" },
-    }),
-  );
-  await fs.writeFile(
-    path.join(pkg, "install.cjs"),
+it.each([
+  [
+    "missing input",
     "require('node:fs').readFileSync('missing-install-input.json');",
-  );
-  const result = await preparePackage({
-    spec: pkg,
-    staging,
-    npm: [requireNodeTool("npm")],
-    node,
-    timeoutMs: 10_000,
-    env: {
-      HOME: root,
-      USERPROFILE: root,
-      PATH: process.env.PATH,
-      SystemRoot: process.env.SystemRoot,
-      npm_config_offline: "true",
-      npm_config_cache: path.join(root, "cache"),
-      npm_config_color: "always",
-    },
-  });
-  expect(result).toMatchObject({ ok: false, reason: "package-install-failed" });
-  if (result.ok) {
-    throw new Error("Expected the install script to fail");
-  }
-  const record = {
-    status: "failed" as const,
-    reason: result.reason,
-    steps: [{ step: "outcome", status: "failed" as const, stderrTail: result.stderrTail }],
-  };
-  const original = JSON.stringify(record);
-  expect(result.stderrTail).toMatch(/npm.*(?:error|ERR!).*\s+at /u);
-  expect(result.stderrTail).toContain("missing-install-input.json");
-  expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
-  const summary = renderUpdateRunSummary(record);
-  expect.soft(summary).toContain("ENOENT: no such file or directory");
-  expect.soft(summary).toContain("missing-install-input.json");
-  expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
-  expect.soft(summary).not.toContain("throw err;");
-  expect.soft(summary).not.toContain("node:fs:");
-  expect(JSON.stringify(record)).toBe(original);
-  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  vi.stubEnv("npm_config_offline", "true");
-  vi.stubEnv("npm_config_cache", path.join(root, "cache"));
-  vi.stubEnv("npm_config_color", "always");
-  const runningRoot = path.join(root, "running");
-  await fs.mkdir(runningRoot);
-  await fs.writeFile(path.join(runningRoot, "package.json"), '{"version":"2026.11.20"}');
-  vi.spyOn(targets, "resolveTarget").mockResolvedValue({
-    kind: "package",
-    version: "2026.11.21",
-    spec: pkg,
-    engines: {},
-  });
-  try {
-    openOpenClawStateDatabase({ env: process.env });
-    const run = await createUpdateRunAsync({ trigger: "cli" });
-    const outcome = await prepareUpdate({
-      runId: run.runId,
-      runningRoot,
-      runningVersion: "2026.11.20",
-      channel: "stable",
-      node: process.execPath,
+    "ENOENT: no such file or directory",
+  ],
+  [
+    "application",
+    "throw new Error('install validation failed');",
+    "Error: install validation failed",
+  ],
+  ["syntax", "const broken = ;", "SyntaxError: Unexpected token"],
+])(
+  "keeps a real npm lifecycle failure readable (%s) without changing its diagnostics",
+  async (failure, source, cause) => {
+    const pkg = path.join(root, "pkg");
+    const staging = path.join(root, "staging");
+    await Promise.all([pkg, staging].map((dir) => fs.mkdir(dir)));
+    await fs.writeFile(
+      path.join(pkg, "package.json"),
+      JSON.stringify({
+        name: "openclaw",
+        version: "2026.11.21",
+        scripts: { postinstall: "node install.cjs" },
+      }),
+    );
+    await fs.writeFile(path.join(pkg, "install.cjs"), `${source}\n`);
+    const result = await preparePackage({
+      spec: pkg,
+      staging,
+      npm: [requireNodeTool("npm")],
+      node,
+      timeoutMs: 10_000,
+      env: {
+        HOME: root,
+        USERPROFILE: root,
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        npm_config_offline: "true",
+        npm_config_cache: path.join(root, "cache"),
+        npm_config_color: "always",
+      },
     });
-    expect(outcome).toMatchObject({ status: "failed", reason: "package-install-failed" });
-    const saved = await getUpdateRunAsync(run.runId);
-    const detail = saved?.steps.find((step) => step.step === "outcome")?.detail;
-    expect.soft(detail).toContain("ENOENT: no such file or directory");
-    expect.soft(detail).toContain("missing-install-input.json");
-    expect.soft(detail).toMatch(/npm (?:error|ERR!) +at /u);
-    expect.soft(detail?.length).toBeLessThanOrEqual(1024);
-    const preparedSummary = renderUpdateRunSummary(saved!);
-    expect.soft(preparedSummary).toContain("ENOENT: no such file or directory");
-    expect.soft(preparedSummary).toContain("missing-install-input.json");
-    expect.soft(preparedSummary).not.toMatch(/\bat .*:\d+:\d+/u);
-    expect.soft(preparedSummary).not.toMatch(/still running|keeps running/u);
-    expect
-      .soft(preparedSummary)
-      .toContain("https://docs.openclaw.ai/cli/update/repair-and-recovery");
-    expect(await readTrial()).toBeNull();
-    expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
-  } finally {
-    await closeOpenClawStateDatabaseAsync();
-    closeOpenClawStateDatabaseForTest();
-  }
-});
+    expect(result).toMatchObject({ ok: false, reason: "package-install-failed" });
+    if (result.ok) {
+      throw new Error("Expected the install script to fail");
+    }
+    const record = {
+      status: "failed" as const,
+      reason: result.reason,
+      steps: [{ step: "outcome", status: "failed" as const, stderrTail: result.stderrTail }],
+    };
+    const original = JSON.stringify(record);
+    expect(result.stderrTail).toMatch(/npm.*(?:error|ERR!).*\s+at /u);
+    expect(result.stderrTail).toContain(cause);
+    expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
+    expect(stripAnsi(result.stderrTail).length).toBeGreaterThan(1024);
+    const summary = renderUpdateRunSummary(record);
+    expect.soft(summary).toContain(cause);
+    expect.soft(summary).toContain("node install.cjs");
+    expect.soft(summary).toMatch(/path .*openclaw/u);
+    if (failure === "missing input") {
+      expect.soft(summary).toContain("missing-install-input.json");
+    } else {
+      expect.soft(summary).toContain(`install.cjs:1 ${source}`);
+      expect.soft(summary).toContain("^");
+    }
+    expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
+    expect.soft(summary).not.toContain("throw err;");
+    expect.soft(summary).not.toContain("node:fs:");
+    expect(JSON.stringify(record)).toBe(original);
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("npm_config_offline", "true");
+    vi.stubEnv("npm_config_cache", path.join(root, "cache"));
+    vi.stubEnv("npm_config_color", "always");
+    const runningRoot = path.join(root, "running");
+    await fs.mkdir(runningRoot);
+    await fs.writeFile(path.join(runningRoot, "package.json"), '{"version":"2026.11.20"}');
+    vi.spyOn(targets, "resolveTarget").mockResolvedValue({
+      kind: "package",
+      version: "2026.11.21",
+      spec: pkg,
+      engines: {},
+    });
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const outcome = await prepareUpdate({
+        runId: run.runId,
+        runningRoot,
+        runningVersion: "2026.11.20",
+        channel: "stable",
+        node: process.execPath,
+      });
+      expect(outcome).toMatchObject({ status: "failed", reason: "package-install-failed" });
+      const saved = await getUpdateRunAsync(run.runId);
+      const detail = saved?.steps.find((step) => step.step === "outcome")?.detail;
+      expect.soft(detail).toContain(cause);
+      expect.soft(detail).toContain("node install.cjs");
+      expect.soft(detail).toMatch(/path .*openclaw/u);
+      expect.soft(detail).toMatch(/npm (?:error|ERR!) +at /u);
+      expect.soft(detail?.length).toBeLessThanOrEqual(1024);
+      const preparedSummary = renderUpdateRunSummary(saved!);
+      expect.soft(preparedSummary).toContain(cause);
+      expect.soft(preparedSummary).toContain("node install.cjs");
+      expect.soft(preparedSummary).toMatch(/path .*openclaw/u);
+      if (failure === "missing input") {
+        expect.soft(detail).toContain("missing-install-input.json");
+        expect.soft(preparedSummary).toContain("missing-install-input.json");
+      } else {
+        expect.soft(detail).toContain(`install.cjs:1
+npm error ${source}
+`);
+        expect.soft(detail).toMatch(/\nnpm error +\^/u);
+        expect.soft(preparedSummary).toContain(`install.cjs:1 ${source}`);
+        expect.soft(preparedSummary).toContain("^");
+      }
+      expect.soft(preparedSummary).not.toContain("throw err;");
+      expect.soft(preparedSummary).not.toContain("node:fs:");
+      expect.soft(preparedSummary).not.toMatch(/\bat .*:\d+:\d+/u);
+      expect.soft(preparedSummary).not.toMatch(/\bat(?:\s|$)/u);
+      expect.soft(preparedSummary).not.toMatch(/still running|keeps running/u);
+      expect
+        .soft(preparedSummary)
+        .toContain("https://docs.openclaw.ai/cli/update/repair-and-recovery");
+      expect(await readTrial()).toBeNull();
+      expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  },
+);
 
 describe("Windows staging rename resilience", () => {
   it("retries the staged package rename when Windows briefly locks it", async () => {

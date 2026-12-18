@@ -103,10 +103,11 @@ function formatUpdateRunDiagnostic(value: string): string {
   const frame = lines.findIndex((line) => /^\s+at /u.test(line));
   if (frame !== -1) {
     lines.splice(frame);
-    const error = lines.findIndex((line) => /^\w*Error(?: \[[^\]]+\])?:/u.test(line));
-    if (error !== -1 && !lines[error]?.startsWith("SyntaxError:")) {
-      lines.splice(0, error);
-    }
+  }
+  const internal = lines.findIndex((line) => /^node:\S+:\d+$/u.test(line));
+  const error = lines.findIndex((line) => /^\w*Error(?: \[[^\]]+\])?:/u.test(line));
+  if (internal !== -1 && error > internal) {
+    lines.splice(internal, error - internal);
   }
   return lines.join(" ").replace(/\s+/gu, " ").trim();
 }
