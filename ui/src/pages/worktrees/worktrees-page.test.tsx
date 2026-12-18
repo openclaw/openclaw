@@ -112,7 +112,6 @@ function createWorktreesPage(request?: Request, initial: ModelState = {}) {
     model,
     context,
     element,
-    setContext,
     setGateway(gateway: ApplicationContext["gateway"]) {
       setContext(contextWithGateway(gateway));
     },

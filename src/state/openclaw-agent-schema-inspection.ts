@@ -6,6 +6,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync.js";
 import { openNodeSqliteDatabase, resolveImmutableSqliteFileUri } from "../infra/node-sqlite.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
+import { isSqliteCorruptionError } from "../infra/sqlite-error-diagnostics.js";
 import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { readSqliteSchemaHeader } from "../infra/sqlite-schema-header.js";
 import { readMainTableList } from "../infra/sqlite-strict.js";
@@ -192,7 +193,11 @@ export function inspectAgentDatabaseSchema(
         ...(checkingShape ? { reason: formatErrorMessage(error) } : {}),
       };
     }
-    return { ...inspection, reason: formatErrorMessage(error) };
+    return {
+      ...inspection,
+      ...(isSqliteCorruptionError(error) ? { failure: toStringifiedError(error) } : {}),
+      reason: formatErrorMessage(error),
+    };
   } finally {
     clearNodeSqliteKyselyCacheForDatabase(database);
   }
