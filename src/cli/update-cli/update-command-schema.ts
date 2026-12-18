@@ -430,18 +430,19 @@ export async function preflightUpdateCommandSchemas(params: {
   } = params;
   let releaseTag: string | undefined;
   let sha: string | undefined;
-  let requestedSha: string | undefined;
+  let gitPin: string | undefined;
   if (opts.dryRun && updateInstallKind === "git" && !switchToGit) {
     const { localGitCommit, resolveGitReleaseTag } = await import("../../update/target.js");
     releaseTag = resolveGitReleaseTag(opts);
-    sha = localGitCommit({
-      restart: shouldRestart,
-      channel: params.requestedChannel,
-      sha: opts.sha,
-    });
-    requestedSha = opts.sha;
+    sha = opts.sha;
+    gitPin =
+      releaseTag ??
+      localGitCommit({
+        restart: shouldRestart,
+        channel: params.requestedChannel,
+        sha,
+      });
   }
-  const gitPin = releaseTag ?? sha;
   let releaseVersion: string | undefined;
   const run = opts.run;
   const candidateAdmissionChecks =
@@ -524,10 +525,8 @@ export async function preflightUpdateCommandSchemas(params: {
           ? await inspectGitDryRunTargetSchemaVersions({
               root: switchToGit ? resolveGitInstallDir() : root,
               timeoutMs: updateStepTimeoutMs,
-              channel:
-                requestedSha !== undefined && channel !== "extended-stable" ? "dev" : channel,
-              devTarget:
-                requestedSha !== undefined ? { mode: "detached", ref: requestedSha } : devTarget,
+              channel: sha ? "dev" : channel,
+              devTarget: sha ? { mode: "detached", ref: sha } : devTarget,
               releaseTag,
             })
           : {

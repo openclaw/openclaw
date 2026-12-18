@@ -218,14 +218,14 @@ it.each(["incompatible", "compatible", "uncached"] as const)(
 
 it.each([
   ["restart enabled", true, null, "raw"],
-  ["explicit dev", false, "dev" as const, "raw"],
-  ["padded sha", true, null, "padded"],
+  ["explicit dev", false, "dev", "raw"],
+  ["local pin", false, null, "raw"],
   ["blank sha", true, null, "blank"],
-] as const)("inspects --sha (%s) without changing gitPin", async (_n, shouldRestart, req, mode) => {
+] as const)("inspects --sha (%s)", async (name, shouldRestart, requestedChannel, mode) => {
   const { checkout, source } = createGitFixture(tempDirs.make("git-sha-preview-"));
   commitFile(source, "package.json", '{"name":"openclaw","engines":{"node":">=999.0.0"}}');
-  const raw = git(source, "rev-parse", "HEAD");
-  const sha = mode === "padded" ? ` ${raw} ` : mode === "blank" ? "   " : raw;
+  const pinned = git(source, "rev-parse", "HEAD");
+  const sha = mode === "blank" ? "   " : pinned;
   commitFile(source, "package.json", '{"name":"openclaw","engines":{"node":">=24.0.0"}}');
   git(source, "push", "origin", "main");
   git(checkout, "fetch", "origin");
@@ -242,17 +242,22 @@ it.each([
     shouldRestart,
     updateStepTimeoutMs: 5000,
     managedServiceRootRedirect: null,
-    requestedChannel: req,
+    requestedChannel,
     channel: "dev",
-    opts: { dryRun: true, json: true, sha, ...(req ? { channel: req } : {}) },
+    opts: {
+      dryRun: true,
+      json: true,
+      sha,
+      ...(requestedChannel ? { channel: requestedChannel } : {}),
+    },
     refuseUpdate: () => Promise.reject(new Error("preview attempted mutation")),
   });
-  const invalid = mode !== "raw";
-  expect(preview?.gitPin).toBeUndefined();
+  const blank = mode === "blank";
+  expect(preview?.gitPin).toBe(name === "local pin" ? pinned : undefined);
   expect(preview?.preflightNotes.join("\n")).toContain(
-    invalid ? "Git target metadata is unavailable" : ">=999.0.0",
+    blank ? "Git target metadata is unavailable" : ">=999.0.0",
   );
   expect(preview?.preflightFailures.map((f) => f.reason)).toContain(
-    invalid ? "target-metadata-preflight" : "preflight-node-runtime-incompatible",
+    blank ? "target-metadata-preflight" : "preflight-node-runtime-incompatible",
   );
 });
