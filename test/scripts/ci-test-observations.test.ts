@@ -404,11 +404,10 @@ describe("CI observation export", () => {
       fileCount: 201,
       moduleCount: 16509,
       prefix: "a/",
-      compact: false,
+      compact: true,
       projected: true,
       preserveNative: true,
       distinctNative: true,
-      projectionDropped: true,
     },
   ])(
     "bounds large dependency exports ($fileCount files, compact=$compact)",
@@ -423,7 +422,6 @@ describe("CI observation export", () => {
       singleProjected,
       distinctNative,
       projectedFiles,
-      projectionDropped,
     }) => {
       const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
       try {
@@ -529,12 +527,16 @@ describe("CI observation export", () => {
         for (const [index, row] of invocation.files.slice(0, -1).entries()) {
           if (singleProjected && index > 0) {
             expect(row.dependencies).toEqual([row.file, "src/native.ts"]);
-          } else if (
-            !projectionDropped &&
-            (projectedFiles === undefined || index < projectedFiles)
-          ) {
+          } else if (projectedFiles === undefined || index < projectedFiles) {
             expect(row.dependencies).toEqual(
-              [row.file, ...modules].toSorted((a, b) => a.localeCompare(b)),
+              projected
+                ? [
+                    ...[row.file, ...(distinctNative ? [`src/z/native-${index}.ts`] : [])].toSorted(
+                      (a, b) => a.localeCompare(b),
+                    ),
+                    ...modules.toSorted((a, b) => a.localeCompare(b)),
+                  ]
+                : [row.file, ...modules].toSorted((a, b) => a.localeCompare(b)),
             );
             expect(row.dependencyReason).toBeUndefined();
           } else {
@@ -707,6 +709,102 @@ describe("CI observation export", () => {
         ],
       }),
     ).toThrow("Dependency expansion exceeds limit");
+  });
+
+  it("reports encoding sort work without counting unexecuted collection work", () => {
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/perf/ci-observation-collection-measure.mjs", "--scenario", "small", "--counts"],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const measured = JSON.parse(result.stdout);
+    expect(measured.samples).toHaveLength(1);
+    expect(measured.samples[0]).not.toHaveProperty("sorts");
+    expect(measured.samples[0]).not.toHaveProperty("collectionMs");
+    expect(measured.samples[0]).not.toHaveProperty("collectionAndEncodingMs");
+    expect(measured.samples[0].encoding.sorts).toBe(1);
+    expect(measured.samples[0].encoding.sortComparisons).toBeGreaterThan(0);
+  });
+
+  it("rejects an empty benchmark input path before selecting a workload", () => {
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/perf/ci-observation-collection-measure.mjs", "--input="],
+      { encoding: "utf8", timeout: 10_000 },
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain("Input path must not be empty");
+    expect(result.stdout).toBe("");
+  });
+
+  it("normalizes captured dependency sets independently of the selected encoder", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "ci-captured-observation-measure-"));
+    try {
+      const input = path.join(directory, "observations.json");
+      const collector = path.join(directory, "collector.mjs");
+      writeFileSync(
+        input,
+        JSON.stringify({
+          observations: {
+            version: 2,
+            context,
+            dependencyPaths: ["src/a.ts"],
+            dependencySets: [[0, 0, 0]],
+            invocations: [{ files: [{ dependencies: null, dependencySet: 0 }] }],
+          },
+        }),
+      );
+      writeFileSync(
+        collector,
+        `import assert from "node:assert/strict";
+export function decodeTestObservations() { throw new Error("Selected decoder must not run"); }
+export function compactTestObservations(observations) {
+  assert.deepEqual(observations.invocations[0].files[0].dependencies, ["src/a.ts"]);
+  return observations;
+}
+`,
+      );
+      const result = spawnSync(
+        process.execPath,
+        [
+          "scripts/perf/ci-observation-collection-measure.mjs",
+          "--input",
+          input,
+          "--collector",
+          collector,
+        ],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const measured = JSON.parse(result.stdout);
+      expect(measured.samples).toHaveLength(2);
+      expect(measured.samples.every((sample: { edges: number }) => sample.edges === 1)).toBe(true);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("measures an empty captured inventory through the benchmark CLI", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "ci-empty-observation-measure-"));
+    try {
+      const input = path.join(directory, "observations.json");
+      writeFileSync(
+        input,
+        JSON.stringify({ version: 2, context, dependencyPaths: [], invocations: [] }),
+      );
+      const result = spawnSync(
+        process.execPath,
+        ["scripts/perf/ci-observation-collection-measure.mjs", "--input", input],
+        { encoding: "utf8", timeout: 10_000 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      const measured = JSON.parse(result.stdout);
+      expect(measured.samples).toHaveLength(2);
+      expect(measured.samples.every((sample: { edges: number }) => sample.edges === 0)).toBe(true);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("preserves the incomplete snapshot when terminal receipts cannot be exported", () => {
@@ -887,8 +985,9 @@ describe("CI observation export", () => {
         complete: true,
         outcome: "passed",
         dependencies: [
-          ...new Set([file.file, "src/example.ts", "src/é.ts", ...projection.inputs]),
-        ].toSorted((a, b) => a.localeCompare(b)),
+          ...[file.file, "src/é.ts"].toSorted((a, b) => a.localeCompare(b)),
+          ...new Set(projection.inputs.toSorted((a, b) => a.localeCompare(b))),
+        ],
         dependencyReason: undefined,
       });
       for (const invalid of [

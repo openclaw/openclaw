@@ -302,6 +302,7 @@ relationship between lineage, admission policy, and deletion coverage.
 <Warning>
 This command deletes immediately unless `--dry-run` is set. There is no
 confirmation prompt or `--apply` flag. Source session transcripts are retained.
+This command does not remove chat text copied into [reminders](/automation/cron-jobs/managing-jobs).
 </Warning>
 
 Start with a preview:

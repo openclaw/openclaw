@@ -3,6 +3,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   initializeGlobalHookRunner,
   resetGlobalHookRunner,
@@ -10,7 +11,6 @@ import {
 import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import * as admission from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   forgetActiveSessionForShutdown,
   listActiveSessionsForShutdown,
@@ -43,12 +43,10 @@ it.for([
     const root = parentPresent
       ? admission.tryBeginGatewayRootWorkAdmission("test:session-hook")
       : undefined;
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const effect = vi.fn();
     const handler = vi.fn(async () => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       await trackAsyncWork(() => {
         effect();
         if (fails) {
@@ -87,12 +85,12 @@ it.for([
       } else {
         emit();
       }
-      await withinTest(entered.promise, signal);
+      await withinTest(gate.entered, signal);
       root?.release();
       await parent?.drain();
       expect(effect).not.toHaveBeenCalled();
       expect(admission.getActiveGatewayRootWorkCount()).toBe(1);
-      release.resolve();
+      gate.release();
       await withinTest(joinContinuations(), signal);
       expect(effect).toHaveBeenCalledExactlyOnceWith();
       expect(admission.getActiveGatewayRootWorkCount()).toBe(0);
@@ -103,7 +101,7 @@ it.for([
         await expect(completion).resolves.toBeUndefined();
       }
     } finally {
-      release.resolve();
+      gate.release();
       root?.release();
       await parent?.drain();
       await joinContinuations();

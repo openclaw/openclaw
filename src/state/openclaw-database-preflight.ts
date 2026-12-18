@@ -303,7 +303,7 @@ export async function preflightOpenClawDatabaseSchemas(
               scope: options.scope,
             },
           },
-          { signal: options.signal, current: true },
+          { signal: options.signal, current: true, live: options.inspectStateInPlace },
         );
         if (!read) {
           throw new Error("Shared state disappeared during PostgreSQL startup admission");
@@ -339,12 +339,14 @@ export async function preflightOpenClawDatabaseSchemas(
           requireStartupMigrationReadiness: options.requireStartupMigrationReadiness,
           verifyCurrentSchemaShape: options.verifyCurrentSchemaShape,
           scope: options.scope,
+          inspectInPlace: options.inspectStateInPlace,
           purpose,
           ...(preferStateWalRead ? { preserveSourceArtifacts: true } : {}),
         };
         const inspectSource =
-          stateLocation === undefined &&
-          (options.preserveSourceArtifacts === false || preferStateWalRead);
+          options.inspectStateInPlace ||
+          (stateLocation === undefined &&
+            (options.preserveSourceArtifacts === false || preferStateWalRead));
         await using reader =
           !assertStateSource &&
           (purpose === "runtime" || inspectSource) &&
@@ -357,6 +359,9 @@ export async function preflightOpenClawDatabaseSchemas(
             ? await reader.inspectState(input, options.signal)
             : null;
         if (!inspection) {
+          if (options.inspectStateInPlace) {
+            throw new Error("Shared state could not be inspected in place");
+          }
           if (stateLocation === undefined) {
             stateSnapshot = await prepareSqliteReadOnlyLocation(realpathSync.native(statePath), {
               preserveSourceArtifacts: options.preserveSourceArtifacts ?? true,
@@ -482,7 +487,7 @@ export async function preflightOpenClawDatabaseSchemas(
     error: unknown,
   ): boolean => {
     const owner =
-      skipCorrupt && admissionConfig
+      skipCorrupt && admissionConfig && isSqliteCorruptionError(error)
         ? selectConfiguredAgentDatabaseOwner(
             resolveConfiguredAgentDatabaseTargets(admissionConfig, {
               env: options.env,
