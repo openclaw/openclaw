@@ -25,8 +25,12 @@ suite.define(() => {
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
         await page.getByText(text).first().waitFor();
         const composer = page.locator(".agent-chat__composer-shell");
+        const edge = page.locator(".agent-chat__composer-width-edge");
         const checkPane = async () => {
           await waitForLayoutSettled(page, ".agent-chat__composer-shell");
+          await composer.hover();
+          await edge.waitFor({ state: "attached" });
+          expect(await edge.isVisible()).toBe(false);
           const nav = (await page.locator(".shell-nav").boundingBox())!;
           const box = (await composer.boundingBox())!;
           expect(nav.x).toBeGreaterThanOrEqual(0);
@@ -53,6 +57,9 @@ suite.define(() => {
           expect(box.x + box.width).toBeLessThanOrEqual(viewport.width);
           await page.screenshot({ path: `${dir}/${viewport.width}.png`, animations: "disabled" });
         }
+        await page.setViewportSize({ width: 1280, height: 900 });
+        await edge.waitFor();
+        await expect.poll(async () => (await composer.boundingBox())?.width).toBe(329);
         await page.setViewportSize(unfolded);
         await checkPane();
         await page.goto(`${suite.server.baseUrl}new`);

@@ -18,6 +18,10 @@
     padding-inline: 0;
   }
 
+  .agent-chat__composer-width-edge {
+    display: none;
+  }
+
   .chat,
   .new-session-page {
     --chat-thread-max-width: 48rem !important;
