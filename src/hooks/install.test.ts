@@ -73,6 +73,14 @@ function expectFailure(result: Awaited<ReturnType<InstallHooksFromPath>>, snippe
   expect(result.error).toContain(snippet);
 }
 
+it("refuses a staging parent inside the hook source before creating it", async () => {
+  const { pkgDir } = makePackage();
+  const hooksDir = path.join(pkgDir, "state", "hooks");
+  const result = await installHooksFromPath({ path: pkgDir, hooksDir, mode: "update" });
+  expectFailure(result, "where the install is staged");
+  expect(fs.existsSync(path.join(pkgDir, "state"))).toBe(false);
+});
+
 function pathFixture(pkgDir = makeTempDir()) {
   const hooksDir = path.join(makeTempDir(), "hooks");
   return {
@@ -218,6 +226,28 @@ it("keeps a hook pack archive stored inside the pack it updates", async () => {
   expectFailure(result, `source ${archivePath} is inside the install directory`);
   expect(fs.existsSync(archivePath)).toBe(true);
 });
+
+it.runIf(process.platform !== "win32")(
+  "keeps an outward hook archive link inside the pack it updates",
+  async () => {
+    const { pkgDir, hooksDir } = makePackage();
+    const targetDir = path.join(hooksDir, "canonical-hooks");
+    fs.mkdirSync(targetDir, { recursive: true });
+    const archivePath = path.join(targetDir, "hooks.tgz");
+    const external = await packToArchive({ pkgDir, outDir: makeTempDir(), outName: "hooks.tgz" });
+
+    const marker = path.join(targetDir, "marker.txt");
+    fs.writeFileSync(marker, "old");
+    const bytes = fs.readFileSync(external);
+    fs.symlinkSync(external, archivePath, "file");
+    const result = await installHooksFromPath({ path: archivePath, hooksDir, mode: "update" });
+    expectFailure(result, `archive is not a regular file: ${archivePath}`);
+    expect(fs.readFileSync(marker, "utf8")).toBe("old");
+    expect(fs.lstatSync(archivePath).isSymbolicLink()).toBe(true);
+    expect(fs.readlinkSync(archivePath)).toBe(external);
+    expect(fs.readFileSync(external)).toEqual(bytes);
+  },
+);
 
 describe("installHooksFromPath", () => {
   it.each([

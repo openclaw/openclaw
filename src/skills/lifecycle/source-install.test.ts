@@ -219,6 +219,27 @@ describe("installSkillFromSource", () => {
     },
   );
 
+  it("preserves a nested skill source link when its referent is outside the target", async () => {
+    await writeSkill(sourceDir);
+    const slug = "linked-skill";
+    const target = path.join(workspaceDir, "skills", slug);
+    await fs.mkdir(target, { recursive: true });
+    const alias = path.join(target, "local");
+    await fs.symlink(sourceDir, alias, "junction");
+    const marker = path.join(target, "marker.txt");
+    await fs.writeFile(marker, "old");
+    const link = await fs.readlink(alias);
+    const bytes = await fs.readFile(path.join(sourceDir, "SKILL.md"));
+    await expect(install({ spec: alias, slug, force: true })).rejects.toThrow(
+      "inside the install directory",
+    );
+    expect(await fs.readFile(marker, "utf8")).toBe("old");
+    expect((await fs.lstat(alias)).isSymbolicLink()).toBe(true);
+    expect(await fs.readlink(alias)).toBe(link);
+    expect(await fs.readFile(path.join(sourceDir, "SKILL.md"))).toEqual(bytes);
+    expect(await fs.realpath(alias)).toBe(await fs.realpath(sourceDir));
+  });
+
   it("copies a skill installed through a directory symlink", async () => {
     await writeSkill(sourceDir);
     const alias = path.join(root, "skill-alias");

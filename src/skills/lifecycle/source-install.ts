@@ -102,6 +102,7 @@ async function installLocalSkillDir(
     workspaceDir: params.workspaceDir,
     slug,
     extractedRoot: rootRealPath,
+    sourceInputPath: sourceDir,
     mode: params.force ? "update" : "install",
     timeoutMs: params.timeoutMs,
     logger: params.logger,
