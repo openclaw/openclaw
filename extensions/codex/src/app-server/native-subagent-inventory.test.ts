@@ -3554,7 +3554,7 @@ describe("native pending assignment inventory through registered monitor admissi
     expect(f.deliver).toHaveBeenCalledTimes(1);
   });
 
-  async function startQueuedTurns(chained = false) {
+  async function startQueuedTurns(chained = false, beforeThird?: (f: Inventory) => void) {
     const f = await fixture({ sqlite: true });
     const client = createClient();
     const parent = await f.register(
@@ -3572,6 +3572,7 @@ describe("native pending assignment inventory through registered monitor admissi
     await f.spawn(client);
     await completeInForeground(client);
     await submitFollowup(client);
+    beforeThird?.(f);
     await client.item(collabItem("sendInput", ["child-thread"], { id: "third" }));
     await client.sendInputOutput({ callId: "third", submissionId: "third-turn" });
     if (chained) {
@@ -3582,6 +3583,143 @@ describe("native pending assignment inventory through registered monitor admissi
     await client.startTurn("followup-turn");
     return { f, client, parent, first };
   }
+  it.each([
+    ["assignment", 1],
+    ["before", 2],
+    ["during", 2],
+    ["twice", 3],
+    ["saved", 1],
+  ] as const)("keeps C recoverable while B delivery stalls (%s)", async (mode, attempts) => {
+    const saving: string[] = [];
+    let initial = false;
+    const release = createDeferred<void>();
+    const blocked = createDeferred<void>();
+    const { f, client, parent } = await startQueuedTurns(false, (inv) =>
+      interceptMutation(inv, async (mut, commit) => {
+        if (
+          mut.kind === "record-native-subagent-assignment" &&
+          mut.assignment.nativeTurnId === "third-turn"
+        ) {
+          const result = mut.assignment.recordedCompletion?.result;
+          if (result) {
+            saving.push(result);
+            if (mode === "twice" && saving.length <= 2) {
+              return false;
+            }
+            if (saving.length === 1) {
+              if (mode === "before") {
+                return false;
+              }
+              if (mode === "during") {
+                await blocked.promise;
+                throw new Error("Transient write failure");
+              }
+            }
+          } else if (mode === "assignment" && !initial) {
+            initial = true;
+            return false;
+          }
+        }
+        return commit();
+      }),
+    );
+    onTestFinished(() => {
+      client.close();
+      parent.closeCaller();
+    });
+    client.setThreadRead("child-thread", new Error("Worker unloaded"));
+    await client.startTurn("third-turn");
+    f.deliver.mockImplementationOnce(async () => {
+      await release.promise;
+      return { delivered: true, path: "direct" };
+    });
+    let first: Promise<void> | undefined;
+    try {
+      await completeChild(client, "Third reply", "third-turn");
+      await vi.waitFor(() => expect(saving).toEqual(["Third reply"]));
+      expect(storedReceipts(f).some((row) => row.submissionId === "third-turn")).toBe(true);
+      if (mode === "assignment") {
+        expect(initial).toBe(true);
+        await vi.advanceTimersByTimeAsync(2000);
+      }
+      first = completeChild(client, "Second reply", "followup-turn");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.deliver).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ result: "Second reply" }),
+      );
+      blocked.resolve();
+      if (mode === "twice") {
+        await vi.waitFor(() => expect(saving).toHaveLength(2));
+      }
+      if (mode === "during" || mode === "twice") {
+        await vi.advanceTimersByTimeAsync(5000);
+      }
+      await vi.waitFor(async () =>
+        expect(
+          (await f.assignments())?.find((row) => row.nativeTurnId === "third-turn")
+            ?.recordedCompletion?.result,
+        ).toBe("Third reply"),
+      );
+      expect(saving).toHaveLength(attempts);
+      expect(new Set(saving)).toEqual(new Set(["Third reply"]));
+      expect(f.deliver).toHaveBeenCalledTimes(1);
+    } finally {
+      blocked.resolve();
+      release.resolve();
+      await first;
+    }
+    await vi.waitFor(() =>
+      expect(f.deliver.mock.calls.map(([event]) => [event.childSessionKey, event.result])).toEqual([
+        ["codex-thread:child-thread:turn:followup-turn", "Second reply"],
+        ["codex-thread:child-thread:turn:third-turn", "Third reply"],
+      ]),
+    );
+    await vi.waitFor(async () => {
+      expect(await f.assignments()).toEqual([]);
+      expect(storedReceipts(f)).toEqual([]);
+    });
+  });
+  it("recovers a missing assignment only from the exact live submission", async () => {
+    const f = await fixture({ sqlite: true });
+    const { second, recorded, submission, save } = submittedReply(f);
+    const assignment = { ...recorded, submission };
+    const complete = {
+      kind: "record-native-subagent-assignment",
+      owner: second.owner,
+      mode: "complete",
+      assignment,
+    } as const;
+    const recovery = { ...complete, recoverAdmission: true } as const;
+    const write = (mutation: Parameters<Inventory["store"]["mutate"]>[1]) =>
+      f.store.mutate(f.identity, mutation, () => {});
+    expect(await write(recovery)).toBe(false);
+    expect(await save()).toBe(true);
+    expect(await write(complete)).toBe(false);
+    expect(
+      await write({
+        ...recovery,
+        assignment: { ...assignment, submission: { ...submission, predecessorRunId: "other" } },
+      }),
+    ).toBe(false);
+    expect(await f.assignments()).toEqual([]);
+    expect(await write(recovery)).toBe(true);
+    expect(await f.assignments()).toEqual([assignment]);
+    expect(
+      await write({
+        ...recovery,
+        assignment: {
+          ...assignment,
+          recordedCompletion: { ...recorded.recordedCompletion, result: "Conflicting result" },
+        },
+      }),
+    ).toBe(false);
+    expect(
+      await write({ kind: "consume-native-subagent-assignment", owner: second.owner, assignment }),
+    ).toBe(true);
+    expect(storedReceipts(f)).toEqual([]);
+    expect(await write(recovery)).toBe(false);
+    expect(await f.assignments()).toEqual([]);
+  });
   it.each(["active", "notLoaded"] as const)(
     "keeps status handling available after an empty queued completion (%s)",
     async (type) => {
@@ -3776,6 +3914,7 @@ describe("native pending assignment inventory through registered monitor admissi
 
   it("saves a queued reply before client disposal during a blocked predecessor read", async () => {
     const { f, client, parent, stopped } = await queueBehindInterruptedTurn();
+    await client.startTurn("third-turn");
     const resumed = prependHistory(finalHistory("continued", "Resumed"), stopped);
     const third = prependHistory(finalHistory("third-turn", "Third reply"), resumed);
     const waiting = holdHistory(client, { first: third });
@@ -3799,12 +3938,18 @@ describe("native pending assignment inventory through registered monitor admissi
       return commit();
     });
     try {
-      await vi.advanceTimersByTimeAsync(2000);
-    } finally {
-      client.close();
-      release.resolve();
-    }
-    try {
+      try {
+        await vi.advanceTimersByTimeAsync(2000);
+        await vi.waitFor(() => expect(saving).toHaveBeenCalledOnce());
+        expect(blocked).toHaveBeenCalledOnce();
+        const seen = workerRoster(f, client);
+        await completeChild(client, "Late duplicate", "third-turn");
+        expect(seen).toEqual([["child-thread", "completed"]]);
+        expect(workerRoster(f, client)).toEqual(seen);
+      } finally {
+        client.close();
+        release.resolve();
+      }
       expect(blocked).toHaveBeenCalledOnce();
       await vi.waitFor(() => expect(committed).toHaveBeenCalledExactlyOnceWith(true));
       expect(saving).toHaveBeenCalledExactlyOnceWith("Third reply");

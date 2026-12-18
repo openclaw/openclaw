@@ -62,6 +62,7 @@ type SubmissionCustody = {
   phase: "captured" | "detached" | "promoting" | "settled";
   attempt: number;
   timer?: ReturnType<typeof setTimeout>;
+  retryCompletionWrite?: () => void;
   deferred?: {
     start?: CodexServerNotification;
     completion?: CodexServerNotification;
@@ -785,15 +786,39 @@ export class CodexNativeSubagentSubmissionOwner {
       params.turn.id === submission.submissionId &&
       this.isCurrent(known.parent)
     ) {
+      pending.state = readNativeTurnEnd(params.turn);
+      const observation = known.observedTurns.get(pending.turnId);
+      if (observation) {
+        observation.state = pending.state;
+      }
       const observed = readTurnCompletion(params.turn, submission.childThreadId, "notification");
       const completion = observed && resolveNativeModelCompletion(pending, observed);
       if (completion && !isNoFinalCompletion(completion)) {
-        void this.dependencies.recordPendingAssignment(
-          known.parent,
-          submission,
-          this.nativeParentThreadId(known.parent, submission.childThreadId),
-          { completion, custody: pending.completionCustody },
-        );
+        const state = known.parent;
+        const custody = this.queuedCustody(state, submission);
+        const parentThreadId = this.nativeParentThreadId(state, submission.childThreadId);
+        const save = (hold = custody?.completionCustody) => {
+          const write = this.dependencies.recordPendingAssignment(
+            state,
+            submission,
+            parentThreadId,
+            { completion, custody: hold },
+          );
+          if (!write || !custody) {
+            return;
+          }
+          custody.retryCompletionWrite = undefined;
+          void write.catch(() => {
+            if (custody.phase === "settled" || !this.isCurrent(state)) {
+              return;
+            }
+            custody.retryCompletionWrite = save;
+            if (custody.phase === "promoting") {
+              this.scheduleRetry(state, custody);
+            }
+          });
+        };
+        save(pending.completionCustody);
       }
     }
   }
@@ -905,6 +930,8 @@ export class CodexNativeSubagentSubmissionOwner {
     custody.completionCustody?.settleExecution();
     custody.resumeExecution = undefined;
     clearTimeout(custody.timer);
+    custody.timer = undefined;
+    custody.retryCompletionWrite?.();
     custody.release();
   }
 
@@ -1064,13 +1091,7 @@ export class CodexNativeSubagentSubmissionOwner {
       return;
     }
     try {
-      const known = this.dependencies.knownChildren.get(custody.receipt.childThreadId);
-      const pending = known?.pendingTurns.find(
-        (turn) => turn.admittedSubmission === custody.receipt,
-      );
-      if (known?.parent === state && pending?.completion) {
-        this.persistQueuedCompletion(known, pending);
-      }
+      custody.retryCompletionWrite?.();
       const observed = await this.readSubmissionTurn(state, custody);
       if (observed) {
         const { childThreadId, submissionId } = custody.receipt;
@@ -1101,13 +1122,24 @@ export class CodexNativeSubagentSubmissionOwner {
   }
 
   private scheduleRetry(state: ParentState, custody: SubmissionCustody): void {
-    if (custody.timer || !this.isObserving(state, custody)) {
+    if (
+      custody.timer ||
+      (custody.phase === "promoting"
+        ? !custody.retryCompletionWrite
+        : !this.isObserving(state, custody))
+    ) {
       return;
     }
     custody.timer = setTimeout(
       () => {
         custody.timer = undefined;
-        void this.reconcile(state, custody);
+        if (custody.phase === "promoting") {
+          if (this.isCurrent(state)) {
+            custody.retryCompletionWrite?.();
+          }
+        } else {
+          void this.reconcile(state, custody);
+        }
       },
       delayForAttempt(DEFAULT_RECOVERY_POLL_DELAYS_MS, custody.attempt++),
     );
