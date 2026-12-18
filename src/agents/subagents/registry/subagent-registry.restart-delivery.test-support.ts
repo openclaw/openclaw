@@ -367,7 +367,10 @@ export function registerRequesterRestartDeliveryTests<Response>({
       );
       releaseAgentRunContext(child.runId, claim);
       await flushOwnedWork();
-      expect(loadSubagentRegistryFromSqlite().get(child.runId)?.execution.outcome).toMatchObject({
+      const outcomeBeforeRestart = structuredClone(
+        loadSubagentRegistryFromSqlite().get(child.runId)?.execution.outcome,
+      );
+      expect(outcomeBeforeRestart).toMatchObject({
         status: "error",
         error: "Gateway stopped",
       });
@@ -494,7 +497,7 @@ export function registerRequesterRestartDeliveryTests<Response>({
         ]) {
           expect(pending?.requesterSettleWake).toBeDefined();
           expect(pending?.requesterOperatorSource).toEqual(requesterOperatorSource);
-          expect(pending?.execution.outcome).toEqual({ status: "error", error: "Gateway stopped" });
+          expect(pending?.execution.outcome).toEqual(outcomeBeforeRestart);
           expect(pending?.delivery?.status).not.toBe("delivered");
         }
         expect(dispatchCount).toBe(0);
