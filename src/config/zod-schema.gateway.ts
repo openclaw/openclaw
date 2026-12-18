@@ -485,7 +485,7 @@ const GatewayConfigObjectSchema = z
         allowSkills: z.boolean().optional(),
         notifications: z
           .strictObject({
-            agentId: z.string().trim().min(1).optional(),
+            sessionKey: z.string().trim().min(1).optional(),
           })
           .optional(),
         commands: z

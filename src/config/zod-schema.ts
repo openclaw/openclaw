@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { listAgentEntries } from "../agents/agent-roster.js";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { DEFAULT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
+import {
+  buildAgentMainSessionKey,
+  DEFAULT_AGENT_ID,
+  normalizeAgentId,
+  parseAgentSessionKey,
+} from "../routing/session-key.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 import { OpenClawSchemaShape } from "./zod-schema.root-shape.js";
 
@@ -20,10 +25,6 @@ export const OpenClawSchema = z.strictObject(OpenClawSchemaShape).superRefine((c
       agentId: cfg.agents?.defaults?.systemAgent?.agentId,
     },
     { path: ["talk", "agentId"], agentId: cfg.talk?.agentId },
-    {
-      path: ["gateway", "nodes", "notifications", "agentId"],
-      agentId: cfg.gateway?.nodes?.notifications?.agentId,
-    },
   ] as const;
   for (const target of explicitTargets) {
     if (
@@ -38,18 +39,36 @@ export const OpenClawSchema = z.strictObject(OpenClawSchemaShape).superRefine((c
     }
   }
 
-  const notificationAgentId = cfg.gateway?.nodes?.notifications?.agentId;
-  if (
-    cfg.session?.scope === "global" &&
-    typeof notificationAgentId === "string" &&
-    normalizeAgentId(notificationAgentId) !== tryResolveAmbientOwnerAgentId(config)
-  ) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["gateway", "nodes", "notifications", "agentId"],
-      message:
-        'With session.scope "global" every notification goes to the one global session, owned by the system agent. Set the system agent as the notification agent, or unset it.',
-    });
+  const notificationSessionKey = cfg.gateway?.nodes?.notifications?.sessionKey;
+  if (typeof notificationSessionKey === "string") {
+    const issuePath = ["gateway", "nodes", "notifications", "sessionKey"];
+    const parsed = parseAgentSessionKey(notificationSessionKey);
+    if (!parsed) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: issuePath,
+        message: `"${notificationSessionKey}" is not an agent session key (agent:<id>:<session>).`,
+      });
+    } else if (!effectiveAgentIds.has(normalizeAgentId(parsed.agentId))) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: issuePath,
+        message: `Unknown agent id "${parsed.agentId}" (not in agents.entries).`,
+      });
+    } else if (cfg.session?.scope === "global") {
+      const owner = tryResolveAmbientOwnerAgentId(config);
+      const globalTarget = owner
+        ? buildAgentMainSessionKey({ agentId: owner, mainKey: cfg.session?.mainKey })
+        : undefined;
+      if (`agent:${normalizeAgentId(parsed.agentId)}:${parsed.rest}` !== globalTarget) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: issuePath,
+          message:
+            'With session.scope "global" every notification goes to the one global session, owned by the system agent. Set the system agent\'s main session key, or unset it.',
+        });
+      }
+    }
   }
 
   if (agents.length > 0) {

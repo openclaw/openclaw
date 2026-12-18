@@ -184,31 +184,36 @@ describe("explicit ambient agent targets", () => {
     }
   });
 
-  it("rejects an unknown notification agent", () => {
+  it.each([
+    { name: "an unknown agent", sessionKey: "agent:missing:notifications" },
+    { name: "a blank value", sessionKey: " " },
+    { name: "a key that names no agent", sessionKey: "notifications" },
+  ])("rejects a notification session key with $name", ({ sessionKey }) => {
     const result = OpenClawSchema.safeParse({
       agents: { entries: { main: {} } },
-      gateway: { nodes: { notifications: { agentId: "missing" } } },
+      gateway: { nodes: { notifications: { sessionKey } } },
     });
     expect(result.success).toBe(false);
     if (!result.success) {
-      expect(result.error.issues[0]?.path).toEqual([
+      expect(result.error.issues[0]?.path.slice(0, 4)).toEqual([
         "gateway",
         "nodes",
         "notifications",
-        "agentId",
+        "sessionKey",
       ]);
     }
   });
 
-  it("rejects a blank notification agent", () => {
-    const result = OpenClawSchema.safeParse({
-      agents: { entries: { main: {} } },
-      gateway: { nodes: { notifications: { agentId: " " } } },
-    });
-    expect(result.success).toBe(false);
+  it("accepts a notification session key of a configured agent", () => {
+    expect(
+      OpenClawSchema.safeParse({
+        agents: { entries: { ops: {} } },
+        gateway: { nodes: { notifications: { sessionKey: "agent:ops:notifications" } } },
+      }).success,
+    ).toBe(true);
   });
 
-  it("refuses a notification agent that is not the owner of the global session", () => {
+  it("allows only the owner's main session as the notification target under the global scope", () => {
     const base = {
       agents: {
         ownership: "explicit" as const,
@@ -217,23 +222,17 @@ describe("explicit ambient agent targets", () => {
       },
       session: { scope: "global" as const },
     };
-    const refused = OpenClawSchema.safeParse({
-      ...base,
-      gateway: { nodes: { notifications: { agentId: "main" } } },
-    });
-    expect(refused.success).toBe(false);
-    if (!refused.success) {
-      expect(refused.error.issues[0]?.path).toEqual([
-        "gateway",
-        "nodes",
-        "notifications",
-        "agentId",
-      ]);
+    for (const sessionKey of ["agent:main:main", "agent:ops:notifications"]) {
+      const refused = OpenClawSchema.safeParse({
+        ...base,
+        gateway: { nodes: { notifications: { sessionKey } } },
+      });
+      expect(refused.success).toBe(false);
     }
     expect(
       OpenClawSchema.safeParse({
         ...base,
-        gateway: { nodes: { notifications: { agentId: "ops" } } },
+        gateway: { nodes: { notifications: { sessionKey: "agent:ops:main" } } },
       }).success,
     ).toBe(true);
   });

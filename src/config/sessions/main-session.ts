@@ -28,14 +28,11 @@ export function resolveMainSessionKey(cfg: OpenClawConfig): string {
   });
 }
 
-export function resolveSystemMainSessionTarget(
-  cfg: OpenClawConfig,
-  surfaceAgentId?: string,
-): {
+export function resolveSystemMainSessionTarget(cfg: OpenClawConfig): {
   agentId: string;
   sessionKey: string;
 } {
-  const agentId = resolveAmbientOwnerAgentId(cfg, surfaceAgentId);
+  const agentId = resolveAmbientOwnerAgentId(cfg);
   return {
     agentId,
     sessionKey: resolveCanonicalMainSessionKey({

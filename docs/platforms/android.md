@@ -697,7 +697,7 @@ App Actions availability depends on the device, Google Play Services version, an
 
 ## Notification forwarding
 
-Turn on notification forwarding in **Settings > Notifications** on your phone. Unless the phone has a saved destination for this Gateway, alerts go to the main conversation of the agent set in `gateway.nodes.notifications.agentId`, or of the system agent (`agents.defaults.systemAgent.agentId`) when that is unset. In a single-agent setup, that is your agent.
+Turn on notification forwarding in **Settings > Notifications** on your phone. Unless the phone has a saved destination for this Gateway, alerts go to the session set in `gateway.nodes.notifications.sessionKey`, or to the main conversation of the system agent (`agents.defaults.systemAgent.agentId`) when that is unset. In a single-agent setup, that is your agent.
 
 In either filter mode, a forwarded notification can start an agent turn. Its title and preview may contain private information or instructions written by someone else, even from an app you trust. The agent can act on that text using tools available in the conversation. See [Prompt injection](/gateway/security/prompt-injection) for ways to limit that risk.
 
@@ -709,7 +709,7 @@ In either filter mode, a forwarded notification can start an agent turn. Its tit
 | Max Events / Minute         | Per-device rate limit on forwarded notifications. Default 20.                                                                                                                                          |
 | Send Alerts To              | Optional. Choose the thread that receives forwarded notifications. **Use Main Thread** sends them to the Gateway's default notification thread again. Saved per Gateway.                               |
 
-With **Use Main Thread**, or from a client that sends no session key, notifications go to the main session of the agent named by `gateway.nodes.notifications.agentId` in Gateway config, or to the system agent's main session (`agents.defaults.systemAgent`) when that is unset. This lets a Gateway with a dedicated system agent send notifications to another agent without moving its system work.
+With **Use Main Thread**, or from a client that sends no session key, notifications go to the session named by `gateway.nodes.notifications.sessionKey` in Gateway config (for example `agent:main:notifications`), or to the system agent's main session (`agents.defaults.systemAgent`) when that is unset. This is the Gateway equivalent of **Send Alerts To**, set once for every phone that has not chosen a thread. It lets a Gateway with a dedicated system agent send notifications to another agent, or to a thread of their own, without moving its system work.
 
 <Note>
 Notification forwarding requires the Android Notification Listener permission. The app prompts for this during setup.

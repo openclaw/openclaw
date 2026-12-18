@@ -690,16 +690,9 @@ describe("notifications changed events", () => {
     );
   });
 
-  it("routes a notification without a session key to the configured notification agent", async () => {
-    const actual = await vi.importActual<typeof import("../config/sessions/main-session.js")>(
-      "../config/sessions/main-session.js",
-    );
-    runtimeMocks.resolveSystemMainSessionTarget.mockImplementationOnce(
-      actual.resolveSystemMainSessionTarget,
-    );
+  it("routes a notification without a session key to the configured notification session", async () => {
     const cfg: OpenClawConfig = {
-      agents: { ownership: "explicit", defaults: { systemAgent: { agentId: "ops" } } },
-      gateway: { nodes: { notifications: { agentId: "main" } } },
+      gateway: { nodes: { notifications: { sessionKey: "agent:main:notifications" } } },
     };
     runtimeMocks.getRuntimeConfig.mockReturnValueOnce(cfg);
 
@@ -707,7 +700,21 @@ describe("notifications changed events", () => {
 
     expect(handoff).toHaveBeenCalledWith(
       expect.any(String),
-      expect.objectContaining({ agentId: "main", sessionKey: "agent:main:main" }),
+      expect.objectContaining({ agentId: "main", sessionKey: "agent:main:notifications" }),
+    );
+  });
+
+  it("lets the device's session key win over the configured notification session", async () => {
+    const cfg: OpenClawConfig = {
+      gateway: { nodes: { notifications: { sessionKey: "agent:main:notifications" } } },
+    };
+    runtimeMocks.getRuntimeConfig.mockReturnValueOnce(cfg);
+
+    await nodeFixture().notify({ sessionKey: "agent:main:notice" });
+
+    expect(handoff).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ sessionKey: "agent:main:notice" }),
     );
   });
 

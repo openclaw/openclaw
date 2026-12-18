@@ -20,7 +20,11 @@ import { listRouteBindings } from "../config/bindings.js";
 import type { AgentConfig } from "../config/types.agents.js";
 import type { IdentityConfig } from "../config/types.base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
+import {
+  normalizeAgentId,
+  normalizeAgentIdStrict,
+  parseAgentSessionKey,
+} from "../routing/session-key.js";
 import {
   readAgentDatabaseAdmissionRefusal,
   type AgentDatabaseAdmissionRefusal,
@@ -269,13 +273,27 @@ export function pruneAgentConfig(
       }
     : undefined;
   const nextTalk = clearOwnerRef(cfg.talk, "talk.agentId");
-  const nextNotifications = clearOwnerRef(
-    cfg.gateway?.nodes?.notifications,
-    "gateway.nodes.notifications.agentId",
-  );
+  const notifications = cfg.gateway?.nodes?.notifications;
+  const notificationOwner = notifications?.sessionKey
+    ? parseAgentSessionKey(notifications.sessionKey)?.agentId
+    : undefined;
+  const clearNotificationSession =
+    notificationOwner !== undefined && normalizeAgentId(notificationOwner) === id;
+  if (clearNotificationSession) {
+    clearedOwnerRefs.push("gateway.nodes.notifications.sessionKey");
+  }
   const nextGateway =
-    cfg.gateway?.nodes?.notifications && nextNotifications !== cfg.gateway.nodes.notifications
-      ? { ...cfg.gateway, nodes: { ...cfg.gateway.nodes, notifications: nextNotifications } }
+    clearNotificationSession && notifications
+      ? (() => {
+          const { sessionKey: _sessionKey, ...rest } = notifications;
+          return {
+            ...cfg.gateway,
+            nodes: {
+              ...cfg.gateway?.nodes,
+              notifications: Object.keys(rest).length > 0 ? rest : undefined,
+            },
+          };
+        })()
       : cfg.gateway;
   const nextBroadcast = cfg.broadcast
     ? Object.fromEntries(

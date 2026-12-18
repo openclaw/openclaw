@@ -53,16 +53,15 @@ export async function handleNodeNotificationEvent(
   if (!key) {
     return undefined;
   }
-  const requestedSessionKey = normalizeOptionalString(obj.sessionKey);
   const config = captureNodeEventConfig();
+  const requestedSessionKey =
+    normalizeOptionalString(obj.sessionKey) ??
+    normalizeOptionalString(config.cfg.gateway?.nodes?.notifications?.sessionKey);
   let target: { sessionKey: string; agentId?: string };
   try {
     target = requestedSessionKey
       ? { sessionKey: requestedSessionKey }
-      : resolveSystemMainSessionTarget(
-          config.cfg,
-          config.cfg.gateway?.nodes?.notifications?.agentId,
-        );
+      : resolveSystemMainSessionTarget(config.cfg);
   } catch (error) {
     ctx.logGateway.warn(
       `notification event not delivered node=${nodeId}: ${formatErrorMessage(error)}`,

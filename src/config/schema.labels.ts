@@ -326,7 +326,7 @@ export const FIELD_LABELS: Record<string, string> = {
   "gateway.nodes.pairing.autoApproveCidrs": "Gateway Node Pairing Auto-Approve CIDRs",
   "gateway.nodes.pairing.sshVerify": "Gateway Node Pairing SSH Verification",
   "gateway.nodes.notifications": "Gateway Node Notifications",
-  "gateway.nodes.notifications.agentId": "Gateway Node Notification Agent",
+  "gateway.nodes.notifications.sessionKey": "Gateway Node Notification Session",
   ...NODE_CAPABILITY_FIELD_LABELS,
   "gateway.nodes.commands.deny": "Gateway Node Denylist",
   ...NODE_HOST_FIELD_LABELS,
