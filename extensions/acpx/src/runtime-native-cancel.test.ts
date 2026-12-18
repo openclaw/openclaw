@@ -56,6 +56,7 @@ it.each([
   "pre-aborted",
   "cold start",
   "wrapped on Darwin",
+  "brokered on Darwin",
   "unavailable inspection",
   "settled during inspection",
   "teardown error",
@@ -72,7 +73,11 @@ it.each([
               throw new Error("ps unavailable");
             }
             return [
-              { pid: worker.pid, ppid: process.pid, command: "node codex-acp-wrapper.mjs" },
+              {
+                pid: worker.pid,
+                ppid: phase === "brokered on Darwin" ? process.pid + 1 : process.pid,
+                command: "node codex-acp-wrapper.mjs",
+              },
               { pid: 102, ppid: worker.pid, command: "adapter" },
               { pid: 103, ppid: 102, command: "tool" },
               { pid: 104, ppid: process.pid, command: "another session" },
@@ -150,7 +155,7 @@ it.each([
     const expected =
       phase === "settled during inspection"
         ? []
-        : phase === "wrapped on Darwin"
+        : phase === "wrapped on Darwin" || phase === "brokered on Darwin"
           ? [103, 102, worker.pid]
           : [worker.pid];
     const signal = phase === "unavailable inspection" ? "SIGTERM" : "SIGKILL";

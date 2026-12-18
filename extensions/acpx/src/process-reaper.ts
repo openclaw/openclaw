@@ -250,25 +250,32 @@ function uniquePids(processes: AcpxProcessInfo[]): number[] {
   );
 }
 
-async function childAcpxProcessTree(rootPid: number) {
+async function childAcpxProcessTree(rootPid: number, ownsRoot: () => boolean) {
   const processes = await listPlatformProcesses();
   if (!processes) {
     return undefined;
   }
-  return processes.some((entry) => entry.pid === rootPid && entry.ppid === process.pid)
+  return ownsRoot() && processes.some((entry) => entry.pid === rootPid)
     ? uniquePids(collectProcessTree(processes, rootPid).toReversed())
     : [];
 }
 
-export async function terminateChildAcpxProcessTree(rootPid: number): Promise<void> {
-  await terminatePids((await childAcpxProcessTree(rootPid)) ?? [], undefined);
+export async function terminateChildAcpxProcessTree(
+  rootPid: number,
+  ownsRoot: () => boolean,
+): Promise<void> {
+  const targets = await childAcpxProcessTree(rootPid, ownsRoot);
+  if (targets && ownsRoot()) {
+    await terminatePids(targets, undefined, (pid) => pid !== rootPid || ownsRoot());
+  }
 }
 
 export async function forceStopAcpxWorker(
   rootPid: number,
   isCurrent: () => boolean,
 ): Promise<void> {
-  const targets = process.platform === "darwin" ? await childAcpxProcessTree(rootPid) : [rootPid];
+  const targets =
+    process.platform === "darwin" ? await childAcpxProcessTree(rootPid, isCurrent) : [rootPid];
   if (isCurrent()) {
     for (const pid of targets ?? [rootPid]) {
       signalProcessTree(pid, targets ? "SIGKILL" : "SIGTERM", { detached: false });
@@ -279,6 +286,7 @@ export async function forceStopAcpxWorker(
 async function terminatePids(
   pids: number[],
   assertCurrent: (() => void) | undefined,
+  canEscalate?: (pid: number) => boolean,
 ): Promise<number[]> {
   const terminated: number[] = [];
 
@@ -295,7 +303,7 @@ async function terminatePids(
   await delay(750);
   for (const pid of terminated) {
     assertCurrent?.();
-    if (isPidAlive(pid)) {
+    if ((!canEscalate || canEscalate(pid)) && isPidAlive(pid)) {
       try {
         process.kill(pid, "SIGKILL");
       } catch {}

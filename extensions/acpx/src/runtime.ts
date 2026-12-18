@@ -18,6 +18,7 @@ import {
   type AcpRuntimeTurnResult,
 } from "acpx/runtime";
 import { logError } from "openclaw/plugin-sdk/logging-core";
+import { spawnRetainedProcess } from "openclaw/plugin-sdk/process-runtime";
 import { redactSensitiveText } from "openclaw/plugin-sdk/security-runtime";
 import {
   asOptionalRecord,
@@ -466,6 +467,7 @@ export class AcpxRuntime implements CompleteAcpRuntime {
         {
           ...options,
           ...overrides,
+          launchProcess: spawnRetainedProcess,
           sessionStore: this.sessionStore,
           agentRegistry: this.scopedAgentRegistry,
           sessionPermissions: (context) => {
@@ -696,7 +698,18 @@ export class AcpxRuntime implements CompleteAcpRuntime {
     ) {
       return;
     }
-    await terminateChildAcpxProcessTree(record.pid);
+    const worker = this.liveWorkers.get(record.pid);
+    if (
+      worker?.scope.kind !== "runtime-session" ||
+      worker.scope.sessionKey !== resolveAcpxSessionResource(handle) ||
+      worker.startedAt !== record.agentStartedAt
+    ) {
+      return;
+    }
+    await terminateChildAcpxProcessTree(
+      worker.pid,
+      () => this.liveWorkers.get(worker.pid) === worker,
+    );
   }
 
   private generationForHandle(handle: OpenClawRuntimeHandle): AcpxGeneration {

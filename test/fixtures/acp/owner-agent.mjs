@@ -223,6 +223,20 @@ agent()
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
     }
+    if (state.history.at(-1) === "terminal-parent") {
+      const { terminalId } = await client.request(methods.client.terminal.create, {
+        sessionId,
+        command: process.execPath,
+        args: ["-p", "process.ppid"],
+      });
+      await client.request(methods.client.terminal.waitForExit, { sessionId, terminalId });
+      const { output } = await client.request(methods.client.terminal.output, {
+        sessionId,
+        terminalId,
+      });
+      await client.request(methods.client.terminal.release, { sessionId, terminalId });
+      state.parents = [process.ppid, Number(output.trim())];
+    }
     if (backendFailures > 0) {
       backendFailures -= 1;
       for (const text of [

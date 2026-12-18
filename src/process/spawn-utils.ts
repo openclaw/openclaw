@@ -13,6 +13,7 @@ import { readLinuxProcessStat } from "../shared/pid-alive.js";
 import { getAgentExecCgroup, type ProcessExecutionIntent } from "./linux-exec-cgroup.js";
 import type { OomSpawnOptions } from "./linux-oom-score-spawn.js";
 import { prepareOomScoreAdjustedSpawn } from "./linux-oom-score.js";
+import { runWithSpawnBrokerAdmission } from "./spawn-broker/admission.js";
 import { getSpawnBroker } from "./spawn-broker/context.js";
 import { brokerSpawnOptions, supportsSpawnBrokerCommandTransport } from "./spawn-broker/pipe.js";
 import { recordChildProcessSpawn } from "./spawn-diagnostics.js";
@@ -141,6 +142,14 @@ export function spawnProcess(
     brokerable ? "broker" : broker ? "native.stdio" : "native.no-broker",
   );
   return child;
+}
+
+export function spawnRetainedProcess(
+  command: string,
+  args: string[],
+  options: OomSpawnOptions,
+): ChildProcess {
+  return runWithSpawnBrokerAdmission("mcp", () => spawnProcess(command, args, options));
 }
 
 export function spawnPlacedAgentShell(
