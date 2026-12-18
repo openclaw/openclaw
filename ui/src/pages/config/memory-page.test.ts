@@ -164,7 +164,10 @@ it("waits for deferred application, then restores Memory Core at the saved revis
       },
     ],
   });
-  onTestFinished(() => element.remove());
+  onTestFinished(() => {
+    element.remove();
+    vi.useRealTimers();
+  });
   mountMemoryPage(element);
   await waitText(element, "Switch to Knowledge");
   const button = () => element.querySelector<HTMLButtonElement>(".settings-row button")!;
@@ -199,6 +202,7 @@ it("waits for deferred application, then restores Memory Core at the saved revis
     },
     "hash-2",
   );
+  vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
   button().click();
   await waitForSolid(() => expect(intent?.hash).toBe("deferred"));
   await waitText(element, "Switching to Knowledge");
@@ -213,6 +217,7 @@ it("waits for deferred application, then restores Memory Core at the saved revis
     appliedConfigHash: "revision:deferred",
   };
   publishPluginGeneration(2);
+  await vi.advanceTimersByTimeAsync(30_000);
   await waitText(element, "Memory Core is back on. Birch can’t read its notes.");
   await waitText(element, "Couldn’t switch to Knowledge");
   expect(button().textContent?.trim()).toBe("Try again");
@@ -237,6 +242,8 @@ it("waits for deferred application, then restores Memory Core at the saved revis
 
 it.each([
   "complete",
+  "complete-with-pending-search",
+  "new-switch-on-return",
   "config-changed",
   "config-failed",
   "session-reset",
@@ -244,6 +251,11 @@ it.each([
 ] as const)(
   "settles recovered switches on a new Memory page without overwriting newer settings (%s)",
   async (outcome) => {
+    const completes =
+      outcome === "complete" ||
+      outcome === "complete-with-pending-search" ||
+      outcome === "new-switch-on-return";
+    let started = outcome !== "new-switch-on-return";
     const pending = {
       id: "switch-resume",
       agentId: "ember",
@@ -258,8 +270,9 @@ it.each([
     const calls: string[] = [];
     const finish = deferred<void>();
     const finishReply = deferred<void>();
+    const searchReply = deferred<unknown>();
     let completed = false;
-    const run = vi.fn(() =>
+    const run = vi.fn((_context: { signal: AbortSignal }) =>
       outcome === "session-reset"
         ? Promise.reject(
             new GatewayRequestError({
@@ -274,9 +287,13 @@ it.each([
       routeData: memoryTabRoute("overview"),
       agents: [{ id: "ember" }],
       selectedAgentId: "ember",
+      methods: outcome === "complete-with-pending-search" ? ["memory.search"] : undefined,
       catalog: [engine("memory-core", false), { ...engine("knowledge", true), origin: "bundled" }],
       settingsRequest: async (method, params) => {
         calls.push(method);
+        if (method === "memory.search") {
+          return searchReply.promise;
+        }
         if (method === "doctor.memory.status") {
           return {
             agentId: "ember",
@@ -293,7 +310,10 @@ it.each([
         if (method === "memory.knowledgeImport.state") {
           const p = params as { operation: string; reason?: string };
           operations.push(p.operation);
-          if (p.operation === "finish" && outcome === "complete") {
+          if (p.operation === "read" && !started) {
+            return { intent: null };
+          }
+          if (p.operation === "finish" && completes) {
             await finishReply.promise;
             completed = true;
           }
@@ -350,16 +370,28 @@ it.each([
               },
             ],
     });
-    if (outcome === "complete") {
+    if (completes) {
       Object.assign(page.context.plugins, {
-        async loadSettingsView(_placement: unknown, signal: AbortSignal) {
-          return { signal, view: memorySettingsViews[0]!, dispose() {} };
+        async loadSettingsView(placement: { panel: string }, viewSignal: AbortSignal) {
+          return {
+            signal: viewSignal,
+            view: memorySettingsViews.find((view) => view.placement.panel === placement.panel)!,
+            dispose() {},
+          };
         },
       });
     }
     onTestFinished(() => page.element.remove());
     mountMemoryPage(page.element);
-    if (outcome === "complete") {
+    if (outcome === "new-switch-on-return") {
+      await waitText(page.element, "This agent's store is created on first authorized use.");
+      expect(run).not.toHaveBeenCalled();
+      started = true;
+      const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+      onTestFinished(() => visibility.mockRestore());
+      document.dispatchEvent(new Event("visibilitychange"));
+    }
+    if (outcome === "complete" || outcome === "new-switch-on-return") {
       await waitForSolid(() =>
         expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" })),
       );
@@ -376,6 +408,44 @@ it.each([
       expect(page.element.textContent).not.toContain(
         "This agent's store is created on first authorized use.",
       );
+    } else if (outcome === "complete-with-pending-search") {
+      await waitForSolid(() => expect(run).toHaveBeenCalledOnce());
+      page.element.routeData = memoryTabRoute("memories");
+      await waitForSolid(() =>
+        expect(page.element.querySelector("#memory-search-input")).not.toBeNull(),
+      );
+      const input = page.element.querySelector<HTMLInputElement>("#memory-search-input")!;
+      input.value = "reviews";
+      input.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      flush();
+      input.form!.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true }));
+      await waitForSolid(() =>
+        expect(page.request).toHaveBeenCalledWith("memory.search", {
+          agentId: "ember",
+          query: "reviews",
+        }),
+      );
+      finish.resolve();
+      await waitForSolid(() => expect(operations).toContain("finish"));
+      finishReply.resolve();
+      await waitForSolid(() => expect(run.mock.calls[0]![0].signal.aborted).toBe(true));
+      searchReply.resolve({
+        agentId: "ember",
+        provider: "knowledge",
+        searchMode: "fts-only",
+        results: [
+          {
+            path: "memory/preferences.md",
+            startLine: 1,
+            endLine: 1,
+            score: 1,
+            source: "memory",
+            snippet: "Juniper prefers concise reviews.",
+          },
+        ],
+      });
+      await waitText(page.element, "Juniper prefers concise reviews.");
+      expect(page.element.textContent).not.toContain("Couldn’t search memories.");
     } else if (outcome === "config-changed") {
       await waitText(page.element, "newer settings were left unchanged");
       expect(run).not.toHaveBeenCalled();
@@ -394,11 +464,14 @@ it.each([
   },
 );
 
-async function pendingMemorySwitch(error: Error) {
-  const firstApply = deferred<Error>();
+async function pendingMemorySwitch(
+  error: Error | null,
+  interruptedOperation: "apply" | "read" = "apply",
+) {
+  const firstAttempt = deferred<Error | null>();
   const intent = { id: "switch-rate-limit", agentId: "ember", baseHash: "before", restore: null };
   const operations: string[] = [];
-  let attempts = 0;
+  let interrupted = false;
   let applied = false;
   let finished = false;
   const run = vi.fn(async () => {});
@@ -416,9 +489,16 @@ async function pendingMemorySwitch(error: Error) {
       operations.push(p.operation);
       if (p.operation === "apply") {
         expect(p.id).toBe("switch-rate-limit");
-        if (++attempts === 1) {
-          throw await firstApply.promise;
+      }
+      if (p.operation === interruptedOperation && !interrupted) {
+        interrupted = true;
+        const failure = await firstAttempt.promise;
+        if (failure) {
+          throw failure;
         }
+        return { intent };
+      }
+      if (p.operation === "apply") {
         applied = true;
         page.context.runtimeConfig.state.configSnapshot = {
           ...configSnapshot({ plugins: { slots: { memory: "knowledge" } } }, "switched"),
@@ -452,12 +532,21 @@ async function pendingMemorySwitch(error: Error) {
     vi.useRealTimers();
   });
   mountMemoryPage(page.element);
-  await waitForSolid(() => expect(operations).toEqual(["read", "apply"]));
+  await waitForSolid(() =>
+    expect(operations).toEqual(interruptedOperation === "read" ? ["read"] : ["read", "apply"]),
+  );
   vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
-  firstApply.resolve(error);
+  firstAttempt.resolve(error);
   await vi.advanceTimersByTimeAsync(0);
   flush();
-  return { ...page, operations, run };
+  return {
+    ...page,
+    operations,
+    run,
+    finishElsewhere() {
+      finished = true;
+    },
+  };
 }
 
 it.each([{ ErrorType: GatewayRequestError, retryAfterMs: 45_000, delayMs: 45_000 }])(
@@ -490,37 +579,54 @@ it.each([{ ErrorType: GatewayRequestError, retryAfterMs: 45_000, delayMs: 45_000
   },
 );
 
+it.each(["acknowledged pending apply", "state read failure"] as const)(
+  "reconciles an idle memory switch after %s",
+  async (outcome) => {
+    const readFailed = outcome === "state read failure";
+    const page = await pendingMemorySwitch(
+      readFailed
+        ? new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message: "State temporarily unavailable",
+          })
+        : null,
+      readFailed ? "read" : "apply",
+    );
+    await vi.advanceTimersByTimeAsync(30_000);
+    flush();
+    expect(page.run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" }));
+    expect(page.element.textContent).not.toContain("Switching to Knowledge");
+    expect(page.request.mock.calls.map(([method]) => method)).not.toContain("config.patch");
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(page.operations).toEqual(
+      readFailed
+        ? ["read", "read", "apply", "finish"]
+        : ["read", "apply", "read", "apply", "finish"],
+    );
+    expect(page.run).toHaveBeenCalledOnce();
+  },
+);
+
 it.each([
+  { name: "lost transport reply", error: new Error("Completion lost") },
   {
-    name: "unknown outcome",
-    error: Object.assign(new Error("Connection lost"), { retryable: true, retryAfterMs: 1 }),
+    name: "unavailable reply without retry metadata",
+    error: new GatewayRequestError({ code: "UNAVAILABLE", message: "Completion unavailable" }),
   },
-  {
-    name: "nonretryable error",
-    error: new GatewayRequestError({
-      code: "UNAVAILABLE",
-      message: "Stopped",
-      retryable: false,
-      retryAfterMs: 1,
-    }),
-  },
-  {
-    name: "missing hint",
-    error: new GatewayRequestError({
-      code: "UNAVAILABLE",
-      message: "Unavailable",
-      retryable: true,
-    }),
-  },
-  {
-    name: "nonfinite hint",
-    error: new GatewayRequestError({
-      code: "UNAVAILABLE",
-      message: "Unavailable",
-      retryable: true,
-      retryAfterMs: Infinity,
-    }),
-  },
+])("reconciles $name without restarting a finished or cancelled switch", async ({ error }) => {
+  const page = await pendingMemorySwitch(error);
+  page.finishElsewhere();
+  await vi.advanceTimersByTimeAsync(30_000);
+  flush();
+  expect(page.element.textContent).not.toContain("Switching to Knowledge");
+  expect(page.run).not.toHaveBeenCalled();
+  expect(page.request.mock.calls.map(([method]) => method)).not.toContain("config.patch");
+  await vi.advanceTimersByTimeAsync(300_000);
+  expect(page.operations).toEqual(["read", "apply", "read"]);
+  expect(page.run).not.toHaveBeenCalled();
+});
+
+it.each([
   {
     name: "definitive rejection",
     error: new GatewayRequestError({
@@ -530,16 +636,14 @@ it.each([
       retryAfterMs: 1,
     }),
   },
-])("does not schedule a memory switch replay for $name", async ({ name, error }) => {
+])("ends a memory switch attempt after $name without replaying it", async ({ error }) => {
   const page = await pendingMemorySwitch(error);
   await vi.advanceTimersByTimeAsync(300_000);
   flush();
   expect(page.operations).toEqual(["read", "apply"]);
   expect(page.run).not.toHaveBeenCalled();
   expect(page.request.mock.calls.map(([method]) => method)).not.toContain("config.patch");
-  expect(page.element.textContent?.includes("Switching to Knowledge")).toBe(
-    name !== "definitive rejection",
-  );
+  expect(page.element.textContent).not.toContain("Switching to Knowledge");
 });
 
 it.each(["disconnect", "replacement", "access loss", "unmount"] as const)(

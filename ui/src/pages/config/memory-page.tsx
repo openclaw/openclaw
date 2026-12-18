@@ -523,11 +523,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     active = true;
     const unsubscribe = [
       application.gateway.subscribe(() => syncGateway(application.gateway.snapshot)),
-      application.gateway.subscribeEvents((event) => {
-        if (pageConnection && event.event === "sessions.changed") {
-          void resumeMemorySwitch(pageConnection);
-        }
-      }),
       listen(document, "visibilitychange", () => {
         if (pageConnection && document.visibilityState === "visible") {
           void resumeMemorySwitch(pageConnection);
@@ -604,6 +599,25 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     );
   }
 
+  function scheduleMemorySwitchRetry(connection: CatalogConnection, error?: unknown) {
+    if (!active || pageConnection !== connection) {
+      return false;
+    }
+    if (
+      !application.runtimeConfig.canPatch ||
+      !canDispatchPluginMutation(connection) ||
+      isDefinitiveConfigMutationRejection(error)
+    ) {
+      switchRetry.reset();
+      return false;
+    }
+    switchRetry.schedule(
+      () => void resumeMemorySwitch(connection),
+      error instanceof GatewayProtocolRequestError ? error.retryAfterMs : undefined,
+    );
+    return true;
+  }
+
   async function resumeMemorySwitch(connection: CatalogConnection) {
     if (!active || pageConnection !== connection) {
       return;
@@ -629,14 +643,22 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         { operation: "read" },
       );
       if (pageConnection === connection && canDispatchPluginMutation(connection)) {
-        if (intent) {
+        if (intent && !intent.finished) {
           await switchToKnowledge(intent);
         } else if (!upgrade) {
           switchRetry.reset();
           setSwitching(false);
         }
       }
-    } catch {
+    } catch (error) {
+      if (
+        !scheduleMemorySwitchRetry(connection, error) &&
+        pageConnection === connection &&
+        !upgrade
+      ) {
+        setSwitching(false);
+      }
+    } finally {
       if (switchRead === connection) {
         switchRead = undefined;
       }
@@ -746,8 +768,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             resolveMemoryEngineSelection(resolveEditableSnapshotConfig(snapshot) ?? {}),
           ) !== "knowledge")
       ) {
-        pending = true;
-        switchRead = undefined;
+        pending = scheduleMemorySwitchRetry(connection);
         return;
       }
       if (!reason) {
@@ -790,7 +811,12 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       }
       if (!reason) {
         await state({ operation: "finish", id: intent.id });
-        if (current() && active && pageConnection === connection) {
+        if (
+          current() &&
+          active &&
+          pageConnection === connection &&
+          activeTab(props.admittedRoute.read()) === "overview"
+        ) {
           retireSettingsReads();
         }
         if (!resume && sameAgent() && activeTab(props.admittedRoute.read()) === "overview") {
@@ -836,20 +862,8 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       if (!current()) {
         return;
       }
-      if (intent && !isDefinitiveConfigMutationRejection(error)) {
-        pending = true;
-        switchRead = undefined;
-        if (
-          error instanceof GatewayProtocolRequestError &&
-          error.retryable &&
-          typeof error.retryAfterMs === "number" &&
-          Number.isFinite(error.retryAfterMs) &&
-          active &&
-          canDispatchPluginMutation(connection)
-        ) {
-          switchRetry.schedule(() => void resumeMemorySwitch(connection), error.retryAfterMs);
-        }
-      } else {
+      pending = scheduleMemorySwitchRetry(connection, error);
+      if (!pending) {
         failure ??= t("memoryPage.upgrade.failed");
       }
     } finally {
