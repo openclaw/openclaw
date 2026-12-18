@@ -23,11 +23,13 @@ struct OpenClawIDV2Target: Sendable {
         let grant = try fields["grant"]!.fields(
             ["clawId", "generation", "accountId", "role", "rootPin", "bindingDigest", "recoveryKey"],
             optional: ["grantId", "scopeDigest"])
-        guard grant["role"] == .string("owner"), (grant["grantId"] == nil) == (grant["scopeDigest"] == nil) else {
+        guard let role = try OpenClawIDClientRecoveryContext.Role(rawValue: grant["role"]!.text()),
+              (grant["grantId"] == nil) == (grant["scopeDigest"] == nil),
+              role == .owner || grant["grantId"] != nil else {
             throw OpenClawIDNodeEnrollmentError.notAdmitted
         }
         let context = try OpenClawIDClientRecoveryContext(
-            role: .owner,
+            role: role,
             clawID: grant["clawId"]!.text(),
             generation: grant["generation"]!.text(),
             rootPin: grant["rootPin"]!.text(),
@@ -57,7 +59,10 @@ struct OpenClawIDV2Target: Sendable {
             previous: previous)
         self.relayURL = try OpenClawIDNodeEnrollmentLink.routingURL(fields["relayUrl"]!.text(), originOnly: true)
         self.recoveryKey = try grant["recoveryKey"]!.text()
-        _ = try OpenClawIDNodeIdentity.decodeBase64URL(self.recoveryKey, count: 2592)
+        if role == .owner || !self.recoveryKey.isEmpty {
+            guard role != .node else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+            _ = try OpenClawIDNodeIdentity.decodeBase64URL(self.recoveryKey, count: 2592)
+        }
         self.context = context
         self.hostname = hostname
         self.binding = binding

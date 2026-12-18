@@ -221,11 +221,12 @@ struct OnboardingOpenClawIDContent: View {
         case let .compareCode(claw, device, code, approvalURL):
             self.heading("Compare the code", subtitle: "On \(claw), open Access and find \(device).")
             Text(code).font(.system(size: 42, weight: .semibold, design: .monospaced)).textSelection(.enabled)
-            Text("Approve node access only if the six digits match. This code does not approve chat access.")
+            Text("Approve node access only if the codes match. This code does not approve chat access.")
                 .foregroundStyle(.secondary)
             self.row("Waiting for node approval", detail: "Account and chat setup remain separate.", icon: "hourglass")
             self.browserApproval(approvalURL)
             Button("Check approval") { self.action(.checkApproval) }
+            Button("Cancel request") { self.action(.cancelNode) }
         case let .chatAccess(claw, approvalURL):
             self.heading(
                 "Approve your chat access",
@@ -390,8 +391,12 @@ struct OnboardingOpenClawIDContent: View {
                 icon: "bubble.left.and.bubble.right")
             Button("Ask to join") { self.action(.requestJoin) }.buttonStyle(.borderedProminent)
             Button("Back") { self.action(.back) }.buttonStyle(.link)
-        case let .memberPending(claw, device):
+        case let .memberPending(claw, device, code):
             self.heading("Waiting for approval", subtitle: "An owner of \(claw) needs to approve \(device).")
+            if let code {
+                Text(verbatim: code).font(.system(size: 42, weight: .semibold, design: .monospaced))
+                self.note("Compare the code with the owner before they approve this Mac.")
+            }
             HStack(spacing: 10) {
                 ProgressView().controlSize(.small)
                 Text("Waiting for an owner…").foregroundStyle(.secondary)

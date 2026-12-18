@@ -8,6 +8,21 @@ private typealias ChannelIdentity = OpenClawIDNodeIdentity
 
 struct OpenClawIDV2ChannelTests {
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test(arguments: [OpenClawIDClientRecoveryContext.Role.member, .node])
+    func `member and node channels bind their grant and signing domain`(
+        role: OpenClawIDClientRecoveryContext.Role) async throws
+    {
+        let fixture = try ChannelFixture(role: role)
+        let peer = ChannelPeer(fixture, .accept)
+        let tunnel = OpenClawIDNodeTunnel(
+            endpoint: ChannelEndpoint([peer]), channel: fixture.channel, relayURL: fixture.relay)
+        try await tunnel.authenticate()
+        #expect(tunnel.isConnected)
+        #expect(await peer.finished)
+        await tunnel.shutdown()
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test func `an established tunnel refreshes the signed channel on probe and redial`() async throws {
         let original = try ChannelFixture()
         let moved = try ChannelFixture(serverByte: "ef")
@@ -127,7 +142,7 @@ private struct ChannelFixture: Sendable {
     let channel: OpenClawIDV2Channel
     let gateway: MLDSA87.PrivateKey
 
-    init(serverByte: String = "ab") throws {
+    init(serverByte: String = "ab", role: OpenClawIDClientRecoveryContext.Role = .owner) throws {
         let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .appendingPathComponent("../../../../../packages/openclaw-id-protocol/fixtures/v2/grant-publication.json")
         guard case let .object(vector) = try ChannelJSON.parse(Data(contentsOf: url.standardizedFileURL)),
@@ -138,11 +153,11 @@ private struct ChannelFixture: Sendable {
               case let .string(digest) = checkpoint["bindingDigest"]
         else { throw OpenClawIDNodeEnrollmentError.malformed }
         let context = OpenClawIDClientRecoveryContext(
-            role: .owner,
+            role: role,
             clawID: "test-claw",
             generation: "g1",
             rootPin: pin,
-            accountID: "test-owner")
+            accountID: role == .owner ? "test-owner" : (role == .member ? "test-member" : ""))
         let gateway = try MLDSA87.PrivateKey(seedRepresentation: Data(repeating: 1, count: 32), publicKey: nil)
         var route: [String: ChannelJSON] = [
             "v": .integer(2), "kind": .string("discovery-route"), "profile": .string("ML-DSA-87"),
@@ -164,7 +179,7 @@ private struct ChannelFixture: Sendable {
             device: OpenClawIDV2Device(edSeed: Data(repeating: 2, count: 32), mlSeed: Data(repeating: 3, count: 32)),
             context: context,
             route: verified,
-            grantID: "owner-1",
+            grantID: role.rawValue + "-1",
             scopeDigest: ChannelIdentity.base64URL(Data(repeating: 4, count: 32)),
             clientKey: "iroh:" + String(repeating: "cd", count: 32))
     }
@@ -298,11 +313,12 @@ private actor ChannelPeer: OpenClawIDNodeChannelConnection, OpenClawIDNodeStream
         let exporter = self.fault == .wrongExporter ? Data(repeating: 0, count: 32) : self.exporter
         self.body = ChannelJSON.object([
             "v": .integer(2), "alpn": .string("openclaw/tunnel/2"), "profile": .string("Ed25519+ML-DSA-87"),
-            "clawId": .string("test-claw"), "generation": .string("g1"), "role": .string("owner"),
+            "clawId": .string("test-claw"), "generation": .string("g1"),
+            "role": .string(self.fixture.channel.context.role.rawValue),
             "bindingDigest": .string(channel.route.bindingDigest), "routeDigest": .string(channel.route.routeDigest),
             "revision": .integer(0), "clientKey": .string(channel.clientKey),
             "serverKey": .string(channel.route.serverKey),
-            "grantId": .string("owner-1"), "scopeDigest": .string(channel.scopeDigest), "keys": channel.device.keys,
+            "grantId": .string(channel.grantID), "scopeDigest": .string(channel.scopeDigest), "keys": channel.device.keys,
             "connection": .string(ChannelIdentity.base64URL(exporter)),
             "clientChallenge": .string(ChannelIdentity.base64URL(hello)),
             "gatewayChallenge": .string(ChannelIdentity.base64URL(nonce)),
@@ -319,10 +335,13 @@ private actor ChannelPeer: OpenClawIDNodeChannelConnection, OpenClawIDNodeStream
         let keys = self.fixture.channel.device.keys
         let statement = ChannelJSON.object([
             "v": .integer(2), "profile": .string("Ed25519+ML-DSA-87"), "keys": keys,
-            "clawId": .string("test-claw"), "generation": .string("g1"), "role": .string("owner"),
+            "clawId": .string("test-claw"), "generation": .string("g1"),
+            "role": .string(self.fixture.channel.context.role.rawValue),
             "purpose": .string("channel"), "payload": .string(ChannelIdentity.base64URL(self.body)),
         ])
-        let message = Data("openclaw/browser-device/v2\0".utf8) + statement.encoded
+        let domain = self.fixture.channel.context.role == .node ? "openclaw/node-device/v2\0" :
+            "openclaw/browser-device/v2\0"
+        let message = Data(domain.utf8) + statement.encoded
         let fields = try keys.fields(["ed25519", "mlDsa87"])
         let ed = try Curve25519.Signing.PublicKey(rawRepresentation: ChannelIdentity.decodeBase64URL(
             fields["ed25519"]!.text(), count: 32))

@@ -57,7 +57,9 @@ struct OpenClawIDMemberJoinTests {
 
     @Test func `invite link and redemption match the TypeScript vectors`() throws {
         let vectors = try Vectors()
-        var link = try OpenClawIDInviteLink(vectors.text("invite", "link"))
+        let invitation = try vectors.text("invite", "link")
+        #expect(throws: OpenClawIDNodeEnrollmentError.invalidLink) { try OpenClawIDInviteLink(invitation + "&v=2") }
+        var link = try OpenClawIDInviteLink(invitation)
         #expect(try link.hostname == vectors.text("hostname"))
         #expect(try link.inviteID == vectors.text("invite", "invite_id"))
         #expect(try link.rootFingerprint == vectors.text("invite", "root_fp"))

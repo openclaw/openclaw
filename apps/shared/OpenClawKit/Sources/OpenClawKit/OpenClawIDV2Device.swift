@@ -39,12 +39,8 @@ struct OpenClawIDV2Device: Sendable {
         context: OpenClawIDClientRecoveryContext,
         enrollment: Enrollment) throws -> OpenClawIDCanonicalJSON
     {
-        let signatures = try self.signatures(for: enrollment.message)
         var proof: [String: OpenClawIDCanonicalJSON] = [
-            "device": .object([
-                "ed25519": .string(OpenClawIDNodeIdentity.base64URL(signatures.ed25519)),
-                "mlDsa87": .string(OpenClawIDNodeIdentity.base64URL(signatures.mlDsa87)),
-            ]),
+            "device": try self.signaturePair(for: enrollment.message),
         ]
         if let kit {
             let signer = try Self.recoverySigner(kit: kit, context: context)
@@ -67,16 +63,56 @@ struct OpenClawIDV2Device: Sendable {
     }
 
     private func message(context: OpenClawIDClientRecoveryContext, purpose: String, payload: Data) throws -> Data {
-        guard !context.clawID.isEmpty, !context.generation.isEmpty, !payload.isEmpty,
+        try self.message(
+            role: context.role, clawID: context.clawID, generation: context.generation, purpose: purpose, payload: payload)
+    }
+
+    func joinProof(
+        role: OpenClawIDClientRecoveryContext.Role,
+        clawID: String,
+        generation: String,
+        payload: Data) throws -> OpenClawIDCanonicalJSON
+    {
+        guard role != .owner else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+        let message = try self.message(
+            role: role, clawID: clawID, generation: generation, purpose: "enroll", payload: payload)
+        return try self.signaturePair(for: message)
+    }
+
+    func membershipProof(context: OpenClawIDClientRecoveryContext, statement: OpenClawIDCanonicalJSON) throws
+        -> OpenClawIDCanonicalJSON
+    {
+        guard context.role != .node else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+        let payload = Data("openclaw/membership-mutation/v2\0".utf8) + statement.encoded
+        return try self.signaturePair(for: self.message(context: context, purpose: "statement", payload: payload))
+    }
+
+    private func signaturePair(for message: Data) throws -> OpenClawIDCanonicalJSON {
+        let proof = try self.signatures(for: message)
+        return .object([
+            "ed25519": .string(OpenClawIDNodeIdentity.base64URL(proof.ed25519)),
+            "mlDsa87": .string(OpenClawIDNodeIdentity.base64URL(proof.mlDsa87)),
+        ])
+    }
+
+    private func message(
+        role: OpenClawIDClientRecoveryContext.Role,
+        clawID: String,
+        generation: String,
+        purpose: String,
+        payload: Data) throws -> Data
+    {
+        guard !clawID.isEmpty, !generation.isEmpty, !payload.isEmpty,
               ["enroll", "channel", "statement"].contains(purpose)
         else { throw OpenClawIDNodeEnrollmentError.malformed }
         let statement = OpenClawIDCanonicalJSON.object([
             "v": .integer(2), "profile": .string(Self.profile), "keys": self.keys,
-            "clawId": .string(context.clawID), "generation": .string(context.generation),
-            "role": .string(context.role.rawValue), "purpose": .string(purpose),
+            "clawId": .string(clawID), "generation": .string(generation),
+            "role": .string(role.rawValue), "purpose": .string(purpose),
             "payload": .string(OpenClawIDNodeIdentity.base64URL(payload)),
         ])
-        return Data("openclaw/browser-device/v2\0".utf8) + statement.encoded
+        let domain = role == .node ? "openclaw/node-device/v2\0" : "openclaw/browser-device/v2\0"
+        return Data(domain.utf8) + statement.encoded
     }
 
     func enrollment(
@@ -95,8 +131,13 @@ struct OpenClawIDV2Device: Sendable {
         let expires = try fields["expiresAtMs"]!.number(minimum: 1)
         _ = try fields["predecessorRevision"]!.number()
         _ = try OpenClawIDNodeIdentity.unhex(peerKey, prefix: "iroh:")
-        let recovery = try OpenClawIDNodeIdentity.decodeBase64URL(recoveryKey, count: 2592)
-        guard recovery != self.mlDsa87.publicKey.rawRepresentation, ["kit", "approval"].contains(method),
+        if !recoveryKey.isEmpty || context.role != .member || method != "approval" {
+            let recovery = try OpenClawIDNodeIdentity.decodeBase64URL(recoveryKey, count: 2592)
+            guard recovery != self.mlDsa87.publicKey.rawRepresentation else {
+                throw OpenClawIDNodeEnrollmentError.malformed
+            }
+        }
+        guard context.role != .node, ["kit", "approval"].contains(method),
               nowMs >= 0, expires > nowMs, expires - nowMs <= 120_000,
               try OpenClawIDClientRecoveryContext.validField(fields["grantId"]!.text()),
               try OpenClawIDClientRecoveryContext.validField(fields["operationId"]!.text())

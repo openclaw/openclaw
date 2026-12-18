@@ -9,20 +9,33 @@ public struct OpenClawIDV2Claw: Sendable {
     let route: OpenClawIDV2Route
     let predecessor: JSON
     public let hostname: String
+    public let memberRole: String?
+    let memberScope: String?
     public var clawID: String {
         self.context.clawID
     }
 
-    init(_ item: JSON, accountID: String) throws {
-        let fields = try item.fields(["current", "routeText", "serverKey"])
+    init(_ item: JSON, accountID: String?) throws {
+        let fields = try item.fields(["current", "routeText", "serverKey"], optional: ["memberRole"])
         let current = try fields["current"]!.fields(["binding", "bindingDigest", "checkpoint", "route"])
         let binding = current["binding"]!
         guard case let .object(owner) = binding,
               let hostname = try owner["hostname"]?.text(), let clawID = try owner["clawId"]?.text(),
               let generation = try owner["generation"]?.text(), let rootPin = try owner["rootPin"]?.text()
         else { throw OpenClawIDNodeEnrollmentError.malformed }
+        let role: OpenClawIDClientRecoveryContext.Role
+        if let accountID {
+            guard let ownerID = try owner["accountId"]?.text() else { throw OpenClawIDNodeEnrollmentError.malformed }
+            role = ownerID.utf8.elementsEqual(accountID.utf8) ? .owner : .member
+        } else {
+            role = .node
+        }
+        let memberRole = try fields["memberRole"]?.text()
+        guard (role == .member) == (memberRole != nil) else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+        self.memberRole = memberRole
+        self.memberScope = try memberRole.map(Self.scopeDigest)
         let context = OpenClawIDClientRecoveryContext(
-            role: .owner, clawID: clawID, generation: generation, rootPin: rootPin, accountID: accountID)
+            role: role, clawID: clawID, generation: generation, rootPin: rootPin, accountID: accountID ?? "")
         let digest = try current["bindingDigest"]!.text()
         let text = try fields["routeText"]!.text()
         let predecessor = try OpenClawIDV2Route.predecessor(text: text, bindingDigest: digest)
@@ -41,6 +54,14 @@ public struct OpenClawIDV2Claw: Sendable {
         self.route = route
         self.predecessor = predecessor
         self.hostname = hostname
+    }
+
+    static func scopeDigest(_ role: String) throws -> String {
+        guard OpenClawIDNodeEnrollmentLink.matches(role, "^[a-z][a-z0-9_-]{0,63}$") else {
+            throw OpenClawIDNodeEnrollmentError.malformed
+        }
+        let payload = Data("openclaw/member-scope/v2\0".utf8) + JSON.object(["role": .string(role)]).encoded
+        return OpenClawIDNodeIdentity.base64URL(Data(SHA256.hash(data: payload)))
     }
 
     func evidence(grant: [String: JSON], relayURL: URL) -> JSON {
@@ -79,6 +100,7 @@ public struct OpenClawIDV2Enrollment: Sendable {
     let relayURL: URL
 
     public init(claw: OpenClawIDV2Claw, relayURL: URL) throws {
+        guard claw.context.role != .node else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
         self.target = claw
         self.keys = try OpenClawIDV2Keys()
         self.relayURL = try OpenClawIDNodeEnrollmentLink.routingURL(relayURL.absoluteString, originOnly: true)
@@ -139,6 +161,7 @@ public struct OpenClawIDV2Enrollment: Sendable {
         let request = try await relay.poll(path: path, deadline: deadline, expected: nil, gateway: gateway)
         guard case let .object(fields) = request,
               fields["bindingDigest"] == .string(self.target.route.bindingDigest),
+              self.target.memberScope == nil || fields["scopeDigest"] == self.target.memberScope.map(JSON.string),
               let recoveryKey = try fields["recoveryKey"]?.text(),
               let expiry = try fields["expiresAtMs"]?.number(minimum: 1)
         else { throw OpenClawIDNodeEnrollmentError.malformed }
@@ -192,6 +215,11 @@ public struct OpenClawIDV2Enrollment: Sendable {
 extension OpenClawIDDiscoveryAccount {
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     public func ownedClaws(_ session: OpenClawIDDiscoverySession) async throws -> [OpenClawIDV2Claw] {
+        try await self.accessibleClaws(session).filter { $0.context.role == .owner }
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    public func accessibleClaws(_ session: OpenClawIDDiscoverySession) async throws -> [OpenClawIDV2Claw] {
         let data = try await self.call("GET", "/v2/account/claws", bearer: session.token, expectedStatus: 200)
         return try OpenClawIDCanonicalJSON.parse(data).list().map {
             try OpenClawIDV2Claw($0, accountID: session.accountID)
@@ -206,7 +234,7 @@ extension OpenClawIDDiscoveryAccount {
     }
 }
 
-private struct OpenClawIDV2Relay: Sendable {
+struct OpenClawIDV2Relay: Sendable {
     typealias JSON = OpenClawIDCanonicalJSON
     let discovery: OpenClawIDDiscoveryAccount
     let session: OpenClawIDDiscoverySession

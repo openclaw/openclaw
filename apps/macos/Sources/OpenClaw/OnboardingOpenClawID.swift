@@ -24,7 +24,7 @@ enum OnboardingOpenClawIDAction {
     case resumeV2, discardV2
     case signIn, switchAccount, selectClaw(String), saveRecoveryKit, confirmRecoveryKit, requestNode, checkApproval,
          requestChat
-    case pasteNodeInvitation(discoveryOrigin: String)
+    case pasteNodeInvitation(discoveryOrigin: String), cancelNode
     case approveFromDevice, useRecoveryKit, chooseKitFile, retry, back
     /// Member join: open the invite step, read the copied invite link, send the request, or stop
     /// waiting and forget this Mac's request keys.
@@ -77,7 +77,7 @@ enum OnboardingOpenClawIDStep: Equatable {
     /// The pasted invite is for `claw`; nothing is sent until the person asks to join.
     case memberRequest(claw: String, device: String, account: String)
     /// The request is with the claw; the service waits for an owner's approval on its own.
-    case memberPending(claw: String, device: String)
+    case memberPending(claw: String, device: String, code: String? = nil)
     /// `role`: the invite's role; nil when another of the member's devices approved this Mac, which
     /// then has the account's role.
     case memberConnected(claw: String, device: String, role: String?)

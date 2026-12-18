@@ -164,8 +164,39 @@ struct OnboardingOpenClawIDSignInTests {
         defer { store.save(nil) }
         #expect(store.requiresV2(hostname: device.hostname, clawID: "other"))
         #expect(store.requiresV2(hostname: "other.example.test", clawID: device.clawID))
-        #expect(store.nodeTarget(device) == nil)
+        let target = try #require(store.nodeTarget(device))
+        #expect(target.clawID == device.clawID)
+        #expect(target.discoveryOrigin == device.discoveryOrigin)
+        #expect(target.enrollmentID == device.nodeEnrollmentID)
+        var withoutTools = device
+        withoutTools.nodeEnrollmentID = nil
+        #expect(withoutTools.sameOperator(as: device))
+        var member = device
+        member.memberAccountID = "member"
+        member.memberRole = "viewer"
+        #expect(!member.sameOperator(as: device))
+        #expect(store.nodeTarget(member) == nil)
+        #expect(OpenClawIDSettingsModel.enrolledPresentation(member, device: "Mac", session: nil) == .member(
+            claw: device.hostname, device: "Mac", approvedWith: "Viewer", needsSignIn: true))
         await #expect(throws: OpenClawIDNodeEnrollmentError.unsupportedVersion) { try await store.deviceKey(device) }
+    }
+
+    @Test func `owner tools never accept a standalone or other owner device invitation`() throws {
+        let data = Data(#"""
+        {"hostname":"studio.example.test","clawId":"studio","role":"owner","generation":"g1","accountId":"owner",
+         "bindingDigest":"pin","revision":4,"digest":"head","nodes":[],"invites":[
+          {"inviteId":"first","kind":"node"},
+          {"inviteId":"second","kind":"node","parentPeerKey":"other"},
+          {"inviteId":"member-role","kind":"node","parentPeerKey":"mine","role":"viewer"},
+          {"inviteId":"third","kind":"node","parentPeerKey":"mine"}]}
+        """#.utf8)
+        let listing = try JSONDecoder().decode(MacOpenClawIDOwnerTools.Listing.self, from: data)
+        for id in ["first", "second", "member-role", "unknown"] {
+            #expect(throws: OpenClawIDNodeEnrollmentError.notAdmitted) {
+                try listing.accessory(inviteID: id, parent: "mine")
+            }
+        }
+        #expect(try listing.accessory(inviteID: "third", parent: "mine").inviteId == "third")
     }
 
     @Test func `callback must carry this attempt's state and issuer`() throws {

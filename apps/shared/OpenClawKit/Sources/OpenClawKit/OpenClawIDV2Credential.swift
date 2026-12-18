@@ -8,10 +8,30 @@ public struct OpenClawIDV2Credential: Sendable {
     public let serverKey: String
     public let relayURL: URL
 
+    private var nodeRequestID: String?
+    public var isNode: Bool { self.channel.context.role == .node }
+
+    public func matchesBinding(digest: String, generation: String, accountID: String) -> Bool {
+        self.channel.route.bindingDigest == digest &&
+            self.channel.context.generation.utf8.elementsEqual(generation.utf8) &&
+            self.channel.context.accountID.utf8.elementsEqual(accountID.utf8)
+    }
+
+    public func matchesOperator(memberAccountID: String?) -> Bool {
+        let context = self.channel.context
+        if let memberAccountID {
+            return context.role == .member && context.accountID.utf8.elementsEqual(memberAccountID.utf8)
+        }
+        return context.role == .owner
+    }
+
+    private static let nodeService = "ai.openclaw.openclaw-id-v2.node-route"
     private static let service = "ai.openclaw.openclaw-id-v2"
 
     public static func forget(enrollmentID: UUID) {
         GenericPasswordKeychainStore.delete(service: self.service, account: enrollmentID.uuidString)
+        GenericPasswordKeychainStore.delete(service: self.nodeService, account: enrollmentID.uuidString)
+        OpenClawIDV2Join.forgetPending(id: enrollmentID)
     }
 
     public static func restore(
@@ -45,14 +65,45 @@ public struct OpenClawIDV2Credential: Sendable {
         guard bytes.suffix(32).elementsEqual(SHA256.hash(data: record.evidence)) else {
             throw OpenClawIDNodeEnrollmentError.invalidIdentity
         }
-        let credential = try self.restore(
+        var credential = try self.restore(
             evidence: record.evidence,
             secret: SymmetricKey(data: bytes.prefix(96)),
             hostname: hostname,
             clawID: clawID)
         guard credential.identity.peerKey == record.peerKey, credential.serverKey == record.serverKey,
               credential.relayURL == record.relayURL else { throw OpenClawIDNodeEnrollmentError.invalidIdentity }
+        if credential.isNode {
+            guard let requestID = GenericPasswordKeychainStore.loadString(
+                service: self.nodeService, account: enrollmentID.uuidString)
+            else { throw OpenClawIDNodeEnrollmentError.invalidIdentity }
+            credential.nodeRequestID = try OpenClawIDV2Relay.segment(requestID)
+        }
         return (credential, SymmetricKey(data: bytes.prefix(96)), record.evidence)
+    }
+
+    static func retainNodeRoute(_ requestID: String, enrollmentID: UUID) throws {
+        try GenericPasswordKeychainStore.saveStringResult(
+            requestID, service: self.nodeService, account: enrollmentID.uuidString).get()
+    }
+
+    public func resolveNodeChannel(discovery: OpenClawIDDiscoveryAccount) async throws -> OpenClawIDV2Channel {
+        guard self.isNode, let nodeRequestID else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+        let context = self.channel.context
+        let path = try "/v2/claws/\(OpenClawIDV2Relay.segment(context.clawID))/node-route/\(nodeRequestID)"
+        let data = try await discovery.call("GET", path, bearer: nil, expectedStatus: 200)
+        let state = try OpenClawIDCanonicalJSON.parse(data).fields(["result", "claw"])
+        let result = try state["result"]!.fields(["ok", "grantId", "scopeDigest"])
+        let claw = try OpenClawIDV2Claw(state["claw"]!, accountID: nil)
+        guard result["ok"] == .bool(true), result["grantId"] == .string(self.channel.grantID),
+              result["scopeDigest"] == .string(self.channel.scopeDigest),
+              claw.route.bindingDigest == self.channel.route.bindingDigest else {
+            throw OpenClawIDNodeEnrollmentError.notAdmitted
+        }
+        guard claw.route.revision > self.channel.route.revision || claw.route.checkpoint == self.channel.route.checkpoint
+        else { throw OpenClawIDNodeEnrollmentError.rollback }
+        return OpenClawIDV2Channel(
+            device: self.channel.device, context: context, route: claw.route, grantID: self.channel.grantID,
+            scopeDigest: self.channel.scopeDigest, clientKey: self.channel.clientKey)
     }
 
     public enum RouteUpdate: Sendable {
@@ -95,6 +146,7 @@ public struct OpenClawIDV2Credential: Sendable {
             hostname: hostname)
         await updated.close()
         try Self.retain(secret: current.secret, evidence: next, enrollmentID: id)
+        if let nodeID = current.credential.nodeRequestID { try Self.retainNodeRoute(nodeID, enrollmentID: id) }
         return id
     }
 
@@ -118,11 +170,24 @@ public struct OpenClawIDV2Credential: Sendable {
             predecessor = current.checkpoint
         case let .discovered(claw):
             guard claw.route.bindingDigest == current.bindingDigest,
-                  claw.route.revision > current.revision else { throw OpenClawIDNodeEnrollmentError.rollback }
+                  claw.context.role == self.channel.context.role,
+                  claw.context.accountID.utf8.elementsEqual(self.channel.context.accountID.utf8),
+                  claw.route.revision > current.revision || claw.route.checkpoint == current.checkpoint else {
+                throw OpenClawIDNodeEnrollmentError.rollback
+            }
+            if let scope = claw.memberScope, scope != self.channel.scopeDigest {
+                guard case var .object(grant) = fields["grant"] else { throw OpenClawIDNodeEnrollmentError.malformed }
+                grant["scopeDigest"] = .string(scope)
+                fields["grant"] = .object(grant)
+                record["scopeDigest"] = .string(scope)
+            }
             route = claw.route
             predecessor = claw.predecessor
         }
-        if route.revision == current.revision { return evidence }
+        if route.revision == current.revision {
+            record["approval"] = .object(fields)
+            return JSON.object(record).encoded
+        }
         fields["previousRoute"] = .object([
             "serverKey": .string(route.serverKey), "checkpoint": route.checkpoint,
             "text": .string(route.text), "predecessor": predecessor,
@@ -162,7 +227,7 @@ public struct OpenClawIDV2Credential: Sendable {
 
     #if os(macOS) || os(iOS)
     public func confirmAdmission(accountID: String) async throws {
-        guard accountID.utf8.elementsEqual(self.channel.context.accountID.utf8) else {
+        guard !self.isNode, accountID.utf8.elementsEqual(self.channel.context.accountID.utf8) else {
             throw OpenClawIDNodeEnrollmentError.notAdmitted
         }
         let endpoint = try await OpenClawIDNodeNativeEndpoint.bind(identity: self.identity, relayURL: self.relayURL)
@@ -252,7 +317,7 @@ public actor OpenClawIDV2DialRoute {
         guard let session, session.accountID.utf8.elementsEqual(context.accountID.utf8) else { return self.channel }
         let owned: [OpenClawIDV2Claw]
         do {
-            owned = try await discovery.ownedClaws(session)
+            owned = try await discovery.accessibleClaws(session)
         } catch OpenClawIDNodeEnrollmentError.discoveryRejected(401) {
             throw OpenClawIDNodeEnrollmentError.discoveryRejected(401)
         } catch {
@@ -266,17 +331,20 @@ public actor OpenClawIDV2DialRoute {
         guard claw.context.generation.utf8.elementsEqual(context.generation.utf8) else {
             throw OpenClawIDNodeEnrollmentError.ownerReset
         }
-        guard claw.route.bindingDigest == self.channel.route.bindingDigest else {
+        guard claw.context.role == context.role, claw.route.bindingDigest == self.channel.route.bindingDigest else {
             throw OpenClawIDNodeEnrollmentError.notAdmitted
         }
-        guard claw.route.revision > self.channel.route.revision else { return self.channel }
+        let scope = claw.memberScope ?? self.channel.scopeDigest
+        guard claw.route.revision > self.channel.route.revision ||
+            (claw.route.checkpoint == self.channel.route.checkpoint && scope != self.channel.scopeDigest)
+        else { return self.channel }
         try await persist(claw)
         self.channel = OpenClawIDV2Channel(
             device: self.channel.device,
             context: context,
             route: claw.route,
             grantID: self.channel.grantID,
-            scopeDigest: self.channel.scopeDigest,
+            scopeDigest: scope,
             clientKey: self.channel.clientKey)
         return self.channel
     }

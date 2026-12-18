@@ -47,6 +47,53 @@ struct OpenClawIDV2DeviceTests {
         }
     }
 
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `membership proof matches the TypeScript browser device statement transcript`() throws {
+        let device = try OpenClawIDV2Device(edSeed: self.edSeed, mlSeed: self.mlSeed)
+        let context = Context(
+            role: .owner, clawID: "claw-a", generation: "g1", rootPin: Self.digest(5), accountID: "acct-a")
+        let statement = JSON.object([
+            "v": .integer(2), "kind": .string("membership-mutation"), "method": .string("openclawId.membership"),
+            "clawId": .string("claw-a"), "generation": .string("g1"), "bindingDigest": .string(Self.digest(6)),
+            "role": .string("owner"), "accountId": .string("acct-a"), "grantId": .string("grant-a"),
+            "peerKey": .string(Self.peer), "revision": .integer(3), "digest": .string(Self.digest(8)),
+            "operationId": .string("op-a"), "expiresAtMs": .integer(120_001), "target": .null,
+            "params": .object([
+                "action": .string("revokeInvite"), "inviteId": .string("invite-a"),
+                "revision": .integer(3), "digest": .string(Self.digest(8)),
+            ]),
+        ])
+        let proof = try device.membershipProof(context: context, statement: statement).fields(["ed25519", "mlDsa87"])
+        let expected = "npWI_w-m33VaiaFimDqLg2gdDRU1nE45yha-CuRxFdBxA1gD2BicJWQoi6HpxB6FcolGtT4Ws9z9X3vJrefHDg"
+        #expect(proof["ed25519"] == .string(expected))
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `only member approval permits an empty recovery key`() throws {
+        let fixture = Enrollment()
+        let device = try OpenClawIDV2Device(edSeed: self.edSeed, mlSeed: self.mlSeed)
+        var request = fixture.request(keys: device.keys, recoveryKey: "")
+        #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
+            try device.enrollment(context: fixture.context, request: .object(request), recoveryKey: "",
+                                  peerKey: Self.peer, method: "kit", nowMs: 1)
+        }
+        request["method"] = .string("approval")
+        let enrollment = try device.enrollment(
+            context: fixture.context, request: .object(request), recoveryKey: "",
+            peerKey: Self.peer, method: "approval", nowMs: 1)
+        let proof = try device.proof(kit: nil, context: fixture.context, enrollment: enrollment)
+        #expect(try proof.fields(["device"]).count == 1)
+        for role: Context.Role in [.owner, .node] {
+            request["role"] = .string(role.rawValue)
+            let context = Context(role: role, clawID: "claw-a", generation: "g1",
+                                  rootPin: fixture.context.rootPin, accountID: "acct-a")
+            #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
+                try device.enrollment(context: context, request: .object(request), recoveryKey: "",
+                                      peerKey: Self.peer, method: "approval", nowMs: 1)
+            }
+        }
+    }
+
     private func message(keys: JSON, purpose: String, payload: Data) -> Data {
         let body = JSON.object([
             "clawId": .string("claw-a"), "generation": .string("g1"), "keys": keys,
