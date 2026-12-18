@@ -1,3 +1,7 @@
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareTelegramConversationFork } from "./conversation-fork.js";
 
@@ -141,6 +145,47 @@ describe("Telegram conversation fork", () => {
     );
     expect(mocks.bind).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "rechecks inherited creation policy for a fork (explicit=%s)",
+    async (explicit) => {
+      const request = params();
+      const config = (allowed: boolean) => ({
+        channels: {
+          telegram: {
+            actions: { createForumTopic: allowed },
+            accounts: {
+              work: {
+                ...request.cfg.channels.telegram.accounts.work,
+                actions: { sendMessage: true, ...(explicit ? { createForumTopic: true } : {}) },
+              },
+            },
+          },
+        },
+      });
+      const cfg = config(true);
+      setRuntimeConfigSnapshot(cfg);
+      try {
+        const prepared = await prepareTelegramConversationFork({ ...request, cfg });
+        if (!prepared.ok) {
+          throw new Error(prepared.reason);
+        }
+        setRuntimeConfigSnapshot(config(false));
+        const result = prepared.create("agent:main:fork:policy");
+        if (explicit) {
+          await result;
+          expect(mocks.create).toHaveBeenCalledTimes(1);
+          expect(mocks.bind).toHaveBeenCalledTimes(1);
+        } else {
+          await expect(result).rejects.toThrow(/account or policy changed/);
+          expect(mocks.create).not.toHaveBeenCalled();
+          expect(mocks.bind).not.toHaveBeenCalled();
+        }
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
 
   it("honors the topic creation switch and never binds a different chat", async () => {
     const request = params();

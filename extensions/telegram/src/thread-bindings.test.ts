@@ -5,6 +5,10 @@ import {
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { openOpenClawStateDatabase } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -105,6 +109,59 @@ describe("telegram thread bindings", () => {
     expect(saved).toMatchObject([{ conversationId: "456:topic:89", botUserId: 123456 }]);
     expect(saved[0]).not.toHaveProperty("metadata.expectedBotUserId");
   });
+
+  it.each(["queued", "dispatch"])(
+    "rechecks inherited creation policy for a child at %s",
+    async (stage) => {
+      const accountId = "default";
+      const config = (allowed: boolean) => ({
+        channels: {
+          telegram: {
+            actions: { createForumTopic: allowed },
+            accounts: { default: { botToken: "123456:fixture", actions: { sendMessage: true } } },
+          },
+        },
+      });
+      const cfg = config(true);
+      setRuntimeConfigSnapshot(cfg);
+      try {
+        const manager = await createManager({ accountId, cfg });
+        let nativeCreates = 0;
+        createForumTopicMock.mockImplementationOnce(async (_chatId, _name, options) => {
+          if (stage === "dispatch") {
+            setRuntimeConfigSnapshot(config(false));
+          }
+          options.assertPlatformSendAuthorized?.();
+          nativeCreates += 1;
+          return { chatId: "-100200300", topicId: 88, name: "Bound topic" };
+        });
+        const { entered, release } = pauseRegistration();
+        const first = bind(accountId, "agent:main:subagent:existing");
+        try {
+          await entered.promise;
+          const pending = bind(accountId, "agent:main:subagent:policy", {
+            conversation: conversationFor(accountId, "-100200300"),
+            placement: "child",
+          });
+          if (stage === "queued") {
+            setRuntimeConfigSnapshot(config(false));
+          }
+          release.resolve();
+          await expect(pending).rejects.toThrow(
+            stage === "queued" ? /actions\.createForumTopic/ : /failed to bind/,
+          );
+          expect(createForumTopicMock).toHaveBeenCalledTimes(stage === "queued" ? 0 : 1);
+          expect(nativeCreates).toBe(0);
+          expect(manager.getByConversationId("-100200300:topic:88")).toBeUndefined();
+        } finally {
+          release.resolve();
+          await first;
+        }
+      } finally {
+        clearRuntimeConfigSnapshot();
+      }
+    },
+  );
 
   it("honors the account's topic creation switch for child placement", async () => {
     const accountId = "default";

@@ -6,6 +6,7 @@ import {
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveNonNegativeIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { runQueuedStoreWrite } from "openclaw/plugin-sdk/sqlite-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -72,7 +73,7 @@ export async function createTelegramThreadBindingManager(
   params: TelegramThreadBindingManagerParams,
 ): Promise<TelegramThreadBindingManager> {
   const accountId = normalizeAccountId(params.accountId);
-  const prepared = { ...params };
+  const prepared = { ...params, readConfig: createRuntimeConfigReader(params.cfg) };
   return await queueBindingWork(accountId, () =>
     initializeThreadBindingManager(prepared, accountId),
   );
@@ -88,7 +89,7 @@ function queueBindingWork<T>(accountId: string, fn: () => Promise<T>): Promise<T
 }
 
 async function initializeThreadBindingManager(
-  params: TelegramThreadBindingManagerParams,
+  params: TelegramThreadBindingManagerParams & { readConfig: () => OpenClawConfig },
   accountId: string,
 ): Promise<TelegramThreadBindingManager> {
   const existing = getThreadBindingsState().managersByAccountId.get(accountId);
@@ -330,6 +331,12 @@ async function initializeThreadBindingManager(
       return mutate(async () => {
         const assertCurrent = () => {
           prepared.assertCurrent?.();
+          if (prepared.placement === "child") {
+            const blocked = telegramTopicCreationBlock({ cfg: params.readConfig(), accountId });
+            if (blocked) {
+              throw new Error(blocked);
+            }
+          }
           if (privateTopic && (!botUserId || botUserId !== currentBotUserId())) {
             throw new Error(
               "Telegram bot unavailable or changed. Check the account and retry binding.",
@@ -373,10 +380,6 @@ async function initializeThreadBindingManager(
         let nativeTopicCreated = false;
 
         if (placement === "child") {
-          const blocked = telegramTopicCreationBlock({ cfg: params.cfg, accountId });
-          if (blocked) {
-            throw new Error(blocked);
-          }
           const rawConversationId = prepared.conversation.conversationId?.trim() ?? "";
           const rawParent = prepared.conversation.parentConversationId?.trim() ?? "";
           const chatId = rawParent || rawConversationId;
