@@ -1,3 +1,4 @@
+import { resolveSessionKeyBySessionIdAsync } from "../../config/sessions/session-accessor.transcript-target.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
@@ -6,8 +7,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../../gateway/session-utils-store-worker.js";
 import type { GatewaySessionStoreTargetWithStore } from "../../gateway/session-utils-store.types.js";
 import { isIncognitoSessionKey, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
-import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
-import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import {
   isCronSessionKey,
   isCronRunSessionKey,
@@ -31,7 +30,7 @@ export function withSessionsSendRequesterSource<T>(
     : consume();
 }
 
-export function resolveActiveCronRun(
+export async function resolveCronTranscriptKey(
   target: GatewaySessionStoreTargetWithStore,
   requesterSessionKey: string | undefined,
 ) {
@@ -40,24 +39,11 @@ export function resolveActiveCronRun(
   if (!sessionId || !isCronSessionKey(canonicalKey) || isCronRunSessionKey(canonicalKey)) {
     return undefined;
   }
-  const operation = getSessionControllerOperation(
-    canonicalKey,
-    captureSessionTarget({
-      storeScope: storePath,
-      agentId,
-      sessionKey: canonicalKey,
-      incarnation: sessionId,
-    }),
-  );
-  if (
-    !operation ||
-    !operation.hasOwnedSessionId(sessionId) ||
-    operation.key === requesterSessionKey
-  ) {
-    return undefined;
-  }
-  const { baseSessionKey, runId } = parseCronRunScopeSuffix(operation.key);
-  return runId && baseSessionKey === canonicalKey ? operation : undefined;
+  const ownerKey = await resolveSessionKeyBySessionIdAsync({ agentId, storePath, sessionId });
+  const { baseSessionKey, runId } = parseCronRunScopeSuffix(ownerKey);
+  return runId && baseSessionKey === canonicalKey && ownerKey !== requesterSessionKey
+    ? ownerKey
+    : undefined;
 }
 
 export function createSessionsSendSessionReaders(cfg: OpenClawConfig) {

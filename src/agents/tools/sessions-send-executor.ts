@@ -6,6 +6,10 @@ import { readAcpSessionMetaForEntryAsync } from "../../acp/runtime/session-meta-
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
+import {
+  sessionEntryMatchesScopedAccess,
+  sessionEntryViewPrecondition,
+} from "../../config/sessions/session-entry-view.js";
 import { resolvePersistedSessionStoreOwnerForKey } from "../../config/sessions/session-store-owner.js";
 import { resolveSessionStoreKey } from "../../gateway/session-store-key.js";
 import { shouldResumeParentSubagent } from "../../gateway/session-subagent-resume.js";
@@ -15,6 +19,7 @@ import {
   lookupFailedOperationMessage,
   sessionOwnershipLookupFailure,
 } from "../../plugin-sdk/session-visibility-internal.js";
+import { createSessionHistoryVisibilityGuard } from "../../plugin-sdk/session-visibility.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import {
   classifySessionKeyShape,
@@ -22,7 +27,6 @@ import {
   normalizeAgentId,
 } from "../../routing/session-key.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
-import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { isCronRunSessionKey, parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { normalizeDeliveryContext } from "../../utils/delivery-context.shared.js";
@@ -60,7 +64,7 @@ import { captureSessionsSendResumeCaller, resumeSessionsSendTask } from "./sessi
 import type { createSelfHeldSendRetainer } from "./sessions-send-self-hold.js";
 import {
   createSessionsSendSessionReaders,
-  resolveActiveCronRun,
+  resolveCronTranscriptKey,
 } from "./sessions-send-session-source.js";
 import {
   buildSessionsSendAgentParams,
@@ -257,7 +261,8 @@ export async function executeSessionsSend(
       sessionKey,
     );
   }
-  const visibilityContext = {
+  const resolutionAccess = createSessionVisibilityRowChecker({
+    action: "send",
     defaultAgentId: resolveSessionToolTargetAgentId({
       cfg,
       targetSessionKey: resolvedSession.key,
@@ -269,10 +274,6 @@ export async function executeSessionsSend(
     mainSessionKey,
     visibility: sessionVisibility,
     a2aPolicy,
-  };
-  const resolutionAccess = createSessionVisibilityRowChecker({
-    ...visibilityContext,
-    action: "send",
   }).check({ key: resolvedSession.key });
   const visibleSession = await resolveVisibleSessionReference({
     action: "send",
@@ -454,14 +455,14 @@ export async function executeSessionsSend(
         isCronRunSessionKey(requesterSessionKey) ||
         /^cron:[^:]+:trigger$/.test(parseAgentSessionKey(requesterSessionKey)?.rest ?? "");
       let targetSession = await readSession(resolvedKey, targetAgentId);
-      const activeRun =
+      const runKey =
         !sameSession &&
         !targetScope.expectedSessionId &&
         (mode === "followup" || mode === undefined)
-          ? resolveActiveCronRun(targetSession, requesterSessionKey)
+          ? await resolveCronTranscriptKey(targetSession, requesterSessionKey)
           : undefined;
-      const deliveryKey = activeRun?.key ?? resolvedKey;
-      const addressedJob = activeRun
+      const deliveryKey = runKey ?? resolvedKey;
+      const addressedJob = runKey
         ? {
             agentId: targetSession.agentId,
             sessionKey: targetSession.canonicalKey,
@@ -469,14 +470,15 @@ export async function executeSessionsSend(
             entry: targetSession.store[targetSession.canonicalKey],
           }
         : undefined;
-      if (activeRun) {
+      if (addressedJob?.entry) {
         targetSession = await readSession(deliveryKey, targetAgentId);
         const entry = targetSession.store[targetSession.canonicalKey];
         if (
           !entry ||
-          !activeRun.hasOwnedSessionId(entry.sessionId) ||
-          !isCurrentSessionControllerOperation(activeRun) ||
-          activeRun.key !== deliveryKey
+          !sessionEntryMatchesScopedAccess(
+            { sessionId: entry.sessionId, archived: entry.archivedAt !== undefined },
+            sessionEntryViewPrecondition(addressedJob.entry),
+          )
         ) {
           return sendFailure(
             "error",
@@ -568,8 +570,8 @@ export async function executeSessionsSend(
           inputProvenance,
           access: {
             sandboxed: opts?.sandboxed,
-            requesterOwned: !activeRun && visibleSession.requesterOwned,
-            authorizationTargetSessionKey: activeRun ? deliveryKey : authorizationTargetKey,
+            requesterOwned: !runKey && visibleSession.requesterOwned,
+            authorizationTargetSessionKey: runKey ?? authorizationTargetKey,
             controllerOnly: access.basis === "live-controller",
             ...targetScope,
           },
@@ -730,6 +732,24 @@ export async function executeSessionsSend(
           },
         };
         const pluginOwner = getPluginRuntimeGatewayRequestScope()?.sessionSendCompletionOwner;
+        let receiptKey = displayKey;
+        if (runKey && targetSessionEntry) {
+          const history = await createSessionHistoryVisibilityGuard({
+            config: cfg,
+            requesterAgentId,
+            requesterSessionKey: effectiveRequesterKey,
+            sandboxed: opts.sandboxed,
+          });
+          const historyAccess = await history.checkRow({
+            key: runKey,
+            agentId: targetAgentId,
+            sessionId: targetSessionEntry.sessionId,
+            archived: targetSessionEntry.archivedAt !== undefined,
+          });
+          if (historyAccess.allowed) {
+            receiptKey = runKey;
+          }
+        }
         const replyContext = prepareSessionsSendReplyContext({
           requesterTarget: requesterSession,
           requesterSessionId: opts?.agentSessionId,
@@ -755,14 +775,7 @@ export async function executeSessionsSend(
             callGateway: gatewayCall,
             targetSessionKey: deliveryKey,
             targetAgentId,
-            displayKey:
-              activeRun &&
-              createSessionVisibilityRowChecker({ ...visibilityContext, action: "history" }).check({
-                key: deliveryKey,
-                agentId: targetAgentId,
-              }).allowed
-                ? deliveryKey
-                : displayKey,
+            displayKey: receiptKey,
             replyTimeoutMs,
             requesterSessionKey,
             requesterAgentId,
