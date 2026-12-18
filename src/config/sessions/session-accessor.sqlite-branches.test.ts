@@ -115,12 +115,44 @@ describe("SQLite session branches", () => {
     for (const target of [scope, second, third]) {
       await seedWideBranchSession(target);
     }
+    await waitForSessionTranscriptIndexReconcilesInStateDir(env.OPENCLAW_STATE_DIR);
     const database = openOpenClawAgentDatabase({ agentId, env });
     const initial = requireBranches(await listSessionBranches(scope));
     const bytes = estimateRetainedDataSize([initial]);
     expect(bytes.truncated).toBe(false);
     expect(bytes.approximateBytes).toBeGreaterThan((8 * 1024 * 1024) / 3 + 8_192);
     expect(bytes.approximateBytes).toBeLessThan((8 * 1024 * 1024) / 2 - 8_192);
+    await listSessionBranches(second);
+    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
+    await listSessionBranches(third);
+    expect(reads).toHaveBeenCalledTimes(1);
+    await listSessionBranches(second);
+    await listSessionBranches(third);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(requireBranches(await listSessionBranches(scope))).toEqual(initial);
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    invalidateSessionBranchCache(database.path, [
+      scope.sessionId,
+      second.sessionId,
+      third.sessionId,
+    ]);
+    await listSessionBranches(scope);
+    await listSessionBranches(second);
+    reads.mockClear();
+    await listSessionBranches(scope);
+    await listSessionBranches(third);
+    await listSessionBranches(scope);
+    expect(reads).toHaveBeenCalledTimes(1);
+    await listSessionBranches(second);
+    expect(reads).toHaveBeenCalledTimes(2);
+
+    invalidateSessionBranchCache(database.path, [
+      scope.sessionId,
+      second.sessionId,
+      third.sessionId,
+    ]);
+    await listSessionBranches(scope);
     const cached = readCachedSessionBranchSummaries(database.path, sessionKey)!;
     await listSessionBranches(second);
     const now = Date.parse("2026-07-18T01:01:00.000Z");
@@ -149,31 +181,13 @@ describe("SQLite session branches", () => {
     });
     expect(rewritten?.generation).toBeDefined();
     expect(rewritten?.generation).not.toBe(cached.generation);
-    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
+    await waitForSessionTranscriptIndexReconcilesInStateDir(env.OPENCLAW_STATE_DIR);
     await listSessionBranches(third);
-    expect(reads).toHaveBeenCalledTimes(1);
-    await listSessionBranches(second);
-    await listSessionBranches(third);
-    expect(reads).toHaveBeenCalledTimes(1);
+    expect(readCachedSessionBranchSummaries(database.path, sessionKey)).toBeUndefined();
+    expect(readCachedSessionBranchSummaries(database.path, second.sessionKey)).toBeDefined();
     const updated = requireBranches(await listSessionBranches(scope));
-    expect(reads).toHaveBeenCalledTimes(2);
     expect(updated.find((branch) => branch.active)?.headline).toBe("published");
     expect(updated).toHaveLength(initial.length);
-
-    invalidateSessionBranchCache(database.path, [
-      scope.sessionId,
-      second.sessionId,
-      third.sessionId,
-    ]);
-    await listSessionBranches(scope);
-    await listSessionBranches(second);
-    reads.mockClear();
-    await listSessionBranches(scope);
-    await listSessionBranches(third);
-    await listSessionBranches(scope);
-    expect(reads).toHaveBeenCalledTimes(1);
-    await listSessionBranches(second);
-    expect(reads).toHaveBeenCalledTimes(2);
   }, 30_000);
 
   it("returns an oversized branch graph completely without displacing another session", async () => {
@@ -185,6 +199,7 @@ describe("SQLite session branches", () => {
       headline: "keep cached",
     });
     await seedWideBranchSession(scope, 1_024);
+    await waitForSessionTranscriptIndexReconcilesInStateDir(env.OPENCLAW_STATE_DIR);
     const retained = await listSessionBranches(sentinel);
     const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
     const first = requireBranches(await listSessionBranches(scope));
