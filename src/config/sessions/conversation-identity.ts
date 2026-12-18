@@ -14,7 +14,7 @@ import {
 } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
-import { buildGroupDisplayName } from "./group-display.js";
+import { buildGroupDisplayName, buildGroupDisplayTitle } from "./group-display.js";
 import {
   canonicalTelegramGeneralTopicAddress,
   isTelegramGroupDeliveryAddress,
@@ -35,6 +35,7 @@ export type ConversationIdentity = {
   nativeChannelId?: string;
   nativeDirectUserId?: string;
   label?: string;
+  fallbackLabel?: string;
   metadata?: Record<string, unknown>;
 };
 
@@ -209,9 +210,9 @@ export function conversationIdentityFromSessionEntry(
     kind !== "direct" &&
     threadId != null &&
     entry.groupId &&
-    !entry.topicName &&
+    !buildGroupDisplayTitle(entry) &&
     entry.displayName === buildGroupDisplayName({ provider: channel, key: entry.groupId });
-  return buildConversationIdentity({
+  const identity = buildConversationIdentity({
     channel,
     accountId: routeOwnsTarget ? deliveryContext?.accountId : origin?.accountId,
     kind,
@@ -225,4 +226,8 @@ export function conversationIdentityFromSessionEntry(
     nativeDirectUserId: origin?.nativeDirectUserId,
     label: addressOnly ? entry.label : (entry.displayName ?? entry.label),
   });
+  if (identity && addressOnly && !identity.label) {
+    identity.fallbackLabel = entry.displayName;
+  }
+  return identity;
 }

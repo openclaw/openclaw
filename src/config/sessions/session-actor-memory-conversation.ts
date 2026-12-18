@@ -36,7 +36,7 @@ function registerIdentities(
   now: number,
   preserveExisting = false,
 ): void {
-  for (const identity of identities) {
+  for (const { fallbackLabel, ...identity } of identities) {
     const previous = shared.catalog.get(identity.conversationRef);
     const saved = previous?.identity;
     const previousOwner = saved?.metadata?.threadOwnerId;
@@ -49,10 +49,15 @@ function registerIdentities(
       saved?.metadata?.threadSource === "imported" &&
       !identity.label &&
       (!identity.metadata || (owner && previousOwner === owner && !identity.metadata.threadSource));
+    if (keepImport) {
+      identity.label = saved.label;
+      identity.metadata = saved.metadata;
+    }
+    if (!identity.label && fallbackLabel) {
+      identity.label = fallbackLabel;
+    }
     shared.catalog.set(identity.conversationRef, {
-      identity: structuredClone(
-        keepImport ? { ...identity, label: saved.label, metadata: saved.metadata } : identity,
-      ),
+      identity: structuredClone(identity),
       firstSeenAt: previous?.firstSeenAt ?? now,
       lastSeenAt: now,
     });
@@ -124,7 +129,7 @@ export function syncSessionActorMemoryConversations(
           value.threadId === candidate.threadId,
       );
     if (observed) {
-      identity = { ...observed, label: identity.label ?? observed.label };
+      identity = { ...observed, label: identity.label ?? observed.label ?? identity.fallbackLabel };
     }
   }
   const now = entry.updatedAt;
@@ -215,6 +220,10 @@ export function selectSessionActorMemoryConversations(
       (ref && conversationRef !== ref) ||
       (refs && !refs.has(conversationRef))
     ) {
+      continue;
+    }
+    if (threads) {
+      records.push({ associationIsCurrent: false, updatedAt: 0, record: addressRecord(address) });
       continue;
     }
     let associated = false;

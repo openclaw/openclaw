@@ -290,6 +290,33 @@ describe("conversation registry", () => {
     });
   });
 
+  it("keeps the generated name on a new forum session across a database restart", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread();
+    const session = sessionScope(key);
+    const entry = await updateSessionLastRouteInScope(session, route);
+    expect(entry?.displayName).toBeTruthy();
+    await updateSessionLastRouteInScope(session, route);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    const saved = await read(identity.conversationRef);
+    expect(saved).toMatchObject({ sessionKey: key, label: entry?.displayName, threadId: "82" });
+    expect(saved).not.toHaveProperty("importedThread");
+    expect(saved).not.toHaveProperty("fallbackLabel");
+  });
+
+  it("reads candidate addresses without hydrating unrelated sessions across a database restart", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread();
+    await updateSessionLastRouteInScope(sessionScope(key), route);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    const rows = await list({
+      channel: "telegram",
+      threadAddresses: { accountId: "work", threadIds: ["82"], targets: ["-1008:topic:82"] },
+    });
+    expect(rows).toMatchObject([{ conversationRef: identity.conversationRef, threadId: "82" }]);
+    expect(rows[0]).not.toHaveProperty("sessionKey");
+    expect(rows[0]).not.toHaveProperty("observedFromSession");
+    expect(await read(identity.conversationRef)).toMatchObject({ sessionKey: key });
+  });
+
   it("retains an imported title on the first outbound forum session across a database restart", async () => {
     const { identity, route, sessionKey: key } = importedForumThread();
     await registerConversationAddresses(registryScope(), [identity], 100, undefined, {
@@ -305,7 +332,7 @@ describe("conversation registry", () => {
       sessionKey: key,
       role: "primary",
       label: "Build history",
-      threadSource: "imported",
+      importedThread: true,
       accountId: "work",
       observedFromSession: true,
     });

@@ -61,6 +61,13 @@ function directoryList(kind: ChannelDirectoryEntryKind, entries: Record<string, 
   return vi.fn(async () => Object.entries(entries).map(([id, name]) => ({ kind, id, name })));
 }
 
+function selectByConversationRef<T extends { conversationRef: string }>(
+  rows: T[],
+  refs?: readonly string[],
+) {
+  return refs ? rows.filter((row) => refs.includes(row.conversationRef)) : rows;
+}
+
 function directoryFixture(
   channel: string,
   directory: ChannelDirectoryAdapter,
@@ -95,8 +102,9 @@ function directoryFixture(
       discovered = identities.filter((_, index) => eligible[index]);
     },
   );
-  vi.spyOn(conversationRegistry, "listConversations").mockImplementation(async () =>
-    (registration === "project" ? discovered : []).map((identity) => ({
+  vi.spyOn(conversationRegistry, "listConversations").mockImplementation(async (_scope, options) => {
+    const rows = registration === "project" ? discovered : [];
+    return selectByConversationRef(rows, options?.conversationRefs).map((identity) => ({
       conversationRef: identity.conversationRef,
       channel: identity.channel,
       accountId: identity.accountId,
@@ -106,8 +114,8 @@ function directoryFixture(
       label: identity.label,
       firstSeenAt: 100,
       lastSeenAt: 100,
-    })),
-  );
+    }));
+  });
   return {
     resolveRoute,
     get discovered() {
@@ -274,9 +282,16 @@ describe("runGatewayConversationList", () => {
         threadId: "78",
         conversationRef: "conv_" + "3".repeat(32),
       };
-      vi.mocked(listConversations).mockResolvedValue(
-        withAlias ? [alias, saved, other] : [saved, other],
-      );
+      const unrelated = {
+        ...saved,
+        target: "another",
+        peerId: "another",
+        conversationRef: "conv_" + "4".repeat(32),
+      };
+      const matches = withAlias ? [alias, saved] : [saved];
+      vi.mocked(listConversations).mockImplementation(async (_scope, options) => {
+        return selectByConversationRef([...matches, unrelated, other], options?.conversationRefs);
+      });
       const threads = { accountId: "default", parent: "chat" };
       const entries = [{ id: "77", name: "Override" }, { id: "78" }];
       for (const apply of [false, true]) {
@@ -287,7 +302,7 @@ describe("runGatewayConversationList", () => {
         });
       }
       expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(1);
-      expect(listConversations).toHaveBeenLastCalledWith(expect.anything(), {
+      expect(listConversations).toHaveBeenNthCalledWith(1, expect.anything(), {
         channel: "reef",
         threadAddresses: {
           accountId: "default",
@@ -295,7 +310,21 @@ describe("runGatewayConversationList", () => {
           targets: ["chat/77", "chat/78"],
         },
       });
+      for (const call of [2, 4]) {
+        expect(listConversations).toHaveBeenNthCalledWith(call, expect.anything(), {
+          channel: "reef",
+          conversationRefs: matches.map((row) => row.conversationRef),
+        });
+      }
       expect(fixture.discovered).toMatchObject([{ deliveryTarget: "chat/78" }]);
+      vi.mocked(listConversations)
+        .mockResolvedValueOnce([saved])
+        .mockResolvedValueOnce(withAlias ? [{ ...saved, target: "another" }] : []);
+      await expect(
+        fixture.run({ threads: { ...threads, import: { entries, apply: true } } }),
+      ).rejects.toThrow("directory changed during import");
+      expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(1);
+
       expect((await fixture.run({ threads })).conversations).toMatchObject([
         { conversationRef: saved.conversationRef, target: "chat/77", label: "Invoices" },
       ]);
@@ -413,7 +442,7 @@ describe("runGatewayConversationList", () => {
       { deliveryTarget: "chat", peerId: "topic/77", label: "Orders" },
     ]);
     expect(await run(false)).toMatchObject({ threads: { import: { alreadyKnown: 1 } } });
-    expect(listConversations).toHaveBeenLastCalledWith(expect.anything(), {
+    expect(listConversations).toHaveBeenNthCalledWith(3, expect.anything(), {
       channel: "reef",
       threadAddresses: {
         accountId: "default",

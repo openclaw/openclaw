@@ -84,21 +84,38 @@ async function planThreadImport(
       ],
     },
   });
-  const saved = candidates.filter((row) => {
+  const matchTarget = (row: ConversationRecord) => {
     if (
       row.channel !== channel ||
       row.accountId !== accountId ||
       !matchesThreadOwner(row, listing)
     ) {
-      return false;
+      return undefined;
     }
     const entry = listing.resolve(row);
-    if (!entry || wanted.get(entry.target)?.threadId !== entry.threadId) {
-      return false;
+    return entry && wanted.get(entry.target)?.threadId === entry.threadId ? entry.target : undefined;
+  };
+  // Only the channel can match a qualified alias to its parent. Hydrate routes
+  // for those refs and recheck the addresses after the worker read.
+  const matches = new Map<string, string>();
+  for (const row of candidates) {
+    const target = matchTarget(row);
+    if (target) {
+      matches.set(row.conversationRef, target);
     }
-    known.add(entry.target);
-    return true;
-  });
+  }
+  const saved = matches.size
+    ? await listConversations(scope, { channel, conversationRefs: [...matches.keys()] })
+    : [];
+  if (
+    saved.length !== matches.size ||
+    saved.some((row) => !matches.has(row.conversationRef) || matches.get(row.conversationRef) !== matchTarget(row))
+  ) {
+    throw new Error("The directory changed during import. Preview the import again.");
+  }
+  for (const target of matches.values()) {
+    known.add(target);
+  }
   return {
     targets: [...wanted.keys()],
     saved,

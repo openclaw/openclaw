@@ -243,19 +243,44 @@ describe("memory conversation registry", () => {
     });
   });
 
+  it("keeps the generated name on a new forum session in memory", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread();
+    const session = { ...scope, sessionKey: key };
+    const firstRoute = await updateSessionLastRouteInScope(session, route);
+    expect(firstRoute?.displayName).toBeTruthy();
+    await updateSessionLastRouteInScope(session, route);
+    const saved = await read(identity.conversationRef);
+    expect(saved).toMatchObject({ sessionKey: key, label: firstRoute?.displayName, threadId: "82" });
+    expect(saved).not.toHaveProperty("importedThread");
+    expect(saved).not.toHaveProperty("fallbackLabel");
+  });
+
+  it("reads candidate addresses without hydrating unrelated sessions in memory", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread();
+    await updateSessionLastRouteInScope({ ...scope, sessionKey: key }, route);
+    const rows = await registry.listConversations(scope, {
+      channel: "telegram",
+      threadAddresses: { accountId: "work", threadIds: ["82"], targets: ["-1008:topic:82"] },
+    });
+    expect(rows).toMatchObject([{ conversationRef: identity.conversationRef, threadId: "82" }]);
+    expect(rows[0]).not.toHaveProperty("sessionKey");
+    expect(rows[0]).not.toHaveProperty("observedFromSession");
+    expect(await read(identity.conversationRef)).toMatchObject({ sessionKey: key });
+  });
+
   it("retains an imported title on the first outbound forum session in memory", async () => {
     const { identity, route, sessionKey: key } = importedForumThread();
     await register([identity], 100, undefined, { preserveExisting: true });
     const session = { ...scope, sessionKey: key };
-    const entry = await updateSessionLastRouteInScope(session, route);
-    expect(entry?.displayName).toBeTruthy();
-    expect(entry?.topicName).toBeUndefined();
+    const firstRoute = await updateSessionLastRouteInScope(session, route);
+    expect(firstRoute?.displayName).toBeTruthy();
+    expect(firstRoute?.topicName).toBeUndefined();
     await updateSessionLastRouteInScope(session, route);
     expect(await read(identity.conversationRef)).toMatchObject({
       sessionKey: key,
       role: "primary",
       label: "Build history",
-      threadSource: "imported",
+      importedThread: true,
       accountId: "work",
       observedFromSession: true,
     });

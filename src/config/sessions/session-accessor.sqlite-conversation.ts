@@ -3,6 +3,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import {
   encodeSqliteStringSet,
   executeSqliteQuerySync,
+  sqliteStringSet,
   sqliteStringSetEntries,
 } from "../../infra/kysely-sync.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
@@ -74,6 +75,7 @@ function preserveSessionConversationIdentity(params: {
       .limit(1),
   ).rows[0];
   const metadata = row?.metadata_json ? safeParseJsonRecord(row.metadata_json) : undefined;
+  const label = params.identity.label ?? row?.label ?? params.identity.fallbackLabel;
   return row
     ? {
         conversationRef: row.conversation_id,
@@ -88,9 +90,7 @@ function preserveSessionConversationIdentity(params: {
         ...(row.thread_id ? { threadId: row.thread_id } : {}),
         ...(row.native_channel_id ? { nativeChannelId: row.native_channel_id } : {}),
         ...(row.native_direct_user_id ? { nativeDirectUserId: row.native_direct_user_id } : {}),
-        ...((params.identity.label ?? row.label)
-          ? { label: params.identity.label ?? row.label! }
-          : {}),
+        ...(label ? { label } : {}),
         ...(metadata ? { metadata } : {}),
       }
     : params.identity;
@@ -184,13 +184,14 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
 
 export function prepareConversationIdentities(
   identities: readonly ConversationIdentity[],
-): string | undefined {
+) {
   if (!identities.length) {
     return undefined;
   }
   const current = new Map(identities.map((identity) => [identity.conversationRef, identity]));
-  return encodeSqliteStringSet(
-    [...current.values()].flatMap((identity) => [
+  const rows = [...current.values()];
+  const encoded = encodeSqliteStringSet(
+    rows.flatMap((identity) => [
       identity.conversationRef,
       identity.channel,
       identity.accountId,
@@ -201,21 +202,26 @@ export function prepareConversationIdentities(
       identity.threadId ?? null,
       identity.nativeChannelId ?? null,
       identity.nativeDirectUserId ?? null,
-      identity.label ?? null,
+      identity.label ?? identity.fallbackLabel ?? null,
       identity.metadata ? JSON.stringify(identity.metadata) : null,
     ]),
   );
+  // Keep the generated-name hint local to this write. The catalogue stores only
+  // the effective label, including on the first insert or after an untitled import.
+  const generated = rows.filter((row) => row.fallbackLabel).map((row) => row.conversationRef);
+  return { encoded, generated };
 }
 
 export function upsertConversationIdentities(
   database: OpenClawAgentDatabase,
-  encoded: string | undefined,
+  prepared: ReturnType<typeof prepareConversationIdentities>,
   updatedAt: number,
   preserveExistingRefs?: readonly string[],
 ): ConversationPublication | undefined {
-  if (encoded === undefined) {
+  if (!prepared) {
     return undefined;
   }
+  const { encoded, generated } = prepared;
   const db = getSessionKysely(database.db);
   const columns = [
     "conversation_id",
@@ -268,7 +274,12 @@ export function upsertConversationIdentities(
             const previousOwner = conversationThreadMetadata(eb, previous, "threadOwnerId");
             const owner = conversationThreadMetadata(eb, incoming, "threadOwnerId");
             const keepImport = eb.and([
-              eb("excluded.label", "is", null),
+              generated.length
+                ? eb.or([
+                    eb("excluded.label", "is", null),
+                    eb("excluded.conversation_id", "in", sqliteStringSet(generated)),
+                  ])
+                : eb("excluded.label", "is", null),
               eb.or([
                 eb("excluded.metadata_json", "is", null),
                 eb.and([
@@ -291,7 +302,7 @@ export function upsertConversationIdentities(
               label: eb
                 .case()
                 .when(keepImport)
-                .then(eb.ref("conversations.label"))
+                .then(eb.fn.coalesce("conversations.label", "excluded.label"))
                 .else(eb.ref("excluded.label"))
                 .end(),
               metadata_json: eb

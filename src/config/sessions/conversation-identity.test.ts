@@ -153,12 +153,26 @@ it("keeps chosen thread labels separate from an address-only session display", (
     deliveryContext: route("discord", channelTarget, threadId),
   };
   expect(stored(group)?.label).toBeUndefined();
+  expect(stored(group)?.fallbackLabel).toBe(group.displayName);
   expect(stored({ ...group, label: "Release plan" })?.label).toBe("Release plan");
   expect(stored({ ...group, displayName: "On call" })?.label).toBe("On call");
   expect(stored({ ...group, topicName: "Ops room" })?.label).toBe(group.displayName);
   expect(stored({ ...group, deliveryContext: route("discord", channelTarget) })?.label).toBe(
     group.displayName,
   );
+});
+
+it("keeps a Matrix room title when its slug also matches the thread parent", () => {
+  const displayName = "matrix:g-ops-example.org";
+  const identity = stored({
+    chatType: "channel",
+    groupId: "!ops:example.org",
+    displayName,
+    subject: "Ops Example.org",
+    deliveryContext: route("matrix", "room:!ops:example.org", "$ThreadRoot:example.org"),
+  });
+  expect(identity?.label).toBe(displayName);
+  expect(identity).not.toHaveProperty("fallbackLabel");
 });
 
 it("matches live and persisted thread addresses", () => {

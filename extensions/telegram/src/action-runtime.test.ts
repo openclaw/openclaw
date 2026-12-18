@@ -2466,6 +2466,7 @@ describe("Telegram registered action authority and input contracts", () => {
   it.each([
     ["disabled", { id: 123456, has_topics_enabled: false }],
     ["unknown", { id: 123456 }],
+    ["malformed", { id: 123456, has_topics_enabled: "false" }],
     ["another bot", { id: 654321, has_topics_enabled: true }],
   ] as const)("rejects private import for %s topic capability", async (_mode, me) => {
     cfg.channels!.telegram!.botToken = "123456:fixture";
@@ -2618,10 +2619,7 @@ describe("Telegram registered action authority and input contracts", () => {
 
   it("distinguishes imported names from configured and bound topics across pages", async () => {
     const accountId = "default";
-    const scope = resolveTelegramAccountTopicCacheScope(
-      resolveStorePath(cfg.session?.store, { agentId: "main" }),
-      accountId,
-    );
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId: "main" });
     cfg.channels!.telegram!.direct = { "456": { topics: { "78": {} } } };
     cfg.bindings = [
       {

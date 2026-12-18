@@ -8,6 +8,7 @@ import {
 import { parseStrictInteger, parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountSelection } from "./account-selection.js";
+import { resolveTelegramBotHasTopicsEnabled } from "./bot-info.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { getOptionalTelegramRuntime } from "./runtime.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
@@ -94,9 +95,10 @@ export async function listTelegramDirectoryPeersFromConfig(params: DirectoryConf
     chatId,
   );
   const visible = await visibleTopics(params, chatId, ids);
+  const threadOwnerId = visible.botUserId?.toString();
   return visible.ids.slice(0, params.limit ?? undefined).map((id) => ({
     kind: "user" as const,
-    ...(visible.botUserId ? { threadOwnerId: String(visible.botUserId) } : {}),
+    threadOwnerId,
     id: buildTelegramConversationId({ chatId, thread: { id, scope: "dm" } }),
   }));
 }
@@ -151,7 +153,7 @@ export async function resolveTelegramThreadParent(
       }
       if (chat.type === "private" && !chatId.startsWith("-")) {
         const me = await runTelegramDirectoryRead(() => api.getMe());
-        return me.id === botUserId && me.has_topics_enabled === true
+        return me.id === botUserId && resolveTelegramBotHasTopicsEnabled(me)
           ? { scope: "dm" as const, username: undefined }
           : undefined;
       }
