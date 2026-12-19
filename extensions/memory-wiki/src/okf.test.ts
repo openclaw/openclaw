@@ -370,4 +370,112 @@ describe("importMemoryWikiOkfBundle", () => {
     expect(recovered.pagePaths).toEqual(first.pagePaths);
     await expect(read(pagePath)).resolves.toContain("Updated body.");
   });
+
+  it("imports UTF-8 BOM OKF index and concept frontmatter without duplicating pages", async () => {
+    const { bundlePath, config, run } = await createImport("bom-okf");
+    const indexPath = path.join(bundlePath, "index.md");
+    const index = '---\nid: sales-okf\nokf_version: "0.1"\n---\n# Sales\n';
+    await fs.writeFile(indexPath, index);
+    await writeConcept(path.join(bundlePath, "tables", "customers.md"), "Customers", "Rows.\n");
+    const first = await run();
+    await fs.writeFile(indexPath, `\uFEFF${index.replace(/\n/g, "\r\n")}`);
+    await fs.writeFile(
+      path.join(bundlePath, "tables", "orders.md"),
+      "\uFEFF---\r\ntype: BigQuery Table\r\ntitle: Orders\r\n---\r\n# Orders\r\n",
+    );
+    const second = await run(Date.UTC(2026, 5, 12, 11));
+    expect(second).toMatchObject({
+      okfVersion: "0.1",
+      importedCount: 2,
+      updatedCount: 0,
+      skippedCount: 0,
+      warnings: [],
+    });
+    expect(second.pagePaths).toContain(first.pagePaths[0]);
+    const files = await fs.readdir(path.join(config.vault.path, "concepts"));
+    expect(files.filter((f) => f !== "index.md")).toHaveLength(2);
+  });
+
+  it("preserves persisted fallback OKF page identity and Notes after BOM index upgrade", async () => {
+    const { bundlePath, config, run, page, read, write } = await createImport("upgrade-bom-okf");
+    await write("tables/customers.md", "Rows v1.\n");
+    const preUpgrade = await run();
+    const pagePath = page(preUpgrade.pagePaths);
+    const originalRaw = await read(pagePath);
+    const { frontmatter: beforeFm } = parseWikiMarkdown(originalRaw);
+    const emptyBlock = "<!-- openclaw:human:start -->\n<!-- openclaw:human:end -->";
+    await fs.writeFile(
+      pagePath,
+      originalRaw.replace(
+        emptyBlock,
+        "<!-- openclaw:human:start -->\nKeep upgrade note.\n<!-- openclaw:human:end -->",
+      ),
+    );
+    await fs.writeFile(
+      path.join(bundlePath, "index.md"),
+      '\uFEFF---\nid: sales-okf\nokf_version: "0.1"\n---\n# Sales\n',
+    );
+    await write("tables/customers.md", "Rows v2.\n");
+
+    const firstUpgraded = await run(Date.UTC(2026, 5, 12, 11));
+    const secondUpgraded = await run(Date.UTC(2026, 5, 12, 12));
+
+    expect(firstUpgraded).toMatchObject({
+      okfVersion: "0.1",
+      importedCount: 1,
+      updatedCount: 1,
+      removedCount: 0,
+      pagePaths: preUpgrade.pagePaths,
+    });
+    expect(secondUpgraded).toMatchObject({
+      okfVersion: "0.1",
+      importedCount: 1,
+      updatedCount: 0,
+      removedCount: 0,
+      pagePaths: preUpgrade.pagePaths,
+    });
+    const afterRaw = await read(pagePath);
+    expect(afterRaw).toContain("Rows v2.");
+    expect(afterRaw).toContain("Keep upgrade note.");
+    expect(parseWikiMarkdown(afterRaw).frontmatter).toMatchObject({
+      id: beforeFm.id,
+      sourceIds: beforeFm.sourceIds,
+      okf: expect.objectContaining({
+        bundleKey: (beforeFm.okf as { bundleKey: string }).bundleKey,
+      }),
+    });
+    const files = await fs.readdir(path.join(config.vault.path, "concepts"));
+    expect(files.filter((f) => f !== "index.md")).toHaveLength(1);
+  });
+
+  it("keeps ordinary BOM-free producer IDs separate from earlier ID-less imports at the same path", async () => {
+    const { bundlePath, config, run, page, read, write } = await createImport("reused-path-okf");
+    await write("tables/customers.md", "Earlier customers.\n");
+    await write("tables/legacy.md", "Earlier legacy.\n", "Legacy");
+    const first = await run();
+    const earlierCustomersPath = page(first.pagePaths, "customers");
+    const earlierLegacyPath = page(first.pagePaths, "legacy");
+
+    await fs.rm(path.join(bundlePath, "tables", "legacy.md"));
+    await fs.writeFile(
+      path.join(bundlePath, "index.md"),
+      '---\nid: sales-okf\nokf_version: "0.1"\n---\n# Sales\n',
+    );
+    await write("tables/customers.md", "New sales customers.\n");
+
+    const second = await run(Date.UTC(2026, 5, 12, 11));
+    expect(second).toMatchObject({
+      okfVersion: "0.1",
+      importedCount: 1,
+      updatedCount: 0,
+      removedCount: 0,
+      removedPagePaths: [],
+    });
+    expect(second.pagePaths[0]).toMatch(/^concepts\/okf-sales-okf-tables-customers-/);
+    await expect(read(earlierCustomersPath)).resolves.toContain("Earlier customers.");
+    await expect(read(earlierLegacyPath)).resolves.toContain("Earlier legacy.");
+    await expect(read(page(second.pagePaths))).resolves.toContain("New sales customers.");
+    const files = await fs.readdir(path.join(config.vault.path, "concepts"));
+    expect(files.filter((f) => f !== "index.md")).toHaveLength(3);
+  });
 });
