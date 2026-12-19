@@ -43,6 +43,7 @@ import { runCommandWithTimeout } from "../../process/exec.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
 import { resolveInstalledPackageFrontend } from "../../update/installation-identity.js";
+import { resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
 import {
@@ -339,7 +340,7 @@ export async function resolveUpdateCommandTarget(
           rebind: prepared.shouldRestart,
         });
         const serviceRoot = managedServicePlan.rootRedirect?.root ?? managedServicePlan.serviceRoot;
-        if (serviceRoot && previewPackage) {
+        if (previewPackage && (serviceRoot || !managedServicePlan.service)) {
           installedUpdate = await resolveInstalledPackageFrontend(discoveredRoot, {
             serviceRoot,
             tag: resolveReleasePackageTag(explicitTag),
@@ -349,7 +350,7 @@ export async function resolveUpdateCommandTarget(
           if (installedUpdate && managedServicePlan.serviceRoot) {
             managedServicePlan = {
               ...managedServicePlan,
-              rootRedirect: { previousRoot: discoveredRoot, root: serviceRoot },
+              rootRedirect: { previousRoot: discoveredRoot, root: managedServicePlan.serviceRoot },
               serviceRoot: undefined,
             };
           }
@@ -358,7 +359,9 @@ export async function resolveUpdateCommandTarget(
         managedServiceRootRedirect = managedServicePlan.rootRedirect;
         managedServiceRoot = managedServicePlan.serviceRoot;
         managedServiceNodeRunner = managedServicePlan.nodeRunner;
-        root = managedServiceRootRedirect?.root ?? discoveredRoot;
+        root =
+          managedServiceRootRedirect?.root ??
+          (installedUpdate ? path.join(resolvePrefix(), "openclaw") : discoveredRoot);
         if (managedServiceRootRedirect) {
           warn(formatGatewayServiceRootRedirect(managedServiceRootRedirect));
         }

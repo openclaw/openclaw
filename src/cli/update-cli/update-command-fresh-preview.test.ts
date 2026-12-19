@@ -197,23 +197,26 @@ describe("update command admission with fresh state", () => {
     expectJson({ status: "skipped", mode: "unknown" });
   });
 
-  it.each(["redirect", "rebind"])(
+  it.each(["redirect", "rebind", "no service"])(
     "previews a reinstalled CLI against the serving release (%s)",
     async (plan) => {
       const { frontend, selected, slot } = createNpmRelease("2026.9.4");
       fixture.root = frontend;
-      fixture.servicePlan =
-        plan === "redirect"
-          ? { rootRedirect: { previousRoot: frontend, root: slot } }
-          : { rootRedirect: null, serviceRoot: selected };
+      if (plan !== "no service") {
+        fixture.servicePlan =
+          plan === "redirect"
+            ? { rootRedirect: { previousRoot: frontend, root: slot } }
+            : { rootRedirect: null, serviceRoot: selected };
+      }
 
       await updateCommand({ dryRun: true, json: true });
       expectJson({
         dryRun: true,
         mode: "npm",
-        root: plan === "redirect" ? slot : selected,
+        root: plan === "rebind" ? selected : slot,
         currentVersion: "2026.9.3",
         targetVersion: "2026.9.4",
+        downgradeRisk: false,
         tag: `file:${frontend}`,
         actions: expect.arrayContaining([expect.stringContaining("beside the serving release")]),
       });
