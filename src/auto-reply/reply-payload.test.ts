@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import {
+  copyReplyPayloadMetadata,
+  getReplyPayloadMetadata,
   isCommandReplyForDelivery,
   isReplyPayloadSessionWriterDeliveryAuthorized,
   isReplyPayloadTerminalContent,
@@ -129,4 +131,38 @@ it("retains private delivery authority across independently loaded reply module 
   expect(adopt?.(draft)).toBe(false);
   expect(reloaded.isReplyPayloadSessionWriterDeliveryAuthorized(payload, currentEntry)).toBe(false);
   expect(JSON.stringify(payload)).toBe(JSON.stringify({ text: "same" }));
+});
+
+it("preserves an accepted media selection only for the same source receipt", () => {
+  const receipt = { committedMessageId: "answer" };
+  const source = setReplyPayloadMetadata(
+    { text: "source" },
+    {
+      assistantTranscriptSource: receipt,
+      assistantTranscriptStructuredMediaUrls: ["/tmp/previous.png"],
+      responsePrefix: "source-prefix",
+    },
+  );
+  const target = (sameReceipt: boolean) =>
+    setReplyPayloadMetadata(
+      { text: "accepted" },
+      {
+        assistantTranscriptSource: sameReceipt ? receipt : { committedMessageId: "other" },
+        assistantTranscriptStructuredMediaUrls: [],
+        replyMediaSelectionChanged: true,
+        responsePrefix: "target-prefix",
+      },
+    );
+  expect(getReplyPayloadMetadata(copyReplyPayloadMetadata(source, target(true)))).toEqual({
+    assistantTranscriptSource: receipt,
+    assistantTranscriptStructuredMediaUrls: [],
+    replyMediaSelectionChanged: true,
+    responsePrefix: "source-prefix",
+  });
+  expect(getReplyPayloadMetadata(copyReplyPayloadMetadata(source, target(false)))).toEqual({
+    assistantTranscriptSource: receipt,
+    assistantTranscriptStructuredMediaUrls: ["/tmp/previous.png"],
+    replyMediaSelectionChanged: true,
+    responsePrefix: "source-prefix",
+  });
 });

@@ -370,7 +370,7 @@ export function createReplyDispatcher(
         }
         if (deliverPayload?.textMode === "delta" && deliverPayload.text !== originalText) {
           const { textMode: _textMode, ...snapshot } = deliverPayload;
-          deliverPayload = snapshot;
+          deliverPayload = copyReplyPayloadMetadata(deliverPayload, snapshot);
         }
         deliveryInput = deliverPayload
           ? replaceDispatchPayload(input, copyReplyPayloadMetadata(payload, deliverPayload))

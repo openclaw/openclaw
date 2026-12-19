@@ -111,19 +111,42 @@ describe("beforeDeliver in reply dispatcher", () => {
           if (rewrite === "in-place") {
             payload.text = "Replacement snapshot";
           }
-          return rewrite === "replacement" ? { ...payload, text: "Replacement snapshot" } : payload;
+          return rewrite === "replacement"
+            ? {
+                ...payload,
+                text: "Replacement snapshot",
+                mediaUrls: ["/tmp/commentary.png", "/tmp/added.png"],
+              }
+            : payload;
         },
         deliver: async (payload) => {
           delivered.push(payload);
         },
       });
-      dispatcher.sendBlockReply({ text: "Answer chunk", textMode: "delta" });
+      dispatcher.sendBlockReply(
+        setReplyPayloadMetadata(
+          { text: "Answer chunk", textMode: "delta", mediaUrls: ["/tmp/commentary.png"] },
+          {
+            assistantTranscriptSource: { committedMessageId: "answer" },
+            assistantTranscriptStructuredMediaUrls: [],
+          },
+        ),
+      );
       await dispatcher.waitForIdle();
       expect(delivered).toEqual([
-        rewrite !== "unchanged"
-          ? { text: "Replacement snapshot" }
-          : { text: "Answer chunk", textMode: "delta" },
+        {
+          ...(rewrite !== "unchanged"
+            ? { text: "Replacement snapshot" }
+            : { text: "Answer chunk", textMode: "delta" }),
+          mediaUrls:
+            rewrite === "replacement"
+              ? ["/tmp/commentary.png", "/tmp/added.png"]
+              : ["/tmp/commentary.png"],
+        },
       ]);
+      expect(getReplyPayloadMetadata(delivered[0]!)?.assistantTranscriptStructuredMediaUrls).toEqual(
+        rewrite === "replacement" ? ["/tmp/added.png"] : [],
+      );
     },
   );
 
@@ -151,11 +174,23 @@ describe("beforeDeliver in reply dispatcher", () => {
         deliverPrepared: async (plan) => deliver(plan.payload),
       });
       expect(
-        sendFinal(dispatcher, operation, {
-          text: "Short answer",
-          mediaUrls: ["/tmp/rejected.png", "/tmp/selected.png"],
-          attachments: [{ name: "rejected" }, { name: "selected" }],
-        }),
+        sendFinal(
+          dispatcher,
+          operation,
+          setReplyPayloadMetadata(
+            {
+              text: "Short answer",
+              mediaUrls: ["/tmp/rejected.png", "/tmp/selected.png"],
+              attachments: [{ name: "rejected" }, { name: "selected" }],
+              audioAsVoice: true,
+            },
+            {
+              assistantTranscriptSource: { committedMessageId: "answer" },
+              assistantTranscriptStructuredMediaUrls: ["/tmp/rejected.png", "/tmp/original.png"],
+              replyMediaSourceUrls: new Map([["/tmp/selected.png", ["/tmp/original.png"]]]),
+            },
+          ),
+        ),
       ).toBe(true);
       dispatcher.markComplete();
       await dispatcher.waitForIdle();
@@ -164,7 +199,11 @@ describe("beforeDeliver in reply dispatcher", () => {
           text: "Recovered full text",
           mediaUrls: ["/tmp/selected.png"],
           attachments: [{ name: "selected" }],
+          audioAsVoice: true,
         }),
+      ]);
+      expect(getReplyPayloadMetadata(delivered[0]!)?.assistantTranscriptStructuredMediaUrls).toEqual([
+        "/tmp/selected.png",
       ]);
     },
   );

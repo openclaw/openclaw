@@ -40,6 +40,7 @@ import { setReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/rep
 import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { getTotalPendingReplies } from "../../auto-reply/reply/dispatcher-registry.js";
 import { parseReplyDirectives } from "../../auto-reply/reply/reply-directives.js";
+import { runReplyPayloadSendingHook } from "../../auto-reply/reply/reply-payload-sending-hook.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
 import { recordAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -61,6 +62,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadOrCreateProcessDeviceIdentityAsync } from "../../infra/device-identity-async.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
+import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
 import {
   type ReplyBackendQueueMessageOptions,
   type ReplyOperation,
@@ -3178,6 +3180,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
           actualTranscriptEvents.emitSessionTranscriptUpdate(update);
         });
       const progress = writeSavedPng(params.fixtureDir, "progress.png");
+      const replacement = writeSavedPng(params.fixtureDir, "replacement.png");
       const cfg = readChatDirectiveConfig(mockState);
       const sessionKey = "agent:main:main";
       const context = buildPreparedCliRunContext({
@@ -3310,6 +3313,37 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
           })
         ).replyPayloads;
       });
+      const hook = createHookRunnerWithRegistry([
+        {
+          hookName: "reply_payload_sending",
+          handler: (event: unknown) => {
+            const payload = asOptionalRecord(asOptionalRecord(event)?.payload);
+            assert(payload && Array.isArray(payload.mediaUrls));
+            return {
+              payload: {
+                ...payload,
+                mediaUrl: payload.mediaUrl === second ? replacement : payload.mediaUrl,
+                mediaUrls: payload.mediaUrls.map((url) => url === second ? replacement : url),
+              },
+            };
+          },
+        },
+      ]).runner;
+      for (const [index, payload] of payloads.entries()) {
+        const accepted = await runReplyPayloadSendingHook(
+          {
+            payload,
+            kind: "final",
+            channel: "webchat",
+            sessionKey,
+            runId,
+            context: { channelId: "webchat", sessionKey, runId },
+          },
+          hook,
+        );
+        assert(accepted);
+        payloads[index] = accepted;
+      }
     } else {
       const committed = await appendTranscriptMessage(transcriptScope(), {
         idempotencyLookup: "scan",
@@ -3460,7 +3494,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     },
   );
 
-  it("settles queued native rows separately while retaining independent same-URL tool media", async () => {
+  it("settles queued hook replacements while retaining independent same-URL tool media", async () => {
     await withTranscriptFixtureState("openclaw-chat-send-queued-native-", async (fixtureDir) => {
       const { context, originals } = await finalizeQueuedCommittedMedia({
         fixtureDir,
@@ -3492,7 +3526,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
       expect(records).toHaveLength(4);
       for (const [index, row] of rows.entries()) {
         const labels =
-          index < 2 ? ["progress.png"] : index === 2 ? ["first.png"] : ["second.png"];
+          index < 2 ? ["progress.png"] : index === 2 ? ["first.png"] : ["replacement.png"];
         const owned = records.filter(({ record }) => record.messageId === row.id);
         expect(owned).toHaveLength(labels.length);
         expect(owned.map(({ record }) => record.alt)).toEqual(expect.arrayContaining(labels));
@@ -3514,7 +3548,7 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
           .map(asOptionalRecord)
           .filter((block) => block?.type === "image")
           .map((block) => block?.alt),
-      ).toEqual(["progress.png", "first.png", "second.png"]);
+      ).toEqual(["progress.png", "first.png", "replacement.png"]);
       expect(JSON.stringify(content)).not.toContain("Working");
       expect(JSON.stringify(content)).not.toContain("MEDIA:");
       expect(JSON.stringify(content)).toContain("First render");

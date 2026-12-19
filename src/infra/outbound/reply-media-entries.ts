@@ -16,18 +16,51 @@ export function recordReplyPayloadMediaSelectionChange(
   payload: ReplyPayload,
 ): ReplyPayload {
   const previous = mediaReferenceKeys(previousMediaUrls);
-  const selected = mediaReferenceKeys(collectReplyMediaEntries(payload).map(({ url }) => url));
-  return previous.length === selected.length &&
+  const entries = collectReplyMediaEntries(payload);
+  const selected = mediaReferenceKeys(entries.map(({ url }) => url));
+  if (
+    previous.length === selected.length &&
     previous.every((url, index) => url === selected[index])
-    ? payload
-    : setReplyPayloadMetadata(payload, { replyMediaSelectionChanged: true });
+  ) {
+    return payload;
+  }
+  const metadata = getReplyPayloadMetadata(payload);
+  const structured = metadata?.assistantTranscriptStructuredMediaUrls;
+  let structuredSelection: string[] | undefined;
+  if (structured !== undefined) {
+    const expand = (references: readonly string[]) =>
+      new Set(
+        references.flatMap((url) => [
+          url,
+          ...mediaReferenceKeys(metadata?.replyMediaSourceUrls?.get(url) ?? []),
+        ]),
+      );
+    const priorReferences = expand(previous);
+    const structuredReferences = expand(mediaReferenceKeys(structured));
+    structuredSelection = mediaReferenceKeys(
+      entries.flatMap(({ url, sourceUrls }) => {
+        const references = mediaReferenceKeys([url, ...(sourceUrls ?? [])]);
+        return references.some((ref) => structuredReferences.has(ref)) ||
+          !references.some((ref) => priorReferences.has(ref))
+          ? [url]
+          : [];
+      }),
+    );
+  }
+  return setReplyPayloadMetadata(payload, {
+    replyMediaSelectionChanged: true,
+    ...(structuredSelection !== undefined
+      ? { assistantTranscriptStructuredMediaUrls: structuredSelection }
+      : {}),
+  });
 }
 
 export function preserveReplyPayloadMediaSelectionCore(
   source: ReplyPayload,
   recovered: ReplyPayload,
 ): ReplyPayload {
-  const selectionChanged = getReplyPayloadMetadata(source)?.replyMediaSelectionChanged === true;
+  const sourceMetadata = getReplyPayloadMetadata(source);
+  const selectionChanged = sourceMetadata?.replyMediaSelectionChanged === true;
   const current = collectReplyMediaEntries(source);
   if (!selectionChanged && current.length === 0) {
     return recovered;
@@ -58,7 +91,15 @@ export function preserveReplyPayloadMediaSelectionCore(
       : undefined,
   });
   return selectionChanged
-    ? setReplyPayloadMetadata(payload, { replyMediaSelectionChanged: true })
+    ? setReplyPayloadMetadata(payload, {
+        replyMediaSelectionChanged: true,
+        ...(sourceMetadata?.assistantTranscriptStructuredMediaUrls !== undefined
+          ? {
+              assistantTranscriptStructuredMediaUrls:
+                sourceMetadata.assistantTranscriptStructuredMediaUrls,
+            }
+          : {}),
+      })
     : payload;
 }
 

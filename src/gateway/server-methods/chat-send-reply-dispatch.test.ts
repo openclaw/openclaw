@@ -43,8 +43,11 @@ import { memorySessionActorOwners } from "../../config/sessions/session-actor-me
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import * as historyReaders from "../../config/sessions/session-transcript-worker-readers.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
+import { buildInboundReplyPayloadSendingBeforeDeliver } from "../../infra/outbound/deliver-hooks.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import * as hookRunnerGlobal from "../../plugins/hook-runner-global.js";
+import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
 import {
   attachSessionTranscriptRunId,
   emitSessionTranscriptUpdate,
@@ -834,13 +837,14 @@ it.each([
   },
 );
 
-it("keeps aggregate CLI commentary and plural final media on their committed chat.send rows", async () => {
+it("keeps CLI commentary, plural final media, and accepted hook media on their chat.send rows", async () => {
   await withReplyTranscript(async ({ dispatch, scope, runId, userTurnRecorder }, state) => {
     await mkdir(state.workspaceDir, { recursive: true });
     const paths = ["progress.png", "first.png", "second.png"].map((name) =>
       path.join(state.workspaceDir, name),
     );
-    for (const filename of paths) {
+    const hookMedia = path.join(state.workspaceDir, "hook.png");
+    for (const filename of [...paths, hookMedia]) {
       await writeFile(filename, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
     }
     const texts = [
@@ -940,7 +944,25 @@ it("keeps aggregate CLI commentary and plural final media on their committed cha
         replyToMode: "off",
       });
       expect(replyPayloads[0]?.mediaUrls).toEqual(paths);
-      const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
+      const hook = createHookRunnerWithRegistry([
+        {
+          hookName: "reply_payload_sending",
+          handler: (event: unknown) => {
+            const payload = asOptionalRecord(asOptionalRecord(event)?.payload);
+            assert(payload);
+            expect(payload.mediaUrls).toEqual(paths);
+            return { payload: { ...payload, mediaUrls: [...paths, hookMedia] } };
+          },
+        },
+      ]).runner;
+      using _ = vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(hook);
+      const dispatcher = createReplyDispatcher({
+        ...dispatch.dispatcherOptions,
+        beforeDeliver: buildInboundReplyPayloadSendingBeforeDeliver(
+          { Provider: "webchat", Surface: "webchat", SessionKey: scope.sessionKey },
+          { runId },
+        ),
+      });
       for (const payload of replyPayloads) {
         dispatcher.sendFinalReply(payload);
       }
@@ -960,11 +982,12 @@ it("keeps aggregate CLI commentary and plural final media on their committed cha
       ),
     ).toEqual(texts);
     const records = await listManagedImageRecordEntries({ sessionKey: scope.sessionKey });
-    expect(records).toHaveLength(3);
+    expect(records).toHaveLength(4);
     for (const [index, row] of rows.entries()) {
       const owned = records.filter(({ record }) => record.messageId === row.id);
-      expect(owned).toHaveLength(1);
-      expect(owned[0]?.record.alt).toBe(path.basename(paths[index]!));
+      const labels = [path.basename(paths[index]!), ...(index === 2 ? ["hook.png"] : [])];
+      expect(owned).toHaveLength(labels.length);
+      expect(owned.map(({ record }) => record.alt)).toEqual(expect.arrayContaining(labels));
     }
     for (const includeCommentaryFallbacks of [false, true]) {
       const projected = projectChatDisplayMessages(rows.map(({ message }) => message), {
@@ -977,8 +1000,8 @@ it("keeps aggregate CLI commentary and plural final media on their committed cha
       );
       expect(images.map((block) => block?.alt)).toEqual(
         includeCommentaryFallbacks
-          ? ["progress.png", "first.png", "second.png"]
-          : ["first.png", "second.png"],
+          ? ["progress.png", "first.png", "second.png", "hook.png"]
+          : ["first.png", "second.png", "hook.png"],
       );
     }
   });
