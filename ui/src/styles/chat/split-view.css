@@ -180,6 +180,10 @@ openclaw-pending-session-create .chat-pane__header:not(.chat-pane__header--mobil
   max-width: min(18ch, calc((50cqw - 20px) / 2));
 }
 
+.chat-pane__crumbs:has(.chat-pane__parent-session) .chat-pane__session-title:has([data-side-chat]) {
+  max-width: min(30ch, 50cqw);
+}
+
 .chat-pane__session-title-text,
 .chat-pane__parent-session-text,
 .chat-pane__sharing-member-label {

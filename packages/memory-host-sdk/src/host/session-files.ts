@@ -346,11 +346,26 @@ type SessionEntryStreamInput = {
   stream?: SessionEntryStream;
 };
 
-function renderSink(stream: SessionEntryStream | undefined): SessionEntryRenderSink {
+function renderSink(
+  stream: SessionEntryStream | undefined,
+  signal?: AbortSignal,
+): SessionEntryRenderSink {
   return {
     prefixLineCount: stream?.prefixLineCount,
-    page: stream?.onPage ? (page) => stream.onPage!(page) : undefined,
-    reset: stream?.onReset,
+    page:
+      stream?.onPage || signal
+        ? (page) => {
+            signal?.throwIfAborted();
+            return stream?.onPage?.(page);
+          }
+        : undefined,
+    reset:
+      stream?.onReset || signal
+        ? () => {
+            signal?.throwIfAborted();
+            return stream?.onReset?.();
+          }
+        : undefined,
   };
 }
 
@@ -382,8 +397,8 @@ export async function streamSessionEntries(
     }
     otherEntries.push(
       (incognito
-        ? incognito.memoryEntry(input.absPath, options, renderSink(input.stream))
-        : buildSessionEntryFromSource(input.absPath, options, renderSink(input.stream))
+        ? incognito.memoryEntry(input.absPath, options, renderSink(input.stream, signal))
+        : buildSessionEntryFromSource(input.absPath, options, renderSink(input.stream, signal))
       ).then((summary) => {
         results[index] = summary;
       }),
@@ -442,6 +457,7 @@ export async function streamSessionEntries(
     }
     const prepared = await streamWorkerEntries(workerIndexes);
     for (const [offset, result] of prepared.entries()) {
+      signal?.throwIfAborted();
       const index = workerIndexes[offset]!;
       if (!("cold" in result)) {
         results[index] =
@@ -451,19 +467,30 @@ export async function streamSessionEntries(
       }
       const input = inputs[index]!;
       const identity = resolveBuildSessionSqliteIdentity(input.absPath, input.options ?? {})!;
-      results[index] = await readRestoredSessionTranscript(identity, async () => {
-        const [restored] = await streamWorkerEntries([index]);
-        if (!restored || "cold" in restored) {
-          throw new SessionTranscriptColdError(identity.sessionId);
-        }
-        return (
-          restored.summary &&
-          attachSessionEntryResetRecallCutoff(restored.summary, restored.resetRecallCutoff)
-        );
-      });
+      results[index] = await readRestoredSessionTranscript(
+        identity,
+        async () => {
+          const [restored] = await streamWorkerEntries([index]);
+          if (!restored || "cold" in restored) {
+            throw new SessionTranscriptColdError(identity.sessionId);
+          }
+          return (
+            restored.summary &&
+            attachSessionEntryResetRecallCutoff(restored.summary, restored.resetRecallCutoff)
+          );
+        },
+        undefined,
+        signal,
+      );
     }
   };
-  await Promise.all([...otherEntries, prepareWorkerEntries()]);
+  const pending = [...otherEntries, prepareWorkerEntries()];
+  try {
+    await Promise.all(pending);
+  } catch (error) {
+    await Promise.allSettled(pending);
+    throw error;
+  }
   signal?.throwIfAborted();
   return results;
 }

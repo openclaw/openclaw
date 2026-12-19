@@ -67,7 +67,7 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
   );
   return {
     async run(
-      input: Input,
+      input: Input | (() => Input),
       options: WorkerTaskOptions<Input>,
       databases: {
         storePaths: readonly string[];
@@ -97,11 +97,12 @@ export function createSessionTranscriptReadPool<Input extends SessionTranscriptW
                   "unavailable",
                 );
               }
+              const prepared = typeof input === "function" ? input() : input;
               lane.native = true;
               for (const resource of resources) {
                 resource.nativeLanes.add(lane);
               }
-              return input;
+              return prepared;
             }, options),
           databases.families,
           options.signal,
@@ -233,19 +234,21 @@ export async function streamSessionEntriesInWorker(
   const results: SessionEntriesStreamResult[] = [];
   let received = 0;
   const pool = signal ? ownerManagedSessionEntries : sessionEntries;
+  const admitted = entries.map((entry) => {
+    const receipt = resolveSessionTranscriptReadFence(entry.options);
+    return { ...entry, ...(receipt ? { admission: { ...receipt } } : {}) };
+  });
   const result = unwrapSessionTranscriptWorkerReply<"session-entries" | "session-reset-recall">(
     await pool.run(
-      {
-        kind: "session-entries",
-        entries: entries.map((entry) => {
-          const receipt = resolveSessionTranscriptReadFence(entry.options);
-          return { ...entry, ...(receipt ? { admission: { ...receipt } } : {}) };
-        }),
+      () => {
+        signal?.throwIfAborted();
+        return { kind: "session-entries", entries: admitted };
       },
       {
         inputBytes: JSON.stringify(entries).length * 2,
         ...(signal ? { signal, hostTimeout: "owner" as const } : {}),
         onRequest: async (progress, context) => {
+          signal?.throwIfAborted();
           // SAFETY: The paired worker delivers one entry's updates in order, then its summary.
           const update = progress as {
             kind: "session-entries";
@@ -273,6 +276,7 @@ export async function streamSessionEntriesInWorker(
                 : { reset: true, ...(update.resetMessages ? { resetMessages: true } : {}) },
             );
           }
+          signal?.throwIfAborted();
           return { input: undefined, timeoutMs: 60_000 };
         },
       },

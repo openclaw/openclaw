@@ -180,45 +180,6 @@ private func usageEvent(runId: String, outputTokens: Int, seq: Int) -> OpenClawA
         data: ["outputTokens": AnyCodable(outputTokens)])
 }
 
-private func lifecycleSessionEntry(
-    key: String,
-    updatedAt: Double,
-    status: String,
-    hasActiveRun: Bool,
-    activeRunIds: [String]?,
-    startedAt: Double? = nil,
-    endedAt: Double? = nil,
-    runtimeMs: Double? = nil,
-    outputTokens: Int? = nil) -> OpenClawChatSessionEntry
-{
-    OpenClawChatSessionEntry(
-        key: key,
-        kind: nil,
-        displayName: nil,
-        surface: nil,
-        subject: nil,
-        room: nil,
-        space: nil,
-        updatedAt: updatedAt,
-        sessionId: nil,
-        systemSent: nil,
-        abortedLastRun: nil,
-        thinkingLevel: nil,
-        verboseLevel: nil,
-        inputTokens: nil,
-        outputTokens: outputTokens,
-        totalTokens: nil,
-        modelProvider: nil,
-        model: nil,
-        contextTokens: nil,
-        status: status,
-        hasActiveRun: hasActiveRun,
-        activeRunIds: activeRunIds,
-        startedAt: startedAt,
-        endedAt: endedAt,
-        runtimeMs: runtimeMs)
-}
-
 private func sessionEntry(
     key: String = "main",
     updatedAt: Double = 1,
@@ -247,20 +208,11 @@ private func sessionEntry(
 {
     OpenClawChatSessionEntry(
         key: key,
-        kind: nil,
         displayName: displayName,
-        surface: nil,
-        subject: nil,
-        room: nil,
-        space: nil,
         updatedAt: updatedAt,
         sessionId: sessionId,
-        systemSent: nil,
-        abortedLastRun: nil,
         thinkingLevel: thinkingLevel,
         verboseLevel: verboseLevel,
-        inputTokens: nil,
-        outputTokens: nil,
         totalTokens: totalTokens,
         totalTokensFresh: totalTokensFresh,
         modelProvider: modelProvider,
@@ -293,6 +245,24 @@ private func sessionsResponse(
         count: sessions.count,
         defaults: defaults,
         sessions: sessions)
+}
+
+private func composerSessions(
+    sessionId: String?,
+    permissionMode: OpenClawChatPermissionMode? = nil,
+    toolOverrides: OpenClawChatSessionToolOverrides? = nil) -> [OpenClawChatSessionsListResponse]
+{
+    [sessionsResponse([sessionEntry(
+        sessionId: sessionId,
+        permissionMode: permissionMode,
+        toolOverrides: toolOverrides)])]
+}
+
+private func permissionPatchCatalog() -> OpenClawChatComposerCapabilityCatalog {
+    OpenClawChatComposerCapabilityCatalog(
+        sessionSettingsAvailable: true,
+        permissionMutationAvailable: true,
+        sessionSettingsCASAvailable: true)
 }
 
 private func thinkingOption(_ id: String, label: String? = nil) -> OpenClawChatThinkingLevelOption {
@@ -572,7 +542,7 @@ private func waitForLastSentRunId(_ transport: TestChatTransport) async throws -
 
 private func waitForSentRunId(after sentRunCount: Int, _ transport: TestChatTransport) async throws -> String {
     await transport.waitForState { $0.sentRunIds.count > sentRunCount }
-    return try #require(await transport.sentRunIds().last)
+    return try #require(await transport.calls.sentRunIds.last)
 }
 
 @discardableResult
@@ -582,10 +552,10 @@ private func sendMessageAndEmitFinal(
     text: String,
     sessionKey: String = "main") async throws -> String
 {
-    let sentRunCount = await transport.sentRunIds().count
+    let sentRunCount = await transport.calls.sentRunIds.count
     let send = try #require(await sendUserMessage(vm, text: text))
     await send.value
-    let sentRunIds = await transport.sentRunIds()
+    let sentRunIds = await transport.calls.sentRunIds
     try #require(sentRunIds.count > sentRunCount)
     let runId = try #require(sentRunIds.last)
     await MainActor.run {
@@ -832,147 +802,58 @@ struct TestSessionListQuery: Equatable, Sendable {
     var archived: Bool
 }
 
+private struct ChatTransportRecords: Sendable {
+    var historyCallCount: Int = 0
+    var sessionsCallCount: Int = 0
+    var modelsCallCount: Int = 0
+    var modelAgentIDs: [String?] = []
+    var commandsCallCount: Int = 0
+    var healthCallCount: Int = 0
+    var activeSessionKeys: [String] = []
+    var createdSessionKeys: [String] = []
+    var createdParentSessionKeys: [String?] = []
+    var resetSessionKeys: [String] = []
+    var compactSessionKeys: [String] = []
+    var sentSessionKeys: [String] = []
+    var sentAgentIDs: [String?] = []
+    var sentRoutingContracts: [String?] = []
+    var sentSettingsExpectations: [OpenClawChatSessionSettingsExpectation?] = []
+    var sentMessages: [String] = []
+    var sentRunIds: [String] = []
+    var commandSessionKeys: [String] = []
+    var sentThinkingLevels: [String] = []
+    var abortedRunIds: [String] = []
+    var waitCompletionRunIds: [String] = []
+    var patchedModels: [String?] = []
+    var patchedModelTargets: [(sessionKey: String, agentID: String?)] = []
+    var patchedThinkingLevels: [String] = []
+    var sessionSettingsPatches: [OpenClawChatSessionSettingsPatch] = []
+    var sessionSettingsTargets: [(sessionKey: String, agentID: String?)] = []
+    var listSessionsQueries: [TestSessionListQuery] = []
+    var renamedLabelsByKey: [(key: String, label: String)] = []
+    var pinnedChanges: [(key: String, pinned: Bool)] = []
+    var archivedChanges: [(key: String, expectedSessionID: String?, archived: Bool)] = []
+    var sessionSettingsRouteGeneration: UInt64 = 0
+    var capturedSessionSettingsRouteGenerations: [UInt64] = []
+}
+
 private actor TestChatTransportState {
-    var historyCallCount: Int = 0 {
-        didSet { self.wake() }
-    }
-
-    var sessionsCallCount: Int = 0 {
-        didSet { self.wake() }
-    }
-
-    var modelsCallCount: Int = 0 {
-        didSet { self.wake() }
-    }
-
-    var modelAgentIDs: [String?] = [] {
-        didSet { self.wake() }
-    }
-
-    var commandsCallCount: Int = 0 {
-        didSet { self.wake() }
-    }
-
-    var healthCallCount: Int = 0 {
-        didSet { self.wake() }
-    }
-
-    var activeSessionKeys: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var createdSessionKeys: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var createdParentSessionKeys: [String?] = [] {
-        didSet { self.wake() }
-    }
-
-    var resetSessionKeys: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var compactSessionKeys: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var sentSessionKeys: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var sentAgentIDs: [String?] = [] {
-        didSet { self.wake() }
-    }
-
-    var sentRoutingContracts: [String?] = [] {
-        didSet { self.wake() }
-    }
-
-    var sentSettingsExpectations: [OpenClawChatSessionSettingsExpectation?] = [] {
-        didSet { self.wake() }
-    }
-
-    var sentMessages: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var sentRunIds: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var commandSessionKeys: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var sentThinkingLevels: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var abortedRunIds: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var waitCompletionRunIds: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var patchedModels: [String?] = [] {
-        didSet { self.wake() }
-    }
-
-    var patchedModelTargets: [(sessionKey: String, agentID: String?)] = [] {
-        didSet { self.wake() }
-    }
-
-    var patchedThinkingLevels: [String] = [] {
-        didSet { self.wake() }
-    }
-
-    var sessionSettingsPatches: [OpenClawChatSessionSettingsPatch] = [] {
-        didSet { self.wake() }
-    }
-
-    var sessionSettingsTargets: [(sessionKey: String, agentID: String?)] = [] {
-        didSet { self.wake() }
-    }
-
-    var listSessionsQueries: [TestSessionListQuery] = [] {
-        didSet { self.wake() }
-    }
-
-    var renamedLabelsByKey: [(key: String, label: String)] = [] {
-        didSet { self.wake() }
-    }
-
-    var pinnedChanges: [(key: String, pinned: Bool)] = [] {
-        didSet { self.wake() }
-    }
-
-    var archivedChanges: [(key: String, expectedSessionID: String?, archived: Bool)] = [] {
-        didSet { self.wake() }
-    }
-
-    var sessionSettingsRouteGeneration: UInt64 = 0 {
-        didSet { self.wake() }
-    }
-
-    var capturedSessionSettingsRouteGenerations: [UInt64] = [] {
-        didSet { self.wake() }
+    private(set) var records = ChatTransportRecords() {
+        didSet { self.waiters.resumeSatisfied() }
     }
 
     private var waiters = StateWaiters()
 
     /// Resumes once the recorded transport state satisfies `isSatisfied`, without a wall-clock deadline.
-    func wait(until isSatisfied: @escaping @Sendable (isolated TestChatTransportState) -> Bool) async {
-        guard !isSatisfied(self) else { return }
+    func wait(until isSatisfied: @escaping @Sendable (ChatTransportRecords) -> Bool) async {
+        guard !isSatisfied(self.records) else { return }
         await withCheckedContinuation { continuation in
-            self.waiters.append(continuation) { isSatisfied(self) }
+            self.waiters.append(continuation) { isSatisfied(self.records) }
         }
     }
 
-    private func wake() {
-        self.waiters.resumeSatisfied()
+    func record(_ update: @Sendable (inout ChatTransportRecords) -> Void) {
+        update(&self.records)
     }
 }
 
@@ -1116,7 +997,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     }
 
     func setActiveSessionKey(_ sessionKey: String) async throws {
-        await self.state.activeSessionKeysAppend(sessionKey)
+        await self.state.record { $0.activeSessionKeys.append(sessionKey) }
         if let setActiveSessionHook {
             try await setActiveSessionHook(sessionKey)
         }
@@ -1131,8 +1012,8 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         if let createSessionHook {
             try await createSessionHook(key, parentSessionKey)
         }
-        await self.state.createdSessionKeysAppend(key)
-        await self.state.createdParentSessionKeysAppend(parentSessionKey)
+        await self.state.record { $0.createdSessionKeys.append(key) }
+        await self.state.record { $0.createdParentSessionKeys.append(parentSessionKey) }
         return OpenClawChatCreateSessionResponse(ok: true, key: key, sessionId: "created-\(key)")
     }
 
@@ -1148,7 +1029,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
             try await requestHistoryHook(sessionKey)
         }
         if let historyResponseHook {
-            let sentRunIds = await self.sentRunIds()
+            let sentRunIds = await self.calls.sentRunIds
             if let response = try await historyResponseHook(sessionKey, idx, sentRunIds) {
                 return response
             }
@@ -1215,9 +1096,9 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         idempotencyKey: String,
         attachments: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
-        await self.state.sentAgentIDsAppend(target.agentID)
-        await self.state.sentRoutingContractsAppend(target.expectedSessionRoutingContract)
-        await self.state.sentSettingsExpectationsAppend(target.expectedSessionSettings)
+        await self.state.record { $0.sentAgentIDs.append(target.agentID) }
+        await self.state.record { $0.sentRoutingContracts.append(target.expectedSessionRoutingContract) }
+        await self.state.record { $0.sentSettingsExpectations.append(target.expectedSessionSettings) }
         return try await self.sendMessage(
             sessionKey: sessionKey,
             message: message,
@@ -1233,10 +1114,10 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         idempotencyKey: String,
         attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
     {
-        await self.state.sentSessionKeysAppend(sessionKey)
-        await self.state.sentMessagesAppend(message)
-        await self.state.sentRunIdsAppend(idempotencyKey)
-        await self.state.sentThinkingLevelsAppend(thinking)
+        await self.state.record { $0.sentSessionKeys.append(sessionKey) }
+        await self.state.record { $0.sentMessages.append(message) }
+        await self.state.record { $0.sentRunIds.append(idempotencyKey) }
+        await self.state.record { $0.sentThinkingLevels.append(thinking) }
         if let sendMessageHook {
             return try await sendMessageHook(idempotencyKey)
         }
@@ -1244,7 +1125,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     }
 
     func abortRun(sessionKey _: String, runId: String) async throws {
-        await self.state.abortedRunIdsAppend(runId)
+        await self.state.record { $0.abortedRunIds.append(runId) }
     }
 
     func isSwarmEnabled(sessionKey: String) async throws -> Bool {
@@ -1342,7 +1223,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     }
 
     func listCommands(sessionKey: String) async throws -> [OpenClawChatCommandChoice] {
-        await self.state.commandSessionKeysAppend(sessionKey)
+        await self.state.record { $0.commandSessionKeys.append(sessionKey) }
         let idx = await state.nextCommandsCallIndex()
         if idx < self.commandResponses.count {
             return self.commandResponses[idx]
@@ -1361,7 +1242,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         let generation = await state.captureSessionSettingsRouteGeneration()
         let transport = self
         return OpenClawChatSessionSettingsRouteLease { sessionKey, agentID, patch in
-            guard await transport.state.sessionSettingsRouteGeneration == generation else {
+            guard await transport.state.records.sessionSettingsRouteGeneration == generation else {
                 throw OpenClawChatTransportSendError.notDispatched
             }
             return try await transport.patchSessionSettings(
@@ -1393,14 +1274,14 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
     }
 
     func resetSession(sessionKey: String) async throws {
-        await self.state.resetSessionKeysAppend(sessionKey)
+        await self.state.record { $0.resetSessionKeys.append(sessionKey) }
         if let resetSessionHook {
             try await resetSessionHook(sessionKey)
         }
     }
 
     func compactSession(sessionKey: String) async throws {
-        await self.state.compactSessionKeysAppend(sessionKey)
+        await self.state.record { $0.compactSessionKeys.append(sessionKey) }
         if let compactSessionHook {
             try await compactSessionHook(sessionKey)
         }
@@ -1506,7 +1387,7 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         runId: String,
         timeoutMs: Int) async -> OpenClawChatRunObservation
     {
-        await self.state.waitCompletionRunIdsAppend(runId)
+        await self.state.record { $0.waitCompletionRunIds.append(runId) }
         return await self.waitForRunCompletionHook?(runId, timeoutMs) ?? .unavailable
     }
 
@@ -1514,192 +1395,62 @@ final class TestChatTransport: @unchecked Sendable, OpenClawChatTransport {
         self.continuation.yield(evt)
     }
 
-    fileprivate func waitForState(_ isSatisfied: @escaping @Sendable (isolated TestChatTransportState) -> Bool) async {
+    fileprivate func waitForState(_ isSatisfied: @escaping @Sendable (ChatTransportRecords) -> Bool) async {
         await self.state.wait(until: isSatisfied)
     }
 
-    func lastSentRunId() async -> String? {
-        let ids = await state.sentRunIds
-        return ids.last
-    }
-
-    func sentRunIds() async -> [String] {
-        await self.state.sentRunIds
+    fileprivate var calls: ChatTransportRecords {
+        get async { await self.state.records }
     }
 
     func sentMessages() async -> [String] {
-        await self.state.sentMessages
-    }
-
-    func sentAgentIDs() async -> [String?] {
-        await self.state.sentAgentIDs
-    }
-
-    func sentRoutingContracts() async -> [String?] {
-        await self.state.sentRoutingContracts
-    }
-
-    func sentSettingsExpectations() async -> [OpenClawChatSessionSettingsExpectation?] {
-        await self.state.sentSettingsExpectations
-    }
-
-    func commandSessionKeys() async -> [String] {
-        await self.state.commandSessionKeys
-    }
-
-    func modelAgentIDs() async -> [String?] {
-        await self.state.modelAgentIDs
-    }
-
-    func lastSentSessionKey() async -> String? {
-        let keys = await state.sentSessionKeys
-        return keys.last
-    }
-
-    func abortedRunIds() async -> [String] {
-        await self.state.abortedRunIds
-    }
-
-    func sentThinkingLevels() async -> [String] {
-        await self.state.sentThinkingLevels
-    }
-
-    func patchedModels() async -> [String?] {
-        await self.state.patchedModels
-    }
-
-    func patchedModelTargets() async -> [(sessionKey: String, agentID: String?)] {
-        await self.state.patchedModelTargets
-    }
-
-    func activeSessionKeys() async -> [String] {
-        await self.state.activeSessionKeys
-    }
-
-    func patchedThinkingLevels() async -> [String] {
-        await self.state.patchedThinkingLevels
-    }
-
-    func sessionSettingsPatches() async -> [OpenClawChatSessionSettingsPatch] {
-        await self.state.sessionSettingsPatches
-    }
-
-    func sessionSettingsTargets() async -> [(sessionKey: String, agentID: String?)] {
-        await self.state.sessionSettingsTargets
-    }
-
-    func healthCallCount() async -> Int {
-        await self.state.healthCallCount
-    }
-
-    func resetSessionKeys() async -> [String] {
-        await self.state.resetSessionKeys
-    }
-
-    func compactSessionKeys() async -> [String] {
-        await self.state.compactSessionKeys
-    }
-
-    func waitCompletionRunIds() async -> [String] {
-        await self.state.waitCompletionRunIds
-    }
-
-    func createdSessionKeys() async -> [String] {
-        await self.state.createdSessionKeys
-    }
-
-    func createdParentSessionKeys() async -> [String?] {
-        await self.state.createdParentSessionKeys
-    }
-
-    func listSessionsQueries() async -> [TestSessionListQuery] {
-        await self.state.listSessionsQueries
-    }
-
-    func renamedLabels() async -> [(key: String, label: String)] {
-        await self.state.renamedLabelsByKey
-    }
-
-    func pinnedChanges() async -> [(key: String, pinned: Bool)] {
-        await self.state.pinnedChanges
-    }
-
-    func archivedChanges() async -> [(key: String, expectedSessionID: String?, archived: Bool)] {
-        await self.state.archivedChanges
+        await self.calls.sentMessages
     }
 
     func replaceSessionSettingsRoute() async {
         await self.state.replaceSessionSettingsRoute()
     }
-
-    func capturedSessionSettingsRouteGenerations() async -> [UInt64] {
-        await self.state.capturedSessionSettingsRouteGenerations
-    }
 }
 
 extension TestChatTransportState {
     fileprivate func captureSessionSettingsRouteGeneration() -> UInt64 {
-        self.capturedSessionSettingsRouteGenerations.append(self.sessionSettingsRouteGeneration)
-        return self.sessionSettingsRouteGeneration
+        self.records.capturedSessionSettingsRouteGenerations.append(self.records.sessionSettingsRouteGeneration)
+        return self.records.sessionSettingsRouteGeneration
     }
 
     fileprivate func replaceSessionSettingsRoute() {
-        self.sessionSettingsRouteGeneration &+= 1
+        self.records.sessionSettingsRouteGeneration &+= 1
     }
 
     fileprivate func nextHistoryCallIndex() -> Int {
-        defer { self.historyCallCount += 1 }
-        return self.historyCallCount
+        defer { self.records.historyCallCount += 1 }
+        return self.records.historyCallCount
     }
 
     private func nextSessionsCallIndex() -> Int {
-        defer { self.sessionsCallCount += 1 }
-        return self.sessionsCallCount
+        defer { self.records.sessionsCallCount += 1 }
+        return self.records.sessionsCallCount
     }
 
     fileprivate func recordSessionsCall(_ query: TestSessionListQuery) -> Int {
-        self.listSessionsQueries.append(query)
+        self.records.listSessionsQueries.append(query)
         return self.nextSessionsCallIndex()
     }
 
     fileprivate func recordModelsCall(agentID: String?) -> Int {
-        self.modelAgentIDs.append(agentID)
-        defer { self.modelsCallCount += 1 }
-        return self.modelsCallCount
+        self.records.modelAgentIDs.append(agentID)
+        defer { self.records.modelsCallCount += 1 }
+        return self.records.modelsCallCount
     }
 
     fileprivate func nextCommandsCallIndex() -> Int {
-        defer { self.commandsCallCount += 1 }
-        return self.commandsCallCount
+        defer { self.records.commandsCallCount += 1 }
+        return self.records.commandsCallCount
     }
 
     fileprivate func nextHealthCallIndex() -> Int {
-        defer { self.healthCallCount += 1 }
-        return self.healthCallCount
-    }
-
-    fileprivate func activeSessionKeysAppend(_ v: String) {
-        self.activeSessionKeys.append(v)
-    }
-
-    fileprivate func sentRunIdsAppend(_ v: String) {
-        self.sentRunIds.append(v)
-    }
-
-    fileprivate func commandSessionKeysAppend(_ v: String) {
-        self.commandSessionKeys.append(v)
-    }
-
-    fileprivate func abortedRunIdsAppend(_ v: String) {
-        self.abortedRunIds.append(v)
-    }
-
-    fileprivate func waitCompletionRunIdsAppend(_ v: String) {
-        self.waitCompletionRunIds.append(v)
-    }
-
-    fileprivate func sentThinkingLevelsAppend(_ v: String) {
-        self.sentThinkingLevels.append(v)
+        defer { self.records.healthCallCount += 1 }
+        return self.records.healthCallCount
     }
 
     fileprivate func recordPatchedModel(
@@ -1707,15 +1458,15 @@ extension TestChatTransportState {
         agentID: String?,
         model: String?) -> Int
     {
-        let index = self.patchedModels.count
-        self.patchedModels.append(model)
-        self.patchedModelTargets.append((sessionKey: sessionKey, agentID: agentID))
+        let index = self.records.patchedModels.count
+        self.records.patchedModels.append(model)
+        self.records.patchedModelTargets.append((sessionKey: sessionKey, agentID: agentID))
         return index
     }
 
     fileprivate func recordPatchedThinkingLevel(_ v: String) -> Int {
-        let index = self.patchedThinkingLevels.count
-        self.patchedThinkingLevels.append(v)
+        let index = self.records.patchedThinkingLevels.count
+        self.records.patchedThinkingLevels.append(v)
         return index
     }
 
@@ -1724,56 +1475,20 @@ extension TestChatTransportState {
         sessionKey: String,
         agentID: String?)
     {
-        self.sessionSettingsPatches.append(patch)
-        self.sessionSettingsTargets.append((sessionKey: sessionKey, agentID: agentID))
-    }
-
-    fileprivate func resetSessionKeysAppend(_ v: String) {
-        self.resetSessionKeys.append(v)
-    }
-
-    fileprivate func compactSessionKeysAppend(_ v: String) {
-        self.compactSessionKeys.append(v)
-    }
-
-    fileprivate func createdSessionKeysAppend(_ v: String) {
-        self.createdSessionKeys.append(v)
-    }
-
-    fileprivate func createdParentSessionKeysAppend(_ v: String?) {
-        self.createdParentSessionKeys.append(v)
-    }
-
-    fileprivate func sentSessionKeysAppend(_ v: String) {
-        self.sentSessionKeys.append(v)
-    }
-
-    fileprivate func sentAgentIDsAppend(_ v: String?) {
-        self.sentAgentIDs.append(v)
-    }
-
-    fileprivate func sentRoutingContractsAppend(_ v: String?) {
-        self.sentRoutingContracts.append(v)
-    }
-
-    fileprivate func sentSettingsExpectationsAppend(_ value: OpenClawChatSessionSettingsExpectation?) {
-        self.sentSettingsExpectations.append(value)
-    }
-
-    fileprivate func sentMessagesAppend(_ v: String) {
-        self.sentMessages.append(v)
+        self.records.sessionSettingsPatches.append(patch)
+        self.records.sessionSettingsTargets.append((sessionKey: sessionKey, agentID: agentID))
     }
 
     fileprivate func renamedLabelsAppend(key: String, label: String) {
-        self.renamedLabelsByKey.append((key: key, label: label))
+        self.records.renamedLabelsByKey.append((key: key, label: label))
     }
 
     fileprivate func pinnedChangesAppend(key: String, pinned: Bool) {
-        self.pinnedChanges.append((key: key, pinned: pinned))
+        self.records.pinnedChanges.append((key: key, pinned: pinned))
     }
 
     fileprivate func archivedChangesAppend(key: String, expectedSessionID: String?, archived: Bool) {
-        self.archivedChanges.append((
+        self.records.archivedChanges.append((
             key: key,
             expectedSessionID: expectedSessionID,
             archived: archived))
@@ -2740,7 +2455,7 @@ struct ChatViewModelTests {
         for await _ in refreshStarted.stream {
             break
         }
-        #expect(await transport.listSessionsQueries().count == 1)
+        #expect(await transport.calls.listSessionsQueries.count == 1)
     }
 
     @Test(arguments: ["lifecycle", "subagent-status"]) @MainActor
@@ -3724,7 +3439,7 @@ struct ChatViewModelTests {
             reason: "run-progress",
             phase: "start",
             runId: "run-hidden",
-            session: lifecycleSessionEntry(
+            session: OpenClawChatSessionEntry(
                 key: "main",
                 updatedAt: 2,
                 status: "running",
@@ -3738,7 +3453,7 @@ struct ChatViewModelTests {
             reason: "run-progress",
             phase: "start",
             runId: "run-hidden",
-            session: lifecycleSessionEntry(
+            session: OpenClawChatSessionEntry(
                 key: "main",
                 updatedAt: 3,
                 status: "running",
@@ -3806,15 +3521,15 @@ struct ChatViewModelTests {
             sessionKey: "main",
             phase: "end",
             runId: "remote-run",
-            session: lifecycleSessionEntry(
+            session: OpenClawChatSessionEntry(
                 key: "main",
                 updatedAt: 2,
+                outputTokens: 42,
                 status: "done",
                 hasActiveRun: false,
                 activeRunIds: [],
                 endedAt: 2000,
-                runtimeMs: 1000,
-                outputTokens: 42))))
+                runtimeMs: 1000))))
 
         let merged = viewModel.currentSessionEntry()
         #expect(merged?.status == "done")
@@ -3856,15 +3571,15 @@ struct ChatViewModelTests {
             sessionKey: "main",
             phase: "end",
             runId: "run-a",
-            session: lifecycleSessionEntry(
+            session: OpenClawChatSessionEntry(
                 key: "main",
                 updatedAt: 10,
+                outputTokens: 5,
                 status: "done",
                 hasActiveRun: false,
                 activeRunIds: [],
                 endedAt: 10,
-                runtimeMs: 5,
-                outputTokens: 5))))
+                runtimeMs: 5))))
 
         #expect(viewModel.pendingRuns == ["run-b"])
         #expect(viewModel.liveRunStateByRunID["run-a"]?.terminal == true)
@@ -4635,8 +4350,8 @@ struct ChatViewModelTests {
         _ = try await waitForLastSentRunId(transport)
         #expect(await vm.localSendRevision == 1)
 
-        #expect(await transport.sentAgentIDs() == ["reviewer"])
-        #expect(await transport.sentRoutingContracts() == [contract])
+        #expect(await transport.calls.sentAgentIDs == ["reviewer"])
+        #expect(await transport.calls.sentRoutingContracts == [contract])
     }
 
     @Test @MainActor func `alias routing contract change restarts bootstrap`() async throws {
@@ -5018,6 +4733,16 @@ struct ChatViewModelTests {
         emitAssistantText(transport: transport, runId: "run-current", text: "current live")
         await waitForObservedState { vm.streamingAssistantText == "current live" }
         #expect(await MainActor.run { vm.pendingRunCount } == 1)
+    }
+
+    @Test @MainActor func `sequence gap keeps a settled run failure visible until reconnect`() async throws {
+        let (_, vm) = await makeViewModel(historyResponses: [historyPayload(), historyPayload(), historyPayload()])
+        try await loadAndWaitBootstrap(vm: vm)
+        vm.errorText = "Couldn’t finish the reply."
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(vm.errorText == "Couldn’t finish the reply.")
+        await vm.handleTransportEvent(.reconnected)?.value
+        #expect(vm.errorText == nil)
     }
 
     @Test @MainActor func `sequence gap re-adopts active run from history`() async throws {
@@ -5939,10 +5664,10 @@ struct ChatViewModelTests {
         await send.value
         let completion = await MainActor.run { vm.pendingRunOwnerTasks.values.first }
         await transport.waitForState { !$0.waitCompletionRunIds.isEmpty }
-        #expect(await !(transport.waitCompletionRunIds()).isEmpty)
+        #expect(await !(transport.calls.waitCompletionRunIds).isEmpty)
 
         let runId = try await waitForLastSentRunId(transport)
-        #expect(await transport.waitCompletionRunIds() == [runId])
+        #expect(await transport.calls.waitCompletionRunIds == [runId])
         await completion?.value
         #expect(await MainActor.run {
             vm.pendingRunCount == 0 &&
@@ -5986,10 +5711,10 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
 
         await sendUserMessage(vm, text: "hello")?.value
-        let runId = try #require(await transport.lastSentRunId())
+        let runId = try #require(await transport.calls.sentRunIds.last)
         let owner = await MainActor.run { vm.pendingRunOwnerTasks[runId] }
         await owner?.value
-        #expect(await transport.waitCompletionRunIds().count >= 2)
+        #expect(await transport.calls.waitCompletionRunIds.count >= 2)
         #expect(await MainActor.run {
             vm.pendingRunCount == 0 &&
                 vm.messages.contains { message in
@@ -6017,14 +5742,14 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm, sessionId: sessionId)
 
         await sendUserMessage(vm, text: "hello")?.value
-        let runId = try #require(await transport.lastSentRunId())
+        let runId = try #require(await transport.calls.sentRunIds.last)
         let owner = await MainActor.run { vm.pendingRunOwnerTasks[runId] }
         await owner?.value
         #expect(await MainActor.run {
             vm.pendingRunCount == 0 &&
                 vm.errorText == "Couldn’t finish the reply."
         })
-        #expect(await !(transport.waitCompletionRunIds()).isEmpty)
+        #expect(await !(transport.calls.waitCompletionRunIds).isEmpty)
     }
 
     @Test func `terminal wait retires a confirmed no-output completion`() async throws {
@@ -6052,7 +5777,7 @@ struct ChatViewModelTests {
         await sendUserMessage(vm, text: "hello")?.value
         await waitCalls.wait { $0 >= 2 }
         #expect(await waitCalls.current() == 2)
-        let runId = try #require(await transport.lastSentRunId())
+        let runId = try #require(await transport.calls.sentRunIds.last)
         let owner = try #require(await MainActor.run { vm.pendingRunOwnerTasks[runId] })
         await MainActor.run {
             #expect(vm.pendingRunCount == 1)
@@ -6061,7 +5786,7 @@ struct ChatViewModelTests {
         await secondWaitGate.open()
         await owner.value
         #expect(await MainActor.run { vm.pendingRunCount == 0 && vm.errorText == nil })
-        #expect(await transport.waitCompletionRunIds() == [runId, runId])
+        #expect(await transport.calls.waitCompletionRunIds == [runId, runId])
     }
 
     @Test func `agent lifecycle end refreshes history and clears pending run`() async throws {
@@ -6154,7 +5879,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.pendingRunCount == 0 && !vm.isSending })
 
         #expect(await MainActor.run { vm.errorText } == nil)
-        #expect(await transport.waitCompletionRunIds().isEmpty)
+        #expect(await transport.calls.waitCompletionRunIds.isEmpty)
         #expect(await MainActor.run { vm.messages.containsUserText("cached") })
     }
 
@@ -6840,12 +6565,12 @@ struct ChatViewModelTests {
 
         await sendUserMessage(vm, text: "first")?.value
         #expect(await MainActor.run { vm.pendingRunCount == 0 && !vm.isSending })
-        #expect(await transport.sentRunIds().count == 1)
+        #expect(await transport.calls.sentRunIds.count == 1)
         #expect(await MainActor.run { vm.errorText } == "Couldn’t send your message.")
         #expect(await MainActor.run { !vm.messages.containsUserText("first") })
 
         await sendUserMessage(vm, text: "second")?.value
-        #expect(await transport.sentRunIds().count == 2)
+        #expect(await transport.calls.sentRunIds.count == 2)
     }
 
     @Test func `keeps optimistic user message when final refresh returns only assistant history`() async throws {
@@ -7045,7 +6770,7 @@ struct ChatViewModelTests {
                         message.content.compactMap(\.text).joined(separator: "\n") == "same words"
                 }) == 2
         })
-        #expect(await transport.sentRunIds().count == 1)
+        #expect(await transport.calls.sentRunIds.count == 1)
     }
 
     @Test @MainActor func `repeated refresh preserves an unconfirmed same text turn after pending retirement`() {
@@ -7275,11 +7000,11 @@ struct ChatViewModelTests {
 
         // History reads share one transaction, so the send refresh queues behind the
         // stale read and publishes the newer reply after it.
-        let healthCallsBeforeRelease = await transport.healthCallCount()
+        let healthCallsBeforeRelease = await transport.calls.healthCallCount
         await staleRefreshGate.release()
         await staleRefresh?.value
         await send.value
-        #expect(await transport.healthCallCount() > healthCallsBeforeRelease)
+        #expect(await transport.calls.healthCallCount > healthCallsBeforeRelease)
 
         #expect(vm.sessionId == "sess-canonical")
         #expect(vm.messages.containsUserText("canonical redacted request"))
@@ -7311,6 +7036,25 @@ struct ChatViewModelTests {
         await finalRefresh?.value
         #expect(await MainActor.run { vm.pendingRunCount == 0 })
         #expect(await MainActor.run { vm.messages.contains(where: { $0.role == "assistant" }) })
+    }
+
+    @Test func `run error arriving after a sequence gap still reaches the user`() async throws {
+        let (transport, vm) = await makeViewModel(
+            historyResponses: [historyPayload(), historyPayload(), historyPayload()],
+            sendMessageStatus: "pending")
+        try await loadAndWaitBootstrap(vm: vm)
+
+        let send = try #require(await sendUserMessage(vm))
+        await send.value
+        let runId = try await waitForLastSentRunId(transport)
+        // The gap releases the run; its history read does not list it as in flight.
+        await vm.handleTransportEvent(.seqGap)?.value
+        #expect(await MainActor.run { vm.pendingRunCount == 0 && vm.errorText == nil })
+
+        let refresh = await vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
+            runId: runId, sessionKey: "main", state: "error", message: nil, errorMessage: "Provider failed")))
+        await refresh?.value
+        #expect(await MainActor.run { vm.errorText == "Couldn’t finish the reply." })
     }
 
     @Test func `surfaces assistant error message after own run refresh`() async throws {
@@ -8028,15 +7772,15 @@ struct ChatViewModelTests {
 
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.sessionKey.hasPrefix("agent:aiden:ios-") && vm.messages.isEmpty })
-        let createdKeys = await transport.createdSessionKeys()
+        let createdKeys = await transport.calls.createdSessionKeys
         #expect(createdKeys.count == 1)
         #expect(createdKeys.first?.hasPrefix("agent:aiden:ios-") == true)
-        #expect(await transport.createdParentSessionKeys() == ["main"])
-        #expect(await transport.resetSessionKeys().isEmpty)
-        #expect(await transport.lastSentRunId() == nil)
+        #expect(await transport.calls.createdParentSessionKeys == ["main"])
+        #expect(await transport.calls.resetSessionKeys.isEmpty)
+        #expect(await transport.calls.sentRunIds.last == nil)
 
         await sendUserMessage(vm, text: "hello fresh session")?.value
-        #expect(await transport.lastSentSessionKey()?.hasPrefix("agent:aiden:ios-") == true)
+        #expect(await transport.calls.sentSessionKeys.last?.hasPrefix("agent:aiden:ios-") == true)
     }
 
     @Test @MainActor
@@ -8057,8 +7801,8 @@ struct ChatViewModelTests {
         let abandonedKey = vm.sessionKey
         await vm.bootstrapTask?.value
         #expect(vm.isNewChatDraft)
-        #expect(await transport.createdSessionKeys().isEmpty)
-        #expect(await transport.sentRunIds().isEmpty)
+        #expect(await transport.calls.createdSessionKeys.isEmpty)
+        #expect(await transport.calls.sentRunIds.isEmpty)
 
         vm.input = "Keep this draft"
         let excerpt = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "# marker\n*item*", senderLabel: "Agent")
@@ -8074,15 +7818,15 @@ struct ChatViewModelTests {
         vm.selectModel("anthropic/draft-model")
         vm.selectThinkingLevel("high")
         await vm.waitForPendingSessionSettings(in: submittedKey)
-        #expect(await transport.sessionSettingsPatches().isEmpty)
-        #expect(await transport.createdSessionKeys().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
+        #expect(await transport.calls.createdSessionKeys.isEmpty)
         #expect(vm.sessions.allSatisfy { $0.key != submittedKey && $0.key != abandonedKey })
         #expect(vm.sessionChoices.allSatisfy { $0.key != submittedKey && $0.key != abandonedKey })
 
         await sendUserMessage(vm, text: "First message")?.value
-        #expect(await transport.lastSentSessionKey() == submittedKey)
+        #expect(await transport.calls.sentSessionKeys.last == submittedKey)
         #expect(await transport.sentMessages() == ["> **Agent:**\n> \\# marker\n> \\*item\\*\n\nFirst message"])
-        let patches = await transport.sessionSettingsPatches()
+        let patches = await transport.calls.sessionSettingsPatches
         #expect(patches.count == 1)
         #expect((patches.first?.model ?? nil) == "anthropic/draft-model")
         #expect((patches.first?.thinkingLevel ?? nil) == "high")
@@ -8111,13 +7855,13 @@ struct ChatViewModelTests {
 
         await sendUserMessage(vm, text: "/new")?.value
 
-        #expect(await transport.resetSessionKeys() == ["main"])
+        #expect(await transport.calls.resetSessionKeys == ["main"])
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.messages.first?.content.first?.text == "after reset fallback" })
-        #expect(await transport.createdSessionKeys().isEmpty)
+        #expect(await transport.calls.createdSessionKeys.isEmpty)
         #expect(await MainActor.run { vm.sessionKey } == "main")
         #expect(await MainActor.run { vm.errorText } == nil)
-        #expect(await transport.lastSentRunId() == nil)
+        #expect(await transport.calls.sentRunIds.last == nil)
     }
 
     @Test func `default create session overload rejects unsupported agent and base ref options`() async throws {
@@ -8141,7 +7885,7 @@ struct ChatViewModelTests {
                 worktree: nil,
                 worktreeBaseRef: nil)
         }
-        #expect(await transport.createdSessionKeys().isEmpty)
+        #expect(await transport.calls.createdSessionKeys.isEmpty)
 
         let created = try await transport.createSession(
             key: "next",
@@ -8151,7 +7895,7 @@ struct ChatViewModelTests {
             worktree: nil,
             worktreeBaseRef: nil)
         #expect(created.key == "next")
-        #expect(await transport.createdSessionKeys() == ["next"])
+        #expect(await transport.calls.createdSessionKeys == ["next"])
     }
 
     @Test func `new trigger keeps selected global agent scope`() async throws {
@@ -8165,8 +7909,8 @@ struct ChatViewModelTests {
 
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.sessionKey.hasPrefix("agent:reviewer:ios-") })
-        #expect(await transport.createdSessionKeys().first?.hasPrefix("agent:reviewer:ios-") == true)
-        #expect(await transport.createdParentSessionKeys() == ["global"])
+        #expect(await transport.calls.createdSessionKeys.first?.hasPrefix("agent:reviewer:ios-") == true)
+        #expect(await transport.calls.createdParentSessionKeys == ["global"])
     }
 
     @Test func `new trigger prefers explicit session agent over ambient agent`() async throws {
@@ -8180,8 +7924,8 @@ struct ChatViewModelTests {
 
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.sessionKey.hasPrefix("agent:alice:ios-") })
-        #expect(await transport.createdSessionKeys().first?.hasPrefix("agent:alice:ios-") == true)
-        #expect(await transport.createdParentSessionKeys() == ["agent:alice:main"])
+        #expect(await transport.calls.createdSessionKeys.first?.hasPrefix("agent:alice:ios-") == true)
+        #expect(await transport.calls.createdParentSessionKeys == ["agent:alice:main"])
     }
 
     @Test func `send attempts request when cached health is stale false`() async {
@@ -8193,7 +7937,7 @@ struct ChatViewModelTests {
 
         await sendUserMessage(vm, text: "hello despite stale health")?.value
 
-        #expect(await transport.lastSentSessionKey() == "main")
+        #expect(await transport.calls.sentSessionKeys.last == "main")
         #expect(await MainActor.run { vm.errorText } == nil)
     }
 
@@ -8213,10 +7957,10 @@ struct ChatViewModelTests {
 
         await sendUserMessage(vm, text: "/reset")?.value
 
-        #expect(await transport.resetSessionKeys() == ["main"])
+        #expect(await transport.calls.resetSessionKeys == ["main"])
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.messages.first?.content.first?.text == "after reset" })
-        #expect(await transport.lastSentRunId() == nil)
+        #expect(await transport.calls.sentRunIds.last == nil)
     }
 
     @Test func `composer capabilities patch permission and sparse tool overrides`() async throws {
@@ -8259,10 +8003,10 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.composerPermissionMode } == .guarded)
         #expect(await MainActor.run { vm.composerWebSearchEnabled })
         await MainActor.run { vm.toggleComposerSkill(disabledSkill) }
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
         await MainActor.run { vm.selectComposerPermissionMode(.full) }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 1)
+        #expect(await transport.calls.sessionSettingsPatches.count == 1)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
         #expect(await MainActor.run { vm.composerPermissionMode } == .full)
         #expect(await MainActor.run { vm.composerCapabilityNotice } == "New permissions apply to the next reply.")
@@ -8271,7 +8015,7 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.toggleComposerWebSearch() }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 2)
+        #expect(await transport.calls.sessionSettingsPatches.count == 2)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
         #expect(await MainActor.run { !vm.composerWebSearchEnabled })
         #expect(await MainActor.run { vm.composerCapabilityNotice } ==
@@ -8280,9 +8024,9 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.toggleComposerSkill(skill) }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 3)
+        #expect(await transport.calls.sessionSettingsPatches.count == 3)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
-        let patches = await transport.sessionSettingsPatches()
+        let patches = await transport.calls.sessionSettingsPatches
         #expect(patches.allSatisfy { $0.expectedSessionID == "sess-main" })
         #expect((patches[0].permissionMode ?? nil) == .full)
         #expect((patches[0].expectedPermissionMode ?? nil) == .guarded)
@@ -8299,16 +8043,9 @@ struct ChatViewModelTests {
     @Test func `restrictive composer patch serializes ahead of immediate send`() async throws {
         let patchCalls = AsyncCounter()
         let releasePatch = AsyncGate()
-        let catalog = OpenClawChatComposerCapabilityCatalog(
-            sessionSettingsAvailable: true,
-            permissionMutationAvailable: true,
-            sessionSettingsCASAvailable: true)
+        let catalog = permissionPatchCatalog()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-main",
-                    permissionMode: .full),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .full),
             sessionSettingsPatchHook: { patch in
                 guard patch.permissionMode == .some(.guarded) else { return nil }
                 _ = await patchCalls.increment()
@@ -8329,38 +8066,31 @@ struct ChatViewModelTests {
         try await Task.sleep(for: .milliseconds(50))
         await MainActor.run { vm.input = "next draft" }
 
-        #expect(await transport.sentRunIds().isEmpty)
-        #expect(await transport.sessionSettingsTargets().map(\.sessionKey) == ["main"])
-        #expect(await transport.sessionSettingsTargets().map(\.agentID) == [nil])
-        #expect(await transport.sessionSettingsPatches().map(\.expectedSessionID) == ["sess-main"])
+        #expect(await transport.calls.sentRunIds.isEmpty)
+        #expect(await transport.calls.sessionSettingsTargets.map(\.sessionKey) == ["main"])
+        #expect(await transport.calls.sessionSettingsTargets.map(\.agentID) == [nil])
+        #expect(await transport.calls.sessionSettingsPatches.map(\.expectedSessionID) == ["sess-main"])
 
         await releasePatch.open()
         await send?.value
         #expect(await MainActor.run { vm.input } == "next draft")
         #expect(await MainActor.run { vm.composerPermissionMode } == .guarded)
-        #expect(await transport.sentRunIds().count == 1)
-        #expect(await transport.sentSettingsExpectations() == [
+        #expect(await transport.calls.sentRunIds.count == 1)
+        #expect(await transport.calls.sentSettingsExpectations == [
             OpenClawChatSessionSettingsExpectation(
                 permissionMode: .guarded,
                 toolOverrides: nil),
         ])
-        let sentAgentIDs = await transport.sentAgentIDs()
+        let sentAgentIDs = await transport.calls.sentAgentIDs
         #expect(sentAgentIDs.count == 1)
         #expect(sentAgentIDs[0] == nil)
     }
 
     @Test func `failed restrictive composer patch blocks only its dependent send`() async throws {
         let patchStarted = AsyncGate()
-        let catalog = OpenClawChatComposerCapabilityCatalog(
-            sessionSettingsAvailable: true,
-            permissionMutationAvailable: true,
-            sessionSettingsCASAvailable: true)
+        let catalog = permissionPatchCatalog()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-main",
-                    permissionMode: .full),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .full),
             sessionSettingsPatchHook: { patch in
                 guard patch.permissionMode == .some(.guarded) else { return nil }
                 await patchStarted.open()
@@ -8386,15 +8116,15 @@ struct ChatViewModelTests {
                 vm.errorText == "Couldn’t send your message."
         })
 
-        #expect(await transport.sentRunIds().isEmpty)
+        #expect(await transport.calls.sentRunIds.isEmpty)
         #expect(await MainActor.run { vm.composerPermissionMode } == .full)
 
         await confirmation("Retry accepts the same draft once") { accepted in
             let retry = await vm.send(queueMode: nil) { accepted() }
             await retry?.value
         }
-        #expect(await transport.sentRunIds().count == 1)
-        #expect(await transport.sentSettingsExpectations() == [
+        #expect(await transport.calls.sentRunIds.count == 1)
+        #expect(await transport.calls.sentSettingsExpectations == [
             OpenClawChatSessionSettingsExpectation(
                 permissionMode: .full,
                 toolOverrides: nil),
@@ -8402,16 +8132,9 @@ struct ChatViewModelTests {
     }
 
     @Test func `session settings conflict preserves the draft before run admission`() async throws {
-        let catalog = OpenClawChatComposerCapabilityCatalog(
-            sessionSettingsAvailable: true,
-            permissionMutationAvailable: true,
-            sessionSettingsCASAvailable: true)
+        let catalog = permissionPatchCatalog()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-main",
-                    permissionMode: .guarded),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .guarded),
             composerCapabilityCatalog: catalog,
             sendMessageHook: { _ in
                 throw GatewayResponseError(
@@ -8431,7 +8154,7 @@ struct ChatViewModelTests {
                 vm.errorText == "Couldn’t send your message."
         })
 
-        #expect(await transport.sentSettingsExpectations() == [
+        #expect(await transport.calls.sentSettingsExpectations == [
             OpenClawChatSessionSettingsExpectation(
                 permissionMode: .guarded,
                 toolOverrides: nil),
@@ -8452,9 +8175,7 @@ struct ChatViewModelTests {
             skillsAvailable: true,
             toolOverrideMutationAvailable: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main"),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8466,10 +8187,10 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.toggleComposerSkill(skill) }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 1)
+        #expect(await transport.calls.sessionSettingsPatches.count == 1)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
 
-        let patch = try #require(await transport.sessionSettingsPatches().first)
+        let patch = try #require(await transport.calls.sessionSettingsPatches.first)
         #expect((patch.toolOverrides ?? nil)?.skills["weather"] == true)
         #expect(await MainActor.run { vm.composerSkillEnabled(skill) })
     }
@@ -8491,7 +8212,7 @@ struct ChatViewModelTests {
             toolOverrideMutationAvailable: true)
         let failNext = TestFlag()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([sessionEntry()])],
+            sessionsResponses: composerSessions(sessionId: nil),
             sessionSettingsPatchHook: { _ in
                 if await failNext.take() {
                     throw NSError(domain: "Test", code: 1, userInfo: [NSLocalizedDescriptionKey: "Couldn’t save."])
@@ -8506,7 +8227,7 @@ struct ChatViewModelTests {
 
         await failNext.set()
         #expect(await vm.turnOnComposerSkillAndInsert(skill) == false)
-        #expect(await transport.sessionSettingsPatches().count == 1)
+        #expect(await transport.calls.sessionSettingsPatches.count == 1)
         #expect(await MainActor.run { vm.input } == "Check the release")
         #expect(await MainActor.run { !vm.composerSkillEnabled(skill) })
         #expect(await MainActor.run { vm.composerCapabilityErrorMessage } == "Couldn’t save.")
@@ -8527,7 +8248,7 @@ struct ChatViewModelTests {
             agentFiltered: true)
         let gate = AsyncGate()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([sessionEntry()])],
+            sessionsResponses: composerSessions(sessionId: nil),
             sessionSettingsPatchHook: { _ in
                 await gate.wait()
                 return nil
@@ -8578,9 +8299,7 @@ struct ChatViewModelTests {
             toolOverrideMutationAvailable: true,
             canSelectFullPermission: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main", permissionMode: .guarded),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main", permissionMode: .guarded),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8593,7 +8312,7 @@ struct ChatViewModelTests {
             vm.toggleComposerSkill(skill)
         }
         try await Task.sleep(for: .milliseconds(20))
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
     }
 
     @Test func `effort settings stay unchanged without effort access`() async throws {
@@ -8602,9 +8321,7 @@ struct ChatViewModelTests {
             modelMutationAvailable: true,
             effortMutationAvailable: false)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main"),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
             composerCapabilityCatalog: writeCatalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8617,7 +8334,7 @@ struct ChatViewModelTests {
             vm.selectVerboseLevel("full")
         }
         try await Task.sleep(for: .milliseconds(20))
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
     }
 
     @Test func `write scope permits effort but keeps tool details admin only`() async throws {
@@ -8626,9 +8343,7 @@ struct ChatViewModelTests {
             modelMutationAvailable: true,
             effortMutationAvailable: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main"),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
             composerCapabilityCatalog: writeCatalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8636,7 +8351,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { !vm.composerVerboseMutationAvailable })
         await MainActor.run { vm.selectVerboseLevel("full") }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
     }
 
     @Test func `composer connector and tool access mutations preserve effective state`() async throws {
@@ -8657,11 +8372,9 @@ struct ChatViewModelTests {
             sessionSettingsCASAvailable: true,
             toolOverrideMutationAvailable: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    toolOverrides: OpenClawChatSessionToolOverrides(
-                        mcpToolsDeny: ["github": ["create_issue"]])),
-            ])],
+            sessionsResponses: composerSessions(
+                sessionId: nil,
+                toolOverrides: OpenClawChatSessionToolOverrides(mcpToolsDeny: ["github": ["create_issue"]])),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
@@ -8669,7 +8382,7 @@ struct ChatViewModelTests {
         #expect(await vm.createIssueEnabled == false)
         await MainActor.run { vm.toggleComposerConnector(connector) }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 1)
+        #expect(await transport.calls.sessionSettingsPatches.count == 1)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
         #expect(await MainActor.run { !vm.composerConnectorEnabled(connector) })
 
@@ -8677,19 +8390,19 @@ struct ChatViewModelTests {
             vm.toggleComposerTool(server: "github", tool: "create_issue")
         }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 2)
+        #expect(await transport.calls.sessionSettingsPatches.count == 2)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
 
-        let patches = await transport.sessionSettingsPatches()
+        let patches = await transport.calls.sessionSettingsPatches
         #expect((patches[0].toolOverrides ?? nil)?.mcpServers["github"] == false)
         #expect((patches[1].toolOverrides ?? nil)?.mcpToolsDeny["github"] == nil)
         #expect(await vm.createIssueEnabled == true)
 
         await MainActor.run { vm.clearComposerToolOverrides() }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 3)
+        #expect(await transport.calls.sessionSettingsPatches.count == 3)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
-        #expect(await (transport.sessionSettingsPatches())[2].toolOverrides == .some(nil))
+        #expect(await (transport.calls.sessionSettingsPatches)[2].toolOverrides == .some(nil))
         #expect(await MainActor.run { vm.composerCapabilityNotice } ==
             "Tool overrides will be cleared for the next reply.")
     }
@@ -8712,9 +8425,7 @@ struct ChatViewModelTests {
         let denied = OpenClawChatSessionToolOverrides(
             mcpToolsDeny: ["github": ["create_issue"]])
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(toolOverrides: denied),
-            ])],
+            sessionsResponses: composerSessions(sessionId: nil, toolOverrides: denied),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
@@ -8722,23 +8433,23 @@ struct ChatViewModelTests {
         #expect(await vm.createIssueEnabled == false)
         await MainActor.run { vm.toggleComposerTool(server: "github", tool: "create_issue") }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 1)
+        #expect(await transport.calls.sessionSettingsPatches.count == 1)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
         #expect(await vm.createIssueEnabled == true)
-        #expect(await transport.sessionSettingsPatches()[0].toolOverrides == .some(nil))
+        #expect(await transport.calls.sessionSettingsPatches[0].toolOverrides == .some(nil))
 
         await MainActor.run { vm.toggleComposerTool(server: "github", tool: "create_issue") }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 2)
+        #expect(await transport.calls.sessionSettingsPatches.count == 2)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
         #expect(await vm.createIssueEnabled == false)
-        let denialPatches = await transport.sessionSettingsPatches()
+        let denialPatches = await transport.calls.sessionSettingsPatches
         #expect((denialPatches[1].toolOverrides ?? nil)?
             .mcpToolsDeny["github"] == ["create_issue"])
 
         await MainActor.run { vm.clearComposerToolOverrides() }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 3)
+        #expect(await transport.calls.sessionSettingsPatches.count == 3)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
         #expect(await vm.createIssueEnabled == true)
     }
@@ -8760,11 +8471,9 @@ struct ChatViewModelTests {
             toolAccessAvailable: true,
             toolOverrideMutationAvailable: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-main",
-                    toolOverrides: OpenClawChatSessionToolOverrides(webSearch: false)),
-            ])],
+            sessionsResponses: composerSessions(
+                sessionId: "sess-main",
+                toolOverrides: OpenClawChatSessionToolOverrides(webSearch: false)),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8772,10 +8481,10 @@ struct ChatViewModelTests {
         #expect(await vm.createIssueEnabled == false)
         await MainActor.run { vm.toggleComposerTool(server: "github", tool: "create_issue") }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 1)
+        #expect(await transport.calls.sessionSettingsPatches.count == 1)
         #expect(await MainActor.run { !vm.composerCapabilityMutationDisabled })
 
-        let patch = try #require(await transport.sessionSettingsPatches().first)
+        let patch = try #require(await transport.calls.sessionSettingsPatches.first)
         #expect((patch.toolOverrides ?? nil)?.webSearch == false)
         #expect((patch.toolOverrides ?? nil)?.mcpToolsDeny["github"] == nil)
     }
@@ -8801,9 +8510,7 @@ struct ChatViewModelTests {
         }
         let catalogLoads = AsyncCounter()
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(),
-            ])],
+            sessionsResponses: composerSessions(sessionId: nil),
             composerCapabilityCatalogHook: { _, _ in
                 switch await catalogLoads.increment() {
                 case 1, 3:
@@ -8819,31 +8526,31 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.toggleComposerTool(server: "github", tool: "create_issue") }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 1)
+        #expect(await transport.calls.sessionSettingsPatches.count == 1)
         #expect(await MainActor.run {
             !vm.composerCapabilityMutationDisabled &&
                 vm.createIssueEnabled == true
         })
-        #expect(await transport.sessionSettingsPatches()[0].toolOverrides == .some(nil))
+        #expect(await transport.calls.sessionSettingsPatches[0].toolOverrides == .some(nil))
 
         await MainActor.run { vm.toggleComposerTool(server: "github", tool: "create_issue") }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 2)
+        #expect(await transport.calls.sessionSettingsPatches.count == 2)
         #expect(await MainActor.run {
             !vm.composerCapabilityMutationDisabled &&
                 vm.createIssueEnabled == false
         })
-        #expect(await (transport.sessionSettingsPatches()[1].toolOverrides ?? nil)?
+        #expect(await (transport.calls.sessionSettingsPatches[1].toolOverrides ?? nil)?
             .mcpToolsDeny["github"] == ["create_issue"])
 
         await MainActor.run { vm.clearComposerToolOverrides() }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().count == 3)
+        #expect(await transport.calls.sessionSettingsPatches.count == 3)
         #expect(await MainActor.run {
             !vm.composerCapabilityMutationDisabled &&
                 vm.createIssueEnabled == true
         })
-        #expect(await transport.sessionSettingsPatches()[2].toolOverrides == .some(nil))
+        #expect(await transport.calls.sessionSettingsPatches[2].toolOverrides == .some(nil))
     }
 
     @Test func `a failed capability load names the access reason, not a save`() async {
@@ -8916,16 +8623,14 @@ struct ChatViewModelTests {
             canSelectFullPermission: true,
             loadFailureMessage: "Could not load Web Search")
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(),
-            ])],
+            sessionsResponses: composerSessions(sessionId: nil),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
 
         await MainActor.run { vm.toggleComposerWebSearch() }
 
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
         #expect(await MainActor.run { vm.composerCapabilityState.phase == .loaded })
         #expect(await MainActor.run { vm.composerCapabilityState.errorMessage } == "Could not load Web Search")
     }
@@ -8936,11 +8641,7 @@ struct ChatViewModelTests {
             sessionSettingsAvailable: true,
             toolOverrideMutationAvailable: false)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-main",
-                    toolOverrides: overrides),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main", toolOverrides: overrides),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await vm.loadComposerCapabilities()
@@ -8949,7 +8650,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.composerClearToolOverridesDisabled })
         await MainActor.run { vm.clearComposerToolOverrides() }
         try await Task.sleep(for: .milliseconds(20))
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
     }
 
     @Test(arguments: [nil, false, true] as [Bool?])
@@ -8962,9 +8663,7 @@ struct ChatViewModelTests {
             toolOverrideMutationAvailable: true,
             canSelectFullPermission: true)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(toolOverrides: .init(webSearch: webSearch)),
-            ])],
+            sessionsResponses: composerSessions(sessionId: nil, toolOverrides: .init(webSearch: webSearch)),
             composerCapabilityCatalog: catalog)
         try await loadAndWaitBootstrap(vm: vm)
         await vm.loadComposerCapabilities()
@@ -8975,7 +8674,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { !vm.composerWebSearchEnabled })
         await MainActor.run { vm.toggleComposerWebSearch() }
 
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
         #expect(await MainActor.run { !vm.composerWebSearchEnabled })
         #expect(await MainActor.run { vm.composerWebSearchMutationDisabledReason } ==
             "Web search is off in the Gateway configuration.")
@@ -8990,11 +8689,7 @@ struct ChatViewModelTests {
             canSelectFullPermission: true)
         let (transport, vm) = await makeViewModel(
             historyResponses: [historyPayload(sessionId: "sess-original")],
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(
-                    sessionId: "sess-original",
-                    permissionMode: .guarded),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-original", permissionMode: .guarded),
             composerCapabilityCatalog: catalog,
             acquireSessionSettingsRouteLeaseHook: {
                 _ = await leaseStarted.increment()
@@ -9012,7 +8707,7 @@ struct ChatViewModelTests {
         await vm.waitForPendingSessionSettings(for: patchTarget)
         #expect(await MainActor.run { !vm.composerCapabilityState.isMutating })
 
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
         #expect(await MainActor.run { vm.composerPermissionMode } == .guarded)
         #expect(await MainActor.run { vm.composerCapabilityMutationDisabled })
     }
@@ -9055,7 +8750,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { !vm.composerCapabilityState.isMutating })
         await leaseGate.open()
         await vm.waitForPendingSessionSettings(for: patchTarget)
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
     }
 
     @Test func `same session reconnect invalidates and reloads composer capability scopes`() async throws {
@@ -9071,9 +8766,7 @@ struct ChatViewModelTests {
             toolOverrideMutationAvailable: false,
             canSelectFullPermission: false)
         let (transport, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main"),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
             composerCapabilityCatalogHook: { _, _ in
                 let call = await calls.increment()
                 return call == 1 ? adminCatalog : downgradedCatalog
@@ -9100,7 +8793,7 @@ struct ChatViewModelTests {
             vm.selectComposerPermissionMode(.full)
             vm.toggleComposerWebSearch()
         }
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
     }
 
     @Test func `health poll recovery reloads composer capabilities loaded before connect`() async throws {
@@ -9111,9 +8804,7 @@ struct ChatViewModelTests {
             effortMutationAvailable: true,
             permissionMutationAvailable: true)
         let (_, vm) = await makeViewModel(
-            sessionsResponses: [sessionsResponse([
-                sessionEntry(sessionId: "sess-main"),
-            ])],
+            sessionsResponses: composerSessions(sessionId: "sess-main"),
             composerCapabilityCatalogHook: { _, _ in
                 // The composer's first load runs before the operator route exists.
                 await calls.increment() == 1 ? OpenClawChatComposerCapabilityCatalog() : writerCatalog
@@ -9176,7 +8867,7 @@ struct ChatViewModelTests {
             refreshing.catalog == loadedCatalog)
         vm.selectComposerPermissionMode(.full)
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
 
         vm.switchSession(to: "other")
         #expect(vm.composerCapabilityCatalog.skills.isEmpty && vm.composerCapabilityMutationDisabled)
@@ -9191,7 +8882,7 @@ struct ChatViewModelTests {
         vm.selectComposerPermissionMode(.full)
         vm.toggleComposerWebSearch()
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.sessionSettingsPatches().isEmpty)
+        #expect(await transport.calls.sessionSettingsPatches.isEmpty)
     }
 
     @Test func `Add distinguishes unavailable shortcuts from a recoverable catalog failure`() async throws {
@@ -9259,10 +8950,10 @@ struct ChatViewModelTests {
 
         await sendUserMessage(vm, text: "/compact")?.value
 
-        #expect(await transport.compactSessionKeys() == ["main"])
+        #expect(await transport.calls.compactSessionKeys == ["main"])
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.messages.first?.content.first?.text == "after compact" })
-        #expect(await transport.lastSentRunId() == nil)
+        #expect(await transport.calls.sentRunIds.last == nil)
     }
 
     @Test func `compact trigger shows generic error message on failure`() async throws {
@@ -9279,7 +8970,7 @@ struct ChatViewModelTests {
 
         await sendUserMessage(vm, text: "/compact")?.value
 
-        #expect(await transport.compactSessionKeys() == ["main"])
+        #expect(await transport.calls.compactSessionKeys == ["main"])
         #expect(await MainActor.run { !vm.isSubmittingDraft })
         #expect(await MainActor.run { !vm.isLoading && vm.canRequestSessionCompact })
         #expect(await MainActor.run { vm.errorText } == "Couldn’t compact this chat.")
@@ -9309,7 +9000,7 @@ struct ChatViewModelTests {
         vm.send()
 
         await transport.waitForState { $0.compactSessionKeys.count >= 1 }
-        #expect(await transport.compactSessionKeys() == ["main"])
+        #expect(await transport.calls.compactSessionKeys == ["main"])
         #expect(!vm.canRequestSessionCompact)
         #expect(vm.errorText == nil)
 
@@ -9322,7 +9013,7 @@ struct ChatViewModelTests {
         await vm.send()?.value
 
         #expect(vm.errorText == "Wait a moment before compacting this chat again.")
-        #expect(await transport.compactSessionKeys() == ["main"])
+        #expect(await transport.calls.compactSessionKeys == ["main"])
         await vm.bootstrapTask?.value
         #expect(vm.messages.first?.content.first?.text == "after compact" && !vm.isLoading)
         #expect(vm.canRequestSessionCompact)
@@ -9346,14 +9037,14 @@ struct ChatViewModelTests {
 
         await sendUserMessage(vm, text: "/compact")?.value
 
-        #expect(await transport.compactSessionKeys() == ["main"])
+        #expect(await transport.calls.compactSessionKeys == ["main"])
         #expect(await MainActor.run { !vm.isSubmittingDraft })
         #expect(await MainActor.run { !vm.isLoading && vm.canRequestSessionCompact })
         #expect(await MainActor.run { vm.errorText } == "Couldn’t compact this chat.")
 
         await sendUserMessage(vm, text: "/compact")?.value
 
-        #expect(await transport.compactSessionKeys() == ["main", "main"])
+        #expect(await transport.calls.compactSessionKeys == ["main", "main"])
         #expect(await MainActor.run { !vm.isSubmittingDraft })
         #expect(await MainActor.run { vm.errorText } == nil)
     }
@@ -9431,7 +9122,7 @@ struct ChatViewModelTests {
         await MainActor.run { vm.loadSlashCommandsIfNeeded() }
         await waitForObservedState { vm.hasLoadedSlashCommands }
 
-        #expect(await transport.commandSessionKeys() == ["agent:reviewer:main"])
+        #expect(await transport.calls.commandSessionKeys == ["agent:reviewer:main"])
     }
 
     @Test func `unknown leading slash is sent to gateway after command catalog loads`() async throws {
@@ -9522,7 +9213,7 @@ struct ChatViewModelTests {
 
         vm.selectModel("openai/gpt-5.4")
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4"])
         #expect(vm.modelSelectionTargetDescription == "Changes the global default")
         #expect(modelPickerStore.favorites == [pinnedID])
 
@@ -9546,8 +9237,8 @@ struct ChatViewModelTests {
             modelResponses: [[]])
         try await loadAndWaitBootstrap(vm: defaultViewModel)
 
-        #expect(await workerTransport.modelAgentIDs() == ["worker"])
-        #expect(await defaultTransport.modelAgentIDs() == [nil])
+        #expect(await workerTransport.calls.modelAgentIDs == ["worker"])
+        #expect(await defaultTransport.calls.modelAgentIDs == [nil])
     }
 
     @Test(arguments: ["/models", "/login"])
@@ -9652,7 +9343,7 @@ struct ChatViewModelTests {
         vm.selectModel(unavailable.selectionID)
 
         #expect(vm.modelSelectionID == current.selectionID)
-        #expect(await transport.patchedModels().isEmpty)
+        #expect(await transport.calls.patchedModels.isEmpty)
     }
 
     @Test @MainActor func `selected model blocks online send only for permanent auth failures`() async throws {
@@ -9781,7 +9472,7 @@ struct ChatViewModelTests {
         let event = try #require(OpenClawChatGatewayPayloadCodec.event(from: frame))
         await vm.handleTransportEvent(event)?.value
 
-        #expect(await transport.modelAgentIDs().count == (reloads ? 2 : 1))
+        #expect(await transport.calls.modelAgentIDs.count == (reloads ? 2 : 1))
         #expect(vm.modelChoices == (reloads ? [available] : [unavailable]))
     }
 
@@ -9826,7 +9517,7 @@ struct ChatViewModelTests {
 
         vm.handleTransportEvent(.seqGap)
         await transport.waitForState { $0.modelAgentIDs.count >= 2 }
-        #expect(await transport.modelAgentIDs().count >= 2)
+        #expect(await transport.calls.modelAgentIDs.count >= 2)
         let metadata = vm.handleTransportEvent(.chatMetadataChanged())
         await sequenceRecoveryGate.open()
         await metadata?.value
@@ -10112,7 +9803,7 @@ struct ChatViewModelTests {
 
         let staleRefresh = Task { await vm.fetchModels() }
         await transport.waitForState { $0.modelAgentIDs.count >= 2 }
-        #expect(await transport.modelAgentIDs().count >= 2)
+        #expect(await transport.calls.modelAgentIDs.count >= 2)
         await vm.fetchModels()
         #expect(vm.canSend)
         await staleRefreshGate.open()
@@ -10141,10 +9832,10 @@ struct ChatViewModelTests {
 
         let refresh = Task { await vm.fetchModels() }
         await transport.waitForState { $0.modelAgentIDs.count >= 2 }
-        #expect(await transport.modelAgentIDs().count >= 2)
+        #expect(await transport.calls.modelAgentIDs.count >= 2)
         vm.selectModel(next.selectionID)
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.patchedModels() == [next.selectionID])
+        #expect(await transport.calls.patchedModels == [next.selectionID])
         await refreshGate.open()
         await refresh.value
 
@@ -10255,7 +9946,7 @@ struct ChatViewModelTests {
         await MainActor.run { vm.selectModel(OpenClawChatViewModel.defaultModelSelectionID) }
 
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.patchedModels() == [nil])
+        #expect(await transport.calls.patchedModels == [nil])
 
         #expect(await MainActor.run { vm.modelSelectionID } == OpenClawChatViewModel.defaultModelSelectionID)
     }
@@ -10283,7 +9974,7 @@ struct ChatViewModelTests {
         await MainActor.run { vm.selectModel(selectedID) }
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
         #expect(await MainActor.run { vm.modelPickerSections.recent.map(\.selectionID) == [selectedID] })
-        #expect(await transport.patchedModels() == [selectedID])
+        #expect(await transport.calls.patchedModels == [selectedID])
         #expect(modelPickerStore.recents == [selectedID])
 
         await MainActor.run { vm.toggleSelectedModelPinned() }
@@ -10316,7 +10007,7 @@ struct ChatViewModelTests {
         await MainActor.run { vm.selectModel("openai/gpt-4.1-mini") }
 
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.patchedModels() == ["openai/gpt-4.1-mini"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-4.1-mini"])
     }
 
     @Test func `slash model I ds stay provider qualified in selection and patch`() async throws {
@@ -10342,7 +10033,7 @@ struct ChatViewModelTests {
         await MainActor.run { vm.selectModel("vercel-ai-gateway/openai/gpt-5.4") }
 
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.patchedModels() == ["vercel-ai-gateway/openai/gpt-5.4"])
+        #expect(await transport.calls.patchedModels == ["vercel-ai-gateway/openai/gpt-5.4"])
     }
 
     @Test @MainActor func `stale model patch completions do not overwrite newer selection`() async throws {
@@ -10376,13 +10067,13 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4"])
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4-pro") }
         await firstPatchGate.open()
 
         await vm.waitForPendingSessionSettings(in: "main")
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4", "openai/gpt-5.4-pro"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4", "openai/gpt-5.4-pro"])
         let send = try #require(await sendUserMessage(vm, text: "after model patches"))
         await send.value
         _ = try await waitForLastSentRunId(transport)
@@ -10424,11 +10115,11 @@ struct ChatViewModelTests {
             vm.selectModel("openai/gpt-second")
             #expect(vm.modelSelectionID == "openai/gpt-second")
         }
-        #expect(await transport.patchedModels() == ["openai/gpt-first"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-first"])
 
         await firstPatchGate.open()
         await vm.waitForPendingSessionSettings(for: vm.currentModelPatchTarget())
-        #expect(await transport.patchedModels() == ["openai/gpt-first", "openai/gpt-second"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-first", "openai/gpt-second"])
         #expect(await MainActor.run { vm.modelSelectionID } == "openai/gpt-second")
         #expect(await MainActor.run { vm.sessions.first?.model } == "gpt-second")
     }
@@ -10464,13 +10155,13 @@ struct ChatViewModelTests {
             vm.selectThinkingLevel("ultra")
         }
         await transport.waitForState { $0.patchedModels.count >= 1 }
-        #expect(await transport.patchedModels() == ["openai/gpt-5.6-luna"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.6-luna"])
         try await Task.sleep(for: .milliseconds(50))
-        #expect(await (transport.patchedThinkingLevels()).isEmpty)
+        #expect(await (transport.calls.patchedThinkingLevels).isEmpty)
 
         await modelPatchGate.open()
         await vm.waitForPendingSessionSettings(in: "main")
-        #expect(await transport.patchedThinkingLevels() == ["ultra"])
+        #expect(await transport.calls.patchedThinkingLevels == ["ultra"])
         #expect(await MainActor.run { vm.modelSelectionID } == "openai/gpt-5.6-luna")
         #expect(await MainActor.run { vm.thinkingLevel } == "ultra")
     }
@@ -10500,11 +10191,11 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4"])
 
         let send = await sendUserMessage(vm, text: "hello")
         await waitForObservedState { vm.isSending }
-        #expect(await transport.lastSentRunId() == nil)
+        #expect(await transport.calls.sentRunIds.last == nil)
 
         await MainActor.run { vm.selectThinkingLevel("high") }
         #expect(await MainActor.run { vm.thinkingLevel } == "high")
@@ -10512,8 +10203,8 @@ struct ChatViewModelTests {
         await gate.open()
 
         await send?.value
-        #expect(await transport.lastSentRunId() != nil)
-        #expect(await transport.sentThinkingLevels() == ["off"])
+        #expect(await transport.calls.sentRunIds.last != nil)
+        #expect(await transport.calls.sentThinkingLevels == ["off"])
     }
 
     @Test func `failed latest model selection restores earlier success without replay`() async throws {
@@ -10548,11 +10239,11 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4"])
         await MainActor.run { vm.selectModel("openai/gpt-5.4-pro") }
         await firstPatchGate.open()
         await transport.waitForState { $0.patchedModels.count >= 2 }
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4", "openai/gpt-5.4-pro"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4", "openai/gpt-5.4-pro"])
         #expect(await MainActor.run { vm.modelSelectionID } == "openai/gpt-5.4-pro")
         await secondPatchGate.open()
         await vm.waitForPendingSessionSettings(in: "main")
@@ -10560,7 +10251,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.modelSelectionID } == "openai/gpt-5.4")
         #expect(await MainActor.run { vm.sessions.first(where: { $0.key == "main" })?.model } == "gpt-5.4")
         #expect(await MainActor.run { vm.sessions.first(where: { $0.key == "main" })?.modelProvider } == "openai")
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4", "openai/gpt-5.4-pro", "openai/gpt-5.4-pro"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4", "openai/gpt-5.4-pro", "openai/gpt-5.4-pro"])
     }
 
     @Test func `two failed queued model patches restore the confirmed model`() async throws {
@@ -10593,13 +10284,13 @@ struct ChatViewModelTests {
 
         await vm.waitForPendingSessionSettings(in: "main")
         let failedAttempts = ["openai/gpt-first", "openai/gpt-first", "openai/gpt-second", "openai/gpt-second"]
-        #expect(await transport.patchedModels() == failedAttempts)
+        #expect(await transport.calls.patchedModels == failedAttempts)
         #expect(await MainActor.run { vm.modelSelectionID } == "openai/gpt-original")
         #expect(await MainActor.run { vm.sessions.first?.model } == "gpt-original")
 
         await MainActor.run { vm.selectModel("openai/gpt-first") }
         await vm.waitForPendingSessionSettings(in: "main")
-        #expect(await transport.patchedModels() == failedAttempts + ["openai/gpt-first", "openai/gpt-first"])
+        #expect(await transport.calls.patchedModels == failedAttempts + ["openai/gpt-first", "openai/gpt-first"])
     }
 
     @Test @MainActor func `switch session notifies session changed callback`() async throws {
@@ -11309,7 +11000,7 @@ struct ChatViewModelTests {
         vm.syncSession(to: "other")
         let staleBootstrap = vm.bootstrapTask
         await staleHistoryGate.waitUntilBlocked()
-        #expect(await transport.activeSessionKeys().last == "other")
+        #expect(await transport.calls.activeSessionKeys.last == "other")
 
         vm.syncSession(to: "main")
         await vm.bootstrapTask?.value
@@ -11448,7 +11139,7 @@ struct ChatViewModelTests {
 
         vm.selectModel("openai/gpt-5.4")
         await modelPatchGate.waitUntilBlocked()
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4"])
 
         vm.input = "hello before switch"
         let send = vm.send()
@@ -11462,7 +11153,7 @@ struct ChatViewModelTests {
         await send?.value
         #expect(await modelPatchReleasedCount.current() == 1)
 
-        #expect(await transport.sentRunIds().isEmpty)
+        #expect(await transport.calls.sentRunIds.isEmpty)
     }
 
     @Test @MainActor func `stale sync bootstrap restores current active session subscription`() async throws {
@@ -11484,17 +11175,17 @@ struct ChatViewModelTests {
         vm.syncSession(to: "other")
         let staleBootstrap = vm.bootstrapTask
         await staleSubscribeGate.waitUntilBlocked()
-        #expect(await transport.activeSessionKeys().last == "other")
+        #expect(await transport.calls.activeSessionKeys.last == "other")
 
         vm.syncSession(to: "main")
         await vm.bootstrapTask?.value
         #expect(vm.sessionKey == "main")
-        #expect(await Array(transport.activeSessionKeys().suffix(2)) == ["other", "main"])
+        #expect(await Array(transport.calls.activeSessionKeys.suffix(2)) == ["other", "main"])
 
         await staleSubscribeGate.release()
 
         await staleBootstrap?.value
-        #expect(await Array(transport.activeSessionKeys().suffix(3)) == ["other", "main", "main"])
+        #expect(await Array(transport.calls.activeSessionKeys.suffix(3)) == ["other", "main", "main"])
     }
 
     @Test @MainActor func `stale subscribe failure reasserts current active session subscription`() async throws {
@@ -11519,16 +11210,16 @@ struct ChatViewModelTests {
         vm.syncSession(to: "other")
         let staleBootstrap = vm.bootstrapTask
         await staleSubscribeGate.waitUntilBlocked()
-        #expect(await transport.activeSessionKeys().last == "other")
+        #expect(await transport.calls.activeSessionKeys.last == "other")
 
         vm.syncSession(to: "main")
         await vm.bootstrapTask?.value
-        #expect(await Array(transport.activeSessionKeys().suffix(2)) == ["other", "main"])
+        #expect(await Array(transport.calls.activeSessionKeys.suffix(2)) == ["other", "main"])
 
         await staleSubscribeGate.release()
 
         await staleBootstrap?.value
-        #expect(await Array(transport.activeSessionKeys().suffix(3)) == ["other", "main", "main"])
+        #expect(await Array(transport.calls.activeSessionKeys.suffix(3)) == ["other", "main", "main"])
     }
 
     @Test @MainActor func `stale sync repair reasserts latest active session subscription`() async throws {
@@ -11558,25 +11249,25 @@ struct ChatViewModelTests {
         vm.syncSession(to: "other")
         let staleBootstrap = vm.bootstrapTask
         await staleSubscribeGate.waitUntilBlocked()
-        #expect(await transport.activeSessionKeys().last == "other")
+        #expect(await transport.calls.activeSessionKeys.last == "other")
 
         vm.syncSession(to: "main")
         await vm.bootstrapTask?.value
-        #expect(await Array(transport.activeSessionKeys().suffix(2)) == ["other", "main"])
+        #expect(await Array(transport.calls.activeSessionKeys.suffix(2)) == ["other", "main"])
 
         await staleSubscribeGate.release()
         await staleRepairGate.waitUntilBlocked()
-        #expect(await Array(transport.activeSessionKeys().suffix(3)) == ["other", "main", "main"])
+        #expect(await Array(transport.calls.activeSessionKeys.suffix(3)) == ["other", "main", "main"])
 
         vm.syncSession(to: "final")
         await vm.bootstrapTask?.value
         #expect(vm.sessionKey == "final")
-        #expect(await transport.activeSessionKeys().last == "final")
+        #expect(await transport.calls.activeSessionKeys.last == "final")
 
         await staleRepairGate.release()
 
         await staleBootstrap?.value
-        #expect(await Array(transport.activeSessionKeys().suffix(3)) == ["main", "final", "final"])
+        #expect(await Array(transport.calls.activeSessionKeys.suffix(3)) == ["main", "final", "final"])
     }
 
     @Test func `switching sessions ignores late model patch completion from previous session`() async throws {
@@ -11610,7 +11301,7 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4"])
         await MainActor.run { vm.switchSession(to: "other") }
 
         await vm.bootstrapTask?.value
@@ -11659,7 +11350,7 @@ struct ChatViewModelTests {
         let patchTarget = await MainActor.run { vm.currentModelPatchTarget() }
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4"])
 
         await MainActor.run { vm.syncActiveAgentId("beta") }
         await vm.bootstrapTask?.value
@@ -11673,7 +11364,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.sessions.contains(where: { $0.key == "main" }) } == false)
         #expect(await MainActor.run { vm.activeAgentId } == "beta")
         #expect(await MainActor.run { vm.modelSelectionID } == OpenClawChatViewModel.defaultModelSelectionID)
-        let targets = await transport.patchedModelTargets()
+        let targets = await transport.calls.patchedModelTargets
         #expect(targets.count == 1)
         #expect(targets.first?.sessionKey == "agent:alpha:main")
         #expect(targets.first?.agentID == nil)
@@ -11716,7 +11407,7 @@ struct ChatViewModelTests {
         let patchTarget = await MainActor.run { vm.currentModelPatchTarget() }
         await MainActor.run { vm.selectModel("openai/gpt-alpha-next") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
-        #expect(await transport.patchedModels() == ["openai/gpt-alpha-next"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-alpha-next"])
 
         await MainActor.run { vm.syncActiveAgentId("beta") }
         await vm.bootstrapTask?.value
@@ -11771,7 +11462,7 @@ struct ChatViewModelTests {
         let alphaTarget = await vm.currentModelPatchTarget()
         await MainActor.run { vm.selectModel("openai/gpt-alpha") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
-        #expect(await transport.patchedModels() == ["openai/gpt-alpha"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-alpha"])
 
         await MainActor.run { vm.syncActiveAgentId("beta") }
         await vm.bootstrapTask?.value
@@ -11786,8 +11477,8 @@ struct ChatViewModelTests {
         let send = try #require(await sendUserMessage(vm, text: "Beta stays independent"))
         await send.value
         _ = try await waitForLastSentRunId(transport)
-        #expect(await transport.lastSentSessionKey() == "main")
-        #expect(await transport.sentAgentIDs().last == "beta")
+        #expect(await transport.calls.sentSessionKeys.last == "main")
+        #expect(await transport.calls.sentAgentIDs.last == "beta")
 
         await alphaGate.open()
         await vm.waitForPendingSessionSettings(for: alphaTarget)
@@ -11822,18 +11513,18 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-thread")
         await MainActor.run { vm.selectModel("openai/model-a") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
-        #expect(await transport.patchedModels() == ["openai/model-a"])
+        #expect(await transport.calls.patchedModels == ["openai/model-a"])
 
         await MainActor.run {
             vm.syncSessionRoutingContract("per-sender|work|alpha")
             vm.selectModel("openai/model-b")
         }
         try await Task.sleep(for: .milliseconds(50))
-        #expect(await transport.patchedModels() == ["openai/model-a"])
+        #expect(await transport.calls.patchedModels == ["openai/model-a"])
 
         await firstPatchGate.open()
         await vm.waitForPendingSessionSettings(in: sessionKey)
-        #expect(await transport.patchedModels() == ["openai/model-a", "openai/model-b"])
+        #expect(await transport.calls.patchedModels == ["openai/model-a", "openai/model-b"])
         #expect(await MainActor.run { vm.modelSelectionID } == "openai/model-b")
     }
 
@@ -11867,14 +11558,14 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-old")
         await MainActor.run { vm.selectModel("openai/model-a") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
-        #expect(await transport.patchedModels() == ["openai/model-a"])
+        #expect(await transport.calls.patchedModels == ["openai/model-a"])
 
         await MainActor.run { vm.syncSessionRoutingContract(newContract) }
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.sessionId == "sess-new" && !vm.isLoading })
         await MainActor.run { vm.selectModel("openai/model-b") }
         await vm.waitForPendingSessionSettings(in: sessionKey)
-        #expect(await transport.patchedModels() == ["openai/model-a", "openai/model-b"])
+        #expect(await transport.calls.patchedModels == ["openai/model-a", "openai/model-b"])
         #expect(await MainActor.run { vm.modelSelectionID } == "openai/model-b")
 
         await firstPatchGate.open()
@@ -11932,14 +11623,14 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4") }
         await transport.waitForState { $0.patchedModels.count >= 1 }
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4"])
         await MainActor.run { vm.switchSession(to: "other") }
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.sessionKey == "other" && vm.sessionId == "sess-other" && !vm.isLoading })
 
         await MainActor.run { vm.selectModel("openai/gpt-5.4-pro") }
         await vm.waitForPendingSessionSettings(in: "other")
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4", "openai/gpt-5.4-pro"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4", "openai/gpt-5.4-pro"])
         await MainActor.run { vm.switchSession(to: "main") }
         await waitForObservedState { vm.sessionKey == "main" && vm.sessionId == "sess-main" }
 
@@ -11964,7 +11655,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.sessions.first(where: { $0.key == "main" })?.modelProvider } == "openai")
         #expect(await MainActor.run { vm.sessions.first(where: { $0.key == "other" })?.model } == "openai/gpt-5.4-pro")
         #expect(await MainActor.run { vm.sessions.first(where: { $0.key == "other" })?.modelProvider } == nil)
-        #expect(await transport.patchedModels() == ["openai/gpt-5.4", "openai/gpt-5.4-pro"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.4", "openai/gpt-5.4-pro"])
     }
 
     @Test func `explicit thinking level wins over history and persists changes`() async throws {
@@ -11984,7 +11675,7 @@ struct ChatViewModelTests {
         await MainActor.run { vm.selectThinkingLevel("medium") }
 
         await vm.waitForPendingSessionSettings(in: "main")
-        #expect(await transport.patchedThinkingLevels() == ["medium"])
+        #expect(await transport.calls.patchedThinkingLevels == ["medium"])
 
         #expect(await MainActor.run { vm.thinkingLevel } == "medium")
         #expect(await MainActor.run { callbackState.values } == ["medium"])
@@ -12089,15 +11780,15 @@ struct ChatViewModelTests {
                 vm.thinkingLevelOptions.map(\.id) == solLevels.map(\.id)
         })
 
-        let baselineListCount = await transport.listSessionsQueries().count
+        let baselineListCount = await transport.calls.listSessionsQueries.count
         _ = await gateNextList.increment()
         let staleFetch = Task { await vm.fetchSessions(limit: 200) }
         await transport.waitForState { $0.listSessionsQueries.count > baselineListCount }
-        #expect(await transport.listSessionsQueries().count > baselineListCount)
+        #expect(await transport.calls.listSessionsQueries.count > baselineListCount)
 
         await MainActor.run { vm.selectModel("openai/gpt-5.6-luna") }
         await vm.waitForPendingSessionSettings(in: "main")
-        #expect(await transport.patchedModels() == ["openai/gpt-5.6-luna"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.6-luna"])
         await staleListGate.open()
         await staleFetch.value
 
@@ -12105,17 +11796,17 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.thinkingLevel } == "max")
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.id) } == lunaLevels.map(\.id))
         _ = try await sendMessageAndEmitFinal(transport: transport, vm: vm, text: "use Luna Max")
-        #expect(await transport.sentThinkingLevels() == ["max"])
+        #expect(await transport.calls.sentThinkingLevels == ["max"])
         await waitForObservedState { vm.pendingRunCount == 0 }
 
         await MainActor.run { vm.selectModel("openai/gpt-5.6-terra") }
         await vm.waitForPendingSessionSettings(in: "main")
-        #expect(await transport.patchedModels() == ["openai/gpt-5.6-luna", "openai/gpt-5.6-terra"])
+        #expect(await transport.calls.patchedModels == ["openai/gpt-5.6-luna", "openai/gpt-5.6-terra"])
         #expect(await MainActor.run { vm.modelSelectionID } == "openai/gpt-5.6-terra")
         #expect(await MainActor.run { vm.thinkingLevel } == "ultra")
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.id) } == solLevels.map(\.id))
         _ = try await sendMessageAndEmitFinal(transport: transport, vm: vm, text: "restore Terra Ultra")
-        #expect(await transport.sentThinkingLevels() == ["max", "ultra"])
+        #expect(await transport.calls.sentThinkingLevels == ["max", "ultra"])
     }
 
     @Test func `legacy model patch without thinking metadata advertises and sends High`() async throws {
@@ -12145,7 +11836,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.thinkingLevel } == "high")
         #expect(await MainActor.run { vm.thinkingLevelOptions.map(\.id).contains("ultra") } == false)
         _ = try await sendMessageAndEmitFinal(transport: transport, vm: vm, text: "legacy Ultra")
-        #expect(await transport.sentThinkingLevels() == ["high"])
+        #expect(await transport.calls.sentThinkingLevels == ["high"])
     }
 
     @Test func `sessions changed model refresh ignores an older list response`() async throws {
@@ -12212,7 +11903,7 @@ struct ChatViewModelTests {
 
         let send = await sendUserMessage(vm, text: "hello")
         await send?.value
-        #expect(await transport.sentThinkingLevels() == ["xhigh"])
+        #expect(await transport.calls.sentThinkingLevels == ["xhigh"])
     }
 
     @Test func `decodes gateway thinking metadata from session list`() throws {
@@ -12372,7 +12063,7 @@ struct ChatViewModelTests {
 
         let send = await sendUserMessage(vm, text: "hello")
         await send?.value
-        #expect(await transport.sentThinkingLevels() == ["off"])
+        #expect(await transport.calls.sentThinkingLevels == ["off"])
 
         #expect(await MainActor.run { vm.thinkingLevel } == "medium")
     }
@@ -12400,7 +12091,7 @@ struct ChatViewModelTests {
 
         let send = await sendUserMessage(vm, text: "hello")
         await send?.value
-        #expect(await transport.sentThinkingLevels() == ["medium"])
+        #expect(await transport.calls.sentThinkingLevels == ["medium"])
     }
 
     @Test func `ungated thinking picker sends stored level`() async throws {
@@ -12428,7 +12119,7 @@ struct ChatViewModelTests {
 
         let send = await sendUserMessage(vm, text: "hello")
         await send?.value
-        #expect(await transport.sentThinkingLevels() == ["medium"])
+        #expect(await transport.calls.sentThinkingLevels == ["medium"])
     }
 
     @Test func `switching back to reasoning model restores stored thinking level for send`() async throws {
@@ -12460,7 +12151,7 @@ struct ChatViewModelTests {
 
         let plainSend = await sendUserMessage(vm, text: "plain send")
         await plainSend?.value
-        #expect(await transport.sentThinkingLevels() == ["off"])
+        #expect(await transport.calls.sentThinkingLevels == ["off"])
         #expect(await MainActor.run { !vm.isSending && vm.pendingRunCount == 0 })
 
         await MainActor.run { vm.selectModel("openai/reasoning-model") }
@@ -12468,7 +12159,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.sessions.first?.model == "reasoning-model" && vm.showsThinkingPicker })
         let reasoningSend = await sendUserMessage(vm, text: "reasoning send")
         await reasoningSend?.value
-        #expect(await transport.sentThinkingLevels() == ["off", "medium"])
+        #expect(await transport.calls.sentThinkingLevels == ["off", "medium"])
 
         #expect(await MainActor.run { vm.thinkingLevel } == "medium")
     }
@@ -12508,16 +12199,16 @@ struct ChatViewModelTests {
         await MainActor.run { vm.selectModel("openai/reasoning-model") }
         await transport.waitForState { $0.patchedModels.count == 1 }
         #expect(await MainActor.run { vm.showsThinkingPicker })
-        #expect(await transport.patchedModels() == ["openai/reasoning-model"])
+        #expect(await transport.calls.patchedModels == ["openai/reasoning-model"])
 
         let send = await sendUserMessage(vm, text: "send after rollback")
         await waitForObservedState { vm.isSending }
-        #expect(await transport.sentThinkingLevels().isEmpty)
+        #expect(await transport.calls.sentThinkingLevels.isEmpty)
         await modelPatchGate.open()
         await send?.value
-        #expect(await transport.patchedModels() == ["openai/reasoning-model", "openai/reasoning-model"])
+        #expect(await transport.calls.patchedModels == ["openai/reasoning-model", "openai/reasoning-model"])
         #expect(await MainActor.run { vm.modelSelectionID == "openai/plain-model" && !vm.showsThinkingPicker })
-        #expect(await transport.sentThinkingLevels() == ["off"])
+        #expect(await transport.calls.sentThinkingLevels == ["off"])
 
         #expect(await MainActor.run { vm.thinkingLevel } == "medium")
     }
@@ -12594,12 +12285,12 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.selectModel("openai/model-y") }
         await modelPatchGate.waitUntilBlocked()
-        #expect(await transport.patchedModels() == ["openai/model-y"])
+        #expect(await transport.calls.patchedModels == ["openai/model-y"])
         await MainActor.run { vm.selectModel("openai/model-x") }
-        #expect(await transport.patchedModels() == ["openai/model-y"])
+        #expect(await transport.calls.patchedModels == ["openai/model-y"])
         await modelPatchGate.release()
         await vm.waitForPendingSessionSettings(in: "main")
-        #expect(await transport.patchedModels() == ["openai/model-y", "openai/model-x"])
+        #expect(await transport.calls.patchedModels == ["openai/model-y", "openai/model-x"])
 
         #expect(await MainActor.run { vm.sessions.first?.thinkingLevels?.map(\.id) } == ["off"])
         #expect(await MainActor.run { vm.sessions.first?.thinkingOptions } == ["off"])
@@ -12636,7 +12327,7 @@ struct ChatViewModelTests {
         await vm.waitForPendingSessionSettings(in: "main")
         #expect(await MainActor.run { vm.sessions.first?.model == "model-y" && !vm.showsThinkingPicker })
 
-        #expect(await transport.patchedModels() == ["openai/model-y"])
+        #expect(await transport.calls.patchedModels == ["openai/model-y"])
         #expect(await MainActor.run { vm.thinkingLevelOptions.isEmpty })
         #expect(await MainActor.run { vm.sessions.first?.thinkingLevels == nil })
         #expect(await MainActor.run { vm.sessions.first?.thinkingOptions == nil })
@@ -12784,11 +12475,11 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.patchedThinkingLevels.count >= 1 }
-        #expect(await transport.patchedThinkingLevels() == ["medium"])
+        #expect(await transport.calls.patchedThinkingLevels == ["medium"])
         await MainActor.run { vm.selectThinkingLevel("high") }
 
         await vm.waitForPendingSessionSettings(in: "main")
-        #expect(await transport.patchedThinkingLevels() == ["medium", "high"])
+        #expect(await transport.calls.patchedThinkingLevels == ["medium", "high"])
 
         #expect(await MainActor.run { vm.thinkingLevel } == "high")
     }
@@ -12813,7 +12504,7 @@ struct ChatViewModelTests {
         #expect(await MainActor.run { vm.thinkingLevel } == "low")
 
         await vm.waitForPendingSessionSettings(in: "main")
-        #expect(await transport.patchedThinkingLevels() == ["medium", "low"])
+        #expect(await transport.calls.patchedThinkingLevels == ["medium", "low"])
         #expect(await MainActor.run { vm.thinkingLevel } == "low")
     }
 
@@ -12831,7 +12522,7 @@ struct ChatViewModelTests {
         await transport.waitForState { $0.patchedThinkingLevels.count == 1 }
         let send = try #require(await sendUserMessage(vm, text: "while effort saves"))
         await send.value
-        #expect(await transport.sentThinkingLevels() == ["medium"])
+        #expect(await transport.calls.sentThinkingLevels == ["medium"])
         #expect(await MainActor.run { vm.isUpdatingSessionSettings })
     }
 
@@ -13208,13 +12899,13 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.patchedThinkingLevels.count >= 1 }
-        #expect(await transport.patchedThinkingLevels() == ["medium"])
+        #expect(await transport.calls.patchedThinkingLevels == ["medium"])
         await MainActor.run { vm.selectThinkingLevel("high") }
 
         await firstPatchGate.open()
         await vm.waitForPendingSessionSettings(in: "main")
 
-        #expect(await transport.patchedThinkingLevels() == ["medium", "high", "high"])
+        #expect(await transport.calls.patchedThinkingLevels == ["medium", "high", "high"])
         #expect(await MainActor.run { vm.thinkingLevel } == "medium")
         #expect(await MainActor.run { vm.preferredThinkingLevel } == "medium")
         #expect(await MainActor.run { vm.prefersExplicitThinkingLevel })
@@ -13432,7 +13123,7 @@ struct ChatViewModelTests {
             vm.selectThinkingLevel("medium")
         }
         await vm.waitForPendingSessionSettings(in: "main")
-        #expect(await transport.sessionSettingsPatches().count > 1)
+        #expect(await transport.calls.sessionSettingsPatches.count > 1)
         #expect(vm.sessions.first?.model == "a")
         #expect(vm.sessions.first?.thinkingLevel == "low")
         #expect(vm.thinkingLevel == "low")
@@ -13479,7 +13170,7 @@ struct ChatViewModelTests {
         await vm.waitForPendingSessionSettings(in: "main")
         await refresh.value
 
-        #expect(await transport.listSessionsQueries().count == 3)
+        #expect(await transport.calls.listSessionsQueries.count == 3)
         #expect(await MainActor.run { vm.modelSelectionID } == "openai/model-b")
         #expect(await MainActor.run { vm.sessions.first?.model } == "model-b")
         #expect(await MainActor.run { vm.thinkingLevel } == "high")
@@ -13531,7 +13222,7 @@ struct ChatViewModelTests {
         await vm.waitForPendingSessionSettings(in: "main")
         await refresh.value
 
-        #expect(await transport.listSessionsQueries().count == 3)
+        #expect(await transport.calls.listSessionsQueries.count == 3)
         #expect(await MainActor.run { vm.modelSelectionID } == "openai/model-b")
         #expect(await MainActor.run { vm.sessions.first?.model } == "model-b")
         #expect(await MainActor.run { vm.thinkingLevel } == "high")
@@ -13599,7 +13290,7 @@ struct ChatViewModelTests {
         await staleListGate.open()
         await refresh.value
 
-        #expect(await transport.listSessionsQueries().count == 3)
+        #expect(await transport.calls.listSessionsQueries.count == 3)
         #expect(await MainActor.run { vm.sessions.first?.thinkingLevel } == "high")
         #expect(await MainActor.run { vm.sessions.first?.fastMode } == .on)
         #expect(await MainActor.run { vm.sessions.first?.effectiveFastMode } == .on)
@@ -13795,9 +13486,9 @@ struct ChatViewModelTests {
         await allowFirstCapture.open()
         await vm.waitForPendingSessionSettings(in: "main")
 
-        #expect(await transport.capturedSessionSettingsRouteGenerations() == [1, 1])
-        #expect(await transport.patchedModels() == ["openai/model-b"])
-        #expect(await transport.patchedThinkingLevels() == ["medium"])
+        #expect(await transport.calls.capturedSessionSettingsRouteGenerations == [1, 1])
+        #expect(await transport.calls.patchedModels == ["openai/model-b"])
+        #expect(await transport.calls.patchedThinkingLevels == ["medium"])
         #expect(await MainActor.run { vm.thinkingLevel } == "medium")
     }
 
@@ -13824,13 +13515,13 @@ struct ChatViewModelTests {
         await modelPatchStarted.wait()
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.capturedSessionSettingsRouteGenerations.count >= 2 }
-        #expect(await transport.capturedSessionSettingsRouteGenerations() == [0, 0])
+        #expect(await transport.calls.capturedSessionSettingsRouteGenerations == [0, 0])
         await transport.replaceSessionSettingsRoute()
         await MainActor.run { vm.selectThinkingLevel("high") }
         await modelPatchGate.open()
         await vm.waitForPendingSessionSettings(in: "main")
 
-        #expect(await transport.patchedThinkingLevels() == ["high"])
+        #expect(await transport.calls.patchedThinkingLevels == ["high"])
         #expect(await MainActor.run { vm.thinkingLevel } == "high")
         #expect(await MainActor.run { vm.sessions.first?.model } == "model-b")
     }
@@ -13870,13 +13561,13 @@ struct ChatViewModelTests {
         await modelPatchStarted.wait()
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.capturedSessionSettingsRouteGenerations.count >= 2 }
-        #expect(await transport.capturedSessionSettingsRouteGenerations() == [0, 0])
+        #expect(await transport.calls.capturedSessionSettingsRouteGenerations == [0, 0])
         await transport.replaceSessionSettingsRoute()
         await MainActor.run { vm.selectThinkingLevel("high") }
         await modelPatchGate.open()
         await vm.waitForPendingSessionSettings(in: "main")
 
-        #expect(await transport.patchedThinkingLevels() == ["high", "high"])
+        #expect(await transport.calls.patchedThinkingLevels == ["high", "high"])
         #expect(await MainActor.run { vm.preferredThinkingLevel } == "off")
         #expect(await MainActor.run { vm.thinkingLevel } == "off")
         #expect(await MainActor.run { vm.sessions.first?.thinkingLevel } == "off")
@@ -13911,7 +13602,7 @@ struct ChatViewModelTests {
         await modelPatchStarted.wait()
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.capturedSessionSettingsRouteGenerations.count >= 2 }
-        #expect(await transport.capturedSessionSettingsRouteGenerations() == [0, 0])
+        #expect(await transport.calls.capturedSessionSettingsRouteGenerations == [0, 0])
         await MainActor.run { vm.switchSession(to: "other") }
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.sessionKey == "other" && vm.sessionId == "sess-other" })
@@ -13992,13 +13683,13 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-main")
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.patchedThinkingLevels.count >= 1 }
-        #expect(await transport.patchedThinkingLevels() == ["medium"])
+        #expect(await transport.calls.patchedThinkingLevels == ["medium"])
         await MainActor.run { vm.switchSession(to: "other") }
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.sessionKey == "other" && vm.sessionId == "sess-other" && !vm.isLoading })
         await MainActor.run { vm.selectThinkingLevel("high") }
         await vm.waitForPendingSessionSettings(in: "other")
-        #expect(await transport.patchedThinkingLevels() == ["medium", "high"])
+        #expect(await transport.calls.patchedThinkingLevels == ["medium", "high"])
         #expect(await MainActor.run { vm.thinkingLevel } == "high")
 
         await firstPatchGate.open()
@@ -14042,14 +13733,14 @@ struct ChatViewModelTests {
         try await loadAndWaitBootstrap(vm: vm, sessionId: "sess-alpha")
         await MainActor.run { vm.selectThinkingLevel("medium") }
         await transport.waitForState { $0.patchedThinkingLevels.count >= 1 }
-        #expect(await transport.patchedThinkingLevels() == ["medium"])
+        #expect(await transport.calls.patchedThinkingLevels == ["medium"])
 
         await MainActor.run { vm.syncActiveAgentId("beta") }
         await vm.bootstrapTask?.value
         #expect(await MainActor.run { vm.activeAgentId == "beta" && vm.sessionId == "sess-beta" })
         await MainActor.run { vm.selectThinkingLevel("max") }
         await vm.waitForPendingSessionSettings(in: "main")
-        #expect(await transport.patchedThinkingLevels() == ["medium", "max"])
+        #expect(await transport.calls.patchedThinkingLevels == ["medium", "max"])
         #expect(await MainActor.run { vm.thinkingLevel } == "max")
         await MainActor.run { vm.switchSession(to: "other") }
         await vm.bootstrapTask?.value
@@ -14181,7 +13872,7 @@ struct ChatViewModelTests {
 
         await MainActor.run { vm.abort() }
         await transport.waitForState { $0.abortedRunIds.count >= 1 }
-        #expect(await transport.abortedRunIds() == ["talk-consult-run"])
+        #expect(await transport.calls.abortedRunIds == ["talk-consult-run"])
 
         await MainActor.run { vm.updateActiveSessionRunIDs([]) }
         #expect(await MainActor.run { !vm.hasAbortableRun })
@@ -14203,7 +13894,7 @@ struct ChatViewModelTests {
         await MainActor.run { vm.abort() }
 
         await transport.waitForState { $0.abortedRunIds.count >= 1 }
-        #expect(await transport.abortedRunIds() == [runId])
+        #expect(await transport.calls.abortedRunIds == [runId])
 
         // Pending remains until the gateway broadcasts an aborted/final chat event.
         #expect(await MainActor.run { vm.pendingRunCount } == 1)
@@ -14267,7 +13958,7 @@ struct ChatViewModelSessionManagementTests {
         #expect(await MainActor.run { vm.sessions.first?.key } == "agent:main:topic-b")
 
         await transport.waitForState { $0.pinnedChanges.count >= 1 }
-        let changes = await transport.pinnedChanges()
+        let changes = await transport.calls.pinnedChanges
         #expect(changes.count == 1 && changes[0].key == "agent:main:topic-b" && changes[0].pinned)
         // The server timestamp distinguishes the refresh from the optimistic pin.
         await waitForObservedState { vm.sessions.first?.pinnedAt == 300 }
@@ -14301,11 +13992,11 @@ struct ChatViewModelSessionManagementTests {
         await MainActor.run { vm.renameSession(key: "agent:main:topic-a", label: " Trip planning ") }
         #expect(await MainActor.run { vm.sessions.first?.displayName } == "Trip planning")
         await transport.waitForState { $0.renamedLabelsByKey.count >= 1 }
-        let renames = await transport.renamedLabels()
+        let renames = await transport.calls.renamedLabelsByKey
         #expect(renames.count == 1 && renames[0].label == "Trip planning")
         // The server timestamp proves the refresh settled before the failing rename.
         await waitForObservedState { vm.sessions.first?.updatedAt == 201 }
-        #expect(await transport.listSessionsQueries().count >= 2)
+        #expect(await transport.calls.listSessionsQueries.count >= 2)
 
         await MainActor.run { vm.renameSession(key: "agent:main:topic-a", label: "Bad name") }
         // The failure path reverts the row and publishes the error in one MainActor step.
@@ -14358,7 +14049,7 @@ struct ChatViewModelSessionManagementTests {
         await MainActor.run { vm.setSessionArchived(archivedSession, archived: true) }
         #expect(await MainActor.run { vm.sessions.map(\.key) } == ["agent:main:topic-a"])
         await transport.waitForState { $0.archivedChanges.count >= 1 }
-        let changes = await transport.archivedChanges()
+        let changes = await transport.calls.archivedChanges
         #expect(changes.count == 1 &&
             changes[0].key == "agent:main:topic-b" &&
             changes[0].expectedSessionID == "session-topic-b" &&
@@ -14376,7 +14067,7 @@ struct ChatViewModelSessionManagementTests {
         #expect(archivedRows.map(\.key) == ["agent:main:old"])
 
         _ = await vm.fetchSessionList(search: "  trip  ", archived: false)
-        let queries = await transport.listSessionsQueries()
+        let queries = await transport.calls.listSessionsQueries
         #expect(queries.contains(TestSessionListQuery(limit: 200, search: nil, archived: true)))
         #expect(queries.contains(TestSessionListQuery(limit: 200, search: "trip", archived: false)))
     }
@@ -14401,7 +14092,7 @@ struct ChatViewModelSessionManagementTests {
         let archived = sessionEntry(key: chat.key, updatedAt: 100, sessionId: "session-topic-b", archived: true)
         #expect(await vm.restoreSession(archived))
         await waitForObservedState { vm.sessions.contains { $0.key == chat.key } }
-        let changes = await transport.archivedChanges()
+        let changes = await transport.calls.archivedChanges
         #expect(changes.map(\.key) == [chat.key, chat.key])
         #expect(changes.map(\.archived) == [true, false])
         #expect(changes.allSatisfy { $0.expectedSessionID == "session-topic-b" })
@@ -14426,7 +14117,7 @@ struct ChatViewModelSessionManagementTests {
             archived: true))
         #expect(!failed)
         #expect(await MainActor.run { vm.errorText } == "Couldn’t restore this chat.")
-        let changes = await transport.archivedChanges()
+        let changes = await transport.calls.archivedChanges
         #expect(changes.map(\.key) == ["agent:main:old", "agent:main:broken"])
         #expect(changes.map(\.expectedSessionID) == ["session-old", "session-broken"])
         #expect(changes.allSatisfy { !$0.archived })

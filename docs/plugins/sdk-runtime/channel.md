@@ -41,11 +41,13 @@ idempotent.
     | `reactions` | Ack-reaction handles for in-flight processing indicators. |
     | `groups` | Group policy and require-mention resolution. |
     | `debounce` | Inbound message debouncing. |
-    | `commands` | Command authorization and text-command gating. |
+    | `commands` | Command recognition, authorization and text-command gating. |
     | `outbound` | Load a channel's outbound adapter. |
     | `inbound` | Resolve ingress with the host-bound `ingress` helpers, build inbound event context, and run the shared inbound-event/reply kernel. |
     | `threadBindings` | Adjust idle-timeout/max-age for bound session threads. |
     | `runtimeContexts` | Register, read, and watch process-local per-channel/account/capability context. |
+
+    Optional async `api.runtime.channel.commands.hasExecutableCommand(text, cfg, options)` conservatively recognizes command and directive forms using the complete built-in catalog, existing parsers and the routed reply runtime’s command and skill catalogs. The host supplies and scopes it; channel plugins do not implement it. Pass the routed agent, session key/store, group mention context, and the unchanged inspected binding route in `skillContext.route` when present. Binding facts select the published runtime without changing session storage or skill-read ownership. Session-disabled skills remain recognized, and both current and reset-preserved skill contexts contribute names; this does not predict a future session or authorize or execute commands. Older runtimes can omit the method; Telegram then keeps the original command-eligible batch. `shouldComputeCommandAuthorized` remains a broader authorization-preflight hint.
 
     `api.runtime.channel.media` is the preferred surface for channel media downloads and storage:
 
