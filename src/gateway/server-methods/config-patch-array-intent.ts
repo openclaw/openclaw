@@ -15,6 +15,7 @@ function collectDestructiveArrayPatchPaths(params: {
   base: unknown;
   patch: unknown;
   merged: unknown;
+  replacePaths: ReadonlySet<string>;
   path?: string;
 }): string[] {
   if (!isPlainObject(params.patch) || !isPlainObject(params.base)) {
@@ -32,6 +33,9 @@ function collectDestructiveArrayPatchPaths(params: {
     const mergedValue = merged[key];
 
     if (Array.isArray(baseValue)) {
+      if (params.replacePaths.has(path)) {
+        continue;
+      }
       if (patchValue === null || !Array.isArray(patchValue)) {
         paths.push(path);
         continue;
@@ -47,6 +51,7 @@ function collectDestructiveArrayPatchPaths(params: {
               base: baseValue,
               patch: patchValue,
               merged: mergedValue,
+              replacePaths: params.replacePaths,
               path,
             }),
           );
@@ -66,6 +71,7 @@ function collectDestructiveArrayPatchPaths(params: {
           base: baseValue,
           patch: patchValue,
           merged: mergedValue,
+          replacePaths: params.replacePaths,
           path,
         }),
       );
@@ -178,6 +184,7 @@ function collectDestructiveIdKeyedArrayEntryPatchPaths(params: {
   base: Array<Record<string, unknown> & { id: string }>;
   patch: unknown[];
   merged: unknown[];
+  replacePaths: ReadonlySet<string>;
   path: string;
 }): string[] {
   const baseById = new Map(params.base.map((entry) => [entry.id, entry]));
@@ -199,6 +206,7 @@ function collectDestructiveIdKeyedArrayEntryPatchPaths(params: {
         base: baseEntry,
         patch: patchEntry,
         merged: mergedEntry,
+        replacePaths: params.replacePaths,
         path: `${params.path}[]`,
       }),
     );
@@ -217,6 +225,7 @@ export function rejectDestructiveArrayPatchWithoutIntent(params: {
     base: params.currentConfig,
     patch: params.patch,
     merged: params.mergedConfig,
+    replacePaths: params.replacePaths,
   });
   const unconfirmedPaths = destructivePaths.filter((path) => !params.replacePaths.has(path));
   if (unconfirmedPaths.length === 0) {
