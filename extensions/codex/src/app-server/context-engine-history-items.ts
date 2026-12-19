@@ -96,16 +96,33 @@ function appendHistoryItems(items: JsonValue[], text: string, images?: ImageCont
   }
 }
 
+// A terminal answer the user saw: not progress commentary, a streamed segment, an async delivery,
+// or a failed attempt (the same marks the recent-conversation reader treats as unfinished).
+function isTerminalAssistantAnswer(message: AgentMessage) {
+  return (
+    message.role === "assistant" &&
+    message.stopReason === "stop" &&
+    !message.errorMessage &&
+    Reflect.get(message, "phase") !== "commentary" &&
+    Reflect.get(message, "openclawStreamFallback") === undefined &&
+    Reflect.get(message, "openclawAsyncDelivery") === undefined &&
+    message.content.every((part) => part.type !== "toolCall") &&
+    message.content.some((part) => part.type === "text" && part.text.trim())
+  );
+}
+
 /**
  * Drops the tool calls and results of completed exchanges, keeping user messages and visible
- * assistant text. An exchange is complete when every call has exactly one result and a visible
+ * assistant text. An exchange is complete when every call has exactly one result and a terminal
  * answer follows the last one. Anything else (a call without its result, a result without its
- * call, a reused id, a user row inside an exchange) keeps the rows unchanged: undefined.
+ * call, a call id used twice, a user row inside an exchange, only commentary after the results)
+ * keeps the rows unchanged: undefined.
  */
 export function omitCompletedCodexToolExchanges(
   messages: AgentMessage[],
 ): { messages: AgentMessage[]; exchanges: number } | undefined {
   const outstanding = new Set<string>();
+  const seen = new Set<string>();
   const kept: AgentMessage[] = [];
   let exchanges = 0;
   let open = false;
@@ -125,21 +142,17 @@ export function omitCompletedCodexToolExchanges(
     }
     const visible = message.content.filter((part) => part.type !== "toolCall");
     const calls = message.content.length - visible.length;
-    if (
-      open &&
-      calls === 0 &&
-      outstanding.size === 0 &&
-      visible.some((part) => part.type === "text" && part.text.trim())
-    ) {
+    if (open && outstanding.size === 0 && isTerminalAssistantAnswer(message)) {
       open = false;
     }
     for (const part of message.content) {
       if (part.type !== "toolCall") {
         continue;
       }
-      if (!part.id || outstanding.has(part.id)) {
+      if (!part.id || seen.has(part.id)) {
         return undefined;
       }
+      seen.add(part.id);
       outstanding.add(part.id);
       if (!open) {
         open = true;

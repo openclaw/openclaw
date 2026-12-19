@@ -628,7 +628,11 @@ it("delivers a missed tool result with its call to a reused host-seeded thread",
 
 async function appendLargeToolExchange(
   { params, transcript }: ReturnType<typeof hostSeedParams>,
-  options: { answer?: boolean; unansweredCall?: boolean } = {},
+  options: {
+    answer?: boolean;
+    unansweredCall?: boolean;
+    commentaryAfterResult?: Record<string, unknown>;
+  } = {},
 ) {
   // Another native thread answered on the thread's own route, so no switch view applies.
   const previous = (text: string, timestamp: number) => ({
@@ -657,6 +661,12 @@ async function appendLargeToolExchange(
     isError: false,
     timestamp: later + 3,
   });
+  if (options.commentaryAfterResult) {
+    await transcript.appendMessageAsync({
+      ...previous("STILL_ANALYZING", later + 3.5),
+      ...options.commentaryAfterResult,
+    });
+  }
   if (options.answer !== false) {
     await transcript.appendMessageAsync(previous("TOOL_HEAVY_ANSWER", later + 4));
   }
@@ -698,6 +708,23 @@ it("resumes with completed oversized tool exchanges as visible text and an omiss
 it.each([
   ["no visible answer after the result", { answer: false }],
   ["a call that never got its result", { unansweredCall: true }],
+  [
+    "only streamed commentary after the result",
+    {
+      answer: false,
+      commentaryAfterResult: {
+        openclawStreamFallback: {
+          replacementText: "STILL_ANALYZING",
+          source: "segment",
+          itemId: "c",
+        },
+      },
+    },
+  ],
+  [
+    "only phase commentary after the result",
+    { answer: false, commentaryAfterResult: { phase: "commentary" } },
+  ],
 ] as const)("still fails an oversized tool exchange with %s", async (_case, options) => {
   const seed = hostSeedParams();
   const { params } = seed;
@@ -751,6 +778,9 @@ it("omits tool details only from exchanges that completed with a visible answer"
     [question, call("a", 2), userMessage("STEER", 3), result("a", 4), answer],
     [question, call("a", 2), result("a", 3), userMessage("NEXT", 4), answer],
     [question, result("a", 3), answer],
+    [question, call("a", 2), result("a", 3), call("a", 4), result("a", 5), answer],
+    [question, call("a", 2), result("a", 3), { ...answer, phase: "commentary" }],
+    [question, call("a", 2), result("a", 3), { ...answer, stopReason: "error" }],
   ]) {
     expect(omitCompletedCodexToolExchanges(rows as AgentMessage[])).toBeUndefined();
   }
