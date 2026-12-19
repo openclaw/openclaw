@@ -4,6 +4,8 @@ import type {
   AgentsCreateParams,
   AgentsCreateResult,
 } from "../../../packages/gateway-protocol/src/schema/agents-models-skills.js";
+import { resolveAgentDir } from "../../agents/agent-scope-config.js";
+import { withScopedSharedAuthReadAccess } from "../../agents/auth-profiles/setup-access.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../../agents/stream-message-shared.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { applyAgentConfig } from "../../commands/agents.config.js";
@@ -99,15 +101,31 @@ export async function prepareAgentOnboarding(
     ...(params.model ? { model: params.model } : {}),
     ...(params.workspace ? { workspace: params.workspace } : {}),
   });
-  const verification = await verifySetupInferenceConfig({
-    config: candidate,
-    agentId,
-    modelTarget: "primary",
-    requireExecutionOwner: false,
-    runtime: createSystemAgentGatewayRuntime(),
-    assertSourceCurrent: assertCurrent,
-    signal: options.signal,
-  });
+  const verification = await withScopedSharedAuthReadAccess(
+    {
+      agentDir: resolveAgentDir(candidate, agentId),
+      sourceConfig: snapshot.sourceConfig,
+      signal: options.signal,
+      isCurrent: () => {
+        try {
+          assertCurrent();
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    },
+    () =>
+      verifySetupInferenceConfig({
+        config: candidate,
+        agentId,
+        modelTarget: "primary",
+        requireExecutionOwner: false,
+        runtime: createSystemAgentGatewayRuntime(),
+        assertSourceCurrent: assertCurrent,
+        signal: options.signal,
+      }),
+  );
   assertCurrent();
   if (!verification.ok) {
     throw new Error(verification.error);
