@@ -359,6 +359,8 @@ const catalog = {
       failureInvalidReference:
         "OpenClaw couldn’t attach the file from that location. Ask the agent to attach it from an allowed folder or use an existing public HTTPS link that doesn’t require sign-in.",
       failureFileNotFound: "File not found. Check the path and try again.",
+      failureHardlink:
+        "Hardlinked file. Export a new standalone file from the source app to an allowed folder, then try again.",
       failureUnsupportedFormat:
         "OpenClaw can’t attach this file type. If the file is saved in this session, download it from Files, or ask the agent for a ZIP containing the original file.",
       history: "History",

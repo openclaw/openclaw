@@ -588,17 +588,30 @@ describe("attachment sidebar source ownership", () => {
       reason: "This file is too large to attach.",
     },
     {
+      code: "delivery-failed",
+      wireReason: "hardlink",
+      label: "sample-report.pdf",
+      reason:
+        "Hardlinked file. Export a new standalone file from the source app to an allowed folder, then try again.",
+    },
+    {
       code: "invalid-reference",
       label: "Media not attached",
       reason:
         "OpenClaw couldn’t attach the file from that location. Ask the agent to attach it from an allowed folder or use an existing public HTTPS link that doesn’t require sign-in.",
     },
-  ])("renders $code failures with separable status and reason text", ({ code, label, reason }) => {
+  ])("renders $code failures with separable status and reason text", (failure) => {
+    const { code, label, reason, wireReason } = failure;
     draw(
       expectDefined(
         normalizeAttachmentContentBlock({
           type: "attachment_error",
-          attachment: { code, kind: "document", label },
+          attachment: {
+            code,
+            ...(wireReason ? { reason: wireReason } : {}),
+            kind: "document",
+            label,
+          },
         }),
         "normalized attachment failure",
       ),
