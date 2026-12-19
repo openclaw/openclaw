@@ -1,7 +1,7 @@
-import fs from "node:fs";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
+import { readSecretFile, tryReadSecretFileSync } from "../../infra/secret-file.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { shortenHomePath } from "../../utils.js";
 import {
@@ -37,6 +37,7 @@ export {
 } from "./legacy-source-files.js";
 
 const AUTH_PROFILE_MIGRATION_REQUIRED_CODE = "AUTH_PROFILE_MIGRATION_REQUIRED" as const;
+const LEGACY_AUTH_PROFILE_SOURCE_MAX_BYTES = 1024 * 1024;
 const log = createSubsystemLogger("auth-profiles/persistence");
 
 function isCredentialSource(source: LegacyAuthProfileSource): boolean {
@@ -49,7 +50,12 @@ export function readLegacyAuthProfileProviders(
   return parseLegacyAuthProfileProviders(
     sources.filter(isCredentialSource).map((source) => {
       try {
-        return source.kind === "auth-profiles" ? fs.readFileSync(source.path, "utf8") : undefined;
+        return source.kind === "auth-profiles"
+          ? tryReadSecretFileSync(source.path, "legacy auth profile store", {
+              maxBytes: LEGACY_AUTH_PROFILE_SOURCE_MAX_BYTES,
+              rejectHardlinks: false,
+            })
+          : undefined;
       } catch {
         return undefined;
       }
@@ -397,7 +403,10 @@ export async function prepareAuthProfileMigrationCandidates(params: {
     : await Promise.all(
         sources.map(async (source) =>
           source.kind === "auth-profiles"
-            ? fs.promises.readFile(source.path, "utf8").catch(() => undefined)
+            ? await readSecretFile(source.path, "legacy auth profile store", {
+                maxBytes: LEGACY_AUTH_PROFILE_SOURCE_MAX_BYTES,
+                rejectHardlinks: false,
+              }).catch(() => undefined)
             : undefined,
         ),
       );
