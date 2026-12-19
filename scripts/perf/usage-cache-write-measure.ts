@@ -1,16 +1,3 @@
-/**
- * Usage-cache writer owner microbenchmark (not Gateway/SQLite throughput).
- * Run: node --expose-gc scripts/perf/usage-cache-write-measure.ts BASE_ROOT CANDIDATE_ROOT
- *   [ITERATIONS=3000] [PAIRS=5]
- * Extracts createCacheWriteSource/createCacheWriter verbatim from each revision.
- * A controlled in-memory admission wait holds writes, then a fake worker checks
- * every submitted byte. Real admission/persistence are covered by owner tests.
- * Cycles 40 session rollups with UTF-8 metadata and four daily partitions each.
- * Inputs are allocated before measurement and kept live, like host request data.
- * Counterbalanced unprofiled CPU passes are separate from allocation/survivor
- * sampling. Survivors follow three forced full GCs with writes still pending;
- * this measures retained copies, not production promotion rate. No tracing.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -18,8 +5,8 @@ import { Session } from "node:inspector/promises";
 import { stripTypeScriptTypes } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
-import { setImmediate as nextTurn } from "node:timers/promises";
 import { GCProfiler } from "node:v8";
+import { collectGarbage } from "../lib/gc-settling.ts";
 
 const [base, candidate, countArg = "3000", pairsArg = "5"] = process.argv.slice(2);
 assert(base && candidate && global.gc, "Use --expose-gc and BASE_ROOT CANDIDATE_ROOT");
@@ -83,17 +70,11 @@ export const writer = createCacheWriter({}, {
     sha256: createHash("sha256").update(source).digest("hex"),
   };
 }
-async function collect() {
-  for (let pass = 0; pass < 3; pass++) {
-    await nextTurn();
-    global.gc!();
-  }
-}
 for (const mode of ["timing", "allocation", "survivors"] as const) {
   for (let pair = 0; pair < pairs; pair++) {
     for (const side of pair % 2 ? ["candidate", "base"] : ["base", "candidate"]) {
       const loaded = await load(side === "base" ? base : candidate, `${mode}-${pair}-${side}`);
-      await collect();
+      await collectGarbage(3);
       const before = process.memoryUsage();
       const inspector = new Session();
       if (mode !== "timing") {
@@ -114,7 +95,7 @@ for (const mode of ["timing", "allocation", "survivors"] as const) {
       const cpu = process.threadCpuUsage(cpuBefore);
       const gc = profiler.stop()?.statistics ?? [];
       if (mode === "survivors") {
-        await collect();
+        await collectGarbage(3);
       }
       const memory = process.memoryUsage();
       let sampledBytes: number | undefined;

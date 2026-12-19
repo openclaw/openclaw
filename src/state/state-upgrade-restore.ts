@@ -1,5 +1,3 @@
-// A raised reader floor needs an independent pre-image before in-place migration.
-// Build-named images remain readable by the launcher already installed on users' hosts.
 import fs from "node:fs";
 import path from "node:path";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -86,7 +84,6 @@ function readManifest(file: string): RestoreManifest | undefined {
   return { v: 1, runId: value.runId, files };
 }
 
-/** The prepared release owns one immutable restore receipt, including across retry. */
 export async function beginStateUpgradeRestore(
   env: NodeJS.ProcessEnv,
   knownTrial?: Trial | null,
@@ -96,8 +93,6 @@ export async function beginStateUpgradeRestore(
   if (trial?.phase !== "trial") {
     return undefined;
   }
-  // The launcher selected this target before fork. Its prepared release owns the
-  // journal, including retries initiated by preparers that know no manifest.
   const file = path.join(path.dirname(path.resolve(prefix, trial.target)), ".restore");
   if (!trial.runId || /[\\/\0]/u.test(trial.runId)) {
     throw invalid(file);
@@ -185,13 +180,11 @@ function completeProspectiveFiles(
       ...manifest,
       files: manifest.files.filter((file) => !unused.has(file.live)),
     };
-    // Complete while boot still owns custody. Later runtime creations are not trial additions.
     writeLegacyAdditions(restore, narrowed.files);
     writeRestoreManifest(restore, narrowed);
   };
 }
 
-/** Publish before mutation; complete before normal runtime can create prospective stores. */
 export async function publishStateUpgradeRestore(
   restore: StateUpgradeRestore | undefined,
   plan: {
@@ -228,7 +221,6 @@ export async function publishStateUpgradeRestore(
     for (const target of plan.targets) {
       const family = prospective.get(target.path);
       if (!files.has(target.path) && family) {
-        // A successful boot narrowed unused additions; refresh only still-absent families.
         for (const live of family) {
           files.set(live, { live, preimage: null });
         }
@@ -248,7 +240,6 @@ export async function publishStateUpgradeRestore(
       writeLegacyAdditions(restore, refreshed.files);
       writeRestoreManifest(restore, refreshed);
     }
-    // Images stay immutable. An interrupted import retains its conservative original receipt.
     return completeProspectiveFiles(restore, restore.existing, prospective);
   }
   const files: RestoreFile[] = [];
@@ -265,8 +256,6 @@ export async function publishStateUpgradeRestore(
     const temporary = `${preimage}.tmp-${process.pid}`;
     const startedAt = performance.now();
     if (target.engine === "postgres") {
-      // The image anchor selects the preserved namespace. The live anchor and
-      // namespace stay where they are and migrate through the existing engine.
       await clonePostgresUpgrade(live, temporary, plan.config);
       if (fs.existsSync(preimage)) {
         await retirePostgresUpgrade(
@@ -281,8 +270,6 @@ export async function publishStateUpgradeRestore(
       }
       fs.rmSync(temporary, { force: true });
       try {
-        // Reuse the native CoW/byte-copy primitive. A hard link cannot
-        // protect an inode that the migration will write in place.
         await copySqliteFile(live, temporary, fs.lstatSync(live, { bigint: true }));
       } catch (error) {
         fs.rmSync(temporary, { force: true });
@@ -317,7 +304,6 @@ function fsyncPath(pathname: string, directory = false): void {
     fd = fs.openSync(pathname, directory ? "r" : "r+");
     fs.fsyncSync(fd);
   } catch (error) {
-    // Windows cannot open directories for fsync.
     // SAFETY: node:fs reports filesystem failures as NodeJS.ErrnoException.
     const code = (error as NodeJS.ErrnoException).code;
     if (!(directory && (code === "EISDIR" || code === "EPERM" || code === "EACCES"))) {
@@ -330,7 +316,6 @@ function fsyncPath(pathname: string, directory = false): void {
   }
 }
 
-/** Existing generation retention: only inventoried images, never operator backups. */
 export async function pruneGenerations(
   root: string,
   keepVersion: string,
@@ -349,8 +334,6 @@ export async function pruneGenerations(
     return [];
   }
   let keep: Set<string> | undefined;
-  // Old manifests have no engine. Only known PostgreSQL stores need anchor reads;
-  // untyped images are SQLite files and can be removed without opening them.
   const generations: Array<{
     absolute: string;
     retained: boolean;
@@ -421,7 +404,6 @@ export async function pruneGenerations(
       if (signal) {
         try {
           const current = await fs.promises.lstat(absolute);
-          // The serving owner can outlive the inventory's offline custody.
           if (current.dev !== identity.dev || current.ino !== identity.ino) {
             continue;
           }
@@ -444,7 +426,6 @@ export async function pruneGenerations(
     }
     return removed;
   };
-  // PostgreSQL retirement inspects live anchors and changes server namespaces.
   if (
     obsolete.length > 0 &&
     databases.size === 0 &&

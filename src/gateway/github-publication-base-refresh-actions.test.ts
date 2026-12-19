@@ -1,4 +1,3 @@
-// Install the existing synthetic GitHub transport before loading publication owners.
 // oxfmt-ignore
 import {
   publicationCheckpoint as checkpoint,
@@ -64,7 +63,6 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
   await write(cwd, ".gitignore", ".env.local\n.guest-cache\n");
   const first = await f.coordinator.requestForSessionV2(f.request("first-draft", f.guest));
   assert(first.status === "published", "Fixture publication failed");
-  // A new request uses current credentials for the same shared publisher, not a historical profile.
   const publisher = await mocks.prepareIdentity();
   mocks.prepareIdentity.mockResolvedValue({ ...publisher, profileId: "rotated-publisher-profile" });
   const originalBase = await git("rev-parse", "main");
@@ -111,14 +109,12 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
   let baseCommit = await upstreamGit("rev-parse", "HEAD");
   const ancestorCommit = await upstreamGit("merge-base", first.headCommit, baseCommit);
   const ancestorBlob = await upstreamGit("rev-parse", `${ancestorCommit}:artifact.txt`);
-  // Criss-cross tips have two merge bases; merging those bases needs their older blob too.
   await upstreamGit("checkout", "-b", "feature", first.headCommit);
   await upstreamGit("merge", "--no-edit", "-s", "ours", baseCommit);
   const featureMerge = await upstreamGit("rev-parse", "HEAD");
   await upstreamGit("checkout", destination);
   await upstreamGit("merge", "--no-edit", "-s", "ours", first.headCommit);
   await write(upstream, "upstream.txt", "unrelated upstream file\n");
-  // The synthetic ours merges otherwise record this feature input as a base-side deletion.
   await fs.mkdir(path.dirname(path.join(upstream, unchangedInput)), { recursive: true });
   await write(upstream, unchangedInput, "retained original input\n");
   const upstreamInputs = [
@@ -311,7 +307,6 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
     );
     return result.details;
   };
-  // Snapshot preparation can pack a second copy; retain every other object in one promisor pack.
   const hostObjects = path.join(cwd, ".git", "objects");
   const hostPackDirectory = path.join(hostObjects, "pack");
   const hostPacks = (await fs.readdir(hostPackDirectory)).filter((file) => file.endsWith(".pack"));
@@ -358,7 +353,6 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
     .spyOn(workerWorkspaceResultStaging, "stageWorkerWorkspaceResult")
     .mockImplementation(async (params) => {
       if (isLocalWorkspaceBaseRefreshRef(params.stagedResultRef)) {
-        // Unchanged source must not be written into the temporary refresh payload.
         await expect(fs.lstat(path.join(params.stagingRoot, unchangedInput))).rejects.toMatchObject(
           { code: "ENOENT" },
         );
@@ -404,7 +398,6 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
   expect(await git("rev-parse", "MERGE_HEAD")).toBe(baseCommit);
   await write(projection, "artifact.txt", "guest-v2\n");
   await withLocalWorkspaceProjection(owner, (state) => state.synchronize("canonical"));
-  // Fail after the real canonical receipt, before projection application; retry uses its retained payload.
   let interrupted = false;
   const interruption = interceptUpdate((update) => async (row, patch, authority, manifest) => {
     const result = await update(row, patch, authority, manifest);
@@ -484,7 +477,6 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
   await git("merge-base", "--is-ancestor", baseCommit, "HEAD");
   expect(await guestGit("rev-parse", "HEAD")).toBe(guestHead);
   expect(await guestGit("rev-parse", "refs/openclaw/review-base")).toBe(baseCommit);
-  // The canonical helper's local/base target captures this staged diff, not the old guest HEAD.
   const reviewPaths = (await guestGit("diff", "--cached", "--name-only", baseCommit)).split("\n");
   expect(reviewPaths).toEqual(expect.arrayContaining(["artifact.txt", "guest.txt"]));
   expect(reviewPaths).not.toContain("upstream.txt");
@@ -538,7 +530,6 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
     status: "current",
     review: { mode: "local", base: baseCommit },
   });
-  // An unchanged source snapshot does not retransmit repository contents.
   expect(reviewTransferBytes).toHaveLength(transfersBeforeRepeat);
   const runShellCommand = sandbox.backend!.runShellCommand.bind(sandbox.backend);
   const shellSpy = () => vi.spyOn(sandbox.backend!, "runShellCommand");
@@ -550,7 +541,6 @@ it("recovers a retargeted guest PR, retains saved data and publishes the resolve
   baseCommit = await git("rev-parse", "HEAD");
   await git("checkout", first.branch);
 
-  // A lost acknowledgment after real import must reuse the installed target.
   const importInterruption = shellSpy().mockImplementation(async (command) => {
     const result = await runShellCommand(command);
     if (command.stdin) {

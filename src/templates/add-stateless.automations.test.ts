@@ -200,7 +200,6 @@ it.each(["main", "isolated"] as const)(
         enqueueSystemEvent: vi.fn(),
         runSessionEvent,
         runIsolatedAgentJob,
-        // The scheduler rejects announce-to-last jobs once two channels are configured.
         listConfiguredChannels: () => ["discord", "telegram"],
       });
       await cron.start();
@@ -311,11 +310,9 @@ it.each([false, true])(
             setRuntimeConfigSnapshot(config);
           },
           cronGateway: createTemplateCronAdapter(cron),
-          // The normal Gateway installer retains the new agent before scheduling.
           waitForAgentRuntime: async () => "applied",
           onSetupEvent: async (event) => {
             notices.push(event);
-            // Each result is published before the next scheduler write, not at the end.
             expect(await cron.list({ includeDisabled: true })).toHaveLength(notices.length - 1);
           },
         });
@@ -529,8 +526,6 @@ it.each([
           return;
         }
         if (definitionChanged || scratchChanged) {
-          // Failed scratch import or activation can leave the new job saved and paused.
-          // The partial installation error must not mislabel that retained slot "Not created".
           expect(setupEvents.filter((event) => event.kind === "automation-created")).toMatchObject([
             { declarationId: "$portable-heartbeat", schedulerJobId: jobs[0]?.id },
           ]);
@@ -607,7 +602,6 @@ it.each(["retained", "rollback", "native conflict"])(
       let firstJobId: string | undefined;
       try {
         if (collision) {
-          // A real paused scheduler record in the disposable store, not a schema alteration.
           existingId = (
             await cron.add({
               name: "Existing fixture",
@@ -650,7 +644,6 @@ it.each(["retained", "rollback", "native conflict"])(
               if (collision) {
                 return gateway.add(input, options);
               }
-              // The second add confirms convergence, not a job owned by this attempt.
               const job = (await cron.readJob(firstJobId!))!;
               return { ...job, created: false, updated: false, job };
             },

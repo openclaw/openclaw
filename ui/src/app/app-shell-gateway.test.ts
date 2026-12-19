@@ -15,6 +15,7 @@ import {
   createGatewayHarness,
 } from "../lib/config/config-test-harness.ts";
 import { createRuntimeConfigCapability } from "../lib/config/runtime-config-capability.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import {
   createProfileAppearanceGateway,
@@ -53,7 +54,6 @@ describe("ShellGatewayOwner profile appearance integration", () => {
     const client = { gatewayUrl: "ws://profile.test", request } as unknown as GatewayBrowserClient;
     const { gateway, publish } = createGatewayHarness(client);
     publish(false);
-    // Shell listeners can observe hello before the config owner adopts its transport.
     const stopGateway = gateway.subscribe((next) => {
       Object.assign(snapshot, next);
       void owner.ensureRuntimeConfig(snapshot, context.runtimeConfig);
@@ -229,7 +229,6 @@ describe("ShellGatewayOwner profile appearance integration", () => {
       },
     );
     await writeStarted.promise;
-    // themes.set publishes its committed invalidation before acknowledging the write.
     owner.handleGatewayEvent({
       type: "event",
       event: "users.prefs.changed",
@@ -311,7 +310,6 @@ describe("ShellGatewayOwner profile appearance integration", () => {
     const { context, owner, snapshot, request } = createProfileAppearanceGateway("profile-owner");
     request.mockRejectedValue(new Error("preferences offline"));
     await owner.ensureRuntimeConfig(snapshot, context.runtimeConfig);
-    // Initial config reconciliation and redundant callers must not bypass backoff.
     await owner.reconcileServerUiPrefs(context.runtimeConfig);
     await owner.ensureRuntimeConfig(snapshot, context.runtimeConfig);
     expect(request).toHaveBeenCalledOnce();
@@ -362,7 +360,6 @@ describe("ShellGatewayOwner profile appearance integration", () => {
     const { readStarted, reply } = holdProfileAppearanceRead(request);
     const ready = owner.ensureRuntimeConfig(snapshot, context.runtimeConfig);
     await readStarted.promise;
-    // Initial identity adoption published its navigation reset before the held profile read.
     expect(refreshTheme).toHaveBeenCalledOnce();
     refreshTheme.mockClear();
     Object.assign(context.runtimeConfig.state, {
@@ -406,7 +403,6 @@ describe("ShellGatewayOwner profile appearance integration", () => {
       }
       await completeProfileAppearance();
       await vi.dynamicImportSettled();
-      // Adoption publishes navigation, then hydration publishes profile/readiness.
       expect(refreshTheme).toHaveBeenCalledTimes(2);
       expect(invalidate).toHaveBeenCalledOnce();
       expect(refreshTheme).toHaveBeenCalledWith({ notify: true });
@@ -512,16 +508,13 @@ describe("ShellGatewayOwner config invalidation", () => {
         if (attempts === 1) {
           const ack = (await server.request("config.set", params)) as { hash: string };
           persistedHash = ack.hash;
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "configuration persisted but was not applied",
-          });
+          throw gatewayRequestError("UNAVAILABLE", "configuration persisted but was not applied");
         }
         if (submitted.baseHash !== persistedHash) {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "config changed since last load; re-run config.get and retry",
-          });
+          throw gatewayRequestError(
+            "INVALID_REQUEST",
+            "config changed since last load; re-run config.get and retry",
+          );
         }
       }
       return server.request(method, params);
@@ -555,10 +548,7 @@ describe("ShellGatewayOwner config invalidation", () => {
       const request = vi.fn(async (method: string, params?: unknown) => {
         if (method === "config.apply") {
           await server.request("config.set", params);
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "configuration persisted but was not applied",
-          });
+          throw gatewayRequestError("UNAVAILABLE", "configuration persisted but was not applied");
         }
         const response = await server.request(method, params);
         if (method === "config.get" && applied) {
@@ -649,10 +639,10 @@ describe("ShellGatewayOwner config invalidation", () => {
       }
       if (method === "config.set" && ++saves === 2) {
         return Promise.reject(
-          new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "config changed since last load; re-run config.get and retry",
-          }),
+          gatewayRequestError(
+            "INVALID_REQUEST",
+            "config changed since last load; re-run config.get and retry",
+          ),
         );
       }
       return method === "config.patch" ? patchRequest() : serverRequest(method, params);
@@ -701,10 +691,10 @@ describe("ShellGatewayOwner config invalidation", () => {
           (params as { baseHash: string }).baseHash !== "hash-2"
         ) {
           return Promise.reject(
-            new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "config changed since last load; re-run config.get and retry",
-            }),
+            gatewayRequestError(
+              "INVALID_REQUEST",
+              "config changed since last load; re-run config.get and retry",
+            ),
           );
         }
         return serverRequest(method, params);

@@ -7,11 +7,11 @@ const GOOGLE_MODEL_ALIASES = new Map([
   ["gemini-3-pro-preview", "gemini-3.1-pro-preview"],
   ["gemini-3-flash", "gemini-3-flash-preview"],
   ["gemini-3.1-pro", "gemini-3.1-pro-preview"],
-  // The Flash Lite preview endpoint retired after the model graduated to GA.
   ["gemini-3.1-flash-lite-preview", "gemini-3.1-flash-lite"],
   ["gemini-3.1-flash", "gemini-3-flash-preview"],
   ["gemini-3.1-flash-preview", "gemini-3-flash-preview"],
-  ["gemini-4", "gemini-4-argon"],
+  ["gemini-4", "gemini-4-carbon"],
+  ["gemini-4-helium", "gemini-helium"],
   ["gemma-4-26b", "gemma-4-26b-a4b-it"],
 ]);
 

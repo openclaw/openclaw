@@ -1,4 +1,3 @@
-// Control UI tests cover session goal behavior.
 import { describe, expect, it } from "vitest";
 import { createSessionGoalFixture } from "../../../src/gateway/session-goal.test-support.js";
 import {

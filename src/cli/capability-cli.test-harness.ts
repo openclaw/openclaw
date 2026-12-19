@@ -1,5 +1,4 @@
 import { Command } from "commander";
-// Prepare the fixed subprocess graph during collection, before command deadlines.
 import "../infra/runtime-process-entrypoints.js";
 import { registerCapabilityCli } from "./capability-cli.js";
 

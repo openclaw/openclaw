@@ -44,7 +44,6 @@ type CommandMock = {
 };
 
 export function mockNpmViewMetadataResult(run: CommandMock, metadata: NpmViewMetadata) {
-  // Preserve the command callback's arity even though view does not inspect options.
   run.mockImplementation(async (argv, _options) => {
     if (npmCommandArgs(argv)?.[0] !== "view") {
       throw new Error(`unexpected command: ${argv.join(" ")}`);

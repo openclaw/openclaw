@@ -11,7 +11,6 @@ import type { CrabboxCommandRunner } from "./crabbox-worker-command.js";
 export const CRABBOX_MIN_VERSION = "0.85.1";
 const RELEASE_URL = `https://github.com/openclaw/crabbox/releases/download/v${CRABBOX_MIN_VERSION}`;
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
-// Gateway startup contention can delay an otherwise healthy executable probe.
 const VERSION_TIMEOUT_MS = 30_000;
 const DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
 const DOWNLOAD_TOTAL_TIMEOUT_MS = 10 * 60_000;
@@ -19,7 +18,6 @@ const DOWNLOAD_TOTAL_TIMEOUT_MS = 10 * 60_000;
 export type CrabboxBinary = {
   binary: string;
   version: string;
-  /** Report for consumers of a rejected preferred candidate, including shared acquisition. */
   rejected?: string;
 };
 
@@ -165,7 +163,6 @@ async function downloadReleaseFile(
         for await (const chunk of body.values({ preventCancel: true })) {
           deadline.signal?.throwIfAborted();
           if (chunk.byteLength > 0) {
-            // Healthy transfers can take minutes; retain a separate cap on total time.
             refreshTimeout?.();
             yield chunk;
           }
@@ -262,7 +259,6 @@ async function installManagedBinary(
       destDir: payload,
       kind: target.tar ? "tar" : "zip",
       tarGzip: target.tar,
-      // Join bounded extraction before cancellation cleanup can remove its destination.
       timeoutMs: 0,
       limits: {
         maxArchiveBytes: MAX_ARCHIVE_BYTES,
@@ -302,12 +298,10 @@ async function installManagedBinary(
           signal.throwIfAborted();
           const recovery = existing ? `${destination}.recovery-${randomUUID()}` : undefined;
           if (recovery) {
-            // Preserve damaged installations, including files we did not create, outside staging cleanup.
             await fs.rename(destination, recovery);
           }
           try {
             signal.throwIfAborted();
-            // Runtime packs and companion executables must stay beside the CLI.
             await fs.rename(payload, destination);
             return { binary, version };
           } catch (error) {
@@ -334,7 +328,6 @@ function describeRejectedProbe(
   if (probe.status === "outdated") {
     return `probe status "outdated": version ${probe.version} is older than the required ${CRABBOX_MIN_VERSION}`;
   }
-  // Probe failures are already redacted; bound the diagnostic retained by consumers.
   const reason = probe.reason.length > 200 ? `${probe.reason.slice(0, 200)}…` : probe.reason;
   return `probe status "indeterminate": ${reason}`;
 }
@@ -349,7 +342,6 @@ const acquisitions = new Map<string, Acquisition>();
 export async function ensureManagedCrabboxBinary(
   params: {
     binary?: string;
-    /** Current deployment discovery, tried only after the preferred candidate is rejected. */
     fallbackBinary?: string;
     cwd?: string;
     runCommand?: CrabboxCommandRunner;
@@ -430,7 +422,6 @@ export async function ensureManagedCrabboxBinary(
   const abandoned = new Promise<never>((_resolve, reject) => {
     abandon = () => {
       leave();
-      // Other callers retain custody; only the last waiter must join cancellation cleanup.
       if (shared.waiters > 0) {
         reject(toErrorObject(signal?.reason, "Crabbox acquisition aborted"));
       }

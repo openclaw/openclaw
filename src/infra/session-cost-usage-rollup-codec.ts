@@ -1,14 +1,10 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { SESSION_ARCHIVE_ZSTD_SUFFIX } from "../config/sessions/transcript-file-names.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { SessionUsageRollupData } from "./session-cost-usage-rollup.js";
 import type { UsageCostTranscriptFile } from "./session-cost-usage.types.js";
 import { resolveZstdCodec } from "./zstd-codec.js";
 
-// Cache data is rebuildable. A version bump hides every stored row until a rescan rebuilds
-// it, which takes days on a large store, so bump only when cost or token semantics change.
-// Rows of another version are rebuilt, never read through a compatibility path.
-// 14 is read as current: some development builds wrote it with identical cost semantics;
-// the next bump goes to 15.
 export const USAGE_COST_ROLLUP_VERSION = 13;
 const USAGE_COST_ROLLUP_READ_VERSIONS: ReadonlySet<unknown> = new Set([
   USAGE_COST_ROLLUP_VERSION,
@@ -16,10 +12,6 @@ const USAGE_COST_ROLLUP_READ_VERSIONS: ReadonlySet<unknown> = new Set([
 ]);
 const USAGE_COST_ROLLUP_FORMAT_VERSION = 1;
 export const USAGE_COST_ROLLUP_SCOPE = "session-cost-usage-rollup-v3";
-/**
- * Fingerprint of a rollup whose totals no catalog price can change: every turn with usage
- * recorded its own cost. It stays valid when pricing changes (a new build or catalog update).
- */
 export const USAGE_COST_UNPRICED_FINGERPRINT = "unpriced";
 const zstd = resolveZstdCodec();
 
@@ -31,14 +23,14 @@ export type UsageCostJsonlCheckpoint = {
   device: number;
   inode: number;
   anchorHash: string;
-  /** Last committed totals carried to an archive that can no longer be decoded; never fresh. */
+  archivePrefix?: string;
   undecodable?: 1;
 };
 
 export type UsageCostSqliteCheckpoint = {
   kind: "sqlite";
-  /** Existing transcript rewrite watermark; absent legacy checkpoints rebuild once. */
   generation?: string | null;
+  rewriteUpdatedAtMs?: number;
   maxSeq: number;
   eventCount: number;
   size: number;
@@ -74,25 +66,19 @@ export type UsageCostRollupEnvelope = Omit<UsageCostRollupEntry, "rollup"> & {
   };
 };
 
-/** Envelope facts a reader checks for validity and freshness, stored beside report rows. */
 export type UsageCostRollupFacts = Pick<
   UsageCostRollupEnvelope,
   "pricingFingerprint" | "checkpoint" | "scannedAt" | "includesTimedUsage"
->;
+> & {
+  lastUserTimestamp?: number | null;
+};
 
-/**
- * Starts of the facts text written under a current rollup version and format. SQL readers
- * compare them before trusting the fact columns: facts of an older version describe usage
- * counted by older rules, which readers rebuild instead of reporting. All have one length.
- */
 export const USAGE_COST_ROLLUP_FACTS_PREFIXES = [
   `{"version":${USAGE_COST_ROLLUP_VERSION},"format":${USAGE_COST_ROLLUP_FORMAT_VERSION},`,
   `{"version":14,"format":${USAGE_COST_ROLLUP_FORMAT_VERSION},`,
 ] as const;
 
-/** Facts of one rollup update; `updatedAt` binds them to the rollup row they describe. */
 export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedAt: number): string {
-  // Version and format lead the text (`USAGE_COST_ROLLUP_FACTS_PREFIXES`).
   return JSON.stringify({
     version: USAGE_COST_ROLLUP_VERSION,
     format: USAGE_COST_ROLLUP_FORMAT_VERSION,
@@ -101,13 +87,10 @@ export function encodeUsageCostRollupFacts(entry: UsageCostRollupEntry, updatedA
     checkpoint: entry.checkpoint,
     scannedAt: entry.scannedAt,
     ...(entry.includesTimedUsage ? { includesTimedUsage: true } : {}),
+    lastUserTimestamp: entry.rollup.lastUserTimestamp ?? null,
   });
 }
 
-/**
- * Facts written with the rollup update `updatedAt` under the current version, or `undefined`
- * when a reader must check the rollup envelope instead. Pricing follows the envelope rule.
- */
 export function decodeUsageCostRollupFacts(
   text: string | null,
   updatedAt: number,
@@ -121,11 +104,6 @@ export function decodeUsageCostRollupFacts(
     : undefined;
 }
 
-/**
- * Column values of the facts written with rollup update `updatedAt`, for SQL validity and
- * freshness checks; `undefined` when the facts do not describe that update. Only SQLite
- * checkpoints carry a mutation time, generation and applied `seq`; JSONL sources leave them `null`.
- */
 export function usageCostRollupFactColumns(
   text: string | null,
   updatedAt: number,
@@ -170,7 +148,10 @@ function parseUsageCostRollupFacts(
       !isRecord(record.checkpoint) ||
       (record.checkpoint.kind !== "jsonl" && record.checkpoint.kind !== "sqlite") ||
       typeof record.scannedAt !== "number" ||
-      (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true)
+      (record.includesTimedUsage !== undefined && record.includesTimedUsage !== true) ||
+      (record.lastUserTimestamp !== undefined &&
+        record.lastUserTimestamp !== null &&
+        typeof record.lastUserTimestamp !== "number")
     ) {
       return undefined;
     }
@@ -207,7 +188,6 @@ export function encodeUsageCostRollup(entry: UsageCostRollupEntry): {
       sha256: sha256Hex(raw),
     },
   };
-  // Transfer ownership without exposing a pooled Buffer's backing allocation.
   return { valueJson: JSON.stringify(envelope), blob: Uint8Array.from(bytes) };
 }
 
@@ -218,7 +198,9 @@ export type UsageCostFreshnessCheckpoint =
     >
   | Pick<UsageCostSqliteCheckpoint, "kind" | "maxSeq" | "eventCount" | "size" | "mtimeMs">;
 
-export function readUsageCostDeferredMetadata(envelope: UsageCostRollupEnvelope):
+export function readUsageCostDeferredMetadata(
+  envelope: Pick<UsageCostRollupEnvelope, "checkpoint" | "scannedAt">,
+):
   | {
       checkpoint: UsageCostFreshnessCheckpoint;
       scannedAt: number;
@@ -243,7 +225,6 @@ export function readUsageCostDeferredMetadata(envelope: UsageCostRollupEnvelope)
           size: source.size,
           mtimeMs: source.mtimeMs,
         };
-  // Keep numeric checkpoints and a fixed generation digest within the descriptor allowance.
   if (
     Object.entries(checkpoint).every(
       ([key, value]) => key === "kind" || (typeof value === "number" && Number.isFinite(value)),
@@ -253,7 +234,6 @@ export function readUsageCostDeferredMetadata(envelope: UsageCostRollupEnvelope)
     return {
       checkpoint,
       scannedAt: envelope.scannedAt,
-      // Keep generation equality within the fixed descriptor allowance, regardless of token length.
       ...(source.kind === "sqlite"
         ? { sqliteGenerationHash: sha256Hex(JSON.stringify(source.generation ?? null)) }
         : {}),
@@ -295,7 +275,6 @@ export function decodeUsageCostRollupEnvelope(
       typeof record.body.utf16Length !== "number" ||
       !Number.isSafeInteger(record.body.utf16Length) ||
       record.body.utf16Length <= 0 ||
-      // The producer stores UTF-8 JSON and only chooses compression when smaller.
       record.body.bytes < record.body.utf16Length ||
       record.body.bytes > 3 * record.body.utf16Length ||
       (record.body.encoding === "identity"
@@ -321,7 +300,6 @@ export function decodeUsageCostRollupEnvelope(
     // SAFETY: The current producer owns nested shapes; the reader validates the persisted envelope.
     return record as UsageCostRollupEnvelope;
   } catch {
-    // Rebuildable cache row. The refresh path replaces it.
     return undefined;
   }
 }
@@ -377,6 +355,19 @@ export function decodeUsageCostRollup(
   }
 }
 
+export function matchesUsageJsonlCheckpoint(
+  checkpoint: Extract<UsageCostFreshnessCheckpoint, { kind: "jsonl" }>,
+  file: UsageCostTranscriptFile,
+): boolean {
+  return (
+    file.kind === "jsonl" &&
+    checkpoint.observedSize === file.size &&
+    checkpoint.observedMtimeMs === file.mtimeMs &&
+    checkpoint.device === file.device &&
+    checkpoint.inode === file.inode
+  );
+}
+
 export function isUsageCostRollupFresh(params: {
   checkpoint: UsageCostFreshnessCheckpoint | undefined;
   file: UsageCostTranscriptFile;
@@ -388,10 +379,8 @@ export function isUsageCostRollupFresh(params: {
   if (checkpoint.kind === "jsonl") {
     return (
       !checkpoint.undecodable &&
-      checkpoint.observedSize === params.file.size &&
-      checkpoint.observedMtimeMs === params.file.mtimeMs &&
-      checkpoint.device === params.file.device &&
-      checkpoint.inode === params.file.inode
+      !(params.file.size === 0 && params.file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) &&
+      matchesUsageJsonlCheckpoint(checkpoint, params.file)
     );
   }
   return (

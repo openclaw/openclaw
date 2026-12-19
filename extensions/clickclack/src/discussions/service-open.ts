@@ -60,8 +60,6 @@ function isDefinitiveNoCreateHttpError(error: unknown): boolean {
   if (!(error instanceof ClickClackHttpError) || error.status < 400 || error.status >= 500) {
     return false;
   }
-  // Timeout, conflict, early-data, and rate-limit responses can follow a committed
-  // request or positively indicate an existing external_ref. Reconcile those.
   return ![408, 409, 425, 429].includes(error.status);
 }
 
@@ -82,8 +80,6 @@ async function resolveAvailableChannelName(params: {
   if (!occupied.has(desired)) {
     return desired;
   }
-  // Suffixed candidates may exceed the 80-char slug cap; that cap is client-side
-  // cosmetics only — the ClickClack server stores names without a length limit.
   for (let suffix = 2; suffix <= 20; suffix += 1) {
     const candidate = `${desired}-${suffix}`;
     if (!occupied.has(candidate)) {
@@ -119,8 +115,6 @@ export function assertChannelPatch(
     if (expected === undefined) {
       continue;
     }
-    // Older ClickClack servers omit display_title during the rollout skew window.
-    // Verify it only when the response advertises the new field.
     if (key === "display_title" && !(key in channel)) {
       continue;
     }
@@ -192,9 +186,6 @@ export async function finalizePendingDiscussionBinding(
 ): Promise<void> {
   const pending = await getPendingDiscussionOpen(runtime, sessionKey);
   if (pending?.externalRef === binding.externalRef) {
-    // A matching binding is the durable commit record. Clear the fail-closed
-    // tombstone first, then the recovery reservation; every crash point can
-    // replay this sequence without orphaning the remote channel.
     await clearClickClackDiscussionChannelRevoked({
       runtime,
       serverBaseUrl: binding.serverBaseUrl,
@@ -275,7 +266,6 @@ export async function openClickClackDiscussionBinding(
   const withCurrentAuthority = async <T>(
     operation: (assertCurrent: () => NonNullable<typeof entry>) => Promise<T>,
   ): Promise<T> => {
-    // Opening follows resets during HTTP; retain one incarnation only for each effect or commit.
     const session = await prepareDiscussionSessionEntry(runtime, sessionKey);
     try {
       const assertCurrentAuthority = () => {
@@ -377,13 +367,11 @@ export async function openClickClackDiscussionBinding(
         }
         break;
       } catch (error) {
-        // Only a dispatched mutation can have an ambiguous remote outcome.
         if (!attempted) {
           throw error;
         }
         const nameConflict = isClickClackChannelNameConflict(error);
         if (nameConflict && attempt < CHANNEL_NAME_MUTATION_ATTEMPTS - 1) {
-          // A failed relist leaves the pending reservation for reconciliation.
           channels = await withCurrentAuthority(() => client.channels(workspace.id));
           assertManagedChannelListContract(channels);
           continue;
@@ -409,7 +397,6 @@ export async function openClickClackDiscussionBinding(
           if (definitiveNoCreate && !adopted) {
             await clearDiscussionBindingGeneration(generationScope);
           }
-          // Otherwise the POST outcome is ambiguous and stays quarantined.
         }
         throw error;
       }
@@ -418,8 +405,6 @@ export async function openClickClackDiscussionBinding(
       throw new Error("ClickClack discussion channel name retries were exhausted");
     }
     try {
-      // Older ClickClack servers omit display_title during the rollout skew window.
-      // A present field must still match so partial or broken deployments fail closed.
       const displayTitleMatches =
         !("display_title" in resolved) || resolved.display_title === displayTitle;
       if (
@@ -453,7 +438,6 @@ export async function openClickClackDiscussionBinding(
       params.warn(`unattached discussion channel remains quarantined: ${channel.id}`);
       throw new Error("OpenClaw session became inactive while opening its ClickClack discussion");
     }
-    // Presentation changes during creation are reconciled through the normal session owner.
     const nextBinding: ClickClackDiscussionBinding = {
       accountId: account.accountId,
       agentId,
@@ -498,7 +482,6 @@ export async function openClickClackDiscussionBinding(
   });
 }
 
-/** Returns whether the service should retry inside its current session queue. */
 export async function reconcilePendingDiscussionOpen(params: {
   runtime: PluginRuntime;
   store: ClickClackDiscussionBindingStore;
@@ -527,8 +510,6 @@ export async function reconcilePendingDiscussionOpen(params: {
       discussionCredentialFingerprint(candidate.token) === pending.credentialFingerprint,
   );
   if (!account) {
-    // Without the creating credential, keep the destination quarantined until
-    // an operator restores access or explicitly cleans up the pending record.
     return false;
   }
   const client = params.clientFactory(account);

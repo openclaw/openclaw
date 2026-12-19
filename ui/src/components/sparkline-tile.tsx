@@ -17,7 +17,6 @@ type SparklineProps = {
   autorange: boolean;
 };
 
-// Chart geometry in viewBox units; HTML markers use percentages as the SVG stretches.
 const CHART_WIDTH = 100;
 const CHART_HEIGHT = 40;
 const CHART_TOP_PAD = 4;
@@ -43,7 +42,6 @@ function SparklineContent(props: SparklineProps) {
     if (!props.autorange) {
       return { min: 0, span: max > 0 ? max : 1 };
     }
-    // Keep a steady metric's trend visible without implying a drop to zero.
     const spread = Math.max(max - min, max * 0.02, 1e-9);
     const base = Math.max(min - spread * 0.5, 0);
     return { min: base, span: Math.max(max - base, 1e-9) };

@@ -63,11 +63,14 @@ const defaultClient = {
 } as GatewayClient;
 
 function makeContext(sessions: Map<string, SystemAgentChatSession>): GatewayRequestContext {
-  return { systemAgentSessions: sessions } as unknown as GatewayRequestContext;
+  return {
+    getRuntimeConfig: () => ({}),
+    systemAgentSessions: sessions,
+  } as unknown as GatewayRequestContext;
 }
 
 function seededSession(
-  overrides: Omit<Partial<SystemAgentChatSession>, "engine"> & { engine?: FakeEngine } = {},
+  overrides: Omit<Partial<SystemAgentChatSession>, "engine"> & { engine?: FakeEngine },
 ): SystemAgentChatSession {
   return {
     engine: makeEngine(),
@@ -91,19 +94,15 @@ function fullSessions(oldest: SystemAgentChatSession) {
 const welcomeQuestion = { id: "welcome-q", header: "Welcome", options: [] };
 const chatHandler = expectDefined(systemAgentHandlers["openclaw.chat"], "chat handler");
 
-async function callChat(
-  context: GatewayRequestContext,
-  params: Record<string, unknown>,
-  hasCurrentClientAuthority = () => true,
-  respond = vi.fn<RespondFn>(),
-) {
+async function callChat(context: GatewayRequestContext, params: Record<string, unknown>) {
+  const respond = vi.fn<RespondFn>();
   await chatHandler({
     req: gatewayRequest("lifecycle", "openclaw.chat", params),
     params,
     client: defaultClient,
     context,
     respond,
-    hasCurrentClientAuthority,
+    hasCurrentClientAuthority: () => true,
   } as never);
   const [ok, payload, error] = expectDefined(respond.mock.calls[0], "system-agent response");
   return { ok, payload, error };

@@ -50,7 +50,6 @@ writeFileSync(out + "/GatewayModels.swift", "public let generatedBy = " + runtim
 `,
       0o755,
     );
-    // Skip unsupported Node and resolve an environment-dependent version-manager shim.
     write("old-node.mjs", 'Object.defineProperty(process, "version", { value: "v22.0.0" });\n');
     shell("old/node", `exec "${node}" --import "${path.join(root, "old-node.mjs")}" "$@"`);
     shell(
@@ -60,7 +59,6 @@ writeFileSync(out + "/GatewayModels.swift", "public let generatedBy = " + runtim
     const env: NodeJS.ProcessEnv = {
       ...process.env,
       FIXTURE_NODE: node,
-      // The plugin's Node probe must not inherit caller startup flags.
       NODE_OPTIONS: "--input-type=module",
       PATH: [path.join(root, "old"), path.join(root, "shims"), "/usr/bin", "/bin"].join(":"),
     };
@@ -70,7 +68,6 @@ writeFileSync(out + "/GatewayModels.swift", "public let generatedBy = " + runtim
       spawnSync("swift", [...args, configuration], {
         encoding: "utf8",
         env,
-        // spawnSync blocks the worker, so the Vitest deadline cannot stop a stuck build.
         timeout: 150_000,
         killSignal: "SIGKILL",
       });
@@ -85,7 +82,6 @@ writeFileSync(out + "/GatewayModels.swift", "public let generatedBy = " + runtim
       `public let generatedBy = ${JSON.stringify(`${node} ${process.version}`)}\n`,
     );
     write("node-version.mjs", 'throw new Error("fixture Node probe import failed");\n');
-    // A different configuration replans the build while reusing the compiled plugin.
     const failed = build("release");
     const diagnostic = `${failed.stdout}\n${failed.stderr}`;
     expect(failed.error).toBeUndefined();

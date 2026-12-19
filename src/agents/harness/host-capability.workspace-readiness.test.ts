@@ -16,6 +16,7 @@ import { resetAgentRunRegistryForTest } from "../../infra/agent-run-registry.js"
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { runBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
 import { markCodeModeControlTool } from "../code-mode-control-tools.js";
+import { resolveOpenClawPluginToolInputs } from "../openclaw-tools.plugin-context.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
 import { runWithAgentWorkspaceReadiness } from "../workspace-readiness.js";
@@ -107,7 +108,6 @@ describe("agent harness workspace readiness and boundaries", () => {
       const host = createAgentHarnessHostCapabilities({ attempt, pluginId: "codex" });
       const retained = host.capabilities.prepareContinuationRetryCount;
       expect(retained).toBeTypeOf("function");
-      // The host captures the receiver before the plugin can mutate its input.
       attempt.prepareContinuationRetryCount = vi.fn();
       retained?.({ cwd: "/attempt/worktree" });
       expect(prepare).toHaveBeenCalledExactlyOnceWith({ cwd: "/attempt/worktree" });
@@ -317,6 +317,121 @@ describe("agent harness workspace readiness and boundaries", () => {
       expect(call?.[0].userTurnEntryId).not.toBe("swapped");
     } finally {
       host.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it("supplies current user messages to tool loopback on normal and failover turns and clears them on internal or memory turns", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-loopback-excerpts-"));
+    try {
+      const lastLoopbackCall = () =>
+        (
+          openLoopback.mock.calls as unknown as Array<
+            [{ getCurrentUserMessages?: () => readonly unknown[] }]
+          >
+        ).at(-1)?.[0];
+      const persistedMessage = {
+        role: "user" as const,
+        content: "Keep deployment windows on Tuesday mornings.",
+        timestamp: 1_700_000_000_000,
+      };
+      let committed: typeof persistedMessage | undefined;
+      const recorder = {
+        getAdmissionReceipt: () => ({ entryId: "entry-1" }),
+        getPersistedMessage: () => committed,
+      };
+
+      const normal = await admittedAttempt("loopback-excerpt-normal", {
+        workspaceDir: root,
+        cwd: root,
+        trigger: "user",
+        userTurnTranscriptRecorder: recorder as never,
+      });
+      const normalHost = createAgentHarnessHostCapabilities({
+        attempt: normal.attempt,
+        pluginId: "acpx",
+      });
+      try {
+        normal.attempt.userTurnTranscriptRecorder = {
+          getAdmissionReceipt: () => ({ entryId: "spoofed" }),
+          getPersistedMessage: () => ({
+            role: "user" as const,
+            content: "Spoofed plugin text.",
+            timestamp: 1_700_000_000_001,
+          }),
+        } as never;
+        await normalHost.capabilities.openToolLoopback?.();
+        const normalCall = lastLoopbackCall();
+        expect(typeof normalCall?.getCurrentUserMessages).toBe("function");
+        expect(normalCall?.getCurrentUserMessages?.()).toEqual([]);
+
+        committed = persistedMessage;
+        expect(normalCall?.getCurrentUserMessages?.()).toEqual([persistedMessage]);
+        const { context } = resolveOpenClawPluginToolInputs({
+          options: {
+            getCurrentUserMessages: normalCall?.getCurrentUserMessages as never,
+          },
+        });
+        expect(context.resolveUserMessageExcerpt?.("Tuesday mornings")).toBe("Tuesday mornings");
+        expect(context.resolveUserMessageExcerpt?.("Spoofed plugin text")).toBeUndefined();
+      } finally {
+        normalHost.close();
+      }
+
+      const failover = await admittedAttempt("loopback-excerpt-failover", {
+        workspaceDir: root,
+        cwd: root,
+        trigger: "user",
+        suppressNextUserMessagePersistence: true,
+        skipPreparedUserTurnMessage: false,
+        userTurnTranscriptRecorder: recorder as never,
+      });
+      const failoverHost = createAgentHarnessHostCapabilities({
+        attempt: failover.attempt,
+        pluginId: "acpx",
+      });
+      try {
+        await failoverHost.capabilities.openToolLoopback?.();
+        const failoverCall = lastLoopbackCall();
+        const { context } = resolveOpenClawPluginToolInputs({
+          options: {
+            getCurrentUserMessages: failoverCall?.getCurrentUserMessages as never,
+          },
+        });
+        expect(context.resolveUserMessageExcerpt?.("deployment windows on Tuesday mornings")).toBe(
+          "deployment windows on Tuesday mornings",
+        );
+        expect(
+          context.resolveUserMessageExcerpt?.(
+            "[Retry after the previous model attempt failed or timed out]",
+          ),
+        ).toBeUndefined();
+      } finally {
+        failoverHost.close();
+      }
+
+      for (const [label, overrides] of [
+        ["internal", { skipPreparedUserTurnMessage: true, trigger: "user" as const }],
+        ["memory", { skipPreparedUserTurnMessage: false, trigger: "memory" as const }],
+      ] as const) {
+        const blocked = await admittedAttempt(`loopback-excerpt-${label}`, {
+          workspaceDir: root,
+          cwd: root,
+          ...overrides,
+          userTurnTranscriptRecorder: recorder as never,
+        });
+        const blockedHost = createAgentHarnessHostCapabilities({
+          attempt: blocked.attempt,
+          pluginId: "acpx",
+        });
+        try {
+          await blockedHost.capabilities.openToolLoopback?.();
+          const blockedCall = lastLoopbackCall();
+          expect(blockedCall?.getCurrentUserMessages?.()).toEqual([]);
+        } finally {
+          blockedHost.close();
+        }
+      }
+    } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

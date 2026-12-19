@@ -73,8 +73,6 @@ it("keeps A offline input with A when a same-client B hello replaces the pane be
   await settle();
   const original = loadChatComposerState(state, state.sessionKey).snapshot;
   expect(original?.draft).toBe("A newer private draft");
-  // GatewayBrowserClient replaces identity before notifying hello observers. The
-  // route can unmount the A pane before its persistence sees recovery readiness.
   account = "account-b";
   context.gateway.snapshot.hello = {
     type: "hello-ok",

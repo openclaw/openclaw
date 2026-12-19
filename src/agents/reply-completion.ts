@@ -44,7 +44,6 @@ export type ReplyDeliveryFactsObserver = (minimumAssistantMessageIndex?: number)
 export const MISSING_REPLY_NOTICE_TEXT = "No answer was returned. Ask again if you still need one.";
 export const MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT = `${MISSING_REPLY_NOTICE_TEXT} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
 
-/** Only host-authored missing-reply copy may cross the terminal error egress boundary. */
 export function isHostMissingReplyNoticeText(text: string | undefined): boolean {
   return text === MISSING_REPLY_NOTICE_TEXT || text === MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
 }
@@ -62,7 +61,6 @@ export function resolveCompletionInputReplyExpectation(
   sourceTool: string,
   params: { expectsCompletionMessage: boolean; requireVisibleReply?: boolean },
 ): ReplyExpectation {
-  // Available child findings do not create a reply obligation for their parent.
   const isSubagentCompletion =
     sourceTool === "subagent_announce" ||
     sourceTool === "subagent_settle" ||
@@ -89,7 +87,6 @@ export function resolveCommandReplyExpectation(params: {
     provenance?.kind === "inter_session" &&
     (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
   ) {
-    // Completion processing is optional unless the caller assigns a reply obligation.
     return params.opts.replyExpectation ?? "optional";
   }
   const inputExpectation = params.opts.replyExpectation;
@@ -99,8 +96,6 @@ export function resolveCommandReplyExpectation(params: {
   if (params.opts.privateCompletion || params.opts.lane === AGENT_LANE_SUBAGENT) {
     return "result-required";
   }
-  // WebChat also names the internal routing sentinel. Human conversations accept
-  // explicit silence, including direct messages to a kept child.
   if (
     params.messageChannel === INTERNAL_MESSAGE_CHANNEL &&
     (!provenance || provenance.kind === "external_user")
@@ -110,12 +105,9 @@ export function resolveCommandReplyExpectation(params: {
   if (isSubagentSessionKey(params.sessionKey) && provenance?.kind !== "external_user") {
     return "result-required";
   }
-  // The wake prompt offers NO_REPLY, so silence stays valid on internal surfaces too.
   if (isExecCompletionInputProvenance(provenance)) {
     return "optional";
   }
-  // sessions_send always dispatches on the internal channel, so that channel says nothing
-  // about a peer recipient; the sender reports a peer's silence as no_reply.
   const peerSend =
     provenance?.kind === "inter_session" &&
     provenance.sourceTool === "sessions_send" &&
@@ -146,7 +138,6 @@ export function resolveCommandReplyExpectation(params: {
     : "required";
 }
 
-/** Returns true when a lifecycle turn must not redefine session-stable reply policy. */
 export function isSyntheticSourceReplyTurn(params: {
   inputProvenance?: InputProvenance;
   scheduledAutomation?: boolean;
@@ -157,9 +148,7 @@ export function isSyntheticSourceReplyTurn(params: {
     params.inputProvenance?.kind === "internal_system"
   );
 }
-/** Resolve legacy runtime inputs once; explicit host requiredness always wins. */
 export function resolveReplyExpectation(params: {
-  /** A person who joined this operation after admission is owed an answer. */
   replyOperation?: object;
   terminalReplyExpectation?: ReplyExpectation;
   allowEmptyAssistantReplyAsSilent?: boolean;
@@ -212,7 +201,6 @@ export function isOptionalTopLevelSettleWake(
   );
 }
 
-/** Background failures are recorded; only an admitted user's missing answer needs chat text. */
 export function shouldDeliverMissingReplyNotice(
   params: Parameters<typeof resolveReplyExpectation>[0] & {
     currentInboundEventKind?: InboundEventKind;
@@ -232,7 +220,6 @@ export function shouldDeliverMissingReplyNotice(
   );
 }
 
-/** Reconcile host policy with authored output and delivery custody. */
 export function resolveReplyCompletion(
   expectation: ReplyExpectation,
   evidence: ReplyCompletionEvidence,
@@ -247,7 +234,6 @@ export function resolveReplyCompletion(
   };
 }
 
-/** A host claim can waive a required result; an empty model response cannot. */
 export function resolveClaimedReplyExpectation(
   expectation: ReplyExpectation,
   meta: { providerStarted?: boolean; terminalReply?: AgentRunTerminalReplySnapshot } | undefined,
@@ -257,7 +243,6 @@ export function resolveClaimedReplyExpectation(
     : expectation;
 }
 
-/** Failure to observe a send is not proof that it is safe to generate or send another reply. */
 export async function observeReplyDelivery(
   observer: ReplyDeliveryObserver | undefined,
   minimumAssistantMessageIndex: number,

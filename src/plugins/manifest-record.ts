@@ -1,4 +1,3 @@
-// Constructs manifest records without loading plugin runtime modules.
 import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -26,6 +25,7 @@ import {
 import {
   getOfficialExternalPluginCatalogEntryForPackage,
   getOfficialExternalPluginCatalogManifest,
+  resolveOfficialExternalPluginId,
 } from "./official-external-plugin-catalog.js";
 import { isPathInside } from "./path-safety.js";
 import {
@@ -117,7 +117,6 @@ function resolvePortablePluginIcons(params: {
   if (
     !isPluginRootPath({
       rootPath: params.rootDir,
-      // Preserve the original spelling for the directory's JavaScript realpath lookup.
       rootRealPath:
         params.rootDir === root?.path
           ? root.realPath
@@ -134,7 +133,6 @@ function resolvePortablePluginIcons(params: {
   } catch {
     return { iconPath, activityIconPath };
   }
-  // Ignore an overflowing directory as a whole; filesystem order never picks winners.
   if (entries.length > MAX_PLUGIN_ACTIVITY_TOOL_ICONS) {
     return { iconPath, activityIconPath };
   }
@@ -325,11 +323,33 @@ export function buildPluginManifestRecord(params: {
     return resolvedSourcePath;
   };
   const providerDiscoverySource = resolveCatalogEntry("providerCatalogEntry");
+  const officialEntry =
+    params.candidate.origin !== "bundled"
+      ? getOfficialExternalPluginCatalogEntryForPackage(params.candidate.packageName)
+      : undefined;
+  const officialCatalogManifest = officialEntry
+    ? getOfficialExternalPluginCatalogManifest(officialEntry)
+    : undefined;
+  const officialProviders =
+    params.trust.reason === "trusted-official" &&
+    officialEntry &&
+    pluginId === params.manifest.id &&
+    resolveOfficialExternalPluginId(officialEntry) === pluginId
+      ? params.manifest.providers?.filter((provider) =>
+          officialCatalogManifest?.providers?.some(({ id }) => id === provider),
+        )
+      : undefined;
   const modelDefaults = prepareProviderManifestModelDefaults({
     pluginId,
+    officialProviders,
     origin: params.candidate.origin,
     providerCatalogEntry: params.manifest.providerCatalogEntry,
-    providerDiscoverySource,
+    providerDiscoverySource:
+      !officialProviders?.length ||
+      !providerDiscoverySource ||
+      pluginCacheStatSync(providerDiscoverySource)?.isFile()
+        ? providerDiscoverySource
+        : undefined,
     modelCatalog: params.manifest.modelCatalog,
   });
   const manifestChannelConfigs =
@@ -340,12 +360,6 @@ export function buildPluginManifestRecord(params: {
           packageManifest: params.candidate.packageManifest,
         })
       : params.manifest.channelConfigs;
-  const officialCatalogManifest =
-    params.candidate.origin !== "bundled"
-      ? getOfficialExternalPluginCatalogManifest(
-          getOfficialExternalPluginCatalogEntryForPackage(params.candidate.packageName) ?? {},
-        )
-      : undefined;
   const channelConfigs = mergePackageChannelMetaIntoChannelConfigs({
     channelConfigs: mergeCatalogChannelConfigs({
       manifestChannelConfigs,
@@ -458,6 +472,7 @@ export function buildPluginManifestRecord(params: {
       officialCatalogManifest?.contracts,
     ),
     transcriptSources: params.manifest.transcriptSources,
+    recipes: params.manifest.recipes,
     decisionModels: params.manifest.decisionModels,
     mediaUnderstandingProviderMetadata: params.manifest.mediaUnderstandingProviderMetadata,
     imageGenerationProviderMetadata: params.manifest.imageGenerationProviderMetadata,

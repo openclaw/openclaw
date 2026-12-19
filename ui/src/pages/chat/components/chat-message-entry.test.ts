@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ChatQueueItem } from "../../../lib/chat/chat-types.ts";
 import { flush } from "../../../test-helpers/solid-settle.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
@@ -10,10 +10,9 @@ import { createChatThreadHarness } from "./chat-message-native.test-support.tsx"
 import { toggleTranscriptSearch } from "./chat-thread-interactions.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
   requireElement as required,
-  resetTranscriptTestDom,
   threadProps,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
 function pendingSend(id: string): ChatQueueItem {
@@ -99,8 +98,7 @@ function bubbles(container: HTMLElement) {
 }
 
 describe("chat transcript entry lifecycle", () => {
-  beforeEach(installTranscriptDomMocks);
-  afterEach(resetTranscriptTestDom);
+  useTranscriptDom();
 
   it.each(["animationend", "animationcancel", "disconnect"])(
     "retires a new prompt on %s without disturbing existing bubbles",
@@ -153,7 +151,6 @@ describe("chat transcript entry lifecycle", () => {
     const first = { ...pendingSend("First input"), createdAt: 10, queueMode: "steer" as const };
     const second = { ...pendingSend("Second input"), createdAt: 20, queueMode: "steer" as const };
     view.set({ queue: [first] });
-    // Join the first row's commit before delivering the mocked native end offset.
     await flushDeferredRowPrune();
     const thread = required(view.container, ".chat-thread");
     thread.dispatchEvent(new Event("scroll"));
@@ -256,7 +253,6 @@ describe("chat transcript entry lifecycle", () => {
       runActive: false,
       runId: null,
     });
-    // Real terminal publication replaces the stream atomically, before its receipt.
     for (const [stage, message] of [
       ["live terminal", rememberLiveTerminalRun(terminal, runId)],
       ["canonical history", { ...terminal, __openclaw: { id: "answer", runId, seq: 4 } }],
@@ -353,7 +349,6 @@ describe("chat transcript entry lifecycle", () => {
     expect(entering(view.container)).toHaveLength(0);
     view.set({ sessionKey: "agent:main:other", queue: [pendingSend("restored-prompt")] });
     expect(entering(view.container)).toHaveLength(0);
-    // The retired pending-only animation must not bypass session initialization.
     expect(view.container.querySelector(".chat-bubble--user-turn-enter")).toBeNull();
   });
 });

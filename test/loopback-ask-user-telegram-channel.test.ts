@@ -1,4 +1,3 @@
-// Keep plugin transport proof outside core gateway tests.
 import { createServer } from "node:http";
 import { text } from "node:stream/consumers";
 import { expectDefined } from "@openclaw/normalization-core";

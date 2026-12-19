@@ -221,8 +221,8 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
         let connection: StatusMenuDescriptor.Connection = if self.state.connectionMode == .unconfigured {
             .unconfigured
         } else {
-            switch self.controlChannel.state {
-            case .connected: .connected
+            switch self.controlChannel.gatewayStatus {
+            case .connected: self.controlChannel.state == .connected ? .connected : .dashboardOnly
             case .connecting: .connecting
             case .disconnected: .disconnected
             case .degraded: .degraded
@@ -246,7 +246,9 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             approvals: self.approvals.requests,
             gateways: DashboardGatewayMenuModel.items(from: self.dashboard.gatewayEntries),
             removal: MacOpenClawIDFeature.isEnabled ? MacOpenClawIDDeviceStore.shared.lastRemoval() : nil,
-            openClawIDAvailable: MacOpenClawIDFeature.isEnabled && MacOpenClawIDConfiguration.current() != nil)
+            openClawIDAvailable: MacOpenClawIDFeature.isEnabled && MacOpenClawIDConfiguration.current() != nil,
+            openClawIDSignInEnded: MacOpenClawIDFeature.isEnabled && MacOpenClawIDDeviceStore.shared.load()
+                .map(MacOpenClawIDDeviceStore.shared.needsSignIn) == true)
         if self.updater.isAvailable {
             self.renderer?.onInstallUpdate = { [weak self] in
                 guard let self, self.updater.isAvailable else { return }
@@ -266,7 +268,7 @@ final class StatusMenuController: NSObject, NSMenuDelegate {
             _ = self.state.connectionMode
             _ = self.state.hostsLocalGatewayWithRemotePrimary
             _ = self.gatewayManager.status
-            _ = self.controlChannel.state
+            _ = self.controlChannel.gatewayStatus
             _ = self.state.voiceWakeMeterActive
             _ = self.state.quickChatEnabled
             _ = self.state.canvasEnabled
@@ -385,7 +387,7 @@ private func statusMenuGatewayIsSleeping(state: AppState) -> Bool {
     case .unconfigured:
         true
     case .remote:
-        ControlChannel.shared.state != .connected
+        ControlChannel.shared.gatewayStatus != .connected
     case .local:
         switch GatewayProcessManager.shared.status {
         case .running, .starting, .attachedExisting:
@@ -412,7 +414,7 @@ private struct StatusMenuIconView: View {
             sendCelebrationTick: self.state.sendCelebrationTick,
             gatewayStatus: self.state.connectionMode == .local ? GatewayProcessManager.shared.status : .stopped,
             connectionMode: self.state.connectionMode,
-            controlChannelState: ControlChannel.shared.state,
+            controlChannelState: ControlChannel.shared.gatewayStatus,
             animationsEnabled: self.state.iconAnimationsEnabled && !sleeping,
             iconState: self.effectiveIconState,
             voiceWakeMeterActive: self.state.voiceWakeMeterActive)

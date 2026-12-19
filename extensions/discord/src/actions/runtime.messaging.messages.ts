@@ -219,9 +219,7 @@ export async function handleDiscordMessageManagementAction(ctx: DiscordMessaging
                 guildId = resolved.trim();
               }
             }
-          } catch {
-            // Channel info fetch failed; fall through to descriptive error.
-          }
+          } catch {}
         }
       }
       if (!guildId) {

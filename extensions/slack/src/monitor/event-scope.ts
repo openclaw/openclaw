@@ -6,10 +6,7 @@ import type { SlackInstallationIdentity } from "./enterprise-install.js";
 
 export type SlackEventScope = Readonly<{
   teamId: string;
-  // Keep Bolt's exact listener client for reads and native event identity.
   client: WebClient;
-  // Writes cannot inherit Bolt's retries: Slack may accept a request before
-  // its response is lost. Preserve the listener token, transport and team scope.
   writeClient?: WebClient;
 }>;
 

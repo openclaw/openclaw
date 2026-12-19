@@ -22,12 +22,10 @@ const RUNTIME_ISSUE_MESSAGES = new Map([
   ["stuck", "Channel runtime appears stuck with stale run activity."],
 ]);
 
-/** Collects generic and plugin-specific issues from a channels status payload. */
 export function collectChannelStatusIssues(
   payload: Record<string, unknown>,
   plugins?: readonly Pick<ChannelPlugin, "id" | "status">[],
 ): ChannelStatusIssue[] {
-  // The Gateway owns live diagnostics, including reload state unavailable to CLI readers.
   if (
     Array.isArray(payload.statusIssues) &&
     Value.Check(ChannelsStatusResultSchema.properties.statusIssues, payload.statusIssues)
@@ -52,9 +50,6 @@ export function collectChannelStatusIssues(
         typeof account.accountId === "string" && account.accountId.trim()
           ? account.accountId
           : "default";
-      // Dead ingress outranks the restart-pending short-circuit: a pending restart
-      // cannot fix a channel whose inbound admission is unavailable, and hiding it
-      // behind "status may be stale" is how silent inbound loss stays invisible.
       if (account.ingressUnavailable === true && !account.terminalDisconnect) {
         issues.push({
           channel,
@@ -66,8 +61,6 @@ export function collectChannelStatusIssues(
         });
         continue;
       }
-      // Generic health issues are derived before plugin-specific checks so every
-      // channel gets the same stale/disconnected runtime warnings.
       const health = evaluateChannelHealth(account, {
         channelId: channel,
         now,
@@ -77,7 +70,6 @@ export function collectChannelStatusIssues(
       if (health.healthy) {
         continue;
       }
-      // Older status snapshots can omit running; absence is not a stopped runtime.
       if (health.reason === "not-running" && account.running !== false) {
         continue;
       }

@@ -156,8 +156,6 @@ async function startAvatarStreams(origin: string, image: Buffer) {
     if (status === 200) {
       response.end(image);
     } else {
-      // Never end rejected responses: only browser cancellation or fixture teardown
-      // can close them. Assertions run while the consumer and page remain mounted.
       response.write("avatar response remains pending");
     }
   });
@@ -208,8 +206,6 @@ async function observeAvatarResponses(page: Page, pathname: string | RegExp) {
           record.cancelCount += 1;
           await originalCancel(reason);
           record.nativeCancelResolvedCount += 1;
-          // Reject only after native cancellation, so recovery must contain cleanup
-          // failure without replacing the real Response or faking stream release.
           if (response.status === 401) {
             record.cancelRejectedCount += 1;
             throw new Error("avatar fixture cancellation rejection");
@@ -262,11 +258,9 @@ const suite = createControlUiE2eSuite({
       const imagePath = path.join(process.cwd(), "ui/public/apple-touch-icon.png");
       const image = await readFile(imagePath);
       await copyFile(imagePath, path.join(owner.state.workspaceDir, "agent-avatar.png"));
-      // Seed the browser owner so no host account name or photo enters the capture.
       const profile = ensureGatewayOwnerProfile("Chat Proof", { env: owner.env });
       expect(setAvatar(profile.id, image, "image/png", { env: owner.env }).ok).toBe(true);
       if (runtime.gatewayCommandPrefix) {
-        // A source wrapper may respawn Node; Bun proof must launch the built entry directly.
         const entrypoint = await owner.entrypoint();
         expect(entrypoint).toHaveLength(1);
         expect(entrypoint[0]).toMatch(/^dist\/index\.m?js$/);
@@ -277,7 +271,6 @@ const suite = createControlUiE2eSuite({
         if (!pid) {
           throw new Error("missing Gateway process for runtime proof");
         }
-        // The custody view no longer exposes spawn metadata; inspect the live executable.
         const executable =
           process.platform === "linux"
             ? await realpath(`/proc/${pid}/exe`)
@@ -335,7 +328,6 @@ async function openAvatarChat(page: Page) {
     timeoutMs: 60_000,
   });
   expect(document.ready, JSON.stringify(document)).toBe(true);
-  // Each browser context consumes its own one-time dashboard handoff.
   const dashboard = await instance.cli(["dashboard", "--json"]);
   const handoff: { browserUrl: string; reason?: string } = JSON.parse(dashboard.stdout);
   expect(dashboard.code, handoff.reason ?? dashboard.stderr).toBe(0);
@@ -352,7 +344,6 @@ async function routeAvatarStream(page: Page, caseName: StreamCase, pathname: str
   await page.route(
     (url) =>
       typeof pathname === "string" ? url.pathname === pathname : pathname.test(url.pathname),
-    // continue() keeps Chromium's native stream; fulfill() would buffer it.
     (route) =>
       route.continue(
         route.request().resourceType() === "fetch"
@@ -464,7 +455,6 @@ suite.define(() => {
         }
         await openWorkspaceStream(page, caseName);
         if (retrying) {
-          // Park before mount so network latency cannot spend the retry budget.
           await page.clock.pauseAt((await page.evaluate(() => Date.now())) + 1_000);
         }
         const consumer = await mountWorkspaceIcon(page, caseName);

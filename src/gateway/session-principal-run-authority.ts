@@ -18,7 +18,6 @@ export function readSessionDelegatedParticipation(entry: SessionEntry | undefine
   return source.snapshot.participationCeiling;
 }
 
-/** An explicit non-human assignment must not fall back to a former human creator. */
 export function resolveSessionSystemTurnProfileId(
   entry: Pick<SessionEntry, "owner" | "createdActor"> | undefined,
 ): string | undefined {
@@ -37,7 +36,6 @@ export function resolveSessionSystemTurnProfileId(
   return profileId;
 }
 
-/** Source admission permits the original return target and independently restricted child rows. */
 export function resolveParticipantRunTarget(
   params: {
     participantRunAuthority?: { signal?: AbortSignal; participationCeiling?: ParticipationCeiling };

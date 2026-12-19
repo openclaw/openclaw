@@ -60,7 +60,6 @@ type Families = Parameters<
   NonNullable<ReturnType<typeof createApi>["metrics"]>["register"]
 >[0]["families"];
 
-/** Run `api.metrics.register()` inside the plugin's real synchronous register() call. */
 function registerInLoader(loaded: ReturnType<typeof createApiWithRecord>, families: Families) {
   let metrics: ReturnType<NonNullable<typeof loaded.api.metrics>["register"]> | undefined;
   runPluginRegisterSyncInRegistry(
@@ -74,7 +73,6 @@ function registerInLoader(loaded: ReturnType<typeof createApiWithRecord>, famili
   return metrics!;
 }
 
-/** A plugin instance loaded into a registry that the Gateway has published. */
 function loadLive(id: string, families: Families, options: { generationOverlap?: boolean } = {}) {
   const loaded = createApiWithRecord(id, withPluginMetrics(id), options);
   const metrics = registerInLoader(loaded, families);
@@ -87,7 +85,6 @@ const names = (mock: ReturnType<typeof vi.fn>) =>
 
 const leases: Array<ReturnType<typeof createPluginRuntimeCapabilityLease>> = [];
 
-/** Subscribe the way the trusted exporter service does. */
 function subscribeAsExporter() {
   const lease = createPluginRuntimeCapabilityLease("diagnostics-prometheus");
   leases.push(lease);
@@ -227,7 +224,6 @@ describe("api.metrics", () => {
       "strictly ascending",
     );
     expect(() => register({ name: "x", type: "summary", help: "x" })).toThrow("type must be");
-    // Plugin ids that normalize to the same prefix cannot claim each other's families.
     createPluginMetricsApi("dup-plugin", logger).register({
       families: [{ name: "x", type: "gauge", help: "x" }],
     });
@@ -241,7 +237,6 @@ describe("api.metrics", () => {
   it("reserves histogram _bucket, _sum and _count names in one plugin and across plugins", () => {
     const logger = { info() {}, warn() {}, error() {} };
     const latency = { name: "lat", type: "histogram", help: "Latency", buckets: [1] } as const;
-    // Same register() call, in either declaration order.
     for (const suffix of ["bucket", "sum", "count"]) {
       const gauge = { name: `lat_${suffix}`, type: "gauge", help: "x" } as const;
       expect(() =>
@@ -251,8 +246,6 @@ describe("api.metrics", () => {
         createPluginMetricsApi("hist-plugin", logger).register({ families: [gauge, latency] }),
       ).toThrow("openclaw_plugin_hist_plugin_lat conflicts with");
     }
-    // Across plugins: plugin "a" histogram x owns openclaw_plugin_a_x_count, which plugin
-    // "a_x" would otherwise export as its gauge "count".
     createPluginMetricsApi("a", logger).register({
       families: [{ name: "x", type: "histogram", help: "x", buckets: [1] }],
     });
@@ -261,7 +254,6 @@ describe("api.metrics", () => {
         families: [{ name: "count", type: "gauge", help: "x" }],
       }),
     ).toThrow("openclaw_plugin_a_x_count conflicts with openclaw_plugin_a_x");
-    // And the reverse: a histogram whose derived names are already taken.
     createPluginMetricsApi("b_y", logger).register({
       families: [{ name: "sum", type: "gauge", help: "x" }],
     });
@@ -307,7 +299,6 @@ describe("api.metrics", () => {
     expect(() =>
       api.metrics!.register({ families: [{ name: "up", type: "gauge", help: "Up" }] }),
     ).toThrow("no longer current");
-    // The released names are free for the next instance of the plugin.
     const next = loadLive("rereg-plugin", [{ name: "up_total", type: "counter", help: "Up" }]);
     await next.instance.dispose();
   });
@@ -317,27 +308,22 @@ describe("api.metrics", () => {
     const live = loadLive("reload-plugin", [{ name: "depth", type: "gauge", help: "Depth" }]);
     live.metrics.gauge("depth").set({}, 1);
 
-    // The replacement registers during preparation, before it is committed.
     const candidate = createApiWithRecord("reload-plugin", withPluginMetrics("reload-plugin"));
     const next = registerInLoader(candidate, [
       { name: "depth", type: "gauge", help: "Depth" },
       { name: "fresh", type: "gauge", help: "Fresh" },
     ]);
     expect(retired).not.toHaveBeenCalled();
-    // The uncommitted replacement is not current; the live instance still is.
     next.gauge("fresh").set({}, 9);
     live.metrics.gauge("depth").set({}, 2);
 
-    // Reload pauses the live instance; its samples wait for the outcome.
     live.instance.quiesce();
     live.metrics.gauge("depth").set({}, 3);
 
-    // The replacement fails: its registry is retired unpublished and its instance disposed.
     markPluginRegistryRetired(candidate.registry);
     await getPluginInstance(candidate.record)!.dispose();
     expect(retired.mock.calls).toEqual([[["openclaw_plugin_reload_plugin_fresh"]]]);
 
-    // resumeInstances(): the restored instance records again without a second register().
     live.instance.resume();
     live.metrics.gauge("depth").set({}, 4);
     expect(names(received)).toEqual([
@@ -359,10 +345,8 @@ describe("api.metrics", () => {
     const candidate = createApiWithRecord("swap-plugin", withPluginMetrics("swap-plugin"));
     const next = registerInLoader(candidate, [
       { name: "depth", type: "gauge", help: "Depth" },
-      // Relabelled across the reload.
       { name: "level", type: "gauge", help: "Level", labels: ["kind"] },
     ]);
-    // Publication commits the replacement and retires the previous registry.
     markPluginRegistryActive(candidate.registry);
     markPluginRegistryRetired(live.registry);
     live.metrics.gauge("depth").set({}, 5);
@@ -390,12 +374,10 @@ describe("api.metrics", () => {
     const { received, retired } = subscribeAsExporter();
     const overlap = { generationOverlap: true };
     const level = { name: "level", type: "gauge", help: "Level" } as const;
-    // The replacement relabels "level", so any sample it delivered would reset the live series.
     const relabelled = { name: "level", type: "gauge", help: "Level", labels: ["kind"] } as const;
     const live = loadLive("overlap-plugin", [level], overlap);
     live.metrics.gauge("level").set({}, 1);
 
-    // Prepare inside the real reload preparation scope: register() and a service start both record.
     const prepare = () => {
       const candidate = createApiWithRecord(
         "overlap-plugin",
@@ -416,14 +398,12 @@ describe("api.metrics", () => {
           candidate.record.id,
         );
         const metrics = registered!;
-        // service.start() runs in the same scope before commitRuntime publishes the replacement.
         metrics.gauge("level").set({ kind: "service" }, 9);
         metrics.gauge("fresh").set({}, 9);
         return { ...candidate, metrics };
       });
     };
 
-    // Failed replacement: the live series is untouched and keeps recording.
     const failed = prepare();
     live.metrics.gauge("level").set({}, 2);
     expect(retired).not.toHaveBeenCalled();
@@ -437,7 +417,6 @@ describe("api.metrics", () => {
       ["openclaw_plugin_overlap_plugin_level", 3],
     ]);
 
-    // Successful replacement: nothing switches until commit, then the replacement owns the name.
     retired.mockClear();
     received.mockClear();
     const next = prepare();
@@ -447,7 +426,6 @@ describe("api.metrics", () => {
     markPluginRegistryRetired(live.registry);
     live.metrics.gauge("level").set({}, 5);
     await live.instance.dispose();
-    // The old-shape series goes with the previous instance even before the replacement records.
     expect(retired.mock.calls).toEqual([[["openclaw_plugin_overlap_plugin_level"]]]);
     next.metrics.gauge("level").set({ kind: "a" }, 6);
     expect(retired).toHaveBeenCalledTimes(1);
@@ -463,13 +441,11 @@ describe("api.metrics", () => {
     const families = [{ name: "depth", type: "gauge", help: "Depth" }] as const;
     const stale = [{ name: "stale", type: "gauge", help: "Stale" }] as const;
 
-    // Disposed: the registry binds teardown through the real instance lifecycle.
     const first = loadLive("zombie-plugin", families);
     await first.instance.dispose();
     expect(retired.mock.calls).toEqual([[["openclaw_plugin_zombie_plugin_depth"]]]);
     expect(() => first.api.metrics!.register({ families: stale })).toThrow("no longer current");
 
-    // An older instance, still draining, registers after a newer one went live.
     const older = createApiWithRecord("zombie-plugin", withPluginMetrics("zombie-plugin"));
     const newer = loadLive("zombie-plugin", families);
     markPluginRegistryRetired(older.registry);
@@ -479,7 +455,6 @@ describe("api.metrics", () => {
     expect(retired).not.toHaveBeenCalled();
     newer.metrics.gauge("depth").set({}, 4);
     expect(names(received)).toEqual([["openclaw_plugin_zombie_plugin_depth", 4]]);
-    // Disposing the live instance still releases the live family.
     await newer.instance.dispose();
     expect(retired.mock.calls).toEqual([[["openclaw_plugin_zombie_plugin_depth"]]]);
   });

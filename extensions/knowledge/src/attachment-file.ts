@@ -18,7 +18,6 @@ import { REMEMBER_EXCERPT_MAX_BYTES, type RememberInput } from "./remember-contr
 import { expandEvidence } from "./source-descriptors.js";
 import { readSourceDescriptor } from "./source-records.js";
 
-/** Stream one host-workspace original through the existing durable upload owner. */
 export async function attachWorkspaceFile(
   input: AttachFileInput,
   context: FeatureInvocationContext,
@@ -87,7 +86,6 @@ async function attachOpenedFile(
   current: () => void,
   attach: (chunk: AttachInput) => Promise<AttachOutput>,
 ): Promise<AttachOutput> {
-  // Pin one descriptor and use deterministic windows so exact retries replay chunks.
   const { filePath: _filePath, sha256, ...metadata } = input;
   const digest = createHash("sha256");
   let offset = 0;
@@ -114,8 +112,6 @@ async function attachOpenedFile(
     }
     offset += bytes.length;
   }
-  // Only finalize after the complete source matches the caller-observed hash.
-  // A final empty chunk also makes empty files and completed retries identical.
   current();
   const after = fstatSync(fd);
   if (

@@ -47,7 +47,6 @@ async function loadGitHubImage(url: string): Promise<{ url: string; dataUrl: str
     maxRedirects: 3,
     capture: false,
     policy: { hostnameAllowlist: IMAGE_HOSTS },
-    // Every hop retains the same anonymous, exact-host transport boundary.
     resolveDispatcherPolicy: (target) => {
       if (!isImageUrl(target, false)) {
         throw new Error("GitHub image redirect is not permitted");
@@ -61,7 +60,6 @@ async function loadGitHubImage(url: string): Promise<{ url: string; dataUrl: str
       throw new Error("GitHub image is unavailable");
     }
     const body = await readBoundedResponse(response, MAX_IMAGE_BYTES);
-    // Sniff bytes without trusting a response header or filename to label HTML/SVG as a raster.
     const mime = await detectMime({ buffer: body });
     if (!mime || !RASTER_TYPES.has(mime)) {
       throw new Error("GitHub attachment is not a supported image");
@@ -109,8 +107,6 @@ async function handleGitHubRequest(
       return;
     }
     if (method === "github.preview") {
-      // The entitled dispatcher retains this request's exact client. The host
-      // adapter alone selects/revalidates managed identities and caller lifetime.
       if (
         !isControlUiGitHubPreview(result.payload) ||
         githubTargetUrl(result.payload, sessionHost).toLowerCase() !==
@@ -165,7 +161,6 @@ export const githubHandlers = {
     try {
       respond(true, await loadGitHubImage(url.href), undefined);
     } catch {
-      // Signed redirect URLs can appear in transport errors; never expose them.
       respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, "GitHub image is unavailable"));
     }
   },
@@ -175,7 +170,6 @@ export const githubHandlers = {
     handleGitHubRequest("github.detail", options),
 };
 
-/** Separate from the public/profile-independent RPC; the host owns session admission. */
 export function handleSessionGitHubRequest(
   kind: "preview" | "detail",
   host: string,
