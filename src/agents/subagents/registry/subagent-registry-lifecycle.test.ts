@@ -1001,21 +1001,21 @@ describe("subagent registry lifecycle hardening", () => {
     const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
     // The fixture settlement commits the second call and returns false once delivered.
     settle.mockResolvedValueOnce("requesterBusy");
-    helperMocks.safeRemoveAttachmentsDir.mockRejectedValueOnce(new Error("cleanup failed"));
     const announce = vi.fn(async () => "undelivered" as const);
     const controller = createLifecycleController({
       entry,
       runs,
       runSubagentAnnounceFlow: announce,
     });
+    const bookkeeping = vi
+      .spyOn(controller, "completeCleanupBookkeeping")
+      .mockRejectedValueOnce(new Error("cleanup bookkeeping failed"));
     try {
       const join = observeRootWork();
       expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
       await join();
       await vi.advanceTimersByTimeAsync(1_000);
-      await waitForLifecycleState(() =>
-        expect(helperMocks.safeRemoveAttachmentsDir).toHaveBeenCalledOnce(),
-      );
+      await waitForLifecycleState(() => expect(bookkeeping).toHaveBeenCalledOnce());
       expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
       expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
       // The retry timer is armed once the failed cleanup unwinds.
@@ -1028,9 +1028,10 @@ describe("subagent registry lifecycle hardening", () => {
       );
       expect(settle).toHaveBeenCalledTimes(3);
       expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
+      expect(bookkeeping).toHaveBeenCalledTimes(2);
       expect(announce).toHaveBeenCalledOnce();
     } finally {
-      helperMocks.safeRemoveAttachmentsDir.mockReset().mockImplementation(async () => {});
+      bookkeeping.mockRestore();
       controller.clearRuntimeState();
       vi.useRealTimers();
     }

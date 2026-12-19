@@ -24,8 +24,10 @@ import {
   shouldRemoveSubagentAttachments,
   GATEWAY_ADMISSION_RETRY_DELAY_MS,
   MIN_ANNOUNCE_RETRY_DELAY_MS,
+  resolveAnnounceRetryDelayMs,
 } from "./subagent-registry-helpers.js";
 import {
+  MAX_DETACHED_CLEANUP_RETRIES,
   retireSupersededCleanupIfNeeded,
   runWithSubagentCleanupWorkAdmission,
   scheduleResumeSubagentRun,
@@ -308,10 +310,9 @@ export const finalizeResumedAnnounceGiveUp = async (
   entry = getCurrentSubagentRunOwner(params.runs, entry) ?? entry;
   if (settled === "requesterBusy") {
     // Retry only the history write: the announcement already ended and must not run again.
-    // The cleanup attempt stays current, so a failed retry schedules another; a restart
-    // resumes the run through normal cleanup.
+    // A restart resumes the run through normal cleanup.
     const runtimeKey = getSubagentRunRuntimeKey(entry);
-    const retry = () => {
+    const retry = (delayMs: number) => {
       clearTimeout(context.scheduledResumeTimers.get(runtimeKey));
       const timer = setTimeout(() => {
         if (context.scheduledResumeTimers.get(runtimeKey) === timer) {
@@ -326,13 +327,29 @@ export const finalizeResumedAnnounceGiveUp = async (
           }),
         ).catch((error: unknown) => {
           params.warn("subagent history settlement retry failed", { runId: entry.runId, error });
-          retry();
+          // Same policy as detached cleanup: stop for a retired source or a replaced attempt,
+          // back off, and bound retries once the history write has committed.
+          try {
+            if (!isCurrent()) {
+              return;
+            }
+          } catch {
+            return;
+          }
+          if (entry.cleanupCompletedAt) {
+            return;
+          }
+          const failureCount = context.incrementCleanupFailureCount(entry);
+          if (entry.delivery?.status !== "pending" && failureCount > MAX_DETACHED_CLEANUP_RETRIES) {
+            return;
+          }
+          retry(resolveAnnounceRetryDelayMs(failureCount));
         });
-      }, MIN_ANNOUNCE_RETRY_DELAY_MS);
+      }, delayMs);
       timer.unref();
       context.scheduledResumeTimers.set(runtimeKey, timer);
     };
-    retry();
+    retry(MIN_ANNOUNCE_RETRY_DELAY_MS);
     return;
   }
   if (!settled) {
