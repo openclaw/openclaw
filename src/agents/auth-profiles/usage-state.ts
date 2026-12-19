@@ -499,6 +499,43 @@ export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): bo
   return mutated;
 }
 
+/** Clear the named profiles' transient cooldowns (rate_limit, overloaded), keeping billing and auth blocks and known shared limits. */
+export function clearTransientCooldowns(
+  store: AuthProfileStore,
+  profileIds: ReadonlySet<string>,
+): boolean {
+  const usageStats = store.usageStats;
+  if (!usageStats) {
+    return false;
+  }
+
+  const now = Date.now();
+  let mutated = false;
+  for (const [profileId, stats] of Object.entries(usageStats)) {
+    if (!stats || !profileIds.has(profileId)) {
+      continue;
+    }
+    const others = stats.otherModelCooldowns ?? [];
+    const reasons = [stats.cooldownReason, ...others.map((limit) => limit.reason)];
+    const resets = [stats.rateLimitReset, ...others.map((limit) => limit.reset)];
+    if (
+      !reasons.some(isProviderManagedCooldownReason) ||
+      resets.some((reset) => isActiveUnusableWindow(sharedResetUntil(reset), now))
+    ) {
+      continue;
+    }
+    const next = withoutProviderManagedCooldowns(stats);
+    if (!resolveProfileUnusableUntil(next)) {
+      next.errorCount = 0;
+      next.failureCounts = undefined;
+    }
+    usageStats[profileId] = next;
+    mutated = true;
+  }
+
+  return mutated;
+}
+
 export function resolveProfilesUnavailableReason(params: {
   store: AuthProfileStore;
   profileIds: string[];
