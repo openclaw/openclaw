@@ -91,6 +91,7 @@ function restartedAfterCommit() {
     postResult,
   };
   const prepare = vi.fn(async () => null);
+  const state = { trust };
   const enrollment = createDeviceEnrollment({
     relay,
     account() {},
@@ -100,11 +101,11 @@ function restartedAfterCommit() {
       sign: async () => randomBytes(4627),
     }),
     holder: () => "holder",
-    trust: () => trust,
+    trust: () => state.trust,
     recovery: { prepare, complete: async () => false },
     notify() {},
   });
-  return { enrollment, trust, postResult, prepare, head, item };
+  return { enrollment, trust, state, relay, postResult, prepare, head, item };
 }
 
 it("delivers completion for a device committed before a restart once publication settles", async () => {
@@ -129,5 +130,29 @@ it("prepares a fresh ceremony when the relayed keys are not yet enrolled", async
   trust.subjects[0]!.devices = [];
   await enrollment.serve(signal);
   expect(prepare).toHaveBeenCalledOnce();
+  expect(postResult).not.toHaveBeenCalled();
+});
+
+it("does not report completion when a reset retires the device during the relay read", async () => {
+  const { enrollment, trust, state, relay, postResult, head, item } = restartedAfterCommit();
+  trust.delivery = { accepted: head(2), pending: null };
+  const retired: ClientTrust = {
+    ...trust,
+    revision: 1,
+    subjects: [{ ...trust.subjects[0]!, devices: [] }],
+    pendingReset: {
+      operationId: "reset",
+      predecessor: trust.binding,
+      predecessorRevision: trust.revision,
+      predecessorDigest: trust.digest,
+      lineage: { v: 2, clawId: trust.binding.clawId, generation: trust.binding.generation },
+      storeKey: "store",
+    },
+  };
+  relay.listEnrollments = async () => {
+    state.trust = retired;
+    return [item];
+  };
+  await enrollment.serve(signal);
   expect(postResult).not.toHaveBeenCalled();
 });

@@ -133,7 +133,15 @@ export function createDeviceEnrollment(inputs: {
       }
       const id = item.requestId;
       if ((!open || open.id !== id) && committedDevice(trust, item)) {
-        if (publishedAtRevision(trust)) {
+        const latest = inputs.trust();
+        if (
+          inputs.holder() === holder &&
+          latest &&
+          !latest.pendingReset &&
+          latest.binding.bindingDigest === trust.binding.bindingDigest &&
+          committedDevice(latest, item) &&
+          publishedAtRevision(latest)
+        ) {
           await relay.postResult(clawId, holder, id, { ok: true }, signal);
           open = undefined;
         }
