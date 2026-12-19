@@ -1,10 +1,26 @@
+import OpenClawProtocol
 import SwiftUI
+
+struct WatchVoiceAvatar: Equatable {
+    let imageSource: String?
+    let text: String?
+
+    init?(identity: AgentIdentityResult, agentID: String) {
+        guard identity.agentid.utf8.elementsEqual(agentID.utf8) else { return nil }
+        let source = identity.avatar?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let emoji = identity.emoji?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.imageSource = source.hasPrefix("data:image/") || source.hasPrefix("https://") ? source : nil
+        self.text = !emoji.isEmpty ? emoji : (self.imageSource == nil && source.count == 1 ? source : nil)
+        guard self.imageSource != nil || self.text != nil else { return nil }
+    }
+}
 
 struct WatchRealtimeCallView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.isLuminanceReduced) private var isLuminanceReduced
 
-    @State private var audioSettingFailed = false
+    @State private var settingFailed = false
+    @State private var avatar: WatchVoiceAvatar?
 
     let directNode: WatchDirectNode
 
@@ -16,13 +32,20 @@ struct WatchRealtimeCallView: View {
         switch self.controller.state {
         case .idle:
             if self.directNode.voiceConnection == nil {
-                String(localized: "Set up standalone voice")
+                String(localized: "Connect your watch")
             } else {
                 String(localized: "Ready to talk")
             }
         case .preparingAudio: String(localized: "Preparing microphone…")
         case .connectingGateway: String(localized: "Connecting to Gateway…")
-        case .choosingAgent: String(localized: "Choose an agent")
+        case .choosingAgent:
+            if let favorite = self.directNode.preferredVoiceAgentID,
+               !self.controller.agents.contains(where: { $0.id.utf8.elementsEqual(favorite.utf8) })
+            {
+                String(localized: "Favorite unavailable")
+            } else {
+                String(localized: "Choose an agent")
+            }
         case .connectingVoice: String(localized: "Connecting voice…")
         case .active:
             if self.controller.outputLevel > 0.01 {
@@ -79,21 +102,37 @@ struct WatchRealtimeCallView: View {
         return agent?.name ?? selectedID
     }
 
+    private var avatarAgentID: String? {
+        guard self.directNode.useVoiceAvatar, self.controller.state == .active else { return nil }
+        return self.controller.selectedAgentID
+    }
+
     var body: some View {
         VStack(spacing: 2) {
             GeometryReader { space in
                 self.details(availableHeight: space.size.height)
             }
 
-            self.controls
-                .padding(.horizontal, 14)
-                .padding(.bottom, 18)
+            if self.controller.state != .choosingAgent,
+               self.controller.hasCall || self.directNode.voiceConnection != nil
+            {
+                self.controls
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 18)
+            }
         }
         .ignoresSafeArea(.container, edges: .bottom)
         .background(WatchClawStyle.background.ignoresSafeArea())
         .navigationTitle(Text(verbatim: self.selectedAgentName ?? String(localized: "Talk on Watch")))
         .toolbar(.visible, for: .navigationBar)
-        .alert("Could not save audio setting", isPresented: self.$audioSettingFailed) {
+        .task(id: self.avatarAgentID) {
+            self.avatar = nil
+            guard let agentID = self.avatarAgentID else { return }
+            let avatar = await self.controller.voiceAvatar(for: agentID)
+            guard !Task.isCancelled else { return }
+            self.avatar = avatar
+        }
+        .alert("Could not save Watch setting", isPresented: self.$settingFailed) {
             Button("OK") {}
         } message: {
             Text("Check your Watch connection and try again. The previous setting is still in use.")
@@ -106,17 +145,28 @@ struct WatchRealtimeCallView: View {
         return ScrollView {
             VStack(alignment: .leading, spacing: 5) {
                 if self.directNode.voiceConnection != nil, self.controller.state != .choosingAgent {
-                    WatchMascot(
-                        mood: self.mood, size: size, voice: self.voice)
-                        .frame(maxWidth: .infinity)
+                    Group {
+                        if let avatar = self.avatar, self.avatarAgentID != nil {
+                            WatchClawAvatar(size: size, imageSource: avatar.imageSource, text: avatar.text)
+                                .accessibilityHidden(true)
+                        } else {
+                            WatchMascot(mood: self.mood, size: size, voice: self.voice)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
                 }
 
-                Text(self.statusText)
-                    .font(WatchClawType.body(size: 13, weight: .semibold))
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity)
-                    .accessibilityIdentifier("watch-voice-status")
+                HStack(spacing: 6) {
+                    if self.directNode.voiceConnection == nil {
+                        WatchMascot(mood: .curious, size: 37)
+                    }
+                    Text(self.statusText)
+                        .font(WatchClawType.body(size: 13, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("watch-voice-status")
+                }
+                .frame(maxWidth: .infinity)
 
                 if let errorText = self.controller.errorText {
                     Text(verbatim: errorText)
@@ -133,14 +183,15 @@ struct WatchRealtimeCallView: View {
                         .font(WatchClawType.body(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    self.presentationSettings(for: connection)
                     Text("Keep OpenClaw on screen until connected. Tap the red phone to end the call.")
                         .font(WatchClawType.body(size: 12))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
-                if self.controller.state == .choosingAgent {
-                    self.agentChoices
+                if self.controller.state == .choosingAgent, let connection = self.directNode.voiceConnection {
+                    self.agentChoices(for: connection)
                 } else if self.controller.hasCall, self.directNode.voiceConnection?.useGatewayAudio == true {
                     Text("Audio via Gateway")
                         .font(WatchClawType.captionSemiBold)
@@ -173,7 +224,7 @@ struct WatchRealtimeCallView: View {
         Toggle(isOn: Binding(
             get: { connection.useGatewayAudio },
             set: { enabled in
-                self.audioSettingFailed = !self.directNode.setGatewayAudio(enabled, for: connection)
+                self.settingFailed = !self.directNode.setGatewayAudio(enabled, for: connection)
             })) {
                 Text("Gateway audio")
                     .font(WatchClawType.body(size: 13, weight: .semibold))
@@ -197,26 +248,72 @@ struct WatchRealtimeCallView: View {
         }
     }
 
-    private var agentChoices: some View {
+    @ViewBuilder private func presentationSettings(for connection: WatchVoiceConnection) -> some View {
+        Toggle(isOn: Binding(
+            get: { self.directNode.useVoiceAvatar },
+            set: { enabled in
+                self.settingFailed = !self.directNode.setVoiceAvatar(enabled, for: connection)
+            })) {
+                Text("Agent avatar")
+                    .font(WatchClawType.body(size: 13, weight: .semibold))
+            }
+            .accessibilityIdentifier("watch-voice-avatar")
+        if let favorite = self.directNode.preferredVoiceAgentID {
+            HStack {
+                Text("Favorite")
+                Spacer()
+                Text(verbatim: favorite)
+                    .lineLimit(2)
+            }
+            .font(WatchClawType.captionSemiBold)
+            Button("Clear favorite") {
+                self.settingFailed = !self.directNode.setVoiceFavorite(nil, for: connection)
+            }
+            .font(WatchClawType.body(size: 13, weight: .semibold))
+        }
+    }
+
+    private func agentChoices(for connection: WatchVoiceConnection) -> some View {
         VStack(spacing: 6) {
             ForEach(self.controller.agents, id: \.id) { agent in
-                Button {
-                    self.controller.selectAgent(agent.id)
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(verbatim: agent.name ?? agent.id)
-                            .font(WatchClawType.body(size: 13, weight: .semibold))
-                            .lineLimit(2)
-                        Spacer(minLength: 0)
-                        Image(systemName: "chevron.right")
-                            .font(WatchClawType.symbol(size: 10, weight: .semibold))
+                let favorite = self.directNode.preferredVoiceAgentID?.utf8.elementsEqual(agent.id.utf8) == true
+                HStack(spacing: 4) {
+                    Button {
+                        self.controller.selectAgent(agent.id)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Text(verbatim: agent.name ?? agent.id)
+                                .font(WatchClawType.body(size: 13, weight: .semibold))
+                                .lineLimit(2)
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right")
+                                .font(WatchClawType.symbol(size: 10, weight: .semibold))
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background(WatchClawStyle.raised, in: RoundedRectangle(cornerRadius: 14))
                     }
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .background(WatchClawStyle.raised, in: RoundedRectangle(cornerRadius: 14))
+                    .buttonStyle(.plain)
+                    Button {
+                        self.settingFailed = !self.directNode.setVoiceFavorite(
+                            favorite ? nil : agent.id,
+                            for: connection)
+                    } label: {
+                        Image(systemName: favorite ? "star.fill" : "star")
+                            .font(WatchClawType.symbol(size: 18, weight: .semibold))
+                            .foregroundStyle(favorite ? WatchClawStyle.accent : .primary)
+                            .frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(favorite ? Text("Remove favorite") : Text("Set as favorite"))
+                    .accessibilityValue(Text(verbatim: agent.name ?? agent.id))
                 }
-                .buttonStyle(.plain)
             }
+            Text("Star for one-tap Talk")
+                .font(WatchClawType.body(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.bottom, 18)
         }
     }
 

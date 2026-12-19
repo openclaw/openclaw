@@ -83,6 +83,21 @@ struct WatchFaceSetupSection: View {
                 }
             }
         }
+
+        Section {
+            DisclosureGroup("Set up Infograph") {
+                Text("""
+                Add Infograph from the Face Gallery in Watch. On your watch, touch and hold the face, \
+                tap Edit, and swipe to Complications. Tap each corner and choose OpenClaw.
+                """)
+                Label("Top left: Chat", systemImage: "bubble.left.fill")
+                Label("Top right: Lobster for Talk", systemImage: "phone.fill")
+                Label("Bottom right: Dictate", systemImage: "mic.fill")
+                Text("Press the Digital Crown to save, then tap the face.")
+            }
+            .font(SettingsType.description)
+            .accessibilityIdentifier("Settings.Watch.Infograph")
+        }
     }
 
     @ViewBuilder private var example: some View {

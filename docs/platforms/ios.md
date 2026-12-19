@@ -250,6 +250,15 @@ On Apple Watch, touch and hold the face, tap **Edit**, swipe to **Complications*
 
 Tap the lobster to start **Talk on Watch** without tapping **Start** again. Adding the face never starts the microphone. The lobster stays still on the face and reacts to speech inside the app.
 
+For three shortcuts on one face, choose **Infograph** in the Face Gallery.
+Edit its corners on your watch and choose **OpenClaw** in each:
+
+- **Chat** (top left) opens the chat synced from your iPhone.
+- **Lobster** (top right) starts a separate Watch call. You can [star an agent](/nodes/talk/client-ui) to skip the picker.
+- **Dictate** (bottom right) opens the system message input for the synced chat. Use the microphone or keyboard and confirm the message to request a spoken reply.
+
+If Dictate asks you to refresh, open the chat in OpenClaw on iPhone, then tap **Refresh** in Chat on your watch.
+
 The Watch receives a node credential and an operator credential limited to `operator.read` and `operator.talk`. By default, WebRTC sends Opus directly between Watch and provider over UDP, without TURN or TCP fallback. If UDP is unavailable, you can choose **Gateway audio** to send audio through the secure WebSocket connection to your Gateway instead. Only enable it for a Gateway you trust with call audio.
 
 The setting applies to **Start** and **Lobster** for this pairing. You can change it between calls. The Watch never switches paths automatically, and pairing again restores direct audio. OpenAI calls show **Call unavailable** at the 30-minute limit; tap **Try Again** for a new call.

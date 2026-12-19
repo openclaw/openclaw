@@ -22,6 +22,8 @@ struct WatchGatewayConfiguration: Codable {
     let setupSentAtMs: Int64?
 
     var useGatewayAudio: Bool?
+    var preferredVoiceAgentID: String?
+    var useVoiceAvatar: Bool?
 
     init?(setupLink: GatewayConnectDeepLink, sentAtMs: Int64) {
         guard setupLink.isValidEndpoint,

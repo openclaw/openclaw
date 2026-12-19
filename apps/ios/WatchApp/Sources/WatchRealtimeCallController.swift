@@ -21,6 +21,7 @@ final class WatchRealtimeCallController {
     private(set) var outputLevel: Float = 0
     private(set) var isWorking = false
     private(set) var taskCompleted = false
+    @ObservationIgnored var onTaskCompleted: (@MainActor () -> Void)?
     private(set) var isMuted = false
     private(set) var errorText: String?
 
@@ -36,7 +37,11 @@ final class WatchRealtimeCallController {
         }
     }
 
-    func start(connection: WatchVoiceConnection, isCurrent: @escaping @MainActor () -> Bool) {
+    func start(
+        connection: WatchVoiceConnection,
+        preferredAgentID: String? = nil,
+        isCurrent: @escaping @MainActor () -> Bool)
+    {
         self.transitionID = UUID()
         self.call = nil
         self.retireAttempt()
@@ -49,9 +54,16 @@ final class WatchRealtimeCallController {
             self.errorText = String(localized: "Reconnect the Watch to your Gateway, then start voice again.")
             return
         }
-        let call = Call(connection: connection, isCurrent: isCurrent)
+        let call = Call(connection: connection, preferredAgentID: preferredAgentID, isCurrent: isCurrent)
         self.call = call
         self.launchAttempt(for: call)
+    }
+
+    nonisolated static func initialAgentID(in agentIDs: [String], preferredAgentID: String?) -> String? {
+        if let preferredAgentID {
+            return agentIDs.first { $0.utf8.elementsEqual(preferredAgentID.utf8) }
+        }
+        return agentIDs.count == 1 ? agentIDs.first : nil
     }
 
     func selectAgent(_ agentID: String) {
@@ -172,8 +184,11 @@ final class WatchRealtimeCallController {
                             .unavailable(
                                 String(localized: "The selected agent is no longer available. Start a new call."))
                     }
-                } else if result.agents.count == 1, let agent = result.agents.first {
-                    self.select(agent.id, for: call)
+                } else if let agentID = Self.initialAgentID(
+                    in: result.agents.map(\.id),
+                    preferredAgentID: call.preferredAgentID)
+                {
+                    self.select(agentID, for: call)
                 } else if result.agents.isEmpty {
                     throw Self.unavailable(String(localized: "No agents are available on this Gateway."))
                 } else {
@@ -382,6 +397,8 @@ final class WatchRealtimeCallController {
                 })
             } catch {
                 guard !Task.isCancelled, self.attempt === attempt else { return }
+                attempt.talkEvents.cancelTool(call.callID)
+                self.isWorking = attempt.talkEvents.isWorking
                 self.errorText = String(localized: "Voice encountered an error. Try speaking again.")
             }
         }
@@ -443,6 +460,18 @@ final class WatchRealtimeCallController {
         return answer
     }
 
+    func voiceAvatar(for agentID: String) async -> WatchVoiceAvatar? {
+        guard self.state == .active, let attempt,
+              self.selectedAgentID?.utf8.elementsEqual(agentID.utf8) == true,
+              let data = try? await self.request(
+                  "agent.identity.get",
+                  paramsJSON: Self.encode(AgentIdentityParams(agentid: agentID)),
+                  attempt: attempt),
+              let identity = try? JSONDecoder().decode(AgentIdentityResult.self, from: data)
+        else { return nil }
+        return WatchVoiceAvatar(identity: identity, agentID: agentID)
+    }
+
     private func request(_ method: String, paramsJSON: String?, attempt: Attempt) async throws -> Data {
         try self.checkCurrent(attempt)
         guard let route = attempt.route else { throw CancellationError() }
@@ -490,8 +519,10 @@ final class WatchRealtimeCallController {
             self.errorText = attempt.talkEvents.errorText
             self.latestUserTranscript = attempt.talkEvents.latestUserTranscript
             self.latestAssistantTranscript = attempt.talkEvents.latestAssistantTranscript
+            let wasWorking = self.isWorking
             self.isWorking = attempt.talkEvents.isWorking
             self.taskCompleted = attempt.talkEvents.didJustCompleteTask
+            if wasWorking, self.taskCompleted { self.onTaskCompleted?() }
             self.becomeActiveIfReady(attempt)
         } catch {
             self.fail(error, attempt: attempt)
@@ -648,14 +679,20 @@ extension WatchRealtimeCallController {
     @MainActor
     private final class Call {
         let connection: WatchVoiceConnection
+        let preferredAgentID: String?
         let isCurrent: @MainActor () -> Bool
         var agentID: String?
         var sessionKey: String?
         var wasActive = false
         var reconnectCount = 0
 
-        init(connection: WatchVoiceConnection, isCurrent: @escaping @MainActor () -> Bool) {
+        init(
+            connection: WatchVoiceConnection,
+            preferredAgentID: String?,
+            isCurrent: @escaping @MainActor () -> Bool)
+        {
             self.connection = connection
+            self.preferredAgentID = preferredAgentID
             self.isCurrent = isCurrent
         }
     }
@@ -721,6 +758,7 @@ extension WatchRealtimeCallController {
         private var userTranscript = Transcript()
         private var assistantTranscript = Transcript()
         private var pendingTools = Set<String>()
+        private var allSucceeded = true
         private var completedAt: ContinuousClock.Instant?
 
         var isWorking: Bool {
@@ -733,7 +771,7 @@ extension WatchRealtimeCallController {
         }
 
         mutating func cancelTool(_ id: String) {
-            self.pendingTools.remove(id)
+            if self.pendingTools.remove(id) != nil { self.allSucceeded = false }
         }
 
         var latestUserTranscript: String {
@@ -742,6 +780,35 @@ extension WatchRealtimeCallController {
 
         var latestAssistantTranscript: String {
             self.assistantTranscript.text
+        }
+
+        private mutating func acceptTool(_ event: TalkEvent) -> Bool {
+            guard let id = event.callid, !id.isEmpty else { return false }
+            if event.type.stringValue == "tool.call" {
+                if self.pendingTools.isEmpty {
+                    self.allSucceeded = true
+                    self.errorText = nil
+                }
+                self.pendingTools.insert(id)
+                self.completedAt = nil
+                return true
+            }
+
+            let failed = event.type.stringValue == "tool.error"
+            guard failed || event.final == true, self.pendingTools.remove(id) != nil else { return false }
+            let payload = event.payload.dictionaryValue
+            let result = payload?["result"]?.dictionaryValue
+            let success = result?["ok"]?.boolValue ?? (result?["text"]?.stringValue?.isEmpty == false)
+            if payload?["cancelled"]?.boolValue == true || result?["status"]?.stringValue == "cancelled" {
+                self.allSucceeded = false
+            } else if failed || result?["error"] != nil {
+                self.allSucceeded = false
+                self.errorText = String(localized: "The agent couldn’t finish the task.")
+            } else if !success {
+                self.allSucceeded = false
+            }
+            if self.pendingTools.isEmpty, self.allSucceeded { self.completedAt = .now }
+            return true
         }
 
         mutating func accept(_ frame: EventFrame) throws -> Bool {
@@ -768,20 +835,8 @@ extension WatchRealtimeCallController {
             case "turn.cancelled":
                 self.pendingTools.removeAll()
                 self.completedAt = nil
-            case "tool.call":
-                guard let id = event.callid else { return false }
-                self.pendingTools.insert(id)
-                self.completedAt = nil
-            case "tool.error":
-                guard let id = event.callid, self.pendingTools.remove(id) != nil else { return false }
-            case "tool.result":
-                guard let id = event.callid, event.final == true, self.pendingTools.remove(id) != nil else {
-                    return false
-                }
-                let result = event.payload.dictionaryValue?["result"]?.dictionaryValue
-                if self.pendingTools.isEmpty, result?["error"] == nil, result?["text"]?.stringValue != nil {
-                    self.completedAt = .now
-                }
+            case "tool.call", "tool.error", "tool.result":
+                return self.acceptTool(event)
             case "session.closed":
                 throw WatchRealtimeMediaFailure(
                     kind: .sessionEnded,

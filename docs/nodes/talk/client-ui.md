@@ -52,6 +52,23 @@ microphone while listening and to the reply as it plays. The status text
 stays visible with Reduce Motion on. Tap the microphone to mute or unmute
 and the red phone to hang up.
 
+To skip the picker when you tap **Lobster**, start a call from **Talk on Watch**
+and tap the star beside an agent. Tap the agent's name to continue the call.
+Starting from the app still lets you choose between multiple agents. If the
+favorite is missing, the Watch asks you to choose instead of calling another
+agent. To reset this shortcut, tap **Clear favorite** between calls.
+
+Turn on **Agent avatar** between calls to see the selected agent's picture or
+emoji during a call. If no avatar is available, the lobster stays on screen.
+The complication always shows the lobster.
+
+The Watch shows **Working** when it receives an agent task update. With
+direct audio, this requires a Gateway that reports task progress for the
+current voice turn. After a confirmed success, the lobster jumps. If the
+call is in the background and Watch notifications are enabled, a quiet
+notification tells you a reply is ready without showing your request or
+the reply.
+
 Audio goes directly to the voice provider by default. To send microphone
 and reply audio through your paired Gateway, turn on **Gateway audio** in
 **Talk on Watch** between calls. This choice also applies to the **Lobster**

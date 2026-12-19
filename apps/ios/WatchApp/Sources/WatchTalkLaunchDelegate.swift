@@ -6,21 +6,23 @@ import WidgetKit
 @MainActor
 @Observable
 final class WatchTalkLaunchDelegate: NSObject, WKApplicationDelegate {
-    private(set) var hasRequest = false
+    private(set) var request: WatchTalkComplication?
 
     func handle(_ userActivity: NSUserActivity) {
-        guard userActivity.userInfo?[WidgetCenter.UserInfoKey.kind] as? String == WatchTalkComplication.kind
+        guard let kind = userActivity.userInfo?[WidgetCenter.UserInfoKey.kind] as? String,
+              let request = WatchTalkComplication(rawValue: kind)
         else { return }
-        self.hasRequest = true
+        self.request = request
     }
 
-    func takeRequest() -> Bool {
-        guard self.hasRequest else { return false }
-        self.hasRequest = false
+    @discardableResult
+    func takeRequest(_ expected: WatchTalkComplication = .talk) -> Bool {
+        guard self.request == expected else { return false }
+        self.request = nil
         return true
     }
 
     func applicationDidEnterBackground() {
-        self.hasRequest = false
+        self.request = nil
     }
 }

@@ -27,7 +27,7 @@ enum WatchScreenshotMode {
 }
 
 enum WatchDestination: Hashable {
-    case standaloneVoice
+    case standaloneVoice, chat
 }
 
 @main
@@ -38,6 +38,7 @@ struct OpenClawWatchApp: App {
         requestNotificationAuthorization: !WatchScreenshotMode.enabled)
     @State private var directNode = WatchDirectNode()
     @State private var navigationPath: [WatchDestination] = []
+    @State private var showCallInProgress = false
     @State private var notificationDelegate = WatchNotificationPresentationDelegate()
     @State private var receiver: WatchConnectivityReceiver?
     @State private var execApprovalRefreshTask: Task<Void, Never>?
@@ -46,6 +47,7 @@ struct OpenClawWatchApp: App {
         WindowGroup {
             WatchInboxView(
                 navigationPath: self.navigationPathBinding,
+                launch: self.talkLaunch,
                 store: self.inboxStore,
                 directNode: self.directNode,
                 onAction: { action in
@@ -96,8 +98,13 @@ struct OpenClawWatchApp: App {
                 onSendChatMessage: { text, spokenReply in
                     await self.sendChatMessage(text, spokenReply: spokenReply)
                 })
-                .onChange(of: self.talkLaunch.hasRequest, initial: true) {
-                    self.startTalkFromComplication()
+                .onChange(of: self.talkLaunch.request, initial: true) {
+                    self.openComplication()
+                }
+                .alert("Call in progress", isPresented: self.$showCallInProgress) {
+                    Button("OK") {}
+                } message: {
+                    Text("End the call before opening Chat.")
                 }
                 .task {
                     UNUserNotificationCenter.current().delegate = self.notificationDelegate
@@ -105,6 +112,9 @@ struct OpenClawWatchApp: App {
                         self.inboxStore.configureScreenshotFixture(
                             includeApproval: WatchScreenshotMode.approvals)
                         return
+                    }
+                    self.directNode.voiceCall.onTaskCompleted = { [weak store = self.inboxStore] in
+                        store?.notifyTalkTaskCompleted()
                     }
                     if self.receiver == nil {
                         let receiver = WatchConnectivityReceiver(
@@ -127,7 +137,7 @@ struct OpenClawWatchApp: App {
             switch newPhase {
             case .active:
                 self.directNode.connectForForeground()
-                self.startTalkFromComplication()
+                self.openComplication()
                 self.refreshAppSnapshot()
                 self.refreshExecApprovalReview()
                 self.receiver?.replayChatDelivery()
@@ -142,14 +152,24 @@ struct OpenClawWatchApp: App {
         }
     }
 
-    private func startTalkFromComplication() {
+    private func openComplication() {
         guard self.scenePhase == .active, !WatchScreenshotMode.enabled,
-              self.talkLaunch.takeRequest()
+              let request = self.talkLaunch.request
         else { return }
-        if self.navigationPath.last != .standaloneVoice {
+        switch request {
+        case .talk:
+            self.talkLaunch.takeRequest(.talk)
             self.navigationPath = [.standaloneVoice]
+            self.directNode.startVoiceCall(useFavorite: true)
+        case .chat, .dictate:
+            guard !self.directNode.voiceCall.hasCall else {
+                self.talkLaunch.takeRequest(request)
+                self.showCallInProgress = true
+                return
+            }
+            self.talkLaunch.takeRequest(.chat)
+            self.navigationPath = [.chat]
         }
-        self.directNode.startVoiceCall()
     }
 
     private var navigationPathBinding: Binding<[WatchDestination]> {
@@ -159,6 +179,9 @@ struct OpenClawWatchApp: App {
                 // Destination removal is an intentional exit; background visibility is not.
                 if self.navigationPath.contains(.standaloneVoice), !path.contains(.standaloneVoice) {
                     self.directNode.voiceCall.end()
+                }
+                if self.navigationPath.contains(.chat), !path.contains(.chat) {
+                    self.talkLaunch.takeRequest(.dictate)
                 }
                 self.navigationPath = path
             })

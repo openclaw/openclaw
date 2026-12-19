@@ -10,6 +10,18 @@ import XCTest
 
 @MainActor
 struct WatchRealtimeMediaTests {
+    @Test func `voice avatar only belongs to the selected agent`() throws {
+        let identity = AgentIdentityResult(agentid: "studio", avatar: "data:image/png;base64,abc", emoji: "🤖")
+        #expect(WatchVoiceAvatar(identity: identity, agentID: "other") == nil)
+        let avatar = try #require(WatchVoiceAvatar(identity: identity, agentID: "studio"))
+        #expect(avatar.imageSource == identity.avatar)
+        #expect(avatar.text == "🤖")
+        let emoji = AgentIdentityResult(agentid: "studio", avatar: "🦞")
+        #expect(WatchVoiceAvatar(identity: emoji, agentID: "studio")?.text == "🦞")
+        let missing = AgentIdentityResult(agentid: "studio", avatar: "/local/unknown")
+        #expect(WatchVoiceAvatar(identity: missing, agentID: "studio") == nil)
+    }
+
     @Test(arguments: ["failed", "incomplete", nil] as [String?])
     func `response and generic voice errors leave the session reusable`(status: String?) throws {
         var events = WatchRealtimeCallController.TalkEvents()
@@ -108,6 +120,35 @@ struct WatchRealtimeMediaTests {
         #expect(!events.didJustCompleteTask)
         _ = try events.accept(Self.talkFrame("tool.call", seq: 15, callID: "six"))
         _ = try events.accept(Self.talkFrame("tool.error", seq: 16, callID: "six"))
+        #expect(!events.isWorking)
+        #expect(!events.didJustCompleteTask)
+    }
+
+    @Test
+    func `direct consult only celebrates confirmed success`() throws {
+        var events = WatchRealtimeCallController.TalkEvents()
+        _ = try events.accept(Self.talkFrame("tool.call", seq: 1, callID: "a"))
+        _ = try events.accept(Self.talkFrame(
+            "tool.result", seq: 2, payload: ["result": ["ok": true]], final: true, callID: "a"))
+        #expect(events.didJustCompleteTask)
+        #expect(!events.isWorking)
+        _ = try events.accept(Self.talkFrame("tool.call", seq: 3, callID: "b"))
+        _ = try events.accept(Self.talkFrame(
+            "tool.error", seq: 4, payload: ["cancelled": true], final: true, callID: "b"))
+        #expect(!events.didJustCompleteTask)
+        #expect(events.errorText == nil)
+    }
+
+    @Test
+    func `a failed concurrent task prevents celebration`() throws {
+        var events = WatchRealtimeCallController.TalkEvents()
+        _ = try events.accept(Self.talkFrame("tool.call", seq: 1, callID: "a"))
+        _ = try events.accept(Self.talkFrame("tool.call", seq: 2, callID: "b"))
+        _ = try events.accept(Self.talkFrame("tool.error", seq: 3, final: true, callID: "a"))
+        #expect(events.errorText != nil)
+        #expect(events.isWorking)
+        _ = try events.accept(Self.talkFrame(
+            "tool.result", seq: 4, payload: ["result": ["text": "Done"]], final: true, callID: "b"))
         #expect(!events.isWorking)
         #expect(!events.didJustCompleteTask)
     }
