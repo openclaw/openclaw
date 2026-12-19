@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { page } from "vitest/browser";
 import "../../../styles.css";
 import "../../../styles/chat.ts";
+import { createFrameClock } from "../../../test-helpers/animation-frame-clock.ts";
+import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
 import { TranscriptTestHost, renderReadyRows } from "../test-helpers/chat-transcript-native.tsx";
 import { createChatTranscript } from "./chat-transcript-controller.ts";
@@ -93,10 +95,10 @@ afterEach(() => {
   expect(browserErrors).toEqual([]);
 });
 
-async function mountEndFollowFixture(savedOffset?: number) {
+async function mountTranscript(scrollTop: number) {
   await page.viewport(1200, 900);
   saveChatSessionScrollPosition("end-follow-browser", "agent:main:end-follow", {
-    scrollTop: 0,
+    scrollTop,
     anchorToEnd: false,
   });
   const host = new EndFollowFixture();
@@ -106,6 +108,11 @@ async function mountEndFollowFixture(savedOffset?: number) {
   await host.updateComplete;
   const thread = host.querySelector<HTMLElement>(".chat-thread")!;
   const extent = host.querySelector<HTMLElement>(".chat-thread-inner--virtual")!;
+  return { host, thread, extent };
+}
+
+async function mountEndFollowFixture(savedOffset?: number) {
+  const { host, thread, extent } = await mountTranscript(0);
   const dock = host.querySelector<HTMLElement>(".chat-prs")!;
   const distance = () => thread.scrollHeight - thread.clientHeight - thread.scrollTop;
   await expect.poll(() => extent.offsetHeight).toBe(1300);
@@ -332,6 +339,35 @@ async function commitScrollTask(
   }
 }
 
+it("shows a placeholder while restoring a saved reader offset", async () => {
+  const clock = createFrameClock();
+  vi.stubGlobal("requestAnimationFrame", clock.request);
+  vi.stubGlobal("cancelAnimationFrame", clock.cancel);
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const { thread, extent } = await mountTranscript(400);
+  expect(getComputedStyle(extent).visibility).toBe("hidden");
+  const skeleton = extent.querySelector<HTMLElement>(".skeleton")!;
+  expect(skeleton).not.toBeNull();
+  expect(skeleton.checkVisibility({ visibilityProperty: true })).toBe(true);
+  const viewport = thread.getBoundingClientRect();
+  const rect = skeleton.getBoundingClientRect();
+  expect(rect.bottom).toBeGreaterThan(viewport.top);
+  expect(rect.top).toBeLessThan(viewport.bottom);
+  expect(rect.right).toBeGreaterThan(viewport.left);
+  expect(rect.left).toBeLessThan(viewport.right);
+
+  await waitForSolid(() => {
+    clock.flush(performance.now());
+    expect(getComputedStyle(extent).visibility).toBe("visible");
+  });
+  expect(thread.scrollTop).toBe(400);
+  expect(extent.offsetHeight).toBe(1300);
+  expect(extent.querySelector(".skeleton")).toBeNull();
+});
+
 it("paints a saved reader only after its measured range and offset commit together", async () => {
   const visible: Array<{ top: number; height: number }> = [];
   let frame = 0;
@@ -352,7 +388,7 @@ it("paints a saved reader only after its measured range and offset commit togeth
     frame = requestAnimationFrame(sample);
   });
   onTestFinished(() => cancelAnimationFrame(frame));
-  await mountEndFollowFixture(400);
+  await mountTranscript(400);
   await frames;
   expect(
     visible.every(({ top, height }) => top === 400 && height === 1300),
