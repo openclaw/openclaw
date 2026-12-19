@@ -32,7 +32,6 @@ import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import type { StoredChatOutboxReadiness } from "./chat-outbox-readiness.ts";
 import {
   consumeChatOutboxRetry,
   type RetryGuard,
@@ -64,6 +63,17 @@ import {
 } from "./chat-send-support.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
 import { isChatBusy } from "./run-lifecycle.ts";
+
+export type StoredChatOutboxReadiness =
+  | "stop"
+  | "blocked"
+  | "continue"
+  | {
+      status: "send";
+      item: ChatQueueItem;
+      admission?: "described" | "guarded";
+      backgroundRetryLeaf?: string | null;
+    };
 
 export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-failed";
 export type QueuedChatStorageMode = "durable" | "memory";

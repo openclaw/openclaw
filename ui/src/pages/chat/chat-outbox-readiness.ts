@@ -26,7 +26,11 @@ import {
 import { generateUUID } from "../../lib/uuid.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { reviewedChatRetryMatches, setChatError } from "./chat-history-state.ts";
-import { scheduleStoredChatOutboxDrain, type QueuedChatSendOptions } from "./chat-outbox-drain.ts";
+import {
+  scheduleStoredChatOutboxDrain,
+  type QueuedChatSendOptions,
+  type StoredChatOutboxReadiness,
+} from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
@@ -287,17 +291,6 @@ export async function retryChatDelivery(
     void flushChatQueueForEvent(host);
   }
 }
-
-export type StoredChatOutboxReadiness =
-  | "stop"
-  | "blocked"
-  | "continue"
-  | {
-      status: "send";
-      item: ChatQueueItem;
-      admission?: "described" | "guarded";
-      backgroundRetryLeaf?: string | null;
-    };
 
 export async function reconcileStoredChatOutboxHead(
   host: ChatHost,
