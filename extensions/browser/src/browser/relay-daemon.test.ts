@@ -12,6 +12,7 @@ import { BROWSER_RELAY_EXTENSION_SUBPROTOCOL } from "./extension-relay/auth-v2.j
 import { authenticateExtension } from "./extension-relay/relay-http.test-support.js";
 import { runExtensionRelayDaemon } from "./relay-daemon.js";
 
+// mock-isolation: importing the real module would load the Gateway heartbeats this test guards against.
 vi.mock("openclaw/plugin-sdk/logging-core", () => {
   throw new Error("Standalone relay startup must not load Gateway diagnostic heartbeats");
 });
