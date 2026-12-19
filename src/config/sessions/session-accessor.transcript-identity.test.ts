@@ -150,6 +150,34 @@ describe("transcript turn physical identity", () => {
     });
   });
 
+  it("rejects a stale cron selection even if the transcript owner still matches", async () => {
+    const base = scope("agent:main:cron:job");
+    const run = scope(`${base.sessionKey}:run:${sessionId}`);
+    replaceSessionEntrySync(base, { sessionId, updatedAt: 1, lifecycleRevision: "new-base" });
+    replaceSessionEntrySync(run, { sessionId, updatedAt: 2, lifecycleRevision: "run" });
+    const before = loadTranscriptEventsSync(run);
+    const append = (revision: string, owner: string) =>
+      persistSessionTranscriptTurn(base, {
+        expectedSessionId: sessionId,
+        expectedRequestedRow: { sessionKey: base.sessionKey, lifecycleRevision: revision },
+        expectedLifecycleRevision: owner,
+        messages: [{ message }],
+        updateMode: "none",
+      });
+    for (const [revision, owner] of [
+      ["old-base", "run"],
+      ["new-base", "old-run"],
+    ] as const) {
+      await expect(append(revision, owner)).resolves.toMatchObject({
+        rejectedReason: "session-rebound",
+      });
+      expect(loadTranscriptEventsSync(run)).toEqual(before);
+    }
+    await expect(append("new-base", "run")).resolves.toMatchObject({
+      messages: [{ appended: true }],
+    });
+  });
+
   it("resolves a shared session ID to its transcript owner after the requested row's facts are retained", async () => {
     const base = scope("agent:main:cron:job");
     const run = scope(`${base.sessionKey}:run:${sessionId}`);

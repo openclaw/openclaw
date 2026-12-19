@@ -197,9 +197,14 @@ export async function injectGatewayAssistantMessage(
           ...(sessionMutationCommitGuard ? { assertCurrent: sessionMutationCommitGuard } : {}),
           onMessageCommitted: params.onMessageCommitted,
           sessionId,
-          ...(hasFence ? { expectedSessionId: sessionId } : {}),
-          ...(params.expectedLifecycleRevision !== undefined
-            ? { expectedLifecycleRevision: params.expectedLifecycleRevision }
+          ...(hasFence
+            ? {
+                expectedSessionId: sessionId,
+                expectedRequestedRow: {
+                  sessionKey,
+                  lifecycleRevision: params.expectedLifecycleRevision,
+                },
+              }
             : {}),
           storePath,
           agentId,

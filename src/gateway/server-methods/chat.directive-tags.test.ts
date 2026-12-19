@@ -4057,6 +4057,44 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     expect(JSON.stringify(payload?.message)).not.toContain(`MEDIA:${inlineUrl}`);
   });
 
+  it("chat.inject checks the selected cron row separately from its transcript owner", async () => {
+    await createTranscriptFixture("openclaw-chat-inject-shared-");
+    const sessionKey = "agent:main:cron:job";
+    const sessionId = "01d28fa7-62aa-4b90-aadb-ce89f65b11ff";
+    const base = { ...sessionEntryScope(), sessionKey };
+    const run = { ...base, sessionKey: `${sessionKey}:run:${sessionId}` };
+    await upsertSessionEntryCore(base, { sessionId, lifecycleRevision: "base", updatedAt: 1 });
+    await upsertSessionEntryCore(run, { sessionId, lifecycleRevision: "run", updatedAt: 2 });
+    const actual = await vi.importActual<typeof import("../session-utils-store-worker.js")>(
+      "../session-utils-store-worker.js",
+    );
+    const readSession = vi
+      .spyOn(gatewaySessionWorker, "loadGatewaySessionEntryReadOnlyInWorker")
+      .mockImplementation(actual.loadGatewaySessionEntryReadOnlyInWorker);
+    const { context, respond, inject } = createChatRequestFixture();
+    const rows = () => loadTranscriptEventsSync({ ...run, sessionId });
+    const before = rows();
+    try {
+      const message = "shared cron transcript";
+      await inject({ sessionKey, sessionId, expectedLifecycleRevision: "run", message });
+      expect(lastRespondCall(respond)?.[0]).toBe(false);
+      expect(lastRespondCall(respond)?.[2]).toMatchObject({
+        code: "INVALID_REQUEST",
+        details: { reason: "session-changed" },
+      });
+      expect(context.broadcast).not.toHaveBeenCalled();
+      expect(rows()).toEqual(before);
+      await inject({ sessionKey, sessionId, expectedLifecycleRevision: "base", message });
+      expect(lastRespondCall(respond)?.[0]).toBe(true);
+      expect(context.broadcast).toHaveBeenCalledTimes(1);
+      expect(rows().filter((event) => JSON.stringify(event).includes(message))).toHaveLength(1);
+      expect(loadSqliteSessionEntry(base)?.lifecycleRevision).toBe("base");
+      expect(loadSqliteSessionEntry(run)?.lifecycleRevision).toBe("run");
+    } finally {
+      readSession.mockRestore();
+    }
+  });
+
   it.each<{
     name: string;
     stored: string | undefined;
