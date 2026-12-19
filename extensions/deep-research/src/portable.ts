@@ -9,7 +9,7 @@ import type {
 import {
   evidenceProblem,
   researchFindingKey,
-  researchPlainText,
+  researchSourceTitle,
   renderResearchDocument,
 } from "./evidence.js";
 import { parseValue } from "./validation.js";
@@ -287,7 +287,7 @@ export async function runPortableResearch(
     retainedBytes += Buffer.byteLength(text);
     sources.push({
       ...source,
-      title: researchPlainText(source.title, 256),
+      title: researchSourceTitle(source.title, 256),
       text,
       fingerprint,
       id: `S${sources.length + 1}`,

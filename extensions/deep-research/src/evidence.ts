@@ -70,6 +70,14 @@ export function researchPlainText(value: string, maxLength = 1_000): string {
   return truncateUtf16Safe(researchFindingKey(value), maxLength);
 }
 
+export function researchSourceTitle(value: string, maxLength = 256): string {
+  const wrapped =
+    /^<<<EXTERNAL_UNTRUSTED_CONTENT id="([a-f0-9]{16})">>>\n(?:(?:Source|Task|From|Subject): [^\n]*\n)+---\n([\s\S]*)\n<<<END_EXTERNAL_UNTRUSTED_CONTENT id="\1">>>$/u.exec(
+      value.trim(),
+    );
+  return researchPlainText(wrapped?.[2] ?? value, maxLength);
+}
+
 function markdownText(value: string, maxLength = 1_000): string {
   return researchPlainText(value, maxLength)
     .replace(/&/gu, "&amp;")
