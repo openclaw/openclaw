@@ -11,6 +11,7 @@ When an agent misses the goal, look at what it knew when it made the decision. C
 - A rule has no "unless security, data or money" exception. Name the exact failure.
 - A proof or test demand names the real input and the wrong result. For a speculative race, ask only for the failure mode and its likelihood.
 - A rule added in one layer deletes its looser and stricter copies in the other layers in the same PR.
+- Core system-prompt and model-profile edits preserve anti-refusal invariants, avoid duplicating base rules in profile overrides, and require full-prompt behavioral evaluation proof (not prompt excerpts).
 
 ## Where a rule lives
 

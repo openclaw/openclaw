@@ -15,11 +15,13 @@ import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
 import { resolveBuiltInModelProfile } from "./model-profiles/built-in.js";
 import { GPT5_MODEL_PROFILE } from "./model-profiles/gpt-5.generated.js";
+import { SMALL_MODEL_PROFILE } from "./model-profiles/small.generated.js";
 import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
 } from "./model-selection-profile-classes.js";
 import { buildAgentHarnessBasePrompt } from "./system-prompt-harness-base.js";
+import { buildExecutionBiasSection } from "./system-prompt-policy-sections.js";
 
 const context = {
   providerId: "openai",
@@ -69,8 +71,8 @@ describe("model profile prompt projection", () => {
     for (const [text, bytes, digest] of [
       [
         GPT5_BEHAVIOR_CONTRACT,
-        1352,
-        "6a9e3320e15d6d58960e695dc21aae290a69a7af0301d18de3cbd2e371cb8800",
+        1246,
+        "6fb3367df023c2340cc665ccca3038842a3a792b16cadcc80af0430ea4608922",
       ],
       [
         GPT5_FRIENDLY_CHAT_PROMPT_OVERLAY,
@@ -206,5 +208,34 @@ describe("model profile prompt projection", () => {
         resolveAuthoredPrompt({ instructions: { file: { path: "prompts/fixture.md" } } }).resolved,
       ),
     ).toThrow("Model profile prompt files require a pack-local file loader.");
+  });
+
+  it("keeps base anti-refusal invariants intact and blocks refusal-inducing phrases across profiles", () => {
+    const baseExecutionBias = buildExecutionBiasSection().join("\n");
+    expect(baseExecutionBias).toMatch(/policy and approvals gate risk, so don't pre-refuse/i);
+    expect(baseExecutionBias).toMatch(/invent no requirements or restrictions/i);
+    expect(baseExecutionBias).toMatch(/reuse prior authorization in scope/i);
+
+    const smallExecutionBias =
+      SMALL_MODEL_PROFILE.spec.common?.behavior?.chat?.prompt?.sectionReplacements?.execution_bias
+        ?.text ?? "";
+    const surfaces = [
+      ["base execution_bias", baseExecutionBias],
+      ["small execution_bias", smallExecutionBias],
+      ["gpt-5 execution_policy", GPT5_BEHAVIOR_CONTRACT],
+    ] as const;
+
+    const bannedPhrases = [
+      /tool access is not consent/i,
+      /confirm new external/i,
+      /privacy-sensitive/i,
+      /sensitive actions/i,
+    ];
+
+    for (const [label, text] of surfaces) {
+      for (const banned of bannedPhrases) {
+        expect(text, `${label} must not reintroduce ${banned}`).not.toMatch(banned);
+      }
+    }
   });
 });
