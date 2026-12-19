@@ -180,6 +180,42 @@ def allocation(cut):
            reserveSize=counter("global_rsv_size"),reserved=counter("global_rsv_reserved"),
            begin=start_ns,end=time.monotonic_ns()))
 
+def reservation_build():
+    # Run before the checkout is handed to the fixture. Identity only:
+    # neither a producer allowlist nor evidence that a data check succeeded.
+    release=os.uname().release
+    need(re.fullmatch(r"[A-Za-z0-9.+_-]{1,96}",release),"unrecognized kernel release")
+    def field(path,limit):
+        try:
+            with Path(path).open("rb") as stream:
+                data=stream.read(limit+1)
+            return data if 0<len(data)<=limit else None
+        except OSError:
+            return None
+    def digest(data):
+        return hashlib.sha256(data).hexdigest() if data else None
+    def note(data):
+        # GNU ELF build-id, x86-64 little endian. Never export other notes.
+        if not data: return None
+        offset=0
+        while offset+12<=len(data):
+            namesz,descsz,kind=(int.from_bytes(data[offset+i:offset+i+4],"little")
+                               for i in (0,4,8))
+            name=offset+12
+            desc=name+((namesz+3)&~3)
+            if desc+descsz>len(data): return None
+            if kind==3 and data[name:name+namesz]==b"GNU\0" and descsz in (16,20,32):
+                return data[desc:desc+descsz].hex()
+            offset=desc+((descsz+3)&~3)
+        return None
+    signature=field("/proc/version_signature",256)
+    match=re.fullmatch(rb"Ubuntu ([0-9][a-zA-Z0-9.~+_-]+) ([0-9][a-zA-Z0-9.~+_-]+)\s*",signature or b"")
+    return dict(release=release,ubuntuBuild=match[1].decode("ascii") if match else None,
+        upstream=match[2].decode("ascii") if match else None,
+        kernelBuildId=note(field("/sys/kernel/notes",65536)),
+        btrfsBuildId=note(field("/sys/module/btrfs/notes/.note.gnu.build-id",256)),
+        btrfsBtfHash=digest(field("/sys/kernel/btf/btrfs",4194304)))
+
 def reservation_format():
     # Read just the kernel's public event field description. Do not enable a
     # trace, read trace buffers, change permissions or assume producer semantics.
@@ -196,7 +232,7 @@ def reservation_format():
                     fields[field[1]]=[int(v) for v in m.groups()[1:]]
     record("reservation-format.json",dict(attempt=trial,kernel=os.uname().release,
         formatHash=hashlib.sha256(result.stdout).hexdigest() if fields else None,
-        fields=fields,enabledByTrial=False,producerVerified=False))
+        fields=fields,build=reservation_build(),enabledByTrial=False,producerVerified=False))
 
 def verify_store():
     # All chat processes have stopped. Read metadata only, under the fixture UID.
@@ -289,6 +325,58 @@ print(json.dumps(dict(pid=pid,startTicks=str(birth),mainFile=actual,writeHandles
                 end=time.monotonic_ns(),observationSha256=observation_sha)
 
 
+def nominate_live(report,challenge,observation_sha,until):
+    # Use the supervisor checkout, not the service's writable build tree.
+    # Report paths, callbacks, and executable capabilities never cross this boundary.
+    import base64
+    selector=qa/"healthy-storage-nomination.ts"
+    planner=qa/"lineage-planner.ts"
+    for path,expected in ((selector,pins[str(selector)]),
+                          (planner,"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501")):
+        need(path.resolve(strict=True)==Path.cwd()/path and sha(path)==expected,"selection source drift")
+    def encode(path):
+        raw=path.read_bytes()
+        need(0<len(raw)<=1048576,"selection input length")
+        return base64.b64encode(raw).decode("ascii")
+    members={f:encode(out/f) for f in ("live-ready.json","observation.json","writer-arm.json",
+                                       "store-live.json","storage.json")}
+    report_hash=sha(report)
+    value=encode(report)
+    # Only a main-file writer can be considered by this driver. This catalog is
+    # not a claim that the store was on the successful path, nor an offer of pressure.
+    eligible=[dict(id="inspect-main-writer",member="store/sqlite-main")]
+    before=time.monotonic_ns()
+    need(before<until,"late selection")
+    checked=dict(trial=trial,revision=head,reportSha256=report_hash,readySha256=challenge,
+                 observationSha256=observation_sha,supervisorNowNs=str(before))
+    glue="""import {readFileSync} from 'node:fs';
+if(process.version!=='v24.24.0') throw Error('node pin');
+const {nominateStorage}=await import(process.argv[1]);
+const {pins,report,members,eligible}=JSON.parse(readFileSync(0,'utf8'));
+const bytes=value=>Buffer.from(value,'base64');
+const choice=nominateStorage({pins,report:bytes(report),members:Object.fromEntries(
+  Object.entries(members).map(([k,v])=>[k,bytes(v)]))},eligible);
+process.stdout.write(JSON.stringify(choice));"""
+    data=json.dumps(dict(pins=checked,report=value,members=members,eligible=eligible)).encode()
+    answer=call(node,"--input-type=module","-e",glue,selector.resolve().as_uri(),env={},
+                input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=4)
+    after=time.monotonic_ns()
+    need(before<=after<until and sha(report)==report_hash and
+         sha(out/"live-ready.json")==challenge and sha(out/"observation.json")==observation_sha and
+         len(answer.stdout)<=16384,"late or changed selection")
+    result=json.loads(answer.stdout)
+    need(set(result)=={"decision","admittedMenu","nomination"} and
+         result["decision"]=="INSPECTED_CLOSE" and result["admittedMenu"]==[],"unexpected intervention")
+    record("healthy-nomination.json",dict(pins=checked,selectorSha256=pins[str(selector)],
+           endedNs=str(after),eligible=eligible,result=result))
+    chosen=result["nomination"]
+    need(chosen and chosen["report"]==report_hash and chosen["ready"]==challenge and
+         chosen["observation"]==observation_sha and
+         dict(id=chosen["choice"],member=chosen["cut"]) in eligible,"missing bound nomination")
+    return report_hash
+
+
+
 def live_check(line,started):
     join=re.fullmatch(rb"CC_HEALTHY_LIVE_READY_V1 ([a-f0-9]{64})",line)
     need(join and time.monotonic()<started+160,"live checkpoint unavailable")
@@ -314,7 +402,8 @@ def live_check(line,started):
          result["structure"]["scope"]=="known-only" and result["trial"]==trial and
          result["commit"]==head and result["membersSha256"]["observation.json"]==digest,
          "unverified live selection")
-    need(time.monotonic_ns()<int(live["untilNs"]) and
+    selection_hash=nominate_live(report,challenge,digest,int(live["untilNs"]))
+    need(sha(report)==selection_hash and time.monotonic_ns()<int(live["untilNs"]) and
          output("systemctl","is-active",unit+".service")=="active","live checkpoint expired")
     return ("CC_HEALTHY_LIVE_DECISION_V1 "+challenge+" INSPECTED_CLOSE "+sha(report)+"\n").encode("ascii")
 
@@ -516,6 +605,55 @@ os.close(parent)
     verify_chrome()
     success("dependencies",480,["/bin/bash","-ec",'mkdir -p "$HOME/bin"; corepack enable --install-directory "$HOME/bin"; export PATH="$HOME/bin:$PATH"; pnpm install --frozen-lockfile'],isolated=False)
     browser_check("load",repo,[node,"--import","./scripts/tsx.mjs",str(qa/"healthy-browser.mjs")])
+    # Synthetic attribution checks only. No access to chat state, evidence,
+    # network, or controller. Never substitute these results for an actual write.
+    verify()
+    success("reservation-checks",120,[node,"--input-type=module","-e",r"""
+import assert from 'node:assert/strict';
+import {readFileSync,writeFileSync,mkdtempSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import {relative,join} from 'node:path';
+const root=mkdtempSync('/tmp/cc-reservation-');
+const files=join(root,'cases.json'), report=join(root,'report.json');
+const wanted=['scripts/qa/chaos-claw/storage-io.test.ts','scripts/qa/chaos-claw/storage-outcome.test.ts',
+              'scripts/qa/chaos-claw/healthy-storage-nomination.test.ts'];
+const expected=[29,87,11];
+writeFileSync(files,JSON.stringify(wanted),{flag:'wx',mode:0o400});
+const result=spawnSync(process.execPath,['scripts/run-vitest.mjs','run','--config','test/vitest/vitest.tooling-isolated.config.ts',...wanted,
+    '--configLoader=runner','--maxWorkers=1','--no-file-parallelism','--reporter=json','--outputFile.json='+report],
+    {stdio:'ignore',env:{...process.env,OPENCLAW_VITEST_INCLUDE_FILE:files}});
+assert.equal(result.status,0);
+const doc=JSON.parse(readFileSync(report,'utf8'));
+assert.equal(doc.success,true);
+assert.equal(doc.numTotalTests,127);
+assert.equal(doc.numPassedTests,127);
+assert.deepEqual(doc.testResults.map(x=>relative(process.cwd(),x.name)).sort(),[...wanted].sort());
+for(const row of doc.testResults){
+  const idx=wanted.indexOf(relative(process.cwd(),row.name));
+  assert.equal(row.status,'passed');
+  assert.equal(row.assertionResults.length,expected[idx]);
+  for(const test of row.assertionResults)assert.equal(test.status,'passed');
+  const mustRun=['requires a real data grant in the failing buffered-write iteration',
+      'does not infer usable data capacity from a metadata error or a nonempty sample'];
+  if(idx===2){
+    const selectionTitles=[
+      "nominates from this live checkpoint without authority or a release",
+      "changes the nomination when valid support evidence changes with the same eligible choices",
+      "closes on a missing member or a substituted READY, observation, or report pin",
+      "rejects a different trial or expired healthy checkpoint",
+      "rejects missing or inconsistent storage witnesses even when the member bytes are repinned",
+      "produces one effect-free handoff for a distinct pending F on the same target",
+      "rejects a replayed C request and reuse of a spent release",
+      "rejects a substituted writer, generation, inode, FSID or process birth",
+      "rejects a different clock, a released acceptance, or a missing pre-ACK observation",
+      "refuses a missing or competing eligible singleton rather than choosing by array position",
+      "refuses a repinned report whose writer source or generation differs from its sealed rows"
+];
+    assert.deepEqual(row.assertionResults.map(t=>t.title).sort(),selectionTitles.sort());
+  }else assert.equal(row.assertionResults.filter(t=>t.title===mustRun[idx]).length,1);
+}
+"""])
+    verify()
     success("build",600,["/bin/bash","-ec",'export PATH="$HOME/bin:$PATH"; pnpm build qaRuntime; pnpm run ui:build'],isolated=False)
     verify()
     verify_chrome()

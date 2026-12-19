@@ -16,9 +16,16 @@ import {
 } from "../../../extensions/qa-lab/src/providers/mock-openai/mock-openai-input.ts";
 import { MockResponseStream } from "../../../extensions/qa-lab/src/providers/mock-openai/mock-openai-stream.ts";
 import { createQaChannelTransport } from "../../../extensions/qa-lab/src/qa-channel-transport.ts";
+import { buildControlUiSessionEntryUrl } from "../../../src/gateway/control-ui-session-entry-path.ts";
 import { startOpenAiResponsesModelServer } from "../../../test/helpers/openai-responses-model-fixture.ts";
 import { waitForControlUiGatewayReady } from "../../../ui/src/test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../../../ui/src/test-helpers/control-ui-e2e-session-urls.ts";
+import {
+  nominateStorage,
+  type EligibleChoice,
+  type LiveCheckpoint,
+  type Nomination,
+} from "./healthy-storage-nomination.ts";
 import {
   rankForward,
   type DecisionInput,
@@ -28,6 +35,13 @@ import {
 import { sendFields } from "./mounted-chat.ts";
 import { captureMountedInputs } from "./mounted-storage-inputs.ts";
 import { captureOriginalPost, type PostScope } from "./original-post-transport.ts";
+import {
+  AdmissionGap,
+  selectReleasedStorage,
+  type ProspectiveAuthority,
+  type W3Handoff,
+  type ChoiceAudit,
+} from "./prospective-storage-admission.ts";
 import { captureReceiverInputs } from "./receiver-storage-inputs.ts";
 import { controlPath, projectPhases, storageAdmissionBranches } from "./storage-admission.js";
 import type { LiveReaderPlan } from "./storage-fresh-reader.js";
@@ -413,12 +427,14 @@ function bindPhysicalCut(
   return { sources, settlement: state };
 }
 export type StorageDriverController = {
+  readonly prospective?: ProspectiveAuthority;
   identity: (
     scope: Scope,
     cut: "start" | "before-return" | "end",
     signal: AbortSignal,
   ) => Promise<NonNullable<StorageWindow["start"]>>;
   activateAndStop: (
+    handoff: W3Handoff,
     scope: Scope,
     acceptance: Received,
     acceptanceRef: string,
@@ -467,7 +483,7 @@ export type StorageDriverOptions = {
   stateDir: string;
   outputDir: string;
   key: string;
-  plan: PlanBase;
+  plan: PlanBase & { dataDemandBytes: number };
   capture: Capture;
   // Only the direct source launch is supported. Never accept a wrapper, foreign dist or additional preload.
   command?: GW["command"];
@@ -486,6 +502,8 @@ export type StorageDriverOptions = {
   // Independent, retained attestation of the actual listener and its loss coverage.
   phaseCoverage: (cut: Readonly<Coverage>) => (Coverage & { evidence: string }) | undefined;
   controller: StorageDriverController;
+  readLiveCheckpoint?: () => LiveCheckpoint | undefined;
+  eligibleObservations?: readonly EligibleChoice[];
   // Absolute performance.now() deadlines on this fixture process; no renewed timeout on retry/cleanup.
   deadlines: { work: number; fault: number; returnView: number; cleanup: number };
   signal: AbortSignal;
@@ -1064,7 +1082,7 @@ export function bindAnswerTiming(
 }
 
 export async function runStorageDriver(o: StorageDriverOptions) {
-  const { attempt, session } = o.plan,
+  const { attempt, session, dataDemandBytes } = o.plan,
     sel = storageTurnInputs(attempt),
     { markers, digests } = sel;
   const call = sel.callId + "|" + sel.itemId,
@@ -1075,12 +1093,18 @@ export async function runStorageDriver(o: StorageDriverOptions) {
   const backend: BackendFields = {},
     phys: ControllerFields = {};
   const times = o.deadlines;
+  const controller = o.controller;
+  let nomination: Nomination | null = null;
+  let submitted: W3Handoff | undefined;
+  let choiceAudit: ChoiceAudit | undefined;
   if (
     !(
       times.fault < times.returnView &&
       times.returnView < times.work &&
       times.work < times.cleanup
     ) ||
+    !Number.isSafeInteger(dataDemandBytes) ||
+    dataDemandBytes <= 0 ||
     !Number.isSafeInteger(o.maxModelRequestBytes) ||
     o.maxModelRequestBytes <= 0 ||
     o.page.url() !== "about:blank" ||
@@ -1154,11 +1178,13 @@ export async function runStorageDriver(o: StorageDriverOptions) {
   > = {};
   const domAnswer = new Map<string, { document: string; entry: string; turn: "C" | "R" }>();
   const acceptStamps = new Map<string, Stamp>();
+  const acceptNative = new Map<string, Readonly<{ clock: string; hi: number }>>();
   const cap: Capture = {
     ...o.capture,
     retain(record) {
       const ref = o.capture.retain(record);
-      if (ref && record.kind === "receiver-creation")
+      if (ref && record.kind === "receiver-creation") {
+        acceptNative.set(ref, Object.freeze({ clock: record.native.clock, hi: record.native.hi }));
         acceptStamps.set(ref, {
           attempt,
           ref,
@@ -1166,6 +1192,7 @@ export async function runStorageDriver(o: StorageDriverOptions) {
           ...record.mapped,
           follows: record.follows,
         });
+      }
       if (ref && record.kind === "pane-sample") {
         type View = Awaited<
           ReturnType<Awaited<ReturnType<typeof import("./mounted-chat.ts").bindChatPane>>["sample"]>
@@ -1300,6 +1327,7 @@ export async function runStorageDriver(o: StorageDriverOptions) {
     return turns.every((t) => expected[t]) && new Set(wire.map((w) => w.key)).size === 3
       ? {
           ...o.plan,
+          dataDemandBytes,
           turns: expected as StoragePlan["turns"],
           account: "default",
           room: sel.room,
@@ -1617,8 +1645,33 @@ export async function runStorageDriver(o: StorageDriverOptions) {
     );
     ui = captureMountedInputs(o.page, gateway.wsUrl, o.key, session, markers, cap, o.wireLag);
     await authenticateControlUi(o.page, gateway);
-    await o.page.goto(controlUiSessionUrl(url, o.key), { timeout: remaining(times.work) });
+    // A direct chat GET is the public document, not the authenticated Control UI.
+    const chatUrl = new URL(controlUiSessionUrl(url, o.key));
+    const entryUrl = new URL(buildControlUiSessionEntryUrl(chatUrl.pathname, ""), chatUrl);
+    if (entryUrl.origin !== url) throw new DriverIssue("Wrong private chat origin");
+    const response = await o.page.goto(entryUrl.href, {
+      waitUntil: "domcontentloaded",
+      timeout: Math.min(remaining(times.work), 30_000),
+    });
+    if (
+      !response ||
+      new URL(response.url()).origin !== url ||
+      response.status() !== 200 ||
+      (await o.page.locator("openclaw-app").count()) !== 1
+    )
+      throw new DriverIssue("Unverified private chat document");
     await waitForControlUiGatewayReady(o.page, remaining(times.work));
+    const mountedSession = await o.page.waitForFunction(
+      (expected) => {
+        const ui = window.openclawControlUi?.snapshot();
+        return (
+          ui?.gatewayPhase === "connected" && ui.routeReady === true && ui.sessionKey === expected
+        );
+      },
+      o.key,
+      { timeout: remaining(times.work) },
+    );
+    await mountedSession.dispose();
     const document = await ui.mount();
     scope = { ...o.plan, key: o.key, document, pid, call, room: sel.room, nonce: sel.nonce };
     const s = scope;
@@ -1820,6 +1873,72 @@ export async function runStorageDriver(o: StorageDriverOptions) {
         !writerReady.placementRef
       )
         throw new DriverIssue("Decoded control append does not bind to mounted control entry");
+      const pre = phys.start;
+      if (
+        !pre ||
+        !samePeer(pre, pre, s) ||
+        writerReady.attempt !== attempt ||
+        writerReady.session !== session ||
+        writerReady.mainFile !== armed.mainFile ||
+        !writerReady.source ||
+        !writerReady.generation ||
+        !armed.fileInventoryRef ||
+        unique("F") ||
+        hold.observation().acceptance ||
+        hold.observation().decision
+      )
+        throw new DriverIssue("missing fresh pre-selection target or receiver already occupied");
+      const checkpoint = o.readLiveCheckpoint?.();
+      if (!checkpoint || checkpoint.pins.trial !== attempt)
+        throw new DriverIssue("missing current live checkpoint");
+      const proposed = nominateStorage(checkpoint, o.eligibleObservations ?? []).nomination;
+      if (
+        !proposed ||
+        proposed.control.attempt !== attempt ||
+        proposed.control.session !== session ||
+        proposed.control.key !== s.key ||
+        proposed.control.rpc !== cWire.rpc ||
+        proposed.control.epoch !== cWire.epoch ||
+        proposed.control.run !== cWire.run ||
+        proposed.control.event !== cKey ||
+        proposed.control.command !== writerReady.commandId ||
+        proposed.control.pid !== s.pid ||
+        proposed.control.source !== writerReady.source ||
+        proposed.control.generation !== writerReady.generation ||
+        proposed.control.mainFile !== armed.mainFile ||
+        proposed.control.fsid !== pre.fsid
+      )
+        throw new DriverIssue("no bound nomination for this C cut");
+      nomination = proposed;
+      const authority = controller.prospective;
+      if (!authority) throw new DriverIssue("inspected close; no independent release owner");
+      const spendFor = selectReleasedStorage(
+        authority,
+        nomination,
+        {
+          attempt,
+          session,
+          key: s.key,
+          store: s.store,
+          volume: pre.volume,
+          fsid: pre.fsid,
+          pid: s.pid,
+          processBirth: proposed.control.birth,
+          bootProcess: pre.bootProcess,
+          mount: pre.mount,
+          mainFile: armed.mainFile,
+          writer: writerReady.source,
+          generation: writerReady.generation,
+          inventory: armed.fileInventoryRef,
+          call: s.call,
+          nonce: s.nonce,
+        },
+        cap.nodeClock,
+        performance.now(),
+        (entry) => {
+          choiceAudit = entry;
+        },
+      );
       liveClick("F");
       stage = "fault-admission";
       if ((await box.inputValue()) !== "") throw new DriverIssue("Unsent input before F");
@@ -1853,8 +1972,7 @@ export async function runStorageDriver(o: StorageDriverOptions) {
         emission.refs.length !== 1
       )
         throw new DriverIssue("Missing or ambiguous actual model response emission");
-      stage = "activation";
-      activationAttempted = true;
+      stage = "prospective-handoff";
       // Receiver observes its default 10s hold on this same fixture clock. Never extend it or use it as the POST deadline.
       const activationLimit = signalUntil(
         Math.min(times.fault, acceptance.observedAtMs + 10_000),
@@ -1864,11 +1982,65 @@ export async function runStorageDriver(o: StorageDriverOptions) {
       let activated: Awaited<ReturnType<StorageDriverController["activateAndStop"]>>;
       try {
         activationLimit.throwIfAborted();
-        activated = await o.controller.activateAndStop(
+        const request = unique("F"),
+          creation = acceptStamps.get(held.acceptanceRef),
+          native = acceptNative.get(held.acceptanceRef);
+        if (
+          !request ||
+          request.turn !== "F" ||
+          acceptance.accountId !== "default" ||
+          !creation ||
+          creation.attempt !== attempt ||
+          creation.origin !== "receiver" ||
+          !native ||
+          native.clock !== cap.nodeClock ||
+          native.hi !== acceptance.observedAtMs ||
+          hold.observation().acceptance !== acceptance ||
+          hold.observation().decision ||
+          controller !== o.controller ||
+          authority !== controller.prospective
+        )
+          throw new DriverIssue("missing original request/receiver or changed admission owner");
+        const handoff = spendFor(
+          {
+            receiverRef: held.acceptanceRef,
+            receiverEpoch: acceptance.epoch,
+            cursor: acceptance.cursor,
+            message: acceptance.messageId,
+            account: acceptance.accountId,
+            room: acceptance.destination,
+            rpc: request.rpc,
+            requestKey: request.key,
+            requestRef: request.ref,
+            wireEpoch: request.epoch,
+          },
+          {
+            clock: native.clock,
+            attempt,
+            ref: held.acceptanceRef,
+            nativeHi: native.hi,
+            observedAt: acceptance.observedAtMs,
+            state: "original-pending",
+          },
+          performance.now(),
+        );
+        activationLimit.throwIfAborted();
+        if (
+          performance.now() >= handoff.claim.notAfter ||
+          hold.observation().acceptance !== acceptance ||
+          hold.observation().decision ||
+          unique("F") !== request
+        )
+          throw new DriverIssue("spent choice expired or receiver no longer pending");
+        stage = "activation";
+        activationAttempted = true;
+        submitted = handoff;
+        activated = await controller.activateAndStop(
+          handoff,
           s,
           acceptance,
           held.acceptanceRef,
-          { ...unique("F")! },
+          Object.freeze({ ...request }),
           activationLimit,
         );
       } finally {
@@ -2083,7 +2255,9 @@ export async function runStorageDriver(o: StorageDriverOptions) {
     missing.add(
       stage +
         ": " +
-        (cause instanceof DriverIssue ? cause.message : "fixture/owner observation incomplete"),
+        (cause instanceof DriverIssue || cause instanceof AdmissionGap
+          ? cause.message
+          : "fixture/owner observation incomplete"),
     );
   } finally {
     faultSignal.removeEventListener("abort", onFaultCutoff);
@@ -2296,6 +2470,9 @@ export async function runStorageDriver(o: StorageDriverOptions) {
     ),
   ];
   return {
+    prospective: submitted
+      ? { decision: "HANDED_OFF", admittedMenu: [submitted.claim.step.id], handoff: submitted }
+      : { decision: "INSPECTED_CLOSE", admittedMenu: [], nomination, choiceAudit },
     captureState:
       stage === "observed" && !cleanupFailed && !unresolved.length
         ? ("acquired" as const)

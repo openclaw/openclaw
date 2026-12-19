@@ -346,6 +346,47 @@ describe("SR-01 independent I/O projection", () => {
     });
     expect(result).not.toHaveProperty("fields.rollback");
   });
+  it("requires a real data grant in the failing buffered-write iteration", () => {
+    const x = example();
+    const check = {
+      ...x.reservation,
+      ref: "data-check",
+      lo: 9.5,
+      hi: 9.5,
+      openRef: x.op.openRef,
+      enterRef: x.op.enter.ref,
+      iterationRef: "batch-1",
+      functionName: "btrfs_check_data_free_space",
+      alignedBytes: 4096,
+      rc: 0,
+    };
+    const project = (...dataChecks: (typeof check)[]) => {
+      x.capture.trace.operations = [
+        {
+          ...x.op,
+          cause: { ...x.op.cause, bufferedIterationRef: "batch-1" },
+          dataChecks,
+        },
+      ];
+      const p = projectStorageIo(x.plan, x.w, x.capture);
+      if ("omitted" in p) throw new Error(p.omitted);
+      return p.fields.allocation.dataGrant;
+    };
+    expect(project(check)).toMatchObject({
+      ref: "data-check",
+      allocationRef: "allocator:10",
+      io: "controller:11",
+      bytes: 4096,
+    });
+    expect(project()).toBeUndefined();
+    expect(project(check, check)).toBeUndefined();
+    expect(project({ ...check, rc: -28 })).toBeUndefined();
+    expect(project({ ...check, iterationRef: "earlier-batch" })).toBeUndefined();
+    expect(project({ ...check, enterRef: "other-syscall" })).toBeUndefined();
+    expect(project({ ...check, task: { ...check.task, taskBirth: "other" } })).toBeUndefined();
+    expect(project({ ...check, hi: x.reservation.lo })).toBeUndefined();
+  });
+
   it.each(adverse)("%s remains unqualified", (_title, mutate, reason) => {
     const x = example();
     mutate(x);

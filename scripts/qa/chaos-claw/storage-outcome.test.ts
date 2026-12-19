@@ -840,6 +840,31 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     expect(q.findings).toContainEqual(expect.objectContaining({ check, flag }));
     expect(q.disposition).not.toBe("supported-window");
   });
+  it("does not infer usable data capacity from a metadata error or a nonempty sample", () => {
+    const w = example();
+    const selected = { ...plan, dataDemandBytes: 4096 };
+    expect(reviewStorageWindow(selected, w)).toMatchObject({
+      dataReservation: "unknown",
+      qaStatus: "blocked",
+      recovery: true,
+      faultCommit: "original-write-rolled-back",
+    });
+    const allocation = w.allocation!;
+    allocation.dataGrant = sample("allocator", 19.9, {
+      allocationRef: allocation.ref,
+      io: allocation.io,
+      iterationRef: "batch-1",
+      bytes: 4096,
+    });
+    expect(reviewStorageWindow(selected, w)).toMatchObject({
+      dataReservation: "data-reserved",
+      qaStatus: "pass",
+    });
+    expect(reviewStorageWindow({ ...selected, dataDemandBytes: 8192 }, w).qaStatus).toBe("blocked");
+    allocation.dataGrant.allocationRef = "other";
+    expect(reviewStorageWindow(selected, w).qaStatus).toBe("blocked");
+  });
+
   it("can recover on R without resolving F", () => {
     const w = example();
     delete w.rollback;

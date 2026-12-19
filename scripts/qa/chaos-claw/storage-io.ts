@@ -58,6 +58,7 @@ type FileOp = {
   cause?: {
     ref: string;
     reservationRef: string;
+    bufferedIterationRef?: string;
     exitRef: string;
     nativeLeaveRef: string;
     // Callee return propagated without a successful recovery/retry in between.
@@ -65,6 +66,16 @@ type FileOp = {
     route: "synchronous-task" | "deferred-request";
   };
   reservations: readonly (Reservation & { task: Task })[];
+  dataChecks?: readonly (Stamp & {
+    task: Task;
+    fsid: string;
+    openRef: string;
+    enterRef: string;
+    iterationRef: string;
+    functionName: string;
+    alignedBytes: number;
+    rc: number;
+  })[];
 };
 export type StorageIoCapture = {
   // External control run and target file catalog, not the QA writer's openedRole.
@@ -377,6 +388,28 @@ export function projectStorageIo(
   sources.push(op.cause.ref);
   if (new Set(sources).size !== sources.length) return { omitted: "reused-source" };
   const io = op.exit.ref;
+  const check = op.dataChecks?.[0];
+  const iterationRef = op.cause.bufferedIterationRef;
+  const dataGrant =
+    check &&
+    op.dataChecks?.length === 1 &&
+    valid(check, "allocator") &&
+    check.functionName === "btrfs_check_data_free_space" &&
+    check.rc === 0 &&
+    Number.isSafeInteger(check.alignedBytes) &&
+    check.alignedBytes > 0 &&
+    sameTask(check.task, op.task) &&
+    check.fsid === op.fsid &&
+    check.openRef === op.openRef &&
+    check.enterRef === op.enter.ref &&
+    iterationRef &&
+    check.iterationRef === iterationRef &&
+    before(op.enter, check) &&
+    before(check, q) &&
+    new Set([...sources, check.ref, iterationRef]).size === sources.length + 2
+      ? { ...stamp(check), iterationRef, allocationRef: q.ref, io, bytes: check.alignedBytes }
+      : undefined;
+  if (dataGrant) sources.push(dataGrant.ref, dataGrant.iterationRef);
   return {
     sources,
     fields: {
@@ -402,6 +435,7 @@ export function projectStorageIo(
         tracepoint: q.tracepoint,
         type: q.type,
         val: q.val,
+        ...(dataGrant ? { dataGrant } : {}),
       },
       error: {
         ...stamp(f),

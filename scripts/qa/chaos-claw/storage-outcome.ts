@@ -29,6 +29,7 @@ export type StoragePlan = {
   kernelBuild: string;
   traceFormatHash: string;
   abi: "v6.12-space-info-flags";
+  dataDemandBytes?: number;
   call: string;
   account: string;
   room: string;
@@ -155,6 +156,12 @@ export type StorageWindow = {
     tracepoint: string;
     type: string;
     val: number;
+    dataGrant?: Seen<{
+      iterationRef: string;
+      allocationRef: string;
+      io: string;
+      bytes: number;
+    }>;
   }>;
   error?: Seen<Write & { code: string }>;
   // Off-volume controller join. Neither the guest nor the tracepoint supplies an intrinsic I/O UUID.
@@ -1159,7 +1166,32 @@ export function reviewStorageWindow(plan: StoragePlan, w: StorageWindow) {
     before(final, a) &&
     before(a, w.close);
   gate("attempt-coverage", captured, a);
-  const qualified = scope && healthy && physical && window;
+  const demand = plan.dataDemandBytes;
+  const grant = allocation?.dataGrant;
+  const dataReservation =
+    demand === undefined
+      ? "not-requested"
+      : gate(
+            "same-write-data-reservation",
+            physical &&
+              window &&
+              Number.isSafeInteger(demand) &&
+              demand > 0 &&
+              valid(grant, "allocator") &&
+              grant.bytes === demand &&
+              grant.allocationRef === allocation?.ref &&
+              grant.io === ioLink?.ref &&
+              ioLink?.route === "synchronous-task" &&
+              !!grant.iterationRef &&
+              new Set([grant.ref, grant.iterationRef, allocation?.ref, ioLink.ref]).size === 4 &&
+              ordered(decoded, grant, allocation),
+            grant,
+            allocation,
+            ioLink,
+          )
+        ? "data-reserved"
+        : "unknown";
+  const qualified = scope && healthy && physical && window && dataReservation !== "unknown";
   const disposition = !qualified
     ? "inconclusive"
     : findings.some((x) => x.flag === "violation")
@@ -1189,6 +1221,7 @@ export function reviewStorageWindow(plan: StoragePlan, w: StorageWindow) {
         !w.end.writable));
   return {
     disposition,
+    dataReservation,
     qaStatus,
     findings,
     outsideSelectedCase: outside,
