@@ -10,7 +10,10 @@ import {
 
 vi.mock("openclaw/plugin-sdk/web-media", () => ({ loadWebMedia: vi.fn() }));
 
-function attemptReply(sendMedia: WhatsAppReplyTransportContext["sendMedia"], retryable = true) {
+function attemptReply(
+  sendMedia: WhatsAppReplyTransportContext["sendMedia"],
+  retryable: boolean | "when_connected" = true,
+) {
   const offline = new PlatformMessageNotDispatchedError("No active socket", {
     cause: new Error(),
     retryable,
@@ -37,10 +40,13 @@ function loadImage() {
 }
 
 it.each([
+  { media: "when_connected", fallback: "when_connected", retryable: "when_connected" },
+  { media: "when_connected", fallback: true, retryable: true },
+  { media: true, fallback: "when_connected", retryable: true },
   { media: true, fallback: true, retryable: true },
   { media: false, fallback: true, retryable: false },
   { media: true, fallback: false, retryable: false },
-])(
+] as const)(
   "keeps the reply undispatched with retry flags media=$media and fallback=$fallback",
   async ({ media, fallback, retryable }) => {
     loadImage();
@@ -52,7 +58,12 @@ it.each([
     const { delivery, reply } = attemptReply(sendMedia, fallback);
 
     await expect(delivery).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
-    await expect(delivery).rejects.toMatchObject({ retryable });
+    await expect(delivery).rejects.toMatchObject({ retryable: retryable !== false });
+    if (retryable === "when_connected") {
+      await expect(delivery).rejects.toHaveProperty("retryWhenConnected", true);
+    } else {
+      await expect(delivery).rejects.not.toHaveProperty("retryWhenConnected");
+    }
     expect(sendMedia).toHaveBeenCalledOnce();
     expect(reply).toHaveBeenCalledOnce();
   },

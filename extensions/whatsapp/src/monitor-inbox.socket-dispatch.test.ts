@@ -14,9 +14,9 @@ it("reports a disconnect before the readiness check as an unsent message", async
   const { listener, sock } = await startInboxMonitor(async () => {}, { socketRef });
   try {
     sock.ev.emit("connection.update", { connection: "close" });
-    await expect(listener.assertSendReady("+1555")).rejects.toBeInstanceOf(
-      PlatformMessageNotDispatchedError,
-    );
+    const readiness = listener.assertSendReady("+1555");
+    await expect(readiness).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+    await expect(readiness).rejects.toMatchObject({ retryWhenConnected: true });
     expect(sock.sendMessage).not.toHaveBeenCalled();
   } finally {
     await listener.close();
@@ -33,9 +33,9 @@ it("reports an unsent message when reconnect retries expire before the first sen
   try {
     await listener.assertSendReady("+1555");
     sock.ev.emit("connection.update", { connection: "close" });
-    await expect(listener.sendMessage("+1555", "hello")).rejects.toBeInstanceOf(
-      PlatformMessageNotDispatchedError,
-    );
+    const send = listener.sendMessage("+1555", "hello");
+    await expect(send).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+    await expect(send).rejects.toMatchObject({ retryWhenConnected: true });
     expect(sock.sendMessage).not.toHaveBeenCalled();
   } finally {
     await listener.close();
@@ -65,6 +65,7 @@ it.each([false, true])(
         await expect(send).rejects.not.toBeInstanceOf(PlatformMessageNotDispatchedError);
       } else {
         await expect(send).rejects.toBeInstanceOf(PlatformMessageNotDispatchedError);
+        await expect(send).rejects.toMatchObject({ retryWhenConnected: true });
       }
       expect(socketRef.current).toBeNull();
       expect(sock.sendMessage).toHaveBeenCalledTimes(earlierCall ? 1 : 0);

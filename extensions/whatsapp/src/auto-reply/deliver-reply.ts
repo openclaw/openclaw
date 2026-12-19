@@ -228,7 +228,10 @@ async function deliverWebReplyInActivityScope(params: WhatsAppReplyDeliveryParam
         ) {
           throw new PlatformMessageNotDispatchedError(failure.message, {
             cause: failure,
-            retryable: error.retryable && fallbackError.retryable,
+            retryable:
+              error.retryWhenConnected && fallbackError.retryWhenConnected
+                ? "when_connected"
+                : error.retryable && fallbackError.retryable,
           });
         }
         throw failure;

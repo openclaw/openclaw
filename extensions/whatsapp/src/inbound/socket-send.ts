@@ -34,7 +34,10 @@ export type SocketSendOptions = {
 
 function disconnectedBeforeSend() {
   const cause = new Error(RECONNECT_IN_PROGRESS_ERROR);
-  return new PlatformMessageNotDispatchedError(cause.message, { cause });
+  return new PlatformMessageNotDispatchedError(cause.message, {
+    cause,
+    retryable: "when_connected",
+  });
 }
 
 function isDirectUserJid(jid: string): boolean {
