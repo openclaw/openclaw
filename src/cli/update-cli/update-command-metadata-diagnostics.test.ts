@@ -427,15 +427,21 @@ it("previews local and dev-channel SHA downgrades against the serving release", 
       downgradeRisk: true,
     });
   }
-  vi.mocked(installationIdentity.readGitPinInstallation).mockRejectedValueOnce(
-    new installationIdentity.UnverifiedForegroundUpdateOwnerError(123),
-  );
+  const opaqueOwner = new installationIdentity.UnverifiedForegroundUpdateOwnerError(123);
+  vi.mocked(installationIdentity.readGitPinInstallation).mockRejectedValueOnce(opaqueOwner);
   await updateCommand({ dryRun: true, json: true, restart: true, channel: "dev", sha });
   expect(vi.mocked(defaultRuntime.writeJson).mock.lastCall?.[0]).toMatchObject({
     currentVersion: null,
     targetVersion: "2026.9.3",
     downgradeRisk: null,
   });
+  await git(fixture.root, "tag", "v2026.9.3", sha);
+  for (const restart of [false, true]) {
+    vi.mocked(installationIdentity.readGitPinInstallation).mockRejectedValueOnce(opaqueOwner);
+    await expect(
+      updateCommand({ dryRun: true, json: true, restart, channel: "dev", tag: "2026.9.3" }),
+    ).rejects.toBe(opaqueOwner);
+  }
   const tree = await git(fixture.root, "rev-parse", `${sha}^{tree}`);
   await git(fixture.root, ...gitIdentity, "tag", "-a", "older", "-m", "release", sha);
   const tag = await git(fixture.root, "rev-parse", "refs/tags/older");

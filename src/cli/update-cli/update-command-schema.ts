@@ -281,6 +281,8 @@ export async function previewUpdateCommand(params: {
     const serving = preflight.gitPin
       ? await readGitPinInstallation(target.root, opts.run?.env).catch((error: unknown) => {
           if (
+            prepared.shouldRestart &&
+            opts.sha &&
             target.requestedChannel === "dev" &&
             error instanceof UnverifiedForegroundUpdateOwnerError
           ) {
