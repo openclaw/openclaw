@@ -104,8 +104,32 @@ import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.j
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
 
-function createCronUpdateHandler(reauthorizeOpenClawId: boolean): GatewayRequestHandler {
-  return async (request) => {
+export const cronHandlers: GatewayRequestHandlers = {
+  wake: cronWakeHandler,
+  "cron.list": cronListHandler,
+  "cron.listSuspended": cronListSuspendedHandler,
+  "cron.reauthorize": cronReauthorizeHandler,
+  "cron.status": async ({ params, respond, context }) => {
+    if (!assertValidParams(params, validateCronStatusParams, "cron.status", respond)) {
+      return;
+    }
+    respond(true, await context.cron.status(), undefined);
+  },
+  "cron.get": scopedCronJobHandler(
+    "cron.get",
+    validateCronGetParams,
+    ({ respond }, { job }) => respond(true, cronJobReadView(job), undefined),
+    {
+      allowCurrentJob: true,
+      checkVisibility: true,
+      preserveCronGetWireMessage: true,
+    },
+  ),
+  "cron.acknowledgeFailure": cronAcknowledgeFailureHandler,
+  ...cronScratchHandlers,
+  "cron.add": cronAddHandler,
+  "cron.bind": cronBindHandler,
+  "cron.update": async (request) => {
     const { params, respond, context, client, signal, hasCurrentClientAuthority } = request;
     const { assertCurrent: sessionMutationCommitGuard } =
       readGatewayRequestMutationAuthority(request);
@@ -168,15 +192,11 @@ function createCronUpdateHandler(reauthorizeOpenClawId: boolean): GatewayRequest
       respondCronJobNotFound(respond, jobId);
       return;
     }
-    if (
-      reauthorizeOpenClawId !== Boolean(currentJob.openClawIdSuspension) ||
-      (reauthorizeOpenClawId &&
-        (!candidate.expectedConfigRevision || !singleField || patch.enabled !== true))
-    ) {
+    if (currentJob.openClawIdSuspension) {
       respondInvalidCronParams(
         respond,
         "cron.update",
-        "Reauthorize the suspended automation with its current revision after the OpenClaw ID reset.",
+        "Reauthorize the suspended automation from the OpenClaw ID reset review.",
       );
       return;
     }
@@ -458,7 +478,7 @@ function createCronUpdateHandler(reauthorizeOpenClawId: boolean): GatewayRequest
           !nextJob.enabled &&
           !accountOnly &&
           !(patch.payload && "model" in patch.payload);
-        keepExecutionSource = !reauthorizeOpenClawId && (!changesExecution || savesPendingTransfer);
+        keepExecutionSource = !changesExecution || savesPendingTransfer;
         needsOwnerConsent = transferredCreator && changesExecution;
         if (needsOwnerConsent) {
           definitionPatch.enabled = false;
@@ -528,7 +548,6 @@ function createCronUpdateHandler(reauthorizeOpenClawId: boolean): GatewayRequest
       const captureSource =
         ownerSaving ||
         ownerDeviceAction === "replace" ||
-        reauthorizeOpenClawId ||
         requiresStreamExec ||
         takingOwnership ||
         (currentJob.requiresOperatorSource
@@ -562,15 +581,11 @@ function createCronUpdateHandler(reauthorizeOpenClawId: boolean): GatewayRequest
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
             retainExecutionSource: keepExecutionSource ? true : undefined,
             scriptExecutionUnchanged:
-              currentJob.operatorSource &&
-              !reauthorizeOpenClawId &&
-              !takingOwnership &&
-              !scriptExecutionChanged()
+              currentJob.operatorSource && !takingOwnership && !scriptExecutionChanged()
                 ? true
                 : undefined,
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
             captureIndependentOperatorSource:
-              reauthorizeOpenClawId ||
               takingOwnership ||
               (personalEdit &&
                 !currentJob.owner?.sessionKey &&
@@ -653,7 +668,6 @@ function createCronUpdateHandler(reauthorizeOpenClawId: boolean): GatewayRequest
             directGatewayCapture: operatorCapture?.directGatewayCapture,
           }
         : {}),
-      ...(reauthorizeOpenClawId ? { reauthorizeOpenClawId: true } : {}),
       ...toolOptions,
       ...(accountOnly ? { inferenceBinding: null } : {}),
       commitGuard,
@@ -751,15 +765,6 @@ function createCronUpdateHandler(reauthorizeOpenClawId: boolean): GatewayRequest
               }
               const execPolicy = lockedRequiresStreamExec ? streamExecPolicy : undefined;
               const nextJob = await validateUpdate(lockedJob);
-              if (reauthorizeOpenClawId && updateOptions.streamSandbox) {
-                updateOptions.operatorSourceExecutionRevision =
-                  resolveCronOperatorExecutionRevision({
-                    ...nextJob,
-                    streamSandbox: updateOptions.streamSandbox,
-                    sourceConversation:
-                      updateOptions.sourceConversation ?? nextJob.sourceConversation,
-                  });
-              }
               deliveryPreview = await resolveCronDeliveryFailurePreview({
                 cfg,
                 defaultAgentId: context.cron.getDefaultAgentId(),
@@ -815,35 +820,7 @@ function createCronUpdateHandler(reauthorizeOpenClawId: boolean): GatewayRequest
       },
       undefined,
     );
-  };
-}
-
-export const cronHandlers: GatewayRequestHandlers = {
-  wake: cronWakeHandler,
-  "cron.list": cronListHandler,
-  "cron.listSuspended": cronListSuspendedHandler,
-  "cron.reauthorize": cronReauthorizeHandler,
-  "cron.status": async ({ params, respond, context }) => {
-    if (!assertValidParams(params, validateCronStatusParams, "cron.status", respond)) {
-      return;
-    }
-    respond(true, await context.cron.status(), undefined);
   },
-  "cron.get": scopedCronJobHandler(
-    "cron.get",
-    validateCronGetParams,
-    ({ respond }, { job }) => respond(true, cronJobReadView(job), undefined),
-    {
-      allowCurrentJob: true,
-      checkVisibility: true,
-      preserveCronGetWireMessage: true,
-    },
-  ),
-  "cron.acknowledgeFailure": cronAcknowledgeFailureHandler,
-  ...cronScratchHandlers,
-  "cron.add": cronAddHandler,
-  "cron.bind": cronBindHandler,
-  "cron.update": createCronUpdateHandler(false),
   "cron.remove": scopedCronJobHandler(
     "cron.remove",
     validateCronRemoveParams,
@@ -911,7 +888,7 @@ export const cronHandlers: GatewayRequestHandlers = {
   "cron.runs": cronRunsHandler,
 };
 
-function wrapCronHandler(method: string, handler: GatewayRequestHandler): GatewayRequestHandler {
+for (const [method, handler] of Object.entries(cronHandlers)) {
   const invoke: GatewayRequestHandler = async (args) => {
     const identity = args.client?.internal?.agentRuntimeIdentity;
     if (!identity) {
@@ -987,14 +964,5 @@ function wrapCronHandler(method: string, handler: GatewayRequestHandler): Gatewa
         : prepareRead(args);
     wrapped.onReadError = respondError;
   }
-  return wrapped;
-}
-
-export const reauthorizeOpenClawIdCronJob = wrapCronHandler(
-  "cron.update",
-  createCronUpdateHandler(true),
-);
-
-for (const [method, handler] of Object.entries(cronHandlers)) {
-  cronHandlers[method] = wrapCronHandler(method, handler);
+  cronHandlers[method] = wrapped;
 }

@@ -4,8 +4,6 @@ import { afterEach, expect, it, vi } from "vitest";
 import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { captureScheduledOperatorSource } from "../../agents/operator-run-recovery-source.js";
-import * as streamContext from "../../agents/sandbox/stream-context.js";
-import { createSandboxTestContext } from "../../agents/sandbox/test-fixtures.js";
 import { ToolSearchRuntime } from "../../agents/tool-search-runtime.js";
 import { resolveToolSearchConfig } from "../../agents/tool-search.js";
 import { jsonResult } from "../../agents/tools/common.js";
@@ -40,7 +38,6 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { retainCronControlSource, restoreCronOperatorSource } from "../cron-operator-source.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
-import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { buildCronExecOperationBinding } from "../operator-approval-standing-grants.js";
 import {
   insertOperatorApproval,
@@ -55,9 +52,7 @@ import {
   recoveryFixture,
 } from "../operator-run-recovery.test-support.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
-import * as callerScope from "../server-methods/cron-caller-scope.js";
-import * as creatorSession from "../server-methods/cron-creator-session.js";
-import { cronHandlers, reauthorizeOpenClawIdCronJob } from "../server-methods/cron.js";
+import { cronHandlers } from "../server-methods/cron.js";
 import {
   createContext,
   createOperatorClient,
@@ -1226,34 +1221,23 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
         /reauthorize/i,
       );
       const expectedConfigRevision = resolveCronJobConfigRevision(suspended);
-      const methodRegistry = createGatewayMethodRegistry([
-        {
-          name: "cron.update",
-          scope: "operator.admin",
-          owner: { kind: "core", area: "cron" },
-          handler: reauthorizeOpenClawIdCronJob,
-        },
-      ]);
-      const enable = (client: typeof original.client, revision?: string, explicit = true) =>
+      const enable = (client: typeof original.client, id: string, revision?: string) =>
         dispatchGatewayRequestInProcess(
           "cron.update",
-          { id: job.id, patch: { enabled: true }, expectedConfigRevision: revision },
-          {
-            client,
-            context,
-            methodRegistry: explicit ? methodRegistry : undefined,
-            hasCurrentClientAuthority: () => true,
-          },
+          { id, patch: { enabled: true }, expectedConfigRevision: revision },
+          { client, context, hasCurrentClientAuthority: () => true },
         );
-      await expect(enable(original.client, expectedConfigRevision)).rejects.toThrow(/reauthorize/i);
+      await expect(enable(original.client, job.id, expectedConfigRevision)).rejects.toThrow(
+        /reauthorize/i,
+      );
       live = { ...owner, authority: { ...lineage, generation: "replacement", grantId: "fresh" } };
       const replacement = await recoveryFixture(stateDir, profile.id, {
         config,
         context,
         openclawIdPrincipal: live,
       });
-      await expect(enable(replacement.client)).rejects.toThrow(/reauthorize/i);
-      await expect(enable(replacement.client, expectedConfigRevision, false)).rejects.toThrow(
+      await expect(enable(replacement.client, job.id)).rejects.toThrow(/reauthorize/i);
+      await expect(enable(replacement.client, job.id, expectedConfigRevision)).rejects.toThrow(
         /reauthorize/i,
       );
       const invoke = <T>(method: string, params: unknown) =>
@@ -1356,59 +1340,13 @@ it("suspends only the reset lineage, revokes grants and requires fresh authority
       });
       expect(resumed).not.toHaveProperty("openClawIdSuspension");
       const suspendedStream = expectDefined(await cron.readJob(sandbox.id), "sandbox stream");
-      const target = expectDefined(suspendedStream.streamSandbox, "saved sandbox");
-      const sandboxContext = createSandboxTestContext({
-        overrides: { sessionKey: target.sessionKey },
+      await expect(
+        enable(replacement.client, sandbox.id, resolveCronJobConfigRevision(suspendedStream)),
+      ).rejects.toThrow(/reauthorize/i);
+      expect(await cron.readJob(sandbox.id)).toMatchObject({
+        enabled: false,
+        openClawIdSuspension: { wasEnabled: true },
       });
-      const renewedTarget = {
-        ...target,
-        operatorSource: { kind: "gateway" as const, snapshot: replacement.snapshot },
-      };
-      vi.spyOn(callerScope, "resolveCronStreamExecPolicy").mockReturnValue({
-        kind: "resolved",
-        sandboxContext,
-        assertCurrent() {},
-      });
-      vi.spyOn(creatorSession, "prepareCronCreatorSession").mockResolvedValue({
-        session: {
-          entry: { sessionId: target.sessionId, updatedAt: 1 },
-          agentId: "main",
-          sessionKey: target.sessionKey,
-        },
-        createdActor: undefined,
-        skillLibrarySelections: undefined,
-        sessionEntryCurrent: undefined,
-        assertCurrent() {},
-      });
-      vi.spyOn(streamContext, "captureCronStreamSandboxTarget").mockReturnValue(renewedTarget);
-      try {
-        await dispatchGatewayRequestInProcess(
-          "cron.update",
-          {
-            id: sandbox.id,
-            patch: { enabled: true },
-            expectedConfigRevision: resolveCronJobConfigRevision(suspendedStream),
-          },
-          {
-            client: replacement.client,
-            context,
-            methodRegistry,
-            hasCurrentClientAuthority: () => true,
-          },
-        );
-      } finally {
-        vi.restoreAllMocks();
-      }
-      const renewed = expectDefined(await cron.readJob(sandbox.id), "renewed sandbox stream");
-      expect(renewed).toMatchObject({
-        enabled: true,
-        streamSandbox: renewedTarget,
-        operatorSource: {
-          executionRevision: resolveCronOperatorExecutionRevision(renewed),
-          source: { snapshot: { openclawIdPrincipal: live } },
-        },
-      });
-      expect(renewed).not.toHaveProperty("openClawIdSuspension");
       activeMember = {
         ...formerMember,
         authority: { ...lineage, generation: "replacement", grantId: "rejoined" },
