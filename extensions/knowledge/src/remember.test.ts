@@ -220,18 +220,19 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
   const read = vi.fn<memoryHistory.MemoryHistorySource["read"]>(async (onPage) => {
     events.push("read");
     for (let start = 0; start < state.lines.length; start += state.pageSize) {
-      const lines = state.lines.slice(start, start + state.pageSize);
+      const pageLines = state.lines.slice(start, start + state.pageSize);
+      const provenance = {
+        originClass: state.provenance,
+        sessionKind: state.sessionKind,
+        ...(state.supersedesKey ? { supersedesKey: state.supersedesKey } : {}),
+        observedAt: 1_800_000_000_000,
+      };
       const result = await onPage({
         startLine: start + 1,
-        lines,
-        lineMap: lines.map((_, i) => start + i + state.sourceLineOffset),
-        messageTimestampsMs: lines.map(() => state.timestamp),
-        lineProvenance: lines.map(() => ({
-          originClass: state.provenance,
-          sessionKind: state.sessionKind,
-          ...(state.supersedesKey ? { supersedesKey: state.supersedesKey } : {}),
-          observedAt: 1_800_000_000_000,
-        })),
+        lines: pageLines,
+        lineMap: pageLines.map((_, i) => start + i + state.sourceLineOffset),
+        messageTimestampsMs: pageLines.map(() => state.timestamp),
+        lineProvenance: pageLines.map(() => provenance),
       });
       if (result === false) {
         return { complete: false };

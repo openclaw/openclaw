@@ -144,8 +144,8 @@ export async function importMemoryHistorySource(params: {
       signal: access.signal,
     },
   });
-  const importSource = async (sourcePath: string, recovering = false) => {
-    const source = await reader.open(sourcePath);
+  const importSource = async (selectedPath: string, recovering = false) => {
+    const source = await reader.open(selectedPath);
     if (!source) {
       if (recovering) {
         throw new Error(

@@ -1,12 +1,3 @@
-export {
-  closeActiveMemorySearchManagerCore as closeActiveMemorySearchManager,
-  closeActiveMemorySearchManagersCore as closeActiveMemorySearchManagers,
-  getActiveMemorySearchManagerCore as getActiveMemorySearchManager,
-  getActiveMemoryProviderCore as getActiveMemoryProvider,
-  isActiveMemoryProviderNative,
-  resolveActiveMemoryBackendConfig,
-} from "../plugins/memory-runtime.js";
-
 import { resolveMemorySearchIndexConfig } from "../agents/memory-search.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { assertMemoryCallerCurrent } from "../plugins/memory-audience.js";
@@ -21,6 +12,15 @@ import {
   sessionPathForSessionIdentity,
 } from "./memory-core-host-engine-sessions.js";
 import type { MemoryHistoryOpenParams, MemoryHistoryReader } from "./memory-host-search.js";
+
+export {
+  closeActiveMemorySearchManagerCore as closeActiveMemorySearchManager,
+  closeActiveMemorySearchManagersCore as closeActiveMemorySearchManagers,
+  getActiveMemorySearchManagerCore as getActiveMemorySearchManager,
+  getActiveMemoryProviderCore as getActiveMemoryProvider,
+  isActiveMemoryProviderNative,
+  resolveActiveMemoryBackendConfig,
+} from "../plugins/memory-runtime.js";
 
 export async function openMemoryHistoryReader(
   params: MemoryHistoryOpenParams,
