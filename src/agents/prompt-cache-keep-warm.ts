@@ -769,28 +769,11 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "nothing to summarize", cancelled: true };
   }
   const { preparation } = work;
-  // Inside its own idle view the summary request reads only the view, so the checkpoint quotes
-  // only the requests whose whole turn the view showed: a request whose outcome the view left out
-  // would read as pending. The rest stay in the transcript behind the history pointer.
-  const quoted = view ? new Set<AgentMessage>() : undefined;
-  if (view && quoted) {
-    const at = (message: AgentMessage): unknown => Reflect.get(message, "timestamp");
-    const shownAt = new Set(view.messages.map(at));
-    let turn: AgentMessage[] = [];
-    const close = () => {
-      if (turn[0]?.role === "user" && turn.every((message) => shownAt.has(at(message)))) {
-        quoted.add(turn[0]);
-      }
-    };
-    for (const message of [...preparation.messagesToSummarize, ...preparation.turnPrefixMessages]) {
-      if (message.role === "user") {
-        close();
-        turn = [];
-      }
-      turn.push(message);
-    }
-    close();
-  }
+  // Inside its own idle view the summary request reads only the view, which may hold an earlier
+  // request without its outcome; quoted, that request would read as pending. The view holds the
+  // idle run's turns whole, so the checkpoint quotes only requests from the run's start on. Earlier
+  // ones stay in the transcript behind the history pointer.
+  const quotedSince = view?.kind === "idle" ? (view.since ?? Number.POSITIVE_INFINITY) : undefined;
   let usage: NormalizedUsage | undefined;
   let failure: SlotOutcome | undefined;
   let endedAt: number | undefined;
@@ -799,7 +782,9 @@ async function summarizeIdleSession(params: {
     preparation,
     source: {
       messages: collectCheckpointMessages(pathEntries, preparation, (message) =>
-        !quoted || quoted.has(message) ? entryByMessage.get(message) : undefined,
+        quotedSince === undefined || Number(Reflect.get(message, "timestamp")) >= quotedSince
+          ? entryByMessage.get(message)
+          : undefined,
       ),
       previousSummary: preparation.previousSummary,
       historyDropped:

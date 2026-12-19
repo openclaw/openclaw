@@ -1920,7 +1920,6 @@ describe("keep-warm eligibility", () => {
             forkSpy.mock.calls.find(([params]) => params.cachedReply)?.[0].prompt,
             "summary instruction",
           );
-          expect(instruction).toContain("earlier question 0");
           expect(instruction).not.toContain("earlier question 1");
         }
         if ("switchByLocator" in row) {
