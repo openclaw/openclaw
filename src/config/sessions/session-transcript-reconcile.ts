@@ -110,10 +110,15 @@ export function reconcileRewrittenTranscriptIndex(
   database: OpenClawAgentDatabase,
   sessionId: string,
   rebuildSynchronously: boolean,
+  onProjectionReconcileNeeded?: () => void,
 ): void {
   markSessionTranscriptIndexDirtyInTransaction(database.db, sessionId);
   if (rebuildSynchronously) {
     reconcileSessionTranscriptIndexInTransaction(database.db, sessionId);
+  } else if (onProjectionReconcileNeeded) {
+    // The rewrite worker cannot admit host work. Hand the pending reconcile back
+    // with the committed result so the host schedules it under its own owner.
+    onProjectionReconcileNeeded();
   } else {
     scheduleTranscriptProjectionReconcile(database, sessionId, true, {});
   }

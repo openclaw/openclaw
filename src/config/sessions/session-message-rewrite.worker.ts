@@ -487,6 +487,7 @@ export function applySessionTranscriptCorrection(
   const candidate: SessionTranscriptCorrectionCommitted = {
     kind: "session-transcript-correction",
     generation: null,
+    projectionNeedsReconcile: false,
   };
   if (
     current.generation !== input.version.generation ||
@@ -507,6 +508,9 @@ export function applySessionTranscriptCorrection(
   });
   const generation = rewriteSqliteTranscriptEventRowsInTransaction(database, input.scope, rows, {
     previousGeneration: current.generation,
+    onProjectionReconcileNeeded: () => {
+      candidate.projectionNeedsReconcile = true;
+    },
   });
   assertLockedTranscriptWriteAllowed(database, input.scope, input.fence);
   candidate.generation = generation ?? current.generation;
@@ -658,7 +662,11 @@ export function applySessionMessageRewrite<T>(
       const checkedGeneration = assertMessageRewriteAllowed(input, database, facts);
       const current = "expected" in input ? input.expected : prepareMessageRewrite(input, database);
       if (!current) {
-        return publish(database, { kind: "session-message-rewrite", result: null }, null);
+        return publish(
+          database,
+          { kind: "session-message-rewrite", result: null, projectionNeedsReconcile: false },
+          null,
+        );
       }
       const message =
         "message" in input
@@ -666,6 +674,7 @@ export function applySessionMessageRewrite<T>(
           : prepareModelPromptProjection(current.event.message, input.modelPromptProjection);
       const changed = message !== undefined;
       let generation: string | undefined;
+      let projectionNeedsReconcile = false;
       if (changed) {
         try {
           generation = rewriteSqliteTranscriptEventRowsInTransaction(
@@ -682,6 +691,9 @@ export function applySessionMessageRewrite<T>(
               projectionCurrent: facts !== undefined,
               touchMutation: options.touchMutation,
               previousGeneration: checkedGeneration,
+              onProjectionReconcileNeeded: () => {
+                projectionNeedsReconcile = true;
+              },
             },
           );
         } catch (error) {
@@ -695,6 +707,7 @@ export function applySessionMessageRewrite<T>(
         checkedGeneration ?? readTranscriptGenerationInTransaction(database, input.scope.sessionId);
       const candidate: SessionMessageRewriteCommitted = {
         kind: "session-message-rewrite",
+        projectionNeedsReconcile,
         result:
           generation &&
           (changed ||
