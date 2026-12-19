@@ -403,9 +403,9 @@ it("reuses selected revision metadata and reads only unknown pins", async () => 
     })),
   );
   expect(
-    reads.mock.calls
-      .filter(([, command]) => command.type === "skills.library.descriptions")
-      .map(([, command]) => command.input),
+    reads.mock.calls.flatMap(([, command]) =>
+      command.type === "skills.library.descriptions" ? [command.input] : [],
+    ),
   ).toEqual([[{ skillId: second.entry.skillId, revision: second.entry.revision }]]);
   const refreshed = await lib.select(
     attached,
