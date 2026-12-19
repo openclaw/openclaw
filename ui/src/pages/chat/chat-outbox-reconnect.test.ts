@@ -1302,6 +1302,63 @@ it.each(["retry", "receipt", "unattempted"])(
   },
 );
 
+it.each(["original", "replacement"])(
+  "replays a guarded legacy Matrix send only in the saved conversation (visible: %s)",
+  async (sessionId) => {
+    const sessionKey = "agent:main:matrix:direct:@alice:example.test:thread:$Ab";
+    const history = { ...idleChatHistory(sessionKey), sessionId };
+    history.sessionInfo.sessionId = sessionId;
+    const send = vi.fn(ack("ok")).mockImplementationOnce(ack("timeout"));
+    const host = makeChatHost({
+      sessionKey,
+      currentSessionId: "original",
+      chatQueue: [
+        queued("retained-input", "Lost receipt", 1, "waiting-reconnect", {
+          sendRunId: "retained-matrix-send",
+          sendAttempts: 1,
+          offlineTarget: "guarded",
+          sessionId: "original",
+          expectedLeafEntryId: "anchor",
+        }),
+      ],
+      requestHandlers: { "chat.history": history, "chat.send": send },
+    });
+    advertiseIdle(host);
+    admitAndSubscribe(host);
+    await resumeStoredChatOutboxes(host);
+    await loadChatHistory(host, { deferBranches: true });
+    expect(host.currentSessionId).toBe(sessionId);
+    const saved = listStoredChatOutboxes(host)[0]?.queue[0];
+    expect(saved).toMatchObject({
+      sendState: "held",
+      offlineTarget: "guarded",
+      sessionId: "original",
+    });
+    expect(saved?.routingSessionKey).toBeUndefined();
+    expect(saved?.retryAbortedAttempt).toBeUndefined();
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      sessionKey: sessionKey.toLowerCase(),
+      sessionId: "original",
+      expectedSessionId: "original",
+      requireIdle: true,
+      expectedLeafEntryId: "anchor",
+      idempotencyKey: "retained-matrix-send",
+    });
+
+    await retryQueuedChatMessage(host, "retained-input", { source: "user" });
+
+    if (sessionId === "replacement") {
+      expect(send).toHaveBeenCalledOnce();
+      expect(listStoredChatOutboxes(host)[0]?.queue[0]).toEqual(saved);
+      return;
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+  },
+);
+
 it("flushes a stored folded Matrix DM outbox for its selected live conversation", async () => {
   const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
   const host = makeChatHost({
