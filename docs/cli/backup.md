@@ -117,6 +117,9 @@ workspace, agent, and plugin-included paths override every exclusion below.
 | `<stateDir>.update-captures/` and marked capture directories                           | [Private update captures](#private-update-captures).                          |
 | Legacy audit raw files and `.quarantined-*`                                            | Sanitized replacements and SQLite audit history are included.                 |
 
+An invalid audit recovery journal blocks backup creation. Preserve the raw archive
+and recovery sidecars, restore the journal from a trusted copy, then retry the backup.
+
 <a id="pre-migration-originals"></a>
 
 `--exclude-migration-backups` omits only these files beside each database. They
