@@ -193,8 +193,13 @@ The returned view is bounded:
 - text, including tool results and credentials, is returned without secret masking
 - thinking signatures, reasoning replay payloads, and inline image data are omitted
 - visible text defaults to 4000 characters per field; `maxChars: 1..64000` changes this limit, not tool/reasoning previews
-- `bytes` measures the whole JSON result (80 KiB max). Oversized messages become `[sessions_history omitted: message too large]`
+- `bytes` measures the whole JSON result (80 KiB max). Oversized messages that cannot be paged retain references marked `[sessions_history omitted: message too large]`
 - summary flags include `truncated`, `droppedMessages`, `contentTruncated`, `contentRedacted`, `bytes`, and pagination metadata
+
+Retry oversized messages at the same `offset` with `conversationOnly: true`, `limit: 1`, `maxChars: 64000`.
+Repeat with `__openclaw.part.nextCursor` as `partCursor`, joining corresponding fields in order.
+Discard failed reads, gaps or changes in message ID or `part.sha256`.
+Resume pagination only when `nextCursor` is absent and `contentTruncated` is false.
 
 Unlike [`/subagents log`](/tools/subagents#slash-command), recall keeps reasoning tags, `<relevant-memories>` / `<relevant_memories>` markup, tool-call XML, and model control tokens in text.
 

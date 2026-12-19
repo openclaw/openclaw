@@ -16,6 +16,7 @@ export class ConversationScribeWork {
     { through: number; recoverBoundary: boolean }
   >();
   private readonly nextHistoryOffset = new Map<string, number>();
+  private readonly nextPartCursor = new Map<string, string>();
   private planned = false;
   private more = true;
   private lastHint?: string;
@@ -149,15 +150,32 @@ export class ConversationScribeWork {
         Array.isArray(data.messages)
       ) {
         const key = data.sessionKey;
+        const part = asOptionalRecord(
+          asOptionalRecord(asOptionalRecord(data.messages[0])?.["__openclaw"])?.part,
+        );
+        const expectedPart = this.nextPartCursor.get(key);
         if (data.offset === 0) {
           this.completeHistory.delete(key);
           this.readThrough.delete(key);
           this.nextHistoryOffset.delete(key);
+          this.nextPartCursor.delete(key);
           this.emptyHistory.delete(key);
           this.historyMessages.delete(key);
         }
         if (data.offset !== (this.nextHistoryOffset.get(key) ?? 0) || data.windowReset === true) {
           return;
+        }
+        this.nextPartCursor.delete(key);
+        if (part) {
+          if (part.offset !== 0 && expectedPart !== `${part.sha256}.${part.offset}`) {
+            this.incompleteHistory.add(key);
+            return;
+          }
+          if (typeof part.nextCursor === "string") {
+            this.nextPartCursor.set(key, part.nextCursor);
+            this.incompleteHistory.add(key);
+            return;
+          }
         }
         if (
           data.contentTruncated === true ||

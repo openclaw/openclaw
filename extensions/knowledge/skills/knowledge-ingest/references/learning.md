@@ -52,8 +52,8 @@ owner's time zone).
    active only or `"all"` to include archived, and `excludeSubagents: true`. Follow
    `nextOffset` and keep only rows whose `agentId` matches this agent and whose
    activity is inside the prompt's window. Exclude this run, sessions whose
-   `displayName` or `label` starts with `Scribe · `. For each page, send all eligible keys
-   and their listed `updatedAt` to `knowledge_plan_conversations` as `sources`
+   `displayName` or `label` starts with `Scribe ·` followed by a space. For each
+   page, send all eligible keys and their listed `updatedAt` to `knowledge_plan_conversations` as `sources`
    (`sessionKey`, `updatedAt`). An empty inventory is an empty plan. Only keys
    it returns as `pending` need work. A `covered` entry is already learned;
    count zero new writes for it and continue. A later plan cannot cancel earlier work.
@@ -75,9 +75,16 @@ owner's time zone).
    with its returned offset, not a retry of the original larger page.
    For `contentTruncated: true`, retry the same offset once with
    `conversationOnly: true`, `limit: 1`, `maxChars: 64000` (unless already tried).
-   Discard the incomplete attempt and consume the replacement page and its
-   continuation. The 80 KiB result budget still applies: an oversized placeholder
-   or still-clipped message is not recovered by reducing the count again.
+   Discard the incomplete attempt. If the replacement message has
+   `__openclaw.part`, read every part before following the page continuation.
+   Start at part offset zero. While `part.nextCursor` is present, repeat the
+   same request with that value as `partCursor`, keeping the page offset fixed.
+   Intermediate parts intentionally set `contentTruncated`. Join corresponding
+   text fields in order without separators. Require the same message ID and
+   `part.sha256` throughout, contiguous part offsets in UTF-16 code units, and
+   a final part with no next cursor and `contentTruncated: false`. Only then
+   use the final page's continuation. A gap, change, missing part, oversized
+   placeholder or still-clipped message leaves the window incomplete.
    If that retry remains incomplete, leave the source's checkpoint unchanged,
    count it as incomplete, and continue with the next pending source. Do not
    publish lessons or a checkpoint for any part of that incomplete window, even

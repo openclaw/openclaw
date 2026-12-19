@@ -8,8 +8,10 @@ import {
   ChatPendingInputsPageSchema,
 } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import { resolveChatHistoryPageCursors } from "../../gateway/chat-history-page-cursor.js";
 import { createSessionVisibilityChecker } from "../../plugin-sdk/session-visibility.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../../test-utils/env.js";
+import { ConversationScribeWork } from "../knowledge-conversation-scribe.js";
 import { describeSessionLinkRule } from "../tool-description-presets.js";
 import { compactToolOutputHint } from "../tool-schema-hints.js";
 import {
@@ -68,7 +70,11 @@ function createHistoryToolWithMessage(content: unknown, sessionLinkBase?: string
   ).tool;
 }
 
-function scopedHistoryFixture(name: string, mutate?: (storePath: string) => void) {
+function scopedHistoryFixture(
+  name: string,
+  mutate?: (storePath: string) => void,
+  messages: unknown[] = [{ role: "assistant", content: "visible" }],
+) {
   const requesterSessionKey = `agent:main:clickclack:${name}`;
   const targetSessionKey = "agent:main:main";
   const expectedSessionId = "main-incarnation";
@@ -89,10 +95,7 @@ function scopedHistoryFixture(name: string, mutate?: (storePath: string) => void
     return { expectedSessionId };
   });
   const fixture = historyFixture(
-    (request) =>
-      request.method === "sessions.resolve"
-        ? { key: targetSessionKey }
-        : { messages: mutate ? [] : [{ role: "assistant", content: "visible" }] },
+    (request) => (request.method === "chat.history" ? { messages } : {}),
     {
       agentSessionKey: requesterSessionKey,
       sandboxed: true,
@@ -103,10 +106,10 @@ function scopedHistoryFixture(name: string, mutate?: (storePath: string) => void
       },
     },
   );
-  return { ...fixture, unregister, targetSessionKey };
+  return { ...fixture, unregister, targetSessionKey, storePath };
 }
 
-function childHistoryFixture(name: string, replace = false) {
+function childHistoryFixture(name: string, replace = false, page?: Record<string, unknown>) {
   const requesterSessionKey = "agent:main:subagent:parent";
   const targetSessionKey = `agent:main:subagent:${name}`;
   const expectedSessionId = "old-child-session";
@@ -136,7 +139,7 @@ function childHistoryFixture(name: string, replace = false) {
         };
       }
       if (!replace && request.method === "chat.history") {
-        return { messages: [{ role: "assistant", content: "durable child history" }] };
+        return page ?? { messages: [{ role: "assistant", content: "durable child history" }] };
       }
       throw new Error(`unexpected method: ${request.method}`);
     },
@@ -1041,4 +1044,304 @@ it("preserves nested tool-result content at the upstream preview bound", async (
   });
   expect(expanded.messages).toEqual(normal.messages);
   expect(expanded.contentTruncated).toBe(true);
+});
+
+function historyPart(result: Record<string, unknown>) {
+  const messages = result.messages as {
+    __openclaw?: { part?: { offset: number; sha256: string; nextCursor?: string } };
+  }[];
+  return messages[0]?.["__openclaw"]?.part;
+}
+
+const recovery = { conversationOnly: true, offset: 0, limit: 1, maxChars: 64000 };
+const oversizedText = "я".repeat(34885) + "\n".repeat(916) + "x".repeat(10544);
+const largeRow = { role: "user", content: oversizedText, __openclaw: { id: "large" } };
+
+it.each([undefined, "", "  "])("rejects missing keys %j", async (sessionKey) => {
+  await expect(
+    readHistory(historyFixture({ messages: [] }).tool, { ...recovery, sessionKey }),
+  ).rejects.toThrow("sessionKey required");
+});
+
+it.each(["", "   ", "small"])("keeps ordinary pages %j", async (content) => {
+  const row = { ...largeRow, content };
+  expect(await readHistory(historyFixture({ messages: [row] }).tool, recovery)).toMatchObject({
+    messages: [row],
+    contentTruncated: false,
+  });
+});
+
+it.each([
+  { conversationOnly: false },
+  { limit: undefined },
+  { offset: undefined },
+  { maxChars: undefined },
+  { messageId: "large" },
+])("keeps recovery explicit %j", async (change) => {
+  const result = await readHistory(historyFixture({ messages: [largeRow] }).tool, {
+    ...recovery,
+    ...change,
+  });
+  expect(result.contentTruncated).toBe(true);
+  expect(historyPart(result)).toBeUndefined();
+});
+
+it.each([
+  { row: { ...largeRow, __openclaw: undefined } },
+  { row: { ...largeRow, __openclaw: { id: "large", truncated: true } } },
+  { row: largeRow, windowReset: true },
+  { row: { ...largeRow, content: "界".repeat(64001) } },
+  { row: { ...largeRow, extra: "z".repeat(82000) } },
+])("keeps unsafe rows incomplete %#", async ({ row, windowReset }) => {
+  const result = await readHistory(historyFixture({ messages: [row], windowReset }).tool, recovery);
+  expect(result.contentTruncated).toBe(true);
+  expect(historyPart(result)).toBeUndefined();
+});
+
+it.each([0, 2])("reassembles mixed-width child history at offset %i", async (offset) => {
+  const text = "a".repeat(12000) + "界".repeat(24000);
+  const thinking = Array.from({ length: 16 }, () => ({
+    type: "thinking",
+    thinking: "t".repeat(3000),
+  }));
+  const row = { ...largeRow, role: "assistant", content: [...thinking, { type: "text", text }] };
+  const { tool, targetSessionKey, requests } = childHistoryFixture(`mixed-${offset}`, false, {
+    messages: [row],
+    offset,
+    hasMore: true,
+    nextOffset: offset + 1,
+  });
+  let partCursor: string | undefined;
+  let joined = "";
+  do {
+    const result = await readHistory(tool, {
+      ...recovery,
+      sessionKey: targetSessionKey,
+      offset,
+      partCursor,
+    });
+    expect(result.status).not.toBe("error");
+    expect(result.bytes).toBe(Buffer.byteLength(JSON.stringify(result)));
+    expect(result.bytes).toBeLessThanOrEqual(81920);
+    const part = historyPart(result);
+    expect(part?.offset).toBe(joined.length);
+    const [message] = result.messages as { content: { text?: string }[] }[];
+    expect(message?.content.slice(0, -1)).toEqual(thinking);
+    const chunk = message?.content.at(-1)?.text;
+    expect(chunk).toBeTruthy();
+    joined += chunk;
+    partCursor = part?.nextCursor;
+    expect(result.nextOffset).toBe(partCursor ? undefined : offset + 1);
+  } while (partCursor && joined.length < text.length);
+  expect(joined).toBe(text);
+  const reads = requests.filter((request) => request.method === "chat.history");
+  expect(reads.length).toBeGreaterThan(1);
+  for (const read of reads) {
+    expect(read.params).toMatchObject({ sessionKey: targetSessionKey, offset });
+  }
+});
+
+it("requires contiguous parts before checkpointing an archived conversation", async () => {
+  const key = "agent:main:archive";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active and archived, from any time.\nUse knowledge_plan_conversations.",
+  )!;
+  work.observe(
+    "sessions_list",
+    {
+      details: { sessions: [{ key, archived: true, updatedAt: 1046 }], hasMore: false },
+    },
+    false,
+  );
+  work.observe("knowledge_plan_conversations", { details: { pending: [key], covered: [] } }, false);
+  const { tool } = historyFixture({
+    messages: [{ ...largeRow, timestamp: 1000 }],
+    offset: 0,
+    hasMore: false,
+  });
+  const pages = [];
+  let partCursor: string | undefined;
+  do {
+    const details = await readHistory(tool, { ...recovery, sessionKey: key, partCursor });
+    pages.push({ details });
+    partCursor = historyPart(details)?.nextCursor;
+  } while (partCursor && pages.length < 5);
+  expect(pages).toHaveLength(4);
+  const [first, second, third, last] = pages;
+  for (const sequence of [[last], [first, third, last], [first, second, third]]) {
+    for (const page of sequence) {
+      work.observe("sessions_history", page, false);
+    }
+    expect(() => work.publicationWindow(key, 1000)).toThrow("No complete read");
+  }
+  work.observe("sessions_history", last, false);
+  expect(work.publicationWindow(key, 1000)).toBe(1046);
+});
+
+it.each(["main", "current", "agent:main:main"])(
+  "pages complete oversized text for %s",
+  async (sessionKey) => {
+    const blocks = [
+      { type: "input_text", text: "a" },
+      { type: "text", text: "🦊".repeat(29000) },
+      { type: "output_text", text: "end" },
+    ];
+    const row =
+      sessionKey === "main"
+        ? largeRow
+        : sessionKey === "current"
+          ? { role: "user", text: oversizedText, __openclaw: largeRow["__openclaw"] }
+          : {
+              ...largeRow,
+              role: "assistant",
+              content: [{ type: "toolCall", name: "hidden" }, ...blocks],
+            };
+    const { tool, requests } = historyFixture(
+      { messages: [row], offset: 0, nextOffset: 1, hasMore: true },
+      { agentSessionKey: "agent:main:main" },
+    );
+    let partCursor: string | undefined;
+    let joined = "";
+    let digest;
+    do {
+      const result = await readHistory(tool, { ...recovery, sessionKey, partCursor });
+      expect(historyPart(result)).toBeDefined();
+      expect(Value.Check(tool.outputSchema!, result)).toBe(true);
+      expect(result.bytes).toBe(Buffer.byteLength(JSON.stringify(result)));
+      expect(result.bytes).toBeLessThanOrEqual(81920);
+      const part = historyPart(result)!;
+      digest ??= part.sha256;
+      expect(part.sha256).toMatch(/^[a-f0-9]{64}$/);
+      expect(part).toMatchObject({ offset: joined.length, sha256: digest });
+      const [msg] = result.messages as { text?: string; content: string | typeof blocks }[];
+      if (!msg) {
+        throw new Error("Missing conversation part");
+      }
+      expect(JSON.stringify(msg)).not.toContain("hidden");
+      const text =
+        msg.text ??
+        (typeof msg.content === "string" ? msg.content : msg.content.map((b) => b.text).join(""));
+      expect(text.length).toBeGreaterThan(0);
+      expect(text).not.toMatch(/[\ud800-\udbff]$/);
+      joined += text;
+      partCursor = part.nextCursor;
+      expect(result.nextOffset).toBe(partCursor ? undefined : 1);
+      expect(result.contentTruncated).toBe(Boolean(partCursor));
+    } while (partCursor && joined.length < 65000);
+    expect(joined).toBe(
+      sessionKey === "agent:main:main" ? blocks.map((b) => b.text).join("") : oversizedText,
+    );
+    expect(requests.filter((r) => r.method === "chat.history").length).toBeGreaterThan(1);
+  },
+);
+
+it.each(["", "  ", "invalid", "a".repeat(64) + ".1"])(
+  "rejects invalid continuations %#",
+  async (partCursor) => {
+    await expect(
+      readHistory(historyFixture({ messages: [largeRow] }).tool, {
+        ...recovery,
+        partCursor,
+        limit: partCursor.endsWith(".1") ? 2 : 1,
+      }),
+    ).rejects.toThrow("partCursor");
+  },
+);
+
+it("rejects partCursor with a history cursor or pendingBefore", async () => {
+  const { tool, requests } = historyFixture({ messages: [largeRow] });
+  const partCursor = historyPart(await readHistory(tool, recovery))?.nextCursor;
+  expect(partCursor).toBeDefined();
+  const { olderCursor } = resolveChatHistoryPageCursors(
+    {
+      sessionId: "session",
+      source: "source",
+      oldestMessageId: "large",
+      newestMessageId: "large",
+      hasOlder: true,
+      hasNewer: false,
+    },
+    [],
+    [],
+  );
+  expect(olderCursor).toBeDefined();
+  for (const change of [{ cursor: olderCursor, offset: undefined }, { pendingBefore: 1 }]) {
+    await expect(readHistory(tool, { ...recovery, partCursor, ...change })).rejects.toThrow(
+      "partCursor",
+    );
+  }
+  expect(requests).toHaveLength(1);
+});
+
+it.each(["revoked", "replaced"])(
+  "rejects a continuation after scoped access changes (%s)",
+  async (change) => {
+    const { tool, requests, unregister, targetSessionKey, storePath } = scopedHistoryFixture(
+      `part-${change}`,
+      undefined,
+      [largeRow],
+    );
+    try {
+      const params = { ...recovery, sessionKey: targetSessionKey };
+      const partCursor = historyPart(await readHistory(tool, params))?.nextCursor;
+      expect(partCursor).toBeDefined();
+      if (change === "revoked") {
+        unregister();
+        expect(await readHistory(tool, { ...params, partCursor })).toMatchObject({
+          status: "forbidden",
+        });
+      } else {
+        replaceSessionEntrySync(
+          { storePath, sessionKey: targetSessionKey },
+          { sessionId: "replacement", updatedAt: 2 },
+        );
+        await expect(readHistory(tool, { ...params, partCursor })).rejects.toThrow(
+          "changed after access was granted",
+        );
+      }
+      expect(requests.filter((request) => request.method === "chat.history")).toHaveLength(1);
+    } finally {
+      unregister();
+    }
+  },
+);
+
+it("rejects stale parts", async () => {
+  const page = { messages: [largeRow] };
+  const { tool } = historyFixture(page);
+  const first = await readHistory(tool, recovery);
+  const partCursor = historyPart(first)!.nextCursor;
+  expect(
+    await readHistory(tool, { ...recovery, partCursor: partCursor?.replace(/\.\d+$/, ".1") }),
+  ).toMatchObject({ status: "error" });
+  for (const messages of [
+    [{ ...largeRow, content: oversizedText + "!" }],
+    [{ ...largeRow, __openclaw: { id: "changed" } }],
+    [],
+    [{ ...largeRow, content: "small" }],
+  ]) {
+    page.messages = messages;
+    expect(await readHistory(tool, { ...recovery, partCursor })).toMatchObject({ status: "error" });
+  }
+  page.messages = [largeRow];
+  expect(await readHistory(tool, { ...recovery, partCursor, offset: 1 })).toMatchObject({
+    status: "error",
+  });
+});
+
+it("does not let a continuation grant access to a private session", async () => {
+  const sessionKey = "agent:other:private";
+  const owner = historyFixture({ messages: [largeRow] }, { agentSessionKey: sessionKey });
+  const first = await readHistory(owner.tool, { ...recovery, sessionKey });
+  const partCursor = historyPart(first)?.nextCursor;
+  expect(partCursor).toBeDefined();
+  const { tool, requests } = historyFixture(
+    { key: sessionKey, agentId: "other" },
+    { agentSessionKey: "agent:main:main", config: { tools: { sessions: { visibility: "self" } } } },
+  );
+  expect(await readHistory(tool, { ...recovery, sessionKey, partCursor })).toMatchObject({
+    status: "forbidden",
+  });
+  expect(requests.some((request) => request.method === "chat.history")).toBe(false);
 });
