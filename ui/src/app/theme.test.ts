@@ -100,6 +100,7 @@ async function bootPage(options: {
   native?: boolean;
   settings?: object;
   cached?: object | string;
+  mediaQuery?: MediaQueryList;
 }) {
   const html = await readFile(new URL("../../index.html", import.meta.url), "utf8");
   return new JSDOM(
@@ -111,7 +112,7 @@ async function bootPage(options: {
       url: "https://gateway.example.test/control/" + (options.hash ?? ""),
       runScripts: "dangerously",
       beforeParse(window) {
-        window.matchMedia = (media) => createMediaQueryList(media, true);
+        window.matchMedia = (media) => options.mediaQuery ?? createMediaQueryList(media, true);
         Reflect.set(window, "CSS", {
           supports(_property: string, value: string) {
             const style = window.document.createElement("span").style;
@@ -179,7 +180,7 @@ it("uses the correct colour mode without borrowing another theme or unsafe CSS",
     ["light", { ...palette, theme: "user/other" }, ""],
     ["light", "x".repeat(65537), ""],
     ["light", { ...palette, padding: "é".repeat(33000) }, ""],
-    ["light", { ...palette, savedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 }, ""],
+    ["light", { ...palette, savedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 }, "#ffeecc"],
     [
       "light",
       {
@@ -231,6 +232,34 @@ it("keeps native iOS on Claw/system instead of the cached palette", async () => 
     expect(page.window.document.documentElement.dataset.theme).toBe("light");
     expect(page.window.document.getElementById("openclaw-cached-palette")).toBeNull();
     expect(page.window.document.getElementById("openclaw-theme-palette-native-ios")).not.toBeNull();
+  } finally {
+    page.window.close();
+  }
+});
+
+it.each([false, true])("updates standalone system appearance (cached: %s)", async (cached) => {
+  const mediaQuery = createMediaQueryList("(prefers-color-scheme: light)", false);
+  const page = await bootPage({
+    attributes: "data-openclaw-public-reader",
+    settings: cached ? { theme: "user/ink", themeMode: "system" } : undefined,
+    cached: cached ? palette : undefined,
+    mediaQuery,
+  });
+  try {
+    const root = page.window.document.documentElement;
+    expect(root.dataset.theme).toBe(cached ? "custom" : "dark");
+    Object.defineProperty(mediaQuery, "matches", { value: true });
+    mediaQuery.onchange?.call(
+      mediaQuery,
+      Object.assign(new page.window.Event("change"), {
+        matches: true,
+        media: mediaQuery.media,
+      }),
+    );
+    expect(root.dataset.theme).toBe(cached ? "custom-light" : "light");
+    if (cached) {
+      expect(page.window.getComputedStyle(root).getPropertyValue("--bg")).toBe("#ffeecc");
+    }
   } finally {
     page.window.close();
   }

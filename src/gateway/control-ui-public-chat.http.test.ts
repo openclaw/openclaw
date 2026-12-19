@@ -128,7 +128,7 @@ describe("canonical anonymous HTTP entry", () => {
         script,
       );
       const header = (name: string) =>
-        response.setHeader.mock.calls.findLast(([key]) => key === name)?.[1];
+        response.setHeader.mock.calls.findLast(([headerName]) => headerName === name)?.[1];
       const csp = String(header("Content-Security-Policy"));
       expect(csp.split("script-src ")[1]?.split(";")[0]).not.toMatch(
         /unsafe-inline|unsafe-eval|'self'/,
@@ -152,13 +152,13 @@ describe("canonical anonymous HTTP entry", () => {
               return Boolean(style.color);
             },
           });
-          const key = "openclaw.control.settings.v1:wss://example.test/control";
+          const settingsStorageKey = "openclaw.control.settings.v1:wss://example.test/control";
           window.localStorage.setItem(
-            key,
+            settingsStorageKey,
             JSON.stringify({ theme: "user/ink", themeMode: "light" }),
           );
           window.localStorage.setItem(
-            key + ":palette",
+            settingsStorageKey + ":palette",
             JSON.stringify({
               theme: "user/ink",
               resolvedMode: "light",
@@ -186,16 +186,18 @@ describe("canonical anonymous HTTP entry", () => {
         expect(cached.res.statusCode).toBe(304);
         expect(reader).toHaveBeenCalledTimes(1);
         expect(
-          cached.setHeader.mock.calls.findLast(([key]) => key === "Content-Security-Policy")?.[1],
+          cached.setHeader.mock.calls.findLast(
+            ([headerName]) => headerName === "Content-Security-Policy",
+          )?.[1],
         ).toBe(csp);
         fs.writeFileSync(path.join(root, "index.html"), index.replace(script!, script + "\n;"));
         const changed = await request(instance, route, { "if-none-match": etag });
         expect(changed.res.statusCode).toBe(200);
         expect(changed.getBody()).toContain(script + "\n;");
         expect(reader).toHaveBeenCalledTimes(2);
-        expect(changed.setHeader.mock.calls.findLast(([key]) => key === "ETag")?.[1]).not.toBe(
-          etag,
-        );
+        expect(
+          changed.setHeader.mock.calls.findLast(([headerName]) => headerName === "ETag")?.[1],
+        ).not.toBe(etag);
       }
     },
   );

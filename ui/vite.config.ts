@@ -977,6 +977,7 @@ export default function controlUiViteConfig(
               },
             ];
           }
+          return [];
         },
         configureServer(server) {
           if (devGateway) {

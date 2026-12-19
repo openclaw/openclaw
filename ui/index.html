@@ -167,7 +167,6 @@
                 saved.theme !== theme ||
                 !Number.isFinite(saved.savedAt) ||
                 saved.savedAt < 0 ||
-                Date.now() - saved.savedAt > 30 * 24 * 60 * 60 * 1000 ||
                 (saved.fixedMode !== undefined &&
                   saved.fixedMode !== "light" &&
                   saved.fixedMode !== "dark")
@@ -325,17 +324,9 @@
           var legacy = LEGACY[t];
           var theme = THEMES[t] ? t : legacy ? legacy.split(":")[0] : "claw";
           var mode = MODES[m] ? m : legacy ? legacy.split(":")[1] : "system";
-          if (mode === "system") {
-            mode = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-          }
+          var media = mode === "system" && window.matchMedia("(prefers-color-scheme: light)");
+          if (media) mode = media.matches ? "light" : "dark";
           var family = theme === "knot" ? "openknot" : theme;
-          var resolved = theme === "claw" ? mode : family + (mode === "light" ? "-light" : "");
-          if (
-            reader &&
-            !nativeIOS &&
-            window.__OPENCLAW_THEME_CACHE__.apply(settingsKey, t || "claw", MODES[m] ? m : mode)
-          )
-            return;
           if (theme !== "claw" || nativeIOS) {
             var buildId = document.documentElement.getAttribute(
               "data-openclaw-control-ui-build-id",
@@ -355,11 +346,21 @@
           if (!nativeIOS && s && (THEMES[t] || LEGACY[t])) {
             document.documentElement.setAttribute("data-theme-id", theme);
           }
-          document.documentElement.setAttribute("data-theme", resolved);
-          document.documentElement.setAttribute("data-theme-mode", mode);
-          document.documentElement.setAttribute("data-theme-resolved", mode);
-          if (!nativeIOS && !reader) {
-            window.__OPENCLAW_THEME_CACHE__.apply(settingsKey, t || "claw", MODES[m] ? m : mode);
+          function applyMode(nextMode) {
+            var resolved =
+              theme === "claw" ? nextMode : family + (nextMode === "light" ? "-light" : "");
+            root.setAttribute("data-theme", resolved);
+            root.setAttribute("data-theme-mode", nextMode);
+            root.setAttribute("data-theme-resolved", nextMode);
+            if (!nativeIOS) {
+              window.__OPENCLAW_THEME_CACHE__.apply(settingsKey, t || "claw", nextMode);
+            }
+          }
+          applyMode(mode);
+          if (reader && media) {
+            media.onchange = function () {
+              applyMode(media.matches ? "light" : "dark");
+            };
           }
         } catch (e) {}
       })();

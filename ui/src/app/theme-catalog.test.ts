@@ -103,7 +103,7 @@ beforeEach(async (testContext) => {
       },
     });
   }
-  const html = await readFile(new URL("../../index.html", import.meta.url), "utf8");
+  const html = await readFile("ui/index.html", "utf8");
   const script = html.match(/<script\b[^>]*>([\s\S]*?)<\/script>/u)?.[1];
   window.eval(expectDefined(script, "inline boot script"));
   const stylesheet = document.createElement("link");
@@ -113,8 +113,8 @@ beforeEach(async (testContext) => {
   stylesheet.remove();
 });
 afterEach(() => {
-  window.__OPENCLAW_THEME_CACHE__?.clear();
-  delete window.__OPENCLAW_THEME_CACHE__;
+  window["__OPENCLAW_THEME_CACHE__"]?.clear();
+  delete window["__OPENCLAW_THEME_CACHE__"];
   localStorage.clear();
   document.getElementById("openclaw-custom-theme")?.remove();
   document.documentElement.removeAttribute("style");
@@ -725,5 +725,42 @@ it("preserves startup palette validation errors until Settings can localize them
   } finally {
     applicationTheme.dispose();
     gateway.stop();
+  }
+});
+
+it("keeps saved built-in colors when its stylesheet fails", () => {
+  patchSettings({ theme: "rose", themeMode: "dark" });
+  const settings = loadSettings();
+  const settingsKey = settingsKeyForGateway(settings.gatewayUrl);
+  const stored = JSON.stringify({
+    theme: "rose",
+    resolvedMode: "dark",
+    savedAt: Date.now(),
+    colors: { "--bg": "#221133", "--text": "#eeeeee" },
+  });
+  localStorage.setItem(settingsKey + ":palette", stored);
+  expectDefined(window["__OPENCLAW_THEME_CACHE__"], "inline theme cache").apply(
+    settingsKey,
+    "rose",
+    "dark",
+  );
+  const { gateway } = createGatewayStoreTestStore({ settings });
+  const applicationTheme = createApplicationTheme(settings, gateway);
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    expectDefined(
+      document.getElementById("openclaw-theme-palette-rose"),
+      "palette stylesheet",
+    ).dispatchEvent(new Event("error"));
+    expect(getComputedStyle(document.documentElement).getPropertyValue("--bg")).toBe("#221133");
+    expect(document.getElementById("openclaw-cached-palette")).not.toBeNull();
+    expect(localStorage.getItem(settingsKey + ":palette")).toBe(stored);
+    expect(error).toHaveBeenCalledOnce();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining("Theme palette failed to load"));
+  } finally {
+    applicationTheme.dispose();
+    gateway.stop();
+    document.getElementById("openclaw-theme-palette-rose")?.remove();
+    error.mockRestore();
   }
 });

@@ -60,12 +60,12 @@ function applyThemePresentation(
   settings: UiPreferences,
   catalogTheme: CatalogTheme | undefined,
   unavailable: boolean,
-) {
+): "light" | "dark" | undefined {
   if (typeof document === "undefined") {
-    return;
+    return undefined;
   }
   const root = document.documentElement;
-  const cache = window.__OPENCLAW_THEME_CACHE__;
+  const cache = window["__OPENCLAW_THEME_CACHE__"];
   cache?.clear();
   const dynamic = settings.theme.includes("/");
   const effectiveTheme = dynamic && !catalogTheme ? "claw" : settings.theme;
@@ -95,19 +95,20 @@ function applyThemePresentation(
   if (unavailable) {
     cache?.forget(key, settings.theme);
   }
-  const cachedMode =
-    dynamic && !catalogTheme && !unavailable
-      ? cache?.apply(key, settings.theme, settings.themeMode, false)
-      : undefined;
-  root.style.colorScheme = root.dataset.themeMode;
-  applyControlUiAccent(settings.accent);
-  syncControlUiSystemChrome(true);
   const stylesheet = document.getElementById(`openclaw-theme-palette-${settings.theme}`);
   const livePalette = dynamic
     ? Boolean(catalogTheme)
     : settings.theme === "claw" ||
       settings.theme === "custom" ||
       (stylesheet instanceof HTMLLinkElement && Boolean(stylesheet.sheet));
+  const cachedMode =
+    !livePalette && !unavailable
+      ? cache?.apply(key, settings.theme, settings.themeMode, !dynamic)
+      : undefined;
+  root.style.colorScheme = root.dataset.themeMode;
+  applyControlUiAccent(settings.accent);
+  syncControlUiSystemChrome(true);
+
   if (!root.classList.contains("openclaw-native-ios") && livePalette) {
     cache?.save(
       key,

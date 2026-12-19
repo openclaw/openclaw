@@ -43,6 +43,7 @@ function writeStored(value: Record<string, unknown>, gatewayUrl = expectedGatewa
 describe("resolveApplicationStartupSettings", () => {
   beforeEach(() => {
     vi.stubGlobal("window", {});
+    setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/" });
   });
 
   afterEach(() => {
