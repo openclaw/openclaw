@@ -12,6 +12,7 @@ import {
   ensureCompletionState,
   ensureDeliveryState,
   clearSubagentPendingDelivery,
+  isSubagentDeliveryClosed,
   recordRequesterHandoff,
 } from "./subagent-delivery-state.js";
 import {
@@ -71,6 +72,22 @@ export function resumeSubagentAfterDrain(
     );
     context.options.resumedRuns.add(getSubagentRunRuntimeKey(entry));
   }
+}
+
+function finalizeSkippedRequesterDelivery(
+  draft: SubagentRunRecord,
+  skipRequesterDelivery: boolean,
+) {
+  clearSubagentPendingDelivery(draft);
+  if (skipRequesterDelivery) {
+    const delivery = ensureDeliveryState(draft);
+    if (delivery.status !== "delivered") {
+      delivery.status = "not_required";
+      delivery.disposition = undefined;
+    }
+    draft.suppressCompletionDelivery = undefined;
+  }
+  draft.wakeOnDescendantSettle = undefined;
 }
 
 export const finalizeSubagentCleanup = async (
@@ -152,19 +169,9 @@ export const finalizeSubagentCleanup = async (
     delivered: entry.delivery?.status === "delivered",
   });
   if (action === "not_required") {
-    const finalizeDelivery = (draft: SubagentRunRecord) => {
-      clearSubagentPendingDelivery(draft);
-      if (skipRequesterDelivery) {
-        const delivery = ensureDeliveryState(draft);
-        if (delivery.status !== "delivered") {
-          delivery.status = "not_required";
-          delivery.disposition = undefined;
-        }
-        draft.suppressCompletionDelivery = undefined;
-      }
-      draft.wakeOnDescendantSettle = undefined;
-    };
-    await finishCleanup(skipRequesterDelivery, undefined, finalizeDelivery);
+    await finishCleanup(skipRequesterDelivery, undefined, (draft) =>
+      finalizeSkippedRequesterDelivery(draft, skipRequesterDelivery),
+    );
     return;
   }
   if (action === "delivered" || action === "requester_waiting") {
@@ -306,8 +313,27 @@ export const finalizeResumedAnnounceGiveUp = async (
   if (!isCurrent()) {
     return;
   }
+  const finishClosedDelivery = () =>
+    finishSubagentCleanup(context, {
+      entry,
+      cleanup: cleanup ?? entry.cleanup,
+      cleanupGeneration,
+      completedAt,
+      stateContext,
+      isCurrent,
+      skipRequesterSettleWake: true,
+      finalizeDelivery: (draft) => finalizeSkippedRequesterDelivery(draft, true),
+    });
+  if (isSubagentDeliveryClosed(entry)) {
+    await finishClosedDelivery();
+    return;
+  }
   const settled = await settleSubagentCompletionInHistory({ subagent: entry });
   entry = getCurrentSubagentRunOwner(params.runs, entry) ?? entry;
+  if (isSubagentDeliveryClosed(entry)) {
+    await finishClosedDelivery();
+    return;
+  }
   if (settled === "requesterBusy") {
     // Retry only the history write: the announcement already ended and must not run again.
     // A restart resumes the run through normal cleanup.
