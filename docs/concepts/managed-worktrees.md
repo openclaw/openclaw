@@ -1452,7 +1452,7 @@ openclaw worktrees gc
 openclaw worktrees gc --job <id>
 ```
 
-`--json` prints the receipt, including the job state and current cleanup summary. Polling observes the job without starting another pass. Enqueue requests made while a job is queued or running return that same job; only the latest job is retained, and restarting the Gateway discards its receipt. To force reinspection of unchanged deferred checkouts, start a new job with `--retry-deferred` after any current job finishes.
+`--json` prints the receipt, including the job state and current cleanup summary. Polling observes the job without starting another pass. Enqueue requests made while a job is queued or running return that same job unless `--retry-deferred` requests a retry that the job does not perform. In that case, wait for the job to finish and run `openclaw worktrees gc --retry-deferred` again. Only the latest job is retained, and restarting the Gateway discards its receipt. To force reinspection of unchanged deferred checkouts, start a new job with `--retry-deferred` after any current job finishes.
 
 Ordinary GC also removes orphaned local `openclaw/*` branches in repositories
 recorded by the worktree registry or pending creation. It preserves branches

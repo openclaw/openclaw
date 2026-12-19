@@ -408,6 +408,30 @@ it("maintains Git while a cleanup sweep is still waiting under load", async () =
   release.resolve(completedResult());
 });
 
+it("keeps explicit retries out of queued and running cleanup without retry authority", async () => {
+  await using fixture = maintenanceFixture();
+  const { entered, release, gc } = fixture.hold();
+  const owner = fixture.start();
+  const queued = owner.request({ automatic: true });
+  const retry = () =>
+    requestGatewayWorktreeMaintenance(fixture.getRuntimeConfig, { retryDeferred: true });
+  expect(retry).toThrow(queued.jobId);
+  const running = fixture.run();
+  const first = await awaitCleanup(entered.promise, running);
+  expect(first.retryDeferred).toBeUndefined();
+  expect(retry).toThrow("openclaw worktrees gc --retry-deferred");
+  expect(owner.request({ jobId: queued.jobId }).state).toBe("running");
+  release.resolve(completedResult());
+  await running;
+
+  const next = retry();
+  expect(next.jobId).not.toBe(queued.jobId);
+  expect(retry()).toEqual(next);
+  await fixture.run();
+  expect(gc).toHaveBeenCalledTimes(2);
+  expect(gc.mock.calls[1]?.[0]?.retryDeferred).toBe(true);
+});
+
 it("schedules unattended cleanup and Git maintenance as automatic, but not requested cleanup", async () => {
   await using fixture = maintenanceFixture();
   const gc = vi.spyOn(managedWorktrees, "gc").mockResolvedValue(completedResult());

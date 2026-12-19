@@ -42,6 +42,14 @@ import { onMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-even
 import { prepareScratchMaintenanceTargets } from "./scratch-maintenance-custody.js";
 import { sweepLocalWorkspaceManifests } from "./worker-environments/local-workspace-gc.js";
 
+export class WorktreeCleanupRetryConflictError extends Error {
+  constructor(jobId: string) {
+    super(
+      `Worktree cleanup job ${jobId} does not retry deferred worktrees. Wait for it to finish, then run openclaw worktrees gc --retry-deferred again.`,
+    );
+  }
+}
+
 type MaintenanceRequest = { jobId?: string; retryDeferred?: boolean };
 type MaintenanceOwner = {
   request: (options?: MaintenanceRequest & { automatic?: boolean }) => ManagedWorktreeGcReceipt;
@@ -86,6 +94,7 @@ export function startWorktreeMaintenance(params: {
   const scheduler = params.scheduler.scope();
   const inOwnerContext = AsyncLocalStorage.snapshot();
   let receipt: ManagedWorktreeGcReceipt | undefined;
+  let retriesDeferred = false;
   let sweepPending = false;
   const suspended = new Error("Worktree cleanup yielded to Gateway suspension");
   const configChanged = new Error(
@@ -241,6 +250,9 @@ export function startWorktreeMaintenance(params: {
         return structuredClone(receipt);
       }
       if (receipt?.state === "queued" || receipt?.state === "running") {
+        if (retryDeferred && !retriesDeferred) {
+          throw new WorktreeCleanupRetryConflictError(receipt.jobId);
+        }
         return structuredClone(receipt);
       }
       const config = params.getRuntimeConfig();
@@ -256,6 +268,7 @@ export function startWorktreeMaintenance(params: {
         error: null,
       };
       receipt = current;
+      retriesDeferred = retryDeferred === true;
       const suspension = new AbortController();
       let yielding = false;
       const assertCurrent = () => {
