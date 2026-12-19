@@ -1894,6 +1894,64 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(endpoints.map((url) => url.startsWith("/test/"))).toEqual([false, false, true, true]);
   });
 
+  it.each([false, true])(
+    "isolates a first private rename across bot changes and restart (write fails %s)",
+    async (failWrite) => {
+      const telegram = cfg.channels!.telegram!;
+      telegram.actions = { editForumTopic: true };
+      const scopeFor = (token: string) => {
+        telegram.botToken = token;
+        return resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+      };
+      const scope = scopeFor("123456:original");
+      const namespace = `telegram.topic-name-cache.${scope.cacheId}`;
+      const cache = getTelegramRuntime().state.openKeyedStoreV2({ namespace, maxEntries: 2048 });
+      const original = { name: "Earlier", updatedAt: 17 };
+      await cache.register("456:77", original);
+      const { db } = openOpenClawStateDatabase();
+      if (failWrite) {
+        db.exec(`CREATE TRIGGER fail_private_rename BEFORE INSERT ON plugin_state_entries
+          WHEN NEW.namespace = '${namespace}' AND NEW.entry_key != '456:77'
+          BEGIN SELECT RAISE(ABORT, 'injected rename failure'); END`);
+      }
+      try {
+        const edit = await invoke("topic-edit", { chatId: "456", threadId: 77, name: "Renamed" });
+        expect(edit.details).toMatchObject({ ok: true });
+        if (failWrite) {
+          expect(edit.details).toMatchObject({ warning: expect.stringContaining("Local state") });
+        } else {
+          expect(edit.details).not.toHaveProperty("warning");
+        }
+      } finally {
+        if (failWrite) {
+          db.exec("DROP TRIGGER fail_private_rename");
+        }
+      }
+      expect(requests.map((request) => request.method)).toEqual(["editForumTopic"]);
+      expect(await cache.lookup("456:77")).toEqual(
+        failWrite ? original : { ...original, retiredOn: [scope.topicEndpoint] },
+      );
+      const read = (token: string) => getTopicMetadata("456", 77, scopeFor(token));
+      const check = async () => {
+        if (failWrite) {
+          expect((await read("123456:rotated"))?.name).toBe("Earlier");
+          return;
+        }
+        expect(await read("123456:rotated")).toMatchObject({ name: "Renamed", botUserId: 123456 });
+        expect(await read("654321:replacement")).toBeUndefined();
+        const other = scopeFor("654321:replacement");
+        expect(await readTelegramSessionTopic("456", 77, other, "dm")).toBeUndefined();
+        expect((await readTelegramTopicSnapshot("456", other, "dm")).has(77)).toBe(false);
+      };
+      await check();
+      resetTelegramTopicNameCacheForTest();
+      resetPluginStateStoreForTests();
+      await check();
+      telegram.apiRoot += "/test";
+      expect((await read("654321:replacement"))?.name).toBe("Earlier");
+    },
+  );
+
   it("keeps private activity on the observing endpoint across cleanup and restart", async () => {
     const accountId = "default";
     const telegram = cfg.channels!.telegram!;
