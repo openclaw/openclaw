@@ -4,7 +4,6 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import * as memoryFoundation from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import * as sessions from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import { deleteSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
@@ -290,7 +289,6 @@ describe("memory preparation shutdown", () => {
     async (mode) => {
       const cli = mode === "cli";
       await seed(cli ? "already-indexed" : "pending-preparation");
-      const subscribe = vi.spyOn(memoryFoundation, "onInternalSessionTranscriptUpdate");
       const corpus = observeCorpusPreparation();
       const manager = await fixture.getFreshManager(createConfig(), cli ? "cli" : undefined);
       await Promise.all(corpus.work);
@@ -328,11 +326,6 @@ describe("memory preparation shutdown", () => {
           }
         }
         await barrier.entered;
-        const admittedListings = corpus.work.length;
-        if (mode === "archive") {
-          const notify = subscribe.mock.calls[0]![0];
-          notify({ sessionFile: path.join(fixture.paths.stateDir, "queued.jsonl") });
-        }
         let closed = false;
         closing = manager.close().then(() => {
           closed = true;
@@ -342,9 +335,6 @@ describe("memory preparation shutdown", () => {
         barrier.resume();
         await Promise.all([syncing, closing]);
 
-        if (mode === "archive") {
-          expect(corpus.work).toHaveLength(admittedListings);
-        }
         if (cli) {
           using observer = new DatabaseSync(resolveOpenClawAgentSqlitePath({ agentId: "main" }), {
             readOnly: true,

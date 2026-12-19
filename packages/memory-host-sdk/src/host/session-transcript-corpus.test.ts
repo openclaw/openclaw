@@ -30,7 +30,6 @@ import {
 } from "../../../../src/test-utils/openclaw-test-state.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
-import * as sessionHost from "./openclaw-runtime-session.js";
 import { listSessionTranscriptCorpusEntriesForAgent as listCorpus } from "./session-files.js";
 import { readSessionTranscriptCorpusInventory } from "./session-transcript-corpus.worker.js";
 
@@ -162,37 +161,6 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       });
     },
   );
-
-  it("passes only notified archive paths to the inventory worker without narrowing a full listing", async () => {
-    await withCorpusState(async (state) => {
-      const dir = state.sessionsDir();
-      await fs.mkdir(dir, { recursive: true });
-      await seedSession(path.join(dir, "sessions.json"), "active");
-      const selected = path.join(dir, "one.jsonl.deleted.2026-02-16T22-27-33.000Z");
-      const other = path.join(dir, "two.jsonl.reset.2026-02-16T22-27-33.000Z");
-      await Promise.all([selected, other].map((file) => fs.writeFile(file, "archive")));
-      const sent: string[][] = [];
-      const read = sessionHost.readSessionTranscriptCorpusInWorker;
-      using _ = vi
-        .spyOn(sessionHost, "readSessionTranscriptCorpusInWorker")
-        .mockImplementation((scope, options, prepare) =>
-          read(scope, options, async () => {
-            const artifacts = await prepare();
-            sent.push(artifacts.map((artifact) => artifact.path).toSorted());
-            return artifacts;
-          }),
-        );
-      const options = { includeContentRevision: false };
-      const targeted = await listCorpus("main", { ...options, archiveFiles: [selected] });
-      expect(
-        targeted
-          .filter((entry) => entry.artifactKind === "archive-artifact")
-          .map((entry) => entry.sessionFile),
-      ).toEqual([selected]);
-      await listCorpus("main", options);
-      expect(sent).toEqual([[selected], [selected, other].toSorted()]);
-    });
-  });
 
   it("discovers the caller's configured store without a global runtime snapshot", async () => {
     await withCorpusState(async (state) => {

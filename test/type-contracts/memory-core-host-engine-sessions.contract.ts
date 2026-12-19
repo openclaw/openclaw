@@ -10,7 +10,6 @@ import type {
 } from "../../packages/memory-host-sdk/src/host/session-transcript-corpus.types.js";
 
 type MemorySessions = typeof import("../../src/plugin-sdk/memory-core-host-engine-sessions.js");
-type CorpusListOptions = SessionTranscriptCorpusOptions & { archiveFiles?: readonly string[] };
 
 expectTypeOf<Parameters<MemorySessions["buildSessionEntry"]>>().toEqualTypeOf<
   [string, BuildSessionEntryOptions?]
@@ -29,7 +28,7 @@ expectTypeOf<BuildSessionEntryOptions["onTranscriptMessage"]>().toEqualTypeOf<
 >();
 expectTypeOf<
   Parameters<MemorySessions["listSessionTranscriptCorpusEntriesForAgent"]>
->().toEqualTypeOf<[string, CorpusListOptions?]>();
+>().toEqualTypeOf<[string, SessionTranscriptCorpusOptions?]>();
 expectTypeOf<
   ReturnType<MemorySessions["listSessionTranscriptCorpusEntriesForAgent"]>
 >().toEqualTypeOf<Promise<SessionTranscriptCorpusEntry[]>>();
