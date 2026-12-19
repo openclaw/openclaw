@@ -721,10 +721,75 @@ describe("native hook relay approval wait handling", () => {
     },
   );
 
-  it("explains how to unblock an MCP tool after approval timeout", async () => {
+  it.each(["timeout", "no-route"] as const)(
+    "distinguishes %s for a command reviewed through the approval host",
+    async (reason) => {
+      const id = "plugin:command";
+      const runId = "command-review";
+      const host = await createAdmittedHostCapabilityTestFixture({ runId });
+      const relay = registerOwnedRelay({ runId, approvalHost: host.hostCapabilities });
+      try {
+        await relay.ready;
+        if (reason === "timeout") {
+          mockCallGatewayTool
+            .mockResolvedValueOnce({ id, status: "accepted" })
+            .mockResolvedValueOnce({ id, decision: null, terminalReason: "timeout" });
+        } else {
+          mockCallGatewayTool.mockResolvedValueOnce({ id, decision: null });
+        }
+
+        const result = await invokeNativeHookRelay({
+          provider: "codex",
+          relayId: relay.relayId,
+          generation: relay.generation,
+          event: "permission_request",
+          rawPayload: { tool_name: "exec", tool_input: { command: "echo review" } },
+        });
+
+        if (reason === "timeout") {
+          expect(JSON.parse(result.stdout).hookSpecificOutput.decision).toEqual({
+            behavior: "deny",
+            message: "Permission approval timed out",
+          });
+        } else {
+          expect(result).toEqual({ stdout: "", stderr: "", exitCode: 0 });
+          expect(mockCallGatewayTool).toHaveBeenCalledTimes(1);
+        }
+      } finally {
+        relay.unregister();
+        host.closeHost();
+        host.closeAdmission();
+      }
+    },
+  );
+
+  it("defers a command when the wait ends without a delivery route", async () => {
+    const id = "plugin:lost-route";
     mockCallGatewayTool
-      .mockResolvedValueOnce({ id: "plugin:approval-timeout", status: "accepted" })
-      .mockResolvedValueOnce({ id: "plugin:approval-timeout", decision: null });
+      .mockResolvedValueOnce({ id, status: "accepted" })
+      .mockResolvedValueOnce({ id, decision: null, terminalReason: "no-route" });
+    const relay = registerRelay();
+
+    await expect(invokeBindingRequest(relay.relayId)).resolves.toEqual({
+      stdout: "",
+      stderr: "",
+      exitCode: 0,
+    });
+    expect(mockCallGatewayTool).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["timeout", "MCP tool approval timed out"],
+    ["no-route", "MCP tool approval unavailable"],
+  ])("keeps an MCP tool blocked with guidance after %s", async (reason, message) => {
+    const id = "plugin:mcp-approval";
+    if (reason === "timeout") {
+      mockCallGatewayTool
+        .mockResolvedValueOnce({ id, status: "accepted" })
+        .mockResolvedValueOnce({ id, decision: null, terminalReason: "timeout" });
+    } else {
+      mockCallGatewayTool.mockResolvedValueOnce({ id, decision: null });
+    }
     const relay = registerRelay();
 
     const result = await invokePermissionRequest(relay.relayId, {
@@ -732,7 +797,8 @@ describe("native hook relay approval wait handling", () => {
       tool_input: { entities: [] },
     });
 
-    expect(result.stdout).toContain("MCP tool approval timed out");
+    expect(JSON.parse(result.stdout).hookSpecificOutput.decision.behavior).toBe("deny");
+    expect(result.stdout).toContain(message);
     expect(result.stdout).toContain("openclaw mcp configure memory --approval approve");
   });
 

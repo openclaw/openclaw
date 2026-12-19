@@ -5,6 +5,7 @@ import type {
   NativeHookRelayEvent,
   registerNativeHookRelay,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS } from "openclaw/plugin-sdk/approval-runtime";
 import { emitTrustedDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { toErrorObject } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -52,6 +53,13 @@ export const CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS = 5 * 60_000;
 const CODEX_NATIVE_HOOK_RELAY_COMMAND_MIN_PARENT_MARGIN_MS = 250;
 const CODEX_NATIVE_HOOK_RELAY_COMMAND_MAX_PARENT_MARGIN_MS = 1_000;
 const CODEX_NATIVE_HOOK_RELAY_DEFAULT_TIMEOUT_SEC = 10;
+const PERMISSION_RELAY_GRACE_MS = 10_000;
+const PERMISSION_HOOK_TIMEOUT_SEC = Math.ceil(
+  (DEFAULT_PLUGIN_APPROVAL_TIMEOUT_MS +
+    PERMISSION_RELAY_GRACE_MS +
+    CODEX_NATIVE_HOOK_RELAY_COMMAND_MAX_PARENT_MARGIN_MS) /
+    1_000,
+);
 const CODEX_NATIVE_HOOK_RELAY_UNREGISTER_GRACE_MS = 10_000;
 const CODEX_NATIVE_HOOK_RELAY_UNREGISTER_EXTRA_GRACE_MS = 5_000;
 const MAX_PENDING_DIRECT_CHILD_ADMISSIONS = 32;
@@ -624,7 +632,7 @@ export function buildCodexNativeHookRelayConfig(params: {
       }
       continue;
     }
-    const timeout = normalizeHookTimeoutSec(params.hookTimeoutSec);
+    const timeout = normalizeHookTimeoutSec(params.hookTimeoutSec, event);
     const command = params.relay.commandForEvent(event, {
       timeoutMs: resolveCodexNativeHookRelayCommandTimeoutMs(timeout),
       ...(params.remoteCredentialPath ? { remoteCredentialPath: params.remoteCredentialPath } : {}),
@@ -671,9 +679,12 @@ export function buildCodexNativeHookRelayDisabledConfig(): JsonObject {
   };
 }
 
-function normalizeHookTimeoutSec(value: number | undefined): number {
-  return value !== undefined && Number.isFinite(value) && value > 0
-    ? Math.ceil(value)
+function normalizeHookTimeoutSec(value: number | undefined, event?: NativeHookRelayEvent): number {
+  if (value !== undefined && Number.isFinite(value) && value > 0) {
+    return Math.ceil(value);
+  }
+  return event === "permission_request"
+    ? PERMISSION_HOOK_TIMEOUT_SEC
     : CODEX_NATIVE_HOOK_RELAY_DEFAULT_TIMEOUT_SEC;
 }
 
