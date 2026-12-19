@@ -357,6 +357,14 @@ export async function hydrateChatHistory(
       for (const payload of response.messages) {
         applySessionMessagePayload(state, payload, runActive, { kind: "history-delta" });
       }
+      if (!state.chatRunId && state.chatStream?.trim()) {
+        const streamReconciliation = historyStreamVisibility(state);
+        const parts = visibleAssistantStreamParts(state, streamReconciliation);
+        if (historyReplacedVisibleStream(state.chatMessages, parts, streamReconciliation)) {
+          state.chatStream = null;
+          state.chatStreamStartedAt = null;
+        }
+      }
       const historyProjection = getChatSessionProjection(state);
       if (Object.hasOwn(response.sessionInfo, "activeLeafEntryId")) {
         state.chatDisplayedLeafEntryId = response.sessionInfo.activeLeafEntryId?.trim() || null;

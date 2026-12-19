@@ -126,6 +126,7 @@ type ReconcileOptions = {
   agentId?: string;
   sessionKeys?: readonly (string | null | undefined)[];
   clearLocalRun?: boolean;
+  preserveVisibleStream?: boolean;
   clearIndicators?: boolean;
   clearToolStream?: boolean;
   clearToolStreamForRun?: boolean;
@@ -542,8 +543,10 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
     retireToolStreamLiveState(host, runId);
   }
   if (options.clearLocalRun) {
-    host.chatStream = null;
-    host.chatStreamStartedAt = null;
+    if (!options.preserveVisibleStream || !host.chatStream?.trim()) {
+      host.chatStream = null;
+      host.chatStreamStartedAt = null;
+    }
     if (!runId || host.chatReasoning?.runId === runId) {
       host.chatReasoning = null;
     }
@@ -645,7 +648,7 @@ function reconcileStaleSelectedSessionRunAfterLocalCompletion(host: RunLifecycle
 
 export function reconcileChatRunFromCurrentSessionRow(
   host: RunLifecycleHost,
-  options: { publishRunStatus?: boolean } = {},
+  options: { publishRunStatus?: boolean; preserveVisibleStream?: boolean } = {},
 ): boolean {
   if (!host.chatRunId && host.chatStream == null) {
     return reconcileStaleSelectedSessionRunAfterLocalCompletion(host);
@@ -657,16 +660,28 @@ export function reconcileChatRunFromCurrentSessionRow(
   return reconcileChatRunFromSessionRow(host, row, options);
 }
 
-export function reconcileChatRunAfterSessionStatePublication(host: RunLifecycleHost): boolean {
+export function reconcileChatRunAfterSessionStatePublication(
+  host: RunLifecycleHost,
+  options: { preserveVisibleStream?: boolean } = {},
+): boolean {
   if (host.chatRunId) {
     const row = currentSessionRow(host);
     if (row?.lastRunId === host.chatRunId) {
-      return reconcileChatRunFromSessionRow(host, row, { publishRunStatus: false });
+      return reconcileChatRunFromSessionRow(host, row, {
+        publishRunStatus: false,
+        preserveVisibleStream: options.preserveVisibleStream,
+      });
     }
   }
   const canReconcile =
     host.lastLocalTerminalReconcile != null && !host.chatRunId && host.chatStream == null;
-  return canReconcile && reconcileChatRunFromCurrentSessionRow(host, { publishRunStatus: false });
+  return (
+    canReconcile &&
+    reconcileChatRunFromCurrentSessionRow(host, {
+      publishRunStatus: false,
+      preserveVisibleStream: options.preserveVisibleStream,
+    })
+  );
 }
 
 export function reconcileChatRunFromSessionRow(
@@ -674,12 +689,13 @@ export function reconcileChatRunFromSessionRow(
   row: GatewaySessionRow,
   options: {
     publishRunStatus?: boolean;
+    preserveVisibleStream?: boolean;
     historyRun?: ChatHistoryRunObservation | null;
   } = {},
 ): boolean {
   if (
     !uiSessionRowMatchesSelectedChat(host, row.key, host.sessionKey, row.agentId) ||
-    (!host.chatRunId && host.chatStream == null) ||
+    (!host.chatRunId && (host.chatStream == null || options.preserveVisibleStream)) ||
     row.hasActiveRun === true ||
     isSessionRunStateActive(row) ||
     (row.hasActiveRun !== false && row.status === undefined)
@@ -735,6 +751,7 @@ export function reconcileChatRunFromSessionRow(
     sessionKey: host.sessionKey,
     sessionKeys: [row.key],
     clearLocalRun: true,
+    preserveVisibleStream: options.preserveVisibleStream && row.status === "done",
     clearToolStreamForRun: true,
     publishRunStatus: options.publishRunStatus,
     armLocalTerminalReconcile: Boolean(host.chatRunId && row.lastRunId === host.chatRunId),

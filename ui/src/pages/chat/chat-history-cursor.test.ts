@@ -118,6 +118,28 @@ describe("chat history cursor revalidation", () => {
     expect(handler).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: "cursor-1" }));
   });
 
+  it.each(["installs", "omits"] as const)(
+    "retires the preserved settled stream when cursor history %s its saved reply",
+    async (variant) => {
+      const cached = message("user", "First turn", "user-1", 1);
+      const reply = message("assistant", "Saved reply", "answer-2", 2, { runId: "r1" });
+      const handler = vi.fn(async () =>
+        delta("cursor-2", variant === "installs" ? [persisted(reply)] : []),
+      );
+      const state = createState(handler);
+      seedCachedHistory(state, [cached], "cursor-1");
+      state.chatRunId = null;
+      state.chatStream = "Saved reply";
+      state.chatStreamStartedAt = 1;
+      await loadChatHistory(state);
+      expect(state.chatMessages.map(extractText)).toEqual(
+        variant === "installs" ? ["First turn", "Saved reply"] : ["First turn"],
+      );
+      expect(state.chatStream).toBe(variant === "installs" ? null : "Saved reply");
+      expect(state.chatStreamStartedAt).toBe(variant === "installs" ? null : 1);
+    },
+  );
+
   it.each(["session", "agent", "transcript", "reset"] as const)(
     "does not reuse a pane cursor after its %s changes",
     async (transition) => {
