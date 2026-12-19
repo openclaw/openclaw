@@ -37,6 +37,7 @@ type TopicLabelSchedulerParams = Pick<
   topicNameScope?: string;
   topicSessionBeforeDispatch?: string;
   topicRevisionBeforeDispatch?: string;
+  topicEstablishedBeforeDispatch: boolean;
 };
 
 type ApprovedTopicInput = {
@@ -60,6 +61,7 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
     topicNameScope,
     topicSessionBeforeDispatch,
     topicRevisionBeforeDispatch,
+    topicEstablishedBeforeDispatch,
   } = params;
   const scheduleDmTopicLabel = async (input: ApprovedTopicInput) => {
     const sessionKey = dispatchContext.ctxPayload.SessionKey;
@@ -115,8 +117,13 @@ export function createDmTopicLabelScheduler(params: TopicLabelSchedulerParams) {
     // A session label is a deliberate name and must always win.
     const implicitName =
       metadata?.isNameImplicit && !snapshot.entry.label?.trim() ? metadata.name : undefined;
+    // Older caches kept native edits without marking them explicit. On an established
+    // topic, "New Chat" alone cannot distinguish a placeholder from a manual name.
     const isPlaceholder = (name: string | undefined) =>
-      !name?.trim() || name === "New Thread" || name === "New Chat" || name === implicitName;
+      !name?.trim() ||
+      name === "New Thread" ||
+      (name === "New Chat" && !topicEstablishedBeforeDispatch) ||
+      name === implicitName;
     const currentName = snapshot.entry.label?.trim()
       ? snapshot.entry.label
       : metadata?.isNameExplicit

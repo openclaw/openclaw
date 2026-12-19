@@ -307,6 +307,7 @@ export const dispatchTelegramMessage = async (
   let topicNameScope: string | undefined;
   let topicSessionBeforeDispatch: string | undefined;
   let topicRevisionBeforeDispatch: string | undefined;
+  let topicEstablishedBeforeDispatch = false;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
     !dispatchContext.isGroup &&
@@ -323,6 +324,7 @@ export const dispatchTelegramMessage = async (
         );
         topicSessionBeforeDispatch = beforeDispatch.entry?.sessionId;
         topicRevisionBeforeDispatch = beforeDispatch.entry?.lifecycleRevision;
+        topicEstablishedBeforeDispatch = beforeDispatch.entry?.systemSent === true;
         topicNameScope = resolveTelegramTopicNameCacheScope({
           cfg,
           accountId: dispatchContext.accountId,
@@ -356,6 +358,7 @@ export const dispatchTelegramMessage = async (
     topicNameScope,
     topicSessionBeforeDispatch,
     topicRevisionBeforeDispatch,
+    topicEstablishedBeforeDispatch,
   });
   try {
     turnDispatched = await runTelegramDispatchTurn(turn, scheduleApprovedTopicLabel);

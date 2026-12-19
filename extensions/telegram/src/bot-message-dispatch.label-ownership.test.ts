@@ -93,6 +93,59 @@ describeTelegramDispatch("Telegram topic label ownership", () => {
     expect((await sdk.getSessionEntryAsync(target))?.label).toBe("New Chat");
   });
 
+  it("keeps an established legacy New Chat title with no edit provenance", async () => {
+    const base = createContext();
+    const name = "New Chat";
+    const entry = {
+      sessionId: "legacy-chat",
+      systemSent: true,
+      topicName: name,
+      displayName: name,
+    };
+    const target = {
+      agentId: "default",
+      storePath: base.turn.storePath,
+      sessionKey: base.ctxPayload.SessionKey!,
+    };
+    const sdk = await vi.importActual<typeof import("openclaw/plugin-sdk/session-store-runtime")>(
+      "openclaw/plugin-sdk/session-store-runtime",
+    );
+    await sdk.prepareSessionEntryPatch({
+      ...target,
+      fallbackEntry: { sessionId: entry.sessionId, updatedAt: 1 },
+      prepare: () => ({ systemSent: true, topicName: name, displayName: name }),
+      authority: { kind: "host", assertCurrent() {} },
+      requireWriteSuccess: true,
+    });
+    mockDefaultSessionEntry(entry);
+    const scope = resolveTelegramDirectTopicNameCacheScope(base.turn.storePath, "default");
+    await updateTopicName(123, 777, { name }, scope);
+    expect((await getTopicLabelMetadata(123, 777, scope))?.isNameExplicit).toBeUndefined();
+    generateTopicLabel.mockResolvedValueOnce("Unwanted replacement");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    await dispatchAndDrainNaming({
+      context: createContext({
+        accountId: "default",
+        ctxPayload: {
+          ...base.ctxPayload,
+          RawBody: "Review invoice",
+          ThreadLabel: name,
+          MessageSid: "3",
+        },
+      }),
+      bot,
+      streamMode: "off",
+    });
+    expect(generateTopicLabel).not.toHaveBeenCalled();
+    expect(edit).not.toHaveBeenCalled();
+    expect(await getTopicLabelMetadata(123, 777, scope)).toMatchObject({ name });
+    expect(await sdk.getSessionEntryAsync(target)).toMatchObject({
+      topicName: name,
+      displayName: name,
+    });
+  });
+
   it.each(["New Chat", "New Thread"])(
     "does not treat an observed Telegram edit to %s as an implicit title",
     async (name) => {
