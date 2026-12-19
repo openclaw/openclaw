@@ -96,8 +96,35 @@ function legacyResult<T>(method: string, schema: z.ZodType<T>, value: unknown): 
   return parsed.data;
 }
 
+/**
+ * The 2026-07-28 protocol era allows any JSON value as `structuredContent`; the v1 plugin SDK
+ * accepts only an object. When a text block already carries the same value as JSON (the
+ * backwards-compatible mirror servers such as GitHub send), dropping the duplicate loses nothing.
+ */
+function withoutMirroredNonObjectStructuredContent(value: CallToolResult): CallToolResult {
+  const { structuredContent, ...rest } = value as CallToolResult & { structuredContent?: unknown };
+  if (structuredContent === undefined || isRecord(structuredContent)) {
+    return value;
+  }
+  const mirrored = rest.content.some((block) => {
+    if (block.type !== "text") {
+      return false;
+    }
+    try {
+      return isDeepStrictEqual(JSON.parse(block.text), structuredContent);
+    } catch {
+      return false;
+    }
+  });
+  return mirrored ? (rest as CallToolResult) : value;
+}
+
 export function toLegacyMcpCallToolResult(value: CallToolResult) {
-  return legacyResult("tools/call", CallToolResultSchema, value);
+  return legacyResult(
+    "tools/call",
+    CallToolResultSchema,
+    withoutMirroredNonObjectStructuredContent(value),
+  );
 }
 
 export function toLegacyMcpListToolsResult(value: ListToolsResult) {
