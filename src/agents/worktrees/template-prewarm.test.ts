@@ -262,18 +262,20 @@ it("does not schedule background builds when the first chat uses a filter", asyn
   expect(recentWorktreeTemplates(process.env).size).toBe(0);
 });
 
-it("stops using a ready ancestor when the new default tip needs a checkout filter", async () => {
-  const f = await fixture();
+it("keeps sandbox dependencies ready when a filter stops ordinary snapshots", async () => {
+  const f = await sandboxFixture();
+  await f.createSession("sandbox");
   await git(f.repo, "config", "filter.lfs.required", "false");
   await f.create("seed");
-  expect(await sourceTemplates()).toHaveLength(1);
+  expect(await sourceTemplates()).toHaveLength(2);
   await fs.writeFile(path.join(f.repo, ".gitattributes"), "*.md filter=lfs\n");
   await git(f.repo, "add", ".gitattributes");
   const tip = await f.advance("filtered\n");
   const prewarm = vi.spyOn(managedWorktrees, "prewarm");
   await f.pass();
+  expect(f.install).toHaveBeenCalledOnce();
   await f.pass();
-  expect(prewarm).not.toHaveBeenCalled();
+  expect(prewarm.mock.calls.map(([request]) => request.sourceOnly)).toEqual([true]);
   const next = await f.create("filtered");
   expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
 });

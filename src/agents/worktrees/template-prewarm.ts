@@ -72,7 +72,6 @@ export async function prewarmRecentManagedTemplates(params: {
       continue;
     }
     commitGuard();
-    observed.set(repoRoot, recipe.targetCommit);
     let discovering = false;
     try {
       const now = Date.now();
@@ -106,8 +105,6 @@ export async function prewarmRecentManagedTemplates(params: {
           observe(repoRoot, tip);
         }
       }
-      observed.set(repoRoot, recipe.targetCommit);
-      let skipped = false;
       while (recipe.targetCommit !== recipe.preparedCommit) {
         if (await params.shouldDefer?.()) {
           return observed;
@@ -125,7 +122,6 @@ export async function prewarmRecentManagedTemplates(params: {
           if (recipes.get(key) === recipe) {
             recipes.delete(key);
           }
-          skipped = true;
           break;
         }
         const started = performance.now();
@@ -136,7 +132,6 @@ export async function prewarmRecentManagedTemplates(params: {
           ),
         );
         if (!prepared) {
-          skipped = true;
           break;
         }
         recipe.preparedCommit = targetCommit;
@@ -144,11 +139,9 @@ export async function prewarmRecentManagedTemplates(params: {
           `managed template background refresh targetCommit=${targetCommit} durationMs=${Math.round(performance.now() - started)}`,
         );
       }
-      if (skipped) {
-        observed.delete(repoRoot);
-        continue;
+      if (recipe.request.sourceOnly && recipe.preparedCommit === recipe.targetCommit) {
+        observed.set(repoRoot, recipe.targetCommit);
       }
-      observed.set(repoRoot, recipe.targetCommit);
     } catch (error) {
       commitGuard();
       if (discovering) {
