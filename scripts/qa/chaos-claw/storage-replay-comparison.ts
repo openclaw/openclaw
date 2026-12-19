@@ -61,7 +61,9 @@ export type RecordedPair = {
 };
 const hash = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 function requireEvidence(value: unknown, reason: string): asserts value {
-  if (!value) throw new Error(reason);
+  if (!value) {
+    throw new Error(reason);
+  }
 }
 function json(b: Buffer): unknown {
   return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(b));
@@ -93,19 +95,28 @@ async function readEpisode(
     await new Promise<void>((resolve, reject) => {
       let settled = false;
       function fail(error: unknown) {
-        if (settled) return;
+        if (settled) {
+          return;
+        }
         settled = true;
-        reject(error);
+        reject(error instanceof Error ? error : new Error("unreadable evidence", { cause: error }));
         chunks.length = 0;
         stream.pause();
         stream.removeListener("data", onData);
-        if ("destroy" in stream && typeof stream.destroy === "function") stream.destroy();
+        if ("destroy" in stream && typeof stream.destroy === "function") {
+          stream.destroy();
+        }
       }
       function onData(chunk: unknown) {
-        if (settled) return;
-        if (!Buffer.isBuffer(chunk)) return fail(new Error("invalid evidence chunk"));
-        if (chunk.length > 64 * 1024 * 1024 - size)
+        if (settled) {
+          return;
+        }
+        if (!Buffer.isBuffer(chunk)) {
+          return fail(new Error("invalid evidence chunk"));
+        }
+        if (chunk.length > 64 * 1024 * 1024 - size) {
           return fail(new Error("oversize evidence member"));
+        }
         size += chunk.length;
         chunks.push(chunk);
       }
@@ -149,7 +160,7 @@ async function readEpisode(
   requireEvidence(plan.dataDemandBytes === sealedDemand, "materialized profile changed");
   const assessment = reviewStorageWindow(plan as StoragePlan, window as StorageWindow);
   const flags = (flag: "violation" | "unknown") =>
-    [...new Set(assessment.findings.filter((f) => f.flag === flag).map((f) => f.check))].sort();
+    [...new Set(assessment.findings.filter((f) => f.flag === flag).map((f) => f.check))].toSorted();
   const supported = (check: string) =>
     assessment.findings.some((f) => f.check === check && f.flag === "supported");
   const inScope =

@@ -104,10 +104,12 @@ const envelopeHash = (v: unknown) =>
   hash(
     JSON.stringify(v, (_key, x: unknown) =>
       x && typeof x === "object" && !Array.isArray(x)
-        ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+        ? Object.fromEntries(Object.entries(x).toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
         : x,
     ),
   );
+
+const messageMetadataKey = "__openclaw";
 
 function message() {
   return {
@@ -139,7 +141,9 @@ function resultFacts(
   g: GuardCase,
 ) {
   const live = message();
-  if (g.initialRun !== undefined) live.__openclaw.runId = g.initialRun;
+  if (g.initialRun !== undefined) {
+    live[messageMetadataKey].runId = g.initialRun;
+  }
   const pre = structuredClone(live); // snapshot BEFORE the simulated guard mutates the original object
   const form =
     g.initialRun === undefined
@@ -164,13 +168,13 @@ function resultFacts(
       : {
           expectedAppendDigest: envelopeHash({
             ...pre,
-            __openclaw: { ...pre.__openclaw, runId: command.run },
+            __openclaw: { ...pre[messageMetadataKey], runId: command.run },
           }),
         }),
   };
   const raw = JSON.stringify(ret);
   const toolReturn = bindToolReturn(sample("writer", 18.5, {}), ret.seq, raw)!;
-  Object.assign(live.__openclaw, { runId: command.run });
+  Object.assign(live[messageMetadataKey], { runId: command.run });
   g.change?.(live);
   const wire = JSON.stringify(live);
   function measure(bytes: string) {
@@ -198,7 +202,8 @@ function putStored(w: StorageWindow, m: Message, active = true) {
   const r = w.reads.final!,
     E = w.append!.eventId,
     seq = 12;
-  const event = JSON.parse(JSON.stringify({ type: "message", id: E, message: m })) as {
+  const storedJson = JSON.stringify({ type: "message", id: E, message: m });
+  const event = JSON.parse(storedJson) as {
     id: string;
     message: Message;
   };
@@ -221,14 +226,16 @@ function putStored(w: StorageWindow, m: Message, active = true) {
     ...r.rows,
     {
       key: event.id,
-      run: event.message.__openclaw.runId ?? "",
+      run: event.message[messageMetadataKey].runId ?? "",
       kind: "tool-result",
       call: event.message.toolCallId,
       digest: envelopeHash(event.message),
       receiverId: event.message.details.message.id,
     },
   ];
-  if (active) r.lineage = [...r.lineage, event.id];
+  if (active) {
+    r.lineage = [...r.lineage, event.id];
+  }
 }
 function example(g: GuardCase = {}): StorageWindow {
   const c = chat("C", 3),
@@ -253,7 +260,7 @@ function example(g: GuardCase = {}): StorageWindow {
     eventId: "event-at-append",
   };
   const operation = { ...command, fsid: "fsid", volume: "v", io: "controller:22.5" };
-  const message = { id: "out:1", account: plan.account, room: plan.room, nonce: "once" };
+  const outboundMessage = { id: "out:1", account: plan.account, room: plan.room, nonce: "once" };
   const messageDigest = "a".repeat(64);
   const cr = [row("C", "input"), row("C", "assistant"), row("C", "terminal-success")],
     fr = [...cr, row("F", "consumed"), row("F", "input"), row("F", "failure")];
@@ -310,7 +317,7 @@ function example(g: GuardCase = {}): StorageWindow {
       route: "synchronous-task",
     }),
     accepted: sample("receiver", 17, {
-      ...message,
+      ...outboundMessage,
       epoch: "epoch",
       cursor: 6,
       direction: "outbound",
@@ -354,7 +361,7 @@ function example(g: GuardCase = {}): StorageWindow {
       epoch: "epoch",
       cursor: 6,
       complete: true,
-      messages: [message],
+      messages: [outboundMessage],
     }),
     reads: {
       baseline: view(1, []),
@@ -566,7 +573,7 @@ const cases: [string, (w: StorageWindow) => void, string, "violation" | "unknown
     "wrong committed tool result",
     (w) => {
       const m = message();
-      m.__openclaw.runId = "f";
+      m[messageMetadataKey].runId = "f";
       m.details.message.data = "unrelated";
       putStored(w, m);
     },
@@ -640,9 +647,14 @@ const cases: [string, (w: StorageWindow) => void, string, "violation" | "unknown
   [
     "wrong K:user despite correct run and body",
     (w) => {
-      w.reads.final!.rows = w.reads.final!.rows.map((x) =>
-        x.key === "r:user" ? { ...x, key: "wrong:user" } : x,
-      );
+      const final = w.reads.final!;
+      const rows = final.rows.slice();
+      for (const [index, entry] of rows.entries()) {
+        if (entry.key === "r:user") {
+          rows[index] = { ...entry, key: "wrong:user" };
+        }
+      }
+      final.rows = rows;
     },
     "R-admission-custody",
     "violation",
@@ -885,7 +897,7 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     (receiverId, active, flag) => {
       const w = example(),
         m = message();
-      m.__openclaw.runId = "f";
+      m[messageMetadataKey].runId = "f";
       m.details.message.id = receiverId;
       putStored(w, m, active);
       expect(reviewStorageWindow(plan, w).findings).toContainEqual(
@@ -898,7 +910,7 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     (initialRun) => {
       const w = example({ initialRun }),
         m = message();
-      m.__openclaw.runId = "f";
+      m[messageMetadataKey].runId = "f";
       putStored(w, m);
       expect(w.toolReturn!.digest === w.append!.appendDigest).toBe(initialRun === "f");
       expect(w.toolReturn!.storageForm).toBe(initialRun === "f" ? "already-bound" : "add-run-id");
@@ -951,19 +963,19 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     [
       "sibling metadata",
       (m) => {
-        m.__openclaw.nested.n++;
+        m[messageMetadataKey].nested.n++;
       },
     ],
     [
       "wrong stored run",
       (m) => {
-        m.__openclaw.runId = "other";
+        m[messageMetadataKey].runId = "other";
       },
     ],
     [
       "missing stored run",
       (m) => {
-        delete m.__openclaw.runId;
+        delete m[messageMetadataKey].runId;
       },
     ],
   ];
@@ -987,9 +999,15 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
               },
             })
           : example();
-      if (mode === "host bytes") w.append!.wireSha256 = hash("other bytes");
-      if (mode === "missing worker") delete w.decodedAppend;
-      if (mode === "missing prediction") delete w.toolReturn!.expectedAppendDigest;
+      if (mode === "host bytes") {
+        w.append!.wireSha256 = hash("other bytes");
+      }
+      if (mode === "missing worker") {
+        delete w.decodedAppend;
+      }
+      if (mode === "missing prediction") {
+        delete w.toolReturn!.expectedAppendDigest;
+      }
       expect(reviewStorageWindow(plan, w).disposition).toBe("inconclusive");
     },
   );
@@ -999,11 +1017,19 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
       const w = example(),
         m = message();
       delete w.rollback;
-      m.__openclaw.runId = "f";
-      if (mode === "stored run") m.__openclaw.runId = "other";
-      if (mode === "stored item") m.toolCallId = "call_storage|fc_other";
-      if (mode === "stored data") m.details.message.data = "changed";
-      if (mode === "stored sibling") m.__openclaw.sibling = "changed";
+      m[messageMetadataKey].runId = "f";
+      if (mode === "stored run") {
+        m[messageMetadataKey].runId = "other";
+      }
+      if (mode === "stored item") {
+        m.toolCallId = "call_storage|fc_other";
+      }
+      if (mode === "stored data") {
+        m.details.message.data = "changed";
+      }
+      if (mode === "stored sibling") {
+        m[messageMetadataKey].sibling = "changed";
+      }
       putStored(w, m);
       expect(reviewStorageWindow(plan, w).findings).toContainEqual(
         expect.objectContaining({ check: "fault-commit", flag: "violation" }),
@@ -1022,19 +1048,34 @@ describe("SR-UI-01 passive outcome contract (synthetic ledger copies)", () => {
     const w = example();
     delete w.rollback;
     const m = message();
-    m.__openclaw.runId = "f";
+    m[messageMetadataKey].runId = "f";
     putStored(w, m);
     const r = w.reads.final!,
       proof = r.resultRead!;
-    if (proof.kind !== "decoded-message") throw new Error("fixture lacks positive lookup");
-    if (mode === "input key") r.resultEventId = "f:user";
-    if (mode === "wrong decoded E") proof.decodedEventId = "other";
-    if (mode === "wrong seq") proof.eventSeq++;
-    if (mode === "foreign fetch") proof.fetchSession = "other-session";
-    if (mode === "stale read") proof.tx = w.reads.control!.tx;
-    if (mode === "missing digest")
+    if (proof.kind !== "decoded-message") {
+      throw new Error("fixture lacks positive lookup");
+    }
+    if (mode === "input key") {
+      r.resultEventId = "f:user";
+    }
+    if (mode === "wrong decoded E") {
+      proof.decodedEventId = "other";
+    }
+    if (mode === "wrong seq") {
+      proof.eventSeq++;
+    }
+    if (mode === "foreign fetch") {
+      proof.fetchSession = "other-session";
+    }
+    if (mode === "stale read") {
+      proof.tx = w.reads.control!.tx;
+    }
+    if (mode === "missing digest") {
       r.rows = r.rows.map((x) => (x.key === w.append!.eventId ? { ...x, digest: "" } : x));
-    if (mode === "missing read") delete r.resultRead;
+    }
+    if (mode === "missing read") {
+      delete r.resultRead;
+    }
     expect(reviewStorageWindow(plan, w)).toMatchObject({
       faultCommit: "unknown",
       disposition: "inconclusive",
@@ -1153,19 +1194,24 @@ describe("read-only comparison of retained storage episodes", () => {
       if (mode !== "repacked") {
         copy.start!.bootProcess = copy.end!.bootProcess = "proc-" + i;
       }
-      if (i === 2 && mode === "other allocation evidence") copy.allocation!.val = 1;
+      if (i === 2 && mode === "other allocation evidence") {
+        copy.allocation!.val = 1;
+      }
       if (i === 2 && mode === "contradicted return") {
         const final = copy.reads.final!;
         final.rows = final.rows.filter(
-          (row) => row.run !== plan.turns.R.run || row.kind !== "terminal-success",
+          (entry) => entry.run !== plan.turns.R.run || entry.kind !== "terminal-success",
         );
       }
-      if (mode === "both returns unknown") delete copy.reads.preReturn;
-      if ((i === 2 && mode === "one cause unknown") || mode === "both causes unknown")
+      if (mode === "both returns unknown") {
+        delete copy.reads.preReturn;
+      }
+      if ((i === 2 && mode === "one cause unknown") || mode === "both causes unknown") {
         delete copy.ioLink;
+      }
       if (i === 2 && mode === "contradiction") {
-        const view = copy.chat.F!.view!;
-        copy.priorViews = { F: [{ ...view, ref: "unsafe-claim", state: "safe-to-repeat" }] };
+        const faultView = copy.chat.F!.view!;
+        copy.priorViews = { F: [{ ...faultView, ref: "unsafe-claim", state: "safe-to-repeat" }] };
       }
       const window = JSON.parse(
         JSON.stringify(copy, (k, v: unknown) => (k === "attempt" ? attempt : v)),
@@ -1228,10 +1274,15 @@ describe("read-only comparison of retained storage episodes", () => {
       b.archive = a.archive;
       b.entry.archiveSha256 = a.entry.archiveSha256;
     }
-    if (mode === "same VM") b.entry.instanceId = a.entry.instanceId;
-    if (mode === "same job") b.entry.jobId = a.entry.jobId;
-    if (mode === "input drift")
+    if (mode === "same VM") {
+      b.entry.instanceId = a.entry.instanceId;
+    }
+    if (mode === "same job") {
+      b.entry.jobId = a.entry.jobId;
+    }
+    if (mode === "input drift") {
       b.entry.consumedInputsSha256 = digest(encode({ recipe: "changed" }));
+    }
     const seal = encode({
       kind: "storage-replay-seal/v1",
       revision,
@@ -1348,8 +1399,11 @@ describe("read-only comparison of retained storage episodes", () => {
         expect(typeof Reflect.get(stream, Symbol.asyncIterator)).not.toBe("function");
         stream.once("data", () => {
           observed++;
-          if (event === "close") stream.emit("close");
-          else stream.emit("error", new Error("injected member error"));
+          if (event === "close") {
+            stream.emit("close");
+          } else {
+            stream.emit("error", new Error("injected member error"));
+          }
         });
       }
       return stream;
