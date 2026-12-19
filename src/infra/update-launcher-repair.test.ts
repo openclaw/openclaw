@@ -66,6 +66,18 @@ describe.skipIf(process.platform === "win32")("staged launcher repair", () => {
     vi.restoreAllMocks();
   });
 
+  it("skips a standalone executable on PATH without reading it", async () =>
+    withTestDir({ prefix: "launcher-executable-" }, async (base) => {
+      const file = path.join(base, "openclaw");
+      await fs.writeFile(file, Buffer.from([0x7f, 0x45, 0x4c, 0x46]));
+      await fs.truncate(file, 65537);
+      const read = vi.spyOn(fs, "readFile");
+      const params = { root: base, env: { PATH: base } };
+      expect(await hasPublishedPnpmLauncherRepairWork(params)).toBe(false);
+      expect(await repairPublishedPnpmLaunchers(params)).toEqual({ repaired: [], failed: [] });
+      expect(read.mock.calls.map(([name]) => name)).not.toContain(file);
+    }));
+
   it.each([
     ["global", "pnpm-home"],
     ["team's global", "pnpm-home"],

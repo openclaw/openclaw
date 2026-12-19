@@ -4,6 +4,7 @@ import path from "node:path";
 import { resolveIsConfigReadOnly } from "../config/paths.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
+import { MAX_LAUNCHER_SCRIPT_BYTES } from "../infra/launcher-script.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { resolvePrefix } from "./store.js";
 
@@ -26,6 +27,8 @@ export async function repairLegacyGitReleaseLauncher(params: {
   const uid = process.getuid?.();
   if (
     !stat?.isFile() ||
+    stat.size === 0 ||
+    stat.size > MAX_LAUNCHER_SCRIPT_BYTES ||
     (uid !== undefined && (stat.uid !== uid || (await fs.stat(slot.prefix)).uid !== uid))
   ) {
     return null;
