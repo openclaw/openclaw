@@ -93,7 +93,7 @@ internal data class WearVoiceState(
   val realtimeCapturing: Boolean,
   val realtimePlaying: Boolean,
   val realtimeMouthLevel: Float,
-  val realtimePlaybackFailed: Boolean,
+  val realtimePlaybackFailure: WearTalkAudioFailure?,
   val realtimeThinkingOverride: Boolean,
   val realtimeElapsedSeconds: Long,
   val actionBusy: Boolean,
@@ -144,6 +144,7 @@ internal fun VoiceHomeMode(
       }
     }
   }
+  val audioError = if (voice.realtimePlaybackFailure == WearTalkAudioFailure.INTERRUPTED) R.string.live_interrupted else R.string.real_time_audio_failed
   val label =
     when (state) {
       RealtimeVoiceButtonState.IDLE -> null
@@ -151,7 +152,7 @@ internal fun VoiceHomeMode(
       RealtimeVoiceButtonState.LISTENING -> stringResource(R.string.listening)
       RealtimeVoiceButtonState.THINKING -> stringResource(R.string.thinking)
       RealtimeVoiceButtonState.SPEAKING -> stringResource(R.string.speaking)
-      RealtimeVoiceButtonState.ERROR -> stringResource(R.string.real_time_audio_failed)
+      RealtimeVoiceButtonState.ERROR -> stringResource(audioError)
     }
   val statusText =
     when {
@@ -468,7 +469,7 @@ private fun VoiceGestureLabel(
 
 private fun WearVoiceState.realtimeVoiceButtonState(ttsOnly: Boolean): RealtimeVoiceButtonState =
   when {
-    realtimePlaybackFailed || realtimeTalk.status == WearRealtimeTalkStatus.ERROR -> RealtimeVoiceButtonState.ERROR
+    realtimePlaybackFailure != null || realtimeTalk.status == WearRealtimeTalkStatus.ERROR -> RealtimeVoiceButtonState.ERROR
 
     realtimeThinkingOverride && !realtimeStopping -> RealtimeVoiceButtonState.THINKING
 

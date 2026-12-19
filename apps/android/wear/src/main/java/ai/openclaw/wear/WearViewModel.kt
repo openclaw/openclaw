@@ -183,7 +183,7 @@ internal data class WearUiState(
   val realtimeCapturing: Boolean = false,
   val realtimePlaying: Boolean = false,
   val realtimeMouthLevel: Float = 0f,
-  val realtimePlaybackFailed: Boolean = false,
+  val realtimePlaybackFailure: WearTalkAudioFailure? = null,
   val talkBusy: Boolean = false,
   val talkStopping: Boolean = false,
   val controlBusy: Boolean = false,
@@ -523,12 +523,14 @@ internal class WearViewModel(
       app.proxyClient.preferredPhoneChanges.collect(::reloadForPreferredPhone)
     }
     viewModelScope.launch {
-      realtimeTalkClient.channelFailed.collect { failed ->
-        mutableState.update { it.copy(realtimePlaybackFailed = failed) }
-        if (failed) {
+      realtimeTalkClient.channelFailure.collect { failure ->
+        if (failure == null) {
+          mutableState.update { it.copy(realtimePlaybackFailure = null) }
+        } else {
           talkAttemptId = null
           mutableState.update {
             it.copy(
+              realtimePlaybackFailure = failure,
               realtimeTalk = WearRealtimeTalkSnapshot(),
               realtimeCapturing = false,
               realtimePlaying = false,
