@@ -317,7 +317,7 @@ src/agents/embedded-agent-runner/run-entry-terminal.ts	2
 src/agents/embedded-agent-runner/run-orchestrator.ts	1
 src/agents/embedded-agent-runner/run-state.ts	10
 src/agents/embedded-agent-runner/run/attempt-context-accounting.ts	1
-src/agents/embedded-agent-runner/run/attempt-history-prepare.ts	4
+src/agents/embedded-agent-runner/run/attempt-history-prepare.ts	3
 src/agents/embedded-agent-runner/run/attempt-nested-tool-activity.ts	1
 src/agents/embedded-agent-runner/run/attempt-normalization.ts	10
 src/agents/embedded-agent-runner/run/attempt-session-projection-recovery.ts	2
