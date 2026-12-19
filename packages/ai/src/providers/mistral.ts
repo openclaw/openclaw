@@ -11,6 +11,7 @@ import { ReasoningEffort$inboundSchema } from "@mistralai/mistralai/models/compo
 import { Chat } from "@mistralai/mistralai/sdk/chat";
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import { asNonNegativeFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { getAiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { calculateCost, clampThinkingLevel } from "../model-utils.js";
@@ -389,11 +390,11 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             record.prompt_tokens_details?.cached_tokens ??
             record.cachedTokens ??
             record.cached_tokens;
-          const cachedTokens =
-            typeof rawCachedTokens === "number" && Number.isFinite(rawCachedTokens)
-              ? rawCachedTokens
-              : 0;
-          const cacheRead = Math.min(promptTokens, Math.max(0, cachedTokens));
+          const cachedTokens = asNonNegativeFiniteNumber(rawCachedTokens);
+          // Keep the billing clamp without treating an overflow as a measured full hit.
+          const cacheRead = Math.min(promptTokens, cachedTokens ?? 0);
+          const measured = cachedTokens !== undefined && cachedTokens <= promptTokens;
+          usageOutput.cacheTelemetry = { state: measured ? "available" : "unavailable" };
           usageOutput.input = Math.max(0, promptTokens - cacheRead);
           usageOutput.output = usage.completionTokens || 0;
           usageOutput.cacheRead = cacheRead;
