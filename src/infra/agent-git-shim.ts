@@ -419,18 +419,13 @@ EOF
           raw_url=$url
           case $remote_settings in *"
 remote.$remote.url "*)
-            raw_url=\${remote_settings#*"
-remote.$remote.url "}
-            raw_url=\${raw_url%%"
-"*} ;;
-          esac
-          # The line-based config cache splits literal multiline URLs. Keep Git's
-          # expanded URL only when it matches the stored value, including newlines.
-          case $url in *"
-"*)
-            if "$git" "$@" config --local --fixed-value --get "remote.$remote.url" "$url" >/dev/null; then
-              raw_url=$url
-            fi ;;
+            # Git uses the first URL, before any insteadOf substitution. Swap NUL
+            # and LF so head selects a complete value even across embedded lines.
+            raw_url=$("$git" "$@" config --null --get-all "remote.$remote.url" |
+              LC_ALL=C command -p tr '\\n\\000' '\\000\\n' |
+              command -p head -n 1 | LC_ALL=C command -p tr '\\000' '\\n' && printf .) || return 1
+            [ "$raw_url" != . ] || return 1
+            raw_url=\${raw_url%??} ;;
           esac
           "$git" "$@" config --local --fixed-value --replace-all "remote.$remote.url" "$local_path" "$raw_url" || return 1
         fi
