@@ -1,4 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { isEmbeddedAgentRunHandleActive } from "../agents/embedded-agent-runner/runs.js";
+import {
+  clearTestEmbeddedRun,
+  createEmbeddedRunHandle,
+  registerTestEmbeddedRun,
+} from "../agents/embedded-agent-runner/runs.test-support.js";
 import { recordAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { runLocalAgentCliTurn } from "./agent-local-turn.js";
@@ -10,23 +16,33 @@ const mocks = vi.hoisted(() => ({
   listCollectorRunsForRequester: vi.fn(async (): Promise<unknown[]> => []),
 }));
 
-vi.mock("./agent.js", () => ({ agentCommand: mocks.agentCommand }));
-vi.mock("../config/io.js", () => ({ captureRuntimeConfigAsyncReader: () => async () => ({}) }));
-vi.mock("../config/config.js", () => ({ getRuntimeConfig: () => ({}) }));
-vi.mock("../plugins/one-shot-diagnostics.js", () => ({
+vi.mock("./agent.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./agent.js")>()),
+  agentCommand: mocks.agentCommand,
+}));
+vi.mock("../config/io.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/io.js")>()),
+  captureRuntimeConfigAsyncReader: () => async () => ({}),
+}));
+vi.mock("../config/config.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../config/config.js")>()),
+  getRuntimeConfig: () => ({}),
+}));
+vi.mock("../plugins/one-shot-diagnostics.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/one-shot-diagnostics.js")>()),
   startOneShotDiagnosticsExporters: async () => null,
 }));
-vi.mock("../agents/subagents/registry/subagent-registry.js", () => ({
+vi.mock("../agents/subagents/registry/subagent-registry.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/subagents/registry/subagent-registry.js")>()),
   listUnsettledRequesterChildren: mocks.listUnsettledRequesterChildren,
   listCollectorRunsForRequester: mocks.listCollectorRunsForRequester,
 }));
-vi.mock("../agents/subagents/registry/subagent-control.js", () => ({
+vi.mock("../agents/subagents/registry/subagent-control.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/subagents/registry/subagent-control.js")>()),
   killSubagentRunAdmin: mocks.killSubagentRunAdmin,
 }));
-vi.mock("../agents/embedded-agent-runner/runs.js", () => ({
-  abortAndDrainEmbeddedAgentRun: async () => ({ aborted: false, drained: true }),
-}));
-vi.mock("../process/gateway-work-admission.js", () => ({
+vi.mock("../process/gateway-work-admission.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../process/gateway-work-admission.js")>()),
   waitForGatewayRootWorkIdle: async () => undefined,
 }));
 
@@ -85,6 +101,63 @@ it.each([false, true])("reports unfinished child work (retired: %s)", async (ret
   expect(errors).toEqual([
     `Stopped unfinished work this run started: stuck-child-7\\nforged (cancelled) (${retired ? "cancelled" : "still running"})`,
   ]);
+});
+
+it("aborts and drains an active follow-up at the local timeout", { timeout: 10_000 }, async () => {
+  const sessionKey = "agent:main:active-follow-up";
+  const sessionId = "active-follow-up-session";
+  const handle = createEmbeddedRunHandle({
+    runId: "active-follow-up-run",
+    abort: () => clearTestEmbeddedRun(sessionId, handle),
+  });
+  const operation = registerTestEmbeddedRun(sessionId, handle, sessionKey);
+  operation.setPhase("running");
+  mocks.agentCommand.mockResolvedValue(
+    recordAgentRunTerminalOutcome(
+      {
+        payloads: [],
+        meta: { agentMeta: { sessionId }, yielded: true },
+        acceptedSessionSpawns: [
+          {
+            runId: "finished-child-run",
+            childSessionKey: "agent:main:subagent:finished-child",
+            expectsCompletionMessage: true,
+          },
+        ],
+      },
+      "completed",
+    ),
+  );
+  mocks.listUnsettledRequesterChildren.mockResolvedValue([]);
+  const errors: string[] = [];
+  const runtime: RuntimeEnv = {
+    log: vi.fn(),
+    error: (line) => errors.push(String(line)),
+    exit: vi.fn(),
+  };
+
+  try {
+    expect(isEmbeddedAgentRunHandleActive(sessionId)).toBe(true);
+    await runLocalAgentCliTurn(
+      {
+        message: "hi",
+        sessionKey,
+        json: true,
+        timeout: "1",
+        abortSignal: new AbortController().signal,
+      },
+      runtime,
+    );
+
+    expect(operation.abortSignal.aborted).toBe(true);
+    expect(isEmbeddedAgentRunHandleActive(sessionId)).toBe(false);
+    expect(errors).toContain(
+      "Stopped unfinished work this run started: the follow-up turn (cancelled)",
+    );
+    expect(process.exitCode).toBe(1);
+  } finally {
+    clearTestEmbeddedRun(sessionId, handle);
+  }
 });
 
 it("cancels a collector still queued for a slot when the turn fails", async () => {
