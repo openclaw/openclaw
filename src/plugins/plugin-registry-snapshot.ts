@@ -27,6 +27,7 @@ import {
   type InstalledPluginIndexStoreOptions,
 } from "./installed-plugin-index-store.js";
 import {
+  type DerivedInstalledPluginIndexCache,
   diffInstalledPluginIndexInvalidationReasons,
   extractPluginInstallRecordsFromInstalledPluginIndex,
   hasInstalledPluginIndexWorkspaceScopeMismatch,
@@ -405,10 +406,12 @@ export function loadPluginRegistrySnapshotWithMetadata(
 
 export function preparePluginRegistrySnapshotReader(params: LoadPluginRegistryParams = {}) {
   let prepared: ReturnType<typeof preparePersistedRegistryValidation> | undefined;
+  const derivedIndexCache: DerivedInstalledPluginIndexCache = new Map();
   return (workspaceDir: string | undefined): PluginRegistrySnapshotResult =>
     loadPluginRegistrySnapshotWithPreparedValidation(
       { ...params, workspaceDir },
       () => (prepared ??= preparePersistedRegistryValidation(params)),
+      derivedIndexCache,
     );
 }
 
@@ -434,6 +437,7 @@ function preparePersistedRegistryValidation(params: LoadPluginRegistryParams) {
 function loadPluginRegistrySnapshotWithPreparedValidation(
   params: LoadPluginRegistryParams,
   readPrepared: () => ReturnType<typeof preparePersistedRegistryValidation>,
+  derivedIndexCache?: DerivedInstalledPluginIndexCache,
 ): PluginRegistrySnapshotResult {
   if (params.index) {
     return {
@@ -526,12 +530,15 @@ function loadPluginRegistrySnapshotWithPreparedValidation(
     }
   }
 
-  const derived = loadInstalledPluginIndexWithDiscovery({
-    ...params,
-    ...(params.filePath && !params.pluginIndexFilePath
-      ? { pluginIndexFilePath: params.filePath }
-      : {}),
-  });
+  const derived = loadInstalledPluginIndexWithDiscovery(
+    {
+      ...params,
+      ...(params.filePath && !params.pluginIndexFilePath
+        ? { pluginIndexFilePath: params.filePath }
+        : {}),
+    },
+    derivedIndexCache,
+  );
   const comparePackageJsonPath =
     params.candidates !== undefined || params.discovery !== undefined || hasStalePluginFiles();
   const excludedMissingDisabledPlugins = new Map<string, string>();

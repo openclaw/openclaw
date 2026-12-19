@@ -17,8 +17,10 @@ import {
 } from "./installed-plugin-index.js";
 import { markRetainedManagedNpmInstall } from "./managed-npm-retention.js";
 import { loadPluginManifestRegistryForInstalledIndex } from "./manifest-registry-installed.js";
+import * as manifestRegistry from "./manifest-registry.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { loadPluginMetadataSnapshot } from "./plugin-metadata-snapshot.js";
+import { isContainedPluginPath } from "./plugin-registry-comparison.js";
 import { loadPluginRegistrySnapshotWithMetadata } from "./plugin-registry-snapshot.js";
 import { createColdPluginFixture } from "./test-helpers/cold-plugin-fixtures.js";
 import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
@@ -875,3 +877,74 @@ it.each([false, true])("retains package source admissions (rebuilt: %s)", async 
   }
   expect(result.snapshot.plugins[0]?.sourceAdmissions).toEqual(record.sourceAdmissions);
 });
+
+it("shares derived plugin indexes across empty agent workspaces for uncaptured reload configs", async () => {
+  const root = makeTempDir();
+  const bundled = path.join(root, "bundled");
+  const sharedRoot = path.join(bundled, "shared");
+  fs.mkdirSync(sharedRoot, { recursive: true });
+  createColdPluginFixture({ rootDir: sharedRoot, pluginId: "shared" });
+  const workspaces = Array.from({ length: 6 }, (_, index) => {
+    const dir = path.join(root, `tenant-${index}`);
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  });
+  const env = {
+    OPENCLAW_HOME: root,
+    OPENCLAW_STATE_DIR: path.join(root, "state"),
+    OPENCLAW_BUNDLED_PLUGINS_DIR: bundled,
+    OPENCLAW_VERSION: "2026.4.26",
+    VITEST: "true",
+  };
+  const config = {
+    agents: {
+      ownership: "explicit" as const,
+      entries: Object.fromEntries(
+        workspaces.map((workspace, index) => [`tenant-${index}`, { workspace }]),
+      ),
+    },
+  };
+  const loadManifestSpy = vi.spyOn(manifestRegistry, "loadPluginManifestRegistryCore");
+  try {
+    const snapshot = resolveConfigWidePluginMetadataSnapshot({
+      config,
+      env,
+      allowCurrent: false,
+    });
+    expect(snapshot.plugins.map((plugin) => plugin.id)).toEqual(["shared"]);
+    expect(loadManifestSpy).toHaveBeenCalledTimes(1);
+  } finally {
+    loadManifestSpy.mockRestore();
+  }
+});
+
+it.skipIf(process.platform === "win32")(
+  "avoids redundant realpathSync walks for non-symlink children under a cached plugin root",
+  () => {
+    const root = makeTempDir();
+    const pluginRoot = path.join(root, "plugin");
+    const outsideDir = path.join(root, "outside");
+    fs.mkdirSync(pluginRoot, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const manifestPath = path.join(pluginRoot, "openclaw.plugin.json");
+    const entryPath = path.join(pluginRoot, "index.js");
+    const outsideFile = path.join(outsideDir, "secret.js");
+    const escapingLink = path.join(pluginRoot, "escape.js");
+    fs.writeFileSync(manifestPath, "{}");
+    fs.writeFileSync(entryPath, "");
+    fs.writeFileSync(outsideFile, "");
+    fs.symlinkSync(outsideFile, escapingLink);
+
+    const cache = new Map<string, string>();
+    expect(isContainedPluginPath(pluginRoot, pluginRoot, cache)).toBe(true);
+    const realpathSpy = vi.spyOn(fs, "realpathSync");
+    try {
+      expect(isContainedPluginPath(pluginRoot, manifestPath, cache)).toBe(true);
+      expect(isContainedPluginPath(pluginRoot, entryPath, cache)).toBe(true);
+      expect(realpathSpy).not.toHaveBeenCalled();
+      expect(isContainedPluginPath(pluginRoot, escapingLink, cache)).toBe(false);
+    } finally {
+      realpathSpy.mockRestore();
+    }
+  },
+);

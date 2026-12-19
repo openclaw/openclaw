@@ -67,8 +67,14 @@ export { extractPluginInstallRecordsFromInstalledPluginIndex } from "./installed
 export { hasMissingConfigPathActivationMetadata } from "./installed-plugin-index-config-path-scope.js";
 export { resolveInstalledPluginIndexPolicyHash } from "./installed-plugin-index-policy.js";
 
+export type DerivedInstalledPluginIndexCache = Map<
+  string,
+  { index: InstalledPluginIndex; manifestRegistry: PluginManifestRegistry }
+>;
+
 function buildInstalledPluginIndex(
   params: LoadInstalledPluginIndexParams & { refreshReason?: InstalledPluginIndexRefreshReason },
+  derivedIndexCache?: DerivedInstalledPluginIndexCache,
 ): {
   index: InstalledPluginIndex;
   discovery: PluginDiscoveryResult | undefined;
@@ -100,14 +106,12 @@ function buildInstalledPluginIndex(
         }
       : baseDiscovery;
   const config = params.config;
-  const cache =
-    config &&
-    getRuntimeConfigCapture(config) &&
-    !params.candidates &&
-    !params.discovery &&
-    !params.refreshReason
+  const canCache = !params.candidates && !params.discovery && !params.refreshReason;
+  const configCache =
+    canCache && config && getRuntimeConfigCapture(config)
       ? getPluginCache().metadata.derivedIndexes
       : undefined;
+  const scopedCache = canCache && !configCache ? derivedIndexCache : undefined;
   const registryPath = resolveInstalledPluginIndexStorePath({
     env,
     stateDir: params.stateDir,
@@ -115,21 +119,24 @@ function buildInstalledPluginIndex(
   });
   const hostContractVersion = resolveCompatibilityHostVersion(env);
   const compatRegistryVersion = resolveCompatRegistryVersion();
-  const key = cache
-    ? hashJson({
-        discovery,
-        installRecords,
-        registryPath,
-        hostContractVersion,
-        compatRegistryVersion,
-        artifactPreservingReadOnly: params.artifactPreservingReadOnly === true,
-        env: resolvePluginMetadataEnvFingerprint(env),
-        policy: resolveInstalledPluginIndexPolicyHash(config, env, {
-          artifactPreservingReadOnly: params.artifactPreservingReadOnly,
-        }),
-      })
+  const key =
+    scopedCache || configCache
+      ? hashJson({
+          discovery,
+          installRecords,
+          registryPath,
+          hostContractVersion,
+          compatRegistryVersion,
+          artifactPreservingReadOnly: params.artifactPreservingReadOnly === true,
+          env: resolvePluginMetadataEnvFingerprint(env),
+          policy: resolveInstalledPluginIndexPolicyHash(config, env, {
+            artifactPreservingReadOnly: params.artifactPreservingReadOnly,
+          }),
+        })
+      : undefined;
+  const cached = key
+    ? (scopedCache?.get(key) ?? (config ? configCache?.get(config)?.get(key) : undefined))
     : undefined;
-  const cached = config && key ? cache?.get(config)?.get(key) : undefined;
   if (cached) {
     const { workspaceDir: _workspaceDir, ...payload } = cached.index;
     const index = freezeTrustedJsonSnapshot({
@@ -184,14 +191,19 @@ function buildInstalledPluginIndex(
     plugins,
     diagnostics,
   };
-  if (cache && key && config) {
-    let entries = cache.get(config);
-    if (!entries) {
-      cache.set(config, (entries = new Map()));
+  if (key && (scopedCache || (configCache && config))) {
+    let entries = scopedCache;
+    if (!entries && configCache && config) {
+      entries = configCache.get(config);
+      if (!entries) {
+        configCache.set(config, (entries = new Map()));
+      }
     }
-    index = freezeTrustedJsonSnapshot(structuredClone(index));
-    entries.set(key, { index, manifestRegistry: registry });
-    pruneMapToMaxSize(entries, 64);
+    if (entries) {
+      index = freezeTrustedJsonSnapshot(structuredClone(index));
+      entries.set(key, { index, manifestRegistry: registry });
+      pruneMapToMaxSize(entries, 64);
+    }
   }
   return {
     index,
@@ -235,12 +247,13 @@ export function loadInstalledPluginIndex(
 
 export function loadInstalledPluginIndexWithDiscovery(
   params: LoadInstalledPluginIndexParams = {},
+  derivedIndexCache?: DerivedInstalledPluginIndexCache,
 ): {
   index: InstalledPluginIndex;
   discovery: PluginDiscoveryResult | undefined;
   manifestRegistry: PluginManifestRegistry;
 } {
-  return buildInstalledPluginIndex(params);
+  return buildInstalledPluginIndex(params, derivedIndexCache);
 }
 
 export function hasInstalledPluginIndexWorkspaceScopeMismatch(
