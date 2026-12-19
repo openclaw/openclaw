@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to keep its mocked suite in one Vitest module graph.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -17,6 +16,7 @@ import {
   REAL_PNG,
   REAL_PNG_DATA_URL,
   getAgentTestMocks,
+  localOwnerCliClient,
   operatorWriteCliClient,
   operatorWriteGatewayClient,
   makeContext,
@@ -370,7 +370,6 @@ describe("gateway agent handler", () => {
     mockMainSessionEntry({});
 
     const capturedEntry = await runMainAgentAndCaptureEntry("test-idem-2");
-    // Should be undefined, not cause an error
     expect(capturedEntry.cliSessionIds).toBeUndefined();
     expect(capturedEntry.claudeCliSessionId).toBeUndefined();
   });
@@ -831,6 +830,34 @@ describe("gateway agent handler", () => {
     },
   );
 
+  it("delivers an owner-attributed worker message of /reset as text", async () => {
+    mockMainSessionEntry({ sessionId: "existing-session-id" });
+    mocks.performGatewaySessionReset.mockClear();
+    mockSuccessfulAgentCommand();
+    const owner = localOwnerCliClient();
+
+    await invokeAgent(
+      { message: "/reset", sessionKey: "agent:main:main", idempotencyKey: "test-worker-reset" },
+      {
+        reqId: "4d",
+        client: {
+          ...owner,
+          internal: {
+            ...owner.internal,
+            agentToolCaller: {
+              agentId: "main",
+              sessionKey: "agent:main:boss",
+              workerMessageOwner: "gateway-owner",
+            },
+          },
+        },
+      },
+    );
+
+    expect(mocks.performGatewaySessionReset).not.toHaveBeenCalled();
+    expect((await waitForAgentCommandCall<{ message?: string }>()).message).toBe("/reset");
+  });
+
   it("rejects malformed session keys in agent.identity.get", async () => {
     const respond = await invokeAgentIdentityGet(
       {
@@ -1132,7 +1159,6 @@ describe("gateway agent handler", () => {
     });
 
     it("clears a previously forged groupId from the session entry on reconnection", async () => {
-      // Entry carries a forged groupId from a prior request; new request supplies none.
       const entry = await captureGroupEntryFields(
         "agent:main:main",
         { groupId: "trusted-group" },

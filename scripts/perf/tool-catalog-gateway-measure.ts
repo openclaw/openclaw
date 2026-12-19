@@ -1,9 +1,3 @@
-/**
- * Real Gateway dispatch with a deterministic loopback model; no live-provider claim.
- * node --import ./scripts/tsx.mjs scripts/perf/tool-catalog-gateway-measure.ts
- *   --state-dir <new-owned-directory> --output <report.json> [--full] [--reuse]
- * --source-dir selects the six frozen catalog owner modules for paired baseline runs.
- */
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -96,7 +90,6 @@ if (process.env.OPENCLAW_BENCH_CATALOG_OBSERVER === "1") {
   const { onTrustedInternalDiagnosticEvent } = await import("../../src/infra/diagnostic-events.ts");
   onTrustedInternalDiagnosticEvent(
     (event) => {
-      // The workload is synthetic. Only lifecycle/count metadata leaves the child.
       if (
         ["tool.catalog", "run.attempt", "session.turn.created", "model.failover"].includes(
           event.type,

@@ -126,18 +126,13 @@ suite.define(() => {
       ).toBe(0);
       await gateway.rejectDeferred(ask, {
         code: "UNAVAILABLE",
-        message: "The selected model does not support image input.",
+        message: "This session's model can't answer side questions.",
         retryable: false,
-        details: { reason: "image-input-unsupported" },
+        details: { reason: "model-unavailable" },
       });
       await text(
-        "This side chat model can’t read images. Choose a model that supports images, then try again.",
+        "This chat’s model can’t answer side questions. Choose another model in the Side chat model picker, then select Retry.",
       ).waitFor();
-      expect(
-        await text(
-          "No model is available for Side chat. If the model picker lists a model, choose it and select Retry.",
-        ).count(),
-      ).toBe(0);
       const retry = side.getByRole("button", { name: "Retry", exact: true });
       expect(await retry.isEnabled()).toBe(true);
       expect(await gateway.getRequests(ask)).toHaveLength(1);

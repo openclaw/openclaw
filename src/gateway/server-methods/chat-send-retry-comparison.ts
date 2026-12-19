@@ -7,6 +7,7 @@ import { SessionTranscriptProjectionUnavailableError } from "../../config/sessio
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import type { NormalizedChatSendRequest } from "./chat-send-request.js";
 import type { LoadedChatSendSession } from "./chat-send-session.js";
+import type { RespondFn } from "./types.js";
 
 type ComparisonSession = Pick<
   LoadedChatSendSession,
@@ -39,8 +40,7 @@ export function chatSendRequestConflictError(unverifiable = false, activeSteer =
   );
 }
 
-/** Submitted bytes compare input; the caller's current owner still decides replay. */
-export function readChatSendRetryComparison(session: ComparisonSession, includeCompletion = false) {
+export function readChatSendRetryComparison(session: ComparisonSession) {
   if (!session.entry?.sessionId) {
     return undefined;
   }
@@ -49,7 +49,7 @@ export function readChatSendRetryComparison(session: ComparisonSession, includeC
   return readSessionSubmittedInput(
     { agentId, storePath, sessionKey, sessionId },
     `${clientRunId}:user`,
-    { includeSource: true, includeCompletion },
+    { includeSource: true, includeCompletion: true },
   ).then((submitted): ChatSendRetryComparison => {
     return {
       agentId,
@@ -68,12 +68,40 @@ export function readChatSendRetryComparison(session: ComparisonSession, includeC
   });
 }
 
+export function respondRecordedChatSend(
+  respond: RespondFn,
+  runId: string,
+  comparison: ChatSendRetryComparison | undefined,
+) {
+  const meta = { cached: true, runId };
+  const queued = comparison?.state === "queued";
+  if (!queued && comparison?.completion?.status === "error") {
+    const summary = "This message failed. Check the conversation before sending it again.";
+    respond(
+      false,
+      { runId, status: "error", summary },
+      errorShape(ErrorCodes.UNAVAILABLE, summary, {
+        details: comparison.completion.activeSteer ? undefined : { reason: "chat-input-failed" },
+      }),
+      meta,
+    );
+    return;
+  }
+  const payload = {
+    runId,
+    status: queued ? "in_flight" : "ok",
+    ...(comparison?.messageSeq !== undefined ? { messageSeq: comparison.messageSeq } : {}),
+  };
+  respond(true, payload, undefined, meta);
+}
+
 export function compareChatSendSubmittedInput(
   request: Pick<
     NormalizedChatSendRequest,
     | "requestIdentity"
     | "rawMessage"
     | "mentions"
+    | "agentMentions"
     | "workContext"
     | "appContext"
     | "activeSteer"
@@ -101,6 +129,7 @@ export function compareChatSendSubmittedInput(
   if (!submitted) {
     return request.activeSteer ||
       request.mentions?.length ||
+      request.agentMentions?.length ||
       request.workContext ||
       request.appContext
       ? "unverifiable"
@@ -121,22 +150,22 @@ export function compareChatSendSubmittedInput(
   if (typeof storedIdentity === "string") {
     return storedIdentity !== request.requestIdentity;
   }
-  // Pre-fingerprint transcripts retain their existing annotation comparison contract.
   const storedMentions = submitted["__openclaw"]?.humanMentions;
+  const storedAgentMentions = submitted["__openclaw"]?.agentMentions;
   const storedContext = submitted["__openclaw"]?.workContext;
   const storedText =
     extractTextFromChatContent(submitted.content, {
       joinWith: "\n",
       normalizeText: (text) => text,
     }) ?? "";
-  // Legacy pending inputs have no raw-request fingerprint. A transformed legacy
-  // message is therefore unverifiable; only identical retained text can acknowledge it.
   if (comparison?.source === "pending" && storedText !== request.rawMessage) {
     return "unverifiable";
   }
   if (
     !request.mentions?.length &&
     !storedMentions?.length &&
+    !request.agentMentions?.length &&
+    !storedAgentMentions?.length &&
     !request.workContext &&
     !storedContext &&
     !request.appContext &&
@@ -147,6 +176,7 @@ export function compareChatSendSubmittedInput(
   return (
     storedText !== request.rawMessage ||
     !isDeepStrictEqual(storedMentions ?? [], request.mentions ?? []) ||
+    !isDeepStrictEqual(storedAgentMentions ?? [], request.agentMentions ?? []) ||
     !isDeepStrictEqual(storedContext, request.workContext) ||
     !isDeepStrictEqual(submitted["__openclaw"]?.appContext, request.appContext)
   );

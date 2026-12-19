@@ -3,7 +3,6 @@ import { resolveMSTeamsDirectTarget } from "./approval-auth.js";
 import { looksLikeMSTeamsTargetId, normalizeMSTeamsMessagingTarget } from "./resolve-allowlist.js";
 import { inferMSTeamsTargetChatType, resolveMSTeamsOutboundSessionRoute } from "./session-route.js";
 
-/** Microsoft Teams target grammar, direct-message mapping, and outbound session routing. */
 export const msteamsMessagingAdapter: ChannelMessagingAdapter = {
   targetPrefixes: ["msteams", "teams"],
   directTargetStyle: "user-prefixed",

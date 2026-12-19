@@ -5,7 +5,6 @@ import { GatewayServiceUpdateOwnershipError } from "./update-command-service-pla
 
 const PROCESS_CHANGED = "service-process-changed";
 
-/** The native stop acts on the service; refuse when it no longer runs the drained process. */
 export function assertGatewayServiceProcessUnchanged(
   drained: GatewayServiceState,
   current: GatewayServiceState,
@@ -20,22 +19,12 @@ export function assertGatewayServiceProcessUnchanged(
   }
 }
 
-/**
- * Drain the inspected Gateway process, then stop its service.
- *
- * `--no-restart` replaces the package under a running Gateway, whose installation
- * check then restarts it, possibly while this stop is in flight. That is the one
- * process change accepted here, and only on the exiting Gateway's own record of it:
- * the service is then inspected once more and its current process is drained and
- * stopped within the same budget. Without that record the change stays refused.
- */
 export async function drainGatewayServiceBeforeStop(params: {
   state: GatewayServiceState;
   timeoutMs?: number;
   assertCurrent: () => void;
   warn: (message: string) => void;
   stop: () => Promise<void>;
-  /** Reads the service again with its ownership, definition and ancestry rechecked. */
   reinspect: () => Promise<GatewayServiceState>;
 }): Promise<void> {
   const { withGatewayMaintenanceDrain } = await import("./update-command-service-drain.js");
@@ -57,7 +46,6 @@ export async function drainGatewayServiceBeforeStop(params: {
     await drain(params.state);
     return;
   } catch (error) {
-    // Both refusals are raised before the native stop has any effect.
     const pid = params.state.runtime?.pid;
     if (
       pid === undefined ||

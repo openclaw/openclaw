@@ -86,6 +86,35 @@ be verified, follow the explicit agent-restoration instructions it reports, then
 rerun Doctor before upgrading the copy. Schema-8 and later session migrations
 remain supported.
 
+### Cold cleanup marks (same-version additive table)
+
+Agent schema 48 adds `session_transcript_cold_cleanup_marks`, one row per file-backed
+cold archive. A row records that cold cleanup discovery scanned every transcript row of
+that archive and found nothing to clean. It also records the archive digest, archive
+time, cleanup rule version and last sequence number it observed. Later discovery passes
+skip the row scan for such archives. Neither schema marker advances, and no stored
+transcript, archive or index row changes.
+
+Fresh databases declare the table in the canonical schema. Existing SQLite stores create
+it on first use: the first full discovery pass that finds a fully clean file archive asks
+the cold maintenance write to install it with idempotent `CREATE TABLE IF NOT EXISTS`, and
+the next full pass records the first verified marks. Stores without file archives never
+create it. The upgrade performs no bulk work. Admission accepts a store without the table,
+and discovery rescans every archive until marks are recorded. Deleting a session or completing a restoration deletes the
+archive row, and the foreign key cascade removes its mark. Writing transcript rows back
+into a cold session (a restoration's row phase or the cold navigation migration) clears
+the mark's verification in the same transaction. Other transcript writers refuse cold sessions.
+
+Older same-version builds accept the extra table and ignore it. They do not clear a mark
+when their own partial restoration writes rows back. A mark verified before such a
+write can then let discovery skip that archive's leftover rows. The rows stay in SQLite
+until the seven-day re-verification or until a completed restoration deletes the
+archive row. No transcript data is lost.
+
+PostgreSQL schema 48 keeps its sealed generated catalog. PostgreSQL cold cleanup never
+reads marks, and the portability report records the table as a SQLite-only omission.
+PostgreSQL adoption belongs to the next natural agent migration.
+
 ### Agent schema 48
 
 The migration creates empty archive metadata tables and indexes. It does not scan or rewrite trajectory events. Opting in to the SQLite archive guard starts a paced, resumable backfill. Existing readers keep their schema floor, but a build without the guard does not honor the archive watermark. Do not downgrade during an export you still need to protect.
@@ -252,7 +281,7 @@ SQLite advances metadata only.
 Stop writers and run `openclaw doctor --fix` before opening an older PostgreSQL
 agent store. Doctor backs up the predecessor and applies consecutive migrations,
 including schema 36 when needed. Rollback requires the verified pre-upgrade
-backup and matching build. See the [ordering migration contract](/reference/database-schemas/storage-changes#postgresql-index-ordering-migrations).
+backup and matching build. See the [ordering migration contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#postgresql-index-ordering-migrations).
 
 ### Agent schema 33
 
@@ -508,7 +537,7 @@ snapshots too. Doctor repair/import and full-entry copy consumers preserve the
 selected entry's snapshots.
 
 This is a versioned representation change under the
-[material-change checkpoint](/reference/database-schemas/storage-changes#review-checkpoint-for-material-changes).
+[material-change checkpoint](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#review-checkpoint-for-material-changes).
 The accepted storage split and migration are recorded in
 [#160358](https://github.com/openclaw/openclaw/pull/160358).
 Use the existing verified backup and candidate Doctor update flow, including the

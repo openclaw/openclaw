@@ -11,7 +11,6 @@ type RequestClient = {
   request<T>(method: string, params?: unknown, options?: GatewayProtocolRequestOptions): Promise<T>;
 };
 
-/** One browser connection reconstructs wire deltas before its local listeners share them. */
 export class GatewayChatEvents {
   private readonly stream = new GatewayChatStreamProjection();
   private readonly rows = new GatewaySessionRowEvents();
@@ -31,7 +30,6 @@ export class GatewayChatEvents {
     options?: GatewayProtocolRequestOptions,
   ): Promise<T> {
     const result = await client.request<T>(method, params, options);
-    // Late ACKs can retire chat text baselines; session-row baselines belong to the socket.
     if (method === "sessions.messages.unsubscribe") {
       const key = asNullableRecord(result)?.key;
       const request = asNullableRecord(params);
@@ -75,7 +73,6 @@ export class GatewayChatEvents {
         event.event === "chat" ? "chat stream baseline missing" : "session row baseline missing",
       );
     }
-    // The protocol owns listener dispatch; each listener sees the same reconstruction.
     this.projectedEvents.set(event, projected);
     return projected;
   }

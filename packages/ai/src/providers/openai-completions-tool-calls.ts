@@ -18,7 +18,6 @@ type NormalizedOpenAICompletionsDelta = {
   toolCalls: ChatCompletionToolCallDelta[];
 };
 
-/** Keep encrypted provider reasoning attached to the first matching tool call. */
 export function createOpenAIEncryptedToolCallReasoningTracker() {
   const firstBlocks = new Map<string, { block: ToolCall; signature?: string }>();
   const pendingDetails = new Map<string, string>();
@@ -37,6 +36,7 @@ export function createOpenAIEncryptedToolCallReasoningTracker() {
       const pendingDetail = pendingDetails.get(id);
       firstBlocks.set(id, { block, signature: pendingDetail });
       if (pendingDetail) {
+        delete block.thoughtSignatureFormat;
         block.thoughtSignature = pendingDetail;
         pendingDetails.delete(id);
       }
@@ -60,6 +60,7 @@ export function createOpenAIEncryptedToolCallReasoningTracker() {
         const matchingBlock = firstBlocks.get(detail.id);
         if (matchingBlock) {
           matchingBlock.signature = serializedDetail;
+          delete matchingBlock.block.thoughtSignatureFormat;
           matchingBlock.block.thoughtSignature = serializedDetail;
         } else {
           pendingDetails.set(detail.id, serializedDetail);
@@ -94,7 +95,6 @@ export function hasOpenAICompletionsDeltaContent(delta: ChatCompletionChunk.Choi
   );
 }
 
-/** Normalize the SDK's legacy single-function lane into its modern tool-call shape. */
 export function createOpenAICompletionsToolCallDeltaNormalizer(): (
   delta: ChatCompletionChunk.Choice.Delta,
   finishReason: ChatCompletionChunk.Choice["finish_reason"],
@@ -119,8 +119,6 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
     if (delta.tool_calls && delta.tool_calls.length > 0) {
       const toolCalls = delta.tool_calls.map((rawToolCall) => {
         const rawArguments: unknown = rawToolCall.function?.arguments;
-        // Compatible servers may send a complete object instead of string fragments.
-        // Validate it before byte accounting; downstream consumers still receive JSON text.
         const toolCall =
           rawArguments === undefined || typeof rawArguments === "string"
             ? rawToolCall
@@ -132,8 +130,6 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
                 },
               };
         const index = typeof toolCall.index === "number" ? toolCall.index : undefined;
-        // Both consumers resolve index first, then id; bind every supplied alias
-        // to one byte state so compatible id-only continuations cannot reset the cap.
         const state = (index === undefined ? undefined : modernArguments.get(index)) ??
           (toolCall.id ? modernArguments.get(toolCall.id) : undefined) ?? {
             bytes: 0,
@@ -170,8 +166,6 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
     const leadingDeltas: NormalizedOpenAICompletionsDelta[] = [];
     if (hasOpenAICompletionsDeltaContent(ordinaryDelta)) {
       if (hadPendingLegacyCall) {
-        // Keep every lane behind its provisional call; publishing text early
-        // permanently reverses the assistant's original tool/content order.
         const nextDeltaBytes = Buffer.byteLength(JSON.stringify(ordinaryDelta), "utf8");
         if (
           pendingFollowingDeltaBytes + nextDeltaBytes > MAX_BUFFERED_LEGACY_FOLLOWING_DELTA_BYTES ||
@@ -187,9 +181,6 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
     }
 
     if (functionCall && (functionCall.name || functionCall.arguments)) {
-      // Legacy events are provisional until their terminal reason confirms no
-      // modern call superseded them. Coalesce fragments so hostile empty/name
-      // frames cannot create an unbounded queue or quadratic terminal parsing.
       const nextFunctionName = pendingLegacyToolCall?.function?.name
         ? undefined
         : functionCall.name;
@@ -240,7 +231,6 @@ export function createOpenAICompletionsToolCallDeltaNormalizer(): (
   };
 }
 
-/** Publish only executable calls; streaming scratch state never belongs in replay. */
 export function finalizeOpenAICompletionsToolCalls(
   output: Pick<AssistantMessage, "content" | "stopReason" | "errorMessage">,
   options: {

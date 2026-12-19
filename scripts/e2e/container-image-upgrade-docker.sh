@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -53,7 +53,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-# Root Dockerfile, not the bare/package E2E image: activation is the contract under test.
+
 docker_e2e_build_or_reuse "$IMAGE_NAME" container-image-upgrade "$SOURCE_ROOT/Dockerfile" "$SOURCE_ROOT"
 docker_e2e_docker_cmd image inspect "$IMAGE_NAME" >"$ARTIFACTS/image.json"
 node "$ROOT_DIR/scripts/e2e/lib/container-image-upgrade/assert-launch.mjs" "$ARTIFACTS/image.json"
@@ -80,7 +80,7 @@ for cell in default compose unsafe; do
     -e "OPENCLAW_GATEWAY_TOKEN=synthetic-container-$RUN_ID"
     -e OPENCLAW_DISABLE_BONJOUR=1 -e OPENCLAW_DISABLE_BUNDLED_PLUGINS=1
   )
-  # Generic helper commands keep the image entrypoint but do not invoke Doctor.
+
   helper="$name-seed"
   ACTIVE_HELPER="$helper"
   docker_e2e_docker_cmd run --rm --name "$helper" --label "$LABEL=$RUN_ID" \
@@ -111,7 +111,7 @@ for cell in default compose unsafe; do
       >"$ARTIFACTS/$cell-stop-assertion.json"
     verify=migrated
   else
-    # Require a natural refusal, not a timeout kill. Poll readiness while it can run.
+
     for attempt in $(seq 1 180); do
       if ! docker_e2e_container_running "$name"; then break; fi
       if docker_e2e_docker_cmd exec "$name" node /proof/scripts/e2e/lib/container-image-upgrade/fixture.mjs ready >/dev/null 2>&1; then

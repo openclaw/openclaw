@@ -55,7 +55,6 @@ const STORE_ORIGIN = "chrome-extension://kcdjddhmeafeomebliikmbpblkmkfoig/";
 const nativeHostFixture = useNativeHostLaunchFixture();
 type Tab = { tabId?: string; targetId?: string; url?: string; webExtensionTabId?: number };
 
-// The in-process dispatcher erases the registered /tabs response type.
 const responseTabs = (response: BrowserDispatchResponse) =>
   (response.body as { tabs?: Tab[] }).tabs;
 const expectSuccess = (response: BrowserDispatchResponse) =>
@@ -220,8 +219,6 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
       },
       async () => {
         const extensionSource = path.dirname(fileURLToPath(import.meta.url));
-        // Match installation: Chrome launches the built host, not a fresh tsx
-        // compilation of the source graph inside each bounded native request.
         const launchFixture = await nativeHostFixture(
           root,
           path.resolve("dist/extensions/browser/native-host-entry.js"),
@@ -273,12 +270,9 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
             }),
         );
         cleanups.push(stopBrowserControlService);
-        // Real Chrome/native children must not inherit Vitest's source overrides
-        // or fast-test flags; the launcher owns the installation selectors.
         const browserEnv: NodeJS.ProcessEnv = {
           PATH: process.env.PATH,
           TMPDIR: process.env.TMPDIR,
-          // Chromium's macOS singleton sockets use this instead of TMPDIR.
           MAC_CHROMIUM_TMPDIR: process.env.TMPDIR,
           HOME: homeDir,
           ...chromeRootEnv,
@@ -336,8 +330,6 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         expect(extensionId).toBe(predictedId);
         await context.close();
         if (process.platform === "linux") {
-          // Linux CDP loads are transient and omit the protected record written by Load unpacked.
-          // Seed that exact record only after Chromium confirms the path-derived extension ID.
           await seedLinuxSecurePreferences({ userDataDir, extensionId, extensionPath: installed });
         }
 
@@ -418,7 +410,6 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
             JSON.stringify({ Authorization: relayAuthorization }),
           ],
         };
-        // Chrome MCP explicit endpoints need the named private-network opt-in.
         browserState.resolved.ssrfPolicy = { dangerouslyAllowPrivateNetwork: true };
         const routeContext = createBrowserRouteContext({
           getState: () => browserState,
@@ -466,7 +457,6 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
             )
             .toBeTruthy();
           await fs.mkdir(DEFAULT_UPLOAD_DIR, { recursive: true });
-          // 47 MiB accounts for base64 expansion and framing in a 64 MiB relay frame.
           for (const { size, pathHandoff } of [
             { size: 30, pathHandoff: false },
             { size: 46 * 1024 * 1024, pathHandoff: false },
@@ -530,7 +520,6 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
           timeoutMs: 25_000,
         });
         expectSuccess(awaitedRuntimeWait);
-        // Capture the existing context before the socket fault; target detachment keeps it alive.
         const connectOverCdp = vi.spyOn(chromium, "connectOverCDP");
         let relayPlaywrightContext: BrowserContext;
         try {
@@ -589,8 +578,6 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
           .poll(() => extensionConnections, { timeout: 15_000 })
           .toBeGreaterThan(previousConnections);
         await waitUntil(() => relay.bridge.extensionConnected);
-        // Hello starts asynchronous reattachment; the MCP client's page inventory
-        // becomes ready only after it receives the restored target.
         const reconnectedTarget = await vi.waitFor(async () => {
           const reconnectedTabsResponse = await dispatch(
             "/tabs",
@@ -817,8 +804,6 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
     );
   }, 120_000);
 
-  // The user's own browser: dark system appearance, a probe tab behind the active tab,
-  // and a harness connection that emulates nothing.
   async function withRelayProbe(
     topology: "owned" | "borrowed",
     use: (probe: {
@@ -868,7 +853,6 @@ describe.runIf(runE2E)("Chrome native bootstrap Chromium E2E", () => {
         chromium.executablePath(),
         [
           "--headless=new",
-          // CI runs as root in a container, where Chromium refuses its sandbox.
           "--no-sandbox",
           "--no-first-run",
           "--no-default-browser-check",

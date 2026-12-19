@@ -110,7 +110,7 @@ it("skips companion hydration for a session-only connection after transcript pai
   f.commit();
   await f.paintFrame();
   await f.paintFrame();
-  expect(f.listBranches).toHaveBeenCalledOnce();
+  expect(f.listBranches).not.toHaveBeenCalled();
   expect(f.request).not.toHaveBeenCalledWith("sessions.companion.state", expect.anything());
 });
 
@@ -149,7 +149,7 @@ it.each([
   await f.paintFrame();
   expect(f.patch).toHaveBeenCalledTimes(Number(returning && committed));
   if (!returning) {
-    expect(f.listBranches).toHaveBeenCalledOnce();
+    expect(f.listBranches).not.toHaveBeenCalled();
     expect(f.request).toHaveBeenCalledWith("sessions.companion.state", {
       sessionKey: f.state.sessionKey,
       agentId: "work",

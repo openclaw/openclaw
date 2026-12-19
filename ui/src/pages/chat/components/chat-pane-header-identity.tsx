@@ -122,7 +122,6 @@ export function IdentityCrumbs(props: IdentityProps) {
   );
 }
 
-// Roster identity remains one settings target.
 export function AgentCrumb(
   props: ChatPaneHeaderProps & { agent: NonNullable<ChatPaneHeaderProps["agent"]> },
 ) {

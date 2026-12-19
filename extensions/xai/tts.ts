@@ -7,6 +7,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { XAI_BASE_URL } from "./model-definitions.js";
+import { XAI_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 import {
   normalizeXaiLanguageCode,
   normalizeXaiTtsBaseUrl,
@@ -80,11 +81,15 @@ type XaiTtsRequest = {
 
 function prepareXaiTtsRequest({
   language: rawLanguage,
-  responseFormat = "mp3",
+  responseFormat = XAI_SPEECH_DEFAULTS.outputFormat,
   maxBytes = DEFAULT_TTS_MAX_BYTES,
   ...request
 }: XaiTtsRequest) {
-  const language = normalizeXaiLanguageCode(rawLanguage) ?? "en";
+  const language =
+    normalizeXaiLanguageCode(rawLanguage) ?? normalizeXaiLanguageCode(XAI_SPEECH_DEFAULTS.language);
+  if (!language) {
+    throw new Error("Missing xAI speech profile language");
+  }
   return { ...request, language, responseFormat, maxBytes };
 }
 
@@ -130,11 +135,8 @@ export async function xaiTTSStream(request: XaiTtsRequest): Promise<{
     url.searchParams.set("speed", String(params.speed));
   }
   const wsUrl = url.toString();
-  // Bound the encoded JSON frame before ws buffers it. Base64 expands audio by
-  // roughly 4/3; the fixed allowance covers the event envelope and metadata.
   const maxPayload = Math.ceil(params.maxBytes / 3) * 4 + 1024;
 
-  // Wire the socket before the first yield; deferred imports can miss immediate transport events.
   return await new Promise((resolve, reject) => {
     let connectSettled = false;
     let released = false;
@@ -193,7 +195,6 @@ export async function xaiTTSStream(request: XaiTtsRequest): Promise<{
       void release();
     };
 
-    // Refresh the watchdog while xAI is sending audio so it measures idle time.
     const refreshSynthesisTimer = () => {
       if (synthesisTimer) {
         clearTimeout(synthesisTimer);

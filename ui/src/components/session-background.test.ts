@@ -109,7 +109,6 @@ const createObjectUrl = vi.fn<typeof URL.createObjectURL>();
 const revokeObjectUrl = vi.fn<typeof URL.revokeObjectURL>();
 const getCanvasContext = vi.fn<typeof HTMLCanvasElement.prototype.getContext>();
 
-// The host lazy-loads its renderer; pay the cold import here, not inside the first timed wait.
 beforeAll(async () => {
   await import("./session-background.tsx");
 });
@@ -516,7 +515,6 @@ it.each([
       };
       const background = mountBackground(context, "preview");
       await background.updateComplete;
-      // The token already carries upload dimming; the bundled 0.7 cap would dim it twice.
       expect(themeImage(background)?.style.opacity).toBe(opacity);
       settings.background = { ...settings.background, visibility: visibility / 2 };
       notify();

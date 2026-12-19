@@ -110,25 +110,6 @@ describe("transitive-manifest-risk-report", () => {
       "`exact-package@2.0.0`: published 2026-05-11T23:00:00Z; workspace exclusion `exact-package@2.0.0`",
     );
   });
-
-  it("groups manifest and dependency evidence in Markdown", async () => {
-    const names = ["openclaw/plugin-sdk/llm", "aaa-package", "recent-package"];
-    const report = await createTransitiveManifestRiskReport({
-      packageVersions: names.map((packageName) => ({ packageName, version: "1.0.0" })),
-      ...releaseAge,
-      minimumReleaseAgeExclude: ["recent-package@1.0.0"],
-      manifestLoader: async ({ packageName }) => ({
-        publishedAt: packageName === "recent-package" ? publishedAt : "2026-04-01T00:00:00Z",
-        manifest: { dependencies: { [`${packageName}-dependency`]: "^1.0.0" } },
-      }),
-    });
-    const markdown = renderTransitiveManifestRiskMarkdownReport(report);
-    for (const name of names) {
-      expect(markdown).toContain(`\`${name}@1.0.0\`: 1 manifest finding`);
-      expect(markdown).toContain(`\`${name}-dependency\`: 1 declarations`);
-    }
-    expect(markdown).toContain("The complete reported signal list is available in the JSON report");
-  });
   it("fetches full npm packuments for the requested manifest version", async () => {
     const versionManifest = {
       dependencies: { exact: "1.2.3" },

@@ -100,9 +100,9 @@ function expectNoProperties(record: unknown, keys: string[]) {
   }
 }
 
-function requireSendRequest(send: ReturnType<typeof vi.fn>, label = "APNs send request") {
+function requireSendRequest(send: ReturnType<typeof vi.fn>) {
   expect(send).toHaveBeenCalledTimes(1);
-  return requireRecord(send.mock.calls[0]?.[0], label);
+  return requireRecord(send.mock.calls[0]?.[0], "APNs send request");
 }
 
 function requirePayload(sendRequest: Record<string, unknown>) {

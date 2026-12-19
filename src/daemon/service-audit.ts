@@ -5,7 +5,6 @@ import { resolveInlineCommandMatch } from "../infra/shell-inline-command.js";
 import { POSIX_SHELL_WRAPPERS } from "../infra/shell-wrapper-resolution.js";
 import { detectRespawnSupervisor } from "../infra/supervisor-markers.js";
 import { parseTcpPort } from "../infra/tcp-port.js";
-import { isSecretEgressProxyEnv } from "../secrets/egress-proxy/environment.js";
 import {
   auditGatewayNodeVersionChange,
   GATEWAY_NODE_PREFIX_SKEW,
@@ -18,7 +17,11 @@ import { auditLaunchdDefinition } from "./service-audit-launchd.js";
 import { auditGatewayInstallPreservation } from "./service-audit-preservation.js";
 import { auditGatewayRuntime, SERVICE_RUNTIME_AUDIT_CODES } from "./service-audit-runtime.js";
 import { auditScheduledTaskDefinition } from "./service-audit-schtasks.js";
-import { auditSystemdUnit, SYSTEMD_SERVICE_AUDIT_CODES } from "./service-audit-systemd.js";
+import {
+  auditSystemdUnit,
+  isUnmanagedSystemdDefinition,
+  SYSTEMD_SERVICE_AUDIT_CODES,
+} from "./service-audit-systemd.js";
 import type {
   GatewayServiceCommand,
   GatewayServiceExpectedCommand,
@@ -32,6 +35,7 @@ import {
   collectInlineServiceEnvKeys,
   hasInlineEnvironmentSource,
   isEnvironmentFileOnlySource,
+  isProcessLocalServiceEnv,
   normalizeServiceEnvKey,
   normalizeServiceEnvKeys,
   readEnvironmentValueSource,
@@ -53,7 +57,12 @@ export type ServiceConfigAudit = {
   runtimeNote?: string;
   definitionDrift?: ServiceDefinitionDrift[];
   definitionDriftError?: string;
+  definitionUnmanaged?: true;
 };
+
+export function reportableDefinitionError(audit: ServiceConfigAudit): string | undefined {
+  return audit.definitionUnmanaged ? undefined : audit.definitionDriftError;
+}
 export const SERVICE_AUDIT_CODES = {
   ...SERVICE_RUNTIME_AUDIT_CODES,
   ...SYSTEMD_SERVICE_AUDIT_CODES,
@@ -76,7 +85,6 @@ export const SERVICE_AUDIT_CODES = {
   gatewayEnvDrift: "gateway-env-drift",
 } as const;
 
-/** Returns whether audit issues require migrating a daemon to a stable Node runtime. */
 export function needsNodeRuntimeMigration(issues: ServiceConfigIssue[]): boolean {
   return issues.some(
     (issue) =>
@@ -208,7 +216,6 @@ function auditInlineServiceEnvironment(
   kind: "managed" | "proxy",
   expectedManagedServiceEnvKeys?: Iterable<string>,
 ) {
-  // Reinstall can migrate the managed base, but never rewrites operator drop-ins.
   const managed = kind === "managed";
   const inlineKeys = managed
     ? collectInlineManagedServiceEnvKeys(
@@ -332,7 +339,6 @@ function auditGatewayServicePath(
   }
 }
 
-/** The invoking CLI selects recovery advice for its installation. */
 export function checkTokenDrift(params: {
   serviceToken: string | undefined;
   configToken: string | undefined;
@@ -352,7 +358,6 @@ export function checkTokenDrift(params: {
   return null;
 }
 
-/** Compare recorded managed snapshots without changing supervisor precedence. */
 export function checkManagedServiceEnvDrift(params: {
   command: GatewayServiceCommand;
   durableEnvironment: Record<string, string | undefined> | undefined;
@@ -422,6 +427,7 @@ export async function auditGatewayServiceConfig(params: {
   const issues: ServiceConfigIssue[] = [];
   const definitionDrift: ServiceDefinitionDrift[] = [];
   let definitionDriftError: string | undefined;
+  let definitionUnmanaged = false;
   const platform = params.platform ?? process.platform;
   if (params.expectedCommand) {
     auditGatewayInstallPreservation(
@@ -434,13 +440,13 @@ export async function auditGatewayServiceConfig(params: {
 
   const environment = params.command?.environment ?? {};
   const egressKeys = Object.keys(environment).filter((key) =>
-    isSecretEgressProxyEnv(environment, key, platform),
+    isProcessLocalServiceEnv(environment, key, platform),
   );
   if (egressKeys.length > 0) {
     issues.push({
       code: SERVICE_AUDIT_CODES.gatewayEgressProxyEnvEmbedded,
       message:
-        "Gateway service contains temporary secret egress proxy environment values; reinstall to remove them.",
+        "Gateway service contains process-local secret references or proxy settings. Reinstall to remove them.",
       environmentKeys: egressKeys,
       level: "recommended",
     });
@@ -451,7 +457,7 @@ export async function auditGatewayServiceConfig(params: {
         current: "<process-owned>",
         expected: "<removed>",
         sourcePath: params.command?.sourcePath,
-        message: `Gateway service Environment.${key} belongs to a temporary secret egress proxy.`,
+        message: `Gateway service Environment.${key} belongs to an earlier process.`,
       });
     }
   }
@@ -506,6 +512,7 @@ export async function auditGatewayServiceConfig(params: {
       definitionDrift,
       Boolean(params.expectedCommand),
     );
+    definitionUnmanaged = isUnmanagedSystemdDefinition(params.env, params.command);
   }
 
   try {
@@ -541,5 +548,6 @@ export async function auditGatewayServiceConfig(params: {
     ...(runtimeNote ? { runtimeNote } : {}),
     ...(definitionDrift.length ? { definitionDrift } : {}),
     ...(definitionDriftError ? { definitionDriftError } : {}),
+    ...(definitionUnmanaged ? { definitionUnmanaged: true as const } : {}),
   };
 }

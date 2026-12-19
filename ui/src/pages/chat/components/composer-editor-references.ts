@@ -2,6 +2,8 @@ import type { ApplicationContext } from "../../../app/context-types.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import { readHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import { readComposerSkillReferences } from "../../../lib/chat/skill-references.ts";
+import type { MentionAgentSource } from "./chat-composer-mention-menu-state.ts";
+import { composerAgentExtension, hasAgentReferences } from "./composer-editor-agents.tsx";
 import {
   mountMentionComposerEditor,
   type ComposerMentionSnapshot,
@@ -9,8 +11,6 @@ import {
 import { composerSessionExtension, sessionLinkDecorations } from "./composer-editor-sessions.ts";
 import { composerSkillExtension } from "./composer-editor-skills.ts";
 
-/** The lazy integration boundary composes features through native CM extensions.
- * Recipient identity remains mention-owned; skills derive from canonical text. */
 export function mountReferenceComposerEditor(
   input: HTMLTextAreaElement,
   mentions: () => readonly HumanMention[],
@@ -20,13 +20,25 @@ export function mountReferenceComposerEditor(
   forTransfer = false,
   editingValue?: string,
   previousInput?: ComposerMentionSnapshot,
+  agentSource?: () => MentionAgentSource | undefined,
 ) {
   const people = readHumanMentions(input.value, mentions()) ?? [];
   const editingAt = editingValue === input.value ? input.selectionStart : undefined;
+  const current = agentSource?.();
+  const agentChips =
+    current !== undefined &&
+    hasAgentReferences(
+      input.value,
+      current.agents,
+      current.selfAgentId,
+      current.pluginIds,
+      editingAt,
+    );
   if (
     !forTransfer &&
     !people.length &&
     !readComposerSkillReferences(input.value, editingAt).length &&
+    !agentChips &&
     !sessionLinkDecorations(input.value, application?.basePath ?? "")?.size
   ) {
     return undefined;
@@ -41,6 +53,22 @@ export function mountReferenceComposerEditor(
         ? previousInput
         : nativeHistory,
     avatarUrls,
-    [composerSkillExtension(input), composerSessionExtension(input, application?.basePath ?? "")],
+    [
+      composerSkillExtension(input),
+      composerSessionExtension(input, application?.basePath ?? ""),
+      ...(agentSource
+        ? [
+            composerAgentExtension(input, {
+              application,
+              roster: () => agentSource()?.agents,
+              selfAgentId: () => agentSource()?.selfAgentId,
+              pluginIds: () => agentSource()?.pluginIds,
+              subscribe: application
+                ? (listener) => application.agents.subscribe(listener)
+                : undefined,
+            }),
+          ]
+        : []),
+    ],
   );
 }

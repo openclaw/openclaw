@@ -1,11 +1,3 @@
-/**
- * Synthetic registered-plugin dispatch, no Gateway/DB/network or real data.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-agent-event-dispatch-measure.mjs <output>
- * Acceptance: identical delivered callbacks; zero scope entries for rejected events;
- * five A/A/B rounds, lower sampled allocation and CPU beyond A/A spread.
- * 40 loaded plugins, 10k text deltas, bundled filters and a mixed subscriber stress case.
- * CPU/wall and allocation passes are separate; setup/warmup are excluded.
- */
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { writeFileSync } from "node:fs";
@@ -63,8 +55,6 @@ for (const mode of ["bundled", "mixed"]) {
     const instance = getPluginInstance(record);
     assert(instance);
     instances.push(instance);
-    // Bundled source has two subscribers; mixed adds 10 matches, 10 phase
-    // rejects, 10 stream rejects, and leaves 10 plugins unsubscribed.
     if (mode === "bundled" && index >= 2) {
       continue;
     }

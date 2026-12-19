@@ -192,8 +192,6 @@ describe("AppSidebar live narration", () => {
     sidebar.connected = true;
     await sidebar.updateComplete;
 
-    // Republish inside the wait: the narration controller chunk loads lazily,
-    // so an event raced before its import resolves is intentionally dropped.
     await waitForFast(() => {
       gateway.publishEvent("chat", {
         sessionKey: key,

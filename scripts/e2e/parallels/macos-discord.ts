@@ -1,4 +1,3 @@
-// Macos Discord script supports OpenClaw repository automation.
 import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -152,7 +151,6 @@ ${this.input.guestNode} ${this.input.guestOpenClawEntry} channels status --probe
         : ["-H", "Content-Type: application/json", "--data", JSON.stringify(payload)]),
       `https://discord.com/api/v10${apiPath}`,
     ];
-    // Keep smoke phase deadlines enforceable even if curl itself fails to terminate promptly.
     return run("curl", args, { timeoutMs: 45_000 }).stdout;
   }
 

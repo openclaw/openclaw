@@ -28,7 +28,7 @@ scenario:
     - Ordinary inbound metadata reaches the provider as labeled application context without the legacy internal-context delimiters.
   docsRefs:
     - docs/gateway/heartbeat.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/cron/session-run.ts
     - src/auto-reply/reply/get-reply-run-context.ts

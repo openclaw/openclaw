@@ -1,4 +1,3 @@
-// Control UI E2E proves per-agent config writes use the canonical keyed shape.
 import { expect, it } from "vitest";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
@@ -76,7 +75,6 @@ suite.define(() => {
       await expect.poll(() => error.isVisible()).toBe(true);
       await expect.poll(() => trigger.getAttribute("disabled")).not.toBeNull();
 
-      // A failed read offers its own Retry; the panel has no Reload to fall back on.
       await gateway.setMethodResponse(
         "config.get",
         configResponse(config, "recovered-agent-config"),
@@ -99,7 +97,6 @@ suite.define(() => {
         agents: { entries: { main: { model: "openai/reconnect-draft" } } },
       });
 
-      // An unacknowledged save keeps the draft dirty without racing the debounce.
       const readsBeforeReconnect = (await gateway.getRequests("config.get")).length;
       await reconnectMockGateway(page, gateway);
       await gateway.rejectDeferred("config.set", {
@@ -118,7 +115,6 @@ suite.define(() => {
       );
       expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeReconnect + 1);
 
-      // The kept draft retries as is, then edits resume saving on their own.
       await gateway.setMethodResponse(
         "config.get",
         configResponse(config, "reloaded-agent-config"),
@@ -128,7 +124,6 @@ suite.define(() => {
       await gateway.deferNext("config.set");
       await indicator.getByRole("button", { name: "Retry", exact: true }).click();
       const retried = await saveParams(gateway, writesBeforeRetry);
-      // The initial read-error fixture has no stateful config store; supply its acknowledgement.
       await gateway.resolveDeferred("config.set", {
         config: JSON.parse(String(retried.raw)),
         hash: "retried-agent-config",

@@ -15,7 +15,6 @@ export {
   restartSystemdService,
   startSystemdService,
   stopSystemdService,
-  uninstallLegacySystemdUnits,
   uninstallUserSystemdGatewayUnit,
 } from "./systemd-lifecycle.js";
 export { enableSystemdUserLinger, readSystemdUserLingerStatus } from "./systemd-linger.js";

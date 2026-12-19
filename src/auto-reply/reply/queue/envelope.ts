@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { HumanMention } from "@openclaw/gateway-protocol";
+import type { AgentMention, HumanMention } from "@openclaw/gateway-protocol";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { MediaImageLayout } from "../../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../../agents/harness/hook-helpers.js";
@@ -138,17 +138,16 @@ export function collectQueuedPromptMedia(
 export function buildCollectTranscriptInput(
   items: FollowupRun[],
   messages?: (PersistedUserTurnMessage | undefined)[],
-): { text: string; mentions: HumanMention[] } {
+): { text: string; mentions: HumanMention[]; agentMentions: AgentMention[] } {
   const title = "[Queued messages while agent was busy]";
   const mentions: HumanMention[] = [];
+  const agentMentions: AgentMention[] = [];
   let offset = title.length;
   const text = buildCollectPrompt({
     title,
     items,
     renderItem: (item, index) => {
       const message = messages?.[index] ?? item.userTurnTranscriptRecorder?.message;
-      // Staging may redact or rewrite a source. Collection must never restore
-      // its pre-approval text from the queue's display/runtime projection.
       const sourceText = resolveCollectedSourceText(message, item.transcriptPrompt ?? item.prompt);
       const block = renderCollectItemPrompt(item, index, sourceText);
       const sourceOffset = offset + 2 + buildCollectItemPrefix(item, index).length;
@@ -162,11 +161,21 @@ export function buildCollectTranscriptInput(
           });
         }
       }
+      // Agent selections shift with their source, separately from people.
+      for (const mention of message?.["__openclaw"]?.agentMentions ?? []) {
+        if (mention.end <= sourceEnd) {
+          agentMentions.push({
+            ...mention,
+            start: sourceOffset + mention.start,
+            end: sourceOffset + mention.end,
+          });
+        }
+      }
       offset += 2 + block.length;
       return block;
     },
   });
-  return { text, mentions };
+  return { text, mentions, agentMentions };
 }
 
 async function resolveFollowupTranscriptTarget(source: FollowupRun) {
@@ -250,8 +259,6 @@ export function createCollectUserTurnTranscriptRecorder(items: FollowupRun[]) {
 }
 
 export function resolveAggregateOwner(items: readonly FollowupRun[]): FollowupRun | undefined {
-  // Keep the latest cancelable source as the aggregate owner even when a
-  // later transport-only source has no cancellation identity.
   return (
     items.findLast((item) => item.abortSignal) ??
     items.findLast((item) => item.turnAdoptionLifecycle) ??
@@ -261,8 +268,6 @@ export function resolveAggregateOwner(items: readonly FollowupRun[]): FollowupRu
 
 export function requiresIndividualCollectDrain(item: FollowupRun): boolean {
   return (
-    // A definitive native rejection can return an already-committed source.
-    // Keep its original recorder/event; only unconsumed sources may regroup.
     item.userTurnTranscriptRecorder?.hasPersisted() === true ||
     item.disableCollectBatching === true ||
     item.operatorAuthority?.participationCeiling !== undefined ||
@@ -316,8 +321,6 @@ export function createAggregateCancellation(items: readonly FollowupRun[]): Aggr
   return {
     signal: controller.signal,
     admit: () => {
-      // Before admission every source remains independently cancellable. Once
-      // atomic, only the latest source owns aggregate client cancellation.
       for (const [signal, sourceOwners] of sourceSignals) {
         if (!owner || !sourceOwners.has(owner)) {
           disposeSignal(signal);

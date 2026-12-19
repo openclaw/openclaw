@@ -23,8 +23,10 @@ import {
   readWorkerBundleDirectoryManifest,
 } from "../shared/worker-bundle-archive.js";
 import {
+  compareWorkerBundlePaths,
   hashWorkerBundleManifest,
   WORKER_BUNDLE_ARTIFACT_PATHS,
+  WORKER_BUNDLE_CHUNK_PATH_PATTERN,
   workerBundleArchiveRelativePath,
 } from "../shared/worker-bundle-hash.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -51,7 +53,6 @@ const servers: Server[] = [];
 let gateway: ComposedGatewayHarness | undefined;
 let supervisor: ReturnType<typeof createNodeWorkerSupervisor> | undefined;
 
-// Shut down the real process owner before transports, SQLite, and test-owned homes disappear.
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
     try {
@@ -69,7 +70,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-// Opt-in requires built artifacts; Unix-domain Gateway admission requires POSIX.
 it.skipIf(process.env.TEST_NATIVE_WORKER_BUNDLE !== "1" || process.platform === "win32")(
   "installs the exact build, snapshots local custody, writes a file, and commits the Gateway transcript",
   async () => {
@@ -107,8 +107,6 @@ it.skipIf(process.env.TEST_NATIVE_WORKER_BUNDLE !== "1" || process.platform === 
       [KEY_NAME]: KEY,
     };
     const gatewayNamespace = "native-bundle-gateway";
-    // Exercise the supported prepackaged archive path. HTTP archive acquisition
-    // is a separate transport contract; no proxy/security configuration is changed.
     const runtimePackage = path.join(root, "runtime-package");
     const retainedArchive = path.join(
       runtimePackage,
@@ -140,7 +138,12 @@ it.skipIf(process.env.TEST_NATIVE_WORKER_BUNDLE !== "1" || process.platform === 
       ignoreTopLevel: new Set(["bootstrap-receipt.json"]),
     });
     expect(hashWorkerBundleManifest(manifest)).toBe(artifact.bundleHash);
-    expect(manifest.map((entry) => entry.path)).toEqual([...WORKER_BUNDLE_ARTIFACT_PATHS]);
+    const chunks = (await readdir(path.join(repoRoot, "dist/worker"))).filter((name) =>
+      WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(name),
+    );
+    expect(manifest.map((entry) => entry.path)).toEqual(
+      [...WORKER_BUNDLE_ARTIFACT_PATHS, ...chunks].toSorted(compareWorkerBundlePaths),
+    );
 
     gateway = await ComposedGatewayHarness.create(tempDirs.make("oc-bundle-gw-"), artifact);
     await gateway.start();
@@ -169,7 +172,7 @@ it.skipIf(process.env.TEST_NATIVE_WORKER_BUNDLE !== "1" || process.platform === 
         completionModelDefinition({ id: MODEL.model, contextWindow: 32768, maxTokens: 173 }),
       ],
     });
-    const nativeInferenceSnapshot = snapshotNodeWorkerNativeInference(config, env)!;
+    const nativeInferenceSnapshot = (await snapshotNodeWorkerNativeInference(config, env))!;
     supervisor = createNodeWorkerSupervisor({
       bundleRoot,
       env,
@@ -177,7 +180,6 @@ it.skipIf(process.env.TEST_NATIVE_WORKER_BUNDLE !== "1" || process.platform === 
       capacity: 1,
     });
     const processOwner = supervisor;
-    // Construction, not descriptor dispatch, owns configuration and credential capture.
     delete env[KEY_NAME];
     const { connectionEndpoint, ...plan } = descriptor;
     const placement = owner.placementStore.get(SESSION_ID);
@@ -195,7 +197,6 @@ it.skipIf(process.env.TEST_NATIVE_WORKER_BUNDLE !== "1" || process.platform === 
       descriptor: plan,
     };
     const started = await processOwner.launch(input, connectionEndpoint);
-    // A fast child may finish before launch() returns its journal snapshot.
     expect(["running", "completed"], started.errorText ?? "supervisor did not launch").toContain(
       started.state,
     );

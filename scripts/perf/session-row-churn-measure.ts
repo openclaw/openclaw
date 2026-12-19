@@ -1,8 +1,3 @@
-// Isolated Gateway and real sockets. Interleave fresh baseline/candidate processes.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-churn-measure.ts \
-//   --state-dir <new-directory> [--owner-ref <parent-sha>] [--mode recall|live|disjoint]
-// Recall interleaves one warm archive page and disjoint transcript matches. The
-// live control uses only live pages; disjoint alternates two requested archive pages.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -85,7 +80,6 @@ const injections = new Map<string, readonly (readonly [string, string])[]>([
     ],
   ],
 ]);
-// Compile both arms through the same loader. The four changed owners are the only overlay.
 const modules = [
   "server-methods/sessions-search-recall.ts",
   "session-row-placement-projection.ts",
@@ -244,7 +238,6 @@ try {
   const digest = createHash("sha256");
   const output: string[] = [];
   const record = (value: unknown) => {
-    // snapshotAt comes from the presentation clock and may be packed as a shared fact.
     const json = JSON.stringify(value, (key, field) => {
       if (key === "snapshotAt") {
         return undefined;

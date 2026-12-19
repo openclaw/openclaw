@@ -202,8 +202,8 @@ function observationFixture(readResult: () => SessionsListResult | null = () => 
         snapshot: { result: sessionsResult(rows), agentId, loading: false, error: null },
         listeners: new Set(),
       }),
-    stage: (row: GatewaySessionRow, revision: number) =>
-      observations.stageObservedRows([row], connection.capture(), "main", revision)(),
+    stage: (rows: GatewaySessionRow[], revision: number) =>
+      observations.stageObservedRows(rows, connection.capture(), "main", revision)(),
     register: (key: string, isValid: (sessionId: string) => boolean = () => true) =>
       observations.registerRow({ key, agentId: "main" }, () => {}, {
         isValid,
@@ -211,6 +211,37 @@ function observationFixture(readResult: () => SessionsListResult | null = () => 
       }),
   };
 }
+
+it("matches aliases in batch order without rescanning unrelated rows for each observer", () => {
+  const reads = (count: number) => {
+    const { register, stage } = observationFixture();
+    const observers = Array.from({ length: count }, () => register("main"));
+    const unrelated = makeRow("other", "Other");
+    let keyReads = 0;
+    const first = makeRow("main", "Initial");
+    const latest = { ...first, key: "main", label: "Latest" };
+    stage(
+      [
+        {
+          ...unrelated,
+          get key() {
+            keyReads++;
+            return unrelated.key;
+          },
+        },
+        first,
+        { ...first, sessionId: "replacement" },
+        latest,
+      ],
+      1,
+    );
+    for (const observer of observers) {
+      expect(observer.current()).toBe(latest);
+    }
+    return keyReads;
+  };
+  expect(reads(8)).toBe(reads(1));
+});
 
 it.each(["main", "global"])(
   "projects %s receipts without mixing owners or session incarnations",
@@ -231,8 +262,8 @@ it.each(["main", "global"])(
       providerReview: undefined,
     };
     const registered = register(key, (sessionId) => sessionId === row.sessionId);
-    stage(descriptor, 2);
-    stage({ ...descriptor, sessionId: "rejected", snapshotAt: 160 }, 3);
+    stage([descriptor], 2);
+    stage([{ ...descriptor, sessionId: "rejected", snapshotAt: 160 }], 3);
     expect(registered.isCurrent()).toBe(true);
     expect(registered.current()).toEqual(descriptor);
     observations.observeReadRow(row, 1, "main");

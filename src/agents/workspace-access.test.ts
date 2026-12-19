@@ -10,6 +10,7 @@ import { createDeferredCore } from "../shared/deferred.js";
 import {
   declareAgentWorkspaceAccess,
   getAgentWorkspaceAccess,
+  getAgentWorkspaceMemoryResource,
   isWorkspaceAccessUnavailableError,
   WorkspaceAccessUnavailableError,
   registerAgentWorkspaceAccess,
@@ -34,6 +35,26 @@ const expectStopped = (result: Promise<unknown>) => expect(result).rejects.toThr
 const workspace = () => getAgentWorkspaceAccess(root)!;
 const expectUnavailable = (capability?: Parameters<typeof getAgentWorkspaceAccess>[1]) =>
   expect(() => getAgentWorkspaceAccess(root, capability)).toThrow(WorkspaceAccessUnavailableError);
+
+it("shares explicit memory mappings across later workspace aliases", () => {
+  const id = randomUUID();
+  const first = path.join(root, "first");
+  const alias = path.join(root, "alias");
+  const original = path.join(root, "original");
+  const replacement = path.join(root, "replacement");
+  declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: original });
+  declareAgentWorkspaceAccess(alias, { version: 1, id });
+  declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: replacement });
+  const stop = registerAgentWorkspaceAccess(alias, provider());
+  try {
+    expect(getAgentWorkspaceMemoryResource(first)?.hostRoot).toBe(replacement);
+    expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBe(replacement);
+    declareAgentWorkspaceAccess(first, { version: 1, id, hostRoot: null });
+    expect(getAgentWorkspaceMemoryResource(alias)?.hostRoot).toBeNull();
+  } finally {
+    stop();
+  }
+});
 
 function callerLifetime() {
   const controller = new AbortController();

@@ -42,7 +42,10 @@ import {
   createSystemAgentTranscriptStore,
   readTranscriptTailAsync,
 } from "../../system-agent/transcript-store.js";
+import type { SystemAgentWorkerSession } from "../../system-agent/worker-session.js";
 import { WizardSession } from "../../wizard/session.js";
+import { createSystemAgentWorkerSession } from "../system-agent-worker-session.js";
+import { openFirstRunWelcome, startFirstRunWelcome } from "./first-run-welcome.js";
 import {
   authenticatedProfileUnavailableError,
   isGatewayClientProfilePending,
@@ -78,21 +81,9 @@ import { assertValidParams, defineValidatedGatewayHandler } from "./validation.j
 
 export type { SystemAgentChatSession };
 
-/**
- * `openclaw.chat` lets clients (macOS app onboarding, future UIs) run the
- * same conversational setup as `openclaw setup`. Structured setup owns
- * the pre-inference phase. Exact config commands use the existing executor and
- * approval owner without inference; conversational work still needs a live model.
- *
- * The bounded session map owns only in-flight wizard and approval state. The
- * sanitized conversation is a durable machine-wide logbook; `reset: true`
- * replaces the in-memory session without deleting that transcript.
- */
 const MAX_SYSTEM_AGENT_SESSIONS = 8;
 const SYSTEM_AGENT_SEED_HISTORY_LIMIT = 30;
 const DEFAULT_SYSTEM_AGENT_HISTORY_LIMIT = 100;
-// Covers a provider's 15-minute device-code window plus the post-login probe. Activation of a
-// detected route shares it: without a saved profile or key, activation hosts the same sign-in.
 const PROVIDER_AUTH_SESSION_TIMEOUT_MS = 25 * 60 * 1000;
 const PROVIDER_PREPARE_SESSION_TIMEOUT_MS = 2 * 60 * 60 * 1000;
 async function acknowledgeDeliveredSystemAgentWelcome(
@@ -136,6 +127,8 @@ async function evictOldestSession(
 }
 
 export const systemAgentHandlers: GatewayRequestHandlers = {
+  "openclaw.setup.welcome": openFirstRunWelcome,
+  "openclaw.setup.welcome.start": startFirstRunWelcome,
   "openclaw.chat.history": defineValidatedGatewayHandler(
     "openclaw.chat.history",
     validateSystemAgentChatHistoryParams,
@@ -158,8 +151,6 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       respond(true, await detectSetupInference(params.agentId), undefined);
     },
   ),
-  // Known choices from config and manifests answer before local discovery, so
-  // clients can offer sign-in and API keys while openclaw.setup.detect still probes.
   "openclaw.setup.options": defineValidatedGatewayHandler(
     "openclaw.setup.options",
     validateSystemAgentSetupDetectParams,
@@ -210,7 +201,6 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         createSession: (assertCurrent) =>
           new WizardSession(
             async (prompter, signal, runnerSession) => {
-              // Keep installed plugin runtime loading off Gateway startup.
               const { setupNativeRuntime } =
                 await import("../../system-agent/setup-native-runtime.js");
               await setupNativeRuntime({
@@ -290,13 +280,6 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       });
     },
   ),
-  /**
-   * Structured onboarding: live-test one candidate and persist it on success.
-   * Single-flight per gateway process because testing and persistence span
-   * multiple config/plugin mutations. Concurrent callers fail fast instead of
-   * queueing work that could outlive their RPC timeout. Verification failures never
-   * commit a broken model; post-commit application failures explain the saved state.
-   */
   "openclaw.setup.activate": defineValidatedGatewayHandler(
     "openclaw.setup.activate",
     validateSystemAgentSetupActivateParams,
@@ -335,7 +318,6 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
     authority.assertCurrent();
     const env = { ...process.env };
     let ownedSession: SystemAgentChatSession | undefined;
-    // Accepted logbook work belongs to the serialized task, not socket cancellation.
     const assertSessionCurrent = () => {
       if (context.systemAgentSessions.get(params.sessionId) !== ownedSession) {
         throw new Error(
@@ -364,13 +346,42 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       }
       assertSessionStoresCurrent();
     };
+    let workerSession: SystemAgentWorkerSession | undefined;
+    const signals = [options.signal, ...(approvalSignals ?? [])].filter(
+      (signal): signal is AbortSignal => Boolean(signal),
+    );
+    const workerSignal = signals.length ? AbortSignal.any(signals) : undefined;
+    let requestEnded = false;
+    const askWorker = async (message?: string) => {
+      if (!workerSession) {
+        throw new Error("This Ask OpenClaw chat has no required worker.");
+      }
+      const assertCurrent = () => {
+        if (requestEnded) {
+          throw new Error("This Ask OpenClaw request has ended.");
+        }
+        authority.assertCurrent();
+        assertInitializationCurrent();
+      };
+      const worker = await workerSession
+        .prepareRun(assertCurrent, workerSignal)
+        .catch(async (error: unknown) => {
+          const { redactSetupInferenceError } =
+            await import("../../system-agent/setup-inference-core.js");
+          throw new SystemAgentInferenceUnavailableError("conversation", [
+            await redactSetupInferenceError(error),
+          ]);
+        });
+      const { runSystemAgentWorkerConversation } =
+        await import("../../system-agent/worker-conversation.js");
+      return runSystemAgentWorkerConversation({ worker, message });
+    };
     const pending = await runSystemAgentGatewayTask(async () => {
       ownedSession = context.systemAgentSessions.get(params.sessionId);
       authority.assertCurrent();
       assertSessionStoresCurrent();
       const sessions = context.systemAgentSessions;
       const sessionId = params.sessionId;
-      // Initialization, resets, turns, and approval application share this task owner.
       const ownerKey = resolveSystemAgentSessionOwnerKey({
         delegation: params.delegation,
         client,
@@ -385,8 +396,6 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       }
       const boundSession = sessions.get(sessionId);
       if (boundSession && boundSession.ownerKey !== ownerKey) {
-        // Structured invalidation details let clients with a persisted id mint a
-        // fresh one instead of retry-looping against the foreign live session.
         reject(
           errorShape(ErrorCodes.INVALID_REQUEST, "OpenClaw session belongs to another caller.", {
             details: buildSystemAgentSessionInvalidatedErrorDetails(),
@@ -396,7 +405,6 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       }
       if (params.reset) {
         const existing = sessions.get(sessionId);
-        // Persist the reset first; a failed write must leave the live session intact.
         await transcript.appendReset();
         sessions.delete(sessionId);
         ownedSession = undefined;
@@ -421,22 +429,45 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         );
         return undefined;
       }
+      workerSession = session?.workerSession;
+      if (
+        session &&
+        !workerSession &&
+        !params.delegation &&
+        context.getRuntimeConfig().cloudWorkers?.requiredProfile
+      ) {
+        reject(
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            "The required worker profile changed. Start a new Ask OpenClaw session.",
+            { details: buildSystemAgentSessionInvalidatedErrorDetails() },
+          ),
+        );
+        return undefined;
+      }
       let greetingAuditSequence: number | undefined;
       const welcomeOnly =
         params.wizardAnswer === undefined &&
         params.wizardCancel === undefined &&
         (params.message === undefined || !params.message.trim());
       if (!session) {
-        const { verifySystemAgentInferenceWithFallback } =
-          await import("../../system-agent/inference-fallback.js");
-        const verifyInference = () =>
-          verifySystemAgentInferenceWithFallback({
+        const requiredProfile = params.delegation
+          ? undefined
+          : context.getRuntimeConfig().cloudWorkers?.requiredProfile;
+        workerSession = requiredProfile
+          ? createSystemAgentWorkerSession(context, requiredProfile)
+          : undefined;
+        const verifyInference = async () => {
+          const { verifySystemAgentInferenceWithFallback } =
+            await import("../../system-agent/inference-fallback.js");
+          return verifySystemAgentInferenceWithFallback({
             ...(params.delegation ? { requestingAgentId: params.delegation.agentId } : {}),
             runtime: defaultRuntime,
           });
+        };
         const exactConfig =
           params.message !== undefined && parseSystemAgentConfigCommand(params.message) !== null;
-        const inference = exactConfig ? undefined : await verifyInference();
+        const inference = exactConfig || workerSession ? undefined : await verifyInference();
         if (inference && !inference.ok) {
           reject(
             errorShape(
@@ -455,19 +486,21 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
             gatewayHostLifecycle: context.hostLifecycle,
             applyPluginRuntime: context.applyPluginLifecycleChange,
           },
-          ...(inference?.ok
-            ? { verifiedInference: inference.binding }
-            : {
-                prepareInference: async () => {
-                  const prepared = await verifyInference();
-                  if (!prepared.ok) {
-                    throw new SystemAgentInferenceUnavailableError("conversation", [
-                      prepared.error,
-                    ]);
-                  }
-                  return prepared.binding;
-                },
-              }),
+          ...(workerSession
+            ? { disposeWorkerSession: workerSession.dispose }
+            : inference?.ok
+              ? { verifiedInference: inference.binding }
+              : {
+                  prepareInference: async () => {
+                    const prepared = await verifyInference();
+                    if (!prepared.ok) {
+                      throw new SystemAgentInferenceUnavailableError("conversation", [
+                        prepared.error,
+                      ]);
+                    }
+                    return prepared.binding;
+                  },
+                }),
           operatorApprovalOnly: params.delegation !== undefined,
           ...(params.delegation?.agentId ? { requesterAgentId: params.delegation.agentId } : {}),
         });
@@ -475,15 +508,18 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         let welcome: string;
         let welcomeQuestion: SystemAgentChatQuestion | undefined;
         try {
-          // `reset: true` keeps the durable logbook but deliberately starts
-          // model context clean; only ordinary fresh sessions receive its tail.
           if (!params.reset) {
             const turns = await transcript.readTail(SYSTEM_AGENT_SEED_HISTORY_LIMIT, true);
             assertInitializationCurrent();
             engine.seedHistory(turns.map(({ role, text }) => ({ role, text })));
           }
           const welcomeHistoryStart = engine.historyLength();
-          if (exactConfig) {
+          if (workerSession) {
+            const guidance =
+              "Your required worker can answer setup questions. To inspect or change this Gateway, use Settings or enter an exact config command here.";
+            welcome = welcomeOnly ? [await askWorker(), guidance].join("\n\n") : guidance;
+            engine.noteAssistantMessage(welcome);
+          } else if (exactConfig) {
             welcome =
               "Ready for exact config commands. Natural-language setup requires working inference.";
           } else if (params.welcomeVariant === "onboarding") {
@@ -513,8 +549,6 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
             welcomeQuestion = buildSystemAgentGreetingQuestion(overview, facts);
             engine.noteAssistantMessage(welcome);
           }
-          // Passive welcomes are ephemeral; an external-edit alert must survive
-          // before delivery acknowledges the audit cursor that would hide it.
           if (persistWelcome) {
             await persistSystemAgentEngineHistory(engine, welcomeHistoryStart, transcript);
           }
@@ -525,13 +559,22 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           if (!isSystemAgentInferenceUnavailableError(error)) {
             throw error;
           }
-          reject(errorShape(ErrorCodes.UNAVAILABLE, error.message));
+          reject(
+            errorShape(
+              ErrorCodes.UNAVAILABLE,
+              error.message,
+              workerSession
+                ? { details: buildSystemAgentInferenceUnavailableErrorDetails() }
+                : undefined,
+            ),
+          );
           return undefined;
         }
         session = {
           engine,
+          workerSession,
           welcome,
-          optionalWelcome: params.welcomeVariant === undefined && !persistWelcome,
+          optionalWelcome: !workerSession && params.welcomeVariant === undefined && !persistWelcome,
           ...(!exactConfig && params.welcomeVariant === "new-agent"
             ? { newAgentWelcome: welcome }
             : {}),
@@ -562,7 +605,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       }
       session.lastUsedAt = Date.now();
       if (welcomeOnly) {
-        if (params.welcomeVariant === "new-agent") {
+        if (params.welcomeVariant === "new-agent" && !session.workerSession) {
           const interaction = session.engine.decorateRejoinReply({ text: "", action: "none" });
           if (
             !interaction.wizardInputPending &&
@@ -578,7 +621,6 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
               { sessionId, reply: session.newAgentWelcome, optionalWelcome: false, action: "none" },
               undefined,
             );
-            // The caretaker warning was not displayed; its delivery cursor stays pending.
             return undefined;
           }
         }
@@ -614,6 +656,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         const turnReply = await runSystemAgentChatInput({
           engine: session.engine,
           input: params,
+          ...(workerSession ? { askWorker } : {}),
         });
         if (!turnReply) {
           reject(errorShape(ErrorCodes.INVALID_REQUEST, "OpenClaw chat input is missing."));
@@ -629,18 +672,12 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         if (!isSystemAgentInferenceUnavailableError(error)) {
           throw error;
         }
-        // A failed inference turn invalidates this conversation. Remove the
-        // exact engine before cleanup so a retry must pass the live gate and
-        // cannot resume partial proposal or CLI-session state.
-        // Initialization failures stay unmarked because no live session existed.
         if (sessions.get(sessionId)?.engine === session.engine) {
           sessions.delete(sessionId);
         }
         try {
           await session.engine.dispose();
-        } catch {
-          // The inference error is authoritative; cleanup stays best-effort.
-        }
+        } catch {}
         reject(
           errorShape(ErrorCodes.UNAVAILABLE, error.message, {
             details: buildSystemAgentSessionInvalidatedErrorDetails(),
@@ -667,10 +704,9 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       assertSessionStoresCurrent();
       respond(true, buildSystemAgentChatResult({ sessionId, reply }), undefined);
       return undefined;
+    }).finally(() => {
+      requestEnded = true;
     });
-    // Human waiting must retain the requesting tool, but release the task queue:
-    // the approval owner reenters it to apply the exact proposal. Gateway closure
-    // retires this observation without changing the pending decision or its handoff.
     if (pending) {
       const reply = await racePromiseWithAbortSignal(pending.completion, getAsyncWorkSignal());
       assertSessionStoresCurrent();

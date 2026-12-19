@@ -1,21 +1,3 @@
-/**
- * Resident-row owner proof over persisted Team-shaped synthetic state, not a live Gateway.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-row-retention-measure.ts \
- *   --state-dir .local/row-retention/candidate --sessions 10800 --page-size 1000 \
- *   --iterations 3000 --mode timing
- * Repeat with --mode allocation in a fresh state directory; timing and allocation are separate.
- * Compare baseline with --owner-file <base/session-row-presentation.ts> and
- * --serialization-file <base/session-row-serialization.ts> and
- * --cache-file <base/session-list-view-cache.ts>. Alternate arms; never reuse state.
- * Index retention changes can use --identities-file <base/session-row-projection-identities.ts>.
- * projectionHeapDelta includes projection initialization and its dependencies after fixture setup.
- * Measure a bounded 1,000-row unarchived resident page over 10,800 stored sessions; do not bypass the
- * projection owner's archive/preparation bounds to materialize the entire inventory.
- * Compact page preparation precedes measurement. Cold sidebar cost includes fact sharing/encoding;
- * warm 100-row lists exercise transport encoding in process. No socket or model-turn claim.
- * Retained heap is a post-GC process delta, not an additive field-size attribution. Cached raw
- * encoding bytes are the owner's conservative UTF-16 accounting, not V8 string self-size.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -190,7 +172,6 @@ try {
       opts: { rowMode, archived: false, limit },
       acceptsSerializedJson: true,
     });
-  // Prepare the bounded selected page through the real list owner before presentation.
   const compactCount = (await read("compact", pageSize)).count;
   assert(compactCount > 0);
   await nextTurn();
@@ -205,8 +186,6 @@ try {
   await nextTurn();
   global.gc();
   const heapAfter = process.memoryUsage();
-  // Read the list owner's actual retained vector; cold archive rows can leave the
-  // projection roster after their preparation scope without retiring this presentation.
   const coldRows = coldResult.sessions;
   const retainedView = [
     ...publication.prepareSessionRowPublicationView(projection)().lists.values(),
@@ -227,7 +206,6 @@ try {
     bytes: retainedView.bytes,
     historyRefs: retainedView.historyRefs,
   };
-  // State paths and the owner's random revision token vary across fresh processes.
   assert(coldResult.rowsRevision);
   const wire = frames
     .serializeGatewayFrame({

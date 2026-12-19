@@ -1,16 +1,5 @@
-/**
- * Agent object-copy owner costs; run this unchanged against both revisions:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-object-copy-measure.ts --root /checkout --mode timing --iterations 3000
- * Repeat with --mode allocation in a separate process; alternate base/candidate order.
- * --root defaults to this checkout. Static fixtures and MCP publication are outside
- * measurement; CLI costs include constructing a parser for each synthetic turn.
- * Allocation samples include collected objects. Traced timing is diagnostic only.
- * Compare checksum/outputSha256 before costs. These are owner measurements, not
- * whole-Gateway throughput: 64 tool calls/40 tool names, 64 headers, 40 MCP views.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -18,7 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { SessionMcpRuntime } from "../../src/agents/agent-bundle-mcp-types.js";
 import type { AgentMessage } from "../../src/agents/runtime/index.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -99,8 +88,6 @@ Object.assign(headers, {
   authorization: "synthetic",
   AUTHORIZATION: "synthetic",
 });
-// The context owner uses only sessionId and optional authority callbacks here;
-// this synthetic runtime opens no MCP transports or external resources.
 const runtime = { sessionId: "synthetic-owner-measure" } as SessionMcpRuntime;
 for (let i = 0; i < 40; i++) {
   updateMcpAppModelContext(
@@ -230,9 +217,7 @@ for (const workload of workloads) {
   let allocatedBytes: number | undefined;
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
-    allocatedBytes = sum(profile.head);
+    allocatedBytes = sumSampledHeapBytes(profile.head);
     inspector.disconnect();
   }
   assert.equal(checksum, expected * iterations);

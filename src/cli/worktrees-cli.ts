@@ -50,7 +50,6 @@ function mutateWorktree<T>(
       );
     },
   }).catch(async (error: unknown) => {
-    // An id that names no record is operator input, so its message is the human output.
     const { WorktreeRecordNotFoundError } = await import("../agents/worktrees/errors.js");
     if (error instanceof WorktreeRecordNotFoundError) {
       throwExpectedCliError(error.message);
@@ -67,7 +66,6 @@ async function readExactStateRequest(filename: string | undefined) {
   const { exactStateRetirementSchema } =
     await import("../agents/worktrees/snapshot-exact-state-contract.js");
   try {
-    // Follow selected symlinks while refusing special files before owner admission can hang.
     const { buffer } = await readRegularFile({ filePath: realpathSync(filename) });
     return exactStateRetirementSchema.parse(JSON.parse(buffer.toString("utf8")));
   } catch (cause) {
@@ -183,7 +181,6 @@ export function registerWorktreesCli(program: Command): void {
         repoRoot: string,
         opts: JsonOption & { name?: string; baseRef?: string; sourceProfile?: string[] },
       ) => {
-        // Match the service's physical symlink/.. resolution before yielding to admission.
         const target = realpathSync.native(repoRoot);
         const identity = statSync(target, { bigint: true });
         const input = {
@@ -238,6 +235,12 @@ export function registerWorktreesCli(program: Command): void {
     )
     .addOption(
       new Option(
+        "--owner-terminal-before <ms>",
+        "Require a terminal session owner idle before epoch milliseconds (at least 24 hours ago)",
+      ).implies({ ifLossless: true }),
+    )
+    .addOption(
+      new Option(
         "--exact-state <file>",
         "Retire detached checkout using an owner-fenced exact-state JSON request",
       ).conflicts(["force", "ifLossless"]),
@@ -249,29 +252,53 @@ export function registerWorktreesCli(program: Command): void {
         opts: JsonOption & {
           force?: boolean;
           ifLossless?: boolean;
+          ownerTerminalBefore?: string;
           exactState?: string;
           retryPreserved?: boolean;
         },
       ) => {
+        const terminalBefore =
+          opts.ownerTerminalBefore === undefined
+            ? undefined
+            : parseStrictNonNegativeInteger(opts.ownerTerminalBefore);
+        if (
+          opts.ownerTerminalBefore !== undefined &&
+          (terminalBefore === undefined || terminalBefore > Date.now() - 24 * 60 * 60 * 1000)
+        ) {
+          throwExpectedCliError(
+            "--owner-terminal-before must be epoch milliseconds at least 24 hours ago.",
+          );
+        }
+        const ownerCleanup = terminalBefore === undefined ? undefined : { terminalBefore };
         const exactState = await readExactStateRequest(opts.exactState);
-        const result = await mutateWorktree<
-          RemoveManagedWorktreeResult & { cleanup?: ManagedWorktreeRunEndCleanup }
-        >(
+        const result = await mutateWorktree<RemoveManagedWorktreeResult>(
           "worktrees.remove",
           GATEWAY_SERVER_CAPS.WORKTREES_REMOVE_OWNER,
           {
             id,
             force: opts.force,
             ifLossless: opts.ifLossless,
+            ...(ownerCleanup ? { ownerCleanup } : {}),
             exactState,
             retryPreserved: opts.retryPreserved,
           },
           async (service, guard) => {
             if (opts.ifLossless) {
-              const removed = await service.removeIfLossless(id, guard);
-              const cleanup = (await service.listRegistryRecords()).find(
-                (record) => record.id === id,
-              )?.runEndCleanup;
+              if (!ownerCleanup) {
+                const removed = await service.removeIfLossless(id, guard);
+                const cleanup = (await service.listRegistryRecords()).find(
+                  (record) => record.id === id,
+                )?.runEndCleanup;
+                return { removed, cleanup };
+              }
+              let cleanup: ManagedWorktreeRunEndCleanup | undefined;
+              const removed = await service.removeIfLossless(id, {
+                ...guard,
+                ownerCleanup,
+                onCleanup: (outcome) => {
+                  cleanup = outcome;
+                },
+              });
               return { removed, cleanup };
             }
             return service.remove({
@@ -298,13 +325,14 @@ export function registerWorktreesCli(program: Command): void {
         }
         if (opts.ifLossless) {
           const { removed, cleanup } = result;
+          const reason = ownerCleanup ? cleanup?.reason : undefined;
           if (opts.json) {
             defaultRuntime.writeJson({ removed, cleanup });
           } else {
             defaultRuntime.log(
               removed
                 ? terminalText`Removed ${id} without force.`
-                : terminalText`Retained ${id}: ${cleanup?.outcome ?? "cleanup not admitted"}.`,
+                : terminalText`Retained ${id}: ${reason ?? cleanup?.outcome ?? "cleanup not admitted"}.`,
             );
           }
           return;

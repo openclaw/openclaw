@@ -1,4 +1,3 @@
-/** Core-private adapter for the bundled Browser plugin's attached worker runtime. */
 import { execFile } from "node:child_process";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -70,7 +69,6 @@ function runWorkerBrowserLauncher(descriptor: WorkerBrowserLaunchDescriptor): Pr
   });
 }
 
-/** Materialize the exact bundled Browser runtime; no descriptor-controlled plugin path is used. */
 export async function createWorkerBrowserToolRuntime(
   params: CreateWorkerBrowserToolRuntimeParams,
 ): Promise<WorkerBrowserToolRuntime> {

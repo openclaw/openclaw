@@ -85,7 +85,6 @@ describe("OpenAI provider usage", () => {
     },
     {
       name: "the documented mixed-modality and cache-write response",
-      // https://developers.openai.com/api/reference/resources/admin/subresources/organization/subresources/usage/methods/completions
       usage: {
         input_tokens: 1_000,
         input_cached_tokens: 400,
@@ -170,7 +169,6 @@ describe("OpenAI provider usage", () => {
   });
 
   it("attaches the ChatGPT account email from the access-token claims", async () => {
-    // Assembled parts keep the fixture from reading as a real credential.
     const claims = Buffer.from(
       JSON.stringify({ "https://api.openai.com/profile": { email: "codex@example.com" } }),
       "utf8",

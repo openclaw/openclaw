@@ -1,4 +1,3 @@
-// Memory Core owns Gateway indexes for both local and host-provided files.
 import { getAgentWorkspaceAccess } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { extractErrorCode, formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";

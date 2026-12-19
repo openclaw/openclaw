@@ -45,7 +45,6 @@ it("retires a kept first read when a stronger change follows an append", async (
   );
   expect(reads).toHaveLength(1);
 
-  // An append keeps the first read; a later reset must still retire it.
   readStarted = createDeferred();
   void loadChatHistory(pane.state, { supersedeInFlight: "append", deferBranches: true });
   void loadChatHistory(pane.state, { supersedeInFlight: true, deferBranches: true });

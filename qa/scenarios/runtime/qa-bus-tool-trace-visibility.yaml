@@ -15,7 +15,7 @@ scenario:
     - Readback preserves the tool name while redacting sensitive argument values.
     - QA bus search can locate the message by tool name.
   docsRefs:
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - qa/scenarios/index.yaml
   codeRefs:
     - extensions/qa-lab/src/bus-state.ts

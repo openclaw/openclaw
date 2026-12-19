@@ -1,11 +1,3 @@
-/**
- * Synthetic transcript owner proof; no Gateway, provider, or database traffic.
- * node --expose-gc scripts/perf/transcript-string-detach-measure.mjs OWNER.ts OUTPUT_DIR [--heap]
- * Save the baseline owner with git show before editing. Both arms bundle that owner
- * against this checkout's unchanged dependencies. Run five alternating fresh-process
- * pairs. --heap separately checks backing-string retainers, including a positive
- * control, without string comparisons that could flatten the inputs before capture.
- */
 import assert from "node:assert/strict";
 import { readFileSync, mkdirSync, writeFileSync, unlinkSync } from "node:fs";
 import { loadavg } from "node:os";
@@ -183,7 +175,6 @@ if (process.argv.includes("--heap")) {
   observer.disconnect();
   await collect();
   const memory = process.memoryUsage();
-  // Count separately so instrumentation does not enter allocation/CPU measurements.
   const from = Buffer.from.bind(Buffer);
   let copies = 0,
     copiedBytes = 0,

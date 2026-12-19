@@ -8,17 +8,13 @@ export type FastAbortRequestParams = {
   cfg: OpenClawConfig;
   isCommandTargetCurrent?: GetReplyOptions["isCommandTargetCurrent"];
   onAbortRequest?: () => void;
-  /** Process-local: this Stop message's own reply-source input, never counted as stopped work. */
   ownInput?: SessionControllerInput;
 };
 
-/** What one Stop changed; the Stop reply names only these facts. */
 export type AbortReplyOutcome = {
-  /** Active work (a turn, reply or command, a child's included) was cancelled. */
   aborted: boolean;
   rejectionReason?: "finalizing";
   localModelMayStillBeFinishing?: true;
-  /** Queued input withdrawn before it started. */
   queuedCancelled?: number;
   stoppedSubagents?: number;
   failedSubagents?: number;

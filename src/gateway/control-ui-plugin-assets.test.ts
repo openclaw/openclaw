@@ -229,7 +229,6 @@ afterEach(() => {
 });
 
 beforeAll(async () => {
-  // Compile the real Control UI owner during setup, before the HTTP request deadline starts.
   await import("./control-ui.js");
 });
 
@@ -545,8 +544,6 @@ it("keeps native asset cookies Secure for each independently present forwarded h
   await withConfig(
     async () => {
       activateFixture();
-      // Exercise the post-authentication issuer, not an earlier proxy-attribution
-      // denial. Each header must prevent the HTTP exception on its own.
       for (const header of [
         "forwarded",
         "x-real-ip",
@@ -698,7 +695,6 @@ it("serves hardlinked bundled assets, reloads a hardlinked manifest, and preserv
     expect(
       reportControlUiPluginActivation(browser, activation(third.plugins[0]!.revision, "failed")),
     ).toBe(true);
-    // Failed activations still use the first renderer, including its later imports.
     const retainedChunk = await read(entry.entryUrl.replace(/index\.js$/u, "lazy.js"));
     expect(responseHeader(retainedChunk, "cache-control")).toBe(immutableCache);
     expectBody(retainedChunk, firstChunk);
@@ -736,60 +732,57 @@ it("serves profile-bound cookie assets with a replaced profile catalog", async (
   });
 });
 
-it.each(["response closure"] as const)(
-  "refuses asset disclosure after %s during profile preparation",
-  async () => {
-    await withOpenClawTestState({ prefix: "native-ui-profile-authority-" }, async () => {
-      await withConfig(async () => {
-        activateFixture();
-        const entry = (await listControlUiPluginCatalog()).plugins[0]!;
-        const profile = ensureProfileForEmail("reader@example.test");
-        const prepared = createDeferred();
-        const resume = createDeferred();
-        const prepare = userProfileCatalog.prepareUserProfileCatalog;
-        const preparation = vi
-          .spyOn(userProfileCatalog, "prepareUserProfileCatalog")
-          .mockImplementationOnce(async () => {
-            const catalog = await prepare();
-            prepared.resolve();
-            await resume.promise;
-            return catalog;
-          });
-        const currentAuth = AUTH_TOKEN;
-        const request = createRequest({
-          path: entry.entryUrl,
-          headers: { cookie: cookieForGrant({ profileId: profile.id }) },
+it("refuses asset disclosure after response closure during profile preparation", async () => {
+  await withOpenClawTestState({ prefix: "native-ui-profile-authority-" }, async () => {
+    await withConfig(async () => {
+      activateFixture();
+      const entry = (await listControlUiPluginCatalog()).plugins[0]!;
+      const profile = ensureProfileForEmail("reader@example.test");
+      const prepared = createDeferred();
+      const resume = createDeferred();
+      const prepare = userProfileCatalog.prepareUserProfileCatalog;
+      const preparation = vi
+        .spyOn(userProfileCatalog, "prepareUserProfileCatalog")
+        .mockImplementationOnce(async () => {
+          const catalog = await prepare();
+          prepared.resolve();
+          await resume.promise;
+          return catalog;
         });
-        const response = makeMockHttpResponse();
-        const operation = handleControlUiPluginAssetRequest(request, response.res, {
-          auth: currentAuth,
-          getResolvedAuth: () => currentAuth,
-          basePath: "",
-        });
-        try {
-          await awaitGateBeforeSettlement(
-            prepared.promise,
-            operation,
-            "asset request completed before profile preparation",
-          );
-          response.res.destroy();
-          resume.resolve();
-          expect(await operation).toBe(true);
-          expect(response.end).not.toHaveBeenCalled();
-        } finally {
-          resume.resolve();
-          try {
-            await operation;
-          } finally {
-            preparation.mockRestore();
-            response.res.destroy();
-            request.destroy();
-          }
-        }
+      const currentAuth = AUTH_TOKEN;
+      const request = createRequest({
+        path: entry.entryUrl,
+        headers: { cookie: cookieForGrant({ profileId: profile.id }) },
       });
+      const response = makeMockHttpResponse();
+      const operation = handleControlUiPluginAssetRequest(request, response.res, {
+        auth: currentAuth,
+        getResolvedAuth: () => currentAuth,
+        basePath: "",
+      });
+      try {
+        await awaitGateBeforeSettlement(
+          prepared.promise,
+          operation,
+          "asset request completed before profile preparation",
+        );
+        response.res.destroy();
+        resume.resolve();
+        expect(await operation).toBe(true);
+        expect(response.end).not.toHaveBeenCalled();
+      } finally {
+        resume.resolve();
+        try {
+          await operation;
+        } finally {
+          preparation.mockRestore();
+          response.res.destroy();
+          request.destroy();
+        }
+      }
     });
-  },
-);
+  });
+});
 
 it("retains advertised revisions and receipts only for the exact backend owner", async () => {
   const fixture = activateFixture();
@@ -883,7 +876,6 @@ it("refuses reloads past 64 MiB without evicting advertised assets", async () =>
     });
     expectBody(original, firstSource);
   });
-  // Selecting an already advertised build needs no additional cache capacity.
   fixture.write("index.js", firstSource);
   expect((await reloadControlUiPluginCatalog("native-ui")).plugins).toEqual(first.plugins);
 });

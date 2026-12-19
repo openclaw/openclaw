@@ -1,6 +1,6 @@
 import { channel } from "node:diagnostics_channel";
 import { DatabaseSync } from "node:sqlite";
-import { threadId } from "node:worker_threads";
+import { isMainThread, threadId } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   observeConnection,
@@ -9,6 +9,7 @@ import {
 } from "./observation.js";
 
 const statementChannel = channel("openclaw.database.statement");
+const slowStatementChannel = channel("openclaw.database.slow_statement");
 const requestChannel = channel("openclaw.database.request");
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -135,5 +136,70 @@ describe("database engine observation", () => {
       }),
     ).rejects.toBe(failure);
     expect(events).toEqual([completion("postgres"), completion("sqlite", "error")]);
+  });
+
+  it("reports slow SQLite and PostgreSQL statements at or above 100ms with redacted SQL", () => {
+    const db = database();
+    db.exec("CREATE TABLE slow_entries (value TEXT)");
+    const slowEvents = capture(slowStatementChannel);
+
+    const nowSpy = vi.spyOn(performance, "now").mockReturnValue(1_000);
+
+    // A 99ms statement must not emit a slow statement event.
+    nowSpy.mockReturnValueOnce(1_000).mockReturnValueOnce(1_099);
+    db.prepare("INSERT INTO slow_entries VALUES (?)").run("fast-secret");
+    expect(slowEvents).toEqual([]);
+
+    // A 100ms SQLite statement emits a sanitized event with changes.
+    const insert = db.prepare("INSERT INTO slow_entries VALUES ('literal-secret')");
+    nowSpy.mockReturnValueOnce(2_000).mockReturnValueOnce(2_100);
+    insert.run();
+    expect(slowEvents).toHaveLength(1);
+    expect(slowEvents[0]).toMatchObject({
+      engine: "sqlite",
+      operation: "INSERT",
+      sql: "INSERT INTO slow_entries VALUES (?)",
+      durationMs: 100,
+      changes: 1,
+      outcome: "ok",
+      threadId,
+      isMainThread,
+    });
+    expect(JSON.stringify(slowEvents[0])).not.toContain("secret");
+
+    // Slow SQLite iterate() also reports once finished.
+    nowSpy
+      .mockReturnValueOnce(3_000)
+      .mockReturnValueOnce(3_110)
+      .mockReturnValueOnce(3_200)
+      .mockReturnValueOnce(3_205);
+    const rows = [
+      ...db.prepare("SELECT value FROM slow_entries WHERE value != 'iter-secret'").iterate(),
+    ];
+    expect(rows.length).toBeGreaterThan(0);
+    expect(slowEvents).toHaveLength(2);
+    expect(slowEvents[1]).toMatchObject({
+      engine: "sqlite",
+      operation: "SELECT",
+      sql: "SELECT value FROM slow_entries WHERE value != ?",
+      rows: rows.length,
+      outcome: "ok",
+    });
+    expect(JSON.stringify(slowEvents[1])).not.toContain("secret");
+
+    // Slow PostgreSQL statement (>= 100ms) emits sanitized event.
+    nowSpy.mockReturnValueOnce(4_000).mockReturnValueOnce(4_150);
+    observeDatabaseOperation("postgres", "statement", "SELECT $1, 'pg-secret'", () => 1);
+    expect(slowEvents).toHaveLength(3);
+    expect(slowEvents[2]).toMatchObject({
+      engine: "postgres",
+      operation: "SELECT",
+      sql: "SELECT $1, ?",
+      durationMs: 150,
+      outcome: "ok",
+      threadId,
+      isMainThread,
+    });
+    expect(JSON.stringify(slowEvents[2])).not.toContain("secret");
   });
 });

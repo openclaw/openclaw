@@ -41,7 +41,6 @@ export async function runEmbeddedAttemptExecutionPhase(
     agentSession: { activeSession, replaySafeTools },
     settleTracker: { abortActiveSession, trackPromptSettlePromise },
   } = sessionRuntime;
-  // Preparation can retire admission; never install an unfenced memory compactor.
   const assertActive = resolveAdmittedRunActiveAssertion(
     attempt.admittedRunContext,
     input.runAbortController.signal,
@@ -67,10 +66,10 @@ export async function runEmbeddedAttemptExecutionPhase(
   };
 
   const idleTimeoutTriggerRef: { current?: (error: Error) => void } = {};
-  // The stream subscription records tool lifecycle; it is created after the stream guards.
   const toolBoundaryRef: { current?: () => boolean } = {};
   const {
     normalizeToolCallIds,
+    startProviderRequestPreparation,
     onModelRequest,
     onModelUsage,
     getPromptCacheObservation,
@@ -81,8 +80,6 @@ export async function runEmbeddedAttemptExecutionPhase(
       repairedRejectedProviderReplay = true;
     },
     onIdleTimeout: (error) => {
-      // Compaction owns request failures and fallback; the stream watchdog
-      // already aborted that request. Keep its enclosing turn live.
       if (!activeSession.isCompacting) {
         idleTimeoutTriggerRef.current?.(error);
       }
@@ -136,8 +133,6 @@ export async function runEmbeddedAttemptExecutionPhase(
     options?: Parameters<typeof activeSession.prompt>[1],
   ): Promise<void> =>
     withOwnedSessionTranscriptWrites(input.sessionLock.ownedTranscriptWriteContext, async () => {
-      // Prompting starts its own agent loop; reject before creating a loop that
-      // an already-aborted attempt can no longer cancel.
       if (input.runAbortController.signal.aborted) {
         return abortable(Promise.resolve());
       }
@@ -231,6 +226,7 @@ export async function runEmbeddedAttemptExecutionPhase(
   const preparedStreamRuntime = {
     abortable,
     normalizeToolCallIds,
+    startProviderRequestPreparation,
     cache: {
       onModelRequest,
       getObservation: getPromptCacheObservation,

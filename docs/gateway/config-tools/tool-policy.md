@@ -222,7 +222,7 @@ To turn off one built-in tool, deny it by name:
 ```
 
 On the Codex harness, a deny of tools in the
-[audited safe-deny set](/plugins/codex-harness-reference/restricted-turns#restricted-turns),
+[audited safe-deny set](/plugins/codex-harness/restricted-turns#restricted-turns),
 for example `secrets`, `terminal`, `github_publish`, `plugins`, `get_goal`,
 `nodes`, `mobile_ui`, or `presence`, removes only those tools. Codex keeps its
 native shell, exec, and code tools. A deny of other tools, such as `computer` or

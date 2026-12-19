@@ -1,8 +1,4 @@
 import { resolveNonNegativeIntegerOption } from "@openclaw/normalization-core/number-coercion";
-/**
- * Channel-neutral thread-binding message builders shared by plugins, ACP, and subagent flows.
- * Keep text system-prefixed and compact because callers post it directly into user-visible threads.
- */
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -32,7 +28,6 @@ export function resolveThreadBindingThreadName(params: {
   const label = normalizeOptionalString(params.label);
   const base = label || normalizeOptionalString(params.agentId) || "agent";
   const raw = `🤖 ${base}`.replace(/\s+/g, " ").trim();
-  // Native channel thread names have tight limits; keep generated names bounded.
   return truncateUtf16Safe(raw, 100);
 }
 

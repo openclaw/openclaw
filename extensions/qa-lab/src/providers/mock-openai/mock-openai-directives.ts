@@ -93,8 +93,6 @@ function hasWhatsAppStructuredMessageBody(prompt: string, bodyPattern: RegExp) {
     if (bodyPattern.test(envelopeBody)) {
       return true;
     }
-    // Sender attribution is structural only inside a WhatsApp envelope. Treating every colon as
-    // attribution would misclassify ordinary timestamped prose such as "Contact note: <contact>".
     if (envelopeBody === timestampedBody) {
       return false;
     }
@@ -121,9 +119,7 @@ function shouldUseWhatsAppStickerMarker(input: ResponsesInputItem[]) {
         if (value.payload?.kind === "sticker") {
           return true;
         }
-      } catch {
-        // Ignore malformed metadata and continue to the next matching block.
-      }
+      } catch {}
       searchFrom = fenceEnd + 3;
       continue;
     }
@@ -233,9 +229,6 @@ export function findNamedToolDefinition(
 }
 
 function instructionTextDeclaresTool(text: string, name: string) {
-  // Mirror the policy-filtered list and availability-gated messaging heading
-  // from system-prompt-tool-list.ts / system-prompt-messaging.ts. Ordinary
-  // instructions (including AGENTS.md's Tools notes) do not declare tools.
   const sections = text.replaceAll("\r\n", "\n").split(/^## /m);
   const tooling = sections.find((section) => section.startsWith("Tooling\n")) ?? "";
   const messaging = sections.find((section) => section.startsWith("Messaging\n")) ?? "";

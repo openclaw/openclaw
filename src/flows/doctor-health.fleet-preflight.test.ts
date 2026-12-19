@@ -9,7 +9,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { migrationStepInput } from "../infra/state-migrations.step.test-support.js";
 const { mocks, createDoctorRuntime, stubDoctorEnv } =
   await import("./doctor-health.test-support.js");
-// Start with a cold migration owner; fixture hooks only reset mocks before the first case.
 {
   const agents = await import("../state/openclaw-agent-db.js");
   const state = await import("../state/openclaw-state-db.js");
@@ -219,8 +218,6 @@ it("reuses the admitted original capture and refuses changed evidence before Doc
         if (!observed || options?.throughPid === process.pid) {
           return observed;
         }
-        // Only the higher supervisor's visibility is denied. The real driver,
-        // executor, maintenance owner and retained capture stay authoritative.
         return { ...observed, complete: false, stoppedBy: "unreadable-parent" };
       });
       for (const [port, inheritedRunId] of [
@@ -372,7 +369,6 @@ it.each(["hardlink", "relocated-copy"] as const)(
         if (kind === "relocated-copy") {
           await closeOpenClawAgentDatabasesAsync();
           await closeOpenClawStateDatabaseAsync();
-          // The state-dir owner preserves the old locator after moving the whole root.
           fs.renameSync(originalRoot, relocatedRoot);
           fs.symlinkSync(relocatedRoot, originalRoot, "dir");
           process.env.OPENCLAW_STATE_DIR = relocatedRoot;

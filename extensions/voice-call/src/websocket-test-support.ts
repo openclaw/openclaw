@@ -1,7 +1,6 @@
 import { once } from "node:events";
 import http from "node:http";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
-// Voice Call plugin module implements websocket test support behavior.
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 
 export const startUpgradeWsServer = async (params: {

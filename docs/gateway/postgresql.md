@@ -223,7 +223,7 @@ Separate handoff-path and candidate-admission fixes landed in
 [PR #183622](https://github.com/openclaw/openclaw/pull/183622) and
 [PR #183645](https://github.com/openclaw/openclaw/pull/183645). Manual package
 replacement followed the documented
-[recovery procedure](/install/updating/rollback-and-recovery), but does not qualify
+[recovery procedure](/cli/update/repair-and-recovery), but does not qualify
 managed activation or rollback. Commands, source pins, continuity digests and
 timings are recorded in
 [PR #183634](https://github.com/openclaw/openclaw/pull/183634).
@@ -1236,7 +1236,7 @@ Historical migrations include:
 
 The ordering migrations rebuild only changed indexes; agent 36 creates only its
 three new indexes. SQLite advances version metadata without changing its indexes
-for these migrations. See the [ordering migration contract](/reference/database-schemas/storage-changes#postgresql-index-ordering-migrations)
+for these migrations. See the [ordering migration contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#postgresql-index-ordering-migrations)
 and [agent schema 36](/reference/database-schemas/agent-schema-history#agent-schema-36).
 Older binaries require the verified pre-upgrade backup and matching build;
 reinstalling an older package does not reverse these migrations.

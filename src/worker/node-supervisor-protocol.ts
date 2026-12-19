@@ -127,11 +127,7 @@ function parseRequest<T>(schema: z.ZodType<T>, value: unknown, operation: string
 }
 
 export function parseNodeWorkerLaunchInput(raw?: string | null): NodeWorkerLaunchInput {
-  return validateNodeWorkerLaunchInput(decodeRequest(raw));
-}
-
-export function validateNodeWorkerLaunchInput(value: unknown): NodeWorkerLaunchInput {
-  const input = parseRequest(LaunchInput, value, "launch");
+  const input = parseRequest(LaunchInput, decodeRequest(raw), "launch");
   if (input.descriptor.assignment.turnId !== input.launchId) {
     throw new Error("INVALID_REQUEST: launchId must match descriptor assignment turnId");
   }

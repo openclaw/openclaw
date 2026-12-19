@@ -71,14 +71,13 @@ it.each(["unchanged", "payload changed", "shape changed", "preservation failed"]
         vi.spyOn(privateDirectory, "createPrivateSqliteTempDirectory").mockImplementation(
           async (...args) => {
             const recovery = await create(...args);
-            // An exclusive backup creation must fail without leaving incomplete owned output.
             if (args[1].startsWith("openclaw-task-delivery-recovery-")) {
               fs.writeFileSync(path.join(recovery, "database.sqlite"), "incomplete fixture output");
             }
             return recovery;
           },
         );
-        await expect(prepareOrphanTaskDeliveryRecovery(database, pathname)).rejects.toThrow(
+        await expect(prepareOrphanTaskDeliveryRecovery(database, pathname, true)).rejects.toThrow(
           /EEXIST/,
         );
         expect(row()).toEqual(before);
@@ -91,7 +90,7 @@ it.each(["unchanged", "payload changed", "shape changed", "preservation failed"]
         expectSnapshotsReleased();
         return;
       }
-      const apply = await prepareOrphanTaskDeliveryRecovery(database, pathname);
+      const apply = await prepareOrphanTaskDeliveryRecovery(database, pathname, true);
       expect(database.isTransaction).toBe(false);
       expect(row()).toEqual(before);
       const recoveries = fs

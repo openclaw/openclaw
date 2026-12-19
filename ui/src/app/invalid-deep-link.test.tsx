@@ -13,8 +13,6 @@ it.each(["/beam/unfinished-share-5", "/settings/unknown/page"])(
     const requested = { pathname: `/control${pathname}`, search: "?from=link", hash: "#message" };
     const savedKey = "agent:research:dashboard:11111111-2222-4333-8444-555555555555";
     const replace = vi.fn();
-    // The transport is not needed for an unmatched route. Keep its real boot,
-    // router, shell recovery, and outlet owners together in the reported order.
     const context = {
       basePath: "/control",
       gateway: {

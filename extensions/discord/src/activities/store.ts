@@ -133,8 +133,6 @@ export class DiscordActivityStore {
       if (entry.value.accountId !== accountId || entry.value.channelId !== channelId) {
         continue;
       }
-      // Discord snowflakes preserve canonical message order even when API responses arrive out of
-      // order. Pre-tracking records fall back to their creation time; null marks a pending send.
       if (entry.value.deliveredMessageId === null) {
         continue;
       }
@@ -177,9 +175,6 @@ export class DiscordActivityStore {
   }): Promise<void> {
     const key = pendingLaunchKey(params.accountId, params.channelId, params.discordUserId);
     const { widgetId, createdAt } = params;
-    // Overlapping clicks on different widgets are ambiguous: which Activity queries first is
-    // unordered, so a single slot could hand widget B's record to widget A's shell. Poison the
-    // slot instead; consume then returns nothing and resolution falls through to the newest post.
     await applyActivityStoreIntent(this.stores.launches, key, (existing) => ({
       operation: "update",
       action: "set",
@@ -195,9 +190,6 @@ export class DiscordActivityStore {
     discordUserId: string,
     widgetId: string,
   ): Promise<void> {
-    // Close the launch lifecycle when custom_id resolution succeeds so a completed
-    // launch cannot poison the next click on a different widget for the whole TTL.
-    // Different-widget and ambiguous records stay: their Activities may still query.
     const key = pendingLaunchKey(accountId, channelId, discordUserId);
     await applyActivityStoreIntent(this.stores.launches, key, (existing) => ({
       operation: "delete",

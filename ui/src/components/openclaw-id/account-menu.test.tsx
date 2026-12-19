@@ -54,7 +54,6 @@ function status(overrides: Partial<OpenClawIdStatusResult> = {}): OpenClawIdStat
   };
 }
 
-// Read the exact rendered content in the same owned scope as the sidebar memo.
 function menu(current: OpenClawIdStatusResult | null, publication?: OpenClawIdPublication) {
   return createRoot((dispose) => {
     const flatten = (items: readonly MenuEntry[]): MenuEntry[] =>
@@ -108,7 +107,6 @@ async function signIn(current: OpenClawIdStatusResult) {
 describe("approved OpenClaw ID account menu", () => {
   beforeEach(() => {
     vi.mocked(showConfirmDialog).mockReset().mockResolvedValue(true);
-    // jsdom has no Web Animations; the production-browser suite owns motion proof.
     const matchMedia = window.matchMedia;
     vi.spyOn(window, "matchMedia").mockImplementation((query) => {
       const media = matchMedia(query);
@@ -275,7 +273,6 @@ describe("approved OpenClaw ID account menu", () => {
       owner: false,
       connection: { kind: "none" },
     });
-    // The person's own profile heads the menu until this browser holds an OpenClaw ID.
     expect(openClawIdMenuIdentity(personal)).toBeNull();
     let polls = 0;
     const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
@@ -313,7 +310,6 @@ describe("approved OpenClaw ID account menu", () => {
     });
     const signedIn = menu(personal);
     expect(signedIn.labels).toContain("Sign out of OpenClaw ID");
-    // Signing in grants nothing: remote access setup and owner tools stay on this computer.
     expect(signedIn.labels).not.toContain("Move to new keys");
     expect(signedIn.labels).not.toContain("Signed-in devices");
     vi.useRealTimers();
@@ -374,7 +370,6 @@ describe("approved OpenClaw ID account menu", () => {
       name: "Local access",
       detail: "This computer",
     });
-    // Unlinking needs only this computer's Gateway key, not an OpenClaw ID sign-in.
     expect(menu(current).labels).toEqual(["Sign in with OpenClaw ID", "Unlink from OpenClaw ID"]);
     const entries = menu(current);
     expect(entries.text.trim()).toBe("Unlink from OpenClaw ID");
@@ -641,9 +636,7 @@ describe("approved OpenClaw ID account menu", () => {
     expect(keys.text).toContain("Remote access is off: a key file is missing");
     expect(keys.text).not.toContain("Remote access on");
     expect(keys.labels).toContain("Move to new keys");
-    // Unlinking signs with the Gateway key this computer cannot use.
     expect(keys.labels).not.toContain("Unlink from OpenClaw ID");
-    // A refused endpoint key leaves the Gateway key usable, so Unlink stays.
     const endpointRefused = menu(
       status({
         link: linked,
@@ -666,7 +659,6 @@ describe("approved OpenClaw ID account menu", () => {
     });
     expect(pending.text).toContain("New keys aren't published yet");
     expect(pending.labels).toContain("Publish new keys");
-    // Over the tunnel nothing here can be fixed: no warnings, no local actions.
     const remote = menu(status({ channel: "tunnel", link: linked, connection: { kind: "none" } }), {
       state: "failed",
       code: "binding_superseded",
@@ -721,7 +713,6 @@ describe("approved OpenClaw ID account menu", () => {
     expect(graham?.attributes?.title).toBe(
       "Only an admin can turn on remote access for this claw.",
     );
-    // Linked: the admin may publish new keys (from the status's publication), never move them.
     const linkedAdmin = menu(
       status({
         channel: null,

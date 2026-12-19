@@ -6,7 +6,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { onAgentEvent } from "../infra/agent-events.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
-import type { ExecAutoReviewer, ExecAutoReviewTranscript } from "../infra/exec-auto-review.js";
+import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import * as logger from "../logger.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
@@ -24,11 +24,6 @@ const text = (result: { content: Array<{ type: string; text?: string }> }) =>
   result.content[0]?.text;
 const makeReviewer = (decision: Awaited<ReturnType<ExecAutoReviewer>>) =>
   vi.fn<ExecAutoReviewer>(async () => decision);
-const transcript = (message: string): ExecAutoReviewTranscript => ({
-  entries: [{ kind: "user", origin: "operator", text: message }],
-  omittedEntries: 0,
-  truncated: false,
-});
 const run = (options: ToolOptions, command: string, args = {}) =>
   createExecTool(options).execute("security-floor", { command, ...args });
 const expectOutput = (
@@ -242,8 +237,7 @@ it("intersects normalized gateway auto mode with host approval deny defaults", a
   expect(autoReviewer).not.toHaveBeenCalled();
 });
 
-it("reviews current conversation context and retains Guardian approval without a run ID", async () => {
-  const reviewTranscript = vi.fn(() => currentTranscript);
+it("retains Guardian approval without a run ID", async () => {
   const autoReviewer = vi.fn<ExecAutoReviewer>(async () => ({
     decision: "allow-once",
     risk: "low",
@@ -252,11 +246,8 @@ it("reviews current conversation context and retains Guardian approval without a
   }));
   const tool = createAutoTool({
     autoReviewer,
-    reviewTranscript,
     sessionKey: "agent:main:main",
   });
-  expect(reviewTranscript).not.toHaveBeenCalled();
-  const currentTranscript = transcript("Check the Node version.");
   const liveReviews: unknown[] = [];
   const unsubscribe = onAgentEvent((event) => {
     if (event.data.phase === "review") {
@@ -267,10 +258,7 @@ it("reviews current conversation context and retains Guardian approval without a
     .execute("call-guardian-review", { command: "node --version" })
     .finally(unsubscribe);
   expect(liveReviews).toEqual([]);
-  expect(reviewTranscript).toHaveBeenCalledTimes(1);
-  expect(autoReviewer).toHaveBeenCalledWith(
-    expect.objectContaining({ host: "gateway", transcript: currentTranscript }),
-  );
+  expect(autoReviewer).toHaveBeenCalledWith(expect.objectContaining({ host: "gateway" }));
   expect(reviewerRuntime.prepare).not.toHaveBeenCalled();
   expect(result.content).toContainEqual(
     expect.objectContaining({ text: expect.stringContaining("risk=low, authorization=high") }),
@@ -417,9 +405,7 @@ it("honors normalized auto mode before elevated full bypass", async () => {
   expect(calls).toEqual(approvalCalls);
 });
 
-it("keeps default reviewer settings, conversation and cancellation scoped to each execution", async () => {
-  let userRequest = "Check the Node version before building.";
-  const reviewTranscript = vi.fn(() => transcript(userRequest));
+it("keeps default reviewer settings and cancellation scoped to each execution", async () => {
   const reviewer = { model: "synthetic/reviewer-first" };
   const config: OpenClawConfig = {
     tools: { exec: { reviewer: { model: "synthetic/reviewer-global" } } },
@@ -447,10 +433,8 @@ it("keeps default reviewer settings, conversation and cancellation scoped to eac
   vi.mocked(callGatewayTool).mockResolvedValue({ decision: "deny" });
   const tool = createAutoTool({
     config,
-    reviewTranscript,
     messageProvider: "webchat",
   });
-  expect(reviewTranscript).not.toHaveBeenCalled();
   const first = new AbortController();
   const second = new AbortController();
   const firstRun = tool.execute("first", { command: "node --version" }, first.signal);
@@ -459,10 +443,6 @@ it("keeps default reviewer settings, conversation and cancellation scoped to eac
     first.abort(new Error("first execution cancelled"));
     await expect(firstRun).rejects.toThrow("first execution cancelled");
     expect(reviewerRuntime.complete.mock.calls[0]?.[0].options?.signal?.aborted).toBe(true);
-    expect(reviewerRuntime.complete.mock.calls[0]?.[0].context.messages[0]?.content).toContain(
-      userRequest,
-    );
-    userRequest = "Check the Node version after building.";
     reviewer.model = "synthetic/reviewer-second";
     const result = await tool.execute("second", { command: "node --version" }, second.signal);
     expect(reviewerRuntime.prepare.mock.calls.map(([params]) => params.modelRef)).toEqual([
@@ -473,10 +453,6 @@ it("keeps default reviewer settings, conversation and cancellation scoped to eac
       expect.objectContaining({ cfg: config, agentId: "main" }),
     );
     expect(reviewerRuntime.complete.mock.calls[1]?.[0].options?.signal?.aborted).toBe(false);
-    expect(reviewerRuntime.complete.mock.calls[1]?.[0].context.messages[0]?.content).toContain(
-      userRequest,
-    );
-    expect(reviewTranscript).toHaveBeenCalledTimes(2);
     expect(result.details).toMatchObject({
       status: "failed",
       approvalReviewOutcome: "denied",

@@ -57,6 +57,38 @@ function fixture() {
 }
 
 describe("release backport tree probe", () => {
+  it("previews the destination delta rather than the PR's source churn", () => {
+    const f = fixture();
+    const preview = (head: string, ...extra: string[]) =>
+      childProcess.spawnSync(
+        process.execPath,
+        [SCRIPT, "--baseline", f.baseline, "--preview-head", head, ...extra],
+        { cwd: f.root, encoding: "utf8" },
+      );
+    const result = preview(f.covered);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      baseline: f.baseline,
+      head: f.covered,
+      qualification: "preview-only",
+      sourceCommits: [f.clean, f.conflicted, f.covered],
+      changedFiles: ["clean.txt", "shared.txt"],
+      conflicts: ["shared.txt"],
+      conflicted: true,
+    });
+    const clean = preview(f.unreachable);
+    expect(clean.status, clean.stderr).toBe(0);
+    expect(JSON.parse(clean.stdout)).toMatchObject({
+      sourceCommits: [f.unreachable],
+      changedFiles: ["unreachable.txt"],
+      conflicts: [],
+      conflicted: false,
+    });
+    expect(preview(f.unreachable, "--scan-end", f.scanEnd, "--candidate", f.clean).status).toBe(1);
+    expect(git(f.root, ["rev-parse", "HEAD"])).toBe(f.baseline);
+    expect(git(f.root, ["status", "--porcelain"])).toBe("");
+  });
+
   it("negotiates an absent candidate before reading its trees and reuses local commits offline", () => {
     const f = fixture();
     git(f.root, ["config", "uploadpack.allowFilter", "true"]);

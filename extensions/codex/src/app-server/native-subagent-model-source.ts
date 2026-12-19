@@ -38,7 +38,6 @@ export function notifyNativeModelSourceChange(method: string, states: Iterable<P
   }
 }
 
-/** One issued source is shared only by its extant parent, accepted work, and dispatches. */
 export function createNativeModelSourceOwner(
   source: NativeModelSource | undefined,
   state: ParentState,
@@ -270,7 +269,6 @@ export function releasePendingNativeModelInputs(
   }
 }
 
-/** Transfers only a receipt's exact model turn; tool pairing has its own turn ID. */
 export function bindNativeChildModelAdmission(
   evidence: Extract<NativeChildAdmissionEvidence, { kind: "interaction" }>,
   known: KnownChild,
@@ -500,8 +498,6 @@ function executionOwner(
     }
     if (execution.executionOwner.turnId === request.turnId) {
       if (!child.nativeTurnId && !known.assignment.unanchored) {
-        // Direct spawn already retained this execution before turn/started.
-        // Pin the admitted inference locator on that same initial assignment.
         child.nativeTurnId = request.turnId;
         known.assignment.nativeTurnId = request.turnId;
       }
@@ -519,8 +515,6 @@ function executionOwner(
   ) {
     return pending.modelSource.executionOwner;
   }
-  // Native inference can arrive before its turn/started notification. Only an
-  // already accepted interaction with matching causal IDs can supply that turn.
   const owner = admittedOwner;
   if (!owner || (child?.nativeTurnId === request.turnId && child.modelExecution)) {
     return undefined;
@@ -545,8 +539,6 @@ function executionOwner(
     !child.settledWithoutCompletion &&
     !known.assignment.unanchored
   ) {
-    // An admitted inference carries the exact initial child turn even when its
-    // turn/started notification was lost. Never recover this locator by history subtraction.
     child.nativeTurnId = request.turnId;
     known.assignment.nativeTurnId = request.turnId;
     child.modelExecution = modelSource;

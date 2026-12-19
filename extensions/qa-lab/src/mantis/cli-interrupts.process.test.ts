@@ -11,7 +11,6 @@ let interruptsModuleUrl: string;
 
 beforeAll(async () => {
   const bundlePath = path.join(tempDirs.make("mantis-cli-interrupts-"), "cli-interrupts.mjs");
-  // Bundle once so cold tsx loading cannot consume the child's readiness budget.
   await esbuild({
     bundle: true,
     entryPoints: [path.resolve("extensions/qa-lab/src/mantis/cli-interrupts.ts")],

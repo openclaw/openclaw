@@ -507,6 +507,52 @@ describe("update formatting", () => {
       },
       expected: "Update: npm · npm latest unknown · deps missing",
     },
+    {
+      name: "npm package with no published lockfile",
+      update: {
+        installKind: "package",
+        packageManager: "npm",
+        registry: { latestVersion: VERSION },
+        deps: {
+          manager: "npm",
+          status: "unknown",
+          lockfilePath: "package-lock.json",
+          markerPath: "node_modules",
+          reason: "lockfile missing",
+        },
+      },
+      expected: `Update: npm · up to date · npm latest ${VERSION}`,
+    },
+    {
+      name: "pnpm package with no published lockfile",
+      update: {
+        installKind: "package",
+        packageManager: "pnpm",
+        deps: {
+          manager: "pnpm",
+          status: "unknown",
+          lockfilePath: "pnpm-lock.yaml",
+          markerPath: "node_modules/.modules.yaml",
+          reason: "lockfile missing",
+        },
+      },
+      expected: "Update: pnpm",
+    },
+    {
+      name: "unrelated dependency uncertainty",
+      update: {
+        installKind: "unknown",
+        packageManager: "unknown",
+        deps: {
+          manager: "unknown",
+          status: "unknown",
+          lockfilePath: null,
+          markerPath: null,
+          reason: "unknown package manager",
+        },
+      },
+      expected: "Update: pkg · deps unknown",
+    },
   ])("renders $name", ({ update, expected, contains, excludes }) => {
     const line = formatUpdateOneLiner(buildUpdate(update));
     if (expected !== undefined) {

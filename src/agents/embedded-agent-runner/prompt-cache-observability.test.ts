@@ -25,8 +25,6 @@ import {
   retainEmbeddedSessionPromptState,
 } from "./session-prompt-state.js";
 
-// These tests change the prefix on purpose to exercise the production drop diagnostics and
-// warnings; the suite-wide prefix assertion stays on only where a test opts in.
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
 });
@@ -103,7 +101,7 @@ describe("prompt cache observability", () => {
       });
       return completePromptCacheObservation({
         ...identity,
-        usage: { cacheRead },
+        usage: { input: 100, cacheRead },
         providerPrompt: { scopeDigest: "same-provider-scope", ...fingerprint },
       });
     };
@@ -174,7 +172,6 @@ describe("prompt cache observability", () => {
         payload,
         encode: true,
       });
-      // A relay that reports no cache usage still records the request it was sent.
       completePromptCacheObservation({
         ...identity,
         providerPrompt: { scopeDigest: "scope", ...fingerprint },

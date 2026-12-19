@@ -65,11 +65,10 @@ it.each(["palette", "/settings/general", "/config"])(
       const item = filterCommandPaletteItems({
         query: "Settings",
         includeSlashCommands: false,
-        sessionItems: [],
         catalogItems: [],
         desktopAvailable: false,
         custodianAvailable: false,
-      })[0];
+      }).named[0];
       const routeId = item?.action.slice(4);
       assert(routeId && isRouteId(routeId), "Settings palette action is missing");
       shell.navigate(routeId);

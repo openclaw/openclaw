@@ -13,15 +13,12 @@ import * as fixture from "./worker-turn-launcher.test-support.js";
 const unexpected = (): never => {
   throw new Error("Unexpected shutdown recovery operation");
 };
-function shutdownEnvironments(
-  tunnel: WorkerTurnTunnelHandle,
-  environment = fixture.attachedEnvironment,
-) {
+function shutdownEnvironments(tunnel: WorkerTurnTunnelHandle) {
   return fixture.workerTurnEnvironments(tunnel, {
-    get: environment,
+    get: fixture.attachedEnvironment,
     acknowledgeCredentialDelivery: async () => true,
     stopTunnel: vi.fn(async () => {}),
-    destroy: vi.fn(async () => environment()),
+    destroy: vi.fn(async () => fixture.attachedEnvironment()),
   });
 }
 
@@ -61,7 +58,6 @@ it("lets a worker turn that committed its terminal outcome finish through restar
   try {
     await launched.promise;
     const operation = getSessionControllerOperation(SESSION_KEY);
-    // The reply runner freezes cancellation once it accepts a terminal outcome.
     operation?.freezeAbort();
     markGatewayRestartDraining("stop (SIGTERM)");
     expect(workerSignal?.aborted).toBe(false);

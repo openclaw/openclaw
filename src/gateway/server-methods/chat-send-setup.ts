@@ -1,5 +1,6 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import type { ProviderReviewAcknowledgment } from "../../sessions/provider-review.js";
+import { authorizeChatAgentMentions, resolveAgentMentionsDelivery } from "./chat-agent-mentions.js";
 import { isHumanAddressedChatMessage } from "./chat-human-mentions.js";
 import { respondChatSendAdmissionError } from "./chat-send-admission-errors.js";
 import { admitChatSend } from "./chat-send-admission.js";
@@ -18,7 +19,6 @@ import {
 } from "./chat-send-session.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Normalize, prepare, and exclusively admit one new chat.send request. */
 export async function prepareAndAdmitChatSend(
   handler: GatewayRequestHandlerOptions,
   onAdmissionOwned?: () => Promise<boolean>,
@@ -132,6 +132,27 @@ export async function prepareAndAdmitChatSend(
     ) {
       request = { ...request, humanAddressed: true };
     }
+  }
+  if (request.agentMentions) {
+    // Agent mentions never reach the human mention inbox and never set humanAddressed,
+    // so the session's own agent turn still runs and performs the delegation.
+    const agentMentionError = authorizeChatAgentMentions({
+      cfg: loadedSession.value.cfg,
+      client,
+      sessionKey: loadedSession.value.sessionKey,
+      sessionAgentId: loadedSession.value.agentId,
+      agentMentions: request.agentMentions,
+    });
+    if (agentMentionError) {
+      respond(false, undefined, agentMentionError);
+      return undefined;
+    }
+    const agentMentionsDelivery = resolveAgentMentionsDelivery(
+      loadedSession.value.cfg,
+      loadedSession.value.agentId,
+      request.agentMentions,
+    );
+    request = { ...request, ...(agentMentionsDelivery ? { agentMentionsDelivery } : {}) };
   }
   phase?.mark("authority");
   const preparation = {

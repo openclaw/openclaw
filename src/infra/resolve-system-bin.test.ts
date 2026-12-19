@@ -42,9 +42,7 @@ beforeEach(async () => {
   vi.spyOn(fs, "accessSync").mockImplementation((candidate) => {
     const candidatePath = String(candidate);
     if (!executables.has(path.resolve(candidatePath))) {
-      throw Object.assign(new Error(`missing executable: ${candidatePath}`), {
-        code: "ENOENT",
-      });
+      throw new Error(`missing executable: ${candidatePath}`);
     }
   });
   windowsRoots.systemRoot = "C:\\Windows";

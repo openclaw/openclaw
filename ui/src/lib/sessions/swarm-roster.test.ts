@@ -4,7 +4,7 @@ import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
-import { childSessionListQuery } from "./child-session-data.ts";
+import { childSessionListQuery, hydrateSwarmSessionRows } from "./child-session-data.ts";
 import type { SessionCapability, SessionListOptions } from "./index.ts";
 import {
   createGatewayHarness,
@@ -12,7 +12,6 @@ import {
   sessionsResult,
 } from "./session-capability.test-support.ts";
 import {
-  hydrateSwarmSessionRows,
   isSwarmEnabledInConfig,
   mergeSwarmSessionRows,
   SwarmRosterHydrator,

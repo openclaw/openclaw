@@ -1,14 +1,3 @@
-/**
- * Synthetic active-facts owner proof; see transcript-active-facts.md for fixture/VFS setup.
- * node --import ./scripts/tsx.mjs scripts/perf/transcript-active-facts.ts <command> \
- *   --output .local/active-facts --base <predecessor-sha> [--name team]
- * Commands: prepare, upgrade, read (--phase empty|partial|full, optionally
- * --mode allocation --iterations 100), append
- * (--mode timing|allocation --iterations 5000), rollback. Timing append runs four
- * A/A and five AB/BA pairs; allocation runs two separate AB/BA pairs. --skip-controls
- * reuses already recorded controls. --label names a fresh result without overwriting.
- * This measures real SQLite owners, not Gateway transport or physical disk reads.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -105,7 +94,6 @@ const result = (name: string, value: unknown) => {
   console.log(JSON.stringify(value));
 };
 
-// Only these changed owners are frozen; their other dependencies use the tooling checkout.
 const frozenFiles = [
   "src/config/sessions/session-accessor.sqlite-active-context.ts",
   "src/config/sessions/session-accessor.sqlite-reset-window.ts",
@@ -185,7 +173,6 @@ async function upgrade() {
   };
   using control = new DatabaseSync(":memory:", { allowExtension: true });
   await withAgentDatabaseMaintenanceLease({ env }, async (lease) => {
-    // The VFS must not intercept the maintenance owner's worker initialization/retirement.
     loadProbe(control);
     try {
       using source = new DatabaseSync(fixture, { readOnly: true });

@@ -1,4 +1,3 @@
-/** Shared credential safety and verified access-recovery guidance. */
 export function buildCredentialSafetyPrompt(
   /**
    * @deprecated The legacy string argument is ignored and retained until a
@@ -7,8 +6,6 @@ export function buildCredentialSafetyPrompt(
    */
   input?: string | { controlToolsAvailable?: boolean },
 ): string {
-  // Legacy string and unknown-availability callers keep the handoff-only
-  // credential guidance.
   const knownAvailability =
     typeof input !== "string" && typeof input?.controlToolsAvailable === "boolean";
   return [

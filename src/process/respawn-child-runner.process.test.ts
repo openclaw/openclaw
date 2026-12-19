@@ -83,8 +83,6 @@ it.for(["preload", "env", "unbound", "mismatched"] as const)(
       ...moduleArgs,
       source,
     ];
-    // The launcher exits only after parent admission; inherited pipes keep close
-    // pending until its child settles, without a parent-side disconnect shortcut.
     const launcher = spawn(
       resolveTestNodeExecPath(),
       [
@@ -197,7 +195,6 @@ it.runIf(process.platform !== "win32").each([
   "$owner launcher lets only update ($command) outlast the generic signal escalation",
   { timeout: 20_000 },
   async ({ owner, command, closed }) => {
-    // Like the update signal handler, the child needs longer than the generic 2s backstop.
     const child =
       "process.on('SIGTERM', () => setTimeout(() => process.exit(143), 2_500));" +
       "process.stdout.write('ready'); setInterval(() => {}, 1000);";

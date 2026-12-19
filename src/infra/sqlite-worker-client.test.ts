@@ -75,7 +75,6 @@ it("attributes queued commands without changing wire bytes or exposing private c
     ["session.entries.replace", "session.entries.replace"],
     ["session.archivePruning.pruneRetention", "session.archivePruning.pruneRetention"],
     ["session.lifecycle.delete", "session.lifecycle.delete"],
-    // Other families keep their established dashboard labels.
     ["session.transcript.watermark.read", "transcripts"],
     ["cron.schedulerTick", "cron"],
     ["pluginState.executeOperation", "plugin_state"],

@@ -62,7 +62,6 @@ it("batches geometry reads, retires detached work, and observes the current comp
   }
   composer.querySelector(".chat-composer-model-control")!.append(popup);
   composer.getBoundingClientRect().width = 0;
-  // Lit/custom-element commits can span several microtasks before one paint.
   for (let index = 0; index < 3; index++) {
     footer.append(document.createElement("span"));
     await vi.advanceTimersByTimeAsync(0);

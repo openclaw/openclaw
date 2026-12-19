@@ -302,7 +302,7 @@ SQLite and the generated PostgreSQL schema use the same representation and migra
 contract. Older workspace writers cannot safely maintain these roots, so builds
 supporting state schema 34 or earlier refuse schema 35. Rollback requires the
 verified pre-upgrade backup and matching build; never lower the schema markers.
-See the [storage contract](/reference/database-schemas/storage-changes#local-workspace-manifest-storage).
+See the [storage contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#local-workspace-manifest-storage).
 
 ### State schemas 32 and 33
 
@@ -315,7 +315,7 @@ advances metadata only.
 With writers stopped, `openclaw doctor --fix` takes the existing exact backup and
 applies consecutive migrations. Direct PostgreSQL Gateway startup refuses older
 schemas. Rollback requires the verified pre-upgrade backup and matching build.
-See the [ordering migration contract](/reference/database-schemas/storage-changes#postgresql-index-ordering-migrations).
+See the [ordering migration contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#postgresql-index-ordering-migrations).
 
 ### State schema 31
 

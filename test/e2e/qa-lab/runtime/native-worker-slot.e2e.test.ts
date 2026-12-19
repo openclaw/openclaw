@@ -96,8 +96,6 @@ function readPlacement(gateway: WireGateway, key: string) {
   );
 }
 
-// Release-tier composition: public create/dispatch/chat/delete -> production launcher ->
-// installed worker + native HTTP -> real workspace settlement -> the SAME physical slot.
 it.skipIf(process.platform === "win32")(
   "settles native A, deletes it, then runs B on the same one-slot node",
   async (context) => {
@@ -135,11 +133,8 @@ it.skipIf(process.platform === "win32")(
         };
         const gateway = await startPairedNodeWorkerGateway({
           owner: gatewayOwner,
-          // A Gateway model request must fail rather than accidentally supply this proof's reply.
           providerBaseUrl: "http://127.0.0.1:1",
           nativeWorkerDeviceId: identity.deviceId,
-          // Keep Gateway worktrees on the same owned filesystem as the node;
-          // its real free-space admission guard still decides whether setup fits.
           command: {
             executablePath: process.execPath,
             argsPrefix: [path.resolve("dist/index.js")],
@@ -198,7 +193,6 @@ it.skipIf(process.platform === "win32")(
             { runId, timeoutMs: PROOF_TIMEOUT_MS },
             { timeoutMs: PROOF_TIMEOUT_MS + 5000 },
           );
-        // Terminal replies precede durable workspace settlement, including refused launches.
         const expectSettled = (
           suffix: keyof typeof keys,
           placement: Record<string, unknown> = {},
@@ -224,8 +218,6 @@ it.skipIf(process.platform === "win32")(
         expect(await node.supervisor.hasActiveWork()).toBe(true);
         await start(keys.Busy, "NATIVE-SLOT-B", "native-slot-b-at-capacity");
         expect(await wait("native-slot-b-at-capacity")).toMatchObject({ status: "error" });
-        // agent.wait intentionally scrubs the internal refusal. The live claim and lack of a
-        // second provider request prove that the occupied physical slot rejected this turn.
         await expectSettled("Busy");
         expect(provider.requests).toEqual(["A"]);
         expect(readPlacement(gateway, keys.A).placement?.turn_claim_id).toBeTruthy();

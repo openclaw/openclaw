@@ -137,7 +137,7 @@ it("clears only the chosen filters when switching back to all sessions", async (
   mode(form, "All matching sessions").click();
   mode(form, "Only selected sessions").click();
   await settle();
-  requireButton(form, "Remove Fix retries"); // The draft kept the pick across the mode switch.
+  requireButton(form, "Remove Fix retries");
   mode(form, "All matching sessions").click();
   form.requestSubmit();
   await settle();

@@ -16,7 +16,6 @@ const NO_GROUP = "none";
 const groupValue = (group: string | undefined) =>
   group === undefined ? ANY_GROUP : group === "" ? NO_GROUP : `group:${group}`;
 
-/** An omitted field is untouched; null removes a filter, and [] selects no sessions. */
 export function editedScopeFields(
   original: SessionsBoardScope | undefined,
   draft: SessionsBoardScope,
@@ -39,7 +38,6 @@ export function hasSessionsScopeFilters(scope: SessionsBoardScope | undefined): 
   );
 }
 
-/** Trim the edited title in a copy of the full scope, keeping fields this editor does not show. */
 export function sessionsScopeForSave(scope: SessionsBoardScope): SessionsBoardScope {
   const { titleContains, ...rest } = scope;
   const title = titleContains?.trim();
@@ -62,19 +60,17 @@ function sessionsScopeSummary(scope: SessionsBoardScope, projectName: string): s
     .join(" · ");
 }
 
-/** The open board's saved filters under its title. Clicking opens Edit board when the user can edit. */
 export function SessionsScopeHeading(props: {
   scope: SessionsBoardScope | undefined;
   client: GatewayBrowserClient | null;
   canEdit: boolean;
   onEdit: () => void;
 }) {
-  // Saved scopes hold project ids; show the project's name like the editor does.
   const projectClient = createMemo(() => (props.scope?.projectId ? props.client : null));
   const projectNames = createMemo(() => {
     const client = projectClient();
     return (async function* () {
-      yield new Map<string, string>(); // Show the saved id immediately, even if the list is unavailable.
+      yield new Map<string, string>();
       if (client) {
         const result = await client
           .request<ProjectsListResult>("projects.list", {})
@@ -131,7 +127,6 @@ export function SessionsScopeHeading(props: {
 export function SessionsScopeEditor(props: {
   scope: SessionsBoardScope;
   revision?: number;
-  /** Opens the collapsed section, for example when the user chose to edit the filters. */
   open?: boolean;
   disabled: boolean;
   client: GatewayBrowserClient | null;
@@ -150,7 +145,6 @@ export function SessionsScopeEditor(props: {
       projects: ProjectsListResult["projects"];
       failed: boolean;
     }> {
-      // Render the editable draft before either list arrives; reconnect starts a new read.
       yield { groups: [], projects: [], failed: false };
       if (!client) {
         return;
@@ -169,7 +163,6 @@ export function SessionsScopeEditor(props: {
       };
     })();
   });
-  // Selected sessions survive switching to "All matching sessions" and back while this editor is open.
   let parkedKeys: string[] = [];
   const picked = () => scope().includeSessionKeys;
   const titleValue = liveInputValue(() => scope().titleContains ?? "");
@@ -211,7 +204,6 @@ export function SessionsScopeEditor(props: {
         })),
     ];
   });
-  // When collapsed, the summary row shows the active filters.
   const summary = () => {
     const current = scope();
     if (!hasSessionsScopeFilters(current)) {
@@ -235,7 +227,6 @@ export function SessionsScopeEditor(props: {
     const keys = picked() ?? [];
     const index = keys.indexOf(key);
     const next = keys.filter((entry) => entry !== key);
-    // Keep keyboard users in the list; the last removal returns focus to the choice.
     const neighbor = next[Math.min(index, next.length - 1)];
     (neighbor ? removeButtons.get(neighbor) : pickedRadio)?.focus();
     removeButtons.delete(key);
@@ -245,7 +236,6 @@ export function SessionsScopeEditor(props: {
     <details
       class="workboard-sessions-scope"
       ref={[
-        // Read the opening intent only at mount; the element owns subsequent toggles.
         props.open
           ? (element) => {
               element.open = true;
@@ -253,7 +243,6 @@ export function SessionsScopeEditor(props: {
           : undefined,
       ]}
       onToggle={(event) => {
-        // The section sits at the end of a scrolling form; bring the opened fields into view.
         if (event.currentTarget.open) {
           event.currentTarget.scrollIntoView({ block: "nearest" });
         }

@@ -130,7 +130,6 @@ export function stubMatchMedia(matches: boolean) {
   );
 }
 
-/** Settles the bridge and the page-owned Solid projection without a browser timer. */
 export async function settleChatPage(
   page: HTMLElementTagNameMap["openclaw-chat-page"],
 ): Promise<void> {

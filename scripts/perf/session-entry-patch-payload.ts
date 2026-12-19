@@ -1,32 +1,8 @@
 /* oxlint-disable unicorn/require-post-message-target-origin -- Node worker ports have no browser target origin. */
-/**
- * Callback entry-patch transport benchmark with an 11 KiB synthetic entry and a real worker.
- * Run from the prepared repository checkout:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-entry-patch-payload.ts \
- *   --iterations 5000 --pairs 6
- * Warm up each arm for 20,000 operations before measurement.
- * AB/BA pairs measure untraced CPU first, then separately sampled allocation (both threads,
- * including collected objects). Each operation receives preparation, clones the callback
- * input, makes a small merged update, and sends the commit through MessagePort. The worker
- * performs the unchanged production CAS. Startup, fixture creation, byte counting,
- * and exact-byte assertions precede measurement. SQL, persistence, admission and publication
- * are excluded: this is owner transport evidence, not Gateway latency or throughput proof.
- * Acceptance: identical reconstructed entry JSON and smaller commit payload; report absolute
- * main/worker CPU and allocation changes without using sampled CPU as a latency gate.
- * Defaults to a warm actor snapshot (hot SQL row, no duplicate cold JSON); --raw-row includes cold JSON.
- * The only protocol difference is the prepare handler's projection to sessionKey + entry;
- * the candidate commit naturally carries that smaller snapshot. The source hash of the
- * operation dispatcher records the matching production implementation.
- * Source capsule: this file, src/state/openclaw-agent-execution-operations.ts (hash only),
- * session-accessor.sqlite-entry-equality.ts and session-mutation-conflict-error.ts under
- * src/config/sessions, normalization-core's error-coercion.ts,
- * and the matching package manifest. For a tiny remote source capsule, transpile this closure
- * to ESM before running; startup is excluded. All source hashes are printed with the result.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -38,7 +14,7 @@ import {
   type SqliteLifecycleTargetSnapshot,
 } from "../../src/config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryPatchCommit } from "../../src/config/sessions/session-entry-patch.types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 type Arm = "base" | "candidate";
 type Phase = "timing" | "allocation";
@@ -95,7 +71,6 @@ function fixture(): SqliteLifecycleTargetSnapshot {
 
 function planned(prepared: SqliteLifecycleTargetSnapshot): SessionEntryPatchCommit {
   const writeBase = prepared[0]!.entry;
-  // The real callback receives a detached entry; this common work belongs to both arms.
   const callbackEntry = structuredClone(writeBase);
   const patch = { label: `${callbackEntry.label}: patched`, updatedAt: writeBase.updatedAt + 1 };
   return {
@@ -109,10 +84,6 @@ function planned(prepared: SqliteLifecycleTargetSnapshot): SessionEntryPatchComm
   };
 }
 
-function allocationSize(node: HeapProfiler.SamplingHeapProfileNode): number {
-  return node.selfSize + node.children.reduce((sum, child) => sum + allocationSize(child), 0);
-}
-
 async function sampler(phase: Phase) {
   if (phase !== "allocation") {
     return async () => undefined;
@@ -122,7 +93,7 @@ async function sampler(phase: Phase) {
   return async () => {
     const { profile } = await session.post("HeapProfiler.stopSampling");
     session.disconnect();
-    return allocationSize(profile.head);
+    return sumSampledHeapBytes(profile.head);
   };
 }
 

@@ -1,4 +1,3 @@
-// Github Copilot tests cover replay policy transport dispatch.
 import { expectDefined } from "@openclaw/normalization-core";
 import type { ProviderReplayPolicyContext } from "openclaw/plugin-sdk/plugin-entry";
 import { describe, expect, it } from "vitest";
@@ -20,7 +19,6 @@ describe("buildGithubCopilotReplayPolicy", () => {
       allowSyntheticToolResults: true,
       dropThinkingBlocks: true,
     });
-    // Omission preserves the host default for retained runtime context.
     expect(policy).not.toHaveProperty("appendOnlyRuntimeContext");
     expect(policy).not.toHaveProperty("sanitizeToolCallIds");
     expect(policy).not.toHaveProperty("toolCallIdMode");

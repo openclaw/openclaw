@@ -1,22 +1,3 @@
-/**
- * Real SessionManager async appends to isolated SQLite, with synthetic payloads.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-append-normalization-measure.ts \
- *   --scratch <external-volume-dir> --output <result.json> --mode timing --operations 1000
- * --owners-dir overlays repo-relative source files at their canonical URLs; freeze
- * changed owners with git show before each arm. Run >=5 A/A and counterbalanced A/B
- * pairs externally. Separate timing, allocation, counts, and owner passes. Owner
- * Profile mode writes <output>.cpuprofile at 100 microsecond sampling. Owner
- * mode wraps normalization with thread CPU/performance clocks (diagnostic overhead).
- * Linux owner mode builds a tiny Node-API clock using cc and the runtime's headers:
- * getrusage-based threadCpuUsage updates too coarsely for individual normalizations.
- * --seed-database clones an offline checkpointed synthetic DB using a required reflink;
- * --workspace reuses an offline synthetic workspace. Neither seed is modified.
- * --batch-size requires the paired IPC controller; it alternates warmup and measured
- * batches without overlapping appends. Active wall excludes explicit controller waits.
- * Acceptance: identical persisted-message hash, reduced normalization visits and
- * allocation/CPU, no established material append regression. This is the append
- * owner path, not a whole Gateway or a production-size database/I/O benchmark.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, hash } from "node:crypto";
@@ -271,7 +252,6 @@ try {
     assert(typeof clock === "function", "Thread CPU clock must be callable");
     Object.defineProperty(globalThis, cpuClockKey, { value: clock, configurable: true });
   }
-  // Keep the large synthetic seed within policy; this measures append, not eviction.
   const config: OpenClawConfig = {
     session: {
       maintenance: {
@@ -360,7 +340,6 @@ try {
   const started = performance.now();
   for (let index = 0; index < operations; index++) {
     const start = performance.now();
-    // Include snapshot creation: transferring ownership must not hide producer work.
     const message = messages?.[index] ?? fixture(index + warmup);
     await manager.appendMessageAsync(message);
     latencies.push(performance.now() - start);
@@ -374,7 +353,6 @@ try {
   const hostAfter = loadavg();
   const measuredCounters = { ...counters };
   if (batchSize) {
-    // Keep readback and cleanup out of the peer's final measured batch.
     await batchBarrier("measure", operations);
   }
   const profile =

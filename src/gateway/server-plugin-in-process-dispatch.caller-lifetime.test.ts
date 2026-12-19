@@ -40,14 +40,12 @@ describe("in-process agent caller lifetime", () => {
         continuation = (async () => {
           io.emitAcceptance([true, { runId: "mcp-child", status: "accepted" }, undefined]);
           await release.promise;
-          // The child's own revoked authority still refuses its configured-server requests.
           await expect(
             runWithSessionMcpToolCallAuthority(
               expired(() => false),
               async () => await withSessionMcpCallerAuthority(serverRequest)(),
             ),
           ).rejects.toThrow("Tool call authorization expired");
-          // The child's configured-server runtime binds requests to the ambient call authority.
           return await withSessionMcpCallerAuthority(serverRequest)();
         })();
         void continuation.catch(() => {});
@@ -62,9 +60,7 @@ describe("in-process agent caller lifetime", () => {
             { forceSyntheticClient: true, resolveGatewayContext: () => context },
           ),
         );
-        // The launching turn ends and its loopback grant is revoked.
         launchingCallCurrent = false;
-        // The revoked launching call itself stays refused.
         await expect(
           runWithSessionMcpToolCallAuthority(
             launchingCall,
@@ -99,7 +95,6 @@ describe("in-process agent caller lifetime", () => {
           continuation = (async () => {
             io.emitAcceptance([true, accepted, undefined]);
             await release.promise;
-            // Tool-catalog construction captures this same original assertion.
             composePreparedOnlySessionSource(getGatewayToolCallerIdentity())?.();
             return getGatewayToolCallerIdentity();
           })();

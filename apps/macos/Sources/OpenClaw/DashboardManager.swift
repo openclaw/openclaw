@@ -334,12 +334,18 @@ final class DashboardManager {
                 endpoint: endpoint, mode: mode, target: .primary, token: authToken).configuration
         } catch {
             guard self.endpointGeneration == generation else { return }
+            let issue = MacOpenClawIDConnectionIssue.current(error)
             for controller in currentControllers() {
-                controller.showFailure(
-                    title: "OpenClaw unavailable",
-                    message: error.localizedDescription,
-                    detail: "Reconnect to the Gateway to verify its sign-in address.",
-                    present: false)
+                if let issue {
+                    controller.showFailure(
+                        title: issue.title, message: issue.message, present: false, offersSignIn: issue.offersSignIn)
+                } else {
+                    controller.showFailure(
+                        title: "OpenClaw unavailable",
+                        message: error.localizedDescription,
+                        detail: "Reconnect to the Gateway to verify its sign-in address.",
+                        present: false)
+                }
             }
             return
         }
@@ -657,7 +663,8 @@ final class DashboardManager {
         // swaps the window back to the live dashboard.
         self.observeEndpointChanges()
         if self.showRemovalIfNeeded(in: controller, present: true) { return }
-        controller.showFailure(title: copy.title, message: copy.message, detail: copy.detail)
+        controller.showFailure(
+            title: copy.title, message: copy.message, detail: copy.detail, offersSignIn: copy.offersSignIn)
     }
 
     private func retireWindowPresentation() {
@@ -917,7 +924,15 @@ extension DashboardManager {
                 current.pendingGatewaySwitch = nil
                 _ = current.takePendingNativeActions()
                 guard !(error is CancellationError) else { return }
-                self.presentGatewayError(error, title: String(localized: "Could Not Switch Gateway"), over: window)
+                self.presentGatewayError(
+                    error,
+                    title: String(localized: "Could Not Switch Gateway"),
+                    over: window,
+                    retry: { [weak self, weak window] in
+                        guard let self, let window, let source = self.controller(in: window, for: currentTarget)
+                        else { return }
+                        self.switchTarget(target, in: source, forceReload: forceReload, present: present)
+                    })
             }
         }
     }
@@ -987,7 +1002,10 @@ extension DashboardManager {
                     } catch {
                         guard !Task.isCancelled, !(error is CancellationError), self.windowLifetime == lifetime,
                               intent.currentController(for: target, in: self) != nil else { return }
-                        self.presentGatewayError(error, title: "Could Not Open Gateway Window")
+                        self.presentGatewayError(
+                            error,
+                            title: "Could Not Open Gateway Window",
+                            retry: { [weak self] in self?.openWindow(for: target, reuseExisting: reuseExisting) })
                         return
                     }
                 } else if target == .primary || target == .local ||
@@ -1027,7 +1045,10 @@ extension DashboardManager {
                 if opensMain {
                     self.showFailure(error)
                 } else {
-                    self.presentGatewayError(error, title: String(localized: "Could Not Open Gateway Window"))
+                    self.presentGatewayError(
+                        error,
+                        title: String(localized: "Could Not Open Gateway Window"),
+                        retry: { [weak self] in self?.openWindow(for: target, reuseExisting: reuseExisting) })
                 }
             }
         }

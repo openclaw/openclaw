@@ -30,8 +30,6 @@ export function filterFilesByPatterns(
   matchesGlob: GlobMatcher,
 ): string[] {
   const selected = new Set<string>();
-  // Finish each pattern before advancing so large inventories do not churn
-  // the runtime's bounded compiled-glob cache for every candidate file.
   for (const pattern of include) {
     for (const file of files) {
       if (!selected.has(file) && matchesGlob(file, pattern)) {
@@ -83,8 +81,6 @@ export function narrowIncludePatterns(
     return null;
   }
 
-  // Prefix overlap alone cannot prove containment. Only narrow literal files
-  // and plain directory test patterns; preserve more complex owner globs.
   const narrowed = new Set<string>();
   for (const candidate of candidatePatterns) {
     const isLiteral = !/[?*[\]{}]/u.test(candidate);
@@ -234,8 +230,6 @@ export function intersectIncludePatterns(
         result.push(candidate);
         continue;
       }
-      // Watch directory targets retain their glob so newly added tests appear.
-      // Only generated directory globs have a provable ownership intersection.
       const intersection = intersectDirectoryTestPattern(includePatterns, candidate, matchesGlob);
       if (!intersection) {
         throw new Error(`cannot safely intersect non-literal include path: ${candidate}`);

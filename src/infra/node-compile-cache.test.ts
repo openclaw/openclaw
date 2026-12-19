@@ -68,7 +68,6 @@ it("prewarms the release graph, respecting the disabled cache policy", async () 
   delete env.NODE_DISABLE_COMPILE_CACHE;
   await run(process.execPath, [launcher], { env: { ...env, NODE_DISABLE_COMPILE_CACHE: "1" } });
   await expect(fs.stat(path.join(root, "loaded"))).rejects.toMatchObject({ code: "ENOENT" });
-  // Start without an inherited native cache so the release owner chooses its namespace.
   await run(process.execPath, [launcher], {
     env: { ...env, NODE_COMPILE_CACHE: undefined, TMPDIR: root, TMP: root, TEMP: root },
   });
@@ -121,6 +120,19 @@ it("still scopes an inherited Gateway cache without a real launcher channel", as
     OPENCLAW_PACKAGED_COMPILE_CACHE_RESPAWNED: "gateway",
     NODE_COMPILE_CACHE: path.join(root, "candidate-cache"),
   });
+});
+
+it("drops an inherited Gateway cache if the scoped Windows path is too long during Node recovery", async () => {
+  const { stdout, stderr } = await evalModule(`
+    import { resolveOpenClawCompileCacheDirectory, resolveOpenClawCompileCacheRespawnEnv } from ${JSON.stringify(helperUrl.href)};
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const env = { NODE_COMPILE_CACHE: process.cwd().padEnd(190, "a") };
+    const directory = resolveOpenClawCompileCacheDirectory({ installRoot: process.cwd(), env, foregroundGateway: true });
+    const next = resolveOpenClawCompileCacheRespawnEnv({ directory, env, foregroundGateway: true, replacingRuntime: true });
+    process.stdout.write(JSON.stringify(next ?? env));
+  `);
+  expect(stderr).toContain("Windows cache path exceeds 200 characters");
+  expect(JSON.parse(stdout)).toEqual({ NODE_DISABLE_COMPILE_CACHE: "1" });
 });
 
 async function maintainCompileCache(directory: string) {

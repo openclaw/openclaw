@@ -5,7 +5,6 @@ import {
   evaluateWorkflowExpression,
   readCiWorkflow,
   readWorkflow,
-  runWorkflowShellScript,
 } from "./ci-workflow.test-support.js";
 
 const auxiliary = [
@@ -113,7 +112,7 @@ describe("hourly main CI admission", () => {
 
   it("keeps differential guards on the push range, not hourly main-against-itself", () => {
     const guards = ci.jobs["security-fast"].steps.find(
-      (step: { name?: string }) => step.name === "Check main push ratchets and protocol additions",
+      (step: { name?: string }) => step.name === "Check main push repository and protocol checks",
     );
     const baseSha = "b".repeat(40);
     const context = {
@@ -131,32 +130,11 @@ describe("hourly main CI admission", () => {
         steps: { ...context.steps, guard_ripgrep: { outputs: {}, outcome: "failure" } },
       }),
     ).toBe(false);
-    for (const name of ["BASE_SHA", "PROTOCOL_SINCE_BASE_SHA"]) {
-      expect(evaluate(guards.env[name], context)).toBe(baseSha);
-    }
+    expect(evaluate(guards.env.PROTOCOL_SINCE_BASE_SHA, context)).toBe(baseSha);
     for (const eventName of ["workflow_dispatch", "schedule"] as const) {
       expect(evaluate(guards.if, { ...context, eventName })).toBe(false);
     }
     expect(evaluate(guards.if, { ...context, ciOnPush: "true" })).toBe(false);
-  });
-
-  it("fails hourly UI budget overages without failing PRs for unchanged base debt", () => {
-    const check = ci.jobs["control-ui-performance"].steps.find((step: { run?: string }) =>
-      step.run?.includes("ui:check-performance"),
-    );
-    const baseSha = "a".repeat(40);
-    const command =
-      'pnpm() { echo "$*"; [[ "${OPENCLAW_CONTROL_UI_ENFORCE_BUDGETS:-}" != 1 ]]; }\n' + check.run;
-    for (const [event, calls, status] of [
-      ["schedule", ["ui:build"], 1],
-      ["pull_request", [`ui:check-performance:base ${baseSha}`], 0],
-    ] as const) {
-      const result = runWorkflowShellScript(command, {
-        env: { ...process.env, GITHUB_EVENT_NAME: event, CHECKOUT_BASE_SHA: baseSha },
-      });
-      expect(result.stdout.trim().split("\n"), event).toEqual(calls);
-      expect(result.status, event).toBe(status);
-    }
   });
 
   it("runs shutdown and suppression regressions on every main push", () => {

@@ -53,7 +53,6 @@ export function McpAppCatalog(props: {
       !catalog.snapshot().onboarding.length &&
       !catalog.snapshot().servers.some((server) => server.settings)
     );
-  // Once opened, retain interaction state through temporarily empty discovery.
   const revealed = createMemo((previous = false) => previous || visible());
   return (
     <openclaw-mcp-app-catalog

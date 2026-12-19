@@ -14,7 +14,6 @@ const stylesDir = path.dirname(fileURLToPath(import.meta.url));
 const readStyle = (name: string) => fs.readFileSync(path.join(stylesDir, name), "utf8");
 const themeBlocks = readThemeBlocks(stylesDir);
 
-// Undefined aliases silently drop declarations or invalidate color-mix.
 const undefinedTokenMappings = {
   "bg-subtle": "bg-muted",
   "border-subtle": "border",
@@ -65,8 +64,6 @@ describe("Control UI base theme tokens", () => {
   });
 });
 
-// Absolutely palette edits left both mirrors stale: pre-paint and preview chips
-// need each palette's own --bg, independent of the active theme.
 describe("Control UI theme --bg mirrors", () => {
   const themes = resolveThemes(themeBlocks);
   const canonical = new Map(

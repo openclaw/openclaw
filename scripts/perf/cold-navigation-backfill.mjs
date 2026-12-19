@@ -1,14 +1,3 @@
-/**
- * Synthetic cold-navigation Doctor benchmark (never use operator state).
- * Reuse the supplied buf634 synthetic cold fixture (fixture.json format "buf634-v1").
- * node --import ./scripts/tsx.mjs scripts/perf/cold-navigation-backfill.mjs \
- *   --state-dir .local/cold-fixture --output .local/cold-result.json --reset
- * --revision <commit> pins changed source modules from git without another checkout.
- * --profile cpu|allocation runs a separate diagnostic pass; default is untraced.
- * --mode digest|pages verifies exact navigation rows or head/middle/tail cold pages.
- * Compare base/candidate on identical copied fixtures; reset deletes only synthetic
- * cold navigation, retaining archives. Per-archive transactions and backups remain real.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";

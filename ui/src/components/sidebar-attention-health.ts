@@ -49,7 +49,6 @@ function buildOpenClawIdKeyAttention(
   };
 }
 
-// The members and nodes waiting for the owner to decide.
 function listJoinRequests(link: OpenClawIdPeopleLink) {
   return [
     ...(link.invites ?? []).map((invite) => ({
@@ -147,16 +146,12 @@ function recoveryUseAttention(
   };
 }
 
-// How often a request's time left is shown again: hourly while days remain, then each minute,
-// then every few seconds in its last hour.
 function timeLeftRefreshMs(remainingMs: number): number {
   return remainingMs > 86_400_000 ? 3_600_000 : remainingMs > 3_600_000 ? 60_000 : 5_000;
 }
 
-/** One read's Inbox rows; join requests count down and drop out as they expire. */
 type OpenClawIdAttention = {
   items(nowMs: number): SidebarAttentionItem[];
-  /** When a pending join request's time left or presence next changes. */
   nextChangeAt(nowMs: number): number | undefined;
 };
 
@@ -168,7 +163,6 @@ async function readOpenClawIdAttention(
   if (!current()) {
     return null;
   }
-  // openclawId.people answers only owners: this claw's computer or an owner device.
   const link =
     status.status.state !== "keys_refused" &&
     status.status.state !== "off" &&
@@ -246,7 +240,6 @@ export type SidebarHealthAttention = OpenClawIdAttention & {
   openClawId: OpenClawIdAttention | null;
 };
 
-/** Publish ready account notices before the independent OpenClaw ID read settles. */
 export function readSidebarHealthAttention(
   client: GatewayBrowserClient,
   current: () => boolean,
@@ -277,8 +270,6 @@ export function readSidebarHealthAttention(
           publish(attention);
         }
       })
-      .catch(() => {
-        // A failed read cannot clear the previously known account notices.
-      });
+      .catch(() => {});
   }
 }

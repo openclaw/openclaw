@@ -43,7 +43,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-async function invoke(method: string, params: Record<string, unknown> = {}) {
+async function invoke(method: string, params: Record<string, unknown>) {
   const respond = vi.fn();
   await toolUsageHandlers[method]!({
     params,

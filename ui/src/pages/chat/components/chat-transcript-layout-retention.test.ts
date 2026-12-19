@@ -47,7 +47,6 @@ describe("transcript layout lifetime", () => {
     expect(hasLiveTarget(control)).toBe(false);
     expect(hasLiveTarget(obsolete)).toBe(false);
     expect(scheduled.frames.size + scheduled.idleCallbacks.size).toBe(0);
-    // The retained layout still owns useful geometry across reconnection.
     expect(layout.rowMinimum(0)).toBe(300);
   });
 

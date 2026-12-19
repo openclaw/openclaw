@@ -111,9 +111,6 @@
   color: var(--warn);
 }
 
-/* Command approvals keep the command and its decisions together; plugin cards
-   retain their severity-led presentation. */
-
 .exec-approval-card--command {
   gap: 10px;
   padding: 14px 16px;
@@ -192,6 +189,24 @@
     align-items: center;
     gap: 8px 12px;
     min-width: 0;
+  }
+
+  .exec-approval-note {
+    flex: 1 1 18rem;
+    min-width: 0;
+    align-items: center;
+
+    input {
+      grid-area: 1 / 1;
+      min-width: 0;
+      padding-inline-end: 36px;
+    }
+
+    .oc-icon-button {
+      grid-area: 1 / 1;
+      justify-self: end;
+      margin-inline-end: 3px;
+    }
   }
 
   .exec-approval-actions {
@@ -347,7 +362,6 @@
 }
 
 .exec-approval-details.oc-popover {
-  /* A viewport budget lets native positioning flip instead of shrinking above the trigger. */
   max-height: min(420px, calc(100dvh - 16px));
   max-width: calc(100dvw - 32px);
   --oc-popover-padding: 12px;
@@ -420,8 +434,6 @@
   inset: 0;
   margin: auto;
 }
-
-/* Opted in by the mobile composer. Width alone must not restyle desktop cards. */
 
 .exec-approval-card.exec-approval-card--mobile {
   min-height: 36px;

@@ -248,7 +248,6 @@ export class ComposedGatewayHarness {
     readonly store: envStore.WorkerEnvironmentStore,
     private readonly artifact: WorkerInstallationArtifact,
   ) {
-    // Leave room for Vitest temp nesting within Darwin's Unix socket pathname limit.
     this.socketPath = path.join(root, "s");
     this.cfg = {
       agents: { entries: { main: {} } },
@@ -306,7 +305,6 @@ export class ComposedGatewayHarness {
         WORKER_PUBLIC_INGRESS_PATH;
       return;
     }
-    // ws forwards bind errors first; wait there so failed binds reject setup.
     const listening = once(this.webSocketServer, "listening");
     this.httpServer.listen(this.socketPath);
     await listening;
@@ -554,8 +552,6 @@ export class ComposedGatewayHarness {
         server.close(() => resolve());
       });
     }
-    // Session writes can retain maintenance workers after their request settles.
-    // Join this fixture's database owners before removing their files.
     await cleanupSessionStateForTest({
       stateDir: path.join(this.root, "state"),
       rootPath: this.root,
@@ -720,7 +716,6 @@ export class ComposedGatewayHarness {
         : undefined;
     const method =
       typeof response?.id === "string" ? this.requestMethods.get(response.id) : undefined;
-    // Hold only the selected acknowledgements. Transcript and terminal replies must still pass.
     if (method && this.withholdReply?.(method)) {
       return { kind: "sent" } as const;
     }

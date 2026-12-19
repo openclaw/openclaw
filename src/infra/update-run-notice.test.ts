@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
-  createPluginMaintenanceRetry,
   isUpdateRunTerminalNoticeText,
   renderUpdateRunNotice,
-  renderUpdateRunSummary,
-} from "./update-run-notice.js";
+} from "./update-run-conversation-notice.js";
+import { createPluginMaintenanceRetry, renderUpdateRunSummary } from "./update-run-notice.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 
 describe("update conversation notices", () => {
@@ -32,7 +31,6 @@ describe("update conversation notices", () => {
   it.each(cases)("explains %s (%s) with its outcome", (status, reason, headline) => {
     const record = { status, phase: "finished" as const, reason };
     const text = renderUpdateRunSummary(record);
-    expect(renderUpdateRunNotice(record, "finished")).toBe(status === "running" ? null : text);
     expect(isUpdateRunTerminalNoticeText(text)).toBe(status !== "running");
     expect(
       isUpdateRunTerminalNoticeText(text.replace("in the OpenClaw app", "in the Control UI")),
@@ -61,11 +59,146 @@ describe("update conversation notices", () => {
       };
       const text = renderUpdateRunSummary(record);
       expect(text).toBe(`${expectedHeadline}\nFailed step: plugins.\nNext: ${action}`);
-      expect(renderUpdateRunNotice(record, "finished")).toBe(text);
+      const core =
+        status === "succeeded"
+          ? "OpenClaw updated to 2026.9.2"
+          : expectedHeadline.slice(expectedHeadline.indexOf(" ") + 1, -1);
+      expect(renderUpdateRunNotice(record, "finished")).toBe(
+        `${core}, but plugin maintenance didn’t finish. Ask the Gateway operator to check its update status.`,
+      );
       expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
       expect(record.status).toBe(status);
     },
   );
+
+  it.each([
+    [
+      "rolled-back",
+      "restart-unhealthy",
+      "The update failed. OpenClaw returned to the previous version.",
+    ],
+    ["skipped", "already-current", "OpenClaw is already up to date."],
+    [
+      "skipped",
+      "gateway-readiness-unverified",
+      "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.",
+    ],
+  ] as const)("keeps %s (%s) distinct in a short notice", (status, reason, text) => {
+    const notice = renderUpdateRunNotice({ status, reason, phase: "finished" }, "finished");
+    expect(notice).toBe(
+      reason === "already-current"
+        ? text
+        : text + " Ask the Gateway operator to check its update status.",
+    );
+    expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+  });
+
+  it("points to Updates when an earlier update is still blocking this request", () => {
+    const run = {
+      status: "skipped" as const,
+      phase: "finished" as const,
+      reason: "managed-service-handoff-already-running",
+    };
+    const text =
+      "An earlier update is still blocking this request.\n\n[Check Settings → Updates in the Control UI](/home/ops/settings/updates)";
+    expect(
+      renderUpdateRunNotice(run, "finished", { detailsUrl: "/home/ops/settings/updates" }),
+    ).toBe(text);
+    expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
+    const legacy = text.replace("Check Settings → Updates in the Control UI", "Open Updates");
+    expect(isUpdateRunTerminalNoticeText(legacy)).toBe(true);
+    expect(
+      isUpdateRunTerminalNoticeText(
+        legacy.replace("/home/ops", "https://gateway.example.test/home/ops"),
+      ),
+    ).toBe(true);
+    expect(
+      isUpdateRunTerminalNoticeText(
+        text.replace("An earlier update is still blocking this request.", "OpenClaw is updating."),
+      ),
+    ).toBe(false);
+    expect(isUpdateRunTerminalNoticeText("A previous update still holds this installation.")).toBe(
+      true,
+    );
+  });
+
+  it("recognizes a queued words-only outcome but never a queued progress message", () => {
+    const directions = " Check Settings → Updates in the OpenClaw app.";
+    expect(
+      isUpdateRunTerminalNoticeText("The update didn’t start automatically." + directions),
+    ).toBe(true);
+    expect(isUpdateRunTerminalNoticeText("OpenClaw is updating." + directions)).toBe(false);
+  });
+
+  it("offers a link for unresolved readiness, but adds nothing on a clean outcome", () => {
+    const options = { detailsUrl: "/settings/updates", settingsAvailable: true };
+    const skipped = { status: "skipped" as const, phase: "finished" as const };
+    expect(
+      renderUpdateRunNotice(
+        { ...skipped, reason: "gateway-readiness-unverified" },
+        "finished",
+        options,
+      ),
+    ).toBe(
+      "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.\n\n[Check Settings → Updates in the Control UI](/settings/updates)",
+    );
+    expect(
+      renderUpdateRunNotice({ ...skipped, reason: "already-current" }, "finished", options),
+    ).toBe("OpenClaw is already up to date.");
+    expect(
+      renderUpdateRunNotice({ ...skipped, status: "succeeded", reason: null }, "finished", options),
+    ).toBe("OpenClaw updated.");
+  });
+
+  it.each([
+    [
+      "failed",
+      "restart-unhealthy",
+      "restarting",
+      "The update failed while restarting the Gateway.",
+    ],
+    [
+      "rolled-back",
+      "restart-unhealthy",
+      "restarting",
+      "The update failed. OpenClaw returned to the previous version.",
+    ],
+    ["failed", "repair-failed", "repairing", "OpenClaw couldn’t finish the repair."],
+    ["succeeded", null, "plugins", "OpenClaw updated, but plugin maintenance didn’t finish."],
+    ["succeeded", null, "cleanup", "OpenClaw updated, but some update work didn’t finish."],
+    [
+      "skipped",
+      "managed-service-handoff-already-running",
+      null,
+      "An earlier update is still blocking this request.",
+    ],
+    [
+      "skipped",
+      "gateway-readiness-unverified",
+      null,
+      "OpenClaw is installed, but Gateway readiness hasn’t been confirmed.",
+    ],
+  ] as const)("offers one recovery path for %s (%s, %s)", (status, reason, step, outcome) => {
+    const run = {
+      status,
+      reason,
+      phase: "finished" as const,
+      steps: step ? [{ step, status: "failed" as const }] : [],
+    };
+    const destinations = [
+      [
+        { settingsAvailable: true, detailsUrl: "/operator/settings/updates" },
+        "\n\n[Check Settings → Updates in the Control UI](/operator/settings/updates)",
+      ],
+      [{ settingsAvailable: true }, " Check Settings → Updates in the OpenClaw app."],
+      [{ settingsAvailable: false }, " Ask the Gateway operator to check its update status."],
+    ] as const;
+    for (const [options, suffix] of destinations) {
+      const text = renderUpdateRunNotice(run, "finished", options);
+      expect(text).toBe(outcome + suffix);
+      expect(isUpdateRunTerminalNoticeText(outcome + suffix)).toBe(true);
+    }
+  });
 
   it("does not promote plugin diagnostics to retry guidance", () => {
     const text = renderUpdateRunSummary({
@@ -136,7 +269,9 @@ describe("update conversation notices", () => {
     };
     const text = renderUpdateRunSummary(run);
     expect(text).toContain("(build-failed). Disk is full Free space");
-    expect(renderUpdateRunNotice(run, "finished")).toBe(text);
+    expect(renderUpdateRunNotice(run, "finished", { settingsAvailable: true })).toBe(
+      "OpenClaw couldn’t finish the update. Check Settings → Updates in the OpenClaw app.",
+    );
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });
 
@@ -273,6 +408,14 @@ describe("update conversation notices", () => {
     const text = renderUpdateRunSummary(run);
     expect(text).toContain("abandoned update reconciled");
     expect(text).not.toContain("openclaw update repair");
+    expect(
+      renderUpdateRunNotice({ ...run, phase: "finished" }, "finished", {
+        detailsUrl: "/settings/updates",
+      }),
+    ).toBe(
+      "OpenClaw marked an earlier interrupted update as handled.\n\n[Check Settings → Updates in the Control UI](/settings/updates)",
+    );
+    expect(isUpdateRunTerminalNoticeText("OpenClaw reconciled an abandoned update.")).toBe(true);
     expect(run.status).toBe("failed");
     expect(isUpdateRunTerminalNoticeText(text)).toBe(true);
   });

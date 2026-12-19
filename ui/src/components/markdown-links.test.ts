@@ -25,7 +25,7 @@ const renderBoth = (input: string) => [render(input), renderStreaming(input)];
 
 function onChatPage(assert: () => void) {
   const previous = location.href;
-  history.replaceState(null, "", "/chat/main/d0effac9");
+  history.replaceState(null, "", "/chat/main/3c4d5e6f");
   try {
     assert();
   } finally {
@@ -155,7 +155,7 @@ describe("toSanitizedMarkdownHtml links", () => {
   });
 
   describe("session links", () => {
-    const sessionKey = "agent:roboclaw:dashboard:2139bddb-3211-4641-b993-10f619f124e6";
+    const sessionKey = "agent:roboclaw:dashboard:2b3c4d5e-2222-4333-8444-555566667777";
 
     it("linkifies keys in streamed inline code", () => {
       const input = `Open \`${sessionKey}\``;
@@ -177,12 +177,12 @@ describe("toSanitizedMarkdownHtml links", () => {
     });
 
     it.each([
-      ["absolute href", `[Open session](${location.origin}/chat/roboclaw/d0effac9)`],
-      ["literal with a file extension", "[Open session](/chat/roboclaw/d0effac9.md)"],
+      ["absolute href", `[Open session](${location.origin}/chat/roboclaw/3c4d5e6f)`],
+      ["literal with a file extension", "[Open session](/chat/roboclaw/3c4d5e6f.md)"],
     ])("decorates host-local session URLs in %s", (_kind, input) => {
       const fragment = render(input, { sessionLinks: true, fileLinks: true });
       const link = fragment.querySelector<HTMLAnchorElement>("a.markdown-session-link");
-      expect(link?.getAttribute("href")).toContain("/chat/roboclaw/d0effac9");
+      expect(link?.getAttribute("href")).toContain("/chat/roboclaw/3c4d5e6f");
       expect(link?.hasAttribute("target")).toBe(false);
       expect(link?.hasAttribute("data-file-path")).toBe(false);
       expect(link?.hasAttribute("data-session-key")).toBe(false);
@@ -542,8 +542,8 @@ describe("session navigation", () => {
   it.each(["", "?view=full#latest"])(
     "refreshes a cleaned session title with suffix %j",
     async (suffix) => {
-      const sessionKey = "agent:main:dashboard:d0effac9-3211-4641-b993-10f619f124e6";
-      const pathname = "/chat/main/d0effac9";
+      const sessionKey = "agent:main:dashboard:3c4d5e6f-3333-4444-8555-666677778888";
+      const pathname = "/chat/main/3c4d5e6f";
       const href = `${location.origin}${pathname}${suffix}`;
       const host = render(`${href}重新解读`, { sessionLinks: true });
       const anchor = host.querySelector<HTMLAnchorElement>("a")!;
@@ -593,11 +593,11 @@ describe("session navigation", () => {
   it("navigates through the canonical chat session route", () => {
     const navigate = vi.fn();
     navigateMarkdownSession(makeContext(undefined, navigate), {
-      sessionKey: "agent:roboclaw:dashboard:2139bddb-3211-4641-b993-10f619f124e6",
+      sessionKey: "agent:roboclaw:dashboard:2b3c4d5e-2222-4333-8444-555566667777",
       agentId: "roboclaw",
     });
     expect(navigate).toHaveBeenCalledWith("chat", {
-      pathname: "/chat/roboclaw/dashboard/2139bddb-3211-4641-b993-10f619f124e6",
+      pathname: "/chat/roboclaw/dashboard/2b3c4d5e-2222-4333-8444-555566667777",
       search: "?__openclawSessionFacePreference=1",
     });
   });
@@ -629,7 +629,7 @@ describe("session navigation", () => {
     [" ", "a"],
     ["Enter", "code"],
   ])("routes public-origin %s on %s before hovercard init", (action, tag) => {
-    const runtimeConfig = { gateway: { publicOrigin: "https://CHAT.example:443/" } };
+    const runtimeConfig = { gateway: { publicOrigin: "https://CHAT.example.test:443/" } };
     const context = {
       ...makeContext(),
       basePath: "/control",
@@ -638,7 +638,7 @@ describe("session navigation", () => {
     const provider = document.createElement("openclaw-session-progress-hovercard-provider");
     Object.assign(provider, { context });
     const anchor = document.createElement(tag);
-    const href = "https://chat.example/control/chat/roboclaw/d0effac9?view=full#latest";
+    const href = "https://chat.example.test/control/chat/roboclaw/3c4d5e6f?view=full#latest";
     anchor.setAttribute(tag === "a" ? "href" : "data-session-href", href);
     provider.append(anchor);
     const resolve = vi.fn((event: Event) => {
@@ -657,7 +657,7 @@ describe("session navigation", () => {
     anchor.dispatchEvent(event);
     expect(resolve).toHaveReturnedWith({
       namespace: "chat",
-      pathname: "/control/chat/roboclaw/d0effac9",
+      pathname: "/control/chat/roboclaw/3c4d5e6f",
       search: "?view=full",
       hash: "#latest",
     });

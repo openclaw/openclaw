@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { providerService } from "./provider-lifecycle.test-support.js";
@@ -15,8 +16,7 @@ it("returns reclaim after local cleanup and acceptance, retaining physical destr
 }) => {
   const environmentId = "reclaim-accepted";
   const { ownerEpoch } = await support.seedAttachedIdentity(environmentId, "session-reclaim");
-  const cleanupStarted = createDeferred();
-  const cleanupFinished = createDeferred();
+  const cleanupGate = createEnteredGate();
   const releaseFinished = createDeferred();
   const fake = fakeRunner(() => success());
   const tunnelManager = createWorkerTunnelManager({ runner: fake.runner });
@@ -34,17 +34,14 @@ it("returns reclaim after local cleanup and acceptance, retaining physical destr
     { destroy, supportsCleanupAcceptance: true },
     {
       tunnelManager,
-      closeEnvironmentComputers: async () => {
-        cleanupStarted.resolve();
-        await cleanupFinished.promise;
-      },
+      closeEnvironmentComputers: cleanupGate.wait,
     },
   );
   const reclaim = service.reclaim(environmentId);
   try {
-    await withinTest(cleanupStarted.promise, signal);
+    await withinTest(cleanupGate.entered, signal);
     expect(destroy).not.toHaveBeenCalled();
-    cleanupFinished.resolve();
+    cleanupGate.release();
     await expect(withinTest(reclaim, signal)).resolves.toMatchObject({ state: "destroying" });
     expect(testState.store.getCredential(environmentId)).toBeUndefined();
     expect(testState.store.get(environmentId)).toMatchObject({
@@ -61,7 +58,7 @@ it("returns reclaim after local cleanup and acceptance, retaining physical destr
     await expect(confirmation).resolves.toMatchObject({ state: "destroyed" });
     expect(destroy).toHaveBeenCalledOnce();
   } finally {
-    cleanupFinished.resolve();
+    cleanupGate.release();
     releaseFinished.resolve();
     await reclaim;
     await tunnelManager.stopAll();
@@ -118,24 +115,20 @@ it("keeps reclaim blocking when a provider does not acknowledge cleanup acceptan
 }) => {
   const environmentId = "reclaim-blocking-provider";
   await support.seedReady(environmentId);
-  const releaseStarted = createDeferred();
-  const releaseFinished = createDeferred();
+  const releaseGate = createEnteredGate();
   const service = providerService({
-    destroy: async () => {
-      releaseStarted.resolve();
-      await releaseFinished.promise;
-    },
+    destroy: releaseGate.wait,
   });
   const reclaimed = vi.fn();
   const reclaim = service.reclaim(environmentId).finally(reclaimed);
   try {
-    await withinTest(releaseStarted.promise, signal);
+    await withinTest(releaseGate.entered, signal);
     expect(reclaimed).not.toHaveBeenCalled();
     expect(testState.store.get(environmentId)?.state).toBe("destroying");
-    releaseFinished.resolve();
+    releaseGate.release();
     await expect(reclaim).resolves.toMatchObject({ state: "destroyed" });
   } finally {
-    releaseFinished.resolve();
+    releaseGate.release();
     await reclaim;
   }
 });

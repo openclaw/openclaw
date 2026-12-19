@@ -66,7 +66,6 @@ suite.define(() => {
       await editor.fill("Keep this draft.");
       const model = composer.locator("[data-chat-model-select]");
       const effort = composer.locator("[data-chat-thinking-select]");
-      // Assert the independent entry point first: current main has no mobile Effort control.
       await polledVisible(effort).toBe(true);
       const narrow = viewport.width === 390;
       const effortIndicator = narrow
@@ -271,7 +270,6 @@ suite.define(() => {
         const visibleTrigger = composer.locator(trigger);
         await polledVisible(visibleTrigger).toBe(true);
         await visibleTrigger.click();
-        // The popup scales while opening; measure its settled viewport bounds.
         await waitForControlUiProofSurface(popup, [page.locator(menu)]);
         const [composerBox, footerBox, menuBox, triggerBox] = await Promise.all([
           layoutBox(composer),
@@ -285,7 +283,6 @@ suite.define(() => {
           expect(menuBox.x).toBeGreaterThanOrEqual(0);
           expect(right(menuBox)).toBeLessThanOrEqual(394);
         } else {
-          // The effort menu remains anchored above the composer.
           expect(menuBox.x).toBeCloseTo(16, 0);
           expect(right(menuBox)).toBeCloseTo(393 - 16, 0);
           expect(menuBox.width).toBeCloseTo(393 - 2 * 16, 0);
@@ -311,7 +308,6 @@ suite.define(() => {
       const modelMenu = composer.locator(".chat-controls__model-menu");
       const search = modelMenu.locator("[data-chat-model-search]");
       const result = modelMenu.locator('[data-chat-model-option="openai/gpt-5.5"]').first();
-      // A mobile keyboard reduces and may pan the visual viewport without resizing layout.
       for (const offsetTop of [0, 48, 520]) {
         await page.evaluate((offset) => {
           for (const [key, value] of Object.entries({ height: 380, offsetTop: offset })) {
@@ -352,8 +348,6 @@ suite.define(() => {
         microphonePicker.evaluate((node) => node.getBoundingClientRect().width);
       await expect.poll(pickerWidth).toBe(0);
       await page.emulateMedia({ reducedMotion: "no-preference" });
-      // Probe the actual hover transition inside its delay, independent of
-      // browser round trips that can outlast the dwell time on a loaded host.
       const hoverDelay = await microphonePickerShell.evaluateHandle((node) => ({
         proof: new Promise<{ delay: number; width: number }>((resolve, reject) => {
           const onTransition = (event: Event) => {
@@ -415,7 +409,6 @@ suite.define(() => {
       await expect.poll(shellWidth).toBe(0);
 
       await voice.hover();
-      // Assert the settled hover reveal, including its delayed CSS transitions.
       await microphonePickerShell.evaluate((node) => {
         for (const animation of node.getAnimations({ subtree: true })) {
           animation.finish();

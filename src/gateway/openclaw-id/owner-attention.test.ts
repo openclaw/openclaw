@@ -9,7 +9,6 @@ import { createOwnerAttentionAlerts } from "./owner-attention.js";
 
 const NODE_PEER: IrohEndpointKey = `iroh:${"9".repeat(64)}`;
 
-// One member with a browser request, one pending member invite and one pending node invite.
 function claw(): StoredClaw {
   const full = fullClaw("x");
   const [memberId] = Object.keys(full.authority!.members);
@@ -105,7 +104,6 @@ describe("OpenClaw ID owner attention", () => {
       attention.observe();
       return onAttention.mock.calls.map(([item]) => [item.kind, item.name ?? item.browser]);
     };
-    // Browser requests lapse at their expiry, join requests after the pending window.
     expect(raisedAt(NOW + 1800)).toEqual([
       ["member-join", "Bob"],
       ["node-join", "Studio Mac"],
@@ -116,7 +114,6 @@ describe("OpenClaw ID owner attention", () => {
 
   it("raises each new row once and never the rows present at load, across a restart", () => {
     const { state, onAttention, attention } = alertsOver(claw());
-    // Nothing is raised before the record loads.
     attention.observe();
     attention.baseline();
     attention.observe();
@@ -126,7 +123,6 @@ describe("OpenClaw ID owner attention", () => {
     state.record = used;
     attention.observe();
     attention.observe();
-    // An unloaded record (an uncertain write) forgets nothing.
     state.record = undefined;
     attention.observe();
     state.record = used;
@@ -139,7 +135,6 @@ describe("OpenClaw ID owner attention", () => {
       }),
     ]);
 
-    // A restarted Gateway loads every row the earlier run already raised.
     const restarted = alertsOver(used);
     restarted.attention.baseline();
     restarted.attention.observe();
@@ -167,7 +162,6 @@ describe("OpenClaw ID owner attention", () => {
       "key_mismatch",
       "binding_superseded",
     ]);
-    // Keys stay current until OpenClaw ID is off.
     const [, isCurrent] = onAttention.mock.calls[0]!;
     expect(isCurrent()).toBe(true);
   });
@@ -179,7 +173,6 @@ describe("OpenClaw ID owner attention", () => {
     attention.observe();
     await vi.waitFor(() => expect(onAttention).toHaveBeenCalledTimes(3));
     const browser = onAttention.mock.calls.find(([item]) => item.kind === "browser-request")!;
-    // A browser request is named from the member's current profile.
     expect(browser[0]).toMatchObject({ name: "Josh", email: null, browser: "Safari on iOS" });
     expect(browser[1]()).toBe(true);
     vi.setSystemTime((NOW + 1800) * 1000);

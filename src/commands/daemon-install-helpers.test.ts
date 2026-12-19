@@ -380,7 +380,6 @@ describe("buildGatewayInstallPlan", () => {
     vi.clearAllMocks();
   });
 
-  // Isolate state-dir fallback from the developer's real ~/.openclaw/.env.
   let isolatedHome: string;
   beforeEach(() => {
     isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "oc-plan-test-"));
@@ -452,7 +451,6 @@ describe("buildGatewayInstallPlan", () => {
 
   it("adds the active openclaw command bin directory to the managed service PATH", async () => {
     const originalArgv = process.argv;
-    // Outside the temp dir: temp folders are disposable and stay off the service PATH.
     const openclawBinPath = path.resolve("/home/test/.npm-global/bin/openclaw");
     process.argv = ["node", openclawBinPath, "gateway", "install"];
     try {
@@ -592,6 +590,21 @@ describe("buildGatewayInstallPlan", () => {
     expect(plan.environment.GH_TOKEN).toBeUndefined();
     expect(plan.environment.UNRECOGNIZED_API_KEY).toBeUndefined();
     expect(plan.environment.NODE_OPTIONS).toBeUndefined();
+  });
+
+  it("does not persist process-local provider credential sentinels", async () => {
+    const sentinel = "oc-sent-v2.fixture.end";
+    const plan = await buildNodePlan({
+      env: isolatedPlanEnv({ OPENAI_API_KEY: sentinel, ANTHROPIC_API_KEY: "durable-key" }),
+      existingEnvironment: { GOOGLE_API_KEY: sentinel, ANTHROPIC_API_KEY: sentinel },
+      existingEnvironmentValueSources: { GOOGLE_API_KEY: "file", ANTHROPIC_API_KEY: "file" },
+      platform: "linux",
+      config: {},
+    });
+    expect(plan.environment.OPENAI_API_KEY).toBeUndefined();
+    expect(plan.environment.GOOGLE_API_KEY).toBeUndefined();
+    expect(plan.environment.ANTHROPIC_API_KEY).toBe("durable-key");
+    expect(plan.environmentValueSources?.ANTHROPIC_API_KEY).toBe("file");
   });
 
   it("does not let enabled third-party plugins capture ambient provider API keys", async () => {

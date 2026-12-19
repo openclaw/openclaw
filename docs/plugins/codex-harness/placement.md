@@ -8,7 +8,7 @@ title: "Run Codex on another machine"
 sidebarTitle: "Remote placement"
 ---
 
-How Codex sessions place native execution off the Gateway while the app-server, model connection, and transcript stay Gateway-owned. Part of the [Codex harness](/plugins/codex-harness) guide; [Where each section moved](/plugins/codex-harness#where-each-section-moved) lists every section.
+How Codex sessions place native execution off the Gateway while the app-server, model connection, and transcript stay Gateway-owned. Part of the [Codex harness](/plugins/codex-harness) guide.
 
 ## Run Codex on a paired device
 

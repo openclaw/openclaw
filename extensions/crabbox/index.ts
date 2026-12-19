@@ -86,8 +86,6 @@ export default definePluginEntry({
       );
     }
     api.registerWorkerProvider(provider);
-    // Tool-call isolation: the agent loop stays on the Gateway host and only
-    // exec/file tools run on a Crabbox-leased box through the ssh backend.
     const sandboxConfig = resolveCrabboxSandboxConfig(api.pluginConfig);
     if (sandboxConfig && api.registrationMode === "full") {
       const backendDependencies = {
@@ -112,7 +110,6 @@ export default definePluginEntry({
         },
       });
     }
-    // Recovery can start heartbeats before plugin services start, including failed startup.
     api.lifecycle.registerRuntimeLifecycle({
       id: "crabbox-worker-cleanup",
       async cleanup({ reason, sessionKey, runId }) {

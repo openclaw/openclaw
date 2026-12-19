@@ -386,8 +386,6 @@ describe("OpenAI embedding batch output", () => {
     vi.useFakeTimers();
     vi.setSystemTime(0);
     const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
-    // The polling owner logs immediately before arming its sleep. Dispatcher
-    // cleanup also owns 100ms timers, so delay values alone cannot identify polls.
     const pollTimeoutIndexes: number[] = [];
     const pollTimeoutCalls = () =>
       pollTimeoutIndexes.map((index) => setTimeoutSpy.mock.calls[index]);
@@ -433,7 +431,6 @@ describe("OpenAI embedding batch output", () => {
     const settled = Promise.allSettled([result, rejection]);
     try {
       for (const [index, { waitMs, gate }] of polling.entries()) {
-        // Submission and response cleanup may span I/O turns before polling can arm a timer.
         await withinTest(
           awaitGateBeforeSettlement(gate.promise, result, "OpenAI batch settled before polling"),
           signal,
@@ -582,7 +579,7 @@ describe("OpenAI embedding batch output", () => {
 
   it("bounds batch status success body via readProviderJsonResponse", async () => {
     const chunkSize = 1024 * 1024;
-    const chunkCount = 20; // 20 MiB, well over 16 MiB cap
+    const chunkCount = 20;
     const oversizedStatus = trackedResponse(
       chunkCount,
       () => new Uint8Array(chunkSize),
@@ -712,7 +709,6 @@ describe("OpenAI embedding batch output", () => {
       const server = createServer((req, res) => {
         req.resume();
         if (req.url === stalledPath) {
-          // Output stalls mid-body; the other requests never receive response headers.
           if (stalledPath === "/v1/files/output-0/content") {
             res.writeHead(200, { "Content-Type": "application/jsonl" });
             res.write('{"custom_id":');

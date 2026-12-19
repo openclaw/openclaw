@@ -17,7 +17,6 @@ import {
 } from "./sidebar-attention-dismissals.ts";
 import type { SidebarAttentionItem, SidebarInboxEntry } from "./sidebar-attention-entries.ts";
 
-/** The selected channel owns notification eligibility, not stale target metadata. */
 export function isReleaseUpdateAvailable(
   updateAvailable: UpdateAvailable | null | undefined,
   updateSchedule: UpdateScheduleState | null | undefined,
@@ -81,7 +80,6 @@ export function resolveSidebarHistoricalUpdateAttention(
   };
 }
 
-/** Stored dismissals an Inbox entry keeps, including one its update row shows without offering. */
 export function retainedDismissals(entry: SidebarInboxEntry): SidebarAttentionDismissal[] {
   return [entry.dismissal, entry.type === "update" ? entry.retainedDismissal : null].flatMap(
     (dismissal) => (dismissal ? [dismissal] : []),
@@ -128,9 +126,6 @@ export function resolveSidebarUpdateAttention(
     return null;
   }
   const outcomeDismissal = runVisible && run && run.status !== "running" ? runDismissal(run) : null;
-  // A finishing restart leads the row it shares with the run that owes it, so dismissing the
-  // run's outcome cannot also hide the restart. A stored dismissal of that outcome applies
-  // again once the restart is gone.
   const finishing = isFinishingUpdateCampaign(snapshot.updateSchedule);
   const dismissal =
     outcomeDismissal && !finishing

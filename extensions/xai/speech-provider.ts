@@ -92,10 +92,6 @@ export function buildXaiSpeechProvider() {
   } satisfies SpeechProviderPlugin;
 }
 
-// Resolve an xAI bearer for `/v1/tts`:
-// 1. Configured `tts.providers.xai.apiKey` (or talk equivalent)
-// 2. `XAI_API_KEY` env var
-// 3. xAI OAuth auth profile (cfg-scoped)
 async function resolveOptionalXaiAudioApiKey(
   configApiKey: string | undefined,
   cfg?: OpenClawConfig,

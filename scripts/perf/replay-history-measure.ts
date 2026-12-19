@@ -18,7 +18,7 @@ import type { AgentMessage } from "../../src/agents/runtime/index.js";
 import { SessionManager } from "../../src/agents/sessions/index.js";
 import { markInboundContextLabel } from "../../src/auto-reply/reply/inbound-context-marker.js";
 import { isOwnedTranscriptPayload } from "../../src/config/sessions/transcript-json.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -199,13 +199,7 @@ let allocationSamples: number | undefined;
 if (values.allocations) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
   allocationSamples = profile.samples?.length;
-  const pending = [profile.head];
-  allocatedBytes = 0;
-  while (pending.length) {
-    const node = pending.pop()!;
-    allocatedBytes += node.selfSize;
-    pending.push(...node.children);
-  }
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 const finalHeapBytes = retainedHeap();

@@ -66,7 +66,6 @@ export function createSidebarSnapshot(host: {
     cleanup = [
       listen(window, "pagehide", flushCapture),
       listen(document, CHAT_TRANSCRIPT_LOADING_CHANGED_EVENT, () => {
-        // The loading edge precedes the foreground pane's committed update.
         queueMicrotask(() => {
           synchronize();
           notify();
@@ -85,7 +84,6 @@ export function createSidebarSnapshot(host: {
         const deleted = sidebarSnapshotDeletedSessionKey(key, event);
         if (deleted) {
           finishBootFrame();
-          // Cancel accepted stale captures, retaining the rest of the display and cache.
           generation += 1;
           cancelCapture?.();
           cancelCapture = undefined;
@@ -155,7 +153,6 @@ export function createSidebarSnapshot(host: {
         } else {
           finishBootFrame();
         }
-        // Connection receipts retire stale snapshot capture and restore the new scope.
         stopGateway = gateway.subscribe(() => {
           synchronize();
           notify();
@@ -190,7 +187,6 @@ export function createSidebarSnapshot(host: {
         ? {
             gatewayScope: gatewayCredentialScope(gateway.connection.gatewayUrl),
             recoveryScope,
-            // Unresolved hello identity does not retire an admitted boot profile.
             profileId:
               snapshot.selfUser === undefined
                 ? (scope?.profileId ?? null)
@@ -220,10 +216,8 @@ export function createSidebarSnapshot(host: {
         return;
       }
       cancelHandoff();
-      // Release before rendering so a failed refresh cannot leave cached controls painted.
       host.releaseSidebarSnapshot();
     } else if (!captured) {
-      // Readiness can settle without changing rows, so no render need follow this publication.
       capture();
     }
   }
@@ -246,7 +240,6 @@ export function createSidebarSnapshot(host: {
     if (!cleanup.length || cancelCapture) {
       return;
     }
-    // Coalesce live events before building the projection, not just before the IDB write.
     const timer = globalThis.setTimeout(() => {
       if (typeof globalThis.requestIdleCallback === "function") {
         const idle = globalThis.requestIdleCallback(flushCapture, { timeout: 1000 });
@@ -288,7 +281,6 @@ export function createSidebarSnapshot(host: {
     }
     const next = { model, serialized: JSON.stringify(model) };
     if (next.serialized === captured?.serialized) {
-      // Retain a failed/in-flight write's phase when an unchanged capture is skipped.
       return;
     }
     captured = next;
@@ -346,7 +338,6 @@ export function createSidebarSnapshot(host: {
     scope = next;
     clearDisplay();
     if (previous) {
-      // A new hello may reuse this key; its writes must follow the old deletion.
       retirement = Promise.all([retirement, store.delete(sidebarSnapshotScopeKey(previous))]).then(
         () => undefined,
       );

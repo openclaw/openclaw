@@ -55,7 +55,6 @@ async function openChat(
 async function enterSideCommand(scope: Page | Locator, command = "/btw what is this?") {
   const input = mainInput(scope);
   await input.fill(command);
-  // Drafting precedes history admission; commands still wait for Send readiness.
   await scope.locator(".chat-send-btn--send:enabled").waitFor({ state: "visible" });
   await input.press("Enter");
 }
@@ -146,7 +145,6 @@ suite.define(() => {
       ],
     });
     await page.getByRole("option").filter({ hasText: "/btcheck" }).waitFor();
-    // Keep the release on the pressed option after the menu grows upward.
     await option.hover();
     await page.mouse.up();
     await expectFocus(side);
@@ -267,7 +265,6 @@ suite.define(() => {
       const main = mainInput(scope);
       const side = split ? sideInput(scope) : scope.locator(".chat-session-rail__input");
       if (shared) {
-        // Method deferrals are one-shot, so each shared-page case arms its own request.
         await gateway.deferNext("sessions.companion.ask", { sessionKey });
       }
       await enterSideCommand(scope);
@@ -290,7 +287,6 @@ suite.define(() => {
           await main.fill("Keep typing here");
         }
       } else {
-        // Reclaim the main composer after the opening's initial focus handoff.
         await main.focus();
         if (intent === "click") {
           await main.click();

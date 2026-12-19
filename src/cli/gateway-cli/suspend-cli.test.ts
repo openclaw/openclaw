@@ -31,7 +31,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
-const suspend = (options: Partial<Parameters<typeof runGatewaySuspend>[0]> = {}) =>
+const suspend = (options: Partial<Parameters<typeof runGatewaySuspend>[0]>) =>
   runGatewaySuspend({ rpcOpts: {}, ...options }, { callGateway, runtime });
 
 function mockClock(advance = (delayMs: number) => delayMs) {

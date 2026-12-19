@@ -106,7 +106,6 @@ suite.define(() => {
   it("shows a stored agent missing from the roster and clears it with Default", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installGateway(page);
-      // The sidebar lists the selected agent's automations, so open this one by its address.
       await page.goto(`${suite.server.baseUrl}cron?job=${retired.id}`);
       await page.locator('[data-test-id="cron-edit"]').click();
       const trigger = agentPicker(page).locator(".agent-select__trigger");

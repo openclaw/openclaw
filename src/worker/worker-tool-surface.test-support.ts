@@ -98,7 +98,6 @@ export function buildWorkerExecToolCall(
 ) {
   const args = options.background
     ? {
-        // POSIX sleep avoids Node startup; Windows keeps the portable Node fixture.
         command:
           fixture.backgroundCommand ??
           (process.platform === "win32"

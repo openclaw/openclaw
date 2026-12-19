@@ -82,7 +82,7 @@ describe("resolveTranscriptPolicy", () => {
   }
 
   function makeOpenAiCompatibleReasoningModel(
-    overrides: Partial<ProviderRuntimeModel> = {},
+    overrides: Partial<ProviderRuntimeModel>,
   ): ProviderRuntimeModel {
     return makeProviderModelFixture({
       id: "qwen3.6-27b",

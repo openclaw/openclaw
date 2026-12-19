@@ -53,7 +53,6 @@ async function readJsonBody(request: IncomingMessage): Promise<Record<string, un
 }
 
 function sendJson(response: ServerResponse, result: unknown): void {
-  // Same-process model selection can stall past the loopback socket's idle timeout.
   response.writeHead(200, { "content-type": "application/json", connection: "close" });
   response.end(JSON.stringify({ ok: true, result }));
 }
@@ -286,7 +285,6 @@ describe("Telegram model callback loopback", () => {
           { provider: "claude-cli", id: "claude-opus-4-6", name: "Claude Opus (CLI)" },
           { provider: PROVIDER, id: MODEL, name: MODEL, api: "ollama" as const },
         ];
-        // Fix external inventory/auth facts; grouping, callback routing, HTTP and persistence stay real.
         await mockPublishedModelRuntimeForTest({
           config,
           facts: {
@@ -379,7 +377,6 @@ describe("Telegram model callback loopback", () => {
           "sendMessage",
           ...Array.from({ length: 6 }, () => ["answerCallbackQuery", "editMessageText"]).flat(),
         ]);
-        // Compact callbacks cross generic-interactive and model auth; opaque refs skip generic dispatch.
         expect(callbackSteps).toEqual([
           ...Array.from({ length: 5 }, () => [
             "context",
@@ -437,7 +434,6 @@ describe("Telegram model callback loopback", () => {
 
         await tapModel(bot, callbackData, mediaMessage, true);
 
-        // Retire the stale controls only after the replacement has been accepted.
         expect(requests.map(({ method }) => method)).toEqual([
           "answerCallbackQuery",
           "editMessageText",

@@ -525,7 +525,6 @@ it("retains local-workspace authority through browser transaction and commit gra
     cdpPort: 9222,
   };
 
-  // Session authority is worker-prepared; this upsert uses the registry's worker owner.
   await updateBrowserRegistry(entry, owner!.assertCurrent);
   expect(grants).toEqual(["transaction", "commit"]);
   expect((await readBrowserRegistry()).entries).toEqual([entry]);
@@ -549,7 +548,6 @@ it("retains local-workspace authority through browser transaction and commit gra
   expect(() => released!.assertCurrent()).toThrow(/Local sandbox workspace (changed|was released)/);
   using closed = await resolveLocalWorkspaceOwner(ownerParams);
   expect(sql.queries).toEqual([]);
-  // Explicit teardown seals the database and releases its lease on the host.
   await closeOpenClawAgentDatabasesAsync();
   expect(() => closed!.assertCurrent()).toThrow(/Local sandbox workspace (changed|was released)/);
 });

@@ -66,7 +66,6 @@ it.each([
         expectedSessionId: initial.sessionId,
         deferListRefresh: true,
       };
-      // Direct capability callers can overlap; chat pickers serialize their RPCs separately.
       first = sessions.patch(initial.key, firstFields, options);
       const firstOutcome = Promise.allSettled([first]).then((results) => {
         firstSettled = true;

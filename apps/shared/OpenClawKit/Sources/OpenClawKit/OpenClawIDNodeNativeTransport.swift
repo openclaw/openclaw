@@ -3,8 +3,6 @@ import Foundation
 #if OPENCLAW_IROH_NATIVE
 import OpenClawIroh
 
-/// In-process W owner. The caller must await shutdown when retiring its enrolled route.
-/// Discovery, pins and membership remain the enrollment/tunnel owners' responsibility.
 public final class OpenClawIDNodeNativeEndpoint: OpenClawIDNodeEndpoint, Sendable {
     public static let isPackaged = true
     private let native: OpenClawIroh.Endpoint
@@ -47,7 +45,6 @@ public final class OpenClawIDNodeNativeEndpoint: OpenClawIDNodeEndpoint, Sendabl
     }
 
     public func connect(serverKey: String, relayURL: URL, alpn: Data) async throws -> any OpenClawIDNodeConnection {
-        // The protocol owner uses iroh:<hex>; the native API accepts only bare hex.
         _ = try OpenClawIDNodeIdentity.unhex(serverKey, prefix: "iroh:")
         let token = OpenClawIroh.CancelToken()
         return try await withTaskCancellationHandler {
@@ -64,8 +61,6 @@ public final class OpenClawIDNodeNativeEndpoint: OpenClawIDNodeEndpoint, Sendabl
             }
             return OpenClawIDNodeNativeConnection(native: connection)
         } onCancel: {
-            // Also reached when the tunnel owner's deadline cancels its losing dial.
-            // Tokens are single-dial; never cancel the shared endpoint for a probe.
             token.cancel()
         }
     }
@@ -95,8 +90,6 @@ final class OpenClawIDNodeNativeConnection: OpenClawIDNodeConnection, Sendable {
     init(native: OpenClawIroh.Connection) {
         self.native = native
         let closure = self.closure
-        // One lifetime FFI future. Swift cancellation cannot retire this Rust future;
-        // admission timers and close watchers subscribe through cancellable Swift waits.
         self.monitor = Task {
             let info = await native.closed()
             let kind: OpenClawIDNodeClose.Kind = switch info.kind {
@@ -111,7 +104,6 @@ final class OpenClawIDNodeNativeConnection: OpenClawIDNodeConnection, Sendable {
     }
 
     deinit {
-        // The monitor retains the foreign handle until closed() completes.
         try? self.native.close(code: 0, reason: Data())
     }
 
@@ -127,7 +119,6 @@ final class OpenClawIDNodeNativeConnection: OpenClawIDNodeConnection, Sendable {
             }
             return OpenClawIDNodeNativeStream(native: stream, connection: self)
         } onCancel: {
-            // Cancel only this peer-credit wait, preserving concurrent streams.
             token.cancel()
         }
     }
@@ -141,7 +132,6 @@ final class OpenClawIDNodeNativeConnection: OpenClawIDNodeConnection, Sendable {
     }
 }
 
-/// Cancellation removes just the subscriber, not the connection-lifetime observation.
 actor OpenClawIDNodeNativeClosure {
     private var result: OpenClawIDNodeClose?
     private var waiters: [UUID: CheckedContinuation<OpenClawIDNodeClose, any Error>] = [:]
@@ -174,7 +164,6 @@ actor OpenClawIDNodeNativeClosure {
 
 private struct OpenClawIDNodeNativeStream: OpenClawIDNodeStream {
     let native: OpenClawIroh.BiStream
-    /// Keep the connection owner alive even if a caller retains only a stream.
     let connection: OpenClawIDNodeNativeConnection
 
     func read(maxBytes: Int) async throws -> Data? {
@@ -195,7 +184,6 @@ private struct OpenClawIDNodeNativeStream: OpenClawIDNodeStream {
             try await self.native.send.write(data: bytes)
             try Task.checkCancellation()
         } onCancel: {
-            // A canceled partial write is not retryable; reset the whole send half.
             Task { try? await self.native.send.reset(code: 4) }
         }
     }
@@ -218,7 +206,6 @@ private struct OpenClawIDNodeNativeStream: OpenClawIDNodeStream {
     }
 }
 #else
-/// The default app build does not package the experimental native transport.
 public final class OpenClawIDNodeNativeEndpoint: OpenClawIDNodeEndpoint, Sendable {
     public static let isPackaged = false
     private init() {}

@@ -1,7 +1,3 @@
-// Generate state with team-shape-fixture.ts, then clone it at the same path before each arm.
-// node --import ./scripts/tsx.mjs scripts/perf/doctor-transcript-heap-measure.mts \
-//   --state-dir <synthetic-fixture> --entry <built-dist/entry.js> --output <fresh-directory>
-// The caller owns serial A/A and A/B sampling, stopped fixture copies, and cleanup.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";

@@ -2,17 +2,17 @@ import { readSessionMessageIdentity } from "@openclaw/gateway-client/browser";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { readSessionChangedEvent } from "../../lib/sessions/reconcile.ts";
 import {
   areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
+  uiConversationMatches,
   resolveUiGlobalAliasAgentId,
   resolveUiSelectedGlobalAgentId,
 } from "../../lib/sessions/session-key.ts";
 import type { SessionChangedRowResult } from "../../lib/sessions/session-row-reconcile.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
-import { invalidateChatBranches, loadChatBranches } from "./chat-history-branches.ts";
+import { invalidateChatBranches, refreshChatBranches } from "./chat-history-branches.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import {
@@ -49,6 +49,7 @@ const PENDING_INPUT_REASONS = new Set([
   "send",
   "agent.run.started",
   "agent.input.steering",
+  "agent.input.queue-status",
   "agent.input.settled",
 ]);
 type ChatPanePresentation = () => boolean;
@@ -68,7 +69,6 @@ export function reconcileChatRunAfterSessionPublication(
   const runId = state.chatRunId;
   const reconciled = reconcileChatRunAfterSessionStatePublication(state);
   if (runId && reconciled) {
-    // A terminal row settles activity, not the transcript. Recover the saved reply now.
     refreshChatEventHistory(state, presented, true);
   }
   return reconciled;
@@ -109,7 +109,6 @@ function finishSessionMessageRunReconcile(
   if (cleared) {
     clearPendingQueueItemsForRun(state, runId ?? undefined);
   }
-  // A different completed run cannot settle local ownership without a fresh read.
   void loadChatHistory(state, {
     deferBranches: !presentation(),
     supersedeInFlight: needsRunObservation,
@@ -134,19 +133,19 @@ function handleSessionMessageEvent(
   if (!event || !globalSessionEventMatchesChat(state, event)) {
     return false;
   }
-  const matchesChat = visibleSessionMatches(state, event.key, event.agentId ?? undefined);
+  const matchesChat = uiConversationMatches(
+    state,
+    state.sessionKey,
+    event.key,
+    event.agentId ?? undefined,
+  );
   const isUserMessage =
     readSessionMessageIdentity(asNullableRecord(payload)?.message)?.role === "user";
   if (matchesChat) {
     invalidateChatBranches(state);
-    // A pre-commit snapshot can erase even an admitted live reply when its leaf advances.
-    // Fence it before run settlement, while retaining the loader's single queued refresh.
     if (getChatHistoryLoadState(state).phase === "in-flight") {
       refreshChatEventHistory(state, presentation(), "append");
     }
-    // A previous run can persist its final after the next local run starts.
-    // Admit that sequenced row now so the later unsequenced chat.final replay
-    // replaces it in place instead of appending below the newer user turn.
     applySessionMessagePayload(state, payload, event.hasActiveRun ?? undefined, {
       kind: "live",
       activeRunId: state.chatRunId,
@@ -173,7 +172,6 @@ function handleSessionMessageEvent(
     state.pendingSessionMessageReloadSessionKey = event.key;
     if (event.hasActiveRun === true) {
       if (isUserMessage) {
-        // Promotion changes pending custody even while the next turn is active.
         refreshChatEventHistory(state, presentation(), true);
       }
       return true;
@@ -219,11 +217,9 @@ function handleSessionsChangedEvent(
   const matchesChat = Boolean(
     event &&
     globalSessionEventMatchesChat(state, event) &&
-    visibleSessionMatches(state, event.key, event.agentId ?? undefined),
+    uiConversationMatches(state, state.sessionKey, event.key, event.agentId ?? undefined),
   );
   const source = asNullableRecord(payload);
-  // Removed members receive the keyless sharing invalidation, not the private session row.
-  // Only a member or viewer can lose access through sharing; owners and admins keep it.
   const sharingRole = selectedChatSessionRow(state)?.sharingRole;
   if (
     source?.reason === "sharing" &&
@@ -255,18 +251,14 @@ function handleSessionsChangedEvent(
   }
   if (resetsSelectedSession) {
     const scope = readChatSessionProjectionScope(state, { agentId: resolveChatAgentId(state) });
-    // Reset keeps the public session ID; the explicit reducer event is the
-    // only proof that its old live and pending transcript no longer exists.
     reduceChatSessionProjection(state, { type: "sessionReset" }, { scope });
   }
   if (changesBranchTopology) {
     invalidateChatBranches(state);
     state.chatBranches = [];
-    state.chatBranchesSessionKey = null;
-    state.chatBranchesConnectionEpoch = null;
     retireSessionWorkspaceCheckout(state);
     if (presented) {
-      void loadChatBranches(state);
+      void refreshChatBranches(state);
     }
   }
   if (event && matchesChat && event.archived !== null) {
@@ -284,7 +276,6 @@ function handleSessionsChangedEvent(
     reconcileChatRunAfterSessionPublication(state, presentation());
   }
   if (resetsSelectedSession || changesBranchTopology) {
-    // The old snapshot can already be waiting for live-event code with no cursor.
     refreshChatEventHistory(state, presented, true);
   }
   if (resetsSelectedSession) {
@@ -302,8 +293,6 @@ function handleSessionsChangedEvent(
     source.messageSeq === undefined
   ) {
     invalidateChatBranches(state);
-    // Legacy multi-message writes cannot prove individual message cursors.
-    // A snapshot begun before this invalidation cannot recover the committed rows.
     refreshChatEventHistory(state, presented, true);
     return true;
   }
@@ -312,12 +301,8 @@ function handleSessionsChangedEvent(
     typeof source?.reason === "string" &&
     PENDING_INPUT_REASONS.has(source.reason)
   ) {
-    // Custody can change without a transcript append. A read begun before this
-    // event must not hide accepted input until the active run ends.
     refreshChatEventHistory(state, presented, true);
   }
-  // The session capability owns roster invalidation, including unapplied events.
-  // A pane refresh here bypasses its debounce and multiplies reads across split panes.
   if (result.applied && event && runIdBeforeApply && matchesChat) {
     finishSessionMessageRunReconcile(
       state,

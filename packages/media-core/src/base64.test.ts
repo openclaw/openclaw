@@ -38,7 +38,7 @@ it("validates canonical and attachment base64 dialects", () => {
     ["QQ==", "QQ==", true],
     ["QUI=", "QUI=", true],
     ["QUJD", "QUJD", true],
-    ["ZE==", undefined, true], // Attachments permit nonzero pad bits.
+    ["ZE==", undefined, true],
     ["QQ", "QQ==", false],
     ["QQ==\n", "QQ==", false],
     ["Q Q=", undefined, false],
@@ -86,7 +86,6 @@ it("estimates canonical bytes exactly and bounds permissive decoding", () => {
   for (const data of ["", "Zg==", "Zm8=", "Zm9v", "Zg", "Zm8"]) {
     expect(estimateBase64DecodedBytes(data), data).toBe(Buffer.from(data, "base64").length);
   }
-  // Invalid padding must never subtract bytes that the permissive decoder emits.
   for (const data of [
     "AAAA=",
     "AAAA==",

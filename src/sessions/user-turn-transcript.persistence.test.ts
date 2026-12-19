@@ -245,7 +245,6 @@ describe("persistUserTurnTranscript", () => {
         mentions: [{ profileId: "bob", start: 0, end: 4 }],
         humanAddressed: true,
       },
-      // A rewrite drops the selections with the text, never the admitted dispatch decision.
       beforeMessageWrite: ({ message }) => ({
         ...message,
         content: "[redacted]",
@@ -686,6 +685,36 @@ describe("persistUserTurnTranscript", () => {
         content: mode === "replace-text" ? "[redacted]" : "Hello @Ada",
         mentions: mode === "replace-text" || mode === "forge" ? undefined : mentions,
       });
+    },
+  );
+
+  it.each(["keep", "replace-text", "mutate-spans", "forge"] as const)(
+    "keeps agent selections separate from people and bound to original bytes through hook %s",
+    async (mode) => {
+      const agentMentions = [{ agentId: "designer", start: 6, end: 15 }];
+      const stored = await writeAndRead({
+        input: { text: "Hello @designer", ...(mode === "forge" ? {} : { agentMentions }) },
+        beforeMessageWrite: ({ message }) => {
+          if (mode === "mutate-spans") {
+            message["__openclaw"]!.agentMentions![0]!.agentId = "forged";
+          }
+          return {
+            ...message,
+            content: mode === "replace-text" ? "[redacted]" : message.content,
+            __openclaw:
+              mode === "keep"
+                ? message["__openclaw"]
+                : { agentMentions: [{ agentId: "forged", start: 0, end: 6 }] },
+          };
+        },
+      });
+      const metadata = stored?.["__openclaw"] as Record<string, unknown> | undefined;
+      expect({ content: stored?.content, agentMentions: metadata?.agentMentions }).toEqual({
+        content: mode === "replace-text" ? "[redacted]" : "Hello @designer",
+        agentMentions: mode === "replace-text" || mode === "forge" ? undefined : agentMentions,
+      });
+      expect(metadata?.humanMentions).toBeUndefined();
+      expect(metadata?.humanAddressed).toBeUndefined();
     },
   );
 

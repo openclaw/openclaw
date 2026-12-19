@@ -28,7 +28,6 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", storage);
   stubWindowGlobals(storage);
   vi.stubGlobal("WebSocket", HealthRespondingWebSocket);
-  // Exercise the real browser protocol without unrelated device-signing setup.
   vi.stubGlobal("crypto", { randomUUID });
   wsInstances.length = 0;
   onTestFinished(() => {

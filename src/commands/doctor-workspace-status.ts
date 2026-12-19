@@ -153,7 +153,6 @@ function pluginDiagnosticToHealthFinding(
   };
 }
 
-/** Runtime failures belong to this Doctor run, independently of metadata-only inventory. */
 export function collectPluginLoadHealthFindings(
   diagnostics: readonly WorkspacePluginDiagnostic[],
 ): HealthFinding[] {
@@ -209,7 +208,6 @@ export function collectWorkspaceStatusHealthFindings(
       for (const notice of notices) {
         const sdk = notice.code === "deprecated-sdk-api";
         if (sdk) {
-          // SDK usage is recorded per plugin, not per agent workspace.
           if (reportedSdkNotices.has(notice.pluginId)) {
             continue;
           }
@@ -226,7 +224,7 @@ export function collectWorkspaceStatusHealthFindings(
           category: "recommended",
           requirement: "plugin-compatibility",
           fixHint: sdk
-            ? "If you have the latest plugin release, no action is needed. The plugin maintainer needs to migrate these APIs."
+            ? "Check for a plugin update. If the plugin still fails, contact its maintainer."
             : "Update or replace the plugin so it no longer depends on legacy compatibility paths.",
         });
       }

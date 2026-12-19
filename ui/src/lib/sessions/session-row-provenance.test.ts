@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { createSessionRowProvenance } from "./session-row-provenance.ts";
 
@@ -8,6 +8,18 @@ function row(fields: Partial<GatewaySessionRow>): GatewaySessionRow {
 }
 
 describe("session row provenance", () => {
+  it("checks only available values when filling a compact row", () => {
+    const provenance = createSessionRowProvenance();
+    const held = row({ snapshotAt: 10, derivedTitle: "Earlier", lastMessagePreview: "Preview" });
+    const fresh = row({ snapshotAt: 20, rowMode: "compact", derivedTitle: "Current" });
+    using hasOwn = vi.spyOn(Object, "hasOwn");
+    const merged = provenance.mergeRow(held, fresh);
+    const checks = hasOwn.mock.calls.filter(([target]) => target === merged);
+
+    expect(merged).toEqual({ ...fresh, lastMessagePreview: "Preview" });
+    expect(checks).toHaveLength(2);
+  });
+
   it("retains omitted assistant enrichment but respects explicit clearing receipts", () => {
     const provenance = createSessionRowProvenance();
     const initial = row({
@@ -23,6 +35,30 @@ describe("session row provenance", () => {
     provenance.observeReadRow(cleared, 3);
     provenance.observeClears(cleared, ["lastAssistantMessage"]);
     expect(provenance.mergeRow(merged, cleared).lastAssistantMessage).toBeUndefined();
+  });
+
+  it("respects cleared fields when retaining child links from the active list", () => {
+    const provenance = createSessionRowProvenance();
+    const active = row({
+      snapshotAt: 10,
+      childSessions: ["agent:main:active"],
+      derivedTitle: "Preview",
+      lastAssistantMessage: { text: "Earlier reply", timestamp: 9 },
+    });
+    const all = row({
+      snapshotAt: 20,
+      rowMode: "compact",
+      childSessions: ["agent:main:active", "agent:main:archived"],
+    });
+    provenance.observeReadRow(active, 1, undefined, false);
+    provenance.observeReadRow(all, 2, undefined, "all");
+    provenance.observeClears(all, ["lastAssistantMessage"]);
+    const merged = provenance.mergeRow(active, all);
+    for (const result of [merged, provenance.mergeRow(merged, active)]) {
+      expect(result.lastAssistantMessage).toBeUndefined();
+      expect(result.derivedTitle).toBe("Preview");
+      expect(result.childSessions).toEqual(active.childSessions);
+    }
   });
 
   it("retains the sampling time of an unchanged accepted row", () => {
@@ -78,6 +114,7 @@ describe("session row provenance", () => {
       const expectedDetails = structuredClone(details);
       const descriptor = row({
         ...details,
+        channel: "example",
         updatedAt: 100,
         snapshotAt: 100,
         label: "Before",
@@ -89,6 +126,7 @@ describe("session row provenance", () => {
       provenance.observeReadRow(reads[1], 2);
       const merged = provenance.mergeRow(reads[0], reads[1]);
       expect(merged).toMatchObject({ label: "Current", ...expectedDetails });
+      expect(merged.channel).toBe(rowMode === "dashboard" ? "example" : undefined);
 
       const cleared = row({ updatedAt: 300, snapshotAt: 300, label: "Current" });
       provenance.observeReadRow(cleared, 3);

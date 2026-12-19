@@ -1,12 +1,3 @@
-/**
- * Resolve a completed generation's 40 synthetic plugins (80 tools) across 64 sessions.
- * Run the identical script on both revisions, counterbalancing order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-tool-resolution-measure.ts timing 3000
- * Repeat with allocation for a separate sampled-allocation pass. Setup and warmup are excluded.
- * Reports main-thread/process CPU, assembly latency, GC, RSS/heap, host load, and work counts.
- * This is owner-level assembly proof, not a whole-Gateway or session-start latency claim.
- * All state is synthetic and task-local; no running Gateway or provider is contacted.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
@@ -144,7 +135,6 @@ try {
       },
     };
   };
-  // Exercise real callbacks once, then prove a retained tool cannot follow the next turn.
   const first = resolve(-1);
   assert.deepEqual(
     first.tools.map((tool) => tool.name),

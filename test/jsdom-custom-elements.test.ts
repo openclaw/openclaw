@@ -49,7 +49,6 @@ it.each(["direct", "spy", "forwarding-spy"] as const)(
     }
     try {
       customElements.define(tag, class extends HTMLElement {});
-      // Externalized dependencies cannot replay registration after a module reset.
       runInNewContext(
         "registry.define(name, class extends base {})",
         { registry: customElements, name: dependencyTag, base: HTMLElement },
@@ -63,7 +62,6 @@ it.each(["direct", "spy", "forwarding-spy"] as const)(
 
     expect(customElements.get(tag)).toBeUndefined();
     expect(customElements.get(dependencyTag)).toBeDefined();
-    // A repo module re-evaluated by the next file must be able to register again.
     expect(() => customElements.define(tag, class extends HTMLElement {})).not.toThrow();
   },
 );

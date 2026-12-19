@@ -48,7 +48,6 @@ export type CloudChoiceMenuItemsOptions = {
   onSelect: (id: string) => void;
 };
 
-/** Machine shape as a picker sub-line; providers may report neither, one, or both numbers. */
 export function machineShapeText(machine: WorkerMachineOption): string | undefined {
   const cpu = machine.cpu === undefined ? undefined : String(machine.cpu);
   const memory = machine.memoryGb === undefined ? undefined : String(machine.memoryGb);

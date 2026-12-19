@@ -73,6 +73,46 @@ it("passes required flags as data to the tested runtime", () => {
   expect(runScript(script.url, "--openclaw-unsupported-'\";process.exit(42)")).toBe("");
 });
 
+it.skipIf(process.platform === "win32")(
+  "runs and cleans up runtime probes when the configured temporary directory is missing",
+  () => {
+    const root = directories.make("runtime-script-missing-temp-");
+    const missing = path.join(root, "missing");
+    execFileSync(
+      node,
+      [
+        "--input-type=module",
+        "-e",
+        `import assert from "node:assert/strict";
+         import { execFileSync } from "node:child_process";
+         import fs from "node:fs";
+         import { fileURLToPath } from "node:url";
+         import { createRuntimeProcessScriptFile, createRuntimeProcessScriptFileAsync }
+           from ${JSON.stringify(new URL("../../runtime-process-scripts.generated.mjs", import.meta.url).href)};
+         for (const create of [createRuntimeProcessScriptFile, createRuntimeProcessScriptFileAsync]) {
+           const script = await create("nodeRuntimeProbe");
+           const directory = fileURLToPath(new URL(".", script.url));
+           try {
+             assert.equal(fs.statSync(directory).mode & 0o777, 0o700);
+             assert.equal(fs.statSync(script.url).mode & 0o777, 0o600);
+             assert.equal(execFileSync(process.execPath, [fileURLToPath(script.url)], {
+               encoding: "utf8", timeout: 5000,
+             }), process.execPath);
+           } finally {
+             await script.dispose();
+           }
+           assert.equal(fs.existsSync(directory), false);
+           await assert.rejects(async () => create("nodeRuntimeProbe", {
+             parentDirectory: process.env.TMPDIR,
+           }), { code: "ENOENT" });
+         }`,
+      ],
+      { env: { TMPDIR: missing }, timeout: 15_000, stdio: "pipe" },
+    );
+    expect(fs.existsSync(missing)).toBe(false);
+  },
+);
+
 it.each(["20.20.2", "24.16.0"])("checks Node %s in the generated probe", (version) => {
   const script = createRuntimeProcessScriptFile("nodeRuntimeProbe");
   using _ = { [Symbol.dispose]: () => script.dispose() };

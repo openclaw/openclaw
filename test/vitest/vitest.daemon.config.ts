@@ -1,4 +1,3 @@
-// Vitest daemon config wires the daemon test shard.
 import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 

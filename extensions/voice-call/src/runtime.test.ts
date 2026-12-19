@@ -47,6 +47,7 @@ vi.mock("./providers/shared/guarded-json-api.js", async (importOriginal) => ({
   guardedJsonApiRequest: mocks.carrierRequest,
 }));
 
+// mock-isolation: Runtime wiring tests must not open the call store or start real call timers.
 vi.mock("./manager.js", () => ({
   CallManager: class {
     initialize = mocks.managerInitialize;
@@ -492,11 +493,10 @@ describe("createVoiceCallRuntime lifecycle", () => {
     expect(runAgentTurn).toHaveBeenCalledOnce();
     const consultParams = consultParamsFrom(runAgentTurn);
     expect(agentRuntime.runEmbeddedAgent).not.toHaveBeenCalled();
-    // The consult is a turn of the call session: no responseModel applies to this outbound
-    // call, so the agent's own model selection (and its runtime) decides.
     expect(consultParams).toMatchObject({
       agentId: "support",
       sessionKey: "agent:support:voice:15550009999",
+      toolPolicyCeilingSessionKey: "agent:main:discord:channel:general",
       messageProvider: "voice",
       lane: "voice",
       senderIsOwner: false,
@@ -546,7 +546,6 @@ describe("createVoiceCallRuntime lifecycle", () => {
     await expect(handler({ question: "Who is this?" }, "call-1", {})).resolves.toEqual({
       text: "Answer.",
     });
-    // toolsBySender rules (including "*") see the caller, not an anonymous turn.
     expect(consultParamsFrom(runAgentTurn).runContext).toMatchObject({ senderId });
   });
 
