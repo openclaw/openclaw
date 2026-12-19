@@ -17,6 +17,7 @@ import {
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as worktreeGit from "../agents/worktrees/git.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import { runGitReadOperation } from "../infra/git-read-cache.js";
 import { resetGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
@@ -233,6 +234,14 @@ describe("session branch diff stats", () => {
     expect(await read(nested, "off", "none")).toEqual(repository);
     expect.soft(await read(root, "all", "none")).toBeUndefined();
     expect(await read(root, "all", "rw")).toEqual(repository);
+
+    await patchSessionEntryCore({ agentId: "main", sessionKey: "agent:main:main" }, () => ({
+      execHost: "node",
+      execNode: "test-node",
+      execCwd: "/node/project",
+    }));
+    expect.soft(await read(nested, "off", "none")).toBeUndefined();
+    expect(await read(root, "off", "none")).toEqual(repository);
   });
 
   it("recovers the PR repository after a failed checkout probe with unchanged metadata", async () => {

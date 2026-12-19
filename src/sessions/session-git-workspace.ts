@@ -3,23 +3,27 @@ import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { isOwnedSessionSandboxed } from "../agents/sandbox/runtime-status.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { isUnscopedSessionHostWorkspace } from "../gateway/session-workspace-roots.js";
 import type { GitCheckoutLocation } from "../infra/git-read-operations.js";
 
-export function resolveSessionGitWorkspace({
-  cfg,
-  agentId,
-  sessionKey,
-  entry,
-  cwd,
-}: {
+export function resolveSessionGitWorkspace(params: {
   cfg: OpenClawConfig;
   agentId: string;
   sessionKey: string;
   entry: Partial<InternalSessionEntry>;
   cwd: string;
 }): GitCheckoutLocation | undefined {
-  if (!isOwnedSessionSandboxed({ cfg, agentId, sessionKey, preparedSessionEntry: entry })) {
-    return { cwd };
+  const { cfg, agentId, sessionKey, entry, cwd } = params;
+  const sandboxed = isOwnedSessionSandboxed({
+    cfg,
+    agentId,
+    sessionKey,
+    preparedSessionEntry: entry,
+  });
+  if (!sandboxed) {
+    return isUnscopedSessionHostWorkspace(params, { root: cwd, sandboxed })
+      ? { cwd }
+      : { cwd, workspaceRoot: cwd };
   }
   const workspace = normalizeOptionalString(entry.spawnedWorkspaceDir);
   const directory = normalizeOptionalString(entry.spawnedCwd);
