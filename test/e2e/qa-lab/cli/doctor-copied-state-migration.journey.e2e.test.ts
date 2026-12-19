@@ -2,8 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it } from "vitest";
-import { OPENCLAW_STATE_SCHEMA_SQL } from "../src/state/openclaw-state-schema.js";
-import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
+import { OPENCLAW_STATE_SCHEMA_SQL } from "../../../../src/state/openclaw-state-schema.js";
+import { createOpenClawTestInstance } from "../../../helpers/openclaw-test-instance.js";
 
 const historicalColumns = (names: string, type = "TEXT") =>
   `${names.replaceAll(" ", ` ${type},\n  `)} ${type}`;

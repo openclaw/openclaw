@@ -136,10 +136,14 @@ const qaTestFileScenarioExecutionSchema = z.discriminatedUnion("kind", [
 const qaScenarioExecutionInputSchema = z.union([
   qaFlowScenarioExecutionSchema,
   qaTestFileScenarioExecutionSchema,
+  qaVitestScenarioExecutionBaseSchema.omit({ path: true }).extend({
+    kind: z.literal("vitest"),
+    path: z.undefined().optional(),
+  }),
 ]);
-const qaScenarioExecutionSchema = qaScenarioExecutionInputSchema.transform(
-  normalizeQaScenarioExecutionChannels,
-);
+const qaScenarioExecutionSchema = z
+  .union([qaFlowScenarioExecutionSchema, qaTestFileScenarioExecutionSchema])
+  .transform(normalizeQaScenarioExecutionChannels);
 
 const qaCoverageIdListSchema = z.array(qaCoverageIdSchema).min(1);
 
@@ -459,6 +463,20 @@ export function readQaScenarioPackYamlSource(): string {
   return chunks.filter(Boolean).join("\n---\n");
 }
 
+function resolveQaPairedVitestFile(filePath: string, sourcePath: string) {
+  const prefix = "qa/scenarios/";
+  const index = sourcePath.startsWith(prefix)
+    ? undefined
+    : resolveQaRepoPath(path.dirname(path.resolve(filePath)), QA_SCENARIO_PACK_INDEX_PATH);
+  const relative = sourcePath.startsWith(prefix)
+    ? sourcePath.slice(prefix.length)
+    : index && path.relative(path.dirname(index), path.resolve(filePath)).split(path.sep).join("/");
+  if (!relative || !isRepoRootRelativeRef(relative) || !relative.endsWith(".yaml")) {
+    throw new Error(sourcePath + ": implicit Vitest path requires a YAML file in qa/scenarios");
+  }
+  return "test/e2e/qa-lab/" + relative.slice(0, -5) + ".journey.e2e.test.ts";
+}
+
 export function readQaScenarioFile(
   filePath: string,
   sourcePath = filePath,
@@ -472,9 +490,12 @@ export function readQaScenarioFile(
     parsedScenarioFile.scenario,
     parsedScenarioFile.title,
   );
+  const input = parsedScenario.execution;
   const execution = parseQaYamlWithContext(
     qaScenarioExecutionSchema,
-    parsedScenario.execution ?? {},
+    input?.kind === "vitest" && !input.path
+      ? { ...input, path: resolveQaPairedVitestFile(filePath, sourcePath) }
+      : (input ?? {}),
     sourcePath,
   );
   const flowKind = qaScenarioModuleFlow.resolveKind(parsedScenarioFile.flow);

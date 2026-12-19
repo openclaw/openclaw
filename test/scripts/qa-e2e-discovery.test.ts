@@ -1,0 +1,69 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { readQaBootstrapScenarioCatalog } from "../../extensions/qa-lab/test-api.js";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { discoverNativeE2eFiles } from "../vitest/vitest.native-e2e-paths.mjs";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const repoRoot = path.resolve(import.meta.dirname, "../..");
+
+function add(root: string, file: string) {
+  fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+  fs.writeFileSync(path.join(root, file), "");
+}
+
+it("discovers renamed native files directly from a source checkout", () => {
+  const root = tempDirs.make("qa-native-inventory-");
+  const git = (args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+  git(["init"]);
+  const old = "test/old-gateway-path.e2e.test.ts";
+  const moved = "ui/src/e2e/new-browser-path.e2e.test.ts";
+  const pty = "src/tui/tui-console-pty.e2e.test.ts";
+  const browser = "extensions/qa-lab/src/control-ui-media-transcript.real-gateway.e2e.test.ts";
+  for (const file of [old, moved, pty, browser, "test/helper.test.ts"]) {
+    add(root, file);
+  }
+  git(["add", "."]);
+  fs.unlinkSync(path.join(root, old));
+  const rows = JSON.parse(
+    execFileSync(
+      process.execPath,
+      [path.join(repoRoot, "scripts/qa/discover-native-e2e.mjs"), "--json"],
+      { cwd: root, encoding: "utf8" },
+    ),
+  );
+  expect(rows).toEqual([
+    { file: browser, runner: "browser" },
+    { file: pty, runner: "pty" },
+    { file: moved, runner: "browser" },
+  ]);
+});
+
+it("requires exactly one curated owner for each convention-paired QA journey", () => {
+  const discovered = discoverNativeE2eFiles(repoRoot).filter(
+    ({ file }) => file.startsWith("test/e2e/qa-lab/") && file.endsWith(".journey.e2e.test.ts"),
+  );
+  expect(discovered.length).toBeGreaterThan(0);
+  const catalog = readQaBootstrapScenarioCatalog().scenarios;
+  const pairedPaths = catalog.flatMap(({ execution }) =>
+    execution.kind === "vitest" && execution.path.endsWith(".journey.e2e.test.ts")
+      ? [execution.path]
+      : [],
+  );
+  expect(pairedPaths.toSorted()).toEqual(discovered.map(({ file }) => file));
+  for (const { file, runner } of discovered) {
+    expect(runner).toBe("gateway");
+    const owners = catalog.filter(
+      ({ execution }) => execution.kind !== "flow" && execution.path === file,
+    );
+    const expectedYaml = file
+      .replace("test/e2e/qa-lab/", "qa/scenarios/")
+      .replace(/\.journey\.e2e\.test\.ts$/u, ".yaml");
+    expect(
+      owners.map(({ sourcePath }) => sourcePath),
+      file,
+    ).toEqual([expectedYaml]);
+  }
+});

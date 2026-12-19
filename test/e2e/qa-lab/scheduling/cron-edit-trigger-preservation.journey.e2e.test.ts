@@ -1,8 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it } from "vitest";
-import type { CronJob } from "../src/cron/types.js";
-import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
+import type { CronJob } from "../../../../src/cron/types.js";
+import { createOpenClawTestInstance } from "../../../helpers/openclaw-test-instance.js";
 
 it(
   "cron edit validates locally and preserves trigger.once across Gateway restart",

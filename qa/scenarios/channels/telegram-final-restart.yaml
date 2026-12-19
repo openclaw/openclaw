@@ -1,0 +1,22 @@
+title: Recover a Telegram final reply after a flood wait
+
+scenario:
+  id: telegram-final-restart
+  surface: channels
+  category: channels.outbound-delivery-and-reply-pipeline
+  coverage:
+    secondary:
+      - channels.recovered-final-reply
+      - channels.durable-send-dedup
+  objective: Deliver the original final answer once when the Gateway crashes during a Telegram flood wait.
+  successCriteria:
+    - The Telegram endpoint rejects the first final send with a flood wait.
+    - A replacement Gateway recovers the queued reply and the endpoint accepts the answer exactly once.
+    - The two send attempts use a single model request.
+  docsRefs:
+    - docs/channels/telegram.md
+  codeRefs:
+    - src/infra/outbound/delivery-queue-recovery.ts
+  execution:
+    kind: vitest
+    summary: Interrupt a real Gateway during a simulated Telegram rate limit and count send attempts, accepted replies and model calls after restart.
