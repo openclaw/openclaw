@@ -15,7 +15,7 @@ and web search via Gemini Grounding.
 | Provider         | `google`                                                                                    |
 | Auth             | Google AI Ultra plan sign-in, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`                        |
 | API              | Google Gemini API                                                                           |
-| Default model    | `google/gemini-4-carbon`                                                                    |
+| Default model    | `google/gemini-4-carbon` (Argon before OpenClaw 2026.12.18-beta.1)                          |
 | Utility model    | `google/gemini-3.5-flash-lite` unless you set [`utilityModel`](/concepts/models)            |
 | Managed cloud    | `google-vertex` with Application Default Credentials ([setup](/providers/google-vertex))    |
 | Optional runtime | `agentRuntime.id: "google-gemini-cli"` runs a configured model through the local Gemini CLI |
@@ -114,7 +114,8 @@ and web search via Gemini Grounding.
 `google/gemini-3-pro-preview` is retired; use `google/gemini-4-carbon`. Re-running
 API key setup (`openclaw onboard --auth-choice gemini-api-key` or
 `openclaw models auth login --provider google --method api-key`) sets the
-primary model to `google/gemini-4-carbon`.
+primary model to `google/gemini-4-carbon` from OpenClaw 2026.12.18-beta.1;
+earlier releases set `google/gemini-4-argon`.
 
 ## Google AI Ultra plan
 
@@ -155,6 +156,11 @@ $20 output, and $0.20 cached per million tokens.
 on December 15, 2026. New projects cannot call it, and Google serves existing
 projects' Argon requests with Carbon at Carbon rates. If you pinned
 `google/gemini-4-argon`, switch to Carbon.
+
+OpenClaw 2026.12.15 and earlier still select Argon for API key setup, the
+`gemini` alias, and `google/gemini-4`. On those releases, set
+`google/gemini-4-carbon` as the primary model, as in
+[Getting started](#getting-started).
 
 ### Other models
 
@@ -301,6 +307,8 @@ See [Image generation](/tools/image-generation).
 ## Video generation
 
 Select `google/gemini-omni-1.2-flash` for a single request or configure it as a primary model or fallback. A Gemini API key alone never selects Google for video.
+
+Omni video needs an OpenClaw release newer than 2026.12.18-beta.1. OpenClaw 2026.12.15 and 2026.12.18-beta.1 have no Omni model; their Google video provider offers only the retired Veo models.
 
 | Setting    | Value                                                                                                                                                             |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
