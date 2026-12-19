@@ -1,12 +1,12 @@
+import path from "node:path";
 import {
   createPluginSetupWizardStatus,
   createQueuedWizardPrompter,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { DEFAULT_ACCOUNT_ID, type OpenClawConfig } from "openclaw/plugin-sdk/setup";
+import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/setup";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import { whatsappSetupPlugin } from "./channel.setup.js";
-import { whatsappSetupWizard } from "./setup-surface.js";
 import {
   createSeparatePhoneHarness,
   createWhatsAppLinkingHarness,
@@ -26,11 +26,6 @@ const hoisted = vi.hoisted(() => ({
   readWebAuthState: vi.fn<(authDir: string) => Promise<"linked" | "not-linked" | "unstable">>(
     async () => "not-linked",
   ),
-  resolveWhatsAppAuthDir: vi.fn<
-    (params: { cfg: OpenClawConfig; accountId: string }) => { authDir: string }
-  >(() => ({
-    authDir: "/tmp/openclaw-whatsapp-test",
-  })),
 }));
 
 vi.mock("./login.js", () => {
@@ -46,21 +41,12 @@ vi.mock("./creds-files.js", async () => {
   };
 });
 
-vi.mock("./accounts.js", async () => {
-  const actual = await vi.importActual<typeof import("./accounts.js")>("./accounts.js");
-  return { ...actual, resolveWhatsAppAuthDir: hoisted.resolveWhatsAppAuthDir };
-});
-
 vi.mock("./auth-store.js", async () => {
   const actual = await vi.importActual<typeof import("./auth-store.js")>("./auth-store.js");
   return { ...actual, readWebAuthState: hoisted.readWebAuthState };
 });
 
-const whatsappGetStatus = createPluginSetupWizardStatus({
-  id: "whatsapp",
-  meta: { label: "WhatsApp" },
-  setupWizard: whatsappSetupWizard,
-} as never);
+const whatsappGetStatus = createPluginSetupWizardStatus(whatsappSetupPlugin);
 
 describe("whatsapp setup wizard", () => {
   beforeEach(() => {
@@ -72,9 +58,6 @@ describe("whatsapp setup wizard", () => {
       await loginOptions?.beforeCredentialPersistence?.();
     });
     hoisted.readWebAuthState.mockReset().mockResolvedValue("not-linked");
-    hoisted.resolveWhatsAppAuthDir
-      .mockReset()
-      .mockReturnValue({ authDir: "/tmp/openclaw-whatsapp-test" });
   });
 
   it("applies owner allowlist when forceAllowFrom is enabled", async () => {
@@ -100,9 +83,6 @@ describe("whatsapp setup wizard", () => {
     ["unstable", "auth stabilizing"],
   ] as const)("labels the selected account when %s", async (state, label) => {
     hoisted.readWebAuthState.mockResolvedValue(state);
-    if (state === "unstable") {
-      hoisted.resolveWhatsAppAuthDir.mockReturnValue({ authDir: "/tmp/work" });
-    }
     const status = await whatsappGetStatus({
       cfg: workConfig(),
       accountOverrides: { whatsapp: "work" },
@@ -111,29 +91,30 @@ describe("whatsapp setup wizard", () => {
     expect(status).toMatchObject({ configured: false, statusLines: [`WhatsApp (work): ${label}`] });
   });
 
-  it("uses configured defaultAccount for omitted-account setup status", async () => {
-    hoisted.resolveWhatsAppAuthDir.mockImplementation(({ accountId }: { accountId: string }) => ({
-      authDir: accountId === "work" ? "/tmp/work" : "/tmp/default",
-    }));
-    hoisted.readWebAuthState.mockImplementation(async (authDir: string) =>
-      authDir === "/tmp/work" ? "linked" : "not-linked",
-    );
+  it.each([
+    { defaultAccount: "work", defaultState: "not-linked", shown: "work" },
+    { defaultAccount: undefined, defaultState: "unstable", shown: "work" },
+    { defaultAccount: undefined, defaultState: "linked", shown: "default" },
+  ] as const)(
+    "automatically shows $shown as linked when default is $defaultState",
+    async ({ defaultAccount, defaultState, shown }) => {
+      const accounts = {
+        default: { authDir: path.resolve("default") },
+        work: { authDir: path.resolve("work") },
+      };
+      hoisted.readWebAuthState.mockImplementation(async (authDir) =>
+        authDir === accounts.work.authDir ? "linked" : defaultState,
+      );
 
-    const status = await whatsappGetStatus({
-      cfg: workConfig({
-        defaultAccount: "work",
-        accounts: {
-          default: { authDir: "/tmp/default" },
-          work: { authDir: "/tmp/work" },
-        },
-      }),
-      accountOverrides: {},
-    });
+      const cfg = workConfig({ defaultAccount, accounts });
+      const status = await whatsappGetStatus({ cfg, accountOverrides: {} });
 
-    expect(status).toMatchObject({ configured: true, statusLines: ["WhatsApp (work): linked"] });
-    expect(hoisted.readWebAuthState).toHaveBeenCalledWith("/tmp/default");
-    expect(hoisted.readWebAuthState).toHaveBeenCalledWith("/tmp/work");
-  });
+      expect(status).toMatchObject({
+        configured: true,
+        statusLines: [`WhatsApp (${shown}): linked`],
+      });
+    },
+  );
 
   it("runs WhatsApp login when not linked and user confirms linking", async () => {
     const harness = createWhatsAppLinkingHarness();
