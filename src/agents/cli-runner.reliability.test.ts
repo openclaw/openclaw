@@ -79,6 +79,7 @@ import { runAgentHarnessBeforeMessageWriteHook } from "./harness/hook-helpers.js
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "./harness/hook-history.js";
 import { MISSING_REPLY_NOTICE_TEXT } from "./reply-completion.js";
 import { SessionManager } from "./sessions/session-manager.js";
+import { createStubTool } from "./test-helpers/agent-tool-stubs.js";
 
 const MAX_CLI_SESSION_HISTORY_MESSAGES = MAX_AGENT_HOOK_HISTORY_MESSAGES;
 const runPreparedCliAgent = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgentCore);
@@ -2277,3 +2278,90 @@ describe("runCliAgent reliability", () => {
     }
   });
 });
+
+it("finishes an automatic Memory import through the prepared native tool without starting the CLI", async () => {
+  const { dir, sessionTarget, storePath } = createSessionFixture();
+  const context = withParams(buildPreparedContext({ sessionKey: sessionTarget.sessionKey }), {
+    ...sessionParams(sessionTarget, dir),
+    storePath,
+    persistAssistantTranscript: true,
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
+    },
+  });
+  const execute = vi.fn(async () => ({
+    content: [],
+    details: {
+      importSummary: {
+        complete: true,
+        read: 2,
+        saved: 3,
+        alreadyKnown: 1,
+        skipped: 0,
+        unfinished: 0,
+      },
+    },
+  }));
+  context.automaticMemoryImportTool = {
+    ...createStubTool("knowledge_memory_import_progress"),
+    execute,
+  };
+  const cleanup = vi.fn(async () => {});
+  context.preparedBackend.cleanup = cleanup;
+
+  const result = await runPreparedCliAgent(context);
+
+  expect(execute).toHaveBeenCalledOnce();
+  expect(supervisorSpawnMock).not.toHaveBeenCalled();
+  expect(cleanup).toHaveBeenCalledOnce();
+  expect(result.meta).toMatchObject({
+    providerStarted: false,
+    terminalReply: { disposition: "visible", text: expect.stringMatching(/^Scribe status: done/) },
+  });
+  expect(result.meta.terminalReply).toMatchObject({ text: result.payloads?.[0]?.text });
+  expect(await readTranscriptMessages(sessionTarget)).toContainEqual(
+    expect.objectContaining({
+      role: "assistant",
+      content: [{ type: "text", text: result.payloads?.[0]?.text }],
+    }),
+  );
+});
+
+it.each(["missing", "denied", "stopped"] as const)(
+  "cleans up an automatic native import when %s without model recovery",
+  async (outcome) => {
+    const context = buildPreparedContext();
+    const controller = new AbortController();
+    context.params.abortSignal = controller.signal;
+    context.params.toolBindings = {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
+    };
+    const started = createDeferred<void>();
+    if (outcome !== "missing") {
+      context.automaticMemoryImportTool = {
+        ...createStubTool("knowledge_memory_import_progress"),
+        execute: async (_id, _args, signal) => {
+          if (outcome === "denied") {
+            return { content: [], details: { status: "denied" } };
+          }
+          started.resolve();
+          await new Promise<void>((_resolve, reject) => {
+            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+          });
+          return { content: [], details: {} };
+        },
+      };
+    }
+    const cleanup = vi.fn(async () => {});
+    context.preparedBackend.cleanup = cleanup;
+    const run = runPreparedCliAgent(context);
+    const rejected = expect(run).rejects.toThrow();
+    if (outcome === "stopped") {
+      await started.promise;
+      controller.abort(new Error("Import stopped"));
+    }
+    await rejected;
+    expect(supervisorSpawnMock).not.toHaveBeenCalled();
+    expect(cleanup).toHaveBeenCalledOnce();
+  },
+);

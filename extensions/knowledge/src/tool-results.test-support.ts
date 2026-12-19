@@ -4,7 +4,15 @@ import { expect } from "vitest";
 import { HASH_PREFIX_CHARS } from "./hash-fence.js";
 import plugin from "./index.js";
 import type { Evidence } from "./model.js";
-import { sessionActions, storeFixture, toolContext, useTestTempDirs } from "./test-support.js";
+import type { RememberInput } from "./remember-contract.js";
+import { KnowledgeStorage } from "./storage.js";
+import {
+  accessFor,
+  sessionActions,
+  storeFixture,
+  toolContext,
+  useTestTempDirs,
+} from "./test-support.js";
 
 export const sourcedEvent = { claim_kind: "event", assertion_origin: "source" };
 export type ClaimRevision = { id: string; revision: number; hash: string };
@@ -100,6 +108,12 @@ export function createToolResultsFixture() {
         reason: "Resolve the opening date.",
         replacement: { kind: "claim", ...sourcedEvent, ...replacement },
       });
+    const seedRemember = (input: RememberInput, interruptAfterAccept = false) =>
+      new KnowledgeStorage(f.config, undefined, (stage) => {
+        if (interruptAfterAccept && stage === "after-accept") {
+          throw new Error("interrupted after acceptance");
+        }
+      }).remember(input, accessFor(toolContext(f.api), true), "agent");
     const registeredTools = () =>
       [...factories.values()].flatMap((factory) => factory(context) ?? []);
     return {
@@ -113,6 +127,7 @@ export function createToolResultsFixture() {
       detail,
       write,
       correctEvent,
+      seedRemember,
       registeredTools,
     };
   };

@@ -45,6 +45,7 @@ import {
   runBestEffortCallback,
   serializeAgentEventCallback,
 } from "../embedded-agent-subscribe.callback.js";
+import { isAutomaticMemoryImport } from "../knowledge-scribe-scope.js";
 import { resolveLegacyInheritedAuthDir } from "../legacy-inherited-auth-dir.js";
 import { resolveModelFallbackAvailability } from "../model-selection-config.js";
 import {
@@ -474,20 +475,22 @@ async function runEmbeddedAgentForSession(
                 ...buildAgentHookContextChannelFields(params),
                 ...buildAgentHookContextIdentityFields(params),
               };
-              const hookResult = await runBeforeAgentReplyForTurn({
-                awaitSessionDiffBaseline: params.awaitSessionDiffBaseline,
-                assertCurrent: preReplyAssertCurrent,
-                runId: params.runId,
-                trigger: params.trigger,
-                event: { cleanedBody: params.prompt },
-                context: { ...hookCtx, inputProvenance: params.inputProvenance },
-                onDispatch: () =>
-                  notifyExecutionPhase("before_agent_reply", { provider, model: modelId }),
-                onDeclined: () =>
-                  notifyExecutionPhase("runtime_plugins", { provider, model: modelId }),
-                onProgress: noteLaneTaskProgress,
-                watchdog: params.replyOperation?.watchdog,
-              });
+              const hookResult = isAutomaticMemoryImport(params.toolBindings?.knowledge_scribe)
+                ? undefined
+                : await runBeforeAgentReplyForTurn({
+                    awaitSessionDiffBaseline: params.awaitSessionDiffBaseline,
+                    assertCurrent: preReplyAssertCurrent,
+                    runId: params.runId,
+                    trigger: params.trigger,
+                    event: { cleanedBody: params.prompt },
+                    context: { ...hookCtx, inputProvenance: params.inputProvenance },
+                    onDispatch: () =>
+                      notifyExecutionPhase("before_agent_reply", { provider, model: modelId }),
+                    onDeclined: () =>
+                      notifyExecutionPhase("runtime_plugins", { provider, model: modelId }),
+                    onProgress: noteLaneTaskProgress,
+                    watchdog: params.replyOperation?.watchdog,
+                  });
               if (hookResult?.handled) {
                 return {
                   payloads: buildHandledBeforeAgentReplyPayloads(hookResult.reply),

@@ -1,0 +1,436 @@
+import { createHash } from "node:crypto";
+import {
+  openMemoryHistoryReader,
+  type MemoryHistoryPage,
+} from "openclaw/plugin-sdk/memory-host-search";
+import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
+import { Check } from "typebox/value";
+import {
+  assertImportCurrent,
+  importTextPrefix,
+  MEMORY_IMPORT_TEXT_BYTES,
+  MEMORY_IMPORT_TEXT_CHARS,
+  type MemoryImportBatch,
+  type MemoryImportCounts,
+  type MemoryImportContext,
+  type MemoryImportLesson,
+  type MemoryImportSource,
+} from "./memory-import.js";
+import type { ConversationSourceWindow } from "./publication-request-id.js";
+import { FinishConversationInput } from "./remember-contract.js";
+import { canonical } from "./storage-types.js";
+
+type HistoryLine = {
+  role: "User" | "Assistant";
+  provenance: MemoryHistoryPage["lineProvenance"][number];
+  sourceLine: number;
+  line: number;
+  timestamp: number;
+  text: string;
+};
+
+const HISTORY_IMPORT_UNITS = 24;
+
+type HistoryUnit = {
+  fragment: HistoryLine;
+  offset: number;
+  end: number;
+  prefixHash: string;
+  through: number;
+};
+type BoundHistoryLesson = { lesson: MemoryImportLesson; unit: HistoryUnit };
+
+function historySpeaker(line: HistoryLine) {
+  return `${line.role}; ${line.provenance.originClass}; ${line.provenance.sessionKind}`;
+}
+
+function historyInput(lines: readonly HistoryLine[]): MemoryImportBatch["input"] {
+  const first = lines[0];
+  return lines.length === 1 && first
+    ? { text: first.text, speaker: historySpeaker(first) }
+    : { text: lines.map((line) => `[${historySpeaker(line)}]\n${line.text}`).join("\n") };
+}
+
+function historyInputFits(input: MemoryImportBatch["input"]) {
+  return (
+    input.text.length <= MEMORY_IMPORT_TEXT_CHARS &&
+    Buffer.byteLength(input.text) <= MEMORY_IMPORT_TEXT_BYTES &&
+    Buffer.byteLength(JSON.stringify(input)) <= MEMORY_IMPORT_TEXT_BYTES
+  );
+}
+
+function historyTextPrefix(line: HistoryLine) {
+  const text = importTextPrefix(line.text);
+  if (historyInputFits(historyInput([{ ...line, text }]))) return text;
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const length = Math.ceil((low + high) / 2);
+    const prefix = truncateUtf16Safe(text, length);
+    if (historyInputFits(historyInput([{ ...line, text: prefix }]))) {
+      low = length;
+    } else {
+      high = length - 1;
+    }
+  }
+  const prefix = truncateUtf16Safe(text, low);
+  if (!prefix) throw new Error("The history evidence unit exceeds its extraction bound.");
+  return prefix;
+}
+
+function bindHistoryLessons(lessons: MemoryImportLesson[], units: readonly HistoryUnit[]) {
+  const bound: BoundHistoryLesson[] = [];
+  for (const lesson of lessons) {
+    if (!lesson.kind || lesson.sourceRelativeDates !== undefined) {
+      throw new Error(
+        "History facts cannot use note-relative dates or missing source attribution.",
+      );
+    }
+    const matches = units.filter((unit) => unit.fragment.text.includes(lesson.excerpt));
+    if (matches.length !== 1) return undefined;
+    bound.push({ lesson, unit: matches[0]! });
+  }
+  return bound;
+}
+
+function* historyLines(page: MemoryHistoryPage): Generator<HistoryLine> {
+  for (const [index, line] of page.lines.entries()) {
+    const timestamp = page.messageTimestampsMs[index];
+    const provenance = page.lineProvenance[index];
+    const sourceLine = page.lineMap[index];
+    const role = /^(User|Assistant): /u.exec(line)?.[1];
+    if (
+      !Number.isSafeInteger(timestamp) ||
+      timestamp! < 0 ||
+      !provenance ||
+      !Number.isSafeInteger(sourceLine) ||
+      sourceLine! < 1 ||
+      !Number.isSafeInteger(page.startLine) ||
+      page.startLine < 0 ||
+      !["owner", "agent", "untrusted", "system"].includes(provenance.originClass) ||
+      !["interactive", "cron", "heartbeat", "subagent", "unknown"].includes(
+        provenance.sessionKind,
+      ) ||
+      !Number.isSafeInteger(provenance.observedAt) ||
+      provenance.observedAt < 0 ||
+      (provenance.supersedesKey !== undefined &&
+        (typeof provenance.supersedesKey !== "string" || provenance.supersedesKey.length > 1000)) ||
+      (role !== "User" && role !== "Assistant")
+    ) {
+      throw new Error("The history source has incomplete attribution or timestamps.");
+    }
+    yield {
+      role,
+      provenance,
+      sourceLine: sourceLine!,
+      line: page.startLine + index,
+      timestamp: timestamp!,
+      text: line + "\n",
+    };
+  }
+}
+
+function historyPrefix() {
+  const hash = createHash("sha256").update("knowledge-memory-history-prefix\0");
+  const encoded = (line: HistoryLine) => {
+    const { observedAt: _observedAt, ...authoredProvenance } = line.provenance;
+    return (
+      canonical([
+        line.line,
+        line.sourceLine,
+        line.timestamp,
+        line.timestamp === 0 ? authoredProvenance : line.provenance,
+      ]) +
+      ":" +
+      JSON.stringify(line.text) +
+      "\n"
+    );
+  };
+  return {
+    append: (line: HistoryLine) => {
+      hash.update(encoded(line));
+    },
+    digest: (partial?: HistoryLine) => {
+      const copy = hash.copy();
+      if (partial) copy.update(encoded(partial));
+      return copy.digest("hex");
+    },
+  };
+}
+
+export async function recoverMemoryHistory(context: MemoryImportContext, selected: boolean) {
+  const { runtime, access } = context;
+  const assertCurrent = () => assertImportCurrent(context);
+  const call = <T>(work: () => Promise<T>) =>
+    runtime.enqueue(assertCurrent, work, { signal: access.signal });
+  const saved = await call(() => runtime.client.call("historyImportProgress", access, {}));
+  if (saved.pendingRequestId) {
+    if (!selected) throw new Error("A history publication is pending outside the selected import.");
+    const receipt = await call(() =>
+      runtime.client.call("resume", access, { requestId: saved.pendingRequestId! }),
+    );
+    if (receipt.state !== "published")
+      throw new Error("The original history publication is still pending.");
+  }
+}
+
+export async function* memoryHistorySources(
+  context: MemoryImportContext,
+): AsyncGenerator<MemoryImportSource> {
+  const { api, tool, runtime, access } = context;
+  const assertCurrent = () => assertImportCurrent(context);
+  const call = <T>(work: () => Promise<T>) =>
+    runtime.enqueue(assertCurrent, work, { signal: access.signal });
+  const progress = async (sourcePath: string) => {
+    const saved = await call(() =>
+      runtime.client.call("historyImportProgress", access, { sourcePath }),
+    );
+    if (saved.pendingRequestId) throw new Error("A history publication is still pending.");
+    return saved.published;
+  };
+  assertCurrent();
+  const reader = await openMemoryHistoryReader({
+    cfg: api.runtime.config.current({ clone: true }),
+    agentId: access.agentId,
+    context: {
+      authority: {
+        kind: "session",
+        sessionKey: tool.sessionKey!,
+        sandboxed: tool.sandboxed === true,
+        audience: tool.memoryAudience,
+        conversationRecall: tool.conversationRecall,
+      },
+      assertCurrent,
+      signal: access.signal,
+    },
+  });
+  for (const reference of await reader.listSources()) {
+    yield {
+      read: async (consume) => {
+        const source = await reader.open(reference.id);
+        if (!source) return { complete: true, skipped: true };
+        const revision = source.reference.revision;
+        if (!revision) throw new Error("The history source has no revision.");
+        let saved = await progress(source.reference.id);
+        if (saved?.sourceWindow.complete && saved.sourceWindow.revision === revision) {
+          await source.assertUnchanged();
+          return { complete: true, skipped: true };
+        }
+        const changed = () =>
+          new Error("The published history prefix changed; no new history was learned.");
+        const validation = historyPrefix();
+        let scanned = 0;
+        let verified = !saved;
+        if (saved?.sourceWindow.end === 0) {
+          if (validation.digest() !== saved.sourceWindow.prefixHash) throw changed();
+          verified = true;
+        }
+        const validationRead = await source.read(async (page) => {
+          assertCurrent();
+          for (const line of historyLines(page)) {
+            const end = scanned + line.text.length;
+            if (!verified && saved && end >= saved.sourceWindow.end) {
+              const length = saved.sourceWindow.end - scanned;
+              if (
+                length < 0 ||
+                validation.digest({ ...line, text: line.text.slice(0, length) }) !==
+                  saved.sourceWindow.prefixHash
+              ) {
+                throw changed();
+              }
+              verified = true;
+            }
+            validation.append(line);
+            scanned = end;
+          }
+        });
+        assertCurrent();
+        if (validationRead === null) return { complete: true, skipped: true };
+        if (!validationRead.complete)
+          throw new Error("The selected history source was not completely read.");
+        if (!verified) throw changed();
+        if (validationRead.lineCount === 0) return { complete: true, skipped: true };
+        await source.assertUnchanged();
+        const prefix = historyPrefix();
+        let start = saved?.sourceWindow.end ?? 0;
+        let end = 0;
+        let through = saved?.through ?? 0;
+        const publish = async (
+          boundary: Pick<HistoryUnit, "end" | "prefixHash" | "through">,
+          lessons: BoundHistoryLesson[],
+          complete = false,
+        ) => {
+          assertCurrent();
+          source.assertCurrent();
+          const input: FinishConversationInput = {
+            sessionKey: source.reference.id,
+            through: boundary.through,
+            lessons: [],
+          };
+          const lessonAttributions: string[] = [];
+          for (const { lesson, unit } of lessons) {
+            const { fragment, offset } = unit;
+            const { sourceRelativeDates: _relative, ...item } = lesson;
+            if (!item.kind) throw new Error("History learning returned an untyped fact.");
+            const speaker =
+              fragment.provenance.originClass === "system"
+                ? `System ${fragment.role.toLowerCase()}`
+                : fragment.provenance.originClass === "untrusted"
+                  ? `Untrusted ${fragment.role.toLowerCase()}`
+                  : fragment.role;
+            const label =
+              fragment.role === "User" && fragment.provenance.originClass === "owner"
+                ? ""
+                : speaker + " stated: ";
+            const excerptStart = offset + fragment.text.indexOf(item.excerpt);
+            lessonAttributions.push(
+              speaker +
+                "; " +
+                canonical({
+                  role: fragment.role,
+                  provenance: fragment.provenance,
+                  timestamp: fragment.timestamp,
+                  sourceLine: fragment.sourceLine,
+                  renderedLineIndex: fragment.line,
+                  excerptStart,
+                  excerptEnd: excerptStart + item.excerpt.length,
+                }),
+            );
+            input.lessons.push({ ...item, kind: item.kind, text: label + item.text });
+          }
+          if (!Check(FinishConversationInput, input))
+            throw new Error("History learning exceeded its lesson limit.");
+          const window: ConversationSourceWindow = {
+            revision,
+            start,
+            end: boundary.end,
+            complete,
+            prefixHash: boundary.prefixHash,
+            ...(saved && { previousRequestId: saved.requestId }),
+          };
+          await source.assertUnchanged();
+          const receipt = await runtime.enqueue(
+            () => {
+              assertCurrent();
+              source.assertCurrent();
+            },
+            () =>
+              runtime.client.call("finishConversation", access, {
+                input,
+                sourceWindow: window,
+                lessonAttributions,
+                listedAt: source.updatedAt,
+                recoverOnly: false,
+              }),
+            { signal: access.signal },
+          );
+          if (receipt.state !== "published")
+            throw new Error("History publication is still pending; retry the original window.");
+          saved = { requestId: receipt.requestId, through: boundary.through, sourceWindow: window };
+          start = boundary.end;
+          const inserted = receipt.items?.filter((item) => item.key !== "checkpoint").length ?? 0;
+          return { saved: inserted, alreadyKnown: Math.max(0, lessons.length - inserted) };
+        };
+        let units: HistoryUnit[] = [];
+        const flush = async () => {
+          if (!units.length) return;
+          const batch = units;
+          units = [];
+          await consume({
+            input: historyInput(batch.map((unit) => unit.fragment)),
+            publish: async (lessons) => {
+              const bound = bindHistoryLessons(lessons, batch);
+              if (bound) return publish(batch.at(-1)!, bound);
+              const narrowed: Array<{ unit: HistoryUnit; lessons: BoundHistoryLesson[] }> = [];
+              for (const unit of batch) {
+                assertCurrent();
+                source.assertCurrent();
+                await consume({
+                  input: historyInput([unit.fragment]),
+                  publish: async (candidates) => {
+                    const mapped = bindHistoryLessons(candidates, [unit]);
+                    if (!mapped) throw new Error("History learning returned an unbound fact.");
+                    narrowed.push({ unit, lessons: mapped });
+                    return { saved: 0, alreadyKnown: 0 };
+                  },
+                });
+              }
+              const counts: MemoryImportCounts = { saved: 0, alreadyKnown: 0 };
+              let pending: BoundHistoryLesson[] = [];
+              let boundary = batch[0]!;
+              const settle = async () => {
+                const result = await publish(boundary, pending);
+                counts.saved += result.saved;
+                counts.alreadyKnown += result.alreadyKnown;
+                pending = [];
+              };
+              for (const entry of narrowed) {
+                if (pending.length + entry.lessons.length > HISTORY_IMPORT_UNITS) await settle();
+                pending.push(...entry.lessons);
+                boundary = entry.unit;
+              }
+              await settle();
+              return counts;
+            },
+          });
+        };
+        const read = await source.read(async (page) => {
+          assertCurrent();
+          for (const line of historyLines(page)) {
+            const lineStart = end;
+            end += line.text.length;
+            if (end <= start) {
+              prefix.append(line);
+              if (end === start && prefix.digest() !== saved?.sourceWindow.prefixHash)
+                throw changed();
+              continue;
+            }
+            let offset = Math.max(0, start - lineStart);
+            if (
+              offset &&
+              prefix.digest({ ...line, text: line.text.slice(0, offset) }) !==
+                saved?.sourceWindow.prefixHash
+            )
+              throw changed();
+            while (offset < line.text.length) {
+              const text = historyTextPrefix({ ...line, text: line.text.slice(offset) });
+              const fragment = { ...line, text };
+              if (
+                units.length &&
+                !historyInputFits(historyInput([...units.map((unit) => unit.fragment), fragment]))
+              ) {
+                await flush();
+                continue;
+              }
+              const next = offset + text.length;
+              through = Math.max(through, line.timestamp);
+              units.push({
+                fragment,
+                offset: lineStart + offset,
+                end: lineStart + next,
+                prefixHash: prefix.digest({ ...line, text: line.text.slice(0, next) }),
+                through,
+              });
+              offset = next;
+              if (units.length === HISTORY_IMPORT_UNITS) await flush();
+            }
+            prefix.append(line);
+          }
+        });
+        assertCurrent();
+        if (
+          !read?.complete ||
+          read.lineCount !== validationRead.lineCount ||
+          prefix.digest() !== validation.digest()
+        ) {
+          throw new Error(
+            "The selected history source changed or was not completely read; completion was not published.",
+          );
+        }
+        await flush();
+        await publish({ end, prefixHash: prefix.digest(), through }, [], true);
+        return { complete: true };
+      },
+    };
+  }
+}

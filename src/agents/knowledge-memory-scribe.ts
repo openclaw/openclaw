@@ -7,7 +7,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { memoryImportSourceForPath } from "../plugin-sdk/memory-host-markdown.js";
 import { AsyncContext } from "../shared/async-context.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
-import { isMemoryScribeSelection, type MemoryScribeSource } from "./knowledge-scribe-scope.js";
+import {
+  isAutomaticMemoryImport,
+  isMemoryScribeSelection,
+  type MemoryScribeSource,
+} from "./knowledge-scribe-scope.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.types.js";
 import type { SandboxContext } from "./sandbox/types.js";
 import type { ReadToolDetails } from "./sessions/tools/tool-contracts.js";
@@ -96,6 +100,9 @@ export function hasLanceDbImportSource(
 }
 
 export function createMemoryScribeWork(scribe: unknown): MemoryScribeWork | undefined {
+  if (isAutomaticMemoryImport(scribe)) {
+    return undefined;
+  }
   if (isMemoryScribeSelection(scribe)) {
     return new MemoryScribeWork(scribe.sources);
   }
@@ -338,7 +345,7 @@ export class MemoryScribeWork {
       const read =
         this.remainingRead({ path, sha256: file.sha256 }) ??
         "Finish this source with its supported facts.";
-      const fileArg = JSON.stringify({ path, sha256: file.sha256 });
+      const fileArg = JSON.stringify({ path });
       if (path === "DREAMS.md") {
         return `${read} Save grounded inferences with knowledge_create_claim, then call knowledge_memory_import_progress with operation "complete", file ${fileArg}, and the readReceipt from the final page.`;
       }

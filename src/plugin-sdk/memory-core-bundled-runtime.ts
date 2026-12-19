@@ -16,7 +16,11 @@ type EmbeddingProviderResult = {
   runtime?: MemoryEmbeddingProviderRuntime;
 };
 
-type RuntimeFacadeModule = {
+type MemoryCoreRuntime = typeof import("../../extensions/memory-core/runtime-api.js");
+type RuntimeFacadeModule = Pick<
+  MemoryCoreRuntime,
+  "listMemorySessionCorpusEntries" | "readMemorySessionSource"
+> & {
   createEmbeddingProvider: (
     options: Omit<MemoryEmbeddingProviderCreateOptions, "dimensions"> & {
       provider: string;
@@ -25,7 +29,8 @@ type RuntimeFacadeModule = {
     },
   ) => Promise<EmbeddingProviderResult>;
 };
-type ApiFacadeModule = {
+type MemoryCoreApi = typeof import("../../extensions/memory-core/api.js");
+type ApiFacadeModule = Pick<MemoryCoreApi, "filterMemorySearchHitsBySessionVisibility"> & {
   MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE: string;
 };
 
@@ -62,3 +67,12 @@ export const createEmbeddingProvider: RuntimeFacadeModule["createEmbeddingProvid
   };
   return loadRuntimeFacadeModule().createEmbeddingProvider(createOptions);
 };
+
+export const listMemorySessionCorpusEntries: RuntimeFacadeModule["listMemorySessionCorpusEntries"] =
+  (params) => loadRuntimeFacadeModule().listMemorySessionCorpusEntries(params);
+export const readMemorySessionSource: RuntimeFacadeModule["readMemorySessionSource"] = (
+  entry,
+  onPage,
+) => loadRuntimeFacadeModule().readMemorySessionSource(entry, onPage);
+export const filterMemorySearchHitsBySessionVisibility: ApiFacadeModule["filterMemorySearchHitsBySessionVisibility"] =
+  (params) => loadApiFacadeModule().filterMemorySearchHitsBySessionVisibility(params);

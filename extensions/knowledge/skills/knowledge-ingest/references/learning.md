@@ -117,6 +117,8 @@ owner's time zone).
 
 ### Learn from Memory
 
+Settings imports selected notes and history automatically. The workflow below is for editable, bounded Scribe runs.
+
 The tool lists the selected Memory files from the agent’s configured memory folders, including daily and reset notes. Search can be off. Use the returned paths rather than assuming a filename or folder. Historical DREAMS.md files remain a separate selection.
 
 Start from the selected sources on every run, including after a restart. A
@@ -126,7 +128,7 @@ completed path with the same hash is already covered. Leave all originals intact
    The tool checks private write access and returns the selected workspace files and hashes.
    Pass each returned `nextCursor` as `cursor` to `check` for the next page.
    If the workspace cannot be listed here, use `ls` and supply the selected
-   paths in `files` in batches of up to 100. A sandbox can supply observed hashes.
+   paths in `files` in batches of up to 100. Knowledge resolves source hashes itself.
 2. Read each pending file through its final page with `read`, following each
    continuation. A daily note’s filename dates the note and anchors relative
    expressions in its text, not undated facts. Resolve relative dates against
@@ -147,12 +149,17 @@ completed path with the same hash is already covered. Leave all originals intact
    remembering an older event today does not date that event today.
    When an explicit date matches the filename, quote it with the claim it
    describes. Omit unstated dates, not supported relative dates. If a date is
-   unresolved, reread the file before completing it and retain the original
-   claim wording and supporting passage when correcting its date evidence.
+   unresolved, reread the file before completing it. Use the returned
+   `pendingDates` number in the corrected item's `pending` field with its
+   supporting passage. You may reword the claim without changing its meaning;
+   Knowledge retains the original proposal and restores its kind and identity;
+   you may omit those fields on a numbered correction. Entries without a
+   number need the original wording and passage to recover their identity.
+   If these are unavailable, report the unresolved import rather than guessing.
    Invalid relative evidence saves nothing from that call. Correct it and
    resubmit the whole batch, not only the affected claim.
 3. Finish one source at a time. Call `knowledge_memory_import_progress` with
-   `operation: "complete"`, the returned `file: {path, sha256}`, the final page’s
+   `operation: "complete"`, `file: {path}`, the final page’s
    `readReceipt`, and `result: {excerpt, items}`. Quote a verbatim passage from
    **that source** as the excerpt. Give each supported decision, preference, fact, commitment or
    lesson a claim `kind` and plain `text`. Include known facts so the tool can recognize duplicates. It saves the claims with the source path as their
@@ -166,7 +173,7 @@ completed path with the same hash is already covered. Leave all originals intact
    `attribution` to an object with the workspace `filePath` and its inclusive `start_line` and
    `end_line`. For previously retained files, use `evidence.source` as `source`
    in place of `filePath`.
-   In both cases, complete with the original path and hash and the final page’s `readReceipt`.
+   In both cases, complete with the original path and the final page’s `readReceipt`.
 5. Follow each `nextAction`. When it requests a saved-memory import, call
    `knowledge_memory_import_progress` with `{"operation":"import_lancedb"}`.
    Knowledge copies the selected agent’s saved rows directly. Do not supply claims,

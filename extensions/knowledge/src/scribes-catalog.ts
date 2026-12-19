@@ -11,7 +11,7 @@ export type ScribeId =
 export type ScribeMode = "once" | "ongoing";
 export type ConversationScope = "active" | "all";
 export type ConversationSince = "30d" | "90d" | "all" | "today";
-export type MemorySource = "memory-md" | "lancedb" | "daily-notes" | "dreams";
+export type MemorySource = "memory-md" | "lancedb" | "daily-notes" | "dreams" | "sessions";
 export type GranolaMeetings = "mine" | "all";
 export type GranolaSince = "7d" | "30d" | "today";
 export type NotionCoverage = "edited" | "created";
@@ -266,6 +266,7 @@ const MEMORY_WORDS: Record<MemorySource, string> = {
   "daily-notes":
     "notes in memory/ and the configured memory folders, including daily and reset notes",
   dreams: "the Dreaming diary (DREAMS.md)",
+  sessions: "past conversations selected for memory search",
 };
 
 export const SCHEDULE_CHOICES: Partial<Record<ScribeId, readonly string[]>> = {
@@ -385,7 +386,7 @@ const WORK: Record<ScribeId, string> = {
     'Follow "Learn from Granola" in the "Scribe runs" section of the knowledge-meeting-ingest skill, for the Granola meetings in the settings.',
   mail: 'Follow "Learn from Mail" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Gmail threads in the settings. Read Gmail only through the skill\'s gmail-read.mjs script; never send, draft, label, archive or delete mail.',
   memory:
-    'Start with knowledge_memory_import_progress using {"operation":"check"}. This tool enforces access and lists the selected workspace files and hashes. Follow its nextAction for each pending source and nextCursor for additional pages. Save each source with its returned path, hash, verbatim excerpt and the facts from that source. Use "Learn from Memory" in the knowledge-ingest skill for details. Leave the originals unchanged.',
+    'Start with knowledge_memory_import_progress using {"operation":"check"}. This tool enforces access and lists the selected workspace files and hashes. Follow its nextAction for each pending source and nextCursor for additional pages. Save each source with its returned path, verbatim excerpt and the facts from that source; Knowledge resolves its hash. Use "Learn from Memory" in the knowledge-ingest skill for details. Leave the originals unchanged.',
   notion:
     'Follow "Learn from Notion" in the "Scribe runs" section of the knowledge-source-ingest skill, for the Notion connection and pages in the settings. Read Notion only with that connection\'s notion-get-self, notion-get-tool-access, notion-search and notion-fetch tools; never create, edit, move, comment on or delete anything in Notion.',
   slack:

@@ -84,11 +84,29 @@ export const operations = {
   ) => s.createRelationship(input.value, a, input.actor),
   planConversations: (s: Storage, a: Access, input: In<Storage["planConversations"]>) =>
     s.planConversations(input, a),
+  historyImportProgress: (s: Storage, a: Access, input: In<Storage["historyImportProgress"]>) =>
+    s.historyImportProgress(input, a),
   finishConversation: (
     s: Storage,
     a: Access,
-    window: { input: In<Storage["finishConversation"]>; listedAt?: number; recoverOnly: boolean },
-  ) => budgeted(s.finishConversation(window.input, a, window.listedAt, window.recoverOnly)),
+    window: {
+      input: In<Storage["finishConversation"]>;
+      listedAt?: number;
+      recoverOnly: boolean;
+      sourceWindow?: Parameters<Storage["finishConversation"]>[4];
+      lessonAttributions?: Parameters<Storage["finishConversation"]>[5];
+    },
+  ) =>
+    budgeted(
+      s.finishConversation(
+        window.input,
+        a,
+        window.listedAt,
+        window.recoverOnly,
+        window.sourceWindow,
+        window.lessonAttributions,
+      ),
+    ),
   remember: (
     s: Storage,
     a: Access,

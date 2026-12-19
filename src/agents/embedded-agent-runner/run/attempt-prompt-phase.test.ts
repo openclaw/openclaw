@@ -30,6 +30,7 @@ import {
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
 import { SessionManager } from "../../sessions/session-manager.js";
+import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
 import {
   createToolResultPromptProjectionState,
   retainEmbeddedSessionPromptState,
@@ -86,6 +87,101 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
+  it.each([true, undefined])(
+    "dispatches only an explicit automatic Memory import (automatic=%s)",
+    async (automatic) => {
+      const { input, promptState } = createFixture({ pendingImageCount: 0 });
+      const manager = SessionManager.inMemory();
+      input.prepared.sessionRuntime.sessionManager = manager;
+      Object.assign(input.prepared, {
+        toolBase: { toolAbortSignal: input.runAbortController.signal },
+      });
+      Object.assign(input.preparedStreamRuntime.stream, { subscription: { assistantTexts: [] } });
+      input.attempt.toolBindings = {
+        knowledge_scribe: {
+          kind: "memory",
+          sources: ["memory-md"],
+          ...(automatic ? { automatic } : {}),
+        },
+      };
+      const execute = vi.fn(async () => ({
+        content: [],
+        details: {
+          importSummary: {
+            complete: true,
+            read: 2,
+            saved: 3,
+            alreadyKnown: 1,
+            skipped: 0,
+            unfinished: 0,
+          },
+        },
+      }));
+      const tool = { ...createStubTool("knowledge_memory_import_progress"), execute };
+      mocks.applyPromptToolsAllow.mockReturnValue({
+        ...input.prepared.promptToolPolicy.current,
+        uncompactedEffectiveTools: [tool],
+        effectiveTools: [tool],
+        tools: [tool],
+      });
+
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+
+      expect(mocks.handlePromptError).not.toHaveBeenCalled();
+      if (automatic) {
+        expect(execute).toHaveBeenCalledExactlyOnceWith(
+          expect.any(String),
+          { operation: "import" },
+          input.runAbortController.signal,
+        );
+        expect(mocks.submitPrompt).not.toHaveBeenCalled();
+        expect(manager.buildSessionContext().messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: expect.stringMatching(/^Scribe status: done/) }],
+        });
+      } else {
+        expect(execute).not.toHaveBeenCalled();
+        expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it.each(["malformed", "stopped"] as const)(
+    "settles an automatic import %s without submitting an outer model prompt",
+    async (outcome) => {
+      const { input, promptState, order } = createFixture({ pendingImageCount: 0 });
+      input.attempt.toolBindings = {
+        knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
+      };
+      Object.assign(input.prepared, {
+        toolBase: { toolAbortSignal: input.runAbortController.signal },
+      });
+      const tool = {
+        ...createStubTool("knowledge_memory_import_progress"),
+        execute: vi.fn(async () => {
+          if (outcome === "stopped") {
+            input.runAbortController.abort(new Error("Import stopped"));
+          }
+          return { content: [], details: {} };
+        }),
+      };
+      mocks.applyPromptToolsAllow.mockReturnValue({
+        ...input.prepared.promptToolPolicy.current,
+        uncompactedEffectiveTools: [tool],
+        effectiveTools: [tool],
+        tools: [tool],
+      });
+
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+
+      expect(mocks.handlePromptError).toHaveBeenCalledWith(
+        expect.objectContaining({ error: expect.any(Error) }),
+      );
+      expect(mocks.submitPrompt).not.toHaveBeenCalled();
+      expect(order.at(-1)).toBe("stop-steering");
+    },
+  );
+
   it("installs automatic request-boundary compaction on an enabled user turn", async () => {
     const { input, promptState } = createFixture({ pendingImageCount: 0 });
     input.prepared.sessionRuntime.agentSession.compactionEnabled = true;

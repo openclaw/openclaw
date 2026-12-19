@@ -186,7 +186,9 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
     throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
   }
   const scribe = scribeById("memory")!;
-  const setup = scribeSetup("memory", "once", defaultOptions("memory"));
+  const setup = scribeSetup("memory", "once", {
+    sources: [...defaultOptions("memory").sources, "sessions"],
+  });
   const text = setupPrompt(setup);
   for (const { id } of agents) {
     const incomplete = () => failure(id, "importIncomplete");
@@ -199,6 +201,7 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         setup,
         text,
         crypto.randomUUID(),
+        { automatic: true },
       );
       if (!run?.runId) {
         throw incomplete();
@@ -241,6 +244,7 @@ export async function startScribe(
   setup: ScribeSetup,
   text: string,
   attempt: string,
+  options: { automatic?: true } = {},
 ) {
   if (snapshot.scribe.requiredTools) {
     const { missing } = await base.invoke("scribe_preflight", {
@@ -257,7 +261,11 @@ export async function startScribe(
     const sessionKey = await conversation(host, snapshot, agentId);
     const scope =
       setup.scribe === "memory" && "sources" in setup.options
-        ? { kind: "memory", sources: setup.options.sources }
+        ? {
+            kind: "memory",
+            sources: setup.options.sources,
+            ...(options.automatic && { automatic: true }),
+          }
         : setup.scribe;
     return host.request<{ runId: string }>("chat.send", {
       sessionKey,

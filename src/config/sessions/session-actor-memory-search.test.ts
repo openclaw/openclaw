@@ -364,6 +364,25 @@ describe("Memory export from the session actor", () => {
           },
         );
         expect(entries).toMatchObject([{ agentId: "other", sessionId: "other-window" }]);
+        const inventoryScope = {
+          cfg: {},
+          env,
+          normalizedAgentId: other.agentId,
+          storePath: other.storePath,
+          isSharedFixedStore: false,
+          artifactDirs: [],
+        };
+        for (const sessionId of ["other-window", "missing"]) {
+          expect(
+            await readSessionTranscriptCorpusInWorker(
+              inventoryScope,
+              { target: { sessionId } },
+              async () => {
+                throw new Error("Memory inventory tried to read archive files");
+              },
+            ),
+          ).toEqual(sessionId === "other-window" ? entries : []);
+        }
       },
     );
     const missing = {

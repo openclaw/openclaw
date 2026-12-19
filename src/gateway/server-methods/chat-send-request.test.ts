@@ -522,6 +522,20 @@ it("accepts only an explicit Scribe start from the operator UI, without general 
   expect((await normalizeValue({ ...plain, ...selected })).toolBindings).toEqual(
     selected.toolBindings,
   );
+  const automatic = {
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
+    },
+  };
+  expect((await normalizeValue({ ...plain, ...automatic })).toolBindings).toEqual(
+    automatic.toolBindings,
+  );
+  await expectRejected(automatic, { ...humanClient(), internal: { syntheticClient: true } });
+  await expectRejected({
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: false },
+    },
+  });
   await expectRejected({
     toolBindings: {
       knowledge_scribe: { kind: "memory", sources: ["memory-md"], agentId: "other" },

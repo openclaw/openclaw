@@ -6,16 +6,20 @@ import {
   setAgentRunAttemptTerminalFailure,
   type AgentRunAttemptFailureSource,
 } from "../../agent-run-terminal-outcome.js";
+import { runAutomaticMemoryImport } from "../../automatic-memory-import.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
+import { recordModelFallbackStop } from "../../failover-error.js";
 import {
   buildAgentRunBlockedUserMessage,
   runBeforeAgentRunGate,
 } from "../../harness/before-agent-run.js";
 import { resolvePendingRuntimeContextReplay } from "../../internal-runtime-context.js";
+import { isAutomaticMemoryImport } from "../../knowledge-scribe-scope.js";
 import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
 import { createCompactionRequestBudget } from "../../sessions/compaction/request-budget.js";
 import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
+import { buildAssistantMessage, buildUsageWithNoCost } from "../../stream-message-shared.js";
 import { prepareGooglePromptCacheStreamFn } from "../google-prompt-cache.js";
 import { log } from "../logger.js";
 import {
@@ -276,6 +280,37 @@ export async function runEmbeddedAttemptPromptPhase(
         setFailure(new Error(block.message), "hook:before_agent_run");
         skipPromptSubmission = true;
       }
+    }
+
+    if (!skipPromptSubmission && isAutomaticMemoryImport(attempt.toolBindings?.knowledge_scribe)) {
+      await attempt.userTurnTranscriptRecorder?.persistApproved({ cwd: effectiveWorkspace });
+      runAbortController.signal.throwIfAborted();
+      const text = await runAutomaticMemoryImport({
+        selection: attempt.toolBindings?.knowledge_scribe,
+        tools: promptToolPolicy.current.uncompactedEffectiveTools,
+        signal: prepared.toolBase.toolAbortSignal,
+        assertCurrent: promptAssembly.assertHostActive,
+      });
+      if (text === undefined) {
+        throw new Error("Memory import lost its automatic selection.");
+      }
+      const assistant = buildAssistantMessage({
+        model: attempt.model,
+        content: [{ type: "text", text }],
+        stopReason: "stop",
+        usage: buildUsageWithNoCost({}),
+      });
+      await withTranscriptWrite(async () => {
+        runAbortController.signal.throwIfAborted();
+        promptAssembly.assertHostActive?.();
+        await sessionManager.appendMessageAsync(assistant);
+        sessionManager.flushPendingPersistence();
+      });
+      sessionRuntimeState.prePromptMessageCount = activeSession.messages.length;
+      activeSession.agent.state.messages.push(assistant);
+      preparedStreamRuntime.stream.subscription.assistantTexts.push(text);
+      promptState.finalPromptText = promptContext.promptForSession;
+      return { promptStartedAt, transcriptLeafId };
     }
 
     if (!skipPromptSubmission) {
@@ -613,6 +648,9 @@ export async function runEmbeddedAttemptPromptPhase(
     }
     publishDispatchState(state);
   } catch (error) {
+    if (isAutomaticMemoryImport(attempt.toolBindings?.knowledge_scribe) && error instanceof Error) {
+      recordModelFallbackStop(error);
+    }
     const promptErrorOutcome = await handleEmbeddedAttemptPromptError({
       activeSession,
       attempt,

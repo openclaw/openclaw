@@ -2,8 +2,12 @@ import type { CronStoredJob } from "../cron/types.js";
 
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
-export type MemoryScribeSource = "memory-md" | "lancedb" | "daily-notes" | "dreams";
-export type MemoryScribeSelection = { kind: "memory"; sources: MemoryScribeSource[] };
+export type MemoryScribeSource = "memory-md" | "lancedb" | "daily-notes" | "dreams" | "sessions";
+export type MemoryScribeSelection = {
+  kind: "memory";
+  sources: MemoryScribeSource[];
+  automatic?: true;
+};
 
 export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSelection {
   if (
@@ -17,20 +21,29 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
   }
   const sources = value.sources;
   return (
-    Object.keys(value).length === 2 &&
+    Object.keys(value).length === ("automatic" in value ? 3 : 2) &&
+    Object.keys(value).every((key) => ["kind", "sources", "automatic"].includes(key)) &&
+    (!Object.hasOwn(value, "automatic") || ("automatic" in value && value.automatic === true)) &&
     Array.isArray(sources) &&
     sources.length > 0 &&
-    sources.length <= 4 &&
+    sources.length <= 5 &&
     (!sources.includes("lancedb") || sources.includes("memory-md")) &&
     sources.every(
       (source) =>
         source === "memory-md" ||
         source === "lancedb" ||
         source === "daily-notes" ||
-        source === "dreams",
+        source === "dreams" ||
+        source === "sessions",
     ) &&
     new Set(sources).size === sources.length
   );
+}
+
+export function isAutomaticMemoryImport(value: unknown): value is MemoryScribeSelection & {
+  automatic: true;
+} {
+  return isMemoryScribeSelection(value) && value.automatic === true;
 }
 
 export function isKnowledgeScribeScope(

@@ -138,7 +138,7 @@ async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMOR
   });
   const file = { path: name, sha256: createHash("sha256").update(text).digest("hex") };
   await writeFile(path.join(workspace, file.path), text);
-  const checkpoints = stores.openKeyedStoreV2<string>(
+  const checkpoints = stores.openKeyedStoreV2<unknown>(
     { namespace: "memory-import-progress", retention: "retained" },
     { assertCurrent() {} },
   );
@@ -316,11 +316,12 @@ async function openDailyImport(excerpt: string, note = "memory/2026-11-09-handov
   };
   const submit = async (
     batch: {
-      kind: string;
+      kind?: string;
       text: string;
       occurred_at?: string;
       due_at?: string;
       subject?: string;
+      pending?: number;
       sourceRelativeDates?: {
         occurred_at?: { quote: string; expression: string };
         due_at?: { quote: string; expression: string };
@@ -338,7 +339,7 @@ async function openDailyImport(excerpt: string, note = "memory/2026-11-09-handov
     );
     return f.tool(progress, {
       operation: "complete",
-      file: inventory.files[0],
+      file: { path: note },
       readReceipt,
       result: { excerpt: passage, items: batch },
     });
@@ -723,7 +724,7 @@ it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is ret
   const save = (excerpt: string) =>
     f.tool(progress, {
       operation: "save",
-      file,
+      file: { path: file.path },
       result: { excerpt, items: [{ kind: "fact", text: fact }] },
     });
   const claims = async () => (await f.tool("knowledge_records", { kind: "claim" })).records;
@@ -741,6 +742,303 @@ it("keeps a withdrawn claim withdrawn when an unchanged checkpointed note is ret
   await save(fact);
   expect(await claims()).toEqual([]);
   expect(inventory.completed).toEqual([file.path]);
+});
+
+it.each([false, true])(
+  "replays a retained hashless import receipt (accepted=%s)",
+  async (accepted) => {
+    const text = "The workshop uses copper labels.";
+    const { f, file, checkpoints, key } = await openImport(text);
+    const items = [{ kind: "fact" as const, text }];
+    const result = { excerpt: text, items };
+    const bytes = createHash("sha256")
+      .update(JSON.stringify(["memory-import", key, null, result]))
+      .digest()
+      .subarray(0, 16);
+    bytes[6] = (bytes[6]! & 0x0f) | 0x80;
+    bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+    const hex = bytes.toString("hex");
+    const requestId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    const input = { requestId, attribution: file.path, ...result };
+    if (accepted) {
+      await expect(f.seedRemember(input, true)).rejects.toThrow("interrupted after acceptance");
+    } else {
+      const saved = await f.seedRemember(input);
+      await checkpoints.register(
+        JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path + ":pending-dates"]),
+        { sourceHash: file.sha256, pendingDates: [], settledClaims: [saved.items[0]!.id] },
+      );
+      const original = await f.detail(saved.items[0]!.id);
+      await f.write("knowledge_withdraw", {
+        id: original.id,
+        expectedRevision: original.revision,
+        expectedHash: original.hash,
+        reason: "Withdraw the historical import.",
+      });
+    }
+    const receipt = await f.tool("knowledge_mutation", { requestId, includeFiles: false });
+    expect(receipt.receipt).toMatchObject({
+      requestId,
+      state: accepted ? "accepted" : "published",
+    });
+    await f.tool(progress, { operation: "check" });
+    const replay = await f
+      .tool(progress, { operation: "save", file: { path: file.path }, result })
+      .catch((error: unknown) => ({ error: String(error) }));
+    expect(replay).toMatchObject(accepted ? { saved: 1 } : { saved: 0, alreadyKnown: 1 });
+    expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(
+      accepted ? 1 : 0,
+    );
+    expect(
+      (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt,
+    ).toMatchObject({ requestId, state: "published" });
+  },
+);
+
+it("rejects a path-only save after its checked source changes without publishing", async () => {
+  const text = "The calibration card is named Willow Finch.";
+  const { f, workspace, work, file } = await openImport(text);
+  await f.tool(progress, { operation: "check" });
+  const read = wrapReadSourceCapture(createReadTool(workspace), workspace, (page) =>
+    work.observe({ completed: [], readPage: page }),
+  );
+  await read.execute("checked-source", { path: file.path });
+  await writeFile(path.join(workspace, file.path), text + " The revised card has a silver edge.");
+  const result = { excerpt: text, items: [{ kind: "fact", text }] };
+  const failure = await f
+    .tool(progress, { operation: "save", file: { path: file.path }, result })
+    .then(
+      () => "published",
+      (error: unknown) => String(error),
+    );
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual([]);
+  expect(failure).toMatch(/check/i);
+  await f.tool(progress, { operation: "check" });
+  await expect(
+    f.tool(progress, { operation: "save", file: { path: file.path }, result }),
+  ).resolves.toMatchObject({ saved: 1 });
+});
+
+it("settles numbered reworded proposals with real progress and journal replay", async () => {
+  const first = "On 2026-11-09, the warehouse ledger closed with marker ledger-01.";
+  const second = "On 2026-11-09, the delivery log closed with marker delivery-02.";
+  const { f, start, check, submit, note } = await openDailyImport(first + " " + second);
+  const proposed = [
+    {
+      kind: "event",
+      text: "The warehouse ledger closed with marker ledger-01 on 2026-11-09.",
+      occurred_at: "2026-11-09",
+    },
+    {
+      kind: "event",
+      text: "The delivery log closed with marker delivery-02 on 2026-11-09.",
+      occurred_at: "2026-11-09",
+    },
+  ];
+  start();
+  await f.tool(progress, check);
+  const save = (excerpt: string, items: unknown[]) =>
+    f.tool(progress, {
+      operation: "save",
+      file: { path: note },
+      result: { excerpt, items },
+    });
+  const pending = await save(first + " " + second, proposed);
+  expect(pending.pendingDates).toMatchObject([
+    { number: 1, text: proposed[0]!.text },
+    { number: 2, text: proposed[1]!.text },
+  ]);
+  await expect(save(first, [{ ...proposed[0], pending: 99 }])).rejects.toThrow(
+    /pending date number/,
+  );
+  await expect(save(first, [{ ...proposed[0], pending: 1, kind: "fact" }])).rejects.toThrow(
+    /identity/,
+  );
+  await expect(
+    save(first, [
+      {
+        ...proposed[0],
+        pending: 1,
+        sourceRelativeDates: { occurred_at: { quote: first, expression: "today" } },
+      },
+    ]),
+  ).rejects.toThrow(/relative-date evidence/);
+  const corrected = { kind: "event", text: first, occurred_at: "2026-11-09" };
+  expect(await save(first, [corrected])).toMatchObject({ saved: 1, unresolvedDate: true });
+  expect(await save(first, [{ ...corrected, pending: 1 }])).toMatchObject({
+    saved: 0,
+    alreadyKnown: 1,
+    pendingDates: [{ number: 2 }],
+  });
+  expect(await save(first, [{ ...corrected, pending: 1 }])).toMatchObject({
+    saved: 0,
+    alreadyKnown: 1,
+    pendingDates: [{ number: 2 }],
+  });
+  await expect(
+    save(first, [{ ...corrected, text: "A changed settled proposal.", pending: 1 }]),
+  ).rejects.toThrow(/already settled/);
+  const [claim] = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  expect((await f.detail(claim.id)).body).toBe(first);
+  await f.write("knowledge_withdraw", {
+    id: claim.id,
+    expectedRevision: claim.revision,
+    expectedHash: claim.hash,
+    reason: "Withdraw the first import.",
+  });
+  expect(await save(first, [{ ...corrected, pending: 1 }])).toMatchObject({
+    saved: 0,
+    alreadyKnown: 1,
+  });
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual([]);
+  const remaining = await f.tool(progress, check);
+  expect(remaining.pendingDates).toMatchObject([{ number: 2 }]);
+  expect(remaining.pendingDates).toHaveLength(1);
+  expect(
+    await submit([{ kind: "event", text: second, occurred_at: "2026-11-09", pending: 2 }], second),
+  ).toMatchObject({ completed: [note], saved: 1 });
+  expect((await f.tool(progress, check)).pendingDates).toBeUndefined();
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toHaveLength(1);
+});
+
+it("keeps settled numbers withdrawn when corrections are regrouped", async () => {
+  const first = "On 2026-11-09, the warehouse ledger closed.";
+  const second = "On 2026-11-09, the delivery log closed.";
+  const extra = "The dispatch tray is blue.";
+  const excerpt = `${first} ${second} ${extra}`;
+  const { f, start, check, note } = await openDailyImport(excerpt);
+  start();
+  await f.tool(progress, check);
+  const save = (items: unknown[]) =>
+    f.tool(progress, {
+      operation: "save",
+      file: { path: note },
+      result: { excerpt, items },
+    });
+  expect(
+    await save([
+      {
+        kind: "event",
+        text: "The warehouse ledger closed on 2026-11-09.",
+        occurred_at: "2026-11-09",
+      },
+      { kind: "event", text: "The delivery log closed on 2026-11-09.", occurred_at: "2026-11-09" },
+    ]),
+  ).toMatchObject({ pendingDates: [{ number: 1 }, { number: 2 }] });
+  const corrected = [first, second].map((text, i) => ({
+    kind: "event",
+    text,
+    occurred_at: "2026-11-09",
+    pending: i + 1,
+  }));
+  expect(await save(corrected)).toMatchObject({ saved: 2 });
+  const claims = async () => (await f.tool("knowledge_records", { kind: "claim" })).records;
+  const original = expectDefined(
+    (await claims()).find((row: { text: string }) => row.text === first),
+    "first corrected claim",
+  );
+  await f.write("knowledge_withdraw", {
+    id: original.id,
+    expectedRevision: original.revision,
+    expectedHash: original.hash,
+    reason: "Withdraw the first grouped correction.",
+  });
+  expect(await save([corrected[0]])).toMatchObject({ saved: 0, alreadyKnown: 1 });
+  expect(await claims()).toHaveLength(1);
+  expect(await save([corrected[0], { kind: "fact", text: extra }])).toMatchObject({
+    saved: 1,
+    alreadyKnown: 1,
+  });
+  expect((await claims()).map((row: { text: string }) => row.text).toSorted()).toEqual(
+    [second, extra].toSorted(),
+  );
+});
+
+it("recovers hash-only pending state without inventing wording or recycling numbers", async () => {
+  const text = "The team prefers concise handoffs.";
+  const { f, submit, check, note } = await openDailyImport(text);
+  const proposal = { kind: "preference", text, occurred_at: "2026-11-09" };
+  await submit([proposal]);
+  const store = createPluginStateRuntimeStores("knowledge", () => {}).openKeyedStoreV2<{
+    nextPendingNumber?: number;
+    excerpts?: Record<string, string>;
+    pendingDates: { number?: number; proposal?: unknown; excerptKey?: string }[];
+  }>({ namespace: "memory-import-progress", retention: "retained" }, { assertCurrent() {} });
+  const key = JSON.stringify([f.f.manifest.vaultId, "main", "private", note + ":pending-dates"]);
+  const prior = expectDefined(await store.lookup(key), "retained pending dates");
+  delete prior.nextPendingNumber;
+  delete prior.excerpts;
+  for (const row of prior.pendingDates) {
+    delete row.number;
+    delete row.proposal;
+    delete row.excerptKey;
+  }
+  await store.register(key, prior);
+  expect((await f.tool(progress, check)).pendingDates).toEqual([{ path: note }]);
+  await expect(
+    submit([{ ...proposal, text: "Concise handoffs are preferred.", pending: 1 }]),
+  ).rejects.toThrow(/pending date number/);
+  expect(await submit([proposal])).toMatchObject({ pendingDates: [{ number: 1, text }] });
+  await expect(
+    submit([{ kind: "fact", text: "Concise handoffs are preferred.", pending: 1 }]),
+  ).rejects.toThrow(/identity/);
+  const correction = { text: "Concise handoffs are preferred.", pending: 1 };
+  const declaration = expectDefined(
+    f.registeredTools().find((tool) => tool.name === progress),
+    "import declaration",
+  );
+  const input = {
+    operation: "save",
+    file: { path: note },
+    result: { excerpt: text, items: [correction] },
+  };
+  expect(Check(declaration.parameters, input)).toBe(true);
+  expect(
+    Check(declaration.parameters, { ...input, result: { excerpt: text, items: [{ text }] } }),
+  ).toBe(false);
+  expect(await submit([correction])).toMatchObject({ saved: 1 });
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toMatchObject([
+    { claimKind: "preference" },
+  ]);
+  await writeFile(path.join(f.f.root, note), text + " The team prefers weekly reviews.");
+  await expect(submit([{ ...proposal, pending: 1 }])).rejects.toThrow(/pending date number/);
+  expect(await submit([proposal])).toMatchObject({ pendingDates: [{ number: 2 }] });
+});
+
+it("retains distinct full-sized pending passages without copying their bytes into progress", async () => {
+  const statements = Array.from(
+    { length: 64 },
+    (_, i) => `The preference for station ${i} is paper handoffs.`,
+  );
+  const excerpts = statements.map((text) => text.padEnd(16 * 1024, " "));
+  const { f, start, check, note } = await openDailyImport(
+    statements[63] + "\n" + excerpts.join("\n"),
+  );
+  start();
+  await f.tool(progress, check);
+  const save = (excerpt: string, items: unknown[]) =>
+    f.tool(progress, {
+      operation: "save",
+      file: { path: note },
+      result: { excerpt, items },
+    });
+  const outcomes = [];
+  for (let i = 0; i < excerpts.length; i++) {
+    const result = await save(excerpts[i]!, [
+      { kind: "preference", text: statements[i], occurred_at: "2026-11-09" },
+    ]).then(
+      (value) => value.pendingDates.length,
+      (error: unknown) => String(error),
+    );
+    outcomes.push(result);
+  }
+  expect(outcomes).toEqual(statements.map((_, i) => i + 1));
+  expect((await f.tool(progress, check)).pendingDates).toHaveLength(64);
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual([]);
+  const item = { kind: "preference", text: statements[63], pending: 64 };
+  await expect(save(statements[0]!, [item])).rejects.toThrow(/supporting passage/);
+  expect(await save(statements[63]!, [item])).toMatchObject({ saved: 1 });
+  expect(await save(statements[63]!, [item])).toMatchObject({ saved: 0, alreadyKnown: 1 });
 });
 
 it("refreshes the checked hash when DREAMS.md changes before the final page", async () => {
@@ -1412,4 +1710,270 @@ it("persists observed listing activity through the plugin-harness tool surface",
     previousCursors: [{ sessionKey: src, through: 1003, recoverBoundary: true }],
   });
   await expect(fin(s3, [])).rejects.toThrow("No complete read");
+});
+
+it.each([false, true])(
+  "recovers an automatic note publication before extraction and preserves withdrawal (accepted=%s)",
+  async (accepted) => {
+    const text = "The reference kit is called Copper Wren.";
+    const { f, file, key, checkpoints } = await openImport(text);
+    Object.assign(f.context, { sessionKey: "agent:main:import-fixture" });
+    Object.assign(f.context.toolBindings, {
+      knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
+    });
+    const complete = vi.fn<typeof f.f.api.runtime.llm.complete>();
+    f.f.api.runtime.llm = {
+      complete,
+      acquireLocalService: async () => {
+        throw new Error("unused");
+      },
+    };
+    const requestId = randomUUID();
+    const learning = { excerpt: text, items: [{ kind: "fact", text }] };
+    const input = { ...learning, attribution: file.path, requestId };
+    await checkpoints.register(
+      JSON.stringify([f.f.manifest.vaultId, "main", "private", file.path + ":pending-dates"]),
+      {
+        sourceHash: file.sha256,
+        pendingDates: [],
+        settledClaims: [],
+        coverage: {
+          offset: 0,
+          inFlight: {
+            end: Buffer.byteLength(text),
+            index: 0,
+            steps: [{ learning, offset: 0 }],
+            prepared: { note: { learning, accepted: [0], known: [], offset: 0, input } },
+          },
+        },
+      },
+    );
+    if (accepted) {
+      await expect(
+        f.seedRemember({ ...input, items: [{ kind: "fact", text }] }, true),
+      ).rejects.toThrow("interrupted after acceptance");
+    } else {
+      await f.seedRemember({ ...input, items: [{ kind: "fact", text }] });
+    }
+    expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+      importSummary: { complete: true, read: 1, saved: 1, unfinished: 0 },
+    });
+    expect(complete).not.toHaveBeenCalled();
+    expect(
+      (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt,
+    ).toMatchObject({ requestId, state: "published" });
+    expect(await checkpoints.lookup(key)).toBe(file.sha256);
+    const [claim] = (await f.tool("knowledge_records", { kind: "claim" })).records;
+    expect(claim.text).toBe(text);
+    await f.write("knowledge_withdraw", {
+      id: claim.id,
+      expectedRevision: claim.revision,
+      expectedHash: claim.hash,
+      reason: "Withdraw the imported decision.",
+    });
+    expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+      importSummary: { complete: true, skipped: 1, saved: 0 },
+    });
+    expect(complete).not.toHaveBeenCalled();
+    expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual([]);
+  },
+);
+
+it("rejects extractor metadata and stale note batches without publishing or checkpointing", async () => {
+  const text = "The workshop uses copper labels.";
+  const { f, file, key, checkpoints, workspace } = await openImport(text);
+  Object.assign(f.context, { sessionKey: "agent:main:import-fixture" });
+  let stale = false;
+  const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
+    const batch = JSON.parse(input.messages[0]!.content);
+    expect(batch).toEqual({ text });
+    if (stale) await writeFile(path.join(workspace, file.path), text + " Revised source.");
+    return {
+      text: JSON.stringify({
+        lessons: [
+          { kind: "fact", text, excerpt: text, ...(!stale && { requestId: randomUUID() }) },
+        ],
+      }),
+      provider: "fixture",
+      model: "fake-control-flow",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    };
+  });
+  f.f.api.runtime.llm = {
+    complete,
+    acquireLocalService: async () => {
+      throw new Error("unused");
+    },
+  };
+  await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
+    "automatic Memory import",
+  );
+  expect(complete).not.toHaveBeenCalled();
+  Object.assign(f.context.toolBindings, {
+    knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
+  });
+  await expect(f.tool(progress, { operation: "import" })).rejects.toThrow("invalid facts");
+  stale = true;
+  await expect(f.tool(progress, { operation: "import" })).rejects.toThrow("changed");
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual([]);
+  expect(await checkpoints.lookup(key)).toBeUndefined();
+});
+
+it("keeps a boundary-spanning note event intact and leaves indivisible passages unfinished", async () => {
+  const routine = "Routine check finished. ";
+  const prefix = routine.repeat(Math.floor((16 * 1024 - 35) / Buffer.byteLength(routine)));
+  const event =
+    "On 2026-11-09, the warehouse selected copper labels for the reference kit and scheduled its first inspection for 2026-11-16.";
+  const text = prefix + event;
+  const { f, file, key, checkpoints, workspace } = await openImport(text);
+  Object.assign(f.context, { sessionKey: "agent:main:import-fixture" });
+  Object.assign(f.context.toolBindings, {
+    knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
+  });
+  const supplied: string[] = [];
+  const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
+    const batch = JSON.parse(input.messages[0]!.content);
+    supplied.push(batch.text);
+    expect(Buffer.byteLength(batch.text)).toBeLessThanOrEqual(16 * 1024);
+    return {
+      text: JSON.stringify({
+        lessons: batch.text.includes(event)
+          ? [{ kind: "event", text: event, occurred_at: "2026-11-09", excerpt: event }]
+          : [],
+      }),
+      provider: "fixture",
+      model: "fake-control-flow",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    };
+  });
+  f.f.api.runtime.llm = {
+    complete,
+    acquireLocalService: async () => {
+      throw new Error("unused");
+    },
+  };
+  expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+    importSummary: { complete: true, saved: 1, unfinished: 0 },
+  });
+  expect(supplied.join("")).toBe(text);
+  expect(supplied.some((batch) => batch.includes(event))).toBe(true);
+  const [claim] = (await f.tool("knowledge_records", { kind: "claim" })).records;
+  expect(claim).toMatchObject({ text: event, occurredAt: "2026-11-09" });
+  expect(await checkpoints.lookup(key)).toBe(file.sha256);
+
+  await writeFile(path.join(workspace, file.path), "unsplit ".repeat(4096));
+  complete.mockClear();
+  await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
+    "without splitting a paragraph or sentence",
+  );
+  expect(complete).not.toHaveBeenCalled();
+  expect(await checkpoints.lookup(key)).toBe(file.sha256);
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual([claim]);
+});
+
+it("covers all inventory pages and rereads no unchanged automatic sources", async () => {
+  const { f, workspace, checkpoints, file } = await openImport("Routine workspace check.");
+  await mkdir(path.join(workspace, "memory"));
+  const sources = Array.from(
+    { length: 101 },
+    (_, i) => `memory/archive-${String(i).padStart(3, "0")}.md`,
+  );
+  for (const sourcePath of sources)
+    await writeFile(path.join(workspace, sourcePath), "Routine check.");
+  Object.assign(f.context, { sessionKey: "agent:main:import-fixture" });
+  Object.assign(f.context.toolBindings, {
+    knowledge_scribe: { kind: "memory", sources: ["memory-md", "daily-notes"], automatic: true },
+  });
+  const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async () => ({
+    text: JSON.stringify({ lessons: [] }),
+    provider: "fixture",
+    model: "fake-control-flow",
+    agentId: "main",
+    usage: {},
+    execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+    audit: { caller: { kind: "plugin", id: "knowledge" } },
+    stopReason: "stop",
+  }));
+  f.f.api.runtime.llm = {
+    complete,
+    acquireLocalService: async () => {
+      throw new Error("unused");
+    },
+  };
+  expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+    importSummary: { complete: true, read: 102, saved: 0, unfinished: 0 },
+  });
+  for (const sourcePath of [file.path, ...sources]) {
+    expect(
+      await checkpoints.lookup(
+        JSON.stringify([f.f.manifest.vaultId, "main", "private", sourcePath]),
+      ),
+    ).toMatch(/^[a-f0-9]{64}$/u);
+  }
+  complete.mockClear();
+  expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+    importSummary: { complete: true, skipped: 102, saved: 0 },
+  });
+  expect(complete).not.toHaveBeenCalled();
+});
+
+it("corrects an automatic note proposal with app-held identity and prior wording", async () => {
+  const text = "On 2026-11-09, the warehouse ledger closed with marker ledger-01.";
+  const proposal = "The warehouse ledger closed with marker ledger-01 on 2026-11-09.";
+  const { f, note } = await openDailyImport(text);
+  Object.assign(f.context, { sessionKey: "agent:main:import-fixture" });
+  Object.assign(f.context.toolBindings, {
+    knowledge_scribe: { kind: "memory", sources: ["daily-notes"], automatic: true },
+  });
+  const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
+    const batch = JSON.parse(input.messages[0]!.content);
+    expect(Object.keys(batch).toSorted()).toEqual(
+      batch.proposal ? ["proposal", "referenceDate", "text"] : ["referenceDate", "text"],
+    );
+    expect(batch.text).toBe(text);
+    if (batch.proposal) expect(batch.proposal).toEqual({ kind: "event", text: proposal });
+    return {
+      text: JSON.stringify({
+        lessons: [
+          {
+            ...(batch.proposal ? {} : { kind: "event" }),
+            text: batch.proposal ? text : proposal,
+            occurred_at: "2026-11-09",
+            excerpt: text,
+          },
+        ],
+      }),
+      provider: "fixture",
+      model: "fake-control-flow",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    };
+  });
+  f.f.api.runtime.llm = {
+    complete,
+    acquireLocalService: async () => {
+      throw new Error("unused");
+    },
+  };
+  expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+    importSummary: { complete: true, saved: 1, unfinished: 0 },
+  });
+  expect(complete).toHaveBeenCalledTimes(2);
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toMatchObject([
+    { text, claimKind: "event" },
+  ]);
+  expect(await f.tool(progress, { operation: "check", files: [{ path: note }] })).toMatchObject({
+    completed: [note],
+  });
 });

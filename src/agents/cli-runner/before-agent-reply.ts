@@ -10,6 +10,7 @@ import {
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import { resolveCliBackendConfig } from "../cli-backends.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent-runner/types.js";
+import { isAutomaticMemoryImport } from "../knowledge-scribe-scope.js";
 import { cliBackendLog, formatCliBackendOutputDigest } from "./log.js";
 import type { RunCliAgentParams } from "./types.js";
 
@@ -19,7 +20,9 @@ export async function runCliBeforeAgentReply(
 ): Promise<EmbeddedAgentRunResult | undefined> {
   const hookStartedAt = Date.now();
   const hookResult =
-    params.isolatedCompletion || params.controlOperation
+    params.isolatedCompletion ||
+    params.controlOperation ||
+    isAutomaticMemoryImport(params.toolBindings?.knowledge_scribe)
       ? undefined
       : await runBeforeAgentReplyForTurn({
           runId: params.runId,

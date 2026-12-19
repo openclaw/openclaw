@@ -25,14 +25,16 @@ import {
   RememberInput,
   REMEMBER_EXCERPT_MAX_BYTES,
   type RememberResult,
+  type RememberItem,
 } from "./remember-contract.js";
 import { digest } from "./scan-primitives.js";
+import { canonical } from "./storage-types.js";
 import type { StoreRuntime } from "./store-runtime.js";
 import { validSourceDate } from "./temporal.js";
 
 export function hasMemorySourceSelection(
   scope: unknown,
-): scope is { kind: "memory"; sources: string[] } {
+): scope is { kind: "memory"; sources: string[]; automatic?: true } {
   return isRecord(scope) && scope.kind === "memory" && Array.isArray(scope.sources);
 }
 
@@ -135,7 +137,7 @@ function statesNoteDay(text: string, day: string) {
   return false;
 }
 
-export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearning) {
+export function dailyNoteClaims(sourcePath: string, learning: ResolvedImportLearning) {
   const day = /^(\d{4}-\d{2}-\d{2})(?:-[a-z0-9]+)*\.md$/u.exec(path.basename(sourcePath))?.[1];
   if (!day) {
     if (learning.items.some((item) => item.sourceRelativeDates)) {
@@ -214,28 +216,147 @@ export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearni
   return { ...learning, items };
 }
 
+type ImportItem = MemoryImportLearning["items"][number] & Pick<RememberItem, "kind">;
+export type ResolvedImportLearning = Omit<MemoryImportLearning, "items"> & { items: ImportItem[] };
+type ImportIdentity = Pick<ImportItem, "kind" | "subject" | "about" | "infer_subject" | "origin">;
 type PendingDate = {
+  settled?: false;
+  number?: number;
+  proposal?: ImportItem;
+  excerptKey?: string;
   claim: string;
   subject: string;
   passage: string;
   span?: [number, number];
 };
-
-export type PendingImportDates = {
-  sourceHash?: string;
-  pendingDates: PendingDate[];
-  settledClaims: string[];
+type SettledDate = {
+  settled: true;
+  number: number;
+  identity: ImportIdentity;
+  correction: string;
+  claimId: string;
 };
 
+export type PendingImportDates = {
+  coverage?: import("./memory-note-import.js").NoteImportCoverage;
+  nextPendingNumber?: number;
+  sourceHash?: string;
+  pendingDates: (PendingDate | SettledDate)[];
+  settledClaims: string[];
+  excerpts?: Record<string, string>;
+};
+
+function importIdentity(item: ImportIdentity): ImportIdentity {
+  return {
+    kind: item.kind,
+    ...(item.subject !== undefined && { subject: item.subject }),
+    ...(item.about !== undefined && { about: item.about }),
+    ...(item.infer_subject !== undefined && { infer_subject: item.infer_subject }),
+    ...(item.origin !== undefined && { origin: item.origin }),
+  };
+}
+
+function importCorrection(excerpt: string, item: ImportItem) {
+  const { pending: _pending, sourceRelativeDates: _relative, ...claim } = item;
+  return digest(canonical([excerpt, claim]));
+}
+
+export function correctImportDates(
+  state: PendingImportDates,
+  learning: MemoryImportLearning,
+  supported: readonly number[] = [],
+) {
+  const used = new Set<number>();
+  const alreadyKnown: string[] = [];
+  const items = learning.items.flatMap<ImportItem>((item) => {
+    if (item.pending === undefined) {
+      if (!item.kind) {
+        throw new Error("New import proposals require a kind.");
+      }
+      return [{ ...item, kind: item.kind }];
+    }
+    const prior = state.pendingDates.find((row) => row.number === item.pending);
+    if (!prior || used.has(item.pending)) {
+      throw new Error(
+        "Unknown or repeated pending date number. Check this file’s pendingDates before correcting it.",
+      );
+    }
+    const proposal = prior.settled ? prior.identity : prior.proposal;
+    if (!proposal) {
+      throw new Error(
+        "This pending proposal needs its original wording and supporting passage before correction.",
+      );
+    }
+    used.add(item.pending);
+    const identity = importIdentity(proposal);
+    for (const key of ["kind", "subject", "about", "infer_subject", "origin"] as const) {
+      if (item[key] !== undefined && item[key] !== identity[key]) {
+        throw new Error("A pending correction cannot change the original proposal’s identity.");
+      }
+    }
+    const corrected = { ...item, ...identity };
+    if (prior.settled) {
+      if (importCorrection(learning.excerpt, corrected) !== prior.correction) {
+        throw new Error(
+          "This pending number is already settled. Retry its original correction or correct the published claim.",
+        );
+      }
+      alreadyKnown.push(prior.claimId);
+      return [];
+    }
+    const excerpt = prior.excerptKey && state.excerpts?.[prior.excerptKey];
+    const supportedPassage = excerpt
+      ? excerpt.includes(learning.excerpt) || learning.excerpt.includes(excerpt)
+      : prior.span && state.sourceHash && supported.includes(item.pending);
+    if (!supportedPassage) {
+      throw new Error(
+        "A pending correction must cite its original supporting passage or a passage within it.",
+      );
+    }
+    return [corrected];
+  });
+  return { ...learning, items, alreadyKnown };
+}
+
+export function pendingImportDates(sourcePath: string, state: PendingImportDates) {
+  const entries = [];
+  for (const row of state.pendingDates) {
+    if (row.settled) {
+      continue;
+    }
+    entries.push({
+      path: sourcePath,
+      ...(row.number !== undefined && { number: row.number }),
+      ...(row.proposal && { text: row.proposal.text }),
+    });
+  }
+  return entries;
+}
+
 export async function reconcileImportDates(
-  pending: PendingDate[],
-  learning: Pick<RememberInput, "excerpt" | "items">,
-  accepted: RememberInput["items"],
+  state: PendingImportDates,
+  learning: ResolvedImportLearning,
+  accepted: ResolvedImportLearning["items"],
   results: readonly RememberResult[],
   settled: Set<string>,
   resolveSubject: (query: string) => Promise<string>,
   start?: number,
 ) {
+  const pending = state.pendingDates;
+  const excerptKey = digest(learning.excerpt);
+  const settle = (row: PendingDate | SettledDate, item: ImportItem, claimId: string) => {
+    if (row.number === undefined) {
+      pending.splice(pending.indexOf(row), 1);
+    } else {
+      pending[pending.indexOf(row)] = {
+        number: row.number,
+        settled: true,
+        identity: importIdentity(item),
+        correction: importCorrection(learning.excerpt, item),
+        claimId,
+      };
+    }
+  };
   const passage = digest(learning.excerpt.trim());
   const normalize = (text: string) =>
     text.normalize("NFKC").trim().toLowerCase().replace(/\s+/gu, " ");
@@ -244,6 +365,16 @@ export async function reconcileImportDates(
   const rejected = learning.items.filter((item) => !accepted.includes(item));
   for (const [index, item] of [...accepted, ...rejected].entries()) {
     const result = results[index];
+    if (item.pending !== undefined) {
+      if (result) {
+        const prior = pending.find((row) => row.number === item.pending);
+        if (prior) {
+          settle(prior, item, result.id);
+        }
+        settled.add(result.id);
+      }
+      continue;
+    }
     if (result && settled.has(result.id)) {
       continue;
     }
@@ -256,8 +387,8 @@ export async function reconcileImportDates(
     const claim = digest(text);
     const phrase =
       result && learning.excerpt.includes(item.text.trim()) ? digest(item.text.trim()) : undefined;
-    const matches = pending.filter((prior) => {
-      if (prior.subject !== subject) {
+    const matches = pending.filter((prior): prior is PendingDate => {
+      if (prior.settled || prior.subject !== subject) {
         return false;
       }
       if (prior.passage === phrase) {
@@ -266,12 +397,12 @@ export async function reconcileImportDates(
       if (prior.passage === passage) {
         return prior.claim === claim;
       }
-      return (
+      return Boolean(
         prior.claim === claim &&
         span &&
         prior.span &&
         ((prior.span[0] <= span[0] && span[1] <= prior.span[1]) ||
-          (span[0] <= prior.span[0] && prior.span[1] <= span[1]))
+          (span[0] <= prior.span[0] && prior.span[1] <= span[1])),
       );
     });
     if (!result) {
@@ -283,7 +414,32 @@ export async function reconcileImportDates(
           normalize(sentence).includes(text),
         );
         const evidence = quoted.length === 1 ? digest(quoted[0]!) : passage;
-        pending.push({ claim, subject, passage: evidence, ...(span && { span }) });
+        const number = state.nextPendingNumber ?? 1;
+        state.nextPendingNumber = number + 1;
+        if (!span) {
+          (state.excerpts ??= {})[excerptKey] = learning.excerpt;
+        }
+        pending.push({
+          number,
+          proposal: item,
+          ...(!span && { excerptKey }),
+          claim,
+          subject,
+          passage: evidence,
+          ...(span && { span }),
+        });
+      } else if (matches.length === 1 && !matches[0]!.proposal) {
+        const number = state.nextPendingNumber ?? 1;
+        state.nextPendingNumber = number + 1;
+        if (!span) {
+          (state.excerpts ??= {})[excerptKey] = learning.excerpt;
+        }
+        Object.assign(matches[0]!, {
+          number,
+          proposal: item,
+          ...(!span && { excerptKey }),
+          ...(span && { span }),
+        });
       }
       continue;
     }
@@ -293,11 +449,24 @@ export async function reconcileImportDates(
       matches.length === 1 &&
       (result.status === "inserted" || match.passage === passage || match.passage === phrase)
     ) {
-      pending.splice(pending.indexOf(match), 1);
+      settle(match, item, result.id);
     } else if (matches.length) {
       continue;
     }
     settled.add(result.id);
+  }
+  if (state.excerpts) {
+    const retained = new Set(
+      pending.flatMap((row) => (!row.settled && row.excerptKey ? [row.excerptKey] : [])),
+    );
+    for (const key of Object.keys(state.excerpts)) {
+      if (!retained.has(key)) {
+        delete state.excerpts[key];
+      }
+    }
+    if (!retained.size) {
+      delete state.excerpts;
+    }
   }
 }
 
@@ -473,12 +642,37 @@ export async function selectedMemoryFilePage(
   return { paths: page, nextCursor: paths.length > page.length ? page.at(-1) : undefined };
 }
 
+type ImportFilePage = { offset: number; maxBytes: number };
+type ImportFileResult = {
+  path: string;
+  sha256?: string;
+  offset?: number;
+  supported?: number[];
+  page?: { text: string; nextOffset: number; size: number };
+};
+
+function decodeImportPage(bytes: Buffer, offset: number, size: number, maxBytes: number) {
+  const end = Math.min(bytes.length, maxBytes);
+  for (let trim = 0; trim <= 3 && trim <= end; trim++) {
+    try {
+      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, end - trim));
+      if (!text && offset < size) continue;
+      return { text, nextOffset: offset + end - trim, size };
+    } catch {}
+  }
+  throw new Error("The selected memory file is not valid UTF-8 text.");
+}
+
+type ImportSourceSpan = { number: number; span: [number, number] };
+
 export async function resolveMemoryImportFile(
   file: { path: string; sha256?: string },
   tool: OpenClawPluginToolContext,
   signal?: AbortSignal,
   excerpt?: string,
-): Promise<{ path: string; sha256?: string; offset?: number } | undefined> {
+  evidence: readonly ImportSourceSpan[] = [],
+  page?: ImportFilePage,
+): Promise<ImportFileResult | undefined> {
   const workspace = memoryImportWorkspaceDir(tool);
   if (tool.sandbox) {
     const { sourceRoot } = createSandboxMemoryDiscovery(tool, tool.sandbox, signal, workspace);
@@ -497,16 +691,36 @@ done
 [ -e "$1" ] || exit 3
 [ -f "$1" ] || exit 1
 sha256sum < "$1"
-[ "$2" = hash ] || LC_ALL=C awk '
+if [ "$2" = page ]; then
+  wc -c < "$1"
+  dd if="$1" bs=1 skip="$4" count="$5" 2>/dev/null | base64
+  exit 0
+fi
+[ "$2" = hash ] || LC_ALL=C awk -v evidence="$3" '
+  BEGIN { count = split(evidence, entries, ";")
+    for (i = 1; i <= count; i++) {
+      split(entries[i], bounds, ","); ids[i] = bounds[1]; starts[i] = bounds[2]; ends[i] = bounds[3] } }
   FILENAME == "-" { quote = quote sep $0; sep = "\\n"; next }
-  { window = tail $0 "\\n"; at = index(window, quote)
-    if (at) { print bytes - length(tail) + at - 1; found = 1; exit }
+  { window = tail $0 "\\n"; scan = window; skipped = 0
+    while (at = index(scan, quote)) {
+      start = bytes - length(tail) + skipped + at - 1; end = start + length(quote)
+      if (!found) { offset = start; found = 1 }
+      for (i = 1; i <= count; i++)
+        if (!matched[i] && ((starts[i] <= start && end <= ends[i]) ||
+            (start <= starts[i] && ends[i] <= end))) { matched[i] = 1; hits++ }
+      if (hits == count) exit
+      skipped += at; scan = substr(scan, at + 1) }
     bytes += length($0) + 1
     tail = substr(window, length(window) - length(quote) + 2) }
-  END { exit !found }' - "$1"`,
+  END { if (found) { print offset
+      for (i = 1; i <= count; i++) if (matched[i]) print ids[i] }
+    exit !found }' - "$1"`,
         "memory-import",
         path.posix.resolve(sourceRoot, file.path),
-        excerpt === undefined ? "hash" : "quote",
+        page ? "page" : excerpt === undefined ? "hash" : "quote",
+        evidence.map(({ number, span }) => [number, ...span].join(",")).join(";"),
+        String(page?.offset ?? 0),
+        String(page?.maxBytes ?? 0),
       ],
       input: excerpt,
       signal,
@@ -519,11 +733,25 @@ sha256sum < "$1"
         `Could not verify the selected source or excerpt in the sandbox: ${file.path}`,
       );
     }
-    const [sum, offset] = result.stdout.trim().split(/\r?\n/u);
+    if (page) {
+      const [sum, size, ...encoded] = result.stdout.trim().split(/\r?\n/u);
+      return {
+        path: file.path,
+        sha256: sum?.split(/\s+/, 1)[0],
+        page: decodeImportPage(
+          Buffer.from(encoded.join(""), "base64"),
+          page.offset,
+          Number(size),
+          page.maxBytes,
+        ),
+      };
+    }
+    const [sum, offset, ...supported] = result.stdout.trim().split(/\r?\n/u);
     return {
       path: file.path,
       sha256: sum?.split(/\s+/, 1)[0],
       ...(offset && { offset: Number(offset) }),
+      ...(excerpt !== undefined && { supported: supported.map(Number) }),
     };
   }
   if (!workspace || tool.sandboxed) {
@@ -569,29 +797,53 @@ sha256sum < "$1"
     }
     input = createReadStream(absolutePath, { fd: opened.fd, signal });
   }
+  const pages: Buffer[] = [];
   const hash = createHash("sha256");
   const needle = excerpt === undefined ? undefined : Buffer.from(excerpt);
   let tail: Buffer = Buffer.alloc(0);
   let offset: number | undefined;
   let size = 0;
+  const supported = new Set<number>();
   for await (const bytes of input) {
     hash.update(bytes);
-    if (needle && offset === undefined) {
+    if (page && size < page.offset + page.maxBytes && size + bytes.length > page.offset) {
+      pages.push(
+        bytes.subarray(
+          Math.max(0, page.offset - size),
+          Math.min(bytes.length, page.offset + page.maxBytes - size),
+        ),
+      );
+    }
+    if (needle && (offset === undefined || supported.size < evidence.length)) {
       const window = tail.length ? Buffer.concat([tail, bytes]) : bytes;
-      const at = window.indexOf(needle);
-      if (at >= 0) {
-        offset = size - tail.length + at;
+      for (let at = window.indexOf(needle); at >= 0; at = window.indexOf(needle, at + 1)) {
+        const start = size - tail.length + at;
+        const end = start + needle.length;
+        offset ??= start;
+        for (const { number, span } of evidence) {
+          if ((span[0] <= start && end <= span[1]) || (start <= span[0] && span[1] <= end)) {
+            supported.add(number);
+          }
+        }
+        if (supported.size === evidence.length) {
+          break;
+        }
       }
-      size += bytes.length;
       tail = window.subarray(Math.max(0, window.length - needle.length + 1));
     }
+    size += bytes.length;
   }
   if (needle && offset === undefined) {
     throw new Error(
       `The excerpt does not occur in ${file.path}. Read that source and quote its own text.`,
     );
   }
-  return { path: file.path, sha256: hash.digest("hex"), ...(needle && { offset }) };
+  return {
+    path: file.path,
+    sha256: hash.digest("hex"),
+    ...(page && { page: decodeImportPage(Buffer.concat(pages), page.offset, size, page.maxBytes) }),
+    ...(needle && { offset, supported: [...supported] }),
+  };
 }
 
 export async function verifyMemoryImportSource(
@@ -599,6 +851,7 @@ export async function verifyMemoryImportSource(
   file: { path: string; sha256?: string },
   excerpt: string | undefined,
   signal?: AbortSignal,
+  evidence?: readonly ImportSourceSpan[],
 ) {
   if (
     excerpt !== undefined &&
@@ -620,9 +873,9 @@ export async function verifyMemoryImportSource(
         "This workspace cannot verify the source bytes. Use save without a hash to retain the facts without a checkpoint, or quote the complete file matching its observed hash.",
       );
     }
-    return { sha256: file.sha256, offset: file.sha256 ? 0 : undefined };
+    return { sha256: file.sha256, offset: file.sha256 ? 0 : undefined, supported: undefined };
   }
-  const found = await resolveMemoryImportFile(file, tool, signal, excerpt);
+  const found = await resolveMemoryImportFile(file, tool, signal, excerpt, evidence);
   if (!found) {
     throw new Error(`The selected file no longer exists: ${file.path}`);
   }

@@ -53,6 +53,7 @@ import { isSetupCredentialAccessible } from "../auth-profiles/setup-access.js";
 import { loadAuthProfileStoreForRuntimeAsync } from "../auth-profiles/store-runtime.js";
 import { resolveRuntimeAuthProfileAgentDir } from "../auth-profiles/store.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import { MEMORY_IMPORT_TOOL } from "../automatic-memory-import.js";
 import {
   buildBootstrapBudgetState,
   buildBootstrapInjectionStats,
@@ -95,6 +96,7 @@ import {
   splitExtraSystemPrompt,
 } from "../internal-runtime-context.js";
 import { createMemoryScribeWork } from "../knowledge-memory-scribe.js";
+import { isAutomaticMemoryImport } from "../knowledge-scribe-scope.js";
 import type { ResolvedProviderAuth } from "../model-auth-runtime-shared.js";
 import { findModelByNativeAlias } from "../model-catalog-lookup.js";
 import { recordAdmittedModelRoutingDecision } from "../model-routing-decision.js";
@@ -1803,6 +1805,13 @@ async function prepareCliRunContextWithinReadFence(
       params: preparedParams,
       ...(contextHandoff && { contextHandoff }),
       memoryScribe,
+      ...(isAutomaticMemoryImport(preparedParams.toolBindings?.knowledge_scribe)
+        ? {
+            automaticMemoryImportTool: projectedTools.find(
+              (tool) => tool.name === MEMORY_IMPORT_TOOL,
+            ),
+          }
+        : {}),
       bindQuestionAnswerAuthority,
       sessionEventSourcePolicy,
       effectiveAuthProfileId,

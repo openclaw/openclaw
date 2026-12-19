@@ -185,6 +185,7 @@ export function captureCliRunStartTime() {
 
 export type PreparedCliRunContext = {
   memoryScribe?: MemoryScribeWork;
+  automaticMemoryImportTool?: import("../tools/common.js").AnyAgentTool;
   params: RunCliAgentParams & { admittedRunContext: AdmittedRunContext };
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   bindQuestionAnswerAuthority?: (assertActive: () => void) => PreparedQuestionAnswerAuthority;

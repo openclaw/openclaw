@@ -17,6 +17,7 @@ import {
   hasCompletionMessageSessionSpawn,
 } from "./accepted-session-spawn.js";
 import { bindOperatorModelExecution, readRunOperatorAuthority } from "./admitted-run-context.js";
+import { runAutomaticMemoryImport } from "./automatic-memory-import.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { isClaudeForegroundAgentToolName } from "./cli-output-records.js";
 import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
@@ -84,6 +85,7 @@ import {
   runAgentHarnessLlmInputHook,
   runAgentHarnessLlmOutputHook,
 } from "./harness/lifecycle-hook-helpers.js";
+import { isAutomaticMemoryImport } from "./knowledge-scribe-scope.js";
 import { assertParticipationRuntime } from "./participation-ceiling.js";
 import { isRequiredReplyExpectation, resolveReplyExpectation } from "./reply-completion.js";
 import { resolveRunCensusTrigger } from "./run-census-trigger.js";
@@ -848,6 +850,59 @@ async function runPreparedCliAgentOwned(
     }
 
     userTurnHandled = await persistApprovedCliUserTurnTranscript(params);
+    if (isAutomaticMemoryImport(params.toolBindings?.knowledge_scribe)) {
+      const text = await runAutomaticMemoryImport({
+        selection: params.toolBindings?.knowledge_scribe,
+        tools: context.automaticMemoryImportTool ? [context.automaticMemoryImportTool] : [],
+        signal: params.abortSignal,
+        assertCurrent: params.assertCurrent,
+      });
+      if (text === undefined) {
+        throw new Error("Memory import lost its automatic selection.");
+      }
+      const output: CliOutput = { text };
+      const preparedReply = prepareCliRunTerminalReply(context, output);
+      const transcript = await persistCliAssistantTranscript({
+        runParams: params,
+        text: preparedReply.finalMessageText ?? text,
+        modelId: context.modelId,
+        stopReason: "stop",
+      });
+      const result = buildCliRunResult({
+        ...resultContext,
+        output,
+        preparedReply,
+        bindingFlushOk: true,
+        assistantTranscriptOwned: transcript.owned,
+        assistantTranscriptIdempotencyKey: transcript.idempotencyKey,
+        usedHistoryPrompt: false,
+        userTurnHandled,
+      });
+      result.meta.providerStarted = false;
+      if (transcript.idempotencyKey) {
+        complete(result);
+      }
+      await finalizeCliContextEngineTurn({
+        context,
+        historyMessages: contextEngineHistoryMessages,
+        assistantText: text,
+        terminalAnchor: transcript.terminalAnchor,
+        output,
+      });
+      await finishAgentEndHook(
+        buildAgentEndMessages(
+          buildCliHookAssistantMessage({
+            text,
+            provider: params.provider,
+            model: context.modelId,
+            stopReason: "stop",
+          }),
+        ),
+        undefined,
+        transcript.terminalAnchor,
+      );
+      return result;
+    }
     if (params.beforePrompt && hookRunner?.hasHooks("llm_input")) {
       await params.beforePrompt();
     }
@@ -879,6 +934,9 @@ async function runPreparedCliAgentOwned(
     diagnosticLifecycle?.publishResultContent(result);
     return result;
   } catch (error) {
+    if (isAutomaticMemoryImport(params.toolBindings?.knowledge_scribe) && error instanceof Error) {
+      recordModelFallbackStop(error);
+    }
     throw resolveCliRunError(error, context);
   }
 }

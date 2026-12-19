@@ -40,6 +40,8 @@ import type {
   NativeAwareEmbeddedRunAttemptParams,
   EmbeddedRunAttemptResult,
 } from "../embedded-agent-runner/run/types.js";
+import { recordModelFallbackStop } from "../failover-error.js";
+import { isAutomaticMemoryImport } from "../knowledge-scribe-scope.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../operator-access-program.js";
 import { assertParticipationRuntime } from "../participation-ceiling.js";
 import {
@@ -361,6 +363,24 @@ export async function runAgentHarnessAttempt(
           }
           if (!selection.builtIn) {
             await scheduledNoticePrompt(internalParams.runId)?.();
+          }
+          if (
+            !selection.builtIn &&
+            isAutomaticMemoryImport(attempt.toolBindings?.knowledge_scribe)
+          ) {
+            const { runHarnessAutomaticMemoryImport } =
+              await import("./knowledge-memory-import.js");
+            try {
+              const imported = await runHarnessAutomaticMemoryImport(attempt);
+              if (imported) {
+                return imported;
+              }
+            } catch (error) {
+              if (error instanceof Error) {
+                recordModelFallbackStop(error);
+              }
+              throw error;
+            }
           }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);

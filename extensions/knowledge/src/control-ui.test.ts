@@ -279,7 +279,11 @@ it.each([
       agentId,
       sessionKey: `agent:${agentId}:dock:new`,
       toolBindings: {
-        knowledge_scribe: { kind: "memory", sources: ["memory-md", "lancedb", "daily-notes"] },
+        knowledge_scribe: {
+          kind: "memory",
+          sources: ["memory-md", "lancedb", "daily-notes", "sessions"],
+          automatic: true,
+        },
       },
     })),
   );

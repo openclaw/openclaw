@@ -182,7 +182,9 @@ it("binds read receipts to the original agent workspace, not the sandbox copy", 
     throw new Error("Expected bound import progress.");
   }
   const file = { path: "MEMORY.md", sha256: createHash("sha256").update(text).digest("hex") };
-  await observe({ files: [file], completed: [] });
+  const next = await observe({ files: [file], completed: [] });
+  expect(next).toContain('"file":{"path":"MEMORY.md"}');
+  expect(next).not.toContain(file.sha256);
   const read = wrapReadSourceCapture(
     createReadTool(original),
     copy,

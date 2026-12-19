@@ -79,6 +79,7 @@ import {
 import { configFor, createPlatformAuthRoute } from "../model-auth.fixtures.test-support.js";
 import * as pluginTools from "../openclaw-plugin-tools.js";
 import { createAgentRunRestartAbortError } from "../run-termination.js";
+import { SessionManager } from "../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
 import {
@@ -505,6 +506,63 @@ function registerTestCompactor(
 }
 
 describe("runAgentHarnessAttempt", () => {
+  it.each([true, undefined])(
+    "uses admitted host tools instead of the harness model only for automatic import (%s)",
+    async (automatic) => {
+      const execute = vi.fn(async () => ({
+        content: [],
+        details: {
+          importSummary: {
+            complete: true,
+            read: 1,
+            saved: 2,
+            alreadyKnown: 0,
+            skipped: 0,
+            unfinished: 0,
+          },
+        },
+      }));
+      using _tools = vi
+        .spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync")
+        .mockResolvedValue([{ ...createStubTool("knowledge_memory_import_progress"), execute }]);
+      const runAttempt = vi.fn(async () => createAttemptResult("codex"));
+      registerHarness({
+        conversationToolPolicySupport: "exact",
+        supports: (ctx) =>
+          ctx.provider === "codex" ? { supported: true, priority: 100 } : { supported: false },
+        runAttempt,
+      });
+      const manager = SessionManager.inMemory();
+      const result = await runAgentHarnessAttempt({
+        ...createAttemptParams(),
+        sessionManager: manager,
+        toolBindings: {
+          knowledge_scribe: {
+            kind: "memory",
+            sources: ["memory-md"],
+            ...(automatic ? { automatic } : {}),
+          },
+        },
+      });
+
+      if (automatic) {
+        expect(runAttempt).not.toHaveBeenCalled();
+        expect(execute).toHaveBeenCalledOnce();
+        expect(result.preparedTerminalReply).toMatchObject({
+          text: expect.stringMatching(/^Scribe status: done/),
+          terminalReply: { disposition: "visible" },
+        });
+        expect(manager.buildSessionContext().messages.at(-1)).toMatchObject({
+          role: "assistant",
+          content: [{ type: "text", text: result.preparedTerminalReply?.text }],
+        });
+      } else {
+        expect(runAttempt).toHaveBeenCalledOnce();
+        expect(execute).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each(["native", "missing", "host"] as const)(
     "admits V3 omission only for captured %s ownership",
     async (ownership) => {
