@@ -2,12 +2,14 @@ import { performance } from "node:perf_hooks";
 import { isDeepStrictEqual } from "node:util";
 import {
   ErrorCodes,
+  GatewayErrorDetailCodes,
   errorShape,
   validateSessionsDiffParams,
   type SessionsDiffParams,
   type SessionsDiffResult,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { raceWithTimeout } from "../../../packages/retry/src/index.js";
+import { isSessionWorktreeUnavailableError } from "../../agents/worktrees/session-lifecycle.js";
 import { getRuntimeConfig } from "../../config/io.js";
 import { getRuntimeConfigSnapshotMetadata } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -375,6 +377,21 @@ export const sessionsDiffHandlers: GatewayRequestHandlers = {
         diffTiming.durations.encode = performance.now() - encodeStarted;
       }
     } catch (error) {
+      if (isSessionWorktreeUnavailableError(error)) {
+        read?.assertCurrent();
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, error.message, {
+            retryable: false,
+            details: {
+              code: GatewayErrorDetailCodes.SESSION_WORKTREE_UNAVAILABLE,
+              availability: error.availability,
+            },
+          }),
+        );
+        return;
+      }
       if (!(error instanceof SessionFileWorkspaceChangedError)) {
         throw error;
       }

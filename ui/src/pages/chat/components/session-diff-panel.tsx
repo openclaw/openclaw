@@ -28,6 +28,7 @@ import { parseSessionDiffPatch } from "../../../lib/chat/session-diff.ts";
 import type { DiffLine } from "../../../lib/chat/tool-call-diff.ts";
 import { openEditor } from "../../../lib/editor-links.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
+import { isSessionWorktreeUnavailableError } from "../../../lib/gateway-errors.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { useVisiblePoll } from "../../../lib/reactive/visible-poll.ts";
 import type { DiffPresentation } from "./chat-diff-render.solid.tsx";
@@ -649,18 +650,20 @@ export function SessionDiffPanel(props: SessionDiffProps) {
                 <InlineAlert
                   tone="danger"
                   action={
-                    <button
-                      class="btn btn--sm"
-                      type="button"
-                      disabled={!props.loader}
-                      onClick={() => {
-                        panel.focus({ preventScroll: true });
-                        loadDiff();
-                        reset();
-                      }}
-                    >
-                      {t("common.retry")}
-                    </button>
+                    isSessionWorktreeUnavailableError(error()) ? undefined : (
+                      <button
+                        class="btn btn--sm"
+                        type="button"
+                        disabled={!props.loader}
+                        onClick={() => {
+                          panel.focus({ preventScroll: true });
+                          loadDiff();
+                          reset();
+                        }}
+                      >
+                        {t("common.retry")}
+                      </button>
+                    )
                   }
                 >
                   {formatUiError(error())}

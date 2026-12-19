@@ -1,5 +1,6 @@
 /* @vitest-environment jsdom */
 
+import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionsDiffResult } from "../../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred as deferred } from "../../../../../test/helpers/promise.js";
@@ -45,6 +46,28 @@ afterEach(async () => {
 });
 
 describe("SessionDiffPanel", () => {
+  it("shows the removed-workspace message without a retry action", async () => {
+    setNativeGatewayTestState(null);
+    stubResizeObserver();
+    const { panel, update } = mountPanel();
+    update({
+      loader: async () => {
+        throw new GatewayProtocolRequestError({
+          code: "UNAVAILABLE",
+          message: "Session worktree unavailable",
+          retryable: false,
+          details: { code: "SESSION_WORKTREE_UNAVAILABLE", availability: "unavailable" },
+        });
+      },
+    });
+    await waitForSolid(() =>
+      expect(panel.textContent).toContain(
+        "The workspace for this session was removed. Restore it or start a new session.",
+      ),
+    );
+    expect(panel.querySelector("button")).toBeNull();
+  });
+
   it.each(["__proto__", "constructor"])(
     "retains %s disclosure on refresh and applies presentation entry resets",
     async (path) => {

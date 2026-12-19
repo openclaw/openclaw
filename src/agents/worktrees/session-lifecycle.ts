@@ -49,7 +49,9 @@ export function sessionWorktreeAvailability(
   return "unavailable";
 }
 
-class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
+export class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
+  readonly availability: Exclude<SessionWorktreeAvailability, "ready">;
+
   constructor(
     id: string,
     label: string | undefined,
@@ -63,11 +65,24 @@ class SessionWorktreeUnavailableError extends SessionWorkStartInvalidatedError {
         ? `${session} worktree was removed. OpenClaw can't restore it automatically. Ask an admin to recover the original workspace, or start a new session.`
         : `${session} worktree was removed. Agents can't restore it. Its creator or an admin can open ${label ? "that" : "this"} session and choose Restore workspace (admins: Settings > Worktrees), or start a new session.`,
     );
+    this.availability = availability;
     log.warn("Session worktree unavailable", {
       worktreeId: id,
       reason: availability === "unavailable" ? "unavailable" : "restore-required",
     });
   }
+}
+
+export function isSessionWorktreeUnavailableError(
+  error: unknown,
+): error is SessionWorktreeUnavailableError {
+  if (error instanceof SessionWorktreeUnavailableError) {
+    return true;
+  }
+  if (typeof error !== "object" || error === null || !("name" in error)) {
+    return false;
+  }
+  return error.name === "SessionWorktreeUnavailableError";
 }
 
 export async function reconcileSessionWorktreeAvailability(

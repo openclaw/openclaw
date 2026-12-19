@@ -49,6 +49,7 @@ export const GatewayErrorDetailCodes = {
   TEMPLATE_REVIEW_REQUIRED,
   PENDING_INPUT_NOT_RETIRED: "PENDING_INPUT_NOT_RETIRED",
   OPENCLAW_CONFIG_READONLY: "OPENCLAW_CONFIG_READONLY",
+  SESSION_WORKTREE_UNAVAILABLE: "SESSION_WORKTREE_UNAVAILABLE",
 } as const;
 
 export type CronJobNotFoundErrorDetails = Static<
@@ -112,6 +113,10 @@ export type PendingInputNotRetiredErrorDetails = Static<
   typeof ErrorSchemas.PendingInputNotRetiredErrorDetailsSchema
 >;
 
+export type SessionWorktreeUnavailableErrorDetails = Static<
+  typeof ErrorSchemas.SessionWorktreeUnavailableErrorDetailsSchema
+>;
+
 export type GatewayErrorDetails =
   | CronJobNotFoundErrorDetails
   | MissingScopeErrorDetails
@@ -128,6 +133,7 @@ export type GatewayErrorDetails =
   | ClawHubRiskAcknowledgementRequiredErrorDetails
   | TemplateReviewRequiredErrorDetails
   | PendingInputNotRetiredErrorDetails
+  | SessionWorktreeUnavailableErrorDetails
   | { code: typeof GatewayErrorDetailCodes.TASK_HISTORY_PREVIEW_CAPACITY }
   | { code: typeof GatewayErrorDetailCodes.OPENCLAW_CONFIG_READONLY };
 
@@ -165,6 +171,21 @@ export function readCronJobNotFoundError(error: unknown): CronJobNotFoundErrorDe
   }
   const jobId = typeof details.jobId === "string" ? details.jobId.trim() : "";
   return jobId ? { code: CRON_JOB_NOT_FOUND, jobId } : null;
+}
+
+export function readSessionWorktreeUnavailableError(
+  error: unknown,
+): SessionWorktreeUnavailableErrorDetails | null {
+  const record = asProtocolRecord(error);
+  const details = asProtocolRecord(record?.details);
+  const availability = details?.availability;
+  return record?.code === ErrorCodes.UNAVAILABLE &&
+    details?.code === GatewayErrorDetailCodes.SESSION_WORKTREE_UNAVAILABLE &&
+    (availability === "removed-snapshot" ||
+      availability === "removed-fresh" ||
+      availability === "unavailable")
+    ? { code: GatewayErrorDetailCodes.SESSION_WORKTREE_UNAVAILABLE, availability }
+    : null;
 }
 
 export function isMcpAppViewExpiredError(error: unknown): boolean {

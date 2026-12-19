@@ -14,6 +14,7 @@ import {
   MissingScopeErrorDetailsSchema,
   OutboundDeliveryQueuedErrorDetailsSchema,
   SessionWorkspaceRecoveryRequiredErrorDetailsSchema,
+  SessionWorktreeUnavailableErrorDetailsSchema,
   ProjectCloneErrorDetailsSchema,
   missingScopeErrorShape,
   readMissingScopeError,
@@ -22,6 +23,7 @@ import {
   readClawHubRiskAcknowledgementRequiredError,
   readTemplateReviewRequiredError,
   readGitHubPublicationSelectionRejectedError,
+  readSessionWorktreeUnavailableError,
   UnknownAgentIdErrorDetailsSchema,
 } from "./error-codes.js";
 import { ErrorShapeSchema } from "./frames.js";
@@ -171,6 +173,37 @@ describe("gateway error details", () => {
     expect(Value.Check(UnknownAgentIdErrorDetailsSchema, details)).toBe(true);
     expect(Value.Check(GatewayErrorDetailsSchema, details)).toBe(true);
     expect(Value.Check(UnknownAgentIdErrorDetailsSchema, { ...details, agentId: "" })).toBe(false);
+  });
+
+  it("validates removed-worktree details and reads only the structured shape", () => {
+    const details = {
+      code: GatewayErrorDetailCodes.SESSION_WORKTREE_UNAVAILABLE,
+      availability: "unavailable",
+    };
+    const error = { code: ErrorCodes.UNAVAILABLE, message: "removed", details };
+    expect(Value.Check(SessionWorktreeUnavailableErrorDetailsSchema, details)).toBe(true);
+    expect(Value.Check(GatewayErrorDetailsSchema, details)).toBe(true);
+    expect(readSessionWorktreeUnavailableError(error)).toEqual(details);
+    expect(
+      readSessionWorktreeUnavailableError({
+        code: ErrorCodes.UNAVAILABLE,
+        message: "worktree was removed",
+        details: { code: "SESSION_WORKTREE_UNAVAILABLE" },
+      }),
+    ).toBeNull();
+    expect(
+      readSessionWorktreeUnavailableError({
+        code: ErrorCodes.UNAVAILABLE,
+        message: "worktree was removed",
+        details: { code: "SESSION_WORKTREE_UNAVAILABLE", availability: "ready" },
+      }),
+    ).toBeNull();
+    expect(
+      Value.Check(SessionWorktreeUnavailableErrorDetailsSchema, {
+        ...details,
+        availability: "ready",
+      }),
+    ).toBe(false);
   });
 
   it("validates typed project clone failures", () => {

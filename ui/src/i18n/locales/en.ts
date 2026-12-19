@@ -254,6 +254,7 @@ type EnglishCatalog = TranslationMap & {
       | "createPermissionDenied"
       | "actionRequiresOwnership"
       | "archivedSessionNameInUse"
+      | "sessionWorktreeUnavailable"
       | "draftCleanupFailed"
       | "createdBy"
       | "ownedBy"
@@ -637,6 +638,8 @@ const startupEnglish = {
     createPermissionDenied: "You don’t have permission to create a session.",
     actionRequiresOwnership: "Only the session creator or an admin can make this change.",
     archivedSessionNameInUse: "An archived session uses this name. Look in Sessions → Archived.",
+    sessionWorktreeUnavailable:
+      "The workspace for this session was removed. Restore it or start a new session.",
     draftCleanupFailed: "Session deleted; browser draft remains. Clear site data.",
     createdBy: "Created by {name}",
     ownedBy: "Owned by {name}",
