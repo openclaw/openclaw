@@ -350,12 +350,19 @@ falls back to the swap above with a warning. If a dead updater left
 
 ### Local packaged overrides
 
-Package updates save local `dist` edits in a bundle under the state directory's
-`update-recovery/` folder. Remove it manually after you check the update. To
-replay trusted edits during the update:
+Release updates don't save or carry local `dist` edits. The edits stay in the
+previous release, which is removed after its retention window. Save them
+outside the installation before you update, then reapply them by hand after you
+verify the updated Gateway. Automatic rollback restores the previous release,
+not manual edits.
+
+On the first forward switch from a global package to dev,
+`--reapply-local-overrides` saves trusted edits in a bundle under the state
+directory's `update-recovery/` folder and replays them on the built Git
+worktree. Remove the bundle manually after you check the update:
 
 ```bash
-openclaw update --reapply-local-overrides
+openclaw update --channel dev --reapply-local-overrides
 ```
 
 Replay needs the new package's baseline to match. A conflict keeps the whole set
