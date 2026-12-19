@@ -179,9 +179,10 @@ function trackManualEntry(id: string) {
     }
     if (
       input.matches(
-        'input[type=password], [autocomplete~="username"], [autocomplete~="one-time-code"], [name="username" i], [name="code" i][type=tel]',
+        'input[type=password], [autocomplete~="username"], [autocomplete~="one-time-code"], [name="username" i], [name="otp" i], [name="code" i]',
       ) ||
-      (["email", "text"].includes(input.type) && input.form?.querySelector("input[type=password]"))
+      (input.form?.querySelector("input[type=password]") &&
+        (input.type === "email" || input.matches('[name="user" i], [name="login" i]')))
     ) {
       edited.add(input);
     }

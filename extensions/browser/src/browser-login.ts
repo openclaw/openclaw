@@ -154,11 +154,6 @@ export async function finishBrowserLogin(
   }
   login.sending = true;
   try {
-    if (!login.closed && login.clearInputs) {
-      assertCurrent?.();
-      await login.clearInputs();
-      login.clearInputs = undefined;
-    }
     if (!cancelled) {
       await touchSessionBrowserTab({
         sessionKey,
@@ -188,6 +183,9 @@ export async function finishBrowserLogin(
     const accepted = await receipt.accepted;
     if (!accepted.ok) {
       throw new Error(accepted.error);
+    }
+    if (!login.closed) {
+      await login.clearInputs?.();
     }
     settleBrowserLogin(runtime, login);
     void receipt.settled.then((outcome) => {

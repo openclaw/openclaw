@@ -808,6 +808,12 @@ it("keeps sign-in pending until the operator releases the browser profile", asyn
   vi.spyOn(browserControl, "getBrowserControlState").mockReturnValue(state);
   const controller = new AbortController();
   const { sessionKey, enqueueSessionEvent } = await signInRequest("held");
+  const login = browserLoginForTab("held");
+  if (!login) {
+    throw new Error("Expected pending sign-in");
+  }
+  const clearInputs = vi.fn(async () => {});
+  login.clearInputs = clearInputs;
   takeBrowserOperatorControl(state, resolveProfile(state.resolved, "openclaw")!, {
     connId: "other-window",
     signal: controller.signal,
@@ -817,11 +823,22 @@ it("keeps sign-in pending until the operator releases the browser profile", asyn
     await finishBrowserLogin(sessionKey, "request", false);
     expect(enqueueSessionEvent).not.toHaveBeenCalled();
     expect(browserLoginForTab("held")?.id).toBe("request");
+    expect.soft(clearInputs).not.toHaveBeenCalled();
   } finally {
     controller.abort();
   }
+  enqueueSessionEvent.mockReturnValueOnce({
+    id: "refused",
+    cancel: () => false,
+    accepted: Promise.resolve({ ok: false, error: "unavailable" }),
+    settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+  });
+  await expect(finishBrowserLogin(sessionKey, "request", false)).rejects.toThrow("unavailable");
+  expect(browserLoginForTab("held")).toBe(login);
+  expect.soft(clearInputs).not.toHaveBeenCalled();
   await finishBrowserLogin(sessionKey, "request", false);
-  expect(enqueueSessionEvent).toHaveBeenCalledOnce();
+  expect(clearInputs).toHaveBeenCalledOnce();
+  expect(enqueueSessionEvent).toHaveBeenCalledTimes(2);
 });
 
 it("acknowledges closing the sign-in tab in the window that owns it", async () => {
