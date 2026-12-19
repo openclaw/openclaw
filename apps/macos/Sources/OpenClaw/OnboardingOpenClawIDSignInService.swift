@@ -401,7 +401,8 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
                     discoveryOrigin: configuration.discoveryOrigin,
                     deviceEnrollmentID: id,
                     nodeEnrollmentID: nil,
-                    approvedWith: .recoveryV2)
+                    approvedWith: .recoveryV2,
+                    ownerAccountID: session.accountID)
                 try store.stageRecovery(device, replacing: previous)
             })
     }
@@ -433,13 +434,8 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         guard self.environment.store.pendingRecovery() == device else { throw CancellationError() }
         let id = try await self.environment.updateRecovery(device, self.databaseURL, route)
         guard id != device.deviceEnrollmentID else { return nil }
-        let next = MacOpenClawIDDevice(
-            hostname: device.hostname,
-            clawID: device.clawID,
-            discoveryOrigin: device.discoveryOrigin,
-            deviceEnrollmentID: id,
-            nodeEnrollmentID: nil,
-            approvedWith: .recoveryV2)
+        var next = device
+        next.deviceEnrollmentID = id
         do {
             try self.environment.store.stageRecovery(next, replacing: device.deviceEnrollmentID)
             return next
@@ -482,7 +478,9 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
     private func refreshClaws() async throws -> OnboardingOpenClawIDStep {
         guard let configuration, let session else { return .signIn }
         let discovery = self.discovery(configuration)
-        self.owned = try await self.ownedClaws(discovery, session: session)
+        let owned = try await self.ownedClaws(discovery, session: session)
+        guard owned.isEmpty || self.idToken != nil else { return .signIn }
+        self.owned = owned
         self.claws = try await discovery.listClaws(session).filter { claw in
             !self.owned.contains { $0.clawID == claw.id || $0.hostname == claw.hostname } &&
                 !self.environment.store.requiresV2(hostname: claw.hostname, clawID: claw.id)

@@ -78,7 +78,8 @@ struct OnboardingOpenClawIDSignInTests {
             discoveryOrigin: Self.configuration.discoveryOrigin,
             deviceEnrollmentID: UUID(),
             nodeEnrollmentID: nil,
-            approvedWith: .recoveryV2)
+            approvedWith: .recoveryV2,
+            ownerAccountID: "acct_fixture")
         try store.stageRecovery(pending)
         let successor = UUID()
         var checked: [UUID] = []
@@ -107,6 +108,7 @@ struct OnboardingOpenClawIDSignInTests {
             #expect(try await service.perform(.resumeV2) == .connectedV2(claw: pending.hostname))
             #expect(store.pendingRecovery() == nil)
             #expect(store.load()?.deviceEnrollmentID == successor)
+            #expect(store.load()?.ownerAccountID == "acct_fixture")
         } else {
             await #expect(throws: OpenClawIDNodeTransportError.wrongRoute) { try await service.perform(.resumeV2) }
             #expect(store.load() == nil)

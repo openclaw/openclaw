@@ -250,9 +250,16 @@ public actor OpenClawIDV2DialRoute {
     {
         let context = self.channel.context
         guard let session, session.accountID.utf8.elementsEqual(context.accountID.utf8) else { return self.channel }
-        let owned = try? await discovery.ownedClaws(session)
+        let owned: [OpenClawIDV2Claw]
+        do {
+            owned = try await discovery.ownedClaws(session)
+        } catch OpenClawIDNodeEnrollmentError.discoveryRejected(401) {
+            throw OpenClawIDNodeEnrollmentError.discoveryRejected(401)
+        } catch {
+            try Task.checkCancellation()
+            return self.channel
+        }
         try Task.checkCancellation()
-        guard let owned else { return self.channel }
         guard let claw = owned.first(where: { $0.clawID.utf8.elementsEqual(context.clawID.utf8) }) else {
             throw OpenClawIDNodeEnrollmentError.notAdmitted
         }

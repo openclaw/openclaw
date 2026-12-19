@@ -28,7 +28,6 @@ struct MacOpenClawIDDevice: Equatable {
 }
 
 enum MacOpenClawIDSignInAgainError: Error, Equatable {
-    /// The person signed in with another account than the member device joined with.
     case differentAccount(claw: String)
 }
 
@@ -138,7 +137,8 @@ final class MacOpenClawIDDeviceStore {
             nodeEnrollmentID: fields["nodeEnrollmentID"].flatMap(UUID.init(uuidString:)),
             approvedWith: approval,
             memberRole: fields["memberRole"],
-            memberAccountID: fields["memberAccountID"])
+            memberAccountID: fields["memberAccountID"],
+            ownerAccountID: fields["ownerAccountID"])
     }
 
     func requiresV2(hostname: String, clawID: String) -> Bool {
@@ -173,6 +173,7 @@ final class MacOpenClawIDDeviceStore {
         fields["nodeEnrollmentID"] = device.nodeEnrollmentID?.uuidString
         fields["memberRole"] = device.memberRole
         fields["memberAccountID"] = device.memberAccountID
+        fields["ownerAccountID"] = device.ownerAccountID
         self.defaults.set(fields, forKey: key)
     }
 
@@ -384,8 +385,6 @@ final class MacOpenClawIDDeviceStore {
         return session
     }
 
-    /// The saved Discovery session when it may re-read this device's claw: a member device's own
-    /// account only.
     func session(for device: MacOpenClawIDDevice) -> OpenClawIDDiscoverySession? {
         self.session().flatMap { Self.readable($0, by: device) }
     }
@@ -471,7 +470,8 @@ final class MacOpenClawIDDeviceStore {
         _ session: OpenClawIDDiscoverySession,
         by device: MacOpenClawIDDevice) -> OpenClawIDDiscoverySession?
     {
-        if let account = device.memberAccountID, account != session.accountID { return nil }
+        if let account = device.memberAccountID ?? device.ownerAccountID,
+           !account.utf8.elementsEqual(session.accountID.utf8) { return nil }
         return session
     }
 
@@ -507,13 +507,23 @@ final class MacOpenClawIDV2Route {
 
     func resolve(persist: @Sendable (OpenClawIDV2Claw) async throws -> Void) async throws -> OpenClawIDV2Channel {
         guard self.store.load() == self.device else { throw CancellationError() }
+        let session: OpenClawIDDiscoverySession?
+        do {
+            session = try await self.store.renewedSession(for: self.device)
+        } catch OpenClawIDDeviceRouteError.renewalUnavailable {
+            session = nil
+        }
+        guard self.store.load() == self.device else { throw CancellationError() }
         do {
             let channel = try await self.route.resolve(
-                session: self.store.session(for: self.device),
+                session: session,
                 discovery: OpenClawIDDiscoveryAccount(origin: self.device.discoveryOrigin, http: self.store.http),
                 persist: persist)
             guard self.store.load() == self.device else { throw CancellationError() }
             return channel
+        } catch OpenClawIDNodeEnrollmentError.discoveryRejected(401) {
+            if let session { await self.store.sessionRefused(session) }
+            throw OpenClawIDNodeEnrollmentError.discoveryRejected(401)
         } catch OpenClawIDNodeEnrollmentError.ownerReset {
             await self.store.remove(self.device, origin: .elsewhere)
             throw OpenClawIDNodeEnrollmentError.ownerReset
