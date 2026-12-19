@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -309,6 +310,24 @@ async function reportBackwardRead(previous, previousBuild) {
     }
   }
 }
+// The Docker entrypoint verifies and mounts the prepublish registry. Its server
+// predates the TLS host remap, so serve the pinned companion beside T and T+1.
+function candidateAiArgs(directory) {
+  if (!directory) {
+    return [];
+  }
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(directory, "prepublish-plugin-registry.json"), "utf8"),
+  );
+  assert.equal(manifest.sourceSha, fixture.previous.commit);
+  const ai = manifest.packages.find((entry) => entry.name === "@openclaw/ai");
+  assert(ai, "release survivor requires the candidate @openclaw/ai archive");
+  assert.equal(ai.version, fixture.previous.version);
+  assert.equal(path.basename(ai.tarball), ai.tarball);
+  const archive = path.join(directory, ai.tarball);
+  assert.equal(createHash("sha256").update(fs.readFileSync(archive)).digest("hex"), ai.sha256);
+  return [ai.name, ai.version, archive];
+}
 try {
   const tlsRoot = path.join(root, "tls");
   await prepareRegistryTls(tlsRoot);
@@ -331,6 +350,7 @@ try {
       "openclaw",
       fixture.next.version,
       fixture.next.tarball,
+      ...candidateAiArgs(process.env.OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR),
     ],
     "registry.log",
     {
