@@ -15,6 +15,7 @@ import {
   getSock,
   settleInboundWork,
   startInboxMonitor,
+  waitForInboundWorkDrained,
   waitForMessageCalls,
   type InboxMonitorOptions,
   type InboxOnMessage,
@@ -58,7 +59,8 @@ describe("web monitor inbox metadata cache", () => {
 
     emitText(sock, nextMessageId("group-no-facts"));
 
-    await waitForMessageCalls(onMessage, 1);
+    await waitForInboundWorkDrained();
+    expect(onMessage).toHaveBeenCalledTimes(1);
     const inbound = inboundMessage(onMessage);
     expect(inbound.admission?.conversation.kind).toBe("group");
     expect(inbound.group).toBeUndefined();
@@ -90,7 +92,8 @@ describe("web monitor inbox metadata cache", () => {
     second.sock.groupMetadata.mockRejectedValueOnce(new Error("408 timed out"));
     emitText(second.sock, nextMessageId("group-reconnect-cache"));
 
-    await waitForMessageCalls(onMessage, 1);
+    await waitForInboundWorkDrained();
+    expect(onMessage).toHaveBeenCalledTimes(1);
     const inbound = inboundMessage(onMessage);
     expect(inbound.payload.body).toBe("ping");
     expect(inbound.admission?.conversation.id).toBe("123@g.us");
