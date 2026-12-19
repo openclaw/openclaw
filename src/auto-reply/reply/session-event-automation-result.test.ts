@@ -2,6 +2,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { loadScribes } from "../../../extensions/knowledge/src/scribes-state.js";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import {
   createCronRegressionState,
@@ -63,13 +64,20 @@ import {
   pairedOperator,
 } from "../../gateway/operator-run-recovery.test-support.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
+import { createDirectChatContext } from "../../gateway/server-chat.agent-events.test-helpers.js";
 import { runGatewayCronSessionEvent } from "../../gateway/server-cron-event-dispatch.js";
 import { createGatewayCronTargetResolver } from "../../gateway/server-cron-targets.js";
+import {
+  expectHistorySuccess,
+  requestHistory,
+} from "../../gateway/server-methods/chat-history-fixtures.test-support.js";
+import { initializeSessionReadContext } from "../../gateway/server-methods/sessions-read-cache.test-support.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import {
   persistRunningSessionsForRestart,
   resumeMarkedSessions,
 } from "../../gateway/session-restart-resume.js";
+import { getSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import {
   enqueueAutomationSystemEvent,
@@ -1225,6 +1233,8 @@ it.for(["retained", "missing"] as const)(
     await runEventFixture("memory-restart-input", onTestFinished, async (state) => {
       const cfg = await configureEventState(state, completionConfig(state.workspaceDir));
       const context = createContext([], () => cfg);
+      Object.assign(context, createDirectChatContext(context));
+      let activeContext = context;
       const profile = ensureProfileForEmail("memory-restart@example.test");
       const fixture = await createOperatorRecoveryFixture({
         stateDir: state.stateDir,
@@ -1241,7 +1251,7 @@ it.for(["retained", "missing"] as const)(
         automatic: true,
         instructionsFromInput: true,
       };
-      const originalRunId = "original-memory-import";
+      const originalRunId = `knowledge:scribe:memory:${fixture.target.sessionKey}:first`;
       const inputIdempotencyKey = `${originalRunId}:user`;
       const instructions = "Keep notebook decisions.\n  Preserve uncertainty.";
       const owner = expectDefined(await fixture.restore(), "original requester");
@@ -1260,6 +1270,7 @@ it.for(["retained", "missing"] as const)(
         );
         await replaceSessionEntry(fixture.target, {
           ...fixture.entry,
+          displayName: "Scribe · Learn from Memory",
           permissionMode: "full",
           lifecycleRunId: originalRunId,
           activeWriterRunId: originalRunId,
@@ -1331,15 +1342,70 @@ it.for(["retained", "missing"] as const)(
           },
         },
       }));
-      let attempts = 0;
-      const entered = createDeferred();
-      const release = createDeferred();
+      const executionRunIds: string[] = [];
+      const entered = [createDeferred(), createDeferred()];
+      const release = [createDeferred(), createDeferred()];
+      const readHistory = async () => {
+        await initializeSessionReadContext(activeContext);
+        await expectDefined(
+          getSessionRowProjection(activeContext),
+          "history projection",
+        ).ensureMaterialized();
+        return expectHistorySuccess(
+          await requestHistory(
+            "chat.history",
+            { sessionKey: fixture.target.sessionKey },
+            activeContext,
+            fixture.client,
+            undefined,
+            true,
+          ),
+        );
+      };
+      const readScribe = async (history: Record<string, unknown>) => {
+        const request = async (method: string, params?: Record<string, unknown>) => {
+          if (method === "cron.list") {
+            return { jobs: [] };
+          }
+          if (method === "sessions.list") {
+            return {
+              sessions:
+                params?.search === "Scribe · Learn from Memory"
+                  ? [
+                      {
+                        ...asOptionalRecord(history.sessionInfo),
+                        key: fixture.target.sessionKey,
+                        displayName: "Scribe · Learn from Memory",
+                      },
+                    ]
+                  : [],
+            };
+          }
+          if (method === "chat.history") {
+            return history;
+          }
+          throw new Error(`Unexpected Scribes read: ${method}`);
+        };
+        return (await loadScribes({ request } as never, "main")).find(
+          (row) => row.scribe.id === "memory",
+        );
+      };
       model.mockReset().mockImplementation(async (params) => {
         await startEmbeddedTurn(params, "Memory restart turn");
         expect(params.toolBindings?.knowledge_scribe).toEqual(selection);
         const recorder = expectDefined(params.userTurnTranscriptRecorder, "restart recorder");
         expect(recorder.message?.content).toBe(instructions);
-        expect(recorder.getPersistedMessage?.()?.content).toBe("Hook-rewritten restart context.");
+        expect(recorder.getPersistedMessage?.()).toMatchObject({
+          content: "Hook-rewritten restart context.",
+          __openclaw: { runId: params.runId },
+          provenance: {
+            kind: "internal_system",
+            sourceTool: "restart",
+            runId: executionRunIds.at(-1) ?? originalRunId,
+          },
+        });
+        expect(recorder.message?.__openclaw?.runId).toBeUndefined();
+        executionRunIds.push(params.runId);
         const current = await readSessionEntryInWorker(fixture.target);
         expect(current?.resumeAfterRestart).toMatchObject({
           sourceRunId: params.runId,
@@ -1352,9 +1418,10 @@ it.for(["retained", "missing"] as const)(
           tools: [{ ...createStubTool("knowledge_memory_import_progress"), execute }],
           signal: params.abortSignal,
         });
-        if (++attempts === 1) {
-          entered.resolve();
-          await release.promise;
+        const index = executionRunIds.length - 1;
+        entered[index]!.resolve();
+        await release[index]!.promise;
+        if (index === 0) {
           throw createAgentRunRestartAbortError();
         }
         return {
@@ -1378,24 +1445,60 @@ it.for(["retained", "missing"] as const)(
           const firstReceipt = expectDefined(receipts[0], "first restart execution");
           await withinTest(
             awaitGateBeforeSettlement(
-              entered.promise,
+              entered[0]!.promise,
               firstReceipt.settled,
               "import never resumed",
             ),
             signal,
           );
+          const running = await readHistory();
+          expect(running.continuation).toEqual({
+            source: "restart",
+            runId: executionRunIds[0],
+            sourceRunIds: [originalRunId],
+          });
+          expect(await readScribe(running)).toMatchObject({
+            status: "importing",
+            importRunId: executionRunIds[0],
+          });
           await persistRunningSessionsForRestart({ cfg });
           const first = await readSessionEntryInWorker(fixture.target);
           expect(first?.resumeAfterRestart?.inputIdempotencyKey).toBe(inputIdempotencyKey);
           expect(first?.resumeAfterRestart?.sourceRunId).not.toBe(originalRunId);
-          release.resolve();
+          release[0]!.resolve();
           await withinTest(firstReceipt.settled, signal);
           const restartedContext = createContext([], () => cfg);
+          Object.assign(restartedContext, createDirectChatContext(restartedContext));
           restartedContext.resolveGatewayContext = () => restartedContext;
+          activeContext = restartedContext;
           recovering = resumeMarkedSessions({ context: restartedContext, signal, log: { warn } });
           await withinTest(recovering, signal);
           const secondReceipt = expectDefined(receipts[1], "second restart execution");
+          await withinTest(
+            awaitGateBeforeSettlement(
+              entered[1]!.promise,
+              secondReceipt.settled,
+              "second import never resumed",
+            ),
+            signal,
+          );
+          expect(executionRunIds[1]).not.toBe(executionRunIds[0]);
+          const resumed = await readHistory();
+          expect(resumed.continuation).toMatchObject({
+            source: "restart",
+            runId: executionRunIds[1],
+            sourceRunIds: expect.arrayContaining([executionRunIds[0]]),
+          });
+          expect(await readScribe(resumed)).toMatchObject({
+            status: "importing",
+            importRunId: executionRunIds[1],
+          });
+          release[1]!.resolve();
           await withinTest(secondReceipt.settled, signal);
+          expect(await readScribe(await readHistory())).toMatchObject({
+            status: "done",
+            result: { state: "done" },
+          });
           expect(handoff).toHaveBeenCalledTimes(2);
           expect(model).toHaveBeenCalledTimes(2);
           expect(execute.mock.calls.map((call) => call.slice(1, 2))).toEqual([
@@ -1409,7 +1512,9 @@ it.for(["retained", "missing"] as const)(
           expect(messages.filter((message) => message.content === instructions)).toHaveLength(1);
         }
       } finally {
-        release.resolve();
+        for (const gate of release) {
+          gate.resolve();
+        }
         await recovering?.catch(() => {});
         for (const receipt of receipts) {
           receipt.cancel();

@@ -238,9 +238,62 @@ type ScribeHistory = {
     }[];
   };
   inFlightRun?: { runId: string; startedAt?: number };
+  continuation?: { source: string; runId: string; sourceRunIds: string[] };
 };
 
 export const isOn = (status: ScribeStatus) => status !== "available" && status !== "done";
+
+function messageRunId(message: unknown): string | undefined {
+  if (!isRecord(message)) {
+    return undefined;
+  }
+  const meta = message["__openclaw"];
+  const id = isRecord(meta)
+    ? (meta.runId ?? meta.idempotencyKey ?? message.idempotencyKey)
+    : message.idempotencyKey;
+  return typeof id === "string" ? id.replace(/:user$/, "") : undefined;
+}
+
+function memoryImportRunOwner(session: ScribeSession, history: ScribeHistory) {
+  const key = setupIdempotencyKey("memory", session.key, "");
+  const continuations = new Map<string, string[]>();
+  const retain = (value: unknown) => {
+    if (
+      isRecord(value) &&
+      value.source === "restart" &&
+      typeof value.runId === "string" &&
+      Array.isArray(value.sourceRunIds)
+    ) {
+      continuations.set(
+        value.runId,
+        value.sourceRunIds.filter((id): id is string => typeof id === "string"),
+      );
+    }
+  };
+  retain(history.continuation);
+  for (const message of history.messages ?? []) {
+    const metadata = isRecord(message) ? message["__openclaw"] : undefined;
+    const continuation = isRecord(metadata) ? metadata.continuation : undefined;
+    if (isRecord(continuation) && continuation.runId === messageRunId(message)) {
+      retain(continuation);
+    }
+  }
+  return (runId: string | undefined): string | undefined => {
+    const pending = runId ? [runId] : [];
+    const seen = new Set<string>();
+    for (const id of pending) {
+      if (seen.has(id)) {
+        continue;
+      }
+      seen.add(id);
+      if (id.startsWith(key)) {
+        return id;
+      }
+      pending.push(...(continuations.get(id) ?? []));
+    }
+    return undefined;
+  };
+}
 
 function memoryImportState(
   session: ScribeSession,
@@ -248,8 +301,8 @@ function memoryImportState(
   result?: ScribeResult,
   fromThisTurn = false,
 ): Pick<ScribeSnapshot, "status" | "importRunId"> {
-  const key = setupIdempotencyKey("memory", session.key, "");
-  const runs = session.activeRunIds?.filter((id) => id.startsWith(key));
+  const owner = memoryImportRunOwner(session, history);
+  const runs = session.activeRunIds?.filter((id) => owner(id));
   const live = history.inFlightRun;
   const running = live && runs?.includes(live.runId) ? live : undefined;
   const importRunId = running?.runId ?? (runs?.length === 1 ? runs[0] : undefined);
@@ -270,7 +323,7 @@ function memoryImportState(
   if (runs?.length) {
     return { status: "importing" };
   }
-  const lastWasImport = session.lastRunId?.startsWith(key);
+  const lastWasImport = session.lastRunId ? Boolean(owner(session.lastRunId)) : undefined;
   const setupSent = lastSent(history.messages ?? []) >= 0;
   if (
     lastWasImport &&
@@ -525,6 +578,18 @@ async function memoryReport(
       {
         ...history,
         olderCursor: older.olderCursor,
+        continuation:
+          history.continuation &&
+          older.continuation &&
+          history.continuation.sourceRunIds.includes(older.continuation.runId)
+            ? {
+                ...history.continuation,
+                sourceRunIds: [
+                  ...history.continuation.sourceRunIds,
+                  ...older.continuation.sourceRunIds,
+                ],
+              }
+            : (history.continuation ?? older.continuation),
         messages: [...(older.messages ?? []), ...(history.messages ?? [])],
       },
       visible,
@@ -541,17 +606,12 @@ function selectMemoryReport(
 ) {
   const key = setupIdempotencyKey("memory", session.key, "");
   const messages = history.messages ?? [];
-  const turnKey = (message: unknown) => {
-    if (!isRecord(message)) {
-      return undefined;
-    }
-    const meta = message["__openclaw"];
-    const id = isRecord(meta)
-      ? (meta.runId ?? meta.idempotencyKey ?? message.idempotencyKey)
-      : message.idempotencyKey;
-    return typeof id === "string" ? id.replace(/:user$/, "") : undefined;
+  const turnKey = messageRunId;
+  const importOwner = memoryImportRunOwner(session, history);
+  const isImport = (message: unknown) => {
+    const runId = turnKey(message);
+    return runId === undefined ? undefined : Boolean(importOwner(runId));
   };
-  const isImport = (message: unknown) => turnKey(message)?.startsWith(key);
   const lastPrompt = messages[lastSent(messages)];
   const lastRun = session.activeRunIds?.length ? undefined : session.lastRunId;
   const inLastRun = (at?: number) =>
@@ -562,7 +622,7 @@ function selectMemoryReport(
       return tagged;
     }
     if (lastRun && sent === lastPrompt && inLastRun(at) !== false) {
-      return lastRun.startsWith(key);
+      return Boolean(importOwner(lastRun));
     }
     const text = messageText(sent).trim();
     if (
@@ -583,8 +643,9 @@ function selectMemoryReport(
       : undefined);
   let unconfirmed = false;
   const answers = (sent: unknown, reply: unknown) => {
+    const owner = reportOwner(reply);
     const belongs =
-      reportOwner(reply)?.startsWith(key) ??
+      (owner ? Boolean(importOwner(owner)) : undefined) ??
       (sent === undefined ? canReadOlder : isPrompt(sent, messageTime(reply)));
     unconfirmed ||= belongs === undefined;
     return belongs === true;
@@ -648,7 +709,7 @@ function selectMemoryReport(
   if (!owner && !prompt) {
     const state = memoryImportState(session, history);
     const matched = memoryImportState(session, history, current, inWindow ?? true);
-    const mayHideReport = state.status === "available" && !lastRun?.startsWith(key);
+    const mayHideReport = state.status === "available" && !importOwner(lastRun);
     const needsOlder =
       canReadOlder && (visible || mayHideReport || isOn(matched.status) !== isOn(state.status));
     return { ...answer, result: undefined, state, needsOlder };
@@ -662,7 +723,7 @@ function selectMemoryReport(
     verifiesSaves(result);
   const sent = turnKey(prompt);
   const source = owner ?? sent;
-  const fromThisTurn = inWindow ?? (source ? source === lastRun : prompt !== undefined);
+  const fromThisTurn = source ? source === lastRun : (inWindow ?? prompt !== undefined);
   const state = memoryImportState(session, history, current, fromThisTurn);
   return {
     ...answer,

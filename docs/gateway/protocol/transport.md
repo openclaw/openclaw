@@ -117,16 +117,26 @@ A failed hello transport write closes with `1011` and reason
 For diagnostic `chat.send_timing` events, opt in with `chat-send-timing` in
 `connect.params.caps`. This grants no additional access.
 
-Live text starts with a recipient snapshot. Unsent appends can combine, and
-newer replacements supersede buffered text before event numbering.
-`chat.history.inFlightRun.text` contains only the current run's unpersisted
-assistant tail. After transcript handoff, `textThroughEventSeq` identifies
-which WebSocket events it covers. Replace text through that sequence; keep
-later frames even if the run ID, internal sequence or words repeat. The Gateway
-flushes queued run frames to that connection before capturing the sequence.
-If that would exceed the buffer budget, history omits the sequence and queued
-text waits for normal delivery.
-Silent-reply suppression uses the full available source; the tail keeps existing directive and media normalization without being classified as a silent reply again. If the cap evicts source context, retained tail text stays visible conservatively. Cumulative snapshots or replacements that restore text evicted by the live buffer cap may redisplay committed text when ownership is unknown, preserving unsaved output.
+Live text snapshots recipients. Unsent appends can combine and replacements
+supersede buffered text before numbering. `chat.history.inFlightRun.text` is the
+unpersisted assistant tail. After transcript handoff, `textThroughEventSeq`
+covers frames flushed to that connection. Replace through that sequence;
+retain later frames despite repeated IDs, sequences, or words. If flushing
+exceeds the buffer budget, omit the sequence and deliver queued text normally.
+Silent-reply suppression uses the full available source, never reclassifying
+the tail after directive and media normalization. Evicted source context remains
+conservatively visible. Replacements restoring evicted text may redisplay
+committed text when ownership is unknown, preserving unsaved output.
+
+Restart output can include
+`__openclaw.continuation: { source: "restart", runId, sourceRunIds }`.
+It identifies the executing run and exact predecessors, including linked hidden
+restarts. Before output, history pages and deltas expose that optional
+`continuation` at the response root, subject to their byte budget. Synthetic
+inputs remain hidden. Missing links are unknown, not inferred from timestamps
+or nearby text. Pending-input `runId` identifies submission, not execution.
+These fields are presentation metadata, never authority.
+
 When durable history or a keyed
 commentary item takes ownership of live text, the Gateway sends an existing
 `replace: true` frame before subsequent append deltas. Terminal result snapshots

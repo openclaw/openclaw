@@ -10,7 +10,10 @@ import {
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionPendingInputRow } from "./session-accessor.sqlite-pending-inputs.js";
 import { sanitizeTranscriptMessageForStorage } from "./session-accessor.sqlite-transcript-store.js";
-import { readOwedKind, withPendingInputContextExclusion } from "./session-pending-input-value.js";
+import {
+  readOwedKind,
+  withPendingInputOperationalMetadata,
+} from "./session-pending-input-value.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 
 function resolvePendingInputRequestHash(
@@ -204,7 +207,7 @@ export function resolveCommittedPendingInputRequestHash(
   if (!prepared) {
     return undefined;
   }
-  const storedPrepared = withPendingInputContextExclusion(
+  const storedPrepared = withPendingInputOperationalMetadata(
     sanitizeTranscriptMessageForStorage(prepared),
     committedMessage,
   );

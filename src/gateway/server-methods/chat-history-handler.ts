@@ -530,6 +530,7 @@ export async function handleChatHistoryRequest({
             const payload = {
               kind: "delta",
               messages: delta.messages,
+              ...(delta.continuation ? { continuation: delta.continuation } : {}),
               ...(delta.activity.length > 0 ? { activity: delta.activity } : {}),
               deltaCursor: delta.deltaCursor,
               pendingInputs,

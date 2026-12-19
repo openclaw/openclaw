@@ -2344,6 +2344,7 @@ it("finishes an automatic Memory import with canonical instructions without star
   expect(await readTranscriptMessages(sessionTarget)).toContainEqual(
     expect.objectContaining({
       role: "assistant",
+      __openclaw: expect.objectContaining({ runId: context.params.runId }),
       content: [{ type: "text", text: result.payloads?.[0]?.text }],
     }),
   );

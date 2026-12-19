@@ -51,7 +51,7 @@ import { SqliteTranscriptMutationConflictError } from "./session-mutation-confli
 import {
   pendingInputWithStoredProjection,
   resolvePendingInputRelocation,
-  withPendingInputContextExclusion,
+  withPendingInputOperationalMetadata,
 } from "./session-pending-input-value.js";
 import { createRestartResumeMarker } from "./session-restart-resume-scope.js";
 import {
@@ -490,7 +490,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     );
   }
   if (pending && !pending.alreadyPromoted) {
-    pending.message = withPendingInputContextExclusion(pending.message, options.message);
+    pending.message = withPendingInputOperationalMetadata(pending.message, options.message);
   }
   const prepared = pending
     ? (pending.message as TMessage) // SAFETY: exact private custody supplies this keyed user's approved storage bytes.

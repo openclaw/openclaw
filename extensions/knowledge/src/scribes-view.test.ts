@@ -1144,6 +1144,82 @@ it.each([
   expect(buttonNamed(await render(), "Start again…").disabled).toBe(false);
 });
 
+it("keeps restarted import ownership separate from questions and cancelled retries", async () => {
+  const label = "Scribe · Learn from Memory";
+  const originalRunId = "knowledge:scribe:memory:memory:first";
+  const runId = "resumed-execution";
+  const continuation = { source: "restart", runId, sourceRunIds: [originalRunId] };
+  const session = {
+    key: "memory",
+    displayName: label,
+    status: "running",
+    activeRunIds: [runId],
+    lastRunId: runId,
+  };
+  const messages: unknown[] = [
+    { ...userText("Read these files"), idempotencyKey: `${originalRunId}:user` },
+  ];
+  const pendingInputs: unknown[] = [];
+  const world = {
+    sessions: { [label]: session },
+    history: { memory: messages },
+    pendingInputs,
+    olderHistory: undefined as { messages: unknown[]; olderCursor?: string } | undefined,
+    continuation: continuation as typeof continuation | undefined,
+    inFlightRun: { runId, startedAt: 2000 },
+  };
+  const { render, ui, calls } = fixture(world);
+  ui.s.scribe = "memory";
+  const active = await render();
+  expect(active.querySelector(".scribe-status")?.textContent).toBe("Copying memories");
+  buttonNamed(active, "Stop").click();
+  await vi.waitFor(() =>
+    expect(calls).toContainEqual(["chat.abort", expect.objectContaining({ runId })]),
+  );
+  messages.push({
+    ...statusLine("done", "One file read."),
+    timestamp: 3000,
+    __openclaw: { runId, continuation },
+  });
+  world.continuation = undefined;
+  Object.assign(session, { status: "done", activeRunIds: [] });
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Done");
+  messages.push(userText("Explain that status line"), {
+    ...statusLine("failed", "Quoted example only."),
+    __openclaw: { runId: "unrelated-question" },
+  });
+  session.lastRunId = "unrelated-question";
+  const detail = await render();
+  expect(detail.querySelector(".scribe-status")?.textContent).toBe("Done");
+  expect(detail.textContent).not.toContain("Quoted example only.");
+  pendingInputs.push({
+    runId: "knowledge:scribe:memory:memory:retry",
+    state: "cancelled",
+    endCause: "user-stop",
+    acceptedAt: 4000,
+    message: userText("Read these files again"),
+  });
+  expect((await render()).querySelector(".scribe-status")?.textContent).toBe("Available");
+
+  messages.splice(0, messages.length, {
+    ...statusLine("done", "Unconfirmed report."),
+    __openclaw: {
+      runId: "missing-lineage",
+      continuation: {
+        source: "restart",
+        runId: "missing-lineage",
+        sourceRunIds: ["unseen-predecessor"],
+      },
+    },
+  });
+  pendingInputs.length = 0;
+  world.olderHistory = { messages: [], olderCursor: "earlier" };
+  const missing = await render();
+  expect(missing.querySelector(".scribe-status")?.textContent).toBe("Available");
+  expect(buttonNamed(missing, "Stop")).toBeUndefined();
+  expect(calls).toContainEqual(["chat.history", expect.objectContaining({ cursor: "older" })]);
+});
+
 it("stops only the waiting Memory import from its notice", async () => {
   const label = "Scribe · Learn from Memory";
   const runId = "knowledge:scribe:memory:memory:attempt";

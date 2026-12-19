@@ -445,6 +445,7 @@ export function createUserTurnTranscriptRecorder(
           persistUserTurnInput(recorder, {
             ...resolvedTarget,
             logicalTurnId,
+            executionRunId: blocked ? undefined : admissionOwner.executionRunId,
             message: projectUserTurnRequesterOrigin(candidate, requesterOrigin),
             expectedSessionId:
               options.expectedSessionId ||

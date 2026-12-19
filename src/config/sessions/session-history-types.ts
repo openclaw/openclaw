@@ -43,6 +43,7 @@ import type {
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 export type ChatHistoryResponsePage = {
+  continuation?: ProjectedContinuation;
   messages: unknown[];
   activity?: AgentHistoryActivity[];
   messagesBytes: number;
@@ -72,6 +73,7 @@ export type ChatHistoryPageAnchor = Pick<ChatHistoryPageCursor, "sessionId" | "s
 };
 
 export type ChatHistoryPage = {
+  continuation?: ProjectedContinuation;
   messageModelIndex?: SerializedJsonArrayIndex;
   encodedResponse?: Omit<ChatHistoryResponsePage, "messages" | "activity"> & {
     messages: Uint8Array<ArrayBuffer>;
@@ -120,13 +122,19 @@ export type ChatHistoryPageParams = {
 
 type ProjectedContinuationSource = "exec" | "restart" | "subagent";
 
-export type PendingTurnBoundary = boolean | ProjectedContinuationSource;
+export type ProjectedContinuation = {
+  source: ProjectedContinuationSource;
+  runId: string;
+  sourceRunIds: string[];
+};
+
+export type PendingTurnBoundary = boolean | ProjectedContinuationSource | ProjectedContinuation;
 
 type SessionHistoryTranscriptMeta = {
   idempotencyKey?: string;
   seq?: number;
   turnBoundary?: boolean;
-  continuation?: { source: ProjectedContinuationSource };
+  continuation?: { source: ProjectedContinuationSource } | ProjectedContinuation;
   pluginSteering?: { pluginId: string; pluginName?: string; displayText?: string };
 };
 

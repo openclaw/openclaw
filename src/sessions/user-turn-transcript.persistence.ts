@@ -118,7 +118,9 @@ export async function persistUserTurnTranscript(
       },
       messages: [
         {
-          message,
+          message: params.executionRunId
+            ? { ...message, __openclaw: { ...message.__openclaw, runId: params.executionRunId } }
+            : message,
           idempotencyLookup: "scan",
           workerPreparation: {
             beforeFreshMessageCommit: params.beforeFreshMessageCommit,
