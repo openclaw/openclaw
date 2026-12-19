@@ -1,6 +1,7 @@
 import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { MAX_LAUNCHER_SCRIPT_BYTES } from "./launcher-script.js";
 import { pathEntryExists } from "./path-existence.js";
 import {
   relocateRuntimeLauncher,
@@ -39,7 +40,7 @@ async function inspectStagedRuntimeLauncher(
   entryName = "openclaw.mjs",
 ): Promise<{ outcome: "current" | "not-ours" } | { outcome: "stale"; launcher: StaleLauncher }> {
   const stat = await fs.lstat(file).catch(() => undefined);
-  if (!stat?.isFile()) {
+  if (!stat?.isFile() || stat.size === 0 || stat.size > MAX_LAUNCHER_SCRIPT_BYTES) {
     return { outcome: "not-ours" };
   }
   const content = await fs.readFile(file, "utf8").catch(() => undefined);
