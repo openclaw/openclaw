@@ -190,10 +190,10 @@ describe("mcp probe process exit", () => {
         expect(output.diagnostics).toEqual([expect.objectContaining({ serverName: "limited" })]);
         expect(result.stderr).toContain('MCP check failed for "limited"');
         expect(output.diagnostics[0]?.message).toMatch(
-          scenario === "deadline" ? /timed out|timeout|deadline/i : /403|refused/i,
+          scenario === "deadline" ? /initialization rate limited \(HTTP 429\)/i : /403|refused/i,
         );
         if (scenario === "deadline") {
-          expect(output.diagnostics[0]?.message).toMatch(/3000ms|within 3s/);
+          expect(output.diagnostics[0]?.message).toMatch(/retry after /i);
         }
         expect(requests.map(({ method }) => method)).not.toContain("tools/list");
       }

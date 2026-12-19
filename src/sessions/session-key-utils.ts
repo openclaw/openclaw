@@ -6,13 +6,12 @@ import {
 import { parseAgentSessionKey } from "@openclaw/session-url-contract/session-key-normalization";
 
 export {
-  matrixDmThreadEventId,
   normalizeSessionKeyPreservingOpaquePeerIds,
   normalizeSessionPeerId,
   parseAgentSessionKey,
   requiresFoldedSessionKeyAliasProof,
 } from "@openclaw/session-url-contract/session-key-normalization";
-export type { ParsedAgentSessionKey } from "@openclaw/session-url-contract";
+export { matrixDmThreadEventId, type ParsedAgentSessionKey } from "@openclaw/session-url-contract";
 
 export type ParsedThreadSessionSuffix = {
   baseSessionKey: string | undefined;

@@ -147,7 +147,20 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     }
     const parentSessionKey = normalizeOptionalString(p.parentSessionKey);
     const creation = resolveOperatorSessionCreation(client, { allowTrustedHint: true });
-    if (p.surface && creation.via !== "operator") {
+    if (
+      p.surface === "side-chat" &&
+      (creation.via !== "operator" || !parentSessionKey || !p.fork || p.spawnDepth)
+    ) {
+      return respond(
+        false,
+        undefined,
+        errorShape(
+          ErrorCodes.INVALID_REQUEST,
+          "Side chat requires an operator-created fork of a parent session",
+        ),
+      );
+    }
+    if (p.surface === "plugin-dock" && creation.via !== "operator") {
       respond(
         false,
         undefined,

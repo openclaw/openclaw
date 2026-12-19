@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderReleaseDocsMirror } from "../../scripts/lib/release-docs-mirror.mjs";
 import {
   extractCurrentPackageChangelog,
@@ -8,10 +8,12 @@ import {
   readCurrentPackageChangelog,
   restorePackageChangelog,
 } from "../../scripts/package-changelog.mjs";
+import { withEnv } from "../../src/test-utils/env.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.restoreAllMocks());
 
 const notes = (version: string, body: string) => `## ${version}\n${body}\n`;
 const current = notes("2026.5.28", "- Current fix.\n- Complete editorial release notes.");
@@ -55,6 +57,7 @@ describe("package-changelog", () => {
     if (paragraphs === 1) {
       expect(packaged).toBe(`# Changelog\n\n${mirror.trimEnd()}\n`);
     } else {
+      expect(Buffer.byteLength(mirror)).toBeGreaterThan(500 * 1024);
       expect(packaged).toContain(`https://github.com/openclaw/openclaw/blob/main/${entryPath}`);
       expect(packaged).toContain(
         `https://github.com/openclaw/openclaw/raw/refs/heads/main/${entryPath}`,
@@ -63,6 +66,7 @@ describe("package-changelog", () => {
       expect(packaged).toContain(`https://docs.openclaw.ai/releases/${version}`);
       expect(packaged).not.toContain(`/v${version}/`);
     }
+    expect(Buffer.byteLength(packaged)).toBeLessThanOrEqual(500 * 1024);
 
     await expect(restorePackageChangelog(root)).resolves.toBe(true);
     for (const [file, content] of sources) {
@@ -83,6 +87,7 @@ describe("package-changelog", () => {
     expect(packaged).toContain("Complete editorial notes and credit.");
     expect(packaged).toContain("/blob/v2026.5.28-beta.1/CHANGELOG/records/2026.5.28.md");
     expect(packaged).not.toContain("Old history");
+    expect(Buffer.byteLength(packaged)).toBeLessThanOrEqual(500 * 1024);
 
     write("CHANGELOG/2026.5.28.md", `${section}\n- Later source edit.\n`);
     await expect(restorePackageChangelog(root)).resolves.toBe(true);
@@ -90,7 +95,7 @@ describe("package-changelog", () => {
     expect(read("CHANGELOG/2026.5.28.md")).toContain("Later source edit");
   });
 
-  it("keeps split prerelease fallback and rejects empty exact notes", () => {
+  it("keeps split prerelease fallback and rejects unsafe exact notes", () => {
     const { root, write } = makeChangelog("# Changelog\n");
     write(
       "CHANGELOG/2026.5.30.md",
@@ -102,9 +107,9 @@ describe("package-changelog", () => {
     expect(() => readCurrentPackageChangelog(root, "2026.5.28")).toThrow(
       "does not contain a release section",
     );
-    write("CHANGELOG/2026.5.28.md", "## 2026.5.28\n\n");
+    write("CHANGELOG/2026.5.28.md", "## 2026.5.28\n- Tiny.\n");
     expect(() => readCurrentPackageChangelog(root, "2026.5.28-beta.1")).toThrow(
-      "has no release notes",
+      "only 7 body bytes",
     );
   });
 
@@ -124,19 +129,38 @@ describe("package-changelog", () => {
     },
   );
 
-  it("rejects blank exact notes instead of falling back to drafts", () => {
-    const source = `# Changelog\n${notes("Unreleased", "- Draft.")}${notes("2026.5.29", "  ")}${current}`;
+  it("rejects unsafe exact notes instead of falling back to drafts", () => {
+    const source = `# Changelog\n${notes("2026.5.30 (Unreleased)", "- Pending development package notes with enough release detail.")}${notes("2026.5.29", "- Tiny.")}${current}`;
     expect(() =>
       extractCurrentPackageChangelog(source, "2026.5.29", { allowUnreleased: true }),
-    ).toThrow("has no release notes");
+    ).toThrow("Packaged changelog section for 2026.5.29 is only 7 body bytes");
   });
 
-  it("rejects a contribution record with a blank release body after compaction", () => {
-    const source = `# Changelog\n\n## 2026.5.28\n\n${largeRecord}\n`;
+  it("excludes the generated record link from the editorial minimum", () => {
+    const source = `# Changelog\n\n## 2026.5.28\n\n### Fixes\n\n${largeRecord}\n`;
     expect(() => extractCurrentPackageChangelog(source, "2026.5.28")).toThrow(
-      "has no release notes",
+      "below the 32 byte safety minimum",
     );
   });
+
+  it.each(["", largeRecord])(
+    "bounds oversized editorial notes locally and in CI (%#)",
+    (record) => {
+      const source = `# Changelog\n${notes("2026.5.28", `${"é".repeat(260_000)}\n${record}`)}`;
+
+      const output = vi.spyOn(console, "error").mockImplementation(() => {});
+      withEnv({ GITHUB_ACTIONS: undefined, GITHUB_STEP_SUMMARY: undefined }, () => {
+        expect(() => extractCurrentPackageChangelog(source, "2026.5.28")).toThrow(
+          "exceeds the 512000 byte size limit",
+        );
+      });
+      output.mockClear();
+      withEnv({ GITHUB_ACTIONS: "true", GITHUB_STEP_SUMMARY: undefined }, () => {
+        expect(extractCurrentPackageChangelog(source, "2026.5.28")).toContain("é".repeat(260_000));
+      });
+      expect(output).toHaveBeenCalledWith(expect.stringContaining("::warning file=CHANGELOG.md,"));
+    },
+  );
 
   it.each([false, true])("restores unchanged notes and rejects edits (%s)", async (edited) => {
     const { root, read, write } = makeChangelog();

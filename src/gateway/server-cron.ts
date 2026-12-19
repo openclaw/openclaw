@@ -439,6 +439,7 @@ export function buildGatewayCronService(params: {
         status: "ok" as const,
         notify,
         result: execution.result,
+        checks: execution.checks,
         wake: execution.wake,
         stateChanged: execution.stateChanged,
         ...(execution.stateChanged ? { state: execution.state } : {}),

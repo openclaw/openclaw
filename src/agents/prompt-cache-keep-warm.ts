@@ -713,6 +713,12 @@ async function summarizeIdleSession(params: {
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
   const manager = await SessionManager.openModelContextAsync(source, { through: source, signal });
+  const limits = resolveEmbeddedSessionContextLimits({
+    contextTokenBudget: compaction.contextWindow,
+  });
+  if (manager.getHistoryGuardPressure(limits).shouldCompact) {
+    return { ok: false, error: "history guard requires compaction", cancelled: true };
+  }
   // The plan reads a bounded suffix; another model's reply before it still makes this route's
   // requests a switch view, which a whole-history summary request would not reuse, and older
   // turns before it can fall outside the window the summary request reads.
