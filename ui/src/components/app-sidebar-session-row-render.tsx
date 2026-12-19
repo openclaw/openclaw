@@ -37,7 +37,7 @@ import {
   sidebarSessionRowSubtitleParams,
 } from "./session-row-subtitle.ts";
 import { sameSidebarPresentation } from "./sidebar-projection-cache.ts";
-import { SidebarRenameScope, orderWhileRenaming } from "./sidebar-rename-order.ts";
+import { SidebarOrderScope, holdSessionOrder } from "./sidebar-session-order.ts";
 import type { createSidebarSessionWindow } from "./sidebar-session-window.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
@@ -508,15 +508,15 @@ export function renderSessionTree(params: {
     listItem = createMemo(() => params.listItem ?? true),
     icon = createMemo(() => params.icon);
   const expanded = createMemo(() => host().isSessionChildrenExpanded(session()));
-  const renameScope = useContext(SidebarRenameScope);
+  const order = useContext(SidebarOrderScope);
   const visibleChildren = createMemo((previous: readonly SidebarRecentSession[] | undefined) =>
-    orderWhileRenaming(
+    holdSessionOrder(
       visibleSessionChildren({
         session: session(),
         fullyShown: host().isSessionChildrenFullyShown(session().key),
       }),
       previous,
-      renameScope?.editing,
+      order?.held,
     ),
   );
   const hiddenChildCount = createMemo(() => session().children.length - visibleChildren().length);

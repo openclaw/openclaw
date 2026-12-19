@@ -1,6 +1,7 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, Show } from "solid-js";
 import { readPresenceEntries, resolveCurrentSelfUser } from "../app/user-profile.ts";
+import { anchorFromNavigationEvent } from "../lib/navigation-click.ts";
 import {
   presenceViewerActivity,
   type PresenceActivity,
@@ -11,6 +12,7 @@ import { createIntersectionObserver } from "../lib/reactive/observers.ts";
 import { createTimeout } from "../lib/reactive/timers.ts";
 import { readVisibleTime } from "../lib/reactive/visible-clock.ts";
 import { nextSessionSnoozeWakeAt } from "../lib/sessions/session-snooze.ts";
+import { nativeListener } from "../lib/solid-native-listener.ts";
 import type { SessionCatalogGroupsRenderer } from "./app-sidebar-session-catalog-render.tsx";
 import {
   renderPersonalSessionEmpty,
@@ -256,6 +258,19 @@ function PinnedSessionSection(params: { host: SidebarSessionListHost }) {
 }
 
 export function renderSessionListFrame(host: () => SidebarSessionListHost, body: JSX.Element) {
+  let touchedLink: HTMLAnchorElement | null = null;
+  const guardTouchClick = nativeListener(
+    "click",
+    (event) => {
+      const link = touchedLink;
+      touchedLink = null;
+      if (link && event.detail !== 0 && anchorFromNavigationEvent(event) !== link) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    true,
+  );
   const home = createMemo(() =>
     host().sidebarAgentsMode === "roster" ? null : host().mainSessionRow(),
   );
@@ -272,6 +287,16 @@ export function renderSessionListFrame(host: () => SidebarSessionListHost, body:
   });
   return (
     <section
+      ref={guardTouchClick}
+      onPointerDown={(event) => {
+        if (event.isPrimary) {
+          const link = event.pointerType === "touch" ? anchorFromNavigationEvent(event) : null;
+          touchedLink = link?.classList.contains("sidebar-recent-session__link") ? link : null;
+        }
+      }}
+      onPointerCancel={() => {
+        touchedLink = null;
+      }}
       class={[
         "sidebar-sessions",
         host().sessionOrganizer.sessionListRemovalDrop && "sidebar-sessions--removal-drop",

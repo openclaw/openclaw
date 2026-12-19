@@ -20,6 +20,56 @@ import { getAppSidebarOwner } from "./app-sidebar.tsx";
 
 setupSidebarTest();
 
+it.each(["pointermove", "pointerdown"])(
+  "keeps the hit target through live activity after %s without retaining removed sessions",
+  async (start) => {
+    const keys = ["agent:main:alpha", "agent:main:beta", "agent:main:gamma"];
+    const harness = createSessionsHarness("main", keys);
+    const { sidebar } = await mountSidebar(
+      createGateway(createTestGatewayClient(async () => ({}))),
+      harness.sessions,
+    );
+    sizeSidebar(sidebar, 600);
+    sidebar.setSessionSortMode("updated");
+    const links = () => [
+      ...sidebar.querySelectorAll<HTMLAnchorElement>(".sidebar-recent-session__link"),
+    ];
+    await waitForSolid(() => expect(links()).toHaveLength(3));
+    const [target, , neighbor] = links();
+    const pointer = (type: string) =>
+      target!.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, isPrimary: true, pointerId: 1 }),
+      );
+    pointer(start);
+    const next = createSessionState("main", keys);
+    const key = neighbor!.closest<HTMLElement>("[data-session-key]")!.dataset.sessionKey;
+    Object.assign(
+      next.result!.sessions.find((row) => row.key === key)!,
+      {
+        lastActivityAt: Date.now(),
+        displayName: "New activity",
+      },
+    );
+    harness.publishList(next);
+    await waitForSolid(() => expect(neighbor!.textContent).toContain("New activity"));
+    expect(links()[0]).toBe(target);
+    pointer("pointercancel");
+    await waitForSolid(() => expect(links()[0]).toBe(neighbor));
+    target!.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, isPrimary: true, pointerType: "touch" }),
+    );
+    harness.publishList(createSessionState("main", [key!]));
+    await waitForSolid(() => expect(target!.isConnected).toBe(false));
+    expect(links()).toEqual([neighbor]);
+    const activate = vi.fn();
+    neighbor!.addEventListener("click", activate);
+    const click = new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 });
+    neighbor!.dispatchEvent(click);
+    expect(click.defaultPrevented).toBe(true);
+    expect(activate).not.toHaveBeenCalled();
+  },
+);
+
 it("windows operator-shaped categories without mounting overscan in offscreen sections", async () => {
   const groups = Array.from({ length: 97 }, (_, index) => `Category ${index}`);
   const harness = createSessionsHarness("main", []);
