@@ -5,6 +5,7 @@ import {
   emitAgentActivityEvent,
   projectAgentHistoryActivity,
   projectAgentToolActivity,
+  projectToolActivity,
 } from "./agent-activity-events.js";
 import {
   type AgentApprovalEventData,
@@ -330,4 +331,20 @@ test("marks only unpaired history calls as provisional, including terminal unkno
     expect(entry.items[0]?.status).toBeUndefined();
     expect(entry.items[0]).not.toHaveProperty("unpairedCall");
   }
+});
+
+test("keeps the CLI detail override off the plugin-facing projector", () => {
+  const pluginSupplied = {
+    toolCallId: "titled-bash",
+    name: "Bash",
+    phase: "start" as const,
+    args: { command: "echo test", title: "Print greeting" },
+  };
+  const pluginPayload = { ...pluginSupplied, detailMode: "raw" };
+  expect(projectAgentToolActivity(pluginPayload)).toMatchObject({
+    meta: "Print greeting",
+  });
+  expect(projectToolActivity(pluginSupplied, { detailMode: "raw" })).toMatchObject({
+    meta: "print text, `echo test`",
+  });
 });

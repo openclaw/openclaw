@@ -26,6 +26,7 @@ import { createCliToolTracking, type CliToolTracking } from "./execute-tool-trac
 it("keeps native Bash detail without asserting ambiguous MCP execution", () => {
   const runId = "cli-bash-progress";
   const context = buildContext(runId);
+  context.params.toolProgressDetail = "raw";
   const tracking = {
     handleCliToolUseStart: vi.fn(),
     handleCliToolResult: vi.fn(),

@@ -465,6 +465,16 @@ describe("runEmbeddedAgentViaCliBackendIfEligible execution", () => {
     expect(cliParams).not.toHaveProperty("toolsAllow");
   });
 
+  it("forwards the resolved tool progress detail into the CLI run", async () => {
+    await runDispatch({ toolProgressDetail: "raw" });
+    expect(runCliAgent.mock.calls[0]?.[0]).toMatchObject({ toolProgressDetail: "raw" });
+  });
+
+  it("passes an unset tool progress detail through so the CLI runner keeps its default", async () => {
+    await runDispatch();
+    expect(runCliAgent.mock.calls[0]?.[0]?.toolProgressDetail).toBeUndefined();
+  });
+
   it("forwards authoritative group type through embedded-to-CLI dispatch for opaque keys", async () => {
     const chatType = "group";
     await runEmbeddedAgentViaCliBackendIfEligible(
