@@ -212,6 +212,17 @@ To require both, use croner's `+` day-of-week modifier (`0 9 15 * +1`), or sched
 
 ## Event triggers (condition watchers)
 
+Ask “Let me know here when the report is ready in my workspace.” The agent
+can use a read-only check for a file, a command’s output, or a service it can
+already read. You do not need a webhook. The agent still needs access to the
+source, such as a connected account for private mail.
+
+For a single alert, the agent sets `deleteAfterRun: true` on a condition watcher,
+a stream, or a [connected event](/automation/mcp-events). A check that finds
+nothing keeps waiting. The first match ends the watch even if delivery fails.
+Starting a new chat with `/new`, resetting or deleting the original chat, or
+restarting the Gateway also ends it. Closing the window leaves it running.
+
 An event trigger adds a headless condition script to an `every`, `cron`, or `stream` schedule. Time schedules evaluate it when due; streams evaluate it per batch. The payload runs only when the script returns `fire: true`.
 
 For example, save this read-only PR CI gate as `watch-pr-ci.js` and use `--trigger-script ./watch-pr-ci.js` with an agent-turn payload. It compares the exact PR head and individual check identities, not an aggregate status:

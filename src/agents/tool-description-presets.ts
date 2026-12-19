@@ -4,7 +4,28 @@ const SECRET_EGRESS_USAGE_PROMPT =
 export const EXEC_TOOL_DISPLAY_SUMMARY = "Run shell now.";
 export const PROCESS_TOOL_DISPLAY_SUMMARY = "Inspect/control exec sessions.";
 export const CRON_TOOL_DISPLAY_SUMMARY =
-  "Schedule reminders, automations, wake events. To create, first call plan with names:[all requested names], then add each job (position:1,2,… if several). No user-supplied IDs.";
+  "Schedule reminders, watch for changes, send one-time alerts or run recurring automations. To create, first call plan with names:[all requested names], then add each job (position:1,2,… if several). No user-supplied IDs.";
+export function watchExample(deferredId?: string): string {
+  const call = (args: object) => JSON.stringify(deferredId ? { id: deferredId, args } : args);
+  const name = "Report available";
+  return [
+    "One-time watch example. Use a single check that returns fire:true only on a match.",
+    call({ action: "plan", names: [name] }),
+    call({
+      action: "add",
+      job: {
+        name,
+        schedule: { kind: "every", everyMs: 30000 },
+        trigger: {
+          script:
+            "const r = await exec({command:'test -f report.pdf'}); return {fire:r.exitCode===0};",
+        },
+        payload: { kind: "agentTurn", message: "The report is ready. Notify me now." },
+        deleteAfterRun: true,
+      },
+    }),
+  ].join("\n");
+}
 export const SESSIONS_LIST_TOOL_DISPLAY_SUMMARY = "List visible sessions; filters/previews.";
 export const SESSIONS_HISTORY_TOOL_DISPLAY_SUMMARY = "Read sanitized session history.";
 export const SESSIONS_SEARCH_TOOL_DISPLAY_SUMMARY = "Search past chats.";

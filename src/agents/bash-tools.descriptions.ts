@@ -19,7 +19,7 @@ export function describeExecTool(params?: {
         ];
   const base = [
     params?.hasCronTool
-      ? "Use automations for event alerts, saved reminders, recurring work or cross-session follow-ups. For a local wait without an event source, run one background command that exits when done. Output alone does not wake you."
+      ? "For change alerts use the automations tool with a read-only trigger. Never start a background monitor for a future alert. Use automations for saved reminders and recurring work."
       : undefined,
     ...continuation,
     "Omit host/node to use the session's configured host.",

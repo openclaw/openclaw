@@ -53,6 +53,31 @@ it("keeps collection guidance in the automation message for an existing session"
   expect(commandBody).toContain("`collect=true` and `agents_wait` when available");
 });
 
+it("delivers a matched watch without the recurring job's outcome examples", () => {
+  const { commandBody } = buildCronCommandBody({
+    job: {
+      id: "report",
+      name: "Report ready",
+      payload: { kind: "agentTurn", message: "Tell me the result." },
+      sourceConversation: {
+        sessionKey: "agent:main:main",
+        sessionId: "user",
+        watchSchedulerId: "boot",
+      },
+    },
+    cfg: {},
+    message: "Tell me the result.",
+    baseSessionKey: "agent:main:cron:report",
+    formattedTime: "2026-12-19T09:00:00Z",
+    timeLine: "Current time: 2026-12-19T09:00:00Z",
+  });
+  expectText(
+    commandBody,
+    ["Tell me the result.", "one-time watch just matched"],
+    ["record_result"],
+  );
+});
+
 it("supplies the retained result as data without changing job instructions", () => {
   const result = { outcome: "blocked" as const, summary: "Approval still pending.", atMs: 1234 };
   const { commandBody } = buildCronCommandBody({

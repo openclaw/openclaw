@@ -343,6 +343,22 @@ async function pendingWatcher(
 
 describe("cron trigger evaluation", () => {
   installHarnessCleanup();
+  it("keeps a temporary condition through quiet checks and consumes the first match", async () => {
+    const evaluateCronTrigger = vi
+      .fn<Evaluator>()
+      .mockResolvedValueOnce(evaluated(false))
+      .mockResolvedValueOnce(evaluated(true));
+    const h = await createHarness({ evaluateCronTrigger });
+    const job = await h.cron.add(watcher({ deleteAfterRun: true }), {
+      sourceConversation: { sessionKey: "agent:main:build", sessionId: "build" },
+    });
+    await runWhenDue(h.cron, job.id);
+    expect(h.runIsolatedAgentJob).not.toHaveBeenCalled();
+    await runWhenDue(h.cron, job.id);
+    expect(h.runIsolatedAgentJob).toHaveBeenCalledOnce();
+    expect(await readStoredJob(h.storePath, job.id)).toBeUndefined();
+  });
+
   it.each([
     { sessionTarget: "main", mutation: "remove" },
     { sessionTarget: "isolated", mutation: "disable" },

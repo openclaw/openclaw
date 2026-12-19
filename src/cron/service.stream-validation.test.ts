@@ -276,6 +276,25 @@ function runBatch(
 }
 
 describe("cron stream trigger composition", () => {
+  it("only consumes a temporary stream on input from the watched source", async () => {
+    const { cron } = await createCron(true);
+    try {
+      const schedule = { kind: "stream" as const, command: ["echo"] };
+      const job = await cron.add(streamJob({ schedule, deleteAfterRun: true }), {
+        sourceConversation: { sessionKey: "agent:main:build", sessionId: "build" },
+      });
+      expect(await cron.run(job.id, "force")).toMatchObject({ ran: false });
+      await cron.run(job.id, "force", {
+        streamBatch: "ready",
+        streamScheduleKey: cronStreamScheduleKey(schedule),
+        streamSourceIdentity: job.state.streamSourceIdentity,
+      });
+      expect(await cron.readJob(job.id)).toBeUndefined();
+    } finally {
+      cron.stop();
+    }
+  });
+
   it("settles a failed stream run-slot request and accepts the next batch", async () => {
     const evaluateCronTrigger = vi.fn(async () => ({
       kind: "evaluated" as const,

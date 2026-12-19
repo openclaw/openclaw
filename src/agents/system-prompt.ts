@@ -26,9 +26,11 @@ import {
   type PreparedMemoryPromptSection,
 } from "../plugins/memory-state.js";
 import type { AgentPromptSurfaceKind } from "../plugins/types.js";
+import { isCronSessionKey } from "../sessions/session-key-utils.js";
 import { listDeliverableMessageChannels } from "../utils/message-channel.js";
 import type { BootstrapMode } from "./bootstrap-mode.js";
 import { buildBootstrapSystemPromptSection } from "./bootstrap-prompt.js";
+import { TOOL_CALL_RAW_TOOL_NAME } from "./core-tool-facts.js";
 import { buildSubagentPromptGuidance } from "./delegation-guidance.js";
 import type { EmbeddedContextFile } from "./embedded-agent-helpers/context-file.js";
 import type {
@@ -95,6 +97,7 @@ import type {
   SilentReplyPromptMode,
   SystemPromptRuntimeInfo,
 } from "./system-prompt.types.js";
+import { watchExample } from "./tool-description-presets.js";
 import { listToolPromptGuidance } from "./tool-prompt-guidance.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import { buildUiPresentationPrompt } from "./ui-presentation-prompt.js";
@@ -499,6 +502,13 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         presentationTools.has("screen") &&
           `Use \`${resolveToolName("screen")}\` to drive the Control UI only on web or app turns, never on messaging turns.`,
         hasAutomations && [
+          !isCronSessionKey(runtimeInfo?.sessionKey) && [
+            `For an alert on an external account, verify you can read it first. Without access, ask the user to connect it and do not create a job. Never guess a local path for a remote source. For a future alert use \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\`. Call plan then add to watch with a read-only condition, stream or connected event. For a single alert set deleteAfterRun:true. Check once per evaluation without a shell loop. Confirm only a saved watch.`,
+            !visibleTools.has(AUTOMATIONS_TOOL_NAME) &&
+              visibleTools.has(TOOL_CALL_RAW_TOOL_NAME) &&
+              hasExec &&
+              `Call \`${resolveToolName(TOOL_CALL_RAW_TOOL_NAME)}\` with each of the following argument shapes when triggers are available. Adapt the check to the condition and the message to the result.\n${watchExample(AUTOMATIONS_TOOL_NAME)}`,
+          ],
           `If \`${resolveToolName(AUTOMATIONS_TOOL_NAME)}\` exposes list/add/run/remove: on the 3rd request for the same job, do it, then list automations. If none covers it, offer a routine, confirm schedule and task, add it, and force one \`run\`; remove it if that fails.`,
         ],
       ],

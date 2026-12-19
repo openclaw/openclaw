@@ -10,7 +10,7 @@ import { clearNoticeRefusal } from "../notice-refusal.js";
 import { assertCronJobStateTimestamps } from "../persisted-shape.js";
 import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import { buildCronScriptSwitchPayload, normalizeCronScriptPayload } from "../script-payload.js";
-import { createCronSourceIdentity } from "../source-schedule.js";
+import { createCronSourceIdentity, isWatchSchedule } from "../source-schedule.js";
 import { normalizeCronStaggerMs, resolveDefaultCronStaggerMs } from "../stagger.js";
 import {
   assertCanonicalCronDeliveryMode,
@@ -339,6 +339,7 @@ export function applyJobPatch(
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
+  const wasWatch = isWatchSchedule(job);
   if (patch.ownerProfileId !== undefined) {
     job.ownerProfileId = patch.ownerProfileId;
   }
@@ -359,23 +360,6 @@ export function applyJobPatch(
   if (typeof patch.enabled === "boolean") {
     job.enabled = patch.enabled;
   }
-  const hasDeleteAfterRunPatch = typeof patch.deleteAfterRun === "boolean";
-  if (hasDeleteAfterRunPatch) {
-    job.deleteAfterRun = patch.deleteAfterRun;
-  } else if (
-    patch.schedule?.kind === "at" &&
-    (previousScheduleKind === "every" || previousScheduleKind === "cron")
-  ) {
-    job.deleteAfterRun = true;
-  } else if (
-    (patch.schedule &&
-      patch.schedule.kind !== previousScheduleKind &&
-      (patch.schedule.kind === "event" || previousScheduleKind === "event")) ||
-    ((previousScheduleKind === "at" || previousScheduleKind === "on-exit") &&
-      (patch.schedule?.kind === "every" || patch.schedule?.kind === "cron"))
-  ) {
-    delete job.deleteAfterRun;
-  }
   if (patch.schedule) {
     job.schedule = normalizeJobSchedule(patch.schedule, { kind: "patch", previous: job.schedule });
   }
@@ -385,6 +369,20 @@ export function applyJobPatch(
     } else {
       job.trigger = structuredClone(patch.trigger);
     }
+  }
+  if (typeof patch.deleteAfterRun === "boolean") {
+    job.deleteAfterRun = patch.deleteAfterRun;
+  } else if (
+    patch.schedule?.kind === "at" &&
+    (previousScheduleKind === "every" || previousScheduleKind === "cron")
+  ) {
+    job.deleteAfterRun = true;
+  } else if (
+    wasWatch !== isWatchSchedule(job) ||
+    ((previousScheduleKind === "at" || previousScheduleKind === "on-exit") &&
+      (patch.schedule?.kind === "every" || patch.schedule?.kind === "cron"))
+  ) {
+    delete job.deleteAfterRun;
   }
   if ("pacing" in patch) {
     if (patch.pacing === null || patch.pacing === undefined) {
@@ -589,7 +587,7 @@ export function applyDeclarativeJobSpec(
     delete job.displayName;
   }
 
-  if (job.schedule.kind === "event" || input.schedule.kind === "event") {
+  if (isWatchSchedule(job) || isWatchSchedule(input)) {
     job.deleteAfterRun = input.deleteAfterRun;
   }
   job.schedule = normalizeJobSchedule(input.schedule, {

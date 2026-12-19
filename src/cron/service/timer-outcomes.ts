@@ -8,6 +8,7 @@ import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
+import { cronSourceIdentity } from "../source-schedule.js";
 import type {
   CronRunEventPlan,
   CronRunFinalizationOutcome,
@@ -795,6 +796,14 @@ export function applyOutcomeToAuthoritativeJob(
     (scheduleOwnership === "current" ||
       (result.onceIntervalChangeId !== undefined &&
         result.onceIntervalChangeId === job.state.runningScheduleChangeId));
+  const consumedWatch =
+    job.sourceConversation?.watchSchedulerId !== undefined &&
+    result.job.deleteAfterRun === true &&
+    scheduleOwnership === "current" &&
+    triggerOwnership === "current" &&
+    !result.onceDisarmBlocked &&
+    cronSourceIdentity(result.job) === cronSourceIdentity(job) &&
+    (!job.trigger || result.triggerEval?.fired === true);
   const shouldDelete = applyJobResult(state, job, result, {
     eventPlan: opts.eventPlan,
     primaryDelivery: opts.primaryDelivery,
@@ -824,10 +833,5 @@ export function applyOutcomeToAuthoritativeJob(
     job.state.startupCatchupAtMs = undefined;
   }
 
-  return (
-    shouldDelete ||
-    (scheduleOwnership === "current" &&
-      job.sourceConversation?.watchSchedulerId !== undefined &&
-      result.job.state.sourceIdentity === job.state.sourceIdentity)
-  );
+  return shouldDelete || consumedWatch;
 }

@@ -30,7 +30,7 @@ import {
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
-import { isTemporaryEventWatch } from "../source-schedule.js";
+import { isTemporaryWatch } from "../source-schedule.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
@@ -350,9 +350,9 @@ export function planCronJobMutation(
       }
     }
     if (
-      isTemporaryEventWatch(nextJob) &&
+      isTemporaryWatch(nextJob) &&
       (mutation.kind === "add" ||
-        mutation.patch.deleteAfterRun === true ||
+        (mutation.patch.deleteAfterRun === true && nextJob.schedule.kind === "event") ||
         previousJob?.sourceConversation?.watchSchedulerId)
     ) {
       const source =
