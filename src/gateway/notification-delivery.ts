@@ -28,9 +28,9 @@ export function createNotificationDelivery(
   };
   return {
     deliver,
-    async deliverConfirmed(intent: NotificationIntent) {
+    async deliverConfirmed(this: void, intent: NotificationIntent) {
       const results = await Promise.allSettled(
-        destinations.map((destination) => destination.deliver(intent)),
+        destinations.map(async (destination) => destination.deliver(intent)),
       );
       return results.some((result) => result.status === "fulfilled" && result.value === true);
     },

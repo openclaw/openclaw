@@ -125,7 +125,11 @@ export function createOpenClawIdService(params: {
   let stopAuthorityChanges: (() => void) | undefined;
   const peopleListeners = new Set<() => void>();
   const ownerAttention = createOwnerAttentionAlerts({
-    onAttention: params.onOwnerAttention,
+    onAttention:
+      params.onOwnerAttention &&
+      ((item, isCurrent) => {
+        void params.onOwnerAttention?.(item, isCurrent);
+      }),
     enabled,
     record: () => authority?.current(),
     memberProfiles: async (ids) => (await createdAuthority()).memberProfiles(ids),

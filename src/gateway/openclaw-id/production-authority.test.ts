@@ -99,7 +99,7 @@ it("requires local sign-in and account confirmation for the exact binding before
   let submitted = false;
   const network = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
     expect(init?.redirect).toBe("error");
-    const target = new URL(String(url));
+    const target = new URL(url instanceof Request ? url.url : url);
     expect(target.origin).toBe("https://discovery.example.test");
     if (target.pathname === "/v1/sessions") {
       expect(new Headers(init?.headers).get("authorization")).toBe("Bearer test-identity");
@@ -111,7 +111,10 @@ it("requires local sign-in and account confirmation for the exact binding before
     }
     if (target.pathname === "/v2/claws") {
       const pending = (await readStoredClaw())?.client_trust?.delivery?.pending;
-      expect(JSON.parse(String(init?.body))).toEqual({
+      if (typeof init?.body !== "string") {
+        throw new Error("missing setup publication");
+      }
+      expect(JSON.parse(init.body)).toEqual({
         code: "test-code",
         request: pending?.request,
         receipt: pending?.receipt,
