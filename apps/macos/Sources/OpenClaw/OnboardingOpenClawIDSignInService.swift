@@ -303,43 +303,8 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         case .retry where owner.memberRole != nil:
             return .requestV2(claw: owner.hostname, member: true)
         case .approveFromDevice, .askOwner, .retry:
-            let approver: OnboardingOpenClawIDStep.Approver
-            if case .askOwner = action {
-                guard owner.memberRole != nil else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
-                approver = .clawOwner
-            } else {
-                approver = owner.memberRole == nil ? .ownerDevice : .memberDevice
-            }
-            self.cancelRequest()
-            let withdrawal = ApprovalSignal()
-            self.withdrawal = withdrawal
-            let codes = AsyncThrowingStream<String, Error>.makeStream()
-            let answers = AsyncStream<Bool>.makeStream()
-            self.answer = answers.continuation
-            self.request = Task {
-                do {
-                    return try await self.enroll(
-                        owner, configuration, session, idToken,
-                        kit: nil, askOwner: approver == .clawOwner, withdrawing: { withdrawal.current == true })
-                    { code in
-                        codes.continuation.yield(code)
-                        codes.continuation.finish()
-                        var iterator = answers.stream.makeAsyncIterator()
-                        return await iterator.next() == true
-                    }
-                } catch {
-                    codes.continuation.finish(throwing: error)
-                    throw error
-                }
-            }
-            do {
-                var iterator = codes.stream.makeAsyncIterator()
-                guard let code = try await iterator.next() else { throw CancellationError() }
-                return .compareV2(claw: owner.hostname, code: code, approver: approver)
-            } catch {
-                self.cancelRequest()
-                return try self.enrollmentProblem(error, owner: owner)
-            }
+            return try await self.startApproval(
+                action, owner: owner, configuration: configuration, session: session, idToken: idToken)
         case let .confirmCode(matches):
             guard let answer, let request else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
             self.answer = nil
@@ -369,6 +334,57 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
                 return try self.enrollmentProblem(error, owner: owner)
             }
         default: return nil
+        }
+    }
+
+    private func startApproval(
+        _ action: OnboardingOpenClawIDAction,
+        owner: OpenClawIDV2Claw,
+        configuration: MacOpenClawIDConfiguration,
+        session: OpenClawIDDiscoverySession,
+        idToken: String) async throws -> OnboardingOpenClawIDStep?
+    {
+        let approver: OnboardingOpenClawIDStep.Approver
+        if case .askOwner = action {
+            guard owner.memberRole != nil else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+            approver = .clawOwner
+        } else {
+            approver = owner.memberRole == nil ? .ownerDevice : .memberDevice
+        }
+        self.cancelRequest()
+        let withdrawal = ApprovalSignal()
+        self.withdrawal = withdrawal
+        let codes = AsyncThrowingStream<String, Error>.makeStream()
+        let answers = AsyncStream<Bool>.makeStream()
+        self.answer = answers.continuation
+        self.request = Task {
+            do {
+                return try await self.enroll(
+                    owner,
+                    configuration,
+                    session,
+                    idToken,
+                    kit: nil,
+                    askOwner: approver == .clawOwner,
+                    withdrawing: { withdrawal.current == true },
+                    confirm: { code in
+                        codes.continuation.yield(code)
+                        codes.continuation.finish()
+                        var iterator = answers.stream.makeAsyncIterator()
+                        return await iterator.next() == true
+                    })
+            } catch {
+                codes.continuation.finish(throwing: error)
+                throw error
+            }
+        }
+        do {
+            var iterator = codes.stream.makeAsyncIterator()
+            guard let code = try await iterator.next() else { throw CancellationError() }
+            return .compareV2(claw: owner.hostname, code: code, approver: approver)
+        } catch {
+            self.cancelRequest()
+            return try self.enrollmentProblem(error, owner: owner)
         }
     }
 
