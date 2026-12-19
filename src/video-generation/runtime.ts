@@ -1,5 +1,6 @@
 import {
   buildMediaGenerationNormalizationMetadata,
+  resolveClosestAspectRatio,
   resolveMediaGeometryOverrides,
 } from "../../packages/media-generation-core/src/normalization.js";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
@@ -292,8 +293,14 @@ async function runVideoGeneration(
         inputImageCount,
         inputVideoCount,
       });
+      const supportsDuration =
+        modeCapabilities?.supportsDuration ?? activeProvider.capabilities.supportsDuration;
       const requestedDuration = params.durationSeconds;
-      if (typeof requestedDuration === "number" && Number.isFinite(requestedDuration)) {
+      if (
+        supportsDuration !== false &&
+        typeof requestedDuration === "number" &&
+        Number.isFinite(requestedDuration)
+      ) {
         const maxDuration =
           modeCapabilities?.maxDurationSeconds ?? activeProvider.capabilities.maxDurationSeconds;
         if (
@@ -308,8 +315,20 @@ async function runVideoGeneration(
       }
 
       return async (attempts): Promise<GenerateVideoRuntimeResult> => {
+        // A supported explicit ratio takes precedence over an unsupported size hint.
+        const discardedSize =
+          params.size &&
+          params.aspectRatio &&
+          modeCapabilities?.supportsAspectRatio &&
+          !modeCapabilities.supportsSize &&
+          resolveClosestAspectRatio({
+            requestedAspectRatio: params.aspectRatio,
+            supportedAspectRatios: modeCapabilities.aspectRatios,
+          })
+            ? params.size
+            : undefined;
         const sanitized = resolveMediaGeometryOverrides({
-          size: params.size,
+          size: discardedSize ? undefined : params.size,
           aspectRatio: params.aspectRatio,
           resolution: params.resolution,
           capabilities: modeCapabilities,
@@ -317,6 +336,9 @@ async function runVideoGeneration(
           useAspectRatioForRequestedSize: true,
         });
         const ignoredOverrides: VideoGenerationIgnoredOverride[] = sanitized.ignoredOverrides;
+        if (discardedSize) {
+          ignoredOverrides.unshift({ key: "size", value: discardedSize });
+        }
         const normalization: VideoGenerationNormalization = sanitized.normalization;
         let { audio, watermark } = params;
         if (modeCapabilities && typeof audio === "boolean" && !modeCapabilities.supportsAudio) {
@@ -331,13 +353,16 @@ async function runVideoGeneration(
           ignoredOverrides.push({ key: "watermark", value: watermark });
           watermark = undefined;
         }
-        const requestedDurationSeconds = normalizeVideoGenerationDuration({
-          durationSeconds: params.durationSeconds,
+        const requestedDurationSeconds = params.durationSeconds;
+        let durationSeconds = normalizeVideoGenerationDuration({
+          durationSeconds: requestedDurationSeconds,
         });
-        const durationSeconds =
-          requestedDurationSeconds !== undefined && supportedDurations
-            ? selectSupportedVideoDuration(requestedDurationSeconds, supportedDurations)
-            : requestedDurationSeconds;
+        if (params.durationSeconds !== undefined && supportsDuration === false) {
+          ignoredOverrides.push({ key: "durationSeconds", value: params.durationSeconds });
+          durationSeconds = undefined;
+        } else if (durationSeconds !== undefined && supportedDurations) {
+          durationSeconds = selectSupportedVideoDuration(durationSeconds, supportedDurations);
+        }
         if (
           typeof requestedDurationSeconds === "number" &&
           typeof durationSeconds === "number" &&
