@@ -45,7 +45,7 @@ desktop availability updates in connected Control UI pages. The Cloud device des
 controls access to existing desktop-capable workers; changing a profile’s
 `settings.desktop` affects only newly provisioned workers.
 
-**Audio recordings** is off by default. Turn it on to [record and send a sound clip](/web/control-ui/chat#send-a-recording) from the attachment menu. The microphone button still dictates text. Turning the lab off does not remove recordings from chat history.
+**Audio recordings** is off by default. Turn it on to [record and send a sound clip](/web/control-ui/chat#send-a-recording) with the Chat or New Session microphone instead of dictating text. Turning the lab off does not remove recordings from chat history.
 
 <a id="advisor" />Advisor has graduated from Labs. It stays off by default;
 turn it on in **Settings → Plugins → Advisor**. See

@@ -248,10 +248,12 @@ export function readChatAttachmentFile(
     attachmentLimits?: ChatAttachmentLimits;
     uploadConfig?: ApplicationConfigCapability;
   },
+  onSettled?: (attachment?: ChatAttachment) => void,
 ): void {
   const signal = props.readSignal ?? reads.readSignal;
   if (signal.aborted) {
     reads.remove(entry);
+    onSettled?.();
     return;
   }
   const reader = new FileReader();
@@ -310,6 +312,7 @@ export function readChatAttachmentFile(
       showToast({ message: t(failureMessage), placement: "top-center", severity: "error" });
     }
     entry.destination.onPendingReadsChange?.(-1);
+    onSettled?.(entry.state === "ready" ? entry.attachment : undefined);
   };
   const abort = () => cancel("aborted");
   const onTimeout = () => cancel("error");

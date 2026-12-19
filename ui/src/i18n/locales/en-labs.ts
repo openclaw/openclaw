@@ -6,7 +6,7 @@ const enLabs = {
     audioRecordings: {
       title: "Audio recordings",
       description:
-        "Add Record audio to the attachment menu in Chat and New Session. Send a playable clip to an audio-capable model. Dictation still inserts text.",
+        "Use the microphone in Chat and New Session to send your voice to an audio-capable model instead of dictating text.",
     },
     decisionAssistance: {
       title: "Decision assistance",

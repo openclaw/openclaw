@@ -100,7 +100,9 @@ export function chatAttachmentFromDataUrl(
 export function appendChatAttachmentFiles(
   candidates: readonly File[],
   props: ChatAttachmentControlsProps,
-  options?: Pick<ChatAttachment, "recordedAudio">,
+  options?: Pick<ChatAttachment, "recordedAudio"> & {
+    onSettled?: (attachment?: ChatAttachment) => void;
+  },
 ): number {
   if (!props.onAttachmentsChange || candidates.length === 0 || props.readSignal?.aborted) {
     return 0;
@@ -144,7 +146,7 @@ export function appendChatAttachmentFiles(
   entries.forEach((entry, index) => {
     const file = files[index];
     if (file) {
-      readChatAttachmentFile(file, entry, reads, props);
+      readChatAttachmentFile(file, entry, reads, props, options?.onSettled);
     }
   });
   return files.length;

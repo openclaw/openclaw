@@ -91,9 +91,7 @@ export function renderChatComposerView(
   let restoreFocusFor: string | undefined;
   const ComposerTextarea = (view: ComposerTextareaProps) =>
     renderComposerTextarea(context, props, state, view);
-  const inputHandle = createChatAttachmentInputHandle(() =>
-    Boolean(props.realtimeTalkActive || context().dictation?.active),
-  );
+  const inputHandle = createChatAttachmentInputHandle();
   let shell: HTMLDivElement | undefined;
   let placeholderElement: HTMLSpanElement | undefined;
   const { mobileEditing, mobileResting, keyboardNavigation, lifecycle } =
@@ -750,7 +748,7 @@ export function renderChatComposerView(
                 </Show>
                 <ComposerDictationStatus readDictation={() => context().dictation} />
                 <div class="agent-chat__composer-actions">
-                  <ChatPrimaryActions {...context().runControlsProps} />
+                  <ChatPrimaryActions {...context().runControlsProps} recordingControls={props} />
                 </div>
               </div>
             </div>

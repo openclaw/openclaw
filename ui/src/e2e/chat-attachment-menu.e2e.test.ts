@@ -146,15 +146,47 @@ async function expectPickerAtPlusButton(chooser: FileChooser) {
 }
 
 suite.define(() => {
-  it.each(["chat", "new"])("keeps Record audio out of %s until enabled in Labs", async (route) => {
+  it.each(["chat", "new"])("keeps the %s mic on dictation by default", async (route) => {
     await suite.withPage({ viewport: { width: 820, height: 860 } }, async ({ page }) => {
       await installMockGateway(page);
       await page.goto(suite.server.baseUrl + route);
-      await page.getByRole("button", { name: "Add attachment", exact: true }).click();
-      await page.getByRole("menuitem", { name: "Media", exact: true }).waitFor();
-      expect(await page.getByRole("menuitem", { name: "Record audio" }).count()).toBe(0);
+      await page
+        .getByRole("button", { name: route === "chat" ? "Dictation" : "Dictate", exact: true })
+        .waitFor();
+      expect(await page.getByRole("button", { name: "Record audio", exact: true }).count()).toBe(0);
     });
   });
+  it.each(["chat", "new"])(
+    "sends the %s mic as audio directly without a transcript",
+    async (route) => {
+      await suite.withPage(
+        { viewport: { width: 1280, height: 860 }, permissions: ["microphone"] },
+        async ({ page }) => {
+          const gateway = await installMockGateway(page, { audioRecordingsEnabled: true });
+          await page.goto(suite.server.baseUrl + route);
+          await page.getByRole("button", { name: "Record audio", exact: true }).click();
+          await expect
+            .poll(() => page.getByRole("button", { name: "Send", exact: true }).isEnabled())
+            .toBe(true);
+          await page.getByRole("button", { name: "Send", exact: true }).click();
+          const method = route === "new" ? "sessions.create" : "chat.send";
+          const request = await gateway.waitForRequest(method);
+          expect(request.params).toMatchObject({
+            message: "",
+            attachments: [
+              {
+                type: "native-audio",
+                mimeType: "audio/wav",
+                content: expect.stringMatching(/^UklGR/u),
+              },
+            ],
+          });
+          expect(await gateway.getRequests("talk.session.create")).toEqual([]);
+          expect(await gateway.getRequests(method)).toHaveLength(1);
+        },
+      );
+    },
+  );
   it("records a playable WAV attachment without dictating or sending on stop", async () => {
     await suite.withPage(
       { viewport: { width: 400, height: 860 }, permissions: ["microphone"] },
@@ -162,26 +194,27 @@ suite.define(() => {
         const gateway = await installMockGateway(page, { audioRecordingsEnabled: true });
         await page.goto(suite.server.baseUrl + "chat");
         const draft = page.locator(".agent-chat__composer-shell textarea").first();
-        const trigger = page.getByRole("button", { name: "Add attachment", exact: true });
-        const dialog = page.getByRole("dialog", { name: "Record audio" });
+        const trigger = page.getByRole("button", { name: "Record audio", exact: true });
+        const recording = page.getByRole("button", { name: "Stop recording", exact: true });
         const preview = page.locator(".chat-attachments-preview audio");
         const start = async () => {
           await trigger.press("Enter");
-          await page.getByRole("menuitem", { name: "Record audio" }).press("Enter");
-          await dialog.waitFor();
-          await page.getByRole("timer").waitFor();
+          await recording.waitFor();
+          await expect
+            .poll(() => page.getByRole("button", { name: "Send", exact: true }).isEnabled())
+            .toBe(true);
         };
         await draft.fill("Keep this caption");
         await start();
         await page.keyboard.press("Escape");
-        await dialog.waitFor({ state: "hidden" });
+        await trigger.waitFor();
         await expect
           .poll(() => trigger.evaluate((button) => button === document.activeElement))
           .toBe(true);
         expect(await preview.count()).toBe(0);
         await start();
         await page.getByRole("button", { name: "Stop recording" }).press("Enter");
-        await dialog.waitFor({ state: "hidden" });
+        await trigger.waitFor();
         await preview.evaluate((audio: HTMLAudioElement) => audio.play());
         await expect
           .poll(() => preview.evaluate((audio: HTMLAudioElement) => audio.currentTime))
@@ -235,8 +268,7 @@ suite.define(() => {
           audioRecordingsEnabled: true,
         });
         await page.goto(suite.server.baseUrl + "new");
-        await page.getByRole("button", { name: "Add attachment", exact: true }).click();
-        await page.getByRole("menuitem", { name: "Record audio" }).click();
+        await page.getByRole("button", { name: "Record audio", exact: true }).click();
         const preview = page.locator(".chat-attachments-preview audio");
         await page.getByText("Recording stopped at the attachment size limit.").waitFor();
         const size = await preview.evaluate(async (audio: HTMLAudioElement) => {
