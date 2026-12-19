@@ -160,7 +160,8 @@ export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Pro
           (lifecycle.installStatus?.status.installKind !== status.installKind ||
             refreshedChannel !== channel)) ||
         lifecycle.installStatus?.status.installKind === "immutable" ||
-        status.installKind === "immutable"
+        status.installKind === "immutable" ||
+        status.installKind === "host"
       ) {
         lifecycle.installStatus = { root, status, installReceipt };
       }

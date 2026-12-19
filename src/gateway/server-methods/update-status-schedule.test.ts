@@ -440,6 +440,17 @@ it("rediscovers an initialized host install on a default-channel refresh", async
   const before = await requestStatus(() => ({}), {}, undefined, ["update-host-install"]);
   expect(before.mock.calls[0]?.[1].schedule.install).toEqual({ kind: "host", owner });
 
+  const renamed = { ...owner, updateHint: "Ask the deployer to adopt this release." };
+  install.mockResolvedValue(
+    installAt("host", baseImmutable.currentPath, { installOwner: renamed }),
+  );
+  const refreshed = await requestStatus(() => ({}), { refreshCheckout: true }, undefined, [
+    "update-host-install",
+  ]);
+  expect(refreshed.mock.calls[0]?.[1].schedule.install).toEqual({ kind: "host", owner: renamed });
+  const reread = await requestStatus(() => ({}), {}, undefined, ["update-host-install"]);
+  expect(reread.mock.calls[0]?.[1].schedule.install).toEqual({ kind: "host", owner: renamed });
+
   install.mockResolvedValue(immutableInstall(baseImmutable));
   const adopted = await requestStatus(() => ({}), { refreshCheckout: true }, undefined, [
     "update-host-install",
