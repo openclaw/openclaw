@@ -790,22 +790,31 @@ async function cloneLocalWorkspaceTemplate(
     return { ...prepared.manifest, clonedDevice };
   }
   // The checkout only moves tracked files, so the template manifest plus the commit diff
-  // describes the clone without rescanning it. The diff runs first: the checkout prunes the
-  // retained commit from the clone.
-  const changed = await runGit(
-    params.destination,
-    [
-      "diff-tree",
-      "--no-commit-id",
-      "-r",
-      "--no-renames",
-      "--name-only",
-      "-z",
-      record.sourceCommit,
-      params.baseCommit,
-      "--",
-    ],
-    { signal: guard.signal, beforeRun: guard.commitGuard, killProcessTree: true },
+  // describes the clone without rescanning it. The diff runs in the source repository: the
+  // clone has not imported a newer session commit yet, and the checkout prunes the retained one.
+  const diffOptions = {
+    signal: guard.signal,
+    beforeRun: guard.commitGuard,
+    stateOwnerPath: guard.workerAuthority?.stateOwnerPath,
+    killProcessTree: true,
+    env: { GIT_NO_REPLACE_OBJECTS: "1" },
+  };
+  const changed = await withWorktreeGitConfig(params.source, true, diffOptions, (git) =>
+    git.run(
+      params.source,
+      [
+        "diff-tree",
+        "--no-commit-id",
+        "-r",
+        "--no-renames",
+        "--name-only",
+        "-z",
+        record.sourceCommit,
+        params.baseCommit,
+        "--",
+      ],
+      { signal: guard.signal, killProcessTree: true },
+    ),
   );
   await timeWorktreePreparationPhase("checkout", () =>
     prepareLocalWorkspaceCheckout({

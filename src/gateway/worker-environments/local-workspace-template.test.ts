@@ -58,6 +58,7 @@ import {
 import { createLocalWorkspaceBaselineTree } from "./local-workspace-manifest-tree.js";
 import { prewarmLocalWorkspaceTemplates } from "./local-workspace-prewarm.js";
 import { prepareLocalWorkspaceTemplate } from "./local-workspace-template.js";
+import * as manifestWorker from "./workspace-manifest-worker.js";
 import { captureWorkspaceManifestDocument } from "./workspace-manifest-worker.js";
 import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 
@@ -1286,5 +1287,75 @@ it.each(["shutdown", "config", "base advance"])(
       release.resolve();
       await preparation;
     }
+  },
+);
+
+it.for([
+  { name: "source change", from: () => baseCommit, to: () => sourceCommit, reused: ["source.ts"] },
+  {
+    name: "attribute change",
+    from: () => changedCommit,
+    to: () => attributeCommit,
+    reused: undefined,
+  },
+])(
+  "diffs a newer session commit before importing it into a ready clone ($name)",
+  async ({ from, to, reused }, { signal }) => {
+    const root = directories.make("openclaw-dependency-newer-");
+    const templateRoot = path.join(root, "templates");
+    await fs.mkdir(templateRoot);
+    const clone = async (name: string, commit: string, requestForAgent?: string) => {
+      const temporaryRoot = path.join(root, `${name}-temporary`);
+      const destination = path.join(root, name);
+      await fs.mkdir(temporaryRoot);
+      const manifest = await cloneLocalWorkspaceTemplate({
+        source,
+        repoRoot: source,
+        baseCommit: commit,
+        branch: `openclaw/${name}`,
+        destination,
+        temporaryRoot,
+        templateRoot,
+        env,
+        sandbox,
+        requestForAgent,
+        guard: {
+          signal,
+          commitGuard: () => signal.throwIfAborted(),
+          requireDiskSpace: async () => {},
+        },
+      });
+      return { destination, manifest };
+    };
+    await clone("seed", from());
+    const execute = gitExec.executeGitCommand;
+    const diffs: (number | null)[] = [];
+    using _ = vi
+      .spyOn(gitExec, "executeGitCommand")
+      .mockImplementation(async (cwd, args, options) => {
+        const result = await execute(cwd, args, options);
+        if (!reused && args.includes(":(glob)**/.gitattributes")) {
+          // Let the generation past selection so the clone's own attribute guard decides.
+          return { ...result, stdout: "" };
+        }
+        if (args.includes("diff-tree") && args.includes(to())) {
+          diffs.push(result.code);
+        }
+        return result;
+      });
+    using capture = vi.spyOn(manifestWorker, "captureTemplateWorkspaceManifest");
+    const { destination, manifest } = await clone("newer", to(), "test-newer");
+    expect(await git(destination, "rev-parse", "HEAD")).toBe(to());
+    expect(diffs).not.toContain(128);
+    expect(diffs.length).toBeGreaterThan(0);
+    expect(capture.mock.lastCall?.[0].previous?.changedPaths).toEqual(reused);
+    expect(manifest).toMatchObject(
+      await captureWorkspaceManifestDocument({
+        root: destination,
+        baseCommit: to(),
+        buildCacheInputs: new Set(),
+        signal,
+      }),
+    );
   },
 );
