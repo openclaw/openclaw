@@ -97,52 +97,73 @@ describe("Claude session gaps after a reset", () => {
     },
   );
 
-  it("keeps the goal when full switch replay exceeds the default CLI allowance", async () => {
-    const { target, params, manager } = await createSession();
-    await manager.appendMessageAsync(makeUserMessage("ORIGINAL_GOAL_JADE_HERON", 1));
-    for (let turn = 0; turn < 3; turn++) {
-      if (turn) {
-        await manager.appendMessageAsync(makeUserMessage(`QUESTION_${turn}`, turn * 4 + 1));
+  it.each([false, true])(
+    "keeps the goal when full switch replay exceeds the default CLI allowance (Unicode: %s)",
+    async (unicode) => {
+      const { target, params, manager } = await createSession();
+      const goal = unicode
+        ? "ORIGINAL_GOAL_JADE_HERON".padEnd(90_000, "界")
+        : "ORIGINAL_GOAL_JADE_HERON";
+      const turns = unicode ? 2 : 3;
+      const answer = (turn: number) =>
+        unicode ? `ANSWER_${turn} `.padEnd(84_000, "a") : `ANSWER_${turn} ${"a".repeat(85_000)}`;
+      const config = unicode
+        ? { agents: { defaults: { contextHandoff: { maxBytes: "512kb" } } } }
+        : {};
+      await manager.appendMessageAsync(makeUserMessage(goal, 1));
+      for (let turn = 0; turn < turns; turn++) {
+        if (turn) {
+          await manager.appendMessageAsync(makeUserMessage(`QUESTION_${turn}`, turn * 4 + 1));
+        }
+        const id = `call-${turn}`;
+        await manager.appendMessageAsync({
+          ...assistant("mock", turn * 4 + 2),
+          content: [{ type: "toolCall", id, name: "read", arguments: { path: `${turn}.txt` } }],
+          stopReason: "toolUse",
+        });
+        await manager.appendMessageAsync({
+          role: "toolResult",
+          toolCallId: id,
+          toolName: "read",
+          content: [
+            {
+              type: "text",
+              text: unicode
+                ? `RESULT_${turn} `.padEnd(3_500, "t")
+                : `RESULT_${turn} ${"t".repeat(3_500)}`,
+            },
+          ],
+          isError: false,
+          timestamp: turn * 4 + 3,
+        });
+        await manager.appendMessageAsync({
+          ...assistant("mock", turn * 4 + 4),
+          content: [{ type: "text", text: answer(turn) }],
+        });
       }
-      const id = `call-${turn}`;
-      await manager.appendMessageAsync({
-        ...assistant("mock", turn * 4 + 2),
-        content: [{ type: "toolCall", id, name: "read", arguments: { path: `${turn}.txt` } }],
-        stopReason: "toolUse",
+      const context = await loadCliSessionPromptContext({
+        ...params,
+        sessionKey: target.sessionKey,
+        provider: "claude-cli",
+        switchRoute: "claude-cli/test-model",
+        contextTokens: 1_000_000,
+        config,
+        allowRawTranscriptReseed: true,
+        rawTranscriptReseedReason: "missing-transcript",
       });
-      await manager.appendMessageAsync({
-        role: "toolResult",
-        toolCallId: id,
-        toolName: "read",
-        content: [{ type: "text", text: `RESULT_${turn} ${"t".repeat(3_500)}` }],
-        isError: false,
-        timestamp: turn * 4 + 3,
+      const input = await prepareCliSessionHistoryInput({
+        messages: context.reseedMessages,
+        prompt: "What is the original goal?",
+        maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(1_000_000),
+        workspaceDir: path.dirname(target.storePath),
+        config,
       });
-      await manager.appendMessageAsync({
-        ...assistant("mock", turn * 4 + 4),
-        content: [{ type: "text", text: `ANSWER_${turn} ${"a".repeat(85_000)}` }],
-      });
-    }
-    const context = await loadCliSessionPromptContext({
-      ...params,
-      sessionKey: target.sessionKey,
-      provider: "claude-cli",
-      switchRoute: "claude-cli/test-model",
-      contextTokens: 1_000_000,
-      allowRawTranscriptReseed: true,
-      rawTranscriptReseedReason: "missing-transcript",
-    });
-    const input = await prepareCliSessionHistoryInput({
-      messages: context.reseedMessages,
-      prompt: "What is the original goal?",
-      maxHistoryChars: resolveAutoCliSessionReseedHistoryChars(1_000_000),
-      workspaceDir: path.dirname(target.storePath),
-      config: {},
-    });
-    expect(input?.openClawHistoryPrompt).toContain("ORIGINAL_GOAL_JADE_HERON");
-    expect(input?.openClawHistoryPrompt).toContain(`ANSWER_2 ${"a".repeat(85_000)}`);
-    expect(input?.openClawHistoryPrompt).toContain("RESULT_2");
-  });
+      expect(input?.openClawHistoryPrompt).toContain("ORIGINAL_GOAL_JADE_HERON");
+      expect(input?.openClawHistoryPrompt).toContain(goal);
+      expect(input?.openClawHistoryPrompt).toContain(answer(turns - 1));
+      expect(input?.openClawHistoryPrompt).toContain(`RESULT_${turns - 1}`);
+    },
+  );
 
   it("reseeds a fresh Claude session with the scheduler notice as quoted user data", async () => {
     const { target, params, manager } = await createSession();

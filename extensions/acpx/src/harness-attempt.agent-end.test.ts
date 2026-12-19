@@ -1580,6 +1580,50 @@ it("seeds a switch into an ACP agent with a bounded view its reply records", asy
   ]);
 });
 
+it("keeps the opening goal when a low-savings ACP switch view fits the remaining room", async () => {
+  const reply = (text: string, timestamp: number) => ({
+    role: "assistant",
+    provider: "mock",
+    model: "previous",
+    stopReason: "stop",
+    timestamp,
+    content: [{ type: "text", text }],
+  });
+  const history = [
+    { role: "user", content: "ACP_OPENING_GOAL", timestamp: 1 },
+    reply("EARLIER " + "e".repeat(4_000), 2),
+    { role: "user", content: "LATEST_REQUEST", timestamp: 3 },
+    reply("LATEST_REPLY " + "a".repeat(35_000), 4),
+  ];
+  sessionMock.openModelContext.mockResolvedValue({
+    getBranch: () =>
+      history.map((message, index) => ({
+        type: "message",
+        id: `saved-${index}`,
+        parentId: index ? `saved-${index - 1}` : null,
+        message,
+      })),
+    buildSessionContext: () => ({ messages: history }),
+  });
+  streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+  await runAttempt(
+    makeInput({
+      contextTokenBudget: 200_000,
+      config: { agents: { defaults: { contextHandoff: { maxBytes: 36_000 } } } },
+      prompt: "ONLY_PENDING",
+    }),
+    makeRuntime(),
+    ["fixture"],
+    "fixture",
+    38_000,
+  );
+  const text: string = streamMock.consume.mock.calls[0]?.[0].turn.text;
+  expect(Buffer.byteLength(text)).toBeLessThanOrEqual(38_000);
+  expect(text).toContain("ACP_OPENING_GOAL");
+  expect(text).toContain("LATEST_REPLY " + "a".repeat(35_000));
+  expect(text.match(/ONLY_PENDING/gu)).toHaveLength(1);
+});
+
 describe("runAcpHarnessAttempt assistant segments", () => {
   const chunk = (text: string, messageId?: string): AcpRuntimeEvent => ({
     type: "text_delta",

@@ -218,28 +218,37 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       ...(replayTooLarge && { replayTooLarge }),
     });
   };
-  const switchHistory = (messages: AgentMessage[]) => {
-    const view = selectSwitchView(messages);
-    contextHandoff = view?.record;
-    return view?.messages;
-  };
   const applyContinuityProjection = async (
     messages = selectFreshHistory(projectCodexModelHistory(historyState.messages, admittedMessage)),
   ) => {
-    const projection = await projectContextEngineAssemblyForCodex({
-      assembledMessages: projectCodexModelHistory(
-        [...(switchHistory(messages) ?? messages), ...(params.continuation?.messages ?? [])],
-        admittedMessage,
-      ),
-      sourceReplyHistory: [...historyState.messages, ...(params.continuation?.messages ?? [])],
-      prompt: params.prompt,
-      maxRenderedContextChars: codexContinuityProjectionMaxChars,
-      toolPayloadMode: preserveToolPayloads ? "preserve" : "elide",
-      prepareFileContext,
-      currentUserTurnIdempotencyKey,
-      currentUserMessage: admittedMessage,
-      imageHistory,
-    });
+    let view = selectSwitchView(messages);
+    const render = (selected: AgentMessage[]) =>
+      projectContextEngineAssemblyForCodex({
+        assembledMessages: projectCodexModelHistory(
+          [...selected, ...(params.continuation?.messages ?? [])],
+          admittedMessage,
+        ),
+        sourceReplyHistory: [...historyState.messages, ...(params.continuation?.messages ?? [])],
+        prompt: params.prompt,
+        maxRenderedContextChars: codexContinuityProjectionMaxChars,
+        toolPayloadMode: preserveToolPayloads ? "preserve" : "elide",
+        prepareFileContext,
+        currentUserTurnIdempotencyKey,
+        currentUserMessage: admittedMessage,
+        imageHistory,
+      });
+    let projection = await render(view?.messages ?? messages);
+    if (!view && projection.replayTooLarge) {
+      const required = selectSwitchView(messages, undefined, true);
+      if (required) {
+        const fitted = await render(required.messages);
+        if (!fitted.replayTooLarge) {
+          view = required;
+          projection = fitted;
+        }
+      }
+    }
+    contextHandoff = view?.record;
     assertProjectionCurrent();
     contextImageGroups = projection.imageGroups ?? [];
     promptState.promptText = projection.promptText;

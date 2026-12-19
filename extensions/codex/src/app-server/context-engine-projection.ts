@@ -10,6 +10,7 @@ import { projectCodexModelHistory } from "./codex-model-history.js";
 import { confirmedSourceReplyTexts } from "./confirmed-source-reply-history.js";
 
 type CodexContextProjection = {
+  replayTooLarge?: true;
   developerInstructionAddition?: string;
   promptText: string;
   promptContextRange?: CodexProjectedContextRange;
@@ -128,6 +129,7 @@ export async function projectContextEngineAssemblyForCodex(params: {
   };
   const tail: Array<{ text: string; separatorLength: number; images?: ImageContent[] }> = [];
   let retainedImageChars = 0;
+  let imageOverflow = false;
   let totalChars = 0;
   let retainedChars = 0;
   let seenImageTurn = params.imageHistory === "none";
@@ -162,6 +164,7 @@ export async function projectContextEngineAssemblyForCodex(params: {
     }
     const imageChars = measureCodexContextImageChars(files?.images ?? []);
     const imagesFit = imageChars < remaining;
+    imageOverflow ||= imageChars > 0 && !imagesFit;
     const acceptedImageChars = imagesFit ? imageChars : 0;
     const text = [
       renderMessageBody(message, { ...options, mediaPrepared: files !== undefined }),
@@ -239,6 +242,9 @@ export async function projectContextEngineAssemblyForCodex(params: {
       : undefined;
 
   return {
+    ...((imageOverflow || totalChars + retainedImageChars > maxRenderedContextChars) && {
+      replayTooLarge: true as const,
+    }),
     ...(params.systemPromptAddition?.trim()
       ? { developerInstructionAddition: params.systemPromptAddition.trim() }
       : {}),

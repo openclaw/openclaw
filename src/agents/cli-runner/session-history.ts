@@ -1036,15 +1036,20 @@ export async function loadCliSessionPromptContext(
     switched?.messages ?? (hasSummary ? [summary, ...history] : history),
   );
   if (switchParams && !switched) {
-    const maxBytes =
+    const maxChars =
       resolveAutoCliSessionReseedHistoryChars(params.contextTokens ?? 0) -
       CLI_SESSION_RESEED_CURRENCY_GUIDANCE.length -
       "\n".length;
-    const rendered = renderCliSessionHistory(reseedMessages);
-    if (rendered.prefix.length + rendered.tailRaw.length > maxBytes) {
-      switched = selectNativeSwitchHistory({ ...switchParams, maxBytes, replayTooLarge: true });
-      if (switched) {
-        reseedMessages = projectSeed(switched.messages);
+    const fits = (messages: CliSessionReseedMessage[]) => {
+      const rendered = renderCliSessionHistory(messages);
+      return rendered.prefix.length + rendered.tailRaw.length <= maxChars;
+    };
+    if (!fits(reseedMessages)) {
+      const required = selectNativeSwitchHistory({ ...switchParams, replayTooLarge: true });
+      const requiredMessages = required && projectSeed(required.messages);
+      if (requiredMessages && fits(requiredMessages)) {
+        switched = required;
+        reseedMessages = requiredMessages;
       }
     }
   }

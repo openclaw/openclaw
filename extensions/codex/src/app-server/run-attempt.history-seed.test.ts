@@ -9,7 +9,9 @@ import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtim
 import { appendSessionTranscriptMessageByIdentity } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
+import * as historyItems from "./context-engine-history-items.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
+import { CodexContextAttachmentError } from "./context-engine-projection.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
 import {
   assistantMessage,
@@ -110,9 +112,10 @@ async function runTurn(
   harness: TurnHarness,
   runId: string,
   threadId = "thread-selected-1",
+  options?: Parameters<typeof runCodexAppServerAttempt>[1],
 ) {
   const offset = harness.requests.length;
-  const run = runCodexAppServerAttempt({ ...params, runId });
+  const run = runCodexAppServerAttempt({ ...params, runId }, options);
   await run.waitForTurnAccepted();
   const requests = harness.requests.slice(offset);
   const turn = requests.find(({ method }) => method === "turn/start");
@@ -657,13 +660,32 @@ it("keeps a fitting bootstrap view after real host seed rendering overflows", as
   params.runId = "bootstrap-overflow";
   const close = await bindProductionHarnessHostCapabilitiesForTest(params);
   try {
-    const seed = await params.hostCapabilities.prepareBoundedSeed!({
-      assertCurrent: () => {},
-      tokenBudget: 13_000,
+    const preparations: Array<{ tokenBudget: number | undefined; seed: readonly AgentMessage[] }> =
+      [];
+    using rendered = vi.spyOn(historyItems, "buildCodexSelectedHistoryItems");
+    const requests = await runTurn(params, selectedHarness(), "bootstrap-overflow", undefined, {
+      observeBoundedSeed: (request, seed) => {
+        preparations.push({ tokenBudget: request.tokenBudget, seed });
+      },
     });
-    expect(Buffer.byteLength(JSON.stringify(seed))).toBeLessThanOrEqual(52_000);
-    expect(JSON.stringify(seed)).toContain("older-call");
-    const requests = await runTurn(params, selectedHarness(), "bootstrap-overflow");
+    expect(preparations).toHaveLength(1);
+    const prepared = preparations[0]!;
+    expect(prepared.tokenBudget).toBeGreaterThan(0);
+    expect(Buffer.byteLength(JSON.stringify(prepared.seed))).toBeLessThanOrEqual(
+      prepared.tokenBudget! * 4,
+    );
+    expect(JSON.stringify(prepared.seed)).toContain("older-call");
+    const fullReplay = rendered.mock.calls.findIndex(([input]) =>
+      input.messages.some(
+        (message) =>
+          message.role === "assistant" &&
+          message.content.some((part) => part.type === "toolCall" && part.id === "older-call"),
+      ),
+    );
+    expect(fullReplay).toBeGreaterThanOrEqual(0);
+    await expect(rendered.mock.results[fullReplay]!.value).rejects.toBeInstanceOf(
+      CodexContextAttachmentError,
+    );
     const delivered = historyText(
       selectedItems(requests).flatMap((item) =>
         isJsonObject(item) && Array.isArray(item.content) ? item.content : [],

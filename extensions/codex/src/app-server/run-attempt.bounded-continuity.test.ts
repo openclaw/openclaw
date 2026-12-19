@@ -5,6 +5,7 @@ import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { readMirroredSessionHistoryMessages } from "./attempt-context.js";
+import * as projectionRuntime from "./context-engine-projection.js";
 import { requestParams } from "./run-attempt-continuity.test-support.js";
 import {
   assistantMessage,
@@ -226,6 +227,44 @@ describe("Codex bounded assistant continuity", () => {
     expect(input).toContain("ORIGINAL_GOAL");
     expect(input).toContain("LATEST_REPLY");
     expect(input).not.toContain("界");
+  });
+
+  it("keeps the goal in fitting continuity after a low-savings switch", async () => {
+    const { params, manager } = await createHistory("openai");
+    params.contextTokenBudget = 32_000;
+    params.config = {
+      ...params.config,
+      agents: { defaults: { contextHandoff: { maxBytes: 36_000 } } },
+    };
+    const previous = (text: string, timestamp: number) => ({
+      ...assistantMessage(text, timestamp),
+      provider: "mock",
+      model: "previous",
+    });
+    await manager.appendMessageAsync(userMessage("CONTINUITY_GOAL", 1));
+    await manager.appendMessageAsync(previous("e".repeat(4_000), 2));
+    await manager.appendMessageAsync(userMessage("LATEST_REQUEST", 3));
+    await manager.appendMessageAsync({
+      ...previous("", 4),
+      content: [{ type: "text", text: "a".repeat(35_000) }],
+    });
+    expect(params.hostCapabilities.prepareBoundedSeed).toBeUndefined();
+    using projection = vi.spyOn(projectionRuntime, "projectContextEngineAssemblyForCodex");
+    const harness = createStartedThreadHarness();
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+    await run;
+    expect(
+      projection.mock.calls.some(
+        ([input]) => input.maxRenderedContextChars === 36_000 && input.assembledMessages.length > 0,
+      ),
+    ).toBe(true);
+    const input = JSON.stringify(requestParams(harness, "turn/start").input);
+    expect(input).toContain("CONTINUITY_GOAL");
+    expect(input).toContain("LATEST_REQUEST");
+    expect(input).toContain(params.prompt);
+    expect(input).toContain("a".repeat(35_000));
   });
 
   it("retains an assistant-only bounded suffix on a rotated native thread", async () => {

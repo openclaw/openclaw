@@ -210,9 +210,18 @@ function resetCodexAppServerClientFactoryForTest(): void {
   codexAppServerClientFactoryForTest = undefined;
 }
 
+type PrepareBoundedSeed = NonNullable<
+  EmbeddedRunAttemptParams["hostCapabilities"]["prepareBoundedSeed"]
+>;
+
 export function runCodexAppServerAttempt(
   params: EmbeddedRunAttemptParams,
-  options: RunCodexAppServerAttemptOptions = {},
+  options: RunCodexAppServerAttemptOptions & {
+    observeBoundedSeed?: (
+      request: Parameters<PrepareBoundedSeed>[0],
+      seed: Awaited<ReturnType<PrepareBoundedSeed>>,
+    ) => void;
+  } = {},
 ) {
   const turnAccepted = createDeferred<void>();
   registerCodexTestSessionIdentity(params.sessionFile, params.sessionId, params.sessionKey);
@@ -237,11 +246,26 @@ export function runCodexAppServerAttempt(
     }
   };
   trackedParams.onExecutionPhase = observeExecutionPhase;
-  const { registeredHarness, ...attemptOptions } = options;
+  const { registeredHarness, observeBoundedSeed, ...attemptOptions } = options;
   const runAdmitted = async (admitted: EmbeddedRunAttemptParams) => {
     params.toolAuthorityFingerprint = admitted.toolAuthorityFingerprint;
     try {
-      return await runCodexAppServerAttemptImpl(admitted, {
+      const prepareBoundedSeed = admitted.hostCapabilities.prepareBoundedSeed;
+      const attempt =
+        prepareBoundedSeed && observeBoundedSeed
+          ? {
+              ...admitted,
+              hostCapabilities: {
+                ...admitted.hostCapabilities,
+                prepareBoundedSeed: async (request: Parameters<PrepareBoundedSeed>[0]) => {
+                  const seed = await prepareBoundedSeed(request);
+                  observeBoundedSeed(request, seed);
+                  return seed;
+                },
+              },
+            }
+          : admitted;
+      return await runCodexAppServerAttemptImpl(attempt, {
         ...attemptOptions,
         startupTimeoutFloorMs: attemptOptions.startupTimeoutFloorMs ?? 30_000,
         bindingStore: attemptOptions.bindingStore ?? testCodexAppServerBindingStore,

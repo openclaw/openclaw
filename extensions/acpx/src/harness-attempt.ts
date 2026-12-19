@@ -1191,26 +1191,30 @@ export async function runAcpHarnessAttempt(params: {
     // A switch or fallback into a fresh session of this agent seeds a bounded view, sized as the
     // text it sends within the room left after fixed input. A resumed session keeps its own
     // context and the missed-history budget.
-    const switched =
-      lastRequestId ||
-      resumed ||
-      handoffRoute ||
-      (input.contextEngine && input.contextEngine.info.id !== "legacy")
-        ? undefined
-        : selectNativeSwitchHistory({
-            messages: buildReplayMessages(entries, previousIndex, admission?.entryId).filter(
-              excludeCurrent,
-            ),
-            route: `${input.provider}/${input.modelId}`,
-            sessionKey,
-            historyTool: targetToolNames.includes("sessions_history"),
-            searchTool: targetToolNames.includes("sessions_search"),
-            contextTokens: windowTokens,
-            config: input.config,
-            maxBytes: Math.max(0, roomBytes),
-            messageBytes: (message) =>
-              Buffer.byteLength(serializeMessages([message])) + separatorBytes,
-          });
+    let switched: ReturnType<typeof selectNativeSwitchHistory>;
+    if (
+      !lastRequestId &&
+      !resumed &&
+      !handoffRoute &&
+      (!input.contextEngine || input.contextEngine.info.id === "legacy")
+    ) {
+      const switchMessages = buildReplayMessages(entries, previousIndex, admission?.entryId).filter(
+        excludeCurrent,
+      );
+      switched = selectNativeSwitchHistory({
+        messages: switchMessages,
+        route: `${input.provider}/${input.modelId}`,
+        sessionKey,
+        historyTool: targetToolNames.includes("sessions_history"),
+        searchTool: targetToolNames.includes("sessions_search"),
+        contextTokens: windowTokens,
+        config: input.config,
+        maxBytes: Math.max(0, roomBytes),
+        replayTooLarge:
+          Buffer.byteLength(serializeMessages(switchMessages)) > roomBytes ? true : undefined,
+        messageBytes: (message) => Buffer.byteLength(serializeMessages([message])) + separatorBytes,
+      });
+    }
     handoffRecord = switched?.record;
     // The switch cap also bounds the attachment text restored for that history.
     const textAllowanceBytes = Math.min(roomBytes, switched?.maxBytes ?? Number.POSITIVE_INFINITY);
