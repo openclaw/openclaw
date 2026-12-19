@@ -1,7 +1,9 @@
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { SlackFile } from "./types.js";
 
-export function formatSlackFileReference(file: SlackFile | undefined): string {
+type SlackFileReference = Pick<SlackFile, "id" | "mimetype" | "size"> & { name?: string | null };
+
+export function formatSlackFileReference(file: SlackFileReference | undefined): string {
   const name = normalizeOptionalString(file?.name) ?? "file";
   const mimetype = normalizeOptionalString(file?.mimetype);
   const size = file?.size;
@@ -16,7 +18,9 @@ export function formatSlackFileReference(file: SlackFile | undefined): string {
   return metadata.length > 0 ? `${name} (${metadata.join(", ")})` : name;
 }
 
-export function formatSlackFileReferenceList(files: readonly SlackFile[] | undefined): string {
+export function formatSlackFileReferenceList(
+  files: readonly SlackFileReference[] | undefined,
+): string {
   if (!files?.length) {
     return "file";
   }
