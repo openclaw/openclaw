@@ -16,7 +16,8 @@ struct ChatMessageMediaAttachmentTests {
         let cached = try #require(OpenClawChatSQLiteTranscriptCache.cacheableMessages([message]).first)
         let reloaded = try JSONDecoder().decode(OpenClawChatMessage.self, from: JSONEncoder().encode(cached))
         for reply in [message, reloaded] {
-            let failure = try #require(reply.content.first(where: \.isInlineAttachment))
+            let inlineAttachment = reply.content.first(where: \.isInlineAttachment)
+            let failure = try #require(inlineAttachment)
             #expect(failure.fileName == "clip.mp4")
             #expect(failure.attachmentErrorCode == "file-not-found")
             #expect(failure.attachmentFailureReason != nil)
