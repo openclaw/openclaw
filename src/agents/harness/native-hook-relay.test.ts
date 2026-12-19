@@ -2459,6 +2459,46 @@ describe("native hook relay registry", () => {
     });
   });
 
+  it("forwards the registered turn trigger into the Codex finalize hook context", async () => {
+    const beforeAgentFinalize = vi.fn(async (_event: unknown, ctx: unknown) =>
+      (ctx as { trigger?: string }).trigger === "user"
+        ? { action: "revise", reason: "user turns must be checked" }
+        : undefined,
+    );
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        { hookName: "before_agent_finalize", handler: beforeAgentFinalize },
+      ]),
+    );
+    const relay = registerAgentRelay({
+      channelId: "telegram",
+      approvalContext: { trigger: "user" },
+    });
+
+    const response = await invokeRelay(relay.relayId, "before_agent_finalize", {
+      hook_event_name: "Stop",
+      session_id: "codex-session-1",
+      turn_id: "turn-1",
+      cwd: "/repo",
+      model: "gpt-5.4",
+      stop_hook_active: false,
+    });
+
+    const context = getMockCallArg(beforeAgentFinalize, 0, 1, "before finalize context");
+    expectRecordFields(context, {
+      agentId: "agent-1",
+      sessionId: "session-1",
+      runId: "run-1",
+      channelId: "telegram",
+      trigger: "user",
+    });
+    expect(response).toEqual({
+      stdout: `${JSON.stringify({ decision: "block", reason: "user turns must be checked" })}\n`,
+      stderr: "",
+      exitCode: 0,
+    });
+  });
+
   it("keeps allow-always PermissionRequest reuse scoped to matching cwd and input", async () => {
     const relay = registerRelay();
     const approvalRequester = vi.fn(async () => "allow-always" as const);
