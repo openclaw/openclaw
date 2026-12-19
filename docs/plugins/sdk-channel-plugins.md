@@ -673,10 +673,14 @@ when initialization must finish before the child runs.
     `openclaw/plugin-sdk/plugin-command-runtime`. Create one runtime while
     planning the catalog, merge its candidates with built-in and skill entries,
     and retain the winning candidate object in the registered handler closure.
-    A plugin registry replacement drains and restarts loaded channel accounts
+    When a channel's own plugin or the plugin command catalog changes, a
+    plugin registry replacement drains and restarts affected channel accounts
     so their handlers, command catalogs, and routes use the new generation.
-    Manually stopped accounts stay stopped. Ordinary channel config changes
-    still restart only the affected channel or accounts.
+    Unrelated plugin reloads leave unchanged channel accounts running, and
+    retained native candidates bind new `prepareDispatch(rawArgs)` calls to
+    the active registry generation as long as their exact command registration
+    is retained. Manually stopped accounts stay stopped. Ordinary channel
+    config changes still restart only the affected channel or accounts.
     `retainNativeCatalog(provider)` has been deprecated since 2026.9.2 and
     will be removed in the next breaking SDK release; it is retained for
     callers written against 2026.9.1, and existing calls only assert that the

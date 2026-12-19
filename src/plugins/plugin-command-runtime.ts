@@ -15,7 +15,7 @@ import {
 } from "./plugin-command-metadata.js";
 import { listRegisteredPluginCommands } from "./plugin-command-registry.js";
 import { isPluginRegistryRetired } from "./registry-lifecycle.js";
-import type { PluginRecord, PluginRegistry } from "./registry-types.js";
+import type { PluginCommandRegistration, PluginRecord, PluginRegistry } from "./registry-types.js";
 import { getPluginRegistryForContext } from "./runtime/gateway-request-scope.js";
 import type { PluginCommandContext, PluginCommandResult } from "./types.js";
 
@@ -127,6 +127,7 @@ export type PluginCommandRuntime = Readonly<{
 type PluginCommandRuntimeState = Readonly<{
   registry: PluginRegistry;
   commands: readonly RegisteredPluginCommand[];
+  registrations: readonly PluginCommandRegistration[];
 }>;
 
 type SelectedCommand = {
@@ -183,8 +184,22 @@ const RETIRED_SELECTION_REPLY = {
   text: "⚠️ This command is no longer available after the plugin registry changed. Please try again.",
 } as const;
 
+function resolveNativeCandidateRegistry(
+  registry: PluginRegistry,
+  registration: PluginCommandRegistration | undefined,
+): PluginRegistry {
+  if (!isPluginRegistryRetired(registry) || !registration) {
+    return registry;
+  }
+  const current = getPluginRegistryForContext();
+  if (current && !isPluginRegistryRetired(current) && current.commands.includes(registration)) {
+    return current;
+  }
+  return registry;
+}
+
 function createSelectedPluginCommandDispatch(
-  state: PluginCommandRuntimeState,
+  registry: PluginRegistry,
   selection: SelectedCommand["selection"],
   channel: string,
 ): PluginCommandDispatch {
@@ -202,7 +217,7 @@ function createSelectedPluginCommandDispatch(
     },
   }) as PluginCommandDispatch;
   dispatchSelections.set(dispatch, {
-    registry: state.registry,
+    registry,
     selection,
     channel: normalizeOptionalLowercaseString(channel) ?? "",
   });
@@ -288,9 +303,11 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
   if (!registry) {
     throw new Error("Plugin command runtime requires an active or request-scoped registry.");
   }
+  const registrations = [...registry.commands];
   const state: PluginCommandRuntimeState = {
     registry,
     commands: listRegisteredPluginCommands(registry),
+    registrations,
   };
 
   const assertCurrent = () => {
@@ -305,8 +322,9 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
       const channel = normalizeOptionalLowercaseString(provider) ?? "";
       return Object.freeze(
         state.commands
-          .filter((command) => pluginCommandSupportsChannel(command, channel))
-          .map((command) => {
+          .map((command, index) => ({ command, registration: state.registrations[index] }))
+          .filter(({ command }) => pluginCommandSupportsChannel(command, channel))
+          .map(({ command, registration }) => {
             const metadata = projectPluginCommandNativeMetadata(command, channel);
             return Object.freeze({
               ...metadata,
@@ -316,7 +334,7 @@ export function createPluginCommandRuntime(): PluginCommandRuntime {
                   return Object.freeze({ kind: "non-plugin" as const });
                 }
                 return createSelectedPluginCommandDispatch(
-                  state,
+                  resolveNativeCandidateRegistry(state.registry, registration),
                   { availability: "loaded", command, args },
                   channel,
                 );
@@ -369,7 +387,7 @@ export function matchPluginCommandInvocation(
     }
     return {
       dispatch: createSelectedPluginCommandDispatch(
-        state,
+        state.registry,
         { availability: "manifest-only", plugin },
         channel,
       ),
@@ -380,7 +398,7 @@ export function matchPluginCommandInvocation(
   const metadata = projectPluginCommandNativeMetadata(match.command, provider);
   return {
     dispatch: createSelectedPluginCommandDispatch(
-      state,
+      state.registry,
       { availability: "loaded", command: match.command, args: match.args },
       channel,
     ),

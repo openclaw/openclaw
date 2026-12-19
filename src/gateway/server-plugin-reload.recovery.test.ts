@@ -501,7 +501,7 @@ it.each(["retry", "shutdown"] as const)(
 it("replaces channel command provenance while keeping webhook ingress retryable", () =>
   verifyChannelReplacementContracts(createRecoveryFixture));
 
-it("refreshes only native command channels when an unrelated plugin reloads", async () => {
+it("keeps native command channels running when an unrelated plugin reloads", async () => {
   const starts: string[] = [];
   const context = { channel: "native", isAuthorizedSender: true, commandBody: "/go", config: {} };
   let runRetained = async (): Promise<unknown> => undefined;
@@ -515,10 +515,16 @@ it("refreshes only native command channels when an unrelated plugin reloads", as
       for (const id of ["native", "plain"]) {
         const capabilities = { chatTypes: ["direct" as const], nativeCommands: id === "native" };
         const startAccount = async ({ abortSignal }: { abortSignal: AbortSignal }) => {
-          const cmd = createPluginCommandRuntime().listNativeCandidates(id)[0]?.prepareDispatch();
-          assert(cmd?.kind === "plugin");
+          const candidate = createPluginCommandRuntime().listNativeCandidates(id)[0];
+          assert(candidate);
           starts.push(id);
-          runRetained = () => cmd.execute(context);
+          if (id === "native") {
+            runRetained = async () => {
+              const cmd = candidate.prepareDispatch();
+              assert(cmd.kind === "plugin");
+              return await cmd.execute(context);
+            };
+          }
           await waitForChannelAbort(abortSignal);
         };
         const base = createChannelTestPluginBase({ id, capabilities });
@@ -532,7 +538,7 @@ it("refreshes only native command channels when an unrelated plugin reloads", as
   await manager.startChannel("native");
   await fixture.reload();
   await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
-  expect(starts).toEqual(["plain", "native", "native"]);
+  expect(starts).toEqual(["plain", "native"]);
   await expect(runRetained()).resolves.toEqual({ text: "ok" });
 });
 
