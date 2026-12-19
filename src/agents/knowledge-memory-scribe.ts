@@ -38,6 +38,7 @@ const savedMemoryRecovery = {
   failed: "Couldn’t read the saved memories. Check that the originals are still available.",
 };
 type ImportProgress = {
+  historyComplete?: boolean;
   expectsLanceDb?: boolean;
   lanceDbStatus?: keyof typeof savedMemoryRecovery;
   sourceRoot?: string;
@@ -114,12 +115,14 @@ export class MemoryScribeWork {
   private readonly reads = new Map<string, SourceReadPage & Completion>();
   private sourceRoot?: string;
   private workspaceChecked = false;
+  private historyPending: boolean;
   private savedMemories?: "pending" | "complete" | keyof typeof savedMemoryRecovery;
   private readonly missingWorkspace = new Set<string>();
   private dailyInventory?: Promise<void>;
   private lastContinuation?: string;
 
   constructor(readonly sources?: readonly MemoryScribeSource[]) {
+    this.historyPending = sources?.includes("sessions") === true;
     if (sources?.includes("memory-md")) {
       this.missingWorkspace.add("MEMORY.md");
     }
@@ -171,6 +174,9 @@ export class MemoryScribeWork {
         this.remainingRead(progress.requireRead, progress.completion) ??
         true
       );
+    }
+    if (progress.historyComplete !== undefined) {
+      this.historyPending = !progress.historyComplete;
     }
     if (progress.lanceDbStatus) {
       this.savedMemories = progress.lanceDbStatus;
@@ -338,6 +344,9 @@ export class MemoryScribeWork {
       const fileArg = JSON.stringify({ path, sha256: file.sha256 });
       return `${read} After the final read, call knowledge_memory_import_progress with {"operation":"complete","file":${fileArg},"readReceipt":"<from the final page>","result":{"excerpt":"<exact passage>","items":[{"kind":"fact","text":"<fact from that passage>"}]}}. Replace the example with this source’s evidence and items, including facts already known. Only if it contains no durable facts, give result.noDurableFacts explaining why.`;
     }
+    if (this.historyPending) {
+      return 'Call knowledge_memory_import_progress with {"operation":"check"} to finish importing past conversations.';
+    }
     const missing = this.missingWorkspace.values().next().value;
     if (!this.workspaceChecked || (missing === "memory/" && !this.dailyInventory)) {
       return 'Call knowledge_memory_import_progress with {"operation":"check"} to check the workspace sources selected in the import dialog.';
@@ -377,7 +386,7 @@ export class MemoryScribeWork {
       .findLast((line) =>
         /^Scribe status\s*:\s*(?:on|done|failed|needs[ -]attention)\b/i.test(line),
       );
-    if (this.savedMemories && this.savedMemories !== "complete") {
+    if (this.historyPending || (this.savedMemories && this.savedMemories !== "complete")) {
       const report = this.report();
       const failure = /^Scribe status\s*:\s*(?:failed|needs[ -]attention)\s*[—–:-]?\s*(.+)$/i.exec(
         status ?? "",
@@ -419,7 +428,10 @@ export class MemoryScribeWork {
       : missing.length
         ? `Couldn’t finish checking ${missing.join(", ")}.`
         : "";
-    const issues = [workspaceIssue, savedIssue].filter(Boolean).join(" ");
+    const historyIssue = this.historyPending
+      ? "Couldn’t finish importing past conversations."
+      : undefined;
+    const issues = [workspaceIssue, savedIssue, historyIssue].filter(Boolean).join(" ");
     let counts: string;
     if (!states.length) {
       counts = issues
@@ -442,7 +454,11 @@ export class MemoryScribeWork {
     }
     const summary = [counts, issues].filter(Boolean).join(" ");
     const needsRetry =
-      Boolean(savedIssue) || !this.workspaceChecked || missing.length > 0 || unverified > 0;
+      this.historyPending ||
+      Boolean(savedIssue) ||
+      !this.workspaceChecked ||
+      missing.length > 0 ||
+      unverified > 0;
     return needsRetry
       ? `Scribe status: needs attention — ${summary} Try again.`
       : `Scribe status: done — ${summary}`;

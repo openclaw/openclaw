@@ -146,7 +146,7 @@ function publishedWindow(
   row: Row | undefined,
   agentId: string,
   sessionKey: string,
-  through: number | undefined,
+  through: number,
 ) {
   if (row?.state !== "published") {
     return false;
@@ -155,7 +155,7 @@ function publishedWindow(
   return (
     plan.agentId === agentId &&
     plan.conversationWindow?.sessionKey === sessionKey &&
-    (through === undefined || plan.conversationWindow.through === through)
+    plan.conversationWindow.through === through
   );
 }
 
@@ -170,10 +170,15 @@ function historySourceOwned(sourcePath: string, agentId: string) {
   );
 }
 
+type PublishedHistoryWindow = {
+  requestId: string;
+  through: number;
+  sourceWindow: ConversationSourceWindow;
+};
 type HistoryProgress = {
-  published?: { requestId: string; through: number; sourceWindow: ConversationSourceWindow };
+  published?: PublishedHistoryWindow;
+  sources?: Record<string, PublishedHistoryWindow>;
   pendingRequestId?: string;
-  pendingSourcePath?: string;
 };
 
 function historyProgress(
@@ -182,9 +187,9 @@ function historyProgress(
   sourcePath?: string,
 ): HistoryProgress {
   const sql = getNodeSqliteKysely<StorageTables>(db);
-  const latest = sql
+  let latest = sql
     .selectFrom("mutations")
-    .select("rowid")
+    .select((eb) => eb.fn.max<number>("rowid").as("rowid"))
     .where("scope", "=", scopeKey(access.scope))
     .where("state", "=", "published")
     .where((eb) => eb.fn<string>("json_extract", [eb.ref("plan"), eb.val("$.actor")]), "=", "agent")
@@ -195,12 +200,6 @@ function historyProgress(
     )
     .where(
       (eb) =>
-        eb.fn<string>("json_extract", [eb.ref("plan"), eb.val("$.conversationWindow.sessionKey")]),
-      "=",
-      sourcePath ?? "",
-    )
-    .where(
-      (eb) =>
         eb.fn<string | null>("json_extract", [
           eb.ref("plan"),
           eb.val("$.conversationWindow.sourceWindow"),
@@ -208,8 +207,17 @@ function historyProgress(
       "is not",
       null,
     )
-    .orderBy("rowid", "desc")
-    .limit(1);
+    .groupBy((eb) =>
+      eb.fn<string>("json_extract", [eb.ref("plan"), eb.val("$.conversationWindow.sessionKey")]),
+    );
+  if (sourcePath !== undefined) {
+    latest = latest.where(
+      (eb) =>
+        eb.fn<string>("json_extract", [eb.ref("plan"), eb.val("$.conversationWindow.sessionKey")]),
+      "=",
+      sourcePath,
+    );
+  }
   const rows = executeSqliteQuerySync(
     db,
     sql
@@ -241,14 +249,18 @@ function historyProgress(
       throw blocked();
     }
     if (row.state === "published") {
-      progress.published = {
+      const published = {
         requestId: row.request,
         through: window.through,
         sourceWindow: window.sourceWindow,
       };
+      if (sourcePath === undefined) {
+        (progress.sources ??= {})[window.sessionKey] = published;
+      } else {
+        progress.published = published;
+      }
     } else if (row.state === "accepted" && !progress.pendingRequestId) {
       progress.pendingRequestId = row.request;
-      progress.pendingSourcePath = window.sessionKey;
       pendingWindow = window.sourceWindow;
     } else {
       throw blocked();

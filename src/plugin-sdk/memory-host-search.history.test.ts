@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
+import { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import { resolveMemorySearchIndexConfig } from "../agents/memory-search.js";
 import { resolveSessionTranscriptsDirForAgent } from "../config/sessions/paths.js";
 import {
@@ -39,7 +40,6 @@ import {
   readSessionResetRecallCutoff,
   sessionPathForFile,
   sessionPathForSessionIdentity,
-  streamSessionEntry,
 } from "./memory-core-host-engine-sessions.js";
 import { openMemoryHistoryReader, type MemoryHistoryOpenParams } from "./memory-host-search.js";
 import type { OpenClawPluginApi, OpenClawPluginToolContext } from "./plugin-entry.js";
@@ -92,9 +92,10 @@ it("reads selected raw history without embedding secrets while honoring source s
         SecretSurfaceUnavailableError,
       );
       for (const search of [
-        { sources: ["sessions"], enabled: true },
-        { sources: ["memory"], enabled: true },
-        { sources: ["sessions"], enabled: false },
+        { sources: ["sessions"], enabled: true, rememberAcrossConversations: false },
+        { sources: ["memory"], enabled: true, rememberAcrossConversations: false },
+        { sources: ["sessions"], enabled: false, rememberAcrossConversations: false },
+        { sources: ["memory"], enabled: true, rememberAcrossConversations: true },
       ] satisfies NonNullable<OpenClawConfig["memory"]>["search"][]) {
         const reader = await openHistoryReader({
           cfg: {
@@ -105,7 +106,11 @@ it("reads selected raw history without embedding secrets while honoring source s
           agentId: "main",
           context: childMemoryContext(audience),
         });
-        if (search.enabled && search.sources.some((source) => source === "sessions")) {
+        if (
+          search.enabled &&
+          (search.rememberAcrossConversations ||
+            search.sources.some((source) => source === "sessions"))
+        ) {
           expect(await reader.listSources()).toContainEqual(
             expect.objectContaining({ id: sourcePath }),
           );
@@ -129,7 +134,7 @@ it("reads selected raw history without embedding secrets while honoring source s
       try {
         const config: OpenClawConfig = {
           ...f.api.runtime.config.current(),
-          memory: { search: { sources: ["memory"] } },
+          memory: { search: { sources: ["memory"], rememberAcrossConversations: false } },
         };
         f.api.runtime.config.current = () => config;
         f.tool.tool.config = config;
@@ -145,6 +150,79 @@ it("reads selected raw history without embedding secrets while honoring source s
       }
     } finally {
       setActiveDegradedSecretOwners([]);
+    }
+  }));
+
+it("keeps failed and disappeared partial history pending through the scribe binding (fake model control flow)", () =>
+  withChildAudience(true, async ({ audience }) => {
+    const f = await historyImport(audience);
+    const work = new MemoryScribeWork(["sessions"]);
+    f.tool.tool.toolBindings = {
+      ...f.tool.tool.toolBindings,
+      knowledge_memory_import_progress: work.observe,
+    };
+    try {
+      await f.run();
+      expect(work.report()).toMatch(/^Scribe status: done/);
+      const archive = path.join(
+        resolveSessionTranscriptsDirForAgent("main"),
+        "partial.jsonl.deleted.2026-10-01T12-00-00.000Z",
+      );
+      await fs.mkdir(path.dirname(archive), { recursive: true });
+      const content = Array.from({ length: 25 }, (_, index) =>
+        JSON.stringify({
+          type: "message",
+          timestamp: "2026-10-01T11:00:00.000Z",
+          message: {
+            role: "user",
+            content: `Synthetic harbor fact ${index}.`,
+            __openclaw: { senderIsOwner: true },
+          },
+        }),
+      ).join("\n");
+      await fs.writeFile(archive, content);
+      f.complete
+        .mockImplementationOnce(f.complete.getMockImplementation()!)
+        .mockRejectedValueOnce(new Error("extraction unavailable"));
+      await expect(f.run()).rejects.toThrow("extraction unavailable");
+      expect(work.report()).toMatch(/^Scribe status: needs attention/);
+      const hidden = path.join(tempDirs.make("history-unavailable-"), "partial.jsonl");
+      await fs.rename(archive, hidden);
+      await expect(f.run()).rejects.toThrow("unavailable");
+      expect(work.report()).toMatch(/^Scribe status: needs attention/);
+      await fs.rename(hidden, archive);
+      const publications = (await f.service.history({}, f.tool)).mutations;
+      f.complete.mockClear();
+      await fs.appendFile(
+        archive,
+        "\n" +
+          JSON.stringify({
+            type: "custom",
+            customType: "openclaw:bootstrap-context:full",
+            data: { runId: "dreaming-narrative-synthetic-partial" },
+          }),
+      );
+      await f.run();
+      expect(f.complete).not.toHaveBeenCalled();
+      expect((await f.claims()).total).toBe(24);
+      expect((await f.service.history({}, f.tool)).mutations).toEqual(publications);
+      await fs.writeFile(archive, content);
+      await f.run();
+      expect(work.report()).toMatch(/^Scribe status: done/);
+      expect(f.complete).toHaveBeenCalledTimes(1);
+      expect((await f.claims()).total).toBe(25);
+      using inventory = vi.spyOn(memoryCore, "listMemorySessionCorpusEntries");
+      await withMemoryOperatorRequest(cfg, () =>
+        f.service.memory_import_progress(
+          { operation: "check", cursor: "memory/2026-10-01.md" },
+          f.tool,
+        ),
+      );
+      expect(inventory).not.toHaveBeenCalled();
+      await f.run();
+      expect(inventory).toHaveBeenCalled();
+    } finally {
+      await f.stop();
     }
   }));
 
@@ -280,6 +358,11 @@ it.each(["self", "tree"] as const)(
       const f = await historyImport(admitted.audience);
       f.api.runtime.config.current = () => config;
       f.tool.tool.sessionKey = dockKey;
+      const completion = new MemoryScribeWork(["sessions"]);
+      f.tool.tool.toolBindings = {
+        ...f.tool.tool.toolBindings,
+        knowledge_memory_import_progress: completion.observe,
+      };
       try {
         const progress = await f.run();
         expect(progress).toMatchObject({ files: [], completed: [] });
@@ -303,9 +386,6 @@ it.each(["self", "tree"] as const)(
             })
           ).map((entry) => [entry.sessionId, entry.contentRevision]),
         ).toEqual(before);
-        const { createMemoryScribeWork } = await import("../agents/knowledge-memory-scribe.js");
-        const completion = createMemoryScribeWork(f.tool.tool.toolBindings!.knowledge_scribe)!;
-        await completion.observe(progress);
         expect(completion.report()).toMatch(/^Scribe status: done/u);
         f.complete.mockClear();
         await f.run();
@@ -421,63 +501,6 @@ it("preserves scope, configured-agent, role and shared-Gateway gates for global 
       expect((await f.claims()).total).toBe(0);
     } finally {
       await f.stop();
-    }
-  }));
-
-it("keeps the normal host deadline for an ordinary signalled transcript callback", () =>
-  withChildAudience(true, async ({ root, storePath }) => {
-    const scope = {
-      agentId: "main",
-      sessionId: root.sessionId,
-      sessionKey: AUDIENCE_ROOT_KEY,
-      storePath,
-    };
-    await persistSessionTranscriptTurn(scope, {
-      messages: [{ message: { role: "user", content: "ordinary callback ".repeat(70_000) } }],
-      touchSessionEntry: true,
-      updateMode: "none",
-    });
-    const controller = new AbortController();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
-    let outcome: unknown = "pending";
-    const warning = vi.spyOn(process, "emitWarning");
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    const pending = streamSessionEntry(
-      scope.sessionKey,
-      scope,
-      {
-        onPage: async (page) => {
-          if (page.startLine > 0) {
-            entered.resolve();
-            await release.promise;
-          }
-        },
-      },
-      controller.signal,
-    ).then(
-      () => {
-        outcome = "completed";
-      },
-      (error: unknown) => {
-        outcome = error;
-      },
-    );
-    try {
-      await entered.promise;
-      await vi.advanceTimersByTimeAsync(60_001);
-      expect(warning).toHaveBeenCalledWith(
-        "worker task timed out waiting for host callback session-entries",
-        { code: "WORKER_HOST_CALLBACK_TIMEOUT" },
-      );
-      await pending;
-      expect(outcome).toMatchObject({ code: "timeout" });
-    } finally {
-      controller.abort();
-      release.resolve();
-      await pending;
-      warning.mockRestore();
-      vi.useRealTimers();
     }
   }));
 

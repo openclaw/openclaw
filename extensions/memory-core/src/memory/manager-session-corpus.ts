@@ -15,21 +15,33 @@ export async function listMemorySessionCorpusEntries(params: {
   includeContentRevision?: boolean;
   target?: NonNullable<Parameters<typeof listSessionTranscriptCorpusEntriesForAgent>[1]>["target"];
   selectTargets?: (entries: SessionTranscriptCorpusEntry[]) => SessionTranscriptCorpusEntry[];
+  onExcluded?: (entry: SessionTranscriptCorpusEntry) => void;
 }) {
-  const { agentId, selectTargets, ...options } = params;
+  const { agentId, selectTargets, onExcluded, ...options } = params;
   let entries = (await listSessionTranscriptCorpusEntriesForAgent(agentId, options)).filter(
-    (entry) =>
-      isMemorySessionIndexable(
+    (entry) => {
+      const included = isMemorySessionIndexable(
         entry,
         entry.artifactKind === "archive-artifact" ? entry.sessionKey : undefined,
-      ),
+      );
+      if (!included) {
+        onExcluded?.(entry);
+      }
+      return included;
+    },
   );
   entries = selectTargets ? selectTargets(entries) : entries;
   const forgotten = await findForgottenMemorySessionIds({
     agentId: params.agentId,
     sessionIds: entries.map((entry) => entry.sessionId),
   });
-  return entries.filter((entry) => !forgotten.has(entry.sessionId));
+  return entries.filter((entry) => {
+    if (forgotten.has(entry.sessionId)) {
+      onExcluded?.(entry);
+      return false;
+    }
+    return true;
+  });
 }
 
 export async function readMemorySessionSource(

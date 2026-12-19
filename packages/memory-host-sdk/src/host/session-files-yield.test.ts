@@ -143,48 +143,56 @@ describe("buildSessionEntry responsiveness", () => {
   );
 });
 
-it("keeps the default stream deadline while an indexing callback is waiting", async () => {
-  const root = sessionDirs.make();
-  const scope = {
-    agentId: "main",
-    sessionId: "index-budget",
-    sessionKey: "agent:main:index-budget",
-    storePath: path.join(root, "sessions.json"),
-  };
-  await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
-  expect(
-    replaceTranscriptEventsSync(scope, [
-      {
-        type: "message",
-        id: "request",
-        message: { role: "user", content: "index ".repeat(100_000) },
-      },
-    ]),
-  ).toBe(true);
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-  try {
-    const read = streamSessionEntry(scope.sessionKey, scope, {
-      async onPage(page) {
-        if (page.startLine > 0) {
-          entered.resolve();
-          await release.promise;
-        }
-      },
-    });
-    let settled = false;
-    const outcome = read.finally(() => {
-      settled = true;
-    });
-    const expired = expect(outcome).rejects.toMatchObject({ code: "timeout" });
-    await entered.promise;
-    await vi.advanceTimersByTimeAsync(59_999);
-    expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(1);
-    await expired;
-  } finally {
-    release.resolve();
-    vi.useRealTimers();
-  }
-});
+it.each([false, true])(
+  "keeps the default stream deadline while an indexing callback is waiting (signal=%s)",
+  async (signalled) => {
+    const root = sessionDirs.make();
+    const scope = {
+      agentId: "main",
+      sessionId: "index-budget",
+      sessionKey: "agent:main:index-budget",
+      storePath: path.join(root, "sessions.json"),
+    };
+    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    expect(
+      replaceTranscriptEventsSync(scope, [
+        {
+          type: "message",
+          id: "request",
+          message: { role: "user", content: "index ".repeat(100_000) },
+        },
+      ]),
+    ).toBe(true);
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      const read = streamSessionEntry(
+        scope.sessionKey,
+        scope,
+        {
+          async onPage(page) {
+            if (page.startLine > 0) {
+              entered.resolve();
+              await release.promise;
+            }
+          },
+        },
+        signalled ? new AbortController().signal : undefined,
+      );
+      let settled = false;
+      const outcome = read.finally(() => {
+        settled = true;
+      });
+      const expired = expect(outcome).rejects.toMatchObject({ code: "timeout" });
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(59_999);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expired;
+    } finally {
+      release.resolve();
+      vi.useRealTimers();
+    }
+  },
+);

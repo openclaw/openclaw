@@ -159,7 +159,6 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
     timestamp: number;
     sourceLineOffset: number;
     wording: string;
-    excluded: boolean;
     provenance: "owner" | "untrusted";
     sessionKind: "interactive" | "unknown";
     supersedesKey?: string;
@@ -172,7 +171,6 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
     timestamp: 1_800_000_000_000,
     sourceLineOffset: 2,
     wording: "First",
-    excluded: false,
     provenance: "owner",
     sessionKind: "interactive",
   };
@@ -236,7 +234,7 @@ async function historyFixture(lines: string[], sourcePath = "sessions/main/harbo
         return { complete: false };
       }
     }
-    return state.excluded ? null : { complete: true, lineCount: state.lines.length };
+    return { complete: true, lineCount: state.lines.length };
   });
   const reader = vi.spyOn(memoryHistory, "openMemoryHistoryReader");
   const sourceReader: memoryHistory.MemoryHistoryReader = {
@@ -425,6 +423,59 @@ it("recovers an absent source's accepted short tail before append learning (fake
   expect(f.complete).not.toHaveBeenCalled();
 });
 
+it("keeps a disappeared partially published source incomplete on retry (fake model control flow)", async () => {
+  const f = await historyFixture(Array.from({ length: 25 }, (_, i) => `User: Harbor fact ${i}.`));
+  const model = f.complete.getMockImplementation()!;
+  f.complete
+    .mockImplementationOnce(model)
+    .mockRejectedValueOnce(new Error("extraction unavailable"));
+  await expect(f.run()).rejects.toThrow("extraction unavailable");
+  const saved = (await f.progress()).published;
+  expect(saved?.sourceWindow.complete).toBe(false);
+  await f.reopen();
+  {
+    using inventory = vi.spyOn(f.sourceReader, "listSources").mockResolvedValue([]);
+    using open = vi
+      .spyOn(f.sourceReader, "open")
+      .mockRejectedValue(new Error("source unavailable"));
+    await expect(f.run()).rejects.toThrow("source unavailable");
+    expect(inventory).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith(f.sourcePath);
+    expect((await f.progress()).published).toEqual(saved);
+  }
+  f.complete.mockClear();
+  await expect(f.run()).resolves.toMatchObject({ complete: true });
+  expect(f.complete.mock.calls[0]![0].messages[0]!.content).not.toContain("Harbor fact 0.");
+  expect((await f.claims()).total).toBe(25);
+});
+
+it("lets the owning agent recover an accepted history window in a shared store", async () => {
+  const f = await historyFixture(["User: The harbor is blue."]);
+  const other = { ...f.access, agentId: "research" };
+  const storage = f.stopAt("after-accept");
+  await expect(
+    storage.finishConversation(
+      { sessionKey: "sessions/research/harbor", through: 1, lessons: [] },
+      other,
+      undefined,
+      false,
+      { revision: "first", start: 0, end: 0, complete: true, prefixHash: digest("empty") },
+    ),
+  ).rejects.toThrow("interrupted");
+  const pending = (await storage.historyImportProgress({}, other)).pendingRequestId!;
+  await expect(f.run()).rejects.toThrow("publication pending or conflicted");
+  expect(f.events.some((event) => event.startsWith("resume:"))).toBe(false);
+  expect(f.read).not.toHaveBeenCalled();
+  expect(storage.mutation(other, pending).receipt?.state).toBe("accepted");
+  await expect(
+    f.runtime.enqueue(other.assertCurrent, () =>
+      f.runtime.client.call("resume", other, { requestId: pending }),
+    ),
+  ).resolves.toMatchObject({ state: "published", requestId: pending });
+  await expect(f.run()).resolves.toMatchObject({ complete: true });
+  expect((await f.claims()).total).toBe(1);
+});
+
 it("recovers a pending source before visiting an earlier completed source (fake model control flow)", async () => {
   const f = await historyFixture(["User: The harbor is blue."]);
   const earlier = "sessions/main/earlier.jsonl";
@@ -453,8 +504,10 @@ it("recovers a pending source before visiting an earlier completed source (fake 
   expect(f.events).toContain(`resume:${pending}`);
   expect((await f.progress()).published?.sourceWindow.complete).toBe(true);
   f.read.mockClear();
+  f.events.length = 0;
   await expect(f.run()).resolves.toMatchObject({ complete: true });
   expect(f.read).not.toHaveBeenCalled();
+  expect(f.events.filter((event) => event === "historyImportProgress")).toHaveLength(1);
 });
 
 it("uses two traversals for many windows and continues after a completed short tail without relearning it (fake model control flow)", async () => {
@@ -503,7 +556,7 @@ it.each(["text", "provenance", "session kind", "supersedes key", "timestamp", "s
   },
 );
 
-it.each(["excluded", "source changed", "cancelled"])(
+it.each(["source changed", "cancelled"])(
   "does not complete %s history (fake model control flow)",
   async (failure) => {
     const archive = path.join(
@@ -520,35 +573,24 @@ it.each(["excluded", "source changed", "cancelled"])(
     const rendered = await buildSessionEntry(archive);
     const f = await historyFixture(rendered!.content.split("\n"));
     let modelWindows = 0;
-    if (failure === "excluded") {
-      f.state.excluded = true;
-      await expect(f.run()).resolves.toMatchObject({ complete: true, covered: true });
-      expect(f.complete).not.toHaveBeenCalled();
-    } else {
-      f.state.afterModel = () => {
-        if (++modelWindows === 1) {
-          return;
-        }
-        if (failure === "source changed") {
-          f.state.revision = "sqlite:changed";
-        } else {
-          f.controller.abort(new Error("cancelled"));
-        }
-      };
-      await expect(f.run()).rejects.toThrow(failure);
-    }
+    f.state.afterModel = () => {
+      if (++modelWindows === 1) {
+        return;
+      }
+      if (failure === "source changed") {
+        f.state.revision = "sqlite:changed";
+      } else {
+        f.controller.abort(new Error("cancelled"));
+      }
+    };
+    await expect(f.run()).rejects.toThrow(failure);
     const storage = new KnowledgeStorage(f.config);
     const progress = await storage.historyImportProgress(
       { sourcePath: f.sourcePath },
       accessFor(f.owner, true),
     );
-    if (failure === "excluded") {
-      expect(progress).toEqual({});
-      expect(storage.history(accessFor(f.owner, true), {}).mutations).toHaveLength(0);
-    } else {
-      expect(progress.pendingRequestId).toBeUndefined();
-      expect(progress.published?.sourceWindow.complete).toBe(false);
-    }
+    expect(progress.pendingRequestId).toBeUndefined();
+    expect(progress.published?.sourceWindow.complete).toBe(false);
   },
 );
 
@@ -607,7 +649,6 @@ it("settles copied accepted history with the current journal reader and replays 
   expect(f.complete).not.toHaveBeenCalled();
   const completed = (await f.progress()).published!;
   expect(completed).toEqual(progress);
-  expect(completed.requestId).toBe(pending);
   expect(copiedReader.mutation(f.access, completed.requestId).receipt?.state).toBe("published");
   const records = await f.runtime.client.call("records", f.access, { kind: "page" });
   const checkpoint = records.records.find(

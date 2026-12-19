@@ -148,10 +148,10 @@ export async function importMemoryHistorySource(params: {
         throw new Error("History publication is still pending; retry its original receipt.");
       }
     }
-    return saved.published;
+    return saved;
   };
   assertCurrent();
-  await progress();
+  const imported = await progress();
   const reader = await openMemoryHistoryReader({
     agentId: access.agentId,
     context: {
@@ -185,7 +185,7 @@ export async function importMemoryHistorySource(params: {
     if (!revision) {
       throw new Error("The history source has no revision.");
     }
-    let saved = await progress(source.reference.id);
+    let saved = imported.sources?.[source.reference.id];
     if (saved?.sourceWindow.complete && saved.sourceWindow.revision === revision) {
       await source.assertUnchanged();
       return { complete: true, covered: true };
@@ -388,19 +388,21 @@ export async function importMemoryHistorySource(params: {
       throw error;
     }
   };
-  const references = await reader.listSources();
-  for (const reference of references) {
-    const saved = await runtime.enqueue(
-      assertCurrent,
-      () => runtime.client.call("historyImportProgress", access, { sourcePath: reference.id }),
-      { signal: access.signal },
-    );
+  const references = new Map(
+    (await reader.listSources()).map((reference) => [reference.id, reference]),
+  );
+  for (const [id, saved] of Object.entries(imported.sources ?? {})) {
+    if (!saved.sourceWindow.complete && !references.has(id)) {
+      references.set(id, { providerId: "memory-core", id });
+    }
+  }
+  for (const reference of references.values()) {
+    const saved = imported.sources?.[reference.id];
     reader.assertCurrent?.();
     if (
-      !saved.pendingRequestId &&
       reference.revision &&
-      saved.published?.sourceWindow.complete &&
-      saved.published.sourceWindow.revision === reference.revision
+      saved?.sourceWindow.complete &&
+      saved.sourceWindow.revision === reference.revision
     ) {
       continue;
     }

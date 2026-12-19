@@ -69,12 +69,16 @@ export async function openMemoryHistoryReader(
       ? sessionPathForSessionIdentity(entry.agentId, entry.sessionId)
       : sessionPathForFile(entry.sessionFile);
   type Source = Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>[number];
-  let listedSources: Source[] | undefined;
+  let listedSources: Map<string, Source> | undefined;
   const historyEnabled = () => {
     const config = resolveMemorySearchSourceConfig(cfg, agentId);
-    return config.enabled && config.searchSources.includes("sessions");
+    return config.enabled && config.sources.includes("sessions");
   };
-  const selected = async (sourcePath?: string, target?: Source) => {
+  const selected = async (
+    sourcePath?: string,
+    target?: Source,
+    onExcluded?: (entry: Source) => void,
+  ) => {
     await readCurrent();
     if (!historyEnabled()) {
       return [];
@@ -84,6 +88,7 @@ export async function openMemoryHistoryReader(
         config: cfg,
         agentId,
         readOnly: true,
+        onExcluded,
         ...(target
           ? {
               target: {
@@ -133,8 +138,8 @@ export async function openMemoryHistoryReader(
     signal: context.signal,
     assertCurrent,
     async listSources() {
-      listedSources = await selected();
-      return listedSources.map((entry) => ({
+      listedSources = new Map((await selected()).map((entry) => [pathOf(entry), entry]));
+      return [...listedSources.values()].map((entry) => ({
         providerId: "memory-core",
         id: pathOf(entry),
         revision: entry.contentRevision,
@@ -145,9 +150,15 @@ export async function openMemoryHistoryReader(
       if (!historyEnabled()) {
         return null;
       }
-      let target = listedSources?.find((entry) => pathOf(entry) === sourcePath);
+      let target = listedSources?.get(sourcePath);
       const select = async () => {
-        const [source] = await selected(sourcePath, target);
+        let excluded = false;
+        const [source] = await selected(sourcePath, target, (entry) => {
+          excluded ||= pathOf(entry) === sourcePath;
+        });
+        if (!source && excluded) {
+          return undefined;
+        }
         if (!source?.contentRevision) {
           throw new Error(
             "The selected Memory Core history source is unavailable or not visible to this requester.",
@@ -156,10 +167,13 @@ export async function openMemoryHistoryReader(
         return source;
       };
       const source = await select();
+      if (!source) {
+        return null;
+      }
       target = source;
       const assertUnchanged = async () => {
         const current = await select();
-        if (current.contentRevision !== source.contentRevision) {
+        if (current?.contentRevision !== source.contentRevision) {
           throw new Error(
             "The selected history source changed; its next checkpoint was not advanced.",
           );

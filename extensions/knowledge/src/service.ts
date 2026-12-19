@@ -419,11 +419,15 @@ export function createKnowledgeService(
         const check = input.operation === "check" ? input : undefined;
         const history =
           Boolean(check) &&
+          !check?.cursor &&
           hasMemorySourceSelection(selection) &&
           selection.sources.includes("sessions");
         let requestedFiles = check?.files;
         let inventory: Promise<string[] | undefined> | undefined;
         const listSources = () => (inventory ??= listMemoryImportPaths(tool, context.signal));
+        if (history && typeof observe === "function") {
+          await observe({ completed: [], historyComplete: false });
+        }
         const result = await withStore(
           context,
           learning || history ? "write" : "progress",
@@ -465,15 +469,18 @@ export function createKnowledgeService(
                 "The selected memory file is no longer available. Check the source files before continuing.",
               );
             }
-            if (
-              history &&
-              !(await importMemoryHistorySource({ api, tool, runtime, access })).complete
-            ) {
-              return {
-                completed: [],
-                nextAction:
-                  "Continue importing past conversations by checking import progress again.",
-              };
+            if (history) {
+              const imported = await importMemoryHistorySource({ api, tool, runtime, access });
+              if (typeof observe === "function") {
+                await observe({ completed: [], historyComplete: imported.complete });
+              }
+              if (!imported.complete) {
+                return {
+                  completed: [],
+                  nextAction:
+                    "Continue importing past conversations by checking import progress again.",
+                };
+              }
             }
             let workspaceCursor: string | undefined;
             if (check && requestedFiles === undefined) {
