@@ -16,6 +16,11 @@ import {
   prepareAttachmentFixture,
 } from "./chat-send-attachments.test-support.js";
 import { normalizeChatSendRequest } from "./chat-send-request.js";
+import { buildModelsListResult } from "./models-list-result.js";
+import {
+  createModelsListTestContext,
+  modelAuthStore,
+} from "./models-list-result.openai-routes.test-support.js";
 import { resolveSessionCreateInitialTurn } from "./session-create-initial-turn.js";
 
 it.each(
@@ -287,9 +292,14 @@ it.each([
   },
 );
 
-it.each(["gemini-2.5-flash", "gemini-3.5-flash-lite"])(
-  "accepts a recording for a possible Interactions route on %s and replays it only on that transport",
-  async (id) => {
+it.each([
+  { id: "gemini-2.5-flash", plan: false, pinKey: false, accepted: true },
+  { id: "gemini-3.5-flash-lite", plan: true, pinKey: false, accepted: true },
+  { id: "gemini-3.5-flash-lite", plan: false, pinKey: false, accepted: false },
+  { id: "gemini-3.5-flash-lite", plan: true, pinKey: true, accepted: false },
+])(
+  "checks the selected Gemini account for a retained recording on $id (plan: $plan, pin key: $pinKey)",
+  async ({ id, plan, pinKey, accepted }) => {
     await withOpenClawTestState({ label: "gemini-recording" }, async (state) => {
       const params = attachmentParams("gemini-recording", "clip.wav", wav);
       assert(params.attachments[0]);
@@ -308,15 +318,62 @@ it.each(["gemini-2.5-flash", "gemini-3.5-flash-lite"])(
           providers: { google: { api: model.api, baseUrl: model.baseUrl, models: [] } },
         };
       }
+      const context = createModelsListTestContext({
+        cfg,
+        catalog: [model],
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({
+          "google:key": { type: "api_key", provider: "google", key: "fixture" },
+          ...(plan
+            ? {
+                "google:plan": {
+                  type: "oauth" as const,
+                  provider: "google",
+                  access: "fixture",
+                  refresh: "fixture",
+                  expires: Date.now() + 30 * 60_000,
+                },
+              }
+            : {}),
+        }),
+      });
       const { result, respond } = await prepareAttachmentFixture({
         params,
-        session: { cfg, resolvedSessionModel: { provider: model.provider, model: model.id } },
+        session: {
+          cfg,
+          resolvedSessionModel: { provider: model.provider, model: model.id },
+          entry: {
+            providerOverride: "google",
+            modelOverride: id,
+            ...(pinKey
+              ? { authProfileOverride: "google:key", authProfileOverrideSource: "user" as const }
+              : {}),
+          },
+        },
         abortCleanup: () => {},
         context: {
+          ...context,
           logGateway: createSubsystemLogger("test/native-audio"),
-          loadGatewayModelCatalog: async () => [model],
+          readChatMetadata: async (readScope) => ({
+            swarmEnabled: false,
+            ...(await buildModelsListResult({
+              source: { kind: "gateway", context },
+              agentId: readScope.agentId,
+              readScope,
+              params: { view: "configured" },
+            })),
+          }),
         },
       });
+      if (!accepted) {
+        expect(result.ok).toBe(false);
+        expect(respond).toHaveBeenCalledWith(
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("accepts audio input") }),
+        );
+        return;
+      }
       expect(respond).not.toHaveBeenCalled();
       assert(result.ok);
       const input = resolveAttemptProviderInput({ ...model, api: "google-interactions" }, cfg);

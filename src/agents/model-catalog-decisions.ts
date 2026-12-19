@@ -533,8 +533,7 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       }),
     accountCatalog: params.accountCatalog,
     prepareSelectedAccountCatalog,
-    hasPinnedAccount: (entry: Pick<ModelCatalogEntry, "provider" | "id">) =>
-      pinnedProfileForEntry(entry) !== undefined,
+    pinnedProfileForEntry,
     evaluateEntry,
     evaluateNative,
     resolveOpenAIProviderRoutes,

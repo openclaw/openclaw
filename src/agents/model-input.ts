@@ -4,13 +4,9 @@ import {
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  createProviderModelCatalogIdNormalizer,
-  resolveProviderModelRoutes,
-} from "../plugins/provider-model-routes.js";
+import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
 import { resolveDirectBundledProviderPolicySurface } from "../plugins/provider-policy-surface.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
-import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
@@ -63,25 +59,6 @@ export function supportsRecordingInput(
       api: route.api,
       baseUrl: route.baseUrl,
     }) === true
-  );
-}
-
-export function canPrepareRecording(model: ModelCatalogEntry, cfg: OpenClawConfig): boolean {
-  if (model.api !== "google-generative-ai" && model.api !== "google-interactions") {
-    return supportsRecordingInput(model);
-  }
-  const resolution = resolveProviderModelRoutes({
-    provider: model.provider,
-    modelId: model.id,
-    api: model.api,
-    baseUrl: model.baseUrl,
-    config: cfg,
-  });
-  return (
-    resolution?.kind === "routes" &&
-    resolution.routes.some((route) =>
-      supportsRecordingInput(model, { api: route.api, baseUrl: model.baseUrl ?? route.baseUrl }),
-    )
   );
 }
 

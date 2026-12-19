@@ -25,6 +25,7 @@ import {
 } from "../../agents/model-catalog-visibility.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
+import { supportsRecordingInput } from "../../agents/model-input.js";
 import {
   omitCliRuntimeAliasTwins,
   resolveCliRuntimeTwinRoute,
@@ -462,11 +463,7 @@ export async function prepareModelsListResult({
           });
           const providerName = declaredNames.get(normalizeProviderId(entry.provider));
           preparedEntry = {
-            ...buildPublicModelProjection(publicEntry, {
-              includeDetails,
-              runtime: agentRuntime.id,
-              route: evaluation.selectedRoute,
-            }),
+            ...buildPublicModelProjection(publicEntry, { includeDetails }),
             ...(providerName ? { providerName } : {}),
             ...(manualSelectionAllowed
               ? {
@@ -534,8 +531,20 @@ export async function prepareModelsListResult({
                 baseUrl: route.baseUrl,
               })
             : undefined;
+        const pinnedProfileId = decisions.pinnedProfileForEntry(entry);
+        const recording =
+          runtimeId === "openclaw" &&
+          (pinnedProfileId === undefined || pinnedProfileId === evaluation.selectedProfileId) &&
+          supportsRecordingInput(entry, route);
         const choice: ModelChoice = {
           ...preparedEntry,
+          ...(recording
+            ? {
+                input: entry.input?.includes("audio")
+                  ? entry.input
+                  : [...(entry.input ?? ["text"]), "audio" as const],
+              }
+            : {}),
           ...(supportsFastMode === undefined ? {} : { supportsFastMode }),
           ...(speedPolicy.supportsServiceTierRecovery === true
             ? { supportsServiceTierRecovery: true }
@@ -570,7 +579,7 @@ export async function prepareModelsListResult({
               }
             : {}),
         };
-        return retainModelChoiceAccountPin(choice, decisions.hasPinnedAccount(entry));
+        return retainModelChoiceAccountPin(choice, pinnedProfileId !== undefined);
       };
     };
 
