@@ -49,11 +49,15 @@ receives no conversation text.
 - optional `event.toolDescriptionLookup` for a full MCP ID passed to the built-in
   `tool_describe`. The host checks `id` against the current visible catalog and
   reports `status` as `found`, `ambiguous`, or `unknown`. Only an unknown ID can
-  include `candidateId`, a unique available ID on the same server followed by
-  a hyphen or whitespace and extra text. Exact matches take precedence at any
-  length. The host limits candidate IDs to 256 characters and preserves the
-  full request. Before using a suggestion, check that `id` still matches
-  `event.params.id` and that the extra text is safe to discard.
+  include `candidateId`, a unique available ID on the same server. For one
+  reference, a hyphen or whitespace must separate the ID from the extra text.
+  For two comma-separated references, the host includes `references` in
+  request order only when both resolve to that candidate in the same catalog
+  and at least one is an exact match. Exact matches take precedence at any
+  length. Suggestions are limited to 256 characters per reference and 65,536
+  per request. The host preserves the full request. Before using a suggestion,
+  check that `id` still matches `event.params.id` and that each suffix and any
+  extra text are safe to discard.
 - optional `event.toolKind` and `event.toolInputKind`, host-authoritative
   discriminators for tools that intentionally share names; for example, outer
   code-mode `exec` calls use `toolKind: "code_mode_exec"` and include

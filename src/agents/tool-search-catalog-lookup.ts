@@ -14,6 +14,41 @@ import type {
 import { ToolInputError } from "./tools/common.js";
 
 const MAX_DESCRIPTION_CANDIDATE_LENGTH = 256;
+const MAX_DESCRIPTION_REQUEST_LENGTH = 65_536;
+const MCP_DESCRIPTION_ID = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):\1__[A-Za-z0-9_-]+$/;
+type DescriptionLookup = NonNullable<PluginHookBeforeToolCallEvent["toolDescriptionLookup"]>;
+
+function canSuggestDescription(ctx: ToolSearchToolContext, entry: ToolSearchCatalogEntry): boolean {
+  return (
+    entry.source === "mcp" &&
+    isAgentToolExecutionAvailable(entry.tool) &&
+    (!ctx.toolExecutionAllow || isToolExecutionAllowed(ctx.toolExecutionAllow, entry.name))
+  );
+}
+
+function descriptionReferences(id: string, comma: number): readonly [string, string] | undefined {
+  if (comma !== id.lastIndexOf(",")) {
+    return undefined;
+  }
+  const first = id.slice(0, comma).trimEnd();
+  const right = id.slice(comma + 1).trimStart();
+  const dot = right.indexOf(".");
+  const second = dot < 0 ? right : right.slice(0, dot);
+  if (dot >= 0) {
+    const extra = right.slice(dot);
+    if (!/^\.\s+\S/.test(extra) || /:|__|[A-Za-z0-9_][./][A-Za-z0-9_]/.test(extra)) {
+      return undefined;
+    }
+  }
+  if (
+    [first, second].some(
+      (ref) => ref.length > MAX_DESCRIPTION_CANDIDATE_LENGTH || !MCP_DESCRIPTION_ID.test(ref),
+    )
+  ) {
+    return undefined;
+  }
+  return [first, second];
+}
 
 export function lookupToolDescription(
   ctx: ToolSearchToolContext,
@@ -31,22 +66,59 @@ export function lookupToolDescription(
   if (target.kind !== "unknown") {
     return { id, status: target.kind };
   }
+  if (id.length > MAX_DESCRIPTION_REQUEST_LENGTH) {
+    return { id, status: "unknown" };
+  }
+  const comma = id.indexOf(",");
+  if (comma < 0) {
+    return suggestDescription(ctx, entries, id);
+  }
+  const references = descriptionReferences(id, comma);
+  if (!references || references.some((ref) => ctx.catalogRef?.directOnlyToolNames?.has(ref))) {
+    return { id, status: "unknown" };
+  }
+  const [first, second] = references;
+  const [anchor, other] = first.length <= second.length ? [first, second] : [second, first];
+  const exact = lookupToolSearchTarget(entries, anchor);
+  if (
+    exact.kind !== "found" ||
+    exact.entry.id !== anchor ||
+    exact.entry.sourceName !== MCP_DESCRIPTION_ID.exec(anchor)?.[1] ||
+    !canSuggestDescription(ctx, exact.entry)
+  ) {
+    return { id, status: "unknown" };
+  }
+  if (other !== anchor) {
+    if (lookupToolSearchTarget(entries, other).kind !== "unknown") {
+      return { id, status: "unknown" };
+    }
+    const match = suggestDescription(ctx, entries, other);
+    if (match.status !== "unknown" || match.candidateId !== anchor) {
+      return { id, status: "unknown" };
+    }
+  }
+  return { id, status: "unknown", candidateId: anchor, references };
+}
+
+function suggestDescription(
+  ctx: ToolSearchToolContext,
+  entries: readonly ToolSearchCatalogEntry[],
+  id: string,
+): DescriptionLookup {
   const prefix = id.slice(0, MAX_DESCRIPTION_CANDIDATE_LENGTH + 1);
   let candidateId: string | undefined;
   for (const entry of entries) {
     if (
-      entry.source !== "mcp" ||
       id.length <= entry.id.length + 1 ||
       !prefix.startsWith(entry.id.slice(0, prefix.length)) ||
-      !isAgentToolExecutionAvailable(entry.tool) ||
-      (ctx.toolExecutionAllow && !isToolExecutionAllowed(ctx.toolExecutionAllow, entry.name))
+      !canSuggestDescription(ctx, entry)
     ) {
       continue;
     }
     if (entry.id.length > MAX_DESCRIPTION_CANDIDATE_LENGTH) {
       return { id, status: "unknown" };
     }
-    const server = /^mcp:([A-Za-z][A-Za-z0-9_-]{0,29}):\1__[A-Za-z0-9_-]+$/.exec(entry.id)?.[1];
+    const server = MCP_DESCRIPTION_ID.exec(entry.id)?.[1];
     if (!server || server !== entry.sourceName || !/[-\s]/.test(prefix.charAt(entry.id.length))) {
       continue;
     }

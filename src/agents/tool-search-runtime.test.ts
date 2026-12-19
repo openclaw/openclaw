@@ -145,6 +145,51 @@ describe("MCP description lookup", () => {
     },
   );
 
+  const anchor = "mcp:notes-archive:notes-archive__lookup";
+  const alias = anchor + "-archive";
+
+  it.each([
+    [alias, ", ", anchor, ". Some details"],
+    [anchor, ",", alias, ""],
+    [anchor, " , ", anchor, ""],
+  ])(
+    "confirms two references to one current tool (%s%s%s%s)",
+    async (first, separator, second, note) => {
+      const { describeTool, hook } = setup();
+      const id = first + separator + second + note;
+      await expect(describeTool.execute("pair", { id })).resolves.toMatchObject({
+        details: { id: anchor },
+      });
+      expect(hook.mock.calls[0]?.[0].toolDescriptionLookup).toEqual({
+        id,
+        status: "unknown",
+        candidateId: anchor,
+        references: [first, second],
+      });
+    },
+  );
+
+  it("does not fall back to a single prefix for conflicting or unconfirmed references", async () => {
+    const { describeTool, hook, replace, catalogRef } = setup();
+    const reject = async (id: string) => {
+      await expect(describeTool.execute("reject", { id })).rejects.toThrow("Unknown tool id");
+      expect(hook.mock.calls.at(-1)?.[0].toolDescriptionLookup).toEqual({ id, status: "unknown" });
+    };
+    await reject(alias + ", " + alias);
+    await reject(alias + ", mcp:other:other__lookup");
+    await reject(alias + ", " + anchor + ". See other__lookup");
+    await reject(alias + ", " + anchor + ", " + anchor);
+    await reject(alias + ", " + anchor + ". " + "x".repeat(65_536));
+    await reject(anchor + ", " + anchor + "-" + "x".repeat(256));
+    replace(["lookup", "lookup-archive"]);
+    await reject(alias + ", " + anchor);
+    await reject(alias + "-other, " + anchor);
+    replace(["lookup"]);
+    markAgentToolExecutionUnavailable(catalogRef.current!.entries[0]!.tool, true);
+    await reject(alias + ", " + anchor);
+    await reject(anchor + ", " + anchor);
+  });
+
   it.each([
     ["a trailing note", " extra details"],
     ["a repeated suffix with a note", "-archive__lookup-x extra details"],
