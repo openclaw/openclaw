@@ -480,6 +480,20 @@ final class WatchRealtimeCallController {
         return data
     }
 
+    #if DEBUG
+    func startRelayForTesting(_ relay: WatchVoiceRelay) -> @MainActor (EventFrame) -> Void {
+        let connection = WatchVoiceConnection(
+            gatewayID: "test", websocketURLs: [], setupSentAtMs: nil, useGatewayAudio: true)
+        let call = Call(connection: connection, preferredAgentID: nil, isCurrent: { true })
+        let attempt = Attempt(call: call)
+        attempt.relay = relay
+        self.call = call
+        self.attempt = attempt
+        self.state = .active
+        return { self.handleTalkEvent($0, attempt: attempt) }
+    }
+    #endif
+
     private func handleTalkEvent(_ frame: EventFrame, attempt: Attempt) {
         do {
             try self.checkCurrent(attempt)
@@ -497,7 +511,7 @@ final class WatchRealtimeCallController {
                 case .clear:
                     attempt.media.clearRelayAudio()
                     self.outputLevel = 0
-                    return
+                    guard frame.payload?.dictionaryValue?["talkEvent"] != nil else { return }
                 case let .mark(name): return self.acknowledge(name, sessionID: sessionID, attempt: attempt)
                 case .toolCall:
                     self.handleRelayTool(frame, sessionID: sessionID, attempt: attempt)

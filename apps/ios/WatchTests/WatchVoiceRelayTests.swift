@@ -5,6 +5,42 @@ import Testing
 @testable import OpenClawWatchApp
 
 struct WatchVoiceRelayTests {
+    @MainActor
+    @Test func relayClearCancelsPendingWorkWithoutBlockingTheNextConsult() async throws {
+        let controller = WatchRealtimeCallController()
+        var completions = 0
+        controller.onTaskCompleted = { completions += 1 }
+        let receive = try controller.startRelayForTesting(WatchVoiceRelay(response: Self.session()))
+        try receive(Self.frame("ready"))
+
+        func send(_ envelope: String, _ type: String, _ seq: Int, _ turn: String, callID: String? = nil) throws {
+            let event: [String: Any] = [
+                "id": "event-\(seq)", "type": type, "sessionId": "relay-1", "turnId": turn,
+                "seq": seq, "timestamp": "2026-09-04T00:00:00Z", "mode": "realtime", "transport": "gateway-relay",
+                "brain": "agent-consult", "callId": callID as Any, "final": type != "tool.call",
+                "payload": type == "tool.result" ? ["result": ["ok": true]] : [:],
+            ]
+            try receive(Self.frame(envelope, fields: ["talkEvent": event]))
+        }
+
+        try send("toolCall", "tool.call", 1, "first", callID: "old")
+        #expect(controller.isWorking)
+        try receive(Self.frame("clear"))
+        #expect(controller.isWorking)
+        try send("clear", "turn.cancelled", 2, "first")
+        #expect(!controller.isWorking)
+        #expect(!controller.taskCompleted)
+        #expect(completions == 0)
+        try send("toolCall", "tool.call", 3, "second", callID: "new")
+        #expect(controller.isWorking)
+        try send("toolResult", "tool.result", 4, "second", callID: "new")
+        #expect(!controller.isWorking)
+        #expect(controller.taskCompleted)
+        #expect(completions == 1)
+        #expect(controller.state == .active)
+        await controller.end().value
+    }
+
     @Test func `relay delivers task results only for the active call`() throws {
         var relay = try WatchVoiceRelay(response: Self.session())
         let frame = try JSONDecoder().decode(
@@ -90,9 +126,11 @@ struct WatchVoiceRelayTests {
     }
 
     private static func frame(
-        _ type: String, id: String = "relay-1", fields: [String: String] = [:]) throws -> EventFrame
+        _ type: String, id: String = "relay-1", fields: [String: Any] = [:]) throws -> EventFrame
     {
-        let payload = ["type": type, "relaySessionId": id].merging(fields) { _, value in value }
+        var payload = fields
+        payload["type"] = type
+        payload["relaySessionId"] = id
         let frame: [String: Any] = ["type": "event", "event": "talk.event", "payload": payload]
         return try JSONDecoder().decode(EventFrame.self, from: JSONSerialization.data(withJSONObject: frame))
     }
