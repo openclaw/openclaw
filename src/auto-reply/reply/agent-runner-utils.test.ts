@@ -273,6 +273,16 @@ describe("agent-runner-utils", () => {
       expected: false,
     },
     {
+      name: "a transferred owner account",
+      job: { useTransferredOwnerAccount: true },
+      expected: false,
+    },
+    {
+      name: "a user-sourced job binding for another profile",
+      job: { inferenceBinding: { provider: "openai", profileId: "profile-other", source: "user" } },
+      expected: undefined,
+    },
+    {
       name: "an explicit payload model profile",
       job: { payload: { kind: "agentTurn", message: "wake", model: "openai/gpt-4.1@profile-openai" } },
       expected: false,
