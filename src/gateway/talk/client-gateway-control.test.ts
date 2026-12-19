@@ -154,6 +154,97 @@ describe("Talk client Gateway control owner", () => {
     },
   );
 
+  it.each(["resolved", "rejected"] as const)(
+    "retires delivery, not accepted work, when the sideband resets before a consult is %s",
+    async (outcome) => {
+      const first = createDeferred<{ text: string }>();
+      const next = createDeferred<{ text: string }>();
+      const runToolAgentConsult = vi
+        .fn<Parameters<typeof createTalkClientGatewayControlOwner>[0]["runToolAgentConsult"]>()
+        .mockImplementationOnce(() => first.promise)
+        .mockImplementationOnce(() => next.promise);
+      let turnId: unknown;
+      const context = controlContext(vi.fn(), (event) => {
+        if (event.type === "turn.started" && "turnId" in event) {
+          turnId = event.turnId;
+        }
+      });
+      const { owner, bridge, closeProvider } = createControlFixture({
+        context,
+        voiceSessionId: "voice-reset",
+        connId: "conn-reset",
+        runToolAgentConsult,
+      });
+      const broadcast = consultBroadcast(context);
+      const reset = () =>
+        owner.control.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+      owner.control.bindBridge(bridge);
+      await activate(owner, closeProvider);
+      try {
+        responseEvent(owner, "response.created", "before");
+        consult(owner, "item-before", "reused", "first question");
+        await nextEventLoopTurn();
+        const signal = runToolAgentConsult.mock.calls[0]?.[1];
+        expect(turnId).toBeTruthy();
+        responseEvent(owner, "response.done", "before");
+        broadcast.mockClear();
+
+        reset();
+        reset();
+        expect(signal?.aborted).toBe(false);
+        expect(broadcast).toHaveBeenCalledExactlyOnceWith(
+          "talk.event",
+          {
+            voiceSessionId: "voice-reset",
+            talkEvent: expect.objectContaining({
+              callId: "reused",
+              turnId,
+              type: "tool.error",
+              payload: {},
+              final: true,
+            }),
+          },
+          new Set(["conn-reset"]),
+          { dropIfSlow: false },
+        );
+
+        responseEvent(owner, "response.created", "after");
+        consult(owner, "item-after", "reused", "second question");
+        await nextEventLoopTurn();
+        broadcast.mockClear();
+        if (outcome === "resolved") {
+          first.resolve({ text: "stale result" });
+        } else {
+          first.reject(new Error("stale error"));
+        }
+        await nextEventLoopTurn();
+        expect(bridge.submitToolResult).not.toHaveBeenCalled();
+        expect(broadcast).not.toHaveBeenCalled();
+        next.resolve({ text: "fresh result" });
+        await nextEventLoopTurn();
+        expect(bridge.submitToolResult).toHaveBeenCalledExactlyOnceWith("reused", {
+          result: "fresh result",
+        });
+        expect(broadcast).toHaveBeenCalledExactlyOnceWith(
+          "talk.event",
+          expect.objectContaining({
+            talkEvent: expect.objectContaining({
+              callId: "reused",
+              type: "tool.result",
+              payload: { result: { ok: true } },
+            }),
+          }),
+          new Set(["conn-reset"]),
+          { dropIfSlow: false },
+        );
+      } finally {
+        first.resolve({ text: "unused" });
+        next.resolve({ text: "unused" });
+        await owner.close({ preserveRuns: false });
+      }
+    },
+  );
+
   it("submits a consult without a provider turn without inventing Talk events", async () => {
     const { owner, bridge, closeProvider, context } = createControlFixture({
       voiceSessionId: "voice-turnless-consult",

@@ -65,10 +65,12 @@ export function createTalkClientGatewayControlOwner(
   const entryPrefix = `gateway-${randomUUID()}`;
   const consults = new Set<Promise<void>>();
   let consultAdmissionSealed = false;
-  const consultControllers = new Map<
-    string | symbol,
-    { controller: AbortController; closeDisposition: RealtimeVoiceCloseDisposition }
-  >();
+  type Consult = {
+    controller: AbortController;
+    closeDisposition: RealtimeVoiceCloseDisposition;
+    delivery?: { callId: string; turnId: string | undefined };
+  };
+  const activeConsults = new Set<Consult>();
   const warn = (message: string) => params.context.logGateway.warn(message);
   const talkPayload = () => ({ voiceSessionId: params.voiceSessionId });
   const brain = params.controlSource === "none" ? "none" : "agent-consult";
@@ -167,7 +169,7 @@ export function createTalkClientGatewayControlOwner(
     assertActive();
     const parsed = parseRealtimeVoiceAgentControlToolArgs(args);
     const runTarget = resolveRunTarget();
-    const admittedConsults = [...consultControllers.values()];
+    const admittedConsults = [...activeConsults];
     const getToolAuthorityOverlay = params.getToolAuthorityOverlay;
     return async () => {
       assertActive();
@@ -191,53 +193,52 @@ export function createTalkClientGatewayControlOwner(
     };
   };
 
-  const emitConsultLifecycle = (
-    callId: string,
-    controller: AbortController,
-    turnId: string | undefined,
-    event: TalkEventInput,
-  ): void => {
-    if (!turnId || consultControllers.get(callId)?.controller !== controller) {
+  const emitConsultLifecycle = (consult: Consult, event: TalkEventInput): void => {
+    const delivery = consult.delivery;
+    if (event.final) {
+      delete consult.delivery;
+    }
+    if (!delivery?.turnId) {
       return;
     }
     try {
       assertActive();
-      harness.emit({ ...event, callId, turnId });
+      harness.emit({ ...event, callId: delivery.callId, turnId: delivery.turnId });
     } catch {}
   };
 
   const runConsult = async (
-    event: RealtimeVoiceToolCallEvent,
-    controller: AbortController,
+    args: unknown,
+    consult: Consult,
     reservedInput: SessionControllerInput | Promise<SessionControllerInput>,
-    turnId: string | undefined,
   ): Promise<void> => {
     let input: SessionControllerInput | undefined;
     try {
       input = await reservedInput;
-      const result = await admitConsult(params.runToolAgentConsult, event.args, input);
-      if (signal.aborted) {
+      const result = await admitConsult(params.runToolAgentConsult, args, input);
+      if (signal.aborted || !consult.delivery) {
         return;
       }
-      await submit(event.callId, { result: result.text });
-      emitConsultLifecycle(event.callId, controller, turnId, {
+      await submit(consult.delivery.callId, { result: result.text });
+      emitConsultLifecycle(consult, {
         type: "tool.result",
         payload: { result: { ok: true } },
         final: true,
       });
     } catch (error) {
-      if (signal.aborted) {
+      if (signal.aborted || !consult.delivery) {
         return;
       }
       const cancelled =
-        (input?.abortSignal ?? controller.signal).aborted || readErrorName(error) === "AbortError";
+        (input?.abortSignal ?? consult.controller.signal).aborted ||
+        readErrorName(error) === "AbortError";
       const result = cancelled
         ? buildRealtimeVoiceAgentCancelProviderResult()
         : { error: formatError(error) };
       try {
-        await submit(event.callId, result);
+        await submit(consult.delivery.callId, result);
       } finally {
-        emitConsultLifecycle(event.callId, controller, turnId, {
+        emitConsultLifecycle(consult, {
           type: "tool.error",
           payload: cancelled ? { cancelled: true } : {},
           final: true,
@@ -245,16 +246,14 @@ export function createTalkClientGatewayControlOwner(
       }
     } finally {
       retireUnadoptedReplySource(input);
-      if (consultControllers.get(event.callId)?.controller === controller) {
-        consultControllers.delete(event.callId);
-      }
+      activeConsults.delete(consult);
     }
   };
 
   const runControl = createTalkRealtimeRunControlOwner({
     controlSource: params.controlSource,
     supportsToolCalls: params.supportsToolCalls,
-    hasActiveRun: () => consultControllers.size > 0 || resolveRunTarget() !== null,
+    hasActiveRun: () => activeConsults.size > 0 || resolveRunTarget() !== null,
     prepare: prepareControl,
     speak: (message) => {
       assertActive();
@@ -283,10 +282,9 @@ export function createTalkClientGatewayControlOwner(
       requesterFinal,
     }: TalkAgentConsultRequest) => {
       assertActive();
-      const consultId = Symbol("provider-consult");
-      const controller = new AbortController();
-      const delegatedSignal = AbortSignal.any([consultSignal, controller.signal]);
-      consultControllers.set(consultId, { controller, closeDisposition: "detach" });
+      const consult: Consult = { controller: new AbortController(), closeDisposition: "detach" };
+      const delegatedSignal = AbortSignal.any([consultSignal, consult.controller.signal]);
+      activeConsults.add(consult);
       const ownerBoundRequesterFinal = requesterFinal
         ? {
             append: (text: string) => {
@@ -318,7 +316,7 @@ export function createTalkClientGatewayControlOwner(
           "native-delegation",
         );
       } finally {
-        consultControllers.delete(consultId);
+        activeConsults.delete(consult);
       }
     },
     {
@@ -372,15 +370,19 @@ export function createTalkClientGatewayControlOwner(
         return input;
       };
       const input = reserve();
-      consultControllers.set(event.callId, { controller, closeDisposition: "abort" });
-      const turnId = harness.talk.activeTurnId;
-      const consult = runConsult(event, controller, input, turnId)
+      const consult: Consult = {
+        controller,
+        closeDisposition: "abort",
+        delivery: { callId: event.callId, turnId: harness.talk.activeTurnId },
+      };
+      activeConsults.add(consult);
+      const work = runConsult(event.args, consult, input)
         .catch((error: unknown) => {
           warn(`talk Gateway control consult failed: ${formatError(error)}`);
         })
-        .finally(() => consults.delete(consult));
-      consults.add(consult);
-      emitConsultLifecycle(event.callId, controller, turnId, { type: "tool.call", payload: {} });
+        .finally(() => consults.delete(work));
+      consults.add(work);
+      emitConsultLifecycle(consult, { type: "tool.call", payload: {} });
       return;
     }
     if (event.name === REALTIME_VOICE_AGENT_CONTROL_TOOL_NAME) {
@@ -471,6 +473,13 @@ export function createTalkClientGatewayControlOwner(
       onEvent: (event) => {
         if (signal.aborted) {
           return;
+        }
+        if (event.direction === "client" && event.type === "session.continuity.reset") {
+          for (const consult of activeConsults) {
+            if (consult.delivery) {
+              emitConsultLifecycle(consult, { type: "tool.error", payload: {}, final: true });
+            }
+          }
         }
         const legacyOutcome = handleRealtimeVoiceHarnessBridgeEvent(harness, event);
         if (
@@ -587,7 +596,7 @@ export function createTalkClientGatewayControlOwner(
               owners.delete(params.voiceSessionId);
             }
             if (!preserveRuns) {
-              for (const { controller, closeDisposition } of consultControllers.values()) {
+              for (const { controller, closeDisposition } of activeConsults) {
                 if (closeDisposition === "abort") {
                   controller.abort(new Error("Realtime voice session closed"));
                 }
