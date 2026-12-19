@@ -71,7 +71,7 @@ import { openclawIdHandlers } from "../server-methods/openclaw-id.js";
 import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
-import { createCeremonyRelay } from "./ceremony-relay.js";
+import { createCeremonyRelay, type EnrollRelay } from "./ceremony-relay.js";
 import { clawOriginOfRecord } from "./claw-origin.js";
 import * as clawStore from "./claw-store.js";
 import { readStoredClaw, writeStoredClaw } from "./claw-store.js";
@@ -81,6 +81,7 @@ import {
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
 import type { DeliveryHead } from "./client-trust.js";
+import { createDeviceEnrollment } from "./device-enrollment.js";
 import { gatewayKeyPath } from "./gateway-key.js";
 import type { GrantPublisher } from "./grant-publisher.js";
 import type { BindingApproval, LocalBindingOwner } from "./joint-binding.js";
@@ -327,6 +328,94 @@ async function setup(scheduler?: () => CronService | undefined, publication?: Gr
       account = member;
     },
   };
+}
+
+for (const restart of [false, true]) {
+  it(`rejects a second device approval invalidated by a membership advance ${restart ? "after restart" : "on the next poll"}`, async ({
+    state,
+  }) => {
+    state.applyEnv();
+    const f = await setup();
+    f.asMember();
+    expect(await f.recovery.register("member")).toBe(true);
+    const accounts = new WeakMap<object, string>();
+    f.source.authenticatedAccount = (connection) => accounts.get(connection) ?? null;
+    const { signer: owner } = await createBrowserDevice(nativeMlDsa87);
+    const { signer: member } = await createBrowserDevice(nativeMlDsa87);
+    const items: Awaited<ReturnType<EnrollRelay["listEnrollments"]>> = [
+      {
+        requestId: "first",
+        accountId: "owner",
+        method: "approval",
+        keys: owner.keys,
+        peerKey: peer(71),
+      },
+      {
+        requestId: "second",
+        accountId: "member",
+        method: "approval",
+        keys: member.keys,
+        peerKey: peer(72),
+      },
+    ];
+    const proofs = new Map<string, unknown>();
+    const postResult = vi.fn<EnrollRelay["postResult"]>(async () => {});
+    const relay: EnrollRelay = {
+      listEnrollments: async () => items,
+      postChallenge: async (_claw, _holder, id, request) => {
+        items.find((item) => item.requestId === id)!.operationId = request.operationId;
+        proofs.set(
+          id,
+          await proveDeviceEnrollment(request, request.accountId === "owner" ? owner : member),
+        );
+      },
+      readProof: async (_claw, _holder, id) => proofs.get(id) ?? null,
+      postResult,
+    };
+    const signer = {
+      gatewayKey: f.host.publicKey,
+      gatewayKeyId: await gatewayKeyId(f.host.publicKey),
+      sign: async (bytes: Bytes) => base64urlToBytes(await f.host.sign(bytes)),
+    };
+    const createEnrollment = (authority: typeof f.authority) =>
+      createDeviceEnrollment({
+        relay,
+        account: (connection, account) => accounts.set(connection, account),
+        holder: () => "holder",
+        signer: () => signer,
+        trust: () => authority.current()?.client_trust,
+        recovery: authority.clientRecovery,
+        notify() {},
+      });
+    const signal = new AbortController().signal;
+    let enrollment = createEnrollment(f.authority);
+    await enrollment.serve(signal);
+    const first = enrollment.pending()!;
+    const second = enrollment.pending("member")!;
+    expect(second.operationId).toBe(items[1]!.operationId);
+    expect(await enrollment.approve(first.operationId, first.code, () => {})).toBe(true);
+    expect((await readStoredClaw())?.client_trust?.subjects[1]).toMatchObject({
+      devices: [],
+      pending: null,
+    });
+    if (restart) {
+      await closeOpenClawStateDatabaseAsync();
+      enrollment = createEnrollment(await f.open());
+    }
+    await enrollment.serve(signal);
+    expect(postResult).toHaveBeenCalledExactlyOnceWith(
+      "claw",
+      "holder",
+      "second",
+      { ok: false },
+      signal,
+    );
+    expect(enrollment.pending("member")).toBeNull();
+    items[1] = { ...items[1]!, requestId: "retry", operationId: undefined };
+    await enrollment.serve(signal);
+    expect(enrollment.pending("member")!.operationId).toBe(items[1].operationId);
+    expect(items[1].operationId).not.toBe(second.operationId);
+  });
 }
 
 it("denies only the matching new member device and retires the challenge across restart", async ({
