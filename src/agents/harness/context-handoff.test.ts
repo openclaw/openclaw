@@ -135,6 +135,29 @@ it("scales switch history to the destination unless maxBytes overrides it", () =
   expect(select(1_000_000, 64_000)?.record?.omitted).toBeGreaterThan(0);
   expect(select(200_000, "256kb")).toBeUndefined();
   expect(select(200_000, 0)).toBeUndefined();
+  const sender = {
+    senderId: "i".repeat(256),
+    senderName: "n".repeat(256),
+    senderUsername: "u".repeat(256),
+  };
+  const near = [
+    Object.assign(userTurn("Original goal"), { __openclaw: sender }),
+    reply(A, "a".repeat(2_000)),
+    Object.assign(userTurn("Continue"), { __openclaw: sender }),
+    reply(A, "b".repeat(18_000)),
+  ];
+  const params = {
+    messages: near,
+    route: B,
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 1_000_000,
+    config: { agents: { defaults: { contextHandoff: { maxBytes: 20_500 } } } },
+  };
+  const required = selectNativeSwitchHistory({ ...params, maxBytes: 21_000 });
+  expect(required?.messages).toContain(near[0]);
+  expect(required?.messages).toContain(near.at(-1));
+  expect(selectNativeSwitchHistory(params)).toBeUndefined();
 });
 
 let clock = 1_000;
