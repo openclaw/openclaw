@@ -1,3 +1,7 @@
+import path from "node:path";
+import { formatCliCommand } from "../cli/command-format.js";
+import { resolveGitReleasePrefix } from "./git-release-paths.js";
+import { tryReadJsonObjectSync } from "./json-files.js";
 import {
   inspectUpdateRunDriver,
   sameUpdateRunDriver,
@@ -49,7 +53,22 @@ export function recordedUpdateRunDrivers(record: UpdateRunRecord): UpdateRunDriv
   ].map(toUpdateRunDriver);
 }
 
+function pendingActivationGuidance(record: UpdateRunRecord): string | undefined {
+  const trial = tryReadJsonObjectSync(path.join(resolveGitReleasePrefix(), "releases", ".trial"));
+  const run = (command: string) => `\`${formatCliCommand(`openclaw ${command}`)}\``;
+  return record.phase === "activating" &&
+    !recordedUpdateRunDrivers(record).length &&
+    trial?.phase === "pending" &&
+    trial.runId === record.runId
+    ? `prepared and waiting for the next Gateway start; activate it with ${run("gateway start")} (${run("gateway restart")} if the Gateway is running, ${run("gateway run")} without a Gateway service); if the new version cannot start, the previous version is restored. A node-only host never starts it; run ${run("update")} there instead`
+    : undefined;
+}
+
 export function formatUpdateRunOwnership(record: UpdateRunRecord): string {
+  const pending = pendingActivationGuidance(record);
+  if (pending) {
+    return `Update ${record.runId}: ${pending}.`;
+  }
   const now = Date.now();
   const age = (at: number) => `${Math.max(0, Math.floor((now - at) / 1_000))}s`;
   const drivers = recordedUpdateRunDrivers(record);
@@ -130,7 +149,8 @@ export function inspectUpdateRunDriverAbandonment(
 
 export function staleUpdateRunGuidance(record: UpdateRunRecord): string | undefined {
   return isStaleIdentitylessUpdateRun(record)
-    ? `no activity since ${new Date(updateRunLastActivity(record)).toISOString()}; if no update is running, run \`openclaw update repair\` or start a new \`openclaw update\``
+    ? (pendingActivationGuidance(record) ??
+        `no activity since ${new Date(updateRunLastActivity(record)).toISOString()}; if no update is running, run \`openclaw update repair\` or start a new \`openclaw update\``)
     : undefined;
 }
 

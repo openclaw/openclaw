@@ -486,6 +486,7 @@ export async function prepareUpdate(params: {
           prepared.stderrTail,
         );
       }
+      const buildId = (await readBuiltGatewayBuildId(prepared.releaseRoot)) ?? undefined;
       if (firstSwitch?.reapplyLocalOverrides) {
         const { captureLocalPackageOverrides, applyLocalPackageOverrides } =
           await import("../infra/package-local-overrides.js");
@@ -515,9 +516,9 @@ export async function prepareUpdate(params: {
       if (
         target.kind === "package" &&
         packageInstall &&
-        prepared.buildId &&
+        buildId &&
         prepared.version === serving.version &&
-        prepared.buildId === (await readBuiltGatewayBuildId(runningRoot))
+        buildId === (await readBuiltGatewayBuildId(runningRoot))
       ) {
         return await current(prepared.version);
       }
@@ -629,7 +630,7 @@ export async function prepareUpdate(params: {
         after: {
           version: prepared.version,
           ...(firstSwitch && target.kind === "git" ? { sha: target.sha } : {}),
-          ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
+          ...(buildId ? { buildId } : {}),
         },
       });
       await verifyServingRelease(serving, env);
@@ -641,7 +642,7 @@ export async function prepareUpdate(params: {
             target: trialTarget,
             previous,
             version: prepared.version,
-            buildId: prepared.buildId,
+            buildId,
             acceptCapabilities: params.acceptCapabilities,
           },
           prefix,

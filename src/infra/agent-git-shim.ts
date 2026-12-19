@@ -218,6 +218,11 @@ sorts_all_refs_by_date() {
   done
   [ "$date_sort" = 1 ] && [ -z "$ref_stdin$ref_excluded" ]
 }
+read_fetch_url() {
+  # Keep trailing path newlines. Remove just Git's line ending and our sentinel.
+  url=$("$git" "$@" && printf .) || return 1
+  url=\${url%??}
+}
 resolve_fetch_path() {
   local_path=
   case $url in /*) local_path=$url ;; *)
@@ -330,21 +335,23 @@ EOF
           ! "$git" "$@" config --get-all "remotes.$fetch_remote" >/dev/null 2>&1; then
         single_remote=1
       fi
-      if [ "$command" = fetch ] && [ "$single_remote" = 1 ]; then
-        remotes=$fetch_remote
-      else
-        remotes=$("$git" "$@" remote) || return 1
-        if [ "$single_remote" = 1 ]; then
-          case "
+      # A source path may contain newlines. Keep it out of the remote name list.
+      direct_remote=
+      case $single_remote:$command:$fetch_remote in
+        1:fetch:*|1:pull:/*) direct_remote=$fetch_remote; remotes= ;;
+        *)
+          remotes=$("$git" "$@" remote) || return 1
+          if [ "$single_remote" = 1 ]; then
+            case "
 $remotes
 " in *"
 $fetch_remote
 "*) ;;
-            *) remotes="$remotes
+              *) remotes="$remotes
 $fetch_remote" ;;
-          esac
-        fi
-      fi
+            esac
+          fi ;;
+      esac
       if [ "$command" = fetch ] && [ "$explicit_filter" = 1 ]; then
         if [ "$all_fetch" = 1 ]; then
           [ -z "$fetch_remote" ] || return 0
@@ -367,7 +374,7 @@ $remotes
 EOF
           remotes=$bundle_remote
         elif [ -z "$fetch_remote" ]; then
-          url=$("$git" "$@" ls-remote --get-url) || return 1
+          read_fetch_url "$@" ls-remote --get-url || return 1
           resolve_fetch_path "$@" || return 1
           if is_fetch_bundle "$@"; then
             bundle_fetch=1
@@ -377,9 +384,13 @@ EOF
           bundle_remote=$fetch_remote
         fi
       fi
-      while IFS= read -r remote; do
+      while [ -n "$direct_remote" ] || IFS= read -r remote; do
+        if [ -n "$direct_remote" ]; then
+          remote=$direct_remote
+          direct_remote=
+        fi
         [ -n "$remote" ] || continue
-        url=$("$git" "$@" ls-remote --get-url -- "$remote") || return 1
+        read_fetch_url "$@" ls-remote --get-url -- "$remote" || return 1
         resolve_fetch_path "$@" || return 1
         if is_fetch_bundle "$@"; then
           [ "$remote" != "$bundle_remote" ] || bundle_fetch=1
@@ -388,18 +399,33 @@ EOF
           fi
           continue
         fi
-        case $remote in -*)
-          echo 'OpenClaw: prefix a repository path that starts with a dash with ./ so Git can fetch missing objects from it.' >&2
-          return 1 ;;
+        case $remote in
+          /*)
+            # Git rejects promisor names starting with /, leaving filtered blobs unreachable.
+            [ "$single_remote" = 1 ] && [ "$remote" = "$fetch_remote" ] || continue
+            if [ "$explicit_filter" = 1 ]; then
+              echo 'OpenClaw: Git cannot use an absolute path as a promisor. Use a named remote with --filter.' >&2
+              return 1
+            fi
+            if [ "$command" = fetch ] && [ -z "$fetch_stdin" ] && [ -d "$local_path" ]; then
+              ref_walk=1
+            fi
+            continue ;;
+          -*)
+            echo 'OpenClaw: prefix a repository path that starts with a dash with ./ so Git can fetch missing objects from it.' >&2
+            return 1 ;;
         esac
         if [ -n "$local_path" ] && [ "$local_path" != "$url" ]; then
           raw_url=$url
           case $remote_settings in *"
 remote.$remote.url "*)
-            raw_url=\${remote_settings#*"
-remote.$remote.url "}
-            raw_url=\${raw_url%%"
-"*} ;;
+            # Git uses the first URL, before any insteadOf substitution. Swap NUL
+            # and LF so head selects a complete value even across embedded lines.
+            raw_url=$("$git" "$@" config --null --get-all "remote.$remote.url" |
+              LC_ALL=C command -p tr '\\n\\000' '\\000\\n' |
+              command -p head -n 1 | LC_ALL=C command -p tr '\\000' '\\n' && printf .) || return 1
+            [ "$raw_url" != . ] || return 1
+            raw_url=\${raw_url%??} ;;
           esac
           "$git" "$@" config --local --fixed-value --replace-all "remote.$remote.url" "$local_path" "$raw_url" || return 1
         fi
