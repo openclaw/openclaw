@@ -195,9 +195,7 @@ export class StoragePublication extends StorageJournal {
           eligible(data, withdrawnIds(db, this.retrievalBinding(access)), false),
         );
     if ("userExcerpt" in draft) {
-      const matches = allowed.filter(
-        (r) => r.kind === "claim" && r.body === draft.previousExcerpt,
-      );
+      const matches = allowed.filter((r) => r.kind === "claim" && r.body === draft.previousExcerpt);
       if (matches.length !== 1 || matches[0]?.id !== corrected?.id) {
         throw new Error(
           "Nothing was corrected. The old statement must match exactly one active claim and its selected record. Check the original and ask which claim to change.",
