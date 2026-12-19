@@ -1,5 +1,7 @@
 import { matchesContextOverflowMessage } from "@openclaw/ai/internal/shared";
 import { describe, expect, it } from "vitest";
+import { buildAssistantFailoverSignal } from "../embedded-agent-helpers/assistant-message-failures.js";
+import { buildEmbeddedRunnerAssistant } from "../test-helpers/embedded-agent-runner-e2e-fixtures.js";
 import {
   classifyFailoverReason,
   classifyFailoverSignal,
@@ -127,6 +129,18 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
         { status: 413, errorType: "invalid_request_error", message: STRUCTURED_413 },
         { providerPlugin: null },
       ),
+    ).toBeNull();
+  });
+
+  it("keeps a projected assistant 413 with a JSON error body out of format", () => {
+    const assistant = buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorMessage: STRUCTURED_413,
+      errorType: "invalid_request_error",
+      errorBody: STRUCTURED_413.slice("413 ".length),
+    });
+    expect(
+      classifyFailoverSignal(buildAssistantFailoverSignal(assistant), { providerPlugin: null }),
     ).toBeNull();
   });
 
