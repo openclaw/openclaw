@@ -21,6 +21,8 @@ export type AgentHarnessSessionRuntimeOwnership = {
   modelRef?: ModelRef;
 };
 
+export type AgentHarnessSessionContextOwner = "native" | "context-engine";
+
 export type AgentHarnessPreparedAuthSupport = {
   source: "profile" | "direct" | "harness" | "none";
   mode?: string;
@@ -509,6 +511,17 @@ type AgentHarnessContract<
   workspaceEnvironment?: { kind: "provider-hosted"; label: string };
   delegatedExecutionPluginIds?: readonly string[];
   contextEngineHostCapabilities?: readonly import("../../context-engine/types.js").ContextEngineHostCapability[];
+  resolveSessionContextOwner?(params: {
+    config?: OpenClawConfig;
+    agentId?: string;
+    sessionId: string;
+    sessionKey?: string;
+    workspaceDir?: string;
+    nativeToolSurface?: "unrestricted" | "host-isolated";
+    pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
+    abortSignal?: AbortSignal;
+    assertCurrent?: () => void;
+  }): Promise<AgentHarnessSessionContextOwner | undefined>;
   routeSupport?: AgentHarnessRouteSupport;
   deliveryDefaults?: AgentHarnessDeliveryDefaults;
   executionEnvironment?: "host-only";

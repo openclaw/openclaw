@@ -259,6 +259,57 @@ describe("ACP native compaction", () => {
     expect(result).toMatchObject({ ok: true, compacted: false });
   });
 
+  it("invokes onCompactDispatched before streaming (including thrown stream failures) and skips it on no-ops", async () => {
+    const onCompactDispatched = vi.fn();
+    const handle = { sessionKey: "native" } as unknown as AcpRuntimeHandle;
+
+    await sendAcpCompact({
+      runtime: makeRuntime(undefined),
+      handle,
+      sessionId,
+      label: harness.label,
+      assertActive: () => {},
+      onCompactDispatched,
+    });
+    await sendAcpCompact({
+      runtime: makeRuntime("user-entry-1:acp:r1", []),
+      handle,
+      sessionId,
+      label: harness.label,
+      assertActive: () => {},
+      onCompactDispatched,
+    });
+    expect(onCompactDispatched).not.toHaveBeenCalled();
+
+    const order: string[] = [];
+    onCompactDispatched.mockImplementation(async () => {
+      order.push("dispatched");
+    });
+    streamMock.consume.mockImplementationOnce(async (params: TurnParams) => {
+      order.push("stream");
+      prompts.push(params.turn.text);
+      await params.onEvent?.({
+        type: "status",
+        text: "compacting",
+        compaction: { status: "completed" },
+      } as AcpRuntimeEvent);
+      throw new Error("stream dropped after compact");
+    });
+
+    await expect(
+      sendAcpCompact({
+        runtime: makeRuntime("user-entry-1:acp:r1"),
+        handle,
+        sessionId,
+        label: harness.label,
+        assertActive: () => {},
+        onCompactDispatched,
+      }),
+    ).rejects.toThrow("stream dropped after compact");
+    expect(onCompactDispatched).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(["dispatched", "stream"]);
+  });
+
   it("continues the chat after the agent compacted it", async () => {
     await runTurn(afterCompact());
     expect(prompts).toHaveLength(1);
@@ -287,6 +338,7 @@ describe("Antigravity compaction session", () => {
       ...makeRuntime("user-entry-1:acp:r1"),
       findSession: async (input) => ({ sessionKey: input.sessionKey }) as AcpRuntimeHandle,
     };
+    const deleteBinding = vi.fn(async () => {});
     const antigravity = createAcpAgentHarness({
       agent: "antigravity",
       label: "Antigravity",
@@ -295,7 +347,16 @@ describe("Antigravity compaction session", () => {
       api: createTestPluginApi({
         id: "acpx",
         pluginConfig: { agents: { antigravity: { command: process.execPath } } },
-        runtime: createPluginRuntimeMock(),
+        runtime: createPluginRuntimeMock({
+          state: {
+            openKeyedStoreV2: () =>
+              ({
+                lookup: async () => undefined,
+                register: async () => {},
+                delete: deleteBinding,
+              }) as never,
+          },
+        }),
       }),
       getRuntime: async () => runtime,
     });
@@ -317,5 +378,8 @@ describe("Antigravity compaction session", () => {
       `agent:main:harness:acp-antigravity:${sessionId}${variant}`,
     );
     expect(sent.turn.handle.bridgeSession?.contained).toBe(variant ? true : undefined);
+    expect(deleteBinding).toHaveBeenCalledWith(
+      `agent:main:harness:acp-antigravity:${sessionId}${variant}`,
+    );
   });
 });

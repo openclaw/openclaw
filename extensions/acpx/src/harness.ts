@@ -6,6 +6,11 @@ import { finiteSecondsToTimerSafeMilliseconds } from "openclaw/plugin-sdk/number
 import type { OpenClawPluginApi, OpenClawPluginServiceContext } from "../runtime-api.js";
 import { renderAgentCommand } from "./command-line.js";
 import { resolveAcpxPluginConfig } from "./config.js";
+import {
+  ACP_CONTEXT_ENGINE_HOST_CAPABILITIES,
+  openAcpContextEngineBindingStore,
+  type AcpContextEngineBindingStore,
+} from "./harness-context-engine.js";
 import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
 import { resolveNativeCliLaunch } from "./native-cli-launch.js";
@@ -229,6 +234,11 @@ export function createAcpNativeSessionControls(params: {
         reason: "agent-session-attached",
         discardPersistentState: false,
       });
+      if (typeof params.api.runtime?.state?.openKeyedStoreV2 === "function") {
+        await openAcpContextEngineBindingStore((options) =>
+          params.api.runtime.state.openKeyedStoreV2(options),
+        ).delete(sessionKey);
+      }
     },
   };
 }
@@ -308,17 +318,27 @@ export function createAcpAgentHarness(params: {
     }
     return { runtime, handles };
   };
+  let contextEngineBindings: AcpContextEngineBindingStore | undefined;
+  const getContextEngineBindings = () =>
+    typeof params.api.runtime?.state?.openKeyedStoreV2 === "function"
+      ? (contextEngineBindings ??= openAcpContextEngineBindingStore((options) =>
+          params.api.runtime.state.openKeyedStoreV2(options),
+        ))
+      : undefined;
   const retire = async (
     input: { agentId: string; sessionId: string; sessionKey: string },
     assertCurrent: () => void,
   ) => {
-    const { runtime, handles } = await findOwnedSessions(
-      input,
-      contained ? ["", ":contained"] : [""],
-      assertCurrent,
-    );
+    const variants = contained ? ["", ":contained"] : [""];
+    const { runtime, handles } = await findOwnedSessions(input, variants, assertCurrent);
     for (const handle of handles) {
       await runtime.prepareFreshSession({ handle });
+    }
+    const bindings = getContextEngineBindings();
+    if (bindings) {
+      for (const variant of variants) {
+        await bindings.delete(`${resource(input.agentId, input.sessionId)}${variant}`);
+      }
     }
   };
   type SessionRetirementMutation = Parameters<
@@ -362,6 +382,15 @@ export function createAcpAgentHarness(params: {
       }
     }
   };
+  const sessionVariantsForToolSurface = (input: {
+    nativeToolSurface?: "unrestricted" | "host-isolated";
+    pluginHarnessToolPolicySafeDeniedTools?: readonly string[];
+  }) =>
+    contained &&
+    (input.nativeToolSurface === "host-isolated" ||
+      Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
+      ? [":contained"]
+      : [""];
   const sharedProvider = params.agent === "vibe" ? "mistral" : undefined;
   return {
     id,
@@ -370,6 +399,40 @@ export function createAcpAgentHarness(params: {
     autoSelection: { providerIds: [id] },
     authBootstrap: "harness",
     executionEnvironment: "host-only",
+    contextEngineHostCapabilities: ACP_CONTEXT_ENGINE_HOST_CAPABILITIES,
+    async resolveSessionContextOwner(input) {
+      generation.signal.throwIfAborted();
+      if (!params.isEnabled() || !input.agentId || !input.sessionId || !input.sessionKey) {
+        return undefined;
+      }
+      const signal = input.abortSignal
+        ? AbortSignal.any([generation.signal, input.abortSignal])
+        : generation.signal;
+      const assertCurrent = () => {
+        signal.throwIfAborted();
+        input.assertCurrent?.();
+      };
+      assertCurrent();
+      const {
+        runtime,
+        handles: [handle],
+      } = await findOwnedSessions(
+        {
+          agentId: input.agentId,
+          sessionId: input.sessionId,
+          sessionKey: input.sessionKey,
+          workspaceDir: input.workspaceDir,
+        },
+        sessionVariantsForToolSurface(input),
+        assertCurrent,
+      );
+      if (!handle) {
+        return undefined;
+      }
+      const status = await runtime.getStatus({ handle, signal });
+      assertCurrent();
+      return status.sessionOrigin === "resume" ? "native" : "context-engine";
+    },
     conversationToolPolicyNativeTools: NATIVE_TOOL_REQUIREMENTS[params.agent],
     ...(contained
       ? {
@@ -512,6 +575,7 @@ export function createAcpAgentHarness(params: {
             workspaceDir: input.workspaceDir,
           })
         : undefined;
+      const bindings = getContextEngineBindings();
       return await runAcpHarnessAttempt({
         input,
         runtime,
@@ -532,6 +596,7 @@ export function createAcpAgentHarness(params: {
               },
             }
           : {}),
+        ...(bindings ? { contextEngineBindings: bindings } : {}),
         logger: params.api.logger,
       });
     },
@@ -566,11 +631,7 @@ export function createAcpAgentHarness(params: {
         handles: [handle],
       } = await findOwnedSessions(
         { ...input, agentId: input.agentId, sessionKey: input.sessionKey },
-        contained &&
-          (input.nativeToolSurface === "host-isolated" ||
-            Boolean(input.pluginHarnessToolPolicySafeDeniedTools?.length))
-          ? [":contained"]
-          : [""],
+        sessionVariantsForToolSurface(input),
         assertActive,
       );
       if (!handle) {
@@ -586,6 +647,9 @@ export function createAcpAgentHarness(params: {
         focus: input.customInstructions?.trim(),
         signal: timed,
         assertActive,
+        onCompactDispatched: async () => {
+          await getContextEngineBindings()?.delete(handle.sessionKey);
+        },
       });
     },
     async reset(input) {

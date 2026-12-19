@@ -36,6 +36,7 @@ import { resolveUserPath } from "../../utils.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
 import { isRecoverableNativeHarnessBindingFailure } from "../harness/compaction-recovery.js";
 import { maybeCompactAgentHarnessSession } from "../harness/compaction.js";
+import { prepareAgentHarnessNativeToolPolicies } from "../harness/execution-environment.js";
 import { retainAgentHarnessCompactionSource } from "../harness/host-source-authority.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { acquireAgentRunPreparedModelRuntime } from "../prepared-model-runtime.js";
@@ -544,7 +545,45 @@ async function compactEmbeddedAgentSessionImpl(
         contextEngineSelectionSource: contextEngine.info.id === "legacy" ? "default" : "configured",
         promptTokenBudget: contextTokenBudget,
       });
+      let harnessOwnsSessionContext = false;
+      if (
+        !lockedNativeHarness &&
+        preparedHarnessRuntime !== "openclaw" &&
+        typeof preparedAuth?.selectedPreparedHarness.resolveSessionContextOwner === "function"
+      ) {
+        const nativeToolPolicies = await prepareAgentHarnessNativeToolPolicies(
+          {
+            ...preparedParams,
+            agentId: runtimeTarget.agentId,
+            sandboxAgentId: runtimePolicyAgentId,
+            provider: ceProvider,
+            modelId: ceModelId,
+          },
+          preparedAuth.selectedPreparedHarness,
+        );
+        assertQueuedCompactionPreparationActive(params, host);
+        harnessOwnsSessionContext =
+          (await preparedAuth.selectedPreparedHarness.resolveSessionContextOwner({
+            config: params.config,
+            agentId: runtimeTarget.agentId,
+            sessionId: runtimeTarget.sessionId,
+            sessionKey: runtimeTarget.sessionKey,
+            workspaceDir: resolvedWorkspaceDir,
+            nativeToolSurface: nativeToolPolicies.toolPolicyRestricted
+              ? "host-isolated"
+              : "unrestricted",
+            ...(nativeToolPolicies.safeDeniedToolNames.length > 0
+              ? {
+                  pluginHarnessToolPolicySafeDeniedTools: nativeToolPolicies.safeDeniedToolNames,
+                }
+              : {}),
+            abortSignal: params.abortSignal,
+            assertCurrent: () => assertQueuedCompactionPreparationActive(params, host),
+          })) === "native";
+      }
+      assertQueuedCompactionPreparationActive(params, host);
       const contextEngineOwnsCompaction =
+        !harnessOwnsSessionContext &&
         contextEngine.info.ownsCompaction === true &&
         evaluateContextEngineHostSupport({
           contextEngineInfo: contextEngine.info,
@@ -556,7 +595,8 @@ async function compactEmbeddedAgentSessionImpl(
           },
         }).ok;
       const harnessResult =
-        attemptNativeHarnessCompaction && (!contextEngineOwnsCompaction || lockedNativeHarness)
+        (attemptNativeHarnessCompaction && (!contextEngineOwnsCompaction || lockedNativeHarness)) ||
+        harnessOwnsSessionContext
           ? await runPrimaryNativeCompactionInLanes(
               preparedParams,
               expectedEntry,
