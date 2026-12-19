@@ -12,7 +12,6 @@ import {
   resolveTelegramDirectToolPolicy,
   resolveTelegramScopedGroupConfig,
 } from "./group-config-helpers.js";
-import { collectTelegramSecurityAuditFindings } from "./security-audit.js";
 
 const resolveTelegramDmPolicy = createScopedDmSecurityResolver<ResolvedTelegramAccount>({
   channelKey: "telegram",
@@ -65,5 +64,6 @@ export const telegramSecurityAdapter = {
       resolveTelegramSecurityDmRoute(resolveDefaultTelegramAccountId(ctx.cfg), ctx),
   },
   collectWarnings: collectTelegramOpenGroupFindings,
-  collectAuditFindings: collectTelegramSecurityAuditFindings,
+  collectAuditFindings: async (params) =>
+    (await import("./security-audit.js")).collectTelegramSecurityAuditFindings(params),
 } satisfies NonNullable<ChannelPlugin<ResolvedTelegramAccount>["security"]>;
