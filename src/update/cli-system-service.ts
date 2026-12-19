@@ -162,7 +162,11 @@ export async function updateSystemServicePackage(
     }
     return timeoutMs;
   };
-  const channel = parseUpdateChannel(opts.channel);
+  const { channel } = resolveEffectiveUpdateChannel({
+    configChannel: parseUpdateChannel(opts.channel),
+    currentVersion: VERSION,
+    installKind: "package",
+  });
   if (
     opts.sha ||
     opts.reapplyLocalOverrides ||
@@ -188,11 +192,7 @@ export async function updateSystemServicePackage(
         target: {
           spec: requested,
           source: path.isAbsolute(requested) ? "artifact" : "registry",
-          channel: resolveEffectiveUpdateChannel({
-            configChannel: channel,
-            currentVersion: VERSION,
-            installKind: "package",
-          }).channel,
+          channel,
         },
       },
       unit,
@@ -215,11 +215,7 @@ export async function updateSystemServicePackage(
   await assertGlobalUpdateOwner({ root, installKind: "package", timeoutMs: remaining() });
   const target = await resolveTarget({
     kind: "package",
-    channel: resolveEffectiveUpdateChannel({
-      configChannel: channel,
-      currentVersion: VERSION,
-      installKind: "package",
-    }).channel,
+    channel,
     tag: normalizeTag(opts.tag) ?? undefined,
     timeoutMs: remaining(),
   });
@@ -359,24 +355,14 @@ export async function updateSystemServicePackage(
   let unchanged = alreadyCurrent;
   if (unchanged && opts.restart !== false) {
     try {
-      const active = await execSystemctl(
-        ["--system", "is-active", "--quiet", unit.unitName],
-        process.env,
-        remaining(),
-      );
-      unchanged = active.code === 0;
+      const inspect = (args: string[], inspectEnv = process.env) =>
+        execSystemctl(["--system", ...args], inspectEnv, remaining());
+      const { unitName } = unit;
+      unchanged = (await inspect(["is-active", "--quiet", unitName])).code === 0;
       if (unchanged) {
-        const started = await execSystemctl(
-          [
-            "--system",
-            "show",
-            unit.unitName,
-            "--property=ExecMainStartTimestamp",
-            "--value",
-            "--timestamp=us+utc",
-          ],
+        const started = await inspect(
+          ["show", unitName, "--property=ExecMainStartTimestamp", "--value", "--timestamp=us+utc"],
           { ...process.env, LC_ALL: "C" },
-          remaining(),
         );
         const changedAt = (await fs.lstat(installed.activePackageRoot ?? root)).ctimeMs;
         unchanged =
@@ -386,9 +372,10 @@ export async function updateSystemServicePackage(
       unchanged = false;
     }
   }
+  const after = { version: installed.afterVersion ?? target.version };
   let message = alreadyCurrent
-    ? `Package ${installed.afterVersion ?? target.version} is already current.`
-    : `Package ${installed.afterVersion ?? target.version} installed. State convergence belongs to ${unit.serviceUser}'s service boot.`;
+    ? `Package ${after.version} is already current.`
+    : `Package ${after.version} installed. State convergence belongs to ${unit.serviceUser}'s service boot.`;
   if (!unchanged && opts.restart !== false) {
     if (alreadyCurrent) {
       const started = await restartUntilStarted(unit.unitName, deadline - Date.now());
@@ -405,11 +392,7 @@ export async function updateSystemServicePackage(
   }
   message += ` Check: ${checks}`;
   if (opts.json) {
-    defaultRuntime.writeJson({
-      status: "ok",
-      after: { version: installed.afterVersion ?? target.version },
-      message,
-    });
+    defaultRuntime.writeJson({ status: "ok", after, message });
   } else {
     defaultRuntime.log(message);
   }
