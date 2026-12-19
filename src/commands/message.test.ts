@@ -1,5 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
+import {
+  ErrorCodes,
+  GatewayErrorDetailCodes,
+} from "../../packages/gateway-protocol/src/gateway-error-details.js";
 import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { CliDeps } from "../cli/deps.js";
 import type { MessageActionResult } from "../infra/outbound/message-action-contracts.js";
@@ -250,6 +255,46 @@ describe("messageCommand", () => {
           ? { messageId: "$send" }
           : { ok: false, deliveryStatus: "suppressed" }),
       });
+    },
+  );
+
+  it.each([
+    { json: false, withOwner: false },
+    { json: true, withOwner: true },
+  ])(
+    "reports pending Gateway delivery without inviting a resend (json=$json)",
+    async ({ json, withOwner }) => {
+      const cause = new GatewayClientRequestError({
+        code: ErrorCodes.UNAVAILABLE,
+        message: "The connection is reconnecting; retry the send.",
+        details: { code: GatewayErrorDetailCodes.OUTBOUND_DELIVERY_QUEUED },
+      });
+      const requestOwner = vi.fn().mockRejectedValue(new Error("Gateway send failed", { cause }));
+      if (!withOwner) {
+        runMessageActionMock.mockRejectedValueOnce(cause);
+      }
+      await messageCommand(
+        { action: "send", channel: "whatsapp", target: "+15555550101", message: "hi", json },
+        makeDeps(),
+        runtime,
+        withOwner ? { config: {}, requestOwner } : undefined,
+      );
+      expect(requestOwner).toHaveBeenCalledTimes(withOwner ? 1 : 0);
+      expect(runMessageActionMock).toHaveBeenCalledTimes(withOwner ? 0 : 1);
+      const output = vi
+        .mocked(runtime.log)
+        .mock.calls.map(([line]) => String(line))
+        .join("\n");
+      expect(output).toContain("Delivery is pending");
+      expect(output).toContain("Do not resend");
+      expect(output).not.toMatch(/retry the send|Sent via/);
+      if (json) {
+        expect(jsonOutput()).toMatchObject({
+          handledBy: "core",
+          payload: { status: "delivery_queued", delivered: false },
+        });
+        expect(jsonOutput()).not.toHaveProperty("messageId");
+      }
     },
   );
 
