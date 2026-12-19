@@ -13,6 +13,7 @@ import {
 } from "./native-subagent-assignment.js";
 import {
   awaitsTurnDetails,
+  readEmptyCompletedTurn,
   readHistoryCompletion,
   type HistoryCompletion,
   readNativeTurnEnd,
@@ -1000,7 +1001,10 @@ export class CodexNativeSubagentSubmissionOwner {
     const custody = receipt && this.queuedCustody(state, receipt);
     if (custody) {
       this.transferExecution(custody);
-      if (custody.pendingFailure && !pending.completion) {
+      if (
+        custody.pendingFailure &&
+        (!pending.completion || readEmptyCompletedTurn(pending.completion))
+      ) {
         void this.completePromotedTurn(state, custody, custody.pendingFailure).catch(
           (error: unknown) => logRecoveryFailure(custody.receipt.childThreadId, error),
         );
@@ -1508,9 +1512,9 @@ export class CodexNativeSubagentSubmissionOwner {
       }
       if (!pending.completion) {
         pending.state = nativeState;
-        if (observation?.fallbackCompletion) {
-          custody.pendingFailure = { turn, fallbackCompletion: observation.fallbackCompletion };
-        }
+      }
+      if (observation?.fallbackCompletion) {
+        custody.pendingFailure = { turn, fallbackCompletion: observation.fallbackCompletion };
       }
       pending.admittedSubmission = receipt;
       pending.completionCustody ??= completionCustody?.retain();

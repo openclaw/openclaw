@@ -608,14 +608,22 @@ export function awaitsTurnDetails(child: ChildState | undefined): boolean {
   );
 }
 
+export function readEmptyCompletedTurn(notification: CodexServerNotification) {
+  const params = notification.params;
+  const turn = isJsonObject(params) && isJsonObject(params.turn) ? params.turn : undefined;
+  return turn && readNativeTurnEnd(turn) === "completed" && !readLastAgentMessage(turn)
+    ? turn
+    : undefined;
+}
+
 export function retainTurnCompletion(
   target: { completion?: CodexServerNotification; completionSource?: "history" },
   notification: CodexServerNotification,
   source?: "history",
 ): boolean {
-  const previous = target.completion?.params;
-  if (isJsonObject(previous) && isJsonObject(previous.turn)) {
-    if (readNativeTurnEnd(previous.turn) !== "completed" || readLastAgentMessage(previous.turn)) {
+  if (target.completion) {
+    const previous = readEmptyCompletedTurn(target.completion);
+    if (!previous) {
       return false;
     }
     const params = notification.params;
@@ -623,7 +631,7 @@ export function retainTurnCompletion(
     const end = readNativeTurnEnd(turn);
     if (
       !turn ||
-      turn.id !== previous.turn.id ||
+      turn.id !== previous.id ||
       (end !== "failed" && (end !== "completed" || !readLastAgentMessage(turn)))
     ) {
       return false;

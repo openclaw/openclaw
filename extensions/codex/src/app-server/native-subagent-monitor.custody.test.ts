@@ -2193,6 +2193,9 @@ it.each([
   "paged slow",
   "paged slow failure",
   "paged queued failure",
+  "paged queued failure then empty",
+  "paged queued failure after empty",
+  "paged queued failure then detail",
   "paged queued failure without start",
 ] as const)("applies only a current terminal result across promotion (%s)", async (during) => {
   const {
@@ -2271,10 +2274,24 @@ it.each([
       await vi.advanceTimersByTimeAsync(2000);
       expect(requested).toHaveBeenCalledOnce();
       client.setThreadRead("child-thread", new Error("Worker unloaded"));
+      if (during === "paged queued failure after empty") {
+        await client.finishTurn("turn-c");
+      }
       if (slow || queuedFailure) {
         headers.resolve();
         await vi.advanceTimersByTimeAsync(0);
         expect(items).toHaveBeenCalledExactlyOnceWith("turn-c");
+      }
+      if (during === "paged queued failure then empty") {
+        await client.finishTurn("turn-c");
+      } else if (during === "paged queued failure then detail") {
+        await client.notify(
+          childTurnCompletedNotification({
+            turnId: "turn-c",
+            status: "failed",
+            error: "result C",
+          }),
+        );
       }
       await completeTurn(client, "turn-b", "result B");
       if (!slow && !queuedFailure) {
@@ -2335,7 +2352,7 @@ it.each([
     expect(readWorkerStatus()).not.toBe("completed");
     await completeTurn(client, "turn-c", "result C");
   }
-  const incompleteFailure = failed && !slow;
+  const incompleteFailure = failed && !slow && during !== "paged queued failure then detail";
   if (incompleteFailure) {
     await vi.advanceTimersByTimeAsync(2_000);
     expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalledWith(
