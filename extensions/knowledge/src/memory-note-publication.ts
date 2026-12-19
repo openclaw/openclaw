@@ -17,6 +17,7 @@ import {
 import { assertImportCurrent, type MemoryImportContext } from "./memory-import.js";
 import { publicationRequestId } from "./publication-request-id.js";
 import { RememberInput, REMEMBER_ATTRIBUTION_MAX_CHARS } from "./remember-contract.js";
+import { digest } from "./scan-primitives.js";
 import { canonical } from "./storage-types.js";
 import type { StoreRuntime } from "./store-runtime.js";
 
@@ -30,6 +31,67 @@ export type NotePublication = {
   offset?: number;
   input?: RememberInput;
 };
+
+export type NoteImportOriginal = {
+  requestId: string;
+  claims: {
+    span: [number, number];
+    kind: ResolvedImportLearning["items"][number]["kind"];
+    assertion: string;
+    identity: string;
+  }[];
+  rejected: { span: [number, number]; proposal: string }[];
+};
+
+export function noteImportAssertion(item: MemoryImportLearning["items"][number]) {
+  return digest(
+    canonical([
+      item.kind,
+      item.text,
+      item.occurred_at,
+      item.due_at,
+      item.valid_from,
+      item.expires_at,
+    ]),
+  );
+}
+
+export function projectNotePublication(staged: NotePublication): NoteImportOriginal {
+  const input = staged.input;
+  const offset = staged.offset;
+  if (!input?.requestId || offset === undefined) {
+    throw new Error("The original publication needs its request and source position.");
+  }
+  return {
+    requestId: input.requestId,
+    claims: input.items.map<NoteImportOriginal["claims"][number]>((item) => {
+      const at = input.excerpt.indexOf(item.text);
+      const start = offset + (at < 0 ? 0 : Buffer.byteLength(input.excerpt.slice(0, at)));
+      return {
+        span: [start, start + Buffer.byteLength(at < 0 ? input.excerpt : item.text)],
+        kind: item.kind,
+        assertion: noteImportAssertion(item),
+        identity: digest(canonical(item)),
+      };
+    }),
+    rejected: staged.learning.items.flatMap<NoteImportOriginal["rejected"][number]>(
+      (item, index) => {
+        if (staged.accepted.includes(index)) return [];
+        const passage = staged.passages?.[index];
+        const start = passage?.offset ?? offset;
+        const excerpt = passage
+          ? staged.learning.excerpt.slice(passage.start, passage.end)
+          : staged.learning.excerpt;
+        return [
+          {
+            span: [start, start + Buffer.byteLength(excerpt)],
+            proposal: digest(canonical(item)),
+          },
+        ];
+      },
+    ),
+  };
+}
 
 export async function prepareNotePublication(params: {
   runtime: StoreRuntime;
@@ -174,7 +236,7 @@ export async function recoverNotePublications(
   dates: PendingImportDates,
 ) {
   const { api, runtime, access, tool } = context;
-  const originals: NotePublication[] = [];
+  const originals: NoteImportOriginal[] = [];
   const unresolved = new Set(dates.settledClaims);
   const counts = { saved: 0, alreadyKnown: 0 };
   let before: number | undefined;
@@ -188,7 +250,8 @@ export async function recoverNotePublications(
     for (const publication of page.publications) {
       let input = publication.input;
       let staged: NotePublication | undefined;
-      if (!input && publication.activity) {
+      const pendingProposal = dates.pendingDates.some((row) => !row.settled);
+      if ((!input || pendingProposal) && publication.activity) {
         const activity = publication.activity;
         let cursor: string | undefined;
         for (let page = 0; page < 4; page++) {
@@ -219,6 +282,7 @@ export async function recoverNotePublications(
                 )
               : [],
           );
+          if (calls.length > 1) break;
           if (calls.length === 1) {
             const call = calls[0];
             const args: unknown = isRecord(call) ? call.arguments : undefined;
@@ -277,9 +341,26 @@ export async function recoverNotePublications(
           "The original import passage cannot be located; its publication was recovered but file coverage remains pending.",
         );
       staged.offset = source.offset;
-      originals.push(staged);
+      const excerptKey = digest(staged.learning.excerpt);
+      if (dates.excerpts?.[excerptKey] === staged.learning.excerpt) {
+        for (const row of dates.pendingDates) {
+          if (!row.settled && row.excerptKey === excerptKey) {
+            row.span = [source.offset, source.offset + Buffer.byteLength(staged.learning.excerpt)];
+            delete row.excerptKey;
+          }
+        }
+        delete dates.excerpts[excerptKey];
+        if (!Object.keys(dates.excerpts).length) delete dates.excerpts;
+      }
+      originals.push(projectNotePublication(staged));
     }
     before = page.nextBefore;
   } while (before !== undefined);
-  return { originals, unresolved: unresolved.size > 0, ...counts };
+  return {
+    originals,
+    unresolved:
+      unresolved.size > 0 ||
+      dates.pendingDates.some((row) => !row.settled && (row.number === undefined || !row.proposal)),
+    ...counts,
+  };
 }

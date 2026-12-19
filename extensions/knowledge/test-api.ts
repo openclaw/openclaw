@@ -3,3 +3,4 @@ export { scribeSetup, setupIdempotencyKey, setupPrompt } from "./src/scribes-cat
 export { useTestTempDirs } from "./src/test-support.js";
 export { createToolResultsFixture } from "./src/tool-results.test-support.js";
 export { publicationRequestId } from "./src/publication-request-id.js";
+export type { PendingImportDates } from "./src/memory-import-sources.js";

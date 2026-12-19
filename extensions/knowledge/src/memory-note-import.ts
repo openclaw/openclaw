@@ -3,6 +3,7 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { MemoryImportLearning } from "./memory-import-progress-contract.js";
 import {
   assertMemoryImportPathsSelected,
+  correctImportDates,
   listMemoryImportPaths,
   pendingImportDates,
   resolveMemoryImportFile,
@@ -20,21 +21,25 @@ import {
   type MemoryImportSource,
 } from "./memory-import.js";
 import {
+  noteImportAssertion,
   prepareNotePublication,
+  projectNotePublication,
   recoverNotePublications,
   settleNotePublication,
+  type NoteImportOriginal,
   type NotePublication,
   type NotePassage,
 } from "./memory-note-publication.js";
 import type { ClaimInput } from "./mutation-contract.js";
 import { publicationRequestId } from "./publication-request-id.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
+import { digest } from "./scan-primitives.js";
 import { canonical, scopeKey } from "./storage-types.js";
 
 export type NoteImportCoverage = {
   offset: number;
   prefixHash?: string;
-  originals?: NotePublication[];
+  originals?: NoteImportOriginal[];
   inFlight?: {
     end: number;
     prefixHash?: string;
@@ -104,7 +109,14 @@ export async function prepareMemoryNotes(context: MemoryImportContext) {
       const dates: PendingImportDates =
         typeof state === "object"
           ? state
-          : { pendingDates: [], settledClaims: [], sourceHash: source?.sha256 };
+          : {
+              pendingDates: [],
+              settledClaims: [],
+              sourceHash: typeof completed === "string" ? completed : source?.sha256,
+            };
+      if (typeof completed === "string" && completed !== source?.sha256 && !state) {
+        await call(() => store.register(key(sourcePath + ":pending-dates"), dates));
+      }
       const result = await call(() =>
         recoverNotePublications(context, sourcePath, key(sourcePath), dates),
       );
@@ -304,6 +316,13 @@ export async function* memoryNoteSources(
               );
               counts.saved += result.saved;
               counts.alreadyKnown += result.alreadyKnown;
+              if (
+                dates.coverage?.originals &&
+                flight.prepared.note.input &&
+                flight.prepared.note.learning.items.some((item) => item.pending !== undefined)
+              ) {
+                dates.coverage.originals.push(projectNotePublication(flight.prepared.note));
+              }
             } else {
               const saved = await runtime.client.call("createClaim", access, {
                 value: flight.prepared.dream,
@@ -367,32 +386,60 @@ export async function* memoryNoteSources(
           lessons = lessons.filter((lesson) => {
             const start = offset + Buffer.byteLength(text.slice(0, text.indexOf(lesson.excerpt)));
             const end = start + Buffer.byteLength(lesson.excerpt);
+            const row =
+              pending === undefined
+                ? undefined
+                : dates.pendingDates.find((row) => row.number === pending);
+            const { excerpt: _excerpt, ...item } = lesson;
+            const corrected =
+              pending === undefined
+                ? undefined
+                : correctImportDates(
+                    dates,
+                    { excerpt: lesson.excerpt, items: [{ ...item, pending }] },
+                    row &&
+                      !row.settled &&
+                      row.span &&
+                      ((row.span[0] <= start && end <= row.span[1]) ||
+                        (start <= row.span[0] && row.span[1] <= end))
+                      ? [pending]
+                      : [],
+                  );
+            if (corrected && !corrected.items.length) {
+              counts.alreadyKnown += corrected.alreadyKnown.length;
+              return false;
+            }
+            const assertionItem = corrected?.items[0] ?? lesson;
+            const proposal = row && !row.settled ? row.proposal : undefined;
+            const proposalHash = proposal && digest(canonical(proposal));
+            const rejectedBy = proposalHash
+              ? retained.filter(
+                  (original) =>
+                    original.rejected.filter(
+                      (item) =>
+                        item.proposal === proposalHash &&
+                        item.span[0] <= start &&
+                        end <= item.span[1],
+                    ).length === 1,
+                )
+              : [];
             const candidates = retained.flatMap((original) =>
-              (original.input?.items ?? []).filter((item) => {
-                const excerpt = original.input!.excerpt;
-                const at = excerpt.indexOf(item.text);
-                const protectedStart =
-                  original.offset! + (at < 0 ? 0 : Buffer.byteLength(excerpt.slice(0, at)));
-                const protectedEnd =
-                  protectedStart + Buffer.byteLength(at < 0 ? excerpt : item.text);
-                return start < protectedEnd && end > protectedStart;
-              }),
+              original.claims.filter(
+                (item) =>
+                  start < item.span[1] &&
+                  end > item.span[0] &&
+                  !(
+                    rejectedBy.length === 1 &&
+                    rejectedBy[0] === original &&
+                    item.kind !== assertionItem.kind
+                  ),
+              ),
             );
-            const assertion = (
-              item: MemoryImportLesson | NonNullable<NotePublication["input"]>["items"][number],
-            ) =>
-              canonical([
-                item.kind,
-                item.text,
-                item.occurred_at,
-                item.due_at,
-                item.valid_from,
-                item.expires_at,
-              ]);
+            const assertion = noteImportAssertion(assertionItem);
             const matches = new Set(
               candidates
-                .filter((item) => assertion(item) === assertion(lesson))
-                .map((item) => canonical(item)),
+                .filter((item) => item.assertion === assertion)
+                .map((item) => item.identity),
             );
             if (candidates.length && matches.size !== 1) {
               throw new Error(
