@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, expect, it, vi } from "vitest";
+import { communicationEntryBinding } from "../../sessions/communication-admission.js";
 import { sessionChanges, type SessionRowChange } from "../../sessions/session-row-changes.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { upsertSessionEntryCore } from "./session-accessor.sqlite-entry.js";
@@ -128,16 +129,25 @@ it("publishes memory replacements after projection without exposing private fact
     await expect(write(false)).resolves.toMatchObject({ kind: "committed" });
     const scope = f.scope;
     expect(events.map(([phase]) => phase)).toEqual(["projection", "observer"]);
-    expect(events[0]![1]).toEqual({
+    expect(events[0]![1]).toStrictEqual({
       ...scope,
       facts: {
         kind: "replacement",
-        communicationBinding: JSON.stringify([entry.sessionId, ...Array(14).fill(null)]),
-        membership: [scope.sessionKey, null, [], {}, entry.sessionId],
+        communicationBinding: communicationEntryBinding({
+          sessionId: entry.sessionId,
+          updatedAt: 2,
+        }),
+        membership: [
+          scope.sessionKey,
+          null,
+          [],
+          { participants: undefined, participantCount: undefined },
+          entry.sessionId,
+        ],
         lifecycleChanged: false,
       },
     });
-    expect(events[1]![1]).toEqual(scope);
+    expect(events[1]![1]).toStrictEqual(scope);
   } finally {
     stopObserver();
     stopProjection();
