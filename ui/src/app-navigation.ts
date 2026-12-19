@@ -104,6 +104,8 @@ export type SettingsSearchBlock = {
   hash: string;
 };
 
+export const DEFAULT_SETTINGS_ROUTE = "profile";
+
 const SETTINGS_NAVIGATION_GROUPS = [
   { labelKey: null, routes: ["custodian"] },
   { labelKey: "nav.settingsGroupPreferences", routes: ["profile", "appearance", "notifications"] },
