@@ -1298,6 +1298,7 @@ function createBoundedExtensionPlans(
   cwd: string,
   env?: NodeJS.ProcessEnv,
   ownedTargets?: ReadonlySet<string>,
+  nativeCommand?: string,
 ) {
   const { config, forwardedArgs, watchMode } = plan;
   const roots = EXTENSION_TEST_PROCESS_ROOTS.get(config);
@@ -1347,7 +1348,7 @@ function createBoundedExtensionPlans(
     config === EXTENSION_DATABASE_WORKERS_VITEST_CONFIG && plan.includePatterns
       ? expandVitestIncludePatterns(plan.includePatterns, cwd)
       : roots,
-    withoutVitestRunSubcommand(forwardedArgs),
+    withoutVitestRunSubcommand(forwardedArgs, nativeCommand),
     cwd,
   );
   if (chunks.length === 0) {
@@ -4606,6 +4607,8 @@ export function buildVitestRunPlans(
           },
           cwd,
           options.env,
+          undefined,
+          nativeCommand,
         ),
       );
   }
@@ -4803,7 +4806,9 @@ export function buildVitestRunPlans(
           includePatterns: null,
           watchMode,
         };
-        plans.push(...createBoundedExtensionPlans(plan, cwd, options.env));
+        plans.push(
+          ...createBoundedExtensionPlans(plan, cwd, options.env, undefined, nativeCommand),
+        );
       }
       continue;
     }
@@ -4883,6 +4888,7 @@ export function buildVitestRunPlans(
             cwd,
             options.env,
             ownedTargets,
+            nativeCommand,
           )
         : null;
     if (boundedExtensionPlans) {
@@ -4985,7 +4991,7 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
             chunks = createExtensionTestProcessTargetChunks(
               config,
               roots,
-              withoutVitestRunSubcommand(forwardedArgs),
+              withoutVitestRunSubcommand(forwardedArgs, nativeCommand),
               cwd,
             );
           }
@@ -4994,7 +5000,10 @@ export function buildFullSuiteVitestRunPlans(args: string[], cwd = process.cwd()
           if (
             config === EXTENSION_DATABASE_WORKERS_VITEST_CONFIG &&
             !isCiLikeEnv(process.env) &&
-            shouldSplitExtensionTestProcesses(config, withoutVitestRunSubcommand(forwardedArgs))
+            shouldSplitExtensionTestProcesses(
+              config,
+              withoutVitestRunSubcommand(forwardedArgs, nativeCommand),
+            )
           ) {
             chunks = chunks.flatMap((targets) => splitExtensionTestJobTargets(config, targets));
           }

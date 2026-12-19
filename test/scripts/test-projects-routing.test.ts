@@ -374,6 +374,7 @@ describe("test-projects args", () => {
     const includes = (plans: typeof implicit) => plans.map((plan) => plan.includePatterns);
     expect(implicit.length).toBeGreaterThan(1);
     expect(includes(explicit)).toEqual(includes(implicit));
+    expect(planRuns(["extensions/telegram", "run"])).toHaveLength(1);
   });
 
   it("binds bare changed before removing wrapper watch flags", () => {
