@@ -81,7 +81,10 @@ import {
   publishUnchangedSessionTranscriptAuthority,
   readStagedSessionTranscriptAuthority,
 } from "./session-transcript-authority.js";
-import { deleteSessionTranscriptFtsRowsInTransaction } from "./session-transcript-fts.js";
+import {
+  deleteSessionTranscriptFtsRowsInTransaction,
+  selectSessionTranscriptFtsDeletePage,
+} from "./session-transcript-fts.js";
 import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index.js";
 import { TRANSCRIPT_PAYLOAD_SLICE_BYTES } from "./session-transcript-read-bytes.js";
 import {
@@ -259,23 +262,19 @@ export function sweepSessionColdInTransaction(
           preparedNavigation,
         );
       }
-      // FTS5 tokenizes the old text during deletion. Navigation timings alone
-      // cannot size the first search page. Estimate its cost from the archive
-      // metadata we already read, allowing at least one oversized event.
-      const maxRows =
-        archive.raw_bytes > TRANSCRIPT_PAYLOAD_SLICE_BYTES && !isPostgresSqlConnection(database.db)
-          ? Math.min(
+      const page =
+        input.maxRows > 1 &&
+        archive.raw_bytes > TRANSCRIPT_PAYLOAD_SLICE_BYTES &&
+        !isPostgresSqlConnection(database.db)
+          ? selectSessionTranscriptFtsDeletePage(
+              database.db,
+              input.sessionId,
               input.maxRows,
-              Math.max(
-                1,
-                Math.floor((TRANSCRIPT_PAYLOAD_SLICE_BYTES * archive.event_count) / archive.raw_bytes),
-              ),
+              TRANSCRIPT_PAYLOAD_SLICE_BYTES,
             )
-          : input.maxRows;
-      const rows = deleteSessionTranscriptFtsRowsInTransaction(database.db, input.sessionId, {
-        maxRows,
-      });
-      if (rows >= maxRows) {
+          : { maxRows: input.maxRows };
+      const rows = deleteSessionTranscriptFtsRowsInTransaction(database.db, input.sessionId, page);
+      if (rows >= page.maxRows) {
         return { rows };
       }
       const db = getNodeSqliteKysely<DB>(database.db);

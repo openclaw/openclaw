@@ -502,7 +502,15 @@ describe("cold transcript storage workers", () => {
         content: [{ type: "text", text: `message ${index} ${"x".repeat(900 * 1024)}` }],
       },
     }));
-    await replaceTranscriptEvents(fixture.scope, messages);
+    // Unindexed events must not dilute the byte cost of the five search rows.
+    const changes = Array.from({ length: 100 }, (_, index) => ({
+      type: "model_change",
+      id: `model-${index}`,
+      parentId: index ? `model-${index - 1}` : "large-4",
+      provider: "test",
+      modelId: "test",
+    }));
+    await replaceTranscriptEvents(fixture.scope, [...messages, ...changes]);
     await waitForSessionTranscriptIndexReconcile(fixture.options);
     setTranscriptActivity(fixture.options, historicalId);
     const search = fixture.snapshot().search;
