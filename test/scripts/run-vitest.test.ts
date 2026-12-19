@@ -36,7 +36,10 @@ import {
   spawnWatchedVitestProcess,
   shouldSuppressVitestStderrLine,
 } from "../../scripts/run-vitest.mts";
-import { parseTestProjectsArgs } from "../../scripts/test-projects.test-support.mts";
+import {
+  createVitestRunSpecs,
+  parseTestProjectsArgs,
+} from "../../scripts/test-projects.test-support.mts";
 import { forceKillVitestProcessGroup } from "../../scripts/vitest-process-group.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
@@ -598,6 +601,16 @@ registerHooks({resolve(specifier, context, nextResolve) {
     expect(resolveExplicitVitestMode([file, "--", "--watch"])).toBeNull();
   });
 
+  it("preserves positional config selection with trailing watch", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const args = [config, "--watch"];
+    expect(resolveTestProjectsDelegationArgs(args)).toEqual(args);
+    const [spec] = createVitestRunSpecs(args);
+    expect(spec?.config).toBe(config);
+    const options = nativeCLI(spec!.pnpmArgs.slice(spec!.pnpmArgs.indexOf("--config"))).options;
+    expect(options).toMatchObject({ config, watch: true });
+  });
+
   it("round-trips repeated native options through delegation", () => {
     const flags = ["--passWithNoTests", "--passWithNoTests"];
     const parse = (args: string[]) => {
@@ -875,6 +888,30 @@ registerHooks({resolve(specifier, context, nextResolve) {
     expect(
       resolveVitestNativeWorkerEnv({}, ["fixture", "--", "--", "--maxWorkers=1"], "extensions"),
     ).toEqual({});
+  });
+
+  it.each([
+    [
+      "test/vitest/vitest.unit-fast-isolated.config.ts",
+      "--",
+      "--maxWorkers=1",
+      "--",
+      "--maxWorkers=4",
+    ],
+    [
+      "--",
+      "test/vitest/vitest.unit-fast-isolated.config.ts",
+      "--",
+      "--maxWorkers=1",
+      "--",
+      "--maxWorkers=4",
+    ],
+    ["list", "--maxWorkers=1", "--", "--maxWorkers=4"],
+  ])("ignores project worker flags after the native separator: %j", (...args) => {
+    expect(resolveVitestNativeWorkerEnv({}, args, "projects")).toEqual({
+      RAYON_NUM_THREADS: "1",
+      TOKIO_WORKER_THREADS: "1",
+    });
   });
 
   it("only treats the direct wrapper separator as options for delegated tests", async () => {

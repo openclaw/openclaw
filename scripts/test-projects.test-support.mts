@@ -138,6 +138,7 @@ import {
   appendVitestFileFilters,
   collectVitestFileFilters,
   getVitestSubcommandIndex,
+  getTestProjectsNativeSeparatorIndex,
   replaceVitestFileFilters,
   resolveBooleanModeFlag,
   vitestOptionConsumesNextArg,
@@ -4429,7 +4430,7 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
   let passthrough = false;
   let commandIndex = getVitestSubcommandIndex(args);
   let nativeCommand = commandIndex < 0 ? undefined : args[commandIndex];
-  let wrapperSeparatorSeen = false;
+  const nativeSeparator = getTestProjectsNativeSeparatorIndex(args);
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
@@ -4444,13 +4445,12 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
       }
     }
     if (arg === "--") {
-      if (nativeCommand === "list" || wrapperSeparatorSeen) {
+      if (index === nativeSeparator) {
         nativeTail = args.slice(index);
         forwardedArgs.push(...nativeTail);
         nonTargetArgs.push(...nativeTail);
         break;
       }
-      wrapperSeparatorSeen = true;
       const forwardedCommandIndex = getVitestSubcommandIndex(args.slice(index + 1));
       if (
         !nativeCommand &&
@@ -4468,24 +4468,7 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
       watchMode = watch.value;
     }
     const next = args[index + 1];
-    if (
-      !passthrough &&
-      nativeCommand !== "run" &&
-      arg === "--watch" &&
-      next !== "true" &&
-      next !== "false"
-    ) {
-      continue;
-    }
-    if (
-      arg === "--changed" &&
-      !passthrough &&
-      ((!wrapperSeparatorSeen && nativeCommand !== "list" && next === "--") ||
-        (nativeCommand !== "run" &&
-          next === "--watch" &&
-          args[index + 2] !== "true" &&
-          args[index + 2] !== "false"))
-    ) {
+    if (arg === "--changed" && !passthrough && next === "--" && index + 1 !== nativeSeparator) {
       forwardedArgs.push("--changed=HEAD");
       nonTargetArgs.push("--changed=HEAD");
       listGroups.push({ args: ["--changed=HEAD"], operand: false, target: false });

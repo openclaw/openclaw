@@ -1,7 +1,11 @@
 import path from "node:path";
 import { embeddedAgentVitestProjectOwners } from "../../test/vitest/vitest.agents-paths.mjs";
 import { parsePermissiveBooleanToken } from "./arg-utils.mts";
-import { resolveExplicitVitestMode, vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
+import {
+  getTestProjectsNativeSeparatorIndex,
+  resolveExplicitVitestMode,
+  vitestOptionConsumesNextArg,
+} from "./vitest-cli-mode.mts";
 import { resolveLocalVitestEnv } from "./vitest-local-scheduling.mts";
 
 const VITEST_NO_OUTPUT_TIMEOUT_ENV_KEY = "OPENCLAW_VITEST_NO_OUTPUT_TIMEOUT_MS";
@@ -19,11 +23,17 @@ export type VitestEntry = "projects" | "extensions" | "vitest" | "profile";
 
 function cliWorkerBudget(args: string[], mode: VitestEntry): number | null {
   let extensionSeparator = false;
+  const nativeSeparator = mode === "projects" ? getTestProjectsNativeSeparatorIndex(args) : -1;
   let value: string | undefined;
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (arg === "--") {
-      if (mode === "vitest" || mode === "profile" || extensionSeparator) {
+      if (
+        index === nativeSeparator ||
+        mode === "vitest" ||
+        mode === "profile" ||
+        extensionSeparator
+      ) {
         break;
       }
       if (mode === "extensions" && index > 0) {

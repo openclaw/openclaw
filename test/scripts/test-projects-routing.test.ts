@@ -236,6 +236,7 @@ describe("test-projects args", () => {
         ...(watch ? [] : ["run"]),
         "--config",
         "test/vitest/vitest.unit.config.ts",
+        ...(watch ? ["--watch"] : []),
         "src/foo.test.ts",
       ]);
     },
@@ -450,7 +451,7 @@ describe("test-projects args", () => {
     expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
   });
 
-  it("binds changed before removing watch in a native list", () => {
+  it("keeps bare changed before watch in a native list", () => {
     const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
     changedArgs(
       ["list", "--changed", "--watch", "update-command-lease"],
@@ -476,7 +477,7 @@ describe("test-projects args", () => {
     expect(literalFilter.every((plan) => plan.forwardedArgs.includes("run"))).toBe(true);
   });
 
-  it("binds bare changed before removing wrapper watch flags", () => {
+  it("keeps bare changed before wrapper watch flags", () => {
     const listChangedPaths = vi.fn(() => ["src/utils.test.ts"]);
     changedArgs(["--changed", "--watch", "update-command-lease"], process.cwd(), listChangedPaths);
     expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());

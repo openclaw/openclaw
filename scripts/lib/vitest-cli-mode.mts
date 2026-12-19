@@ -251,6 +251,16 @@ export function getVitestSubcommand(argv: string[]): string | undefined {
   return index < 0 ? undefined : argv[index];
 }
 
+export function getTestProjectsNativeSeparatorIndex(args: string[]): number {
+  const start = args[0] === "--" ? 1 : 0;
+  const first = args.indexOf("--", start);
+  if (first < 0) {
+    return -1;
+  }
+  // Native list owns its first separator; other invocations consume a wrapper separator first.
+  return getVitestSubcommand(args.slice(start)) === "list" ? first : args.indexOf("--", first + 1);
+}
+
 export function withoutVitestRunSubcommand(args: string[], command?: string): string[] {
   if (command !== "run") {
     return args;

@@ -482,16 +482,20 @@ export function resolveTestProjectsDelegationArgs(
   cwd = process.cwd(),
   explicitTestsOnly = false,
 ): string[] | null {
+  const targets = collectExplicitProjectRouterTargetArgs(argv, cwd);
+  const hasConfigTarget = targets.some((arg) =>
+    /(?:^|[/\\])vitest(?:\.[^/\\]+)?\.config\.ts$/u.test(arg),
+  );
   if (
     hasExplicitVitestConfigArg(argv) ||
     hasAlternateVitestRootArg(argv) ||
     hasExplicitVitestProjectArg(argv) ||
-    resolveExplicitVitestMode(argv) === "watch" ||
+    (resolveExplicitVitestMode(argv) === "watch" && !hasConfigTarget) ||
     hasNonRunVitestSubcommand(argv) ||
     hasExplicitDisabledRunFlag(argv) ||
     (explicitTestsOnly &&
       collectVitestFileFilters(argv).some((arg) => !isExplicitTestFileArg(arg))) ||
-    collectExplicitProjectRouterTargetArgs(argv, cwd).length === 0
+    targets.length === 0
   ) {
     return null;
   }
