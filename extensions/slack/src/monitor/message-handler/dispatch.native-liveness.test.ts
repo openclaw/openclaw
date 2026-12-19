@@ -92,6 +92,32 @@ function summaryRowTitles(messages: NativeStreamCall[][]): string[] {
     .map((chunk) => String(chunk.title));
 }
 
+it("releases the progress timer when a queued turn settles during stream startup", async () => {
+  vi.useFakeTimers();
+  await dispatchNativeProgressScenario({ progress: QUIET_PROGRESS, events: [] });
+  const reply = harness.capturedReplyOptions;
+  await reply?.onQueuedFollowupAdmitted?.();
+
+  const opening = Promise.withResolvers<TestSession>();
+  startSlackStreamMock.mockReturnValueOnce(opening.promise);
+  const update = reply?.onItemEvent?.({ progressText: "Checking the follow-up" });
+  await settle.run();
+  expect(startSlackStreamMock).toHaveBeenCalledOnce();
+
+  const closing = reply?.onQueuedFollowupSettled?.("completed", false);
+  opening.resolve({
+    channel: "C123",
+    threadTs: THREAD_TS,
+    stopped: false,
+    delivered: true,
+    pendingText: "",
+  });
+  await Promise.all([update, closing]);
+
+  expect(stopSlackStreamMock).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it("keeps a quiet card alive through an 11-minute silent tool and ends it Completed", async () => {
   vi.useFakeTimers();
   const sessions = trackStreamSessions();

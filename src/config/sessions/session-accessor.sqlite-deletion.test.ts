@@ -665,6 +665,7 @@ describe("session deletion and native owner state", () => {
       replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, events);
       const entryBefore = read();
       const afterCommit = vi.fn();
+      const afterRollback = vi.fn();
       const failure =
         phase === "owner preparation"
           ? "native session is supervised"
@@ -689,11 +690,13 @@ describe("session deletion and native owner state", () => {
           }
         },
         afterCommit,
+        afterRollback,
       });
 
       await expect(owner.run(() => remove())).rejects.toThrow(failure);
 
       expect(afterCommit).not.toHaveBeenCalled();
+      expect(afterRollback).not.toHaveBeenCalled();
       expect(read()).toEqual(entryBefore);
       expect(await loadTranscriptEvents({ sessionKey, sessionId, storePath })).toEqual(events);
       expect(bindings.get(sessionKey)).toBe(`thread:${sessionKey}`);

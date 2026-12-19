@@ -1,9 +1,7 @@
 import { HTTPFetchError, type messagingApi } from "@line/bot-sdk";
 import { createChannelPartialDeliveryError } from "openclaw/plugin-sdk/channel-inbound";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { deliverLineAutoReply } from "./auto-reply-delivery.js";
 import {
-  baseDeliveryParams,
   createDeps,
   createFlexMessage,
   createQuickReply,
@@ -11,6 +9,7 @@ import {
   type LineAutoReplyDeps,
 } from "./auto-reply-delivery.test-helpers.js";
 import { lineResult } from "./channel.sendPayload.test-support.js";
+import { deliver } from "./delivery.test-support.js";
 import {
   createPendingLineResponse,
   LINE_QUOTA_ACCOUNT,
@@ -48,6 +47,14 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       return lineResult("push", "u1");
     });
 
+  function deliverAfterQuotaRejection() {
+    return deliver(
+      { text: "an answer nobody will see" },
+      {},
+      { ...LINE_QUOTA_ACCOUNT, replyTokenUsed: true },
+    );
+  }
+
   it("keeps a stalled allowance from holding back the webhook reply failure", async () => {
     vi.useFakeTimers();
     const pending = createPendingLineResponse({ type: "none" });
@@ -61,13 +68,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
         }) as LineAutoReplyDeps["pushMessagesLine"],
       });
 
-      delivered = deliverLineAutoReply({
-        ...baseDeliveryParams,
-        ...LINE_QUOTA_ACCOUNT,
-        replyTokenUsed: true,
-        payload: { text: "an answer nobody will see" },
-        lineData: {},
-      });
+      delivered = deliverAfterQuotaRejection();
       const settled = expect(delivered).rejects.toThrow("429 - provider rejected the request");
       await vi.advanceTimersByTimeAsync(2_500);
       await settled;
@@ -80,13 +81,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     }
   });
 
-  it.each([
-    {
-      label: "names the spent allowance once the reply token is gone",
-      used: 200,
-      expected: "LINE refused the push: 200/200 monthly messages used.",
-    },
-  ])("$label", async ({ used, expected }) => {
+  it("names the spent allowance once the reply token is gone", async () => {
     const rejection = createHttpError(429);
     const pushMessagesLine = vi.fn().mockRejectedValue(rejection);
     createDeps({
@@ -94,18 +89,12 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     });
     const fetchMock = stubLineApiFetch(
       Response.json({ type: "limited", value: 200 }),
-      Response.json({ totalUsage: used }),
+      Response.json({ totalUsage: 200 }),
     );
 
-    await expect(
-      deliverLineAutoReply({
-        ...baseDeliveryParams,
-        ...LINE_QUOTA_ACCOUNT,
-        replyTokenUsed: true,
-        payload: { text: "an answer nobody will see" },
-        lineData: {},
-      }),
-    ).rejects.toThrow(expected);
+    await expect(deliverAfterQuotaRejection()).rejects.toThrow(
+      "LINE refused the push: 200/200 monthly messages used.",
+    );
     expect(pushMessagesLine).toHaveBeenCalledOnce();
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
@@ -129,26 +118,17 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     });
 
     await expect(
-      deliverLineAutoReply({
-        ...baseDeliveryParams,
-        payload: { text: "do not duplicate this reply" },
-        lineData: {},
-        onReplyError,
-      }),
+      deliver({ text: "do not duplicate this reply" }, {}, { onReplyError }),
     ).rejects.toBe(error);
     expect(replyMessageLine).toHaveBeenCalledOnce();
     expect(onReplyError).not.toHaveBeenCalled();
     expect(pushMessagesLine).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {
-      label: "a wrapped DNS failure before request dispatch",
-      error: new TypeError("fetch failed", {
-        cause: Object.assign(new Error("getaddrinfo failed"), { code: "ENOTFOUND" }),
-      }),
-    },
-  ])("keeps the push fallback after $label", async ({ error }) => {
+  it("keeps the push fallback after a wrapped DNS failure before request dispatch", async () => {
+    const error = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("getaddrinfo failed"), { code: "ENOTFOUND" }),
+    });
     const onReplyError = vi.fn();
     const replyMessageLine = vi.fn().mockRejectedValue(error);
     const { pushMessagesLine } = createDeps({
@@ -156,12 +136,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     });
 
     await expect(
-      deliverLineAutoReply({
-        ...baseDeliveryParams,
-        payload: { text: "preserve the reply" },
-        lineData: {},
-        onReplyError,
-      }),
+      deliver({ text: "preserve the reply" }, {}, { onReplyError }),
     ).resolves.toMatchObject({
       status: "delivered",
       replyTokenUsed: true,
@@ -176,54 +151,31 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     );
   });
 
-  it("does not replay an accepted reply after local bookkeeping fails", async () => {
-    const acceptedError = createChannelPartialDeliveryError(
-      new Error("activity store unavailable"),
-      { messageIds: ["line-reply-final"], visibleReplySent: true },
-    );
-    const replyMessageLine = vi.fn().mockRejectedValue(acceptedError);
-    const onReplyError = vi.fn();
-    const { pushMessagesLine } = createDeps({
-      replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
-    });
-
-    const result = await deliverLineAutoReply({
-      ...baseDeliveryParams,
-      payload: { text: "already delivered" },
-      lineData: {},
-      onReplyError,
-    });
-
-    expect(result).toMatchObject({
-      status: "partial",
-      replyTokenUsed: true,
+  it.each([
+    {
+      label: "does not replay an accepted reply after local bookkeeping fails",
+      error: new Error("activity store unavailable"),
+      messageIds: ["line-reply-final"],
+      text: "already delivered",
+    },
+    {
+      label: "does not replay a successful reply when its provider response cannot be parsed",
+      error: new SyntaxError("Unexpected end of JSON input"),
+      messageIds: [],
+      text: "accepted despite its malformed receipt",
+    },
+  ])("$label", async ({ error, messageIds, text }) => {
+    const acceptedError = createChannelPartialDeliveryError(error, {
+      messageIds,
       visibleReplySent: true,
-      error: acceptedError,
     });
-    expect(replyMessageLine).toHaveBeenCalledOnce();
-    expect(onReplyError).not.toHaveBeenCalled();
-    expect(pushMessagesLine).not.toHaveBeenCalled();
-  });
-
-  it("does not replay a successful reply when its provider response cannot be parsed", async () => {
-    const acceptedError = createChannelPartialDeliveryError(
-      new SyntaxError("Unexpected end of JSON input"),
-      { messageIds: [], visibleReplySent: true },
-    );
     const onReplyError = vi.fn();
     const replyMessageLine = vi.fn().mockRejectedValue(acceptedError);
     const { pushMessagesLine } = createDeps({
       replyMessageLine: replyMessageLine as LineAutoReplyDeps["replyMessageLine"],
     });
 
-    await expect(
-      deliverLineAutoReply({
-        ...baseDeliveryParams,
-        payload: { text: "accepted despite its malformed receipt" },
-        lineData: {},
-        onReplyError,
-      }),
-    ).resolves.toMatchObject({
+    await expect(deliver({ text }, {}, { onReplyError })).resolves.toMatchObject({
       status: "partial",
       replyTokenUsed: true,
       visibleReplySent: true,
@@ -244,12 +196,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    const result = await deliverLineAutoReply({
-      ...baseDeliveryParams,
-      replyToken: undefined,
-      payload: { text: "already delivered" },
-      lineData: {},
-    });
+    const result = await deliver({ text: "already delivered" }, {}, { replyToken: undefined });
 
     expect(result).toMatchObject({
       status: "partial",
@@ -261,11 +208,40 @@ describe("deliverLineAutoReply HTTP recovery", () => {
     expect(replyMessageLine).not.toHaveBeenCalled();
   });
 
-  it("does not retry a mixed push after a quota failure", async () => {
-    const lineData = {
+  function card(quickReplies?: string[]) {
+    return {
       flexMessage: { altText: "Card", contents: { type: "bubble" } },
-      quickReplies: ["A"],
+      ...(quickReplies ? { quickReplies } : {}),
     };
+  }
+
+  function deliverCard(
+    line: ReturnType<typeof card>,
+    text: string | undefined,
+    options?: Parameters<typeof deliver>[2],
+  ) {
+    return deliver(
+      { ...(text === undefined ? {} : { text }), channelData: { line } },
+      line,
+      options,
+    );
+  }
+
+  const sixChunks = () => ["c1", "c2", "c3", "c4", "c5", "c6"];
+
+  function expectPush(
+    push: LineAutoReplyDeps["pushMessagesLine"],
+    index: number,
+    messages: unknown[],
+  ) {
+    expect(push).toHaveBeenNthCalledWith(index, "line:user:1", messages, {
+      cfg: LINE_TEST_CFG,
+      accountId: "acc",
+    });
+  }
+
+  it("does not retry a mixed push after a quota failure", async () => {
+    const lineData = card(["A"]);
     const quotaError = new HTTPFetchError("429 - Too Many Requests", {
       status: 429,
       statusText: "Too Many Requests",
@@ -277,14 +253,9 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    await expect(
-      deliverLineAutoReply({
-        ...baseDeliveryParams,
-        replyToken: undefined,
-        payload: { text: "Choose one", channelData: { line: lineData } },
-        lineData,
-      }),
-    ).rejects.toBe(quotaError);
+    await expect(deliverCard(lineData, "Choose one", { replyToken: undefined })).rejects.toBe(
+      quotaError,
+    );
     expect(pushMessagesLine).toHaveBeenCalledTimes(1);
   });
 
@@ -305,9 +276,7 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       vi.useRealTimers();
     }
 
-    const lineData = {
-      flexMessage: { altText: "Card", contents: { type: "bubble" } },
-    };
+    const lineData = card();
     const pushMessagesLine = vi.fn(async () => {
       throw ambiguousFailure;
     });
@@ -315,22 +284,14 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    await expect(
-      deliverLineAutoReply({
-        ...baseDeliveryParams,
-        replyToken: undefined,
-        payload: { text: "do not duplicate", channelData: { line: lineData } },
-        lineData,
-      }),
-    ).rejects.toBe(ambiguousFailure);
+    await expect(deliverCard(lineData, "do not duplicate", { replyToken: undefined })).rejects.toBe(
+      ambiguousFailure,
+    );
     expect(pushMessagesLine).toHaveBeenCalledOnce();
   });
 
   it("recovers quick replies from a rejected rich-only push", async () => {
-    const lineData = {
-      flexMessage: { altText: "Card", contents: { type: "bubble" } },
-      quickReplies: ["A"],
-    };
+    const lineData = card(["A"]);
     const pushMessagesLine = vi.fn(async (_to: string, messages: messagingApi.Message[]) => {
       if (messages[0]?.type === "flex") {
         throw createRichRejection();
@@ -341,65 +302,40 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    const result = await deliverLineAutoReply({
-      ...baseDeliveryParams,
-      replyToken: undefined,
-      payload: { channelData: { line: lineData } },
-      lineData,
-    });
+    const result = await deliverCard(lineData, undefined, { replyToken: undefined });
 
     expect(result).toMatchObject({ status: "partial", visibleReplySent: true });
-    expect(pushMessagesLine).toHaveBeenNthCalledWith(
-      2,
-      "line:user:1",
-      [{ type: "text", text: "Options:\n- A", quickReply: createQuickReply("A") }],
-      { cfg: LINE_TEST_CFG, accountId: "acc" },
-    );
+    expectPush(pushMessagesLine, 2, [
+      { type: "text", text: "Options:\n- A", quickReply: createQuickReply("A") },
+    ]);
   });
 
   it("retries only text from the failed mixed overflow batch", async () => {
-    const lineData = {
-      flexMessage: { altText: "Card", contents: { type: "bubble" } },
-    };
-    const chunks = ["c1", "c2", "c3", "c4", "c5", "c6"];
+    const chunks = sixChunks();
+    const lineData = card();
     const pushMessagesLine = createRejectRichBatch();
     createDeps({
       chunkMarkdownText: () => chunks,
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    const result = await deliverLineAutoReply({
-      ...baseDeliveryParams,
-      replyToken: undefined,
-      payload: { text: "six chunks", channelData: { line: lineData } },
-      lineData,
-    });
+    const result = await deliverCard(lineData, "six chunks", { replyToken: undefined });
 
     expect(result).toMatchObject({ status: "partial", visibleReplySent: true });
-    expect(pushMessagesLine).toHaveBeenNthCalledWith(
+    expectPush(
+      pushMessagesLine,
       1,
-      "line:user:1",
       chunks.slice(0, 5).map((text) => ({ type: "text", text })),
-      { cfg: LINE_TEST_CFG, accountId: "acc" },
     );
-    expect(pushMessagesLine).toHaveBeenNthCalledWith(
-      2,
-      "line:user:1",
-      [{ type: "text", text: "c6" }, createFlexMessage("Card", { type: "bubble" })],
-      { cfg: LINE_TEST_CFG, accountId: "acc" },
-    );
-    expect(pushMessagesLine).toHaveBeenNthCalledWith(
-      3,
-      "line:user:1",
-      [{ type: "text", text: "c6" }],
-      { cfg: LINE_TEST_CFG, accountId: "acc" },
-    );
+    expectPush(pushMessagesLine, 2, [
+      { type: "text", text: "c6" },
+      createFlexMessage("Card", { type: "bubble" }),
+    ]);
+    expectPush(pushMessagesLine, 3, [{ type: "text", text: "c6" }]);
   });
 
   it("recovers text after definitive reply and push rejections", async () => {
-    const lineData = {
-      flexMessage: { altText: "Card", contents: { type: "bubble" } },
-    };
+    const lineData = card();
     const replyMessageLine = vi.fn(async () => {
       throw createRichRejection();
     });
@@ -409,31 +345,19 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    const result = await deliverLineAutoReply({
-      ...baseDeliveryParams,
-      payload: { text: "hello", channelData: { line: lineData } },
-      lineData,
-    });
+    const result = await deliverCard(lineData, "hello");
 
     expect(result).toMatchObject({
       status: "partial",
       replyTokenUsed: true,
       visibleReplySent: true,
     });
-    expect(pushMessagesLine).toHaveBeenNthCalledWith(
-      2,
-      "line:user:1",
-      [{ type: "text", text: "hello" }],
-      { cfg: LINE_TEST_CFG, accountId: "acc" },
-    );
+    expectPush(pushMessagesLine, 2, [{ type: "text", text: "hello" }]);
   });
 
   it("recovers only unattempted overflow after an ambiguous reply failure", async () => {
-    const lineData = {
-      flexMessage: { altText: "Card", contents: { type: "bubble" } },
-      quickReplies: ["A"],
-    };
-    const chunks = ["c1", "c2", "c3", "c4", "c5", "c6"];
+    const chunks = sixChunks();
+    const lineData = card(["A"]);
     const replyMessageLine = vi.fn(async () => {
       throw new Error("reply transport failed");
     });
@@ -444,77 +368,46 @@ describe("deliverLineAutoReply HTTP recovery", () => {
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    const result = await deliverLineAutoReply({
-      ...baseDeliveryParams,
-      payload: { text: "six chunks", channelData: { line: lineData } },
-      lineData,
-    });
+    const result = await deliverCard(lineData, "six chunks");
 
     expect(result).toMatchObject({
       status: "partial",
       replyTokenUsed: true,
       visibleReplySent: true,
     });
-    expect(pushMessagesLine).toHaveBeenNthCalledWith(
-      1,
-      "line:user:1",
-      [
-        createFlexMessage("Card", { type: "bubble" }),
-        ...chunks.slice(0, 4).map((text) => ({ type: "text", text })),
-      ],
-      { cfg: LINE_TEST_CFG, accountId: "acc" },
-    );
-    expect(pushMessagesLine).toHaveBeenNthCalledWith(
-      2,
-      "line:user:1",
-      [
-        { type: "text", text: "c5" },
-        { type: "text", text: "c6", quickReply: createQuickReply("A") },
-      ],
-      { cfg: LINE_TEST_CFG, accountId: "acc" },
-    );
+    expectPush(pushMessagesLine, 1, [
+      createFlexMessage("Card", { type: "bubble" }),
+      ...chunks.slice(0, 4).map((text) => ({ type: "text", text })),
+    ]);
+    expectPush(pushMessagesLine, 2, [
+      { type: "text", text: "c5" },
+      { type: "text", text: "c6", quickReply: createQuickReply("A") },
+    ]);
   });
 
   it("retries text and quick replies from the unattempted push tail", async () => {
-    const lineData = {
-      flexMessage: { altText: "Card", contents: { type: "bubble" } },
-      quickReplies: ["A"],
-    };
-    const chunks = ["c1", "c2", "c3", "c4", "c5", "c6"];
+    const chunks = sixChunks();
+    const lineData = card(["A"]);
     const pushMessagesLine = createRejectRichBatch();
     createDeps({
       chunkMarkdownText: () => chunks,
       pushMessagesLine: pushMessagesLine as LineAutoReplyDeps["pushMessagesLine"],
     });
 
-    const result = await deliverLineAutoReply({
-      ...baseDeliveryParams,
-      replyToken: undefined,
-      payload: { text: "six chunks", channelData: { line: lineData } },
-      lineData,
-    });
+    const result = await deliverCard(lineData, "six chunks", { replyToken: undefined });
 
     expect(result).toMatchObject({ status: "partial", visibleReplySent: true });
-    expect(pushMessagesLine).toHaveBeenNthCalledWith(
-      1,
-      "line:user:1",
-      [
-        createFlexMessage("Card", { type: "bubble" }),
-        ...chunks.slice(0, 4).map((text) => ({ type: "text", text })),
-      ],
-      { cfg: LINE_TEST_CFG, accountId: "acc" },
-    );
-    expect(pushMessagesLine).toHaveBeenNthCalledWith(
+    expectPush(pushMessagesLine, 1, [
+      createFlexMessage("Card", { type: "bubble" }),
+      ...chunks.slice(0, 4).map((text) => ({ type: "text", text })),
+    ]);
+    expectPush(
+      pushMessagesLine,
       2,
-      "line:user:1",
       chunks.slice(0, 5).map((text) => ({ type: "text", text })),
-      { cfg: LINE_TEST_CFG, accountId: "acc" },
     );
-    expect(pushMessagesLine).toHaveBeenNthCalledWith(
-      3,
-      "line:user:1",
-      [{ type: "text", text: "c6", quickReply: createQuickReply("A") }],
-      { cfg: LINE_TEST_CFG, accountId: "acc" },
-    );
+    expectPush(pushMessagesLine, 3, [
+      { type: "text", text: "c6", quickReply: createQuickReply("A") },
+    ]);
   });
 });

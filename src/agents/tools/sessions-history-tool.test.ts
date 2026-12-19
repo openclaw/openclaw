@@ -278,7 +278,6 @@ it("does not apply log redaction patterns to recalled session text", async () =>
   const serialized = JSON.stringify(result.details);
 
   expect(serialized).toContain("internal-ticket-AbC12345");
-  expect(serialized).toContain("intern");
   expect((result.details as { contentRedacted?: unknown }).contentRedacted).toBe(false);
 });
 
@@ -296,6 +295,18 @@ it("preserves recalled secret-shaped session text", async () => {
     truncated: false,
   });
 });
+
+it.each([{}, { queuedCount: 0 }, { queuedCount: 2 }])(
+  "preserves the Gateway queue count on an empty pending page: %j",
+  async (count) => {
+    const page = { items: [], total: 5, nextBefore: 3, ...count };
+    const { tool } = historyFixture({
+      messages: [],
+      pendingInputs: { ...page, hasQueuedInput: true },
+    });
+    expect((await readHistory(tool)).pendingInputs).toStrictEqual(page);
+  },
+);
 
 it("returns cancellation metadata without the stopped request on an anchored pending page", async () => {
   const anchor = { role: "assistant", content: "Current reply", __openclaw: { id: "anchor" } };

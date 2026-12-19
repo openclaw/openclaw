@@ -2,7 +2,7 @@ import type { CronStoredJob } from "../cron/types.js";
 
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
 
-export type MemoryScribeSource = "memory-md" | "daily-notes" | "dreams";
+export type MemoryScribeSource = "memory-md" | "lancedb" | "daily-notes" | "dreams";
 export type MemoryScribeSelection = { kind: "memory"; sources: MemoryScribeSource[] };
 
 export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSelection {
@@ -20,9 +20,14 @@ export function isMemoryScribeSelection(value: unknown): value is MemoryScribeSe
     Object.keys(value).length === 2 &&
     Array.isArray(sources) &&
     sources.length > 0 &&
-    sources.length <= 3 &&
+    sources.length <= 4 &&
+    (!sources.includes("lancedb") || sources.includes("memory-md")) &&
     sources.every(
-      (source) => source === "memory-md" || source === "daily-notes" || source === "dreams",
+      (source) =>
+        source === "memory-md" ||
+        source === "lancedb" ||
+        source === "daily-notes" ||
+        source === "dreams",
     ) &&
     new Set(sources).size === sources.length
   );

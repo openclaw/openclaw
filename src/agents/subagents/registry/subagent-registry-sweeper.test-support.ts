@@ -103,6 +103,7 @@ export function createSubagentSweeperHarness(
     cleanupCollectorLaunchResources: vi.fn(async () => true),
     retireSupersededRun: vi.fn(),
     retireObligations: vi.fn(async () => {}),
+    detachRequester: vi.fn(async () => {}),
     getRunsForChildSession: childLookup,
     getRunsForCollectorGroup: collectorLookup,
   });

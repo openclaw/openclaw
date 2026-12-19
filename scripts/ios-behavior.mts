@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Measures chat UX on the iOS simulator against an isolated Gateway whose model is the scripted
-// QA mock: streaming follow, reading position while scrolled up, keyboard, relaunch, gestures and
-// older-history paging that must not move the transcript, and a blank transcript judged from
-// screenshots (keyboard, chat length and agent turns, chat switches).
-// Usage: pnpm ios:behavior [--setup] [--profile ios-ux] [--cases a,b] [--samples 3] [--app <app>]
-// --setup writes the profile (Gateway stopped): loopback port, token auth, mock model.
-// Then run the mock and the Gateway (see .agents/skills/ios-e2e/BEHAVIOR.md) and this script.
-// IOS_SIM reuses a paired simulator; otherwise a fresh one is paired and deleted afterwards.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -70,9 +62,6 @@ const { values } = parseArgs({
     },
     samples: { type: "string", default: "3" },
     out: { type: "string" },
-    // Existing chats (session keys, `agent:main:` omitted) for the cases that need history, in
-    // place of seeding mock turns: point --profile at a scratch copy of a real profile to judge
-    // real transcripts. Never commit such profiles or their screenshots.
     sessions: { type: "string" },
     app: {
       type: "string",
@@ -86,9 +75,6 @@ const { values } = parseArgs({
 const profile = values.profile;
 const END_MARKER = "UX-STREAM-END";
 const MOCK_MODEL = "mock-openai/gpt-5.6-luna";
-// Prompts for the blank-transcript cases. The defaults drive the QA mock; `UXAGENT` is an agent
-// turn (commentary, tool calls, progress card, then a long reply). A profile with a real model
-// passes its own prompts through these variables.
 const SEED_PROMPT = process.env.IOS_BEHAVIOR_SEED_PROMPT ?? "UXSTREAM chunks=150 interval=0";
 const REPLY_PROMPT = process.env.IOS_BEHAVIOR_REPLY_PROMPT ?? "UXSTREAM chunks=300 interval=20";
 const AGENT_SEED_PROMPT =
@@ -96,12 +82,7 @@ const AGENT_SEED_PROMPT =
 const AGENT_REPLY_PROMPT =
   process.env.IOS_BEHAVIOR_AGENT_REPLY_PROMPT ??
   "UXAGENT steps=4 chunks=300 interval=20 label=REPLY";
-// The mock names the reply's plan steps after it; a real-model prompt has none, so no check.
 const AGENT_REPLY_LABEL = /\blabel=([A-Za-z]+)/.exec(AGENT_REPLY_PROMPT)?.[1];
-// The gesture and paging cases share one chat per run: `HISTORY_TURNS` agent turns, each a user
-// message, eight tool steps folded into a Worked disclosure and a short reply. Pages are 200
-// messages (or 512 KB first, 256 KB older), so 40 turns (~720 messages) leave at least two older
-// pages behind the first. Seeding takes a few minutes; `--sessions <key>` reuses a seeded chat.
 const HISTORY_PROMPT =
   process.env.IOS_BEHAVIOR_HISTORY_PROMPT ?? "UXAGENT steps=8 chunks=40 interval=0 label=HISTORY";
 const HISTORY_TURNS = Number(process.env.IOS_BEHAVIOR_HISTORY_TURNS ?? "40");
@@ -115,7 +96,6 @@ if (replaySessions?.length === 0) {
 }
 let replayIndex = 0;
 
-// Set once this run creates a simulator, so every exit path deletes it.
 const owned: { simulator?: string; recorder?: ChildProcess } = {};
 
 function deleteOwnedSimulator() {
@@ -126,7 +106,6 @@ function deleteOwnedSimulator() {
 }
 
 function fail(message: string): never {
-  // simctl finishes the file on SIGINT by itself; without it, recording outlives the runner.
   owned.recorder?.kill("SIGINT");
   deleteOwnedSimulator();
   console.error(`ios:behavior: ${message}`);
@@ -149,7 +128,6 @@ const openclaw = (args: string[]) =>
   run("node", ["openclaw.mjs", "--profile", profile, ...args]).stdout.trim();
 
 if (values.setup) {
-  // The token stays out of argv: the batch goes through a private temp file.
   const dir = mkdtempSync(path.join(tmpdir(), "ios-behavior-"));
   try {
     const batch = path.join(dir, "config.json");
@@ -242,9 +220,6 @@ if (sim) {
   }
 }
 
-// UI drivers type through hardware key events, after which iOS records a hardware keyboard and
-// never shows the software one, so the app's keyboard-up layout cannot be measured. Clear that
-// record while the simulator is off; cases then enter text by pasting, never by typing.
 run("xcrun", ["simctl", "shutdown", sim], { allowFailure: true });
 const keyboardPrefs = path.join(
   homedir(),
@@ -257,8 +232,6 @@ for (const key of ["HardwareKeyboardLastSeen", "AutomaticMinimizationEnabled"]) 
 }
 run("xcrun", ["simctl", "boot", sim]);
 run("xcrun", ["simctl", "bootstatus", sim, "-b"]);
-// bootstatus returns before app launches are accepted; the first launches can fail. On a loaded
-// Mac that took longer than the old 20 s, so wait by time and report the last error.
 const launchDeadline = Date.now() + 90_000;
 for (;;) {
   const launched = spawnSync("xcrun", ["simctl", "launch", sim, bundleId], { encoding: "utf8" });
@@ -293,8 +266,6 @@ type AxNode = {
   children?: AxNode[];
 };
 type AxMatch = AxNode & { frame: Rect };
-// Elements outside the app's own tree (the edit menu) and plain scroll views only show up in
-// AXe's tree, with frames in points. Every node `match` accepts that has a frame.
 function axMatches(match: (node: AxNode) => boolean) {
   const roots = JSON.parse(run(axe, ["describe-ui", "--udid", sim]).stdout) as AxNode[];
   const found: AxMatch[] = [];
@@ -307,7 +278,6 @@ function axMatches(match: (node: AxNode) => boolean) {
   roots.forEach(walk);
   return found;
 }
-/** The tallest node `match` accepts. */
 function axFrame(match: (node: AxNode) => boolean) {
   return axMatches(match).reduce<Rect | undefined>(
     (best, { frame }) => (!best || frame.height > best.height ? frame : best),
@@ -319,7 +289,6 @@ function tapAt(x: number, y: number) {
 }
 const keyboardShown = () => ui(["snapshot-ui", "--style", "minimal"]).stdout.includes("|space|");
 
-// Paste through the edit menu: leaves the software keyboard up and the text exact.
 async function enterText(text: string) {
   spawnSync("xcrun", ["simctl", "pbcopy", sim], { input: text });
   ui(["long-press", "--element-ref", ref(/chat-message-input/), "--duration", "900"]);
@@ -329,8 +298,6 @@ async function enterText(text: string) {
   await delay(500);
 }
 
-// The transcript's tap gesture resigns the composer. Tap low in the transcript: starter cards
-// fill the top of an empty chat, and tapping one sends it.
 async function hideKeyboard() {
   const transcript =
     axFrame((node) => node.AXUniqueId === "chat-transcript") ??
@@ -339,7 +306,6 @@ async function hideKeyboard() {
   await delay(1000);
 }
 
-// The MobileBuildMCP daemon ends any request after 30 s, so long waits repeat a 25 s wait.
 async function waitForText(text: string, totalMs: number) {
   const deadline = Date.now() + totalMs;
   while (Date.now() < deadline) {
@@ -391,7 +357,6 @@ async function send(prompt: string) {
 }
 
 async function readProbe(file: string): Promise<ProbeLog> {
-  // The probe flushes every 250 ms.
   await delay(600);
   const container = run("xcrun", [
     "simctl",
@@ -405,7 +370,6 @@ async function readProbe(file: string): Promise<ProbeLog> {
   return parseProbeLog(text);
 }
 
-/** A chat with history: the next --sessions chat, or `session` after a seeded mock turn. */
 async function longChat(session: string, seedPrompt: string) {
   if (replaySessions) {
     replayIndex += 1;
@@ -431,8 +395,6 @@ function runAsync(command: string, args: string[]) {
   });
 }
 
-// One agent turn in `session` through the Gateway CLI; settles when the run finishes. Seeds chat
-// history without driving the app, so turns for several chats can run at once.
 const agentTurn = (session: string, message: string) =>
   runAsync("node", [
     "openclaw.mjs",
@@ -449,7 +411,6 @@ const agentTurn = (session: string, message: string) =>
   ]);
 
 let historySeed: Promise<string> | undefined;
-/** Seeds the run's history chat once, before the first case that needs it starts recording. */
 function seedHistory() {
   historySeed ??= (async () => {
     const key = `ux-history-${stamp}`.toLowerCase();
@@ -463,7 +424,6 @@ function seedHistory() {
   return historySeed;
 }
 
-/** The chat for the gesture and paging cases: the next --sessions chat, or the seeded one. */
 async function historyChat() {
   if (replaySessions) {
     replayIndex += 1;
@@ -478,24 +438,17 @@ const prepareHistory = async () => {
   }
 };
 
-// Screen oracle. Each sample is a screenshot plus the accessibility geometry nearest in time
-// (where the transcript and composer are, and the chrome to ignore); text recognition runs over a
-// batch of screenshots afterwards. The view tree and accessibility both kept listing content while
-// a real iPhone showed a blank chat; recognized pixels do not.
 type ScreenSample = {
   png: string;
   screen: { width: number; height: number };
   transcript?: Rect;
   exclude: Rect[];
-  /** The progress card's label ("Plan, 4 of 4 steps done, Completed: …"), when one is drawn. */
   plan?: string;
 };
 let screenCount = 0;
 const screensDir = path.join(outDir, "screens");
 mkdirSync(screensDir, { recursive: true });
 
-// Compiled once per run: the Vision CLI takes ~0.2 s per screenshot in batch; the motion CLI reads
-// every native frame of a recording window (~4 s for a 12 s window).
 const screenTextTool = path.join(outDir, "ios-screen-text");
 const screenMotionTool = path.join(outDir, "ios-screen-motion");
 for (const [tool, source] of [
@@ -522,11 +475,9 @@ function readLayout(roots: AxNode[]): Layout {
       if (id === "chat-composer-surface" || id === "chat-message-input") {
         composerTop = Math.min(composerTop, node.frame.y);
       }
-      // Chrome that stays drawn while the messages are gone: the progress card and run footer.
       if (id.startsWith("chat-progress-card") || /^(Plan, |Done in )/.test(text)) {
         exclude.push(node.frame);
       }
-      // The card above the composer has no identifier, only this label.
       if (text.startsWith("Plan, ")) {
         plan = text;
       }
@@ -542,17 +493,8 @@ function readLayout(roots: AxNode[]): Layout {
   return { screen, transcript, exclude, plan };
 }
 
-/** Screenshots a screen check needs before it judges a window. */
 const MIN_SCREEN_SHOTS = 3;
 
-/**
- * Screenshots back to back for `ms`, and at least `MIN_SCREEN_SHOTS`, each paired with the
- * accessibility read nearest in time. A screenshot takes ~0.4 s and `describe-ui` ~1.9 s, so the
- * reads run in their own loop: one read per screenshot left 2.5-6 s between samples, enough to
- * miss a blank users see. The rects only move with the keyboard, navigation or a progress card; a
- * read ~1 s off the screenshot is accepted. Screenshots sometimes take ~0.75 s; by time alone a
- * 1.5 s end check then got two and failed its setup gate with text on screen.
- */
 async function watchScreen(label: string, ms: number): Promise<ScreenSample[]> {
   const until = Date.now() + ms;
   const timed = async <T,>(work: Promise<T>) => {
@@ -589,10 +531,6 @@ async function watchScreen(label: string, ms: number): Promise<ScreenSample[]> {
 
 type ScreenRead = { png: string; lines: number };
 
-/**
- * Lines of transcript text per sample, grouped like `windows` (one `watchScreen` call each); -1
- * where no transcript was on screen to judge.
- */
 function readScreens(windows: ScreenSample[][]): ScreenRead[][] {
   const watched = windows.flat();
   const lines = new Map<string, ScreenLine[]>();
@@ -634,8 +572,6 @@ function screenGates(windows: ScreenRead[][], when: string): Result {
       minTextLines: judged.length > 0 ? Math.min(...judged.map((entry) => entry.lines)) : undefined,
     },
     gates: {
-      // Every sample: a transcript that vanished from the screen, then came back, must not pass
-      // because the samples around it could be judged.
       [`transcript on screen to judge ${when} (setup)`]:
         reads.length >= MIN_SCREEN_SHOTS && judged.length === reads.length,
       [`transcript text on screen ${when}`]: blank.length === 0,
@@ -644,10 +580,6 @@ function screenGates(windows: ScreenRead[][], when: string): Result {
 }
 
 type Metrics = Record<string, number | undefined>;
-/**
- * `drawnMotion`: windows (epoch ms) and screen areas (points) to measure on the case's recording
- * once it is written; `ignoreX` is a column range holding a control that moves by design.
- */
 type DrawnWindow = {
   from: number;
   to: number;
@@ -659,13 +591,8 @@ type Result = {
   metrics: Metrics;
   gates: Record<string, boolean>;
   drawnMotion?: DrawnWindow[];
-  /** Who wrote the transcript's contentOffset in the measured window (probe `offset` events). */
   writers?: Record<string, { writes: number; movedPt: number }>;
 };
-// `guard`: every gate passes in every sample. `bad`: reproduces an open bug, so its setup gates
-// pass and another gate fails in at least one sample; once the fix lands every gate passes and
-// the case becomes a guard. No majority vote: a jump in one sample is a jump users see.
-// `prepare` runs once before the case's samples, outside their recordings.
 type Case = {
   kind: "guard" | "bad";
   prepare?: () => Promise<void>;
@@ -690,9 +617,6 @@ const sendTime = (log: ProbeLog) =>
   firstEvent(log.events, (event) => event.e === "mark" && event.k === "send") ??
   fail("the probe recorded no send; is this a DEBUG build with the probe?");
 
-// A long reply streams in after a send. The app has two reading policies (ChatView
-// handleTimelineChange): with the keyboard hidden it pins the sent message near the top and lets
-// the reply grow below it; with the keyboard up it follows the live edge.
 function streamCase(keyboardUp: boolean): Case {
   return {
     kind: "guard",
@@ -704,8 +628,6 @@ function streamCase(keyboardUp: boolean): Case {
       }
       const keyboardAtSend = keyboardShown();
       tap(/chat-send-message/);
-      // The turn recap sits above the composer, so it shows even when the transcript ends up
-      // scrolled away from the reply (a bug this case records rather than aborts on).
       await waitForText("Done in", 90_000);
       await delay(2000);
       const end = Date.now();
@@ -721,7 +643,6 @@ function streamCase(keyboardUp: boolean): Case {
       const userMount = mountOf("user/");
       const firstText = firstFrame(view.frames, (frame) => "live" in frame.f);
       const bodies = bodyCounts(view.events);
-      // Only the composer is tagged in every frame; read the end against its last position.
       const last = view.frames.findLast((frame) => "composer" in frame.f);
       const common: Metrics = {
         sendToBubbleMs: userMount && userMount.t - sentAt,
@@ -743,9 +664,6 @@ function streamCase(keyboardUp: boolean): Case {
           0.95,
         );
         const hidden = hiddenBelowComposer(last);
-        // Teleports and backward motion are reported, not gated: in about one run in ten the
-        // transcript still flashes to the top for ~80 ms as the final row replaces the live bubble,
-        // and the reply's end dips ~40 pt for a frame as the working indicator leaves.
         return {
           metrics: {
             ...common,
@@ -761,16 +679,6 @@ function streamCase(keyboardUp: boolean): Case {
           },
         };
       }
-      // The one-shot move to the new turn lands within a second; after that the pin must hold. The
-      // gate reads the recording: on the `List` transcript the probe also reports cell
-      // layouts of 5–60 pt that never reach the screen, so its drift is reported only. Two drawn
-      // windows cover it. While the reply grows, its footer row moves down, which the recording
-      // cannot tell from a scroll, so the early window's area ends above the footer's first
-      // position (it only moves down from there). It opens once that area spans three 40 pt
-      // strips, so two hold content even when the gap above the reply leaves one blank, ~150–500
-      // ms after the first second. From when the reply fills the screen, the late window
-      // covers the whole transcript above the run footer, which appears when the reply ends,
-      // minus the columns of the jump-to-latest button, which floats over the reply.
       const pinned = motion(window(log, sentAt + 1000, end).frames, { aliases });
       const userKey = userMount?.k;
       const replyHidden = hiddenBelowComposer(last) ?? 0;
@@ -780,7 +688,6 @@ function streamCase(keyboardUp: boolean): Case {
         view.frames,
         (frame) => (frame.f.live?.[1] ?? 0) > (frame.f.composer?.[0] ?? Infinity),
       );
-      // Bottom of the reply's footer row: avatar and elapsed time, 44 pt tall.
       const footerTop = (frame: ProbeFrame) => (frame.f.live?.[1] ?? 0) - 44;
       const early = view.frames.find(
         (frame) => frame.t >= sentAt + 1000 && footerTop(frame) - transcript.y >= 120,
@@ -803,8 +710,6 @@ function streamCase(keyboardUp: boolean): Case {
         drawnMotion: [
           {
             from: early?.t ?? end,
-            // Past the late window's start: each window measures from its own first frame, so a
-            // jump right at the boundary would be the late window's baseline.
             to: filled === undefined ? end : filled + 500,
             area: { ...transcript, height: early ? footerTop(early) - transcript.y : 0 },
             screenWidth: layout.screen.width,
@@ -822,7 +727,6 @@ function streamCase(keyboardUp: boolean): Case {
   };
 }
 
-/** Largest one-frame move of a visible row that the paging case accepts outside the reader's scroll. */
 const JUMP_PT = 4;
 const px = (value: number) => String(Math.round(value));
 
@@ -831,11 +735,6 @@ function currentLayout() {
 }
 
 const SIDEBAR_SHOW = "RootTabs.Sidebar.Show";
-/**
- * Whether the drawer covers the chat. The sidebar's own controls stay in AXe's tree while it is
- * closed, so read the chat side: its Show Sidebar button exists only while the drawer is closed,
- * and the open drawer slides the transcript right.
- */
 function drawerOpen() {
   const nodes = axMatches(
     (node) => node.AXUniqueId === SIDEBAR_SHOW || node.AXUniqueId === "chat-transcript",
@@ -844,7 +743,6 @@ function drawerOpen() {
   return !nodes.some((node) => node.AXUniqueId === SIDEBAR_SHOW) || (transcript?.frame.x ?? 0) > 40;
 }
 
-/** Tagged rows drawn between the top of the screen and the composer. */
 function rowsOnScreen(frame: ProbeFrame | undefined) {
   const bottom = frame?.f.composer?.[0] ?? Number.POSITIVE_INFINITY;
   return Object.entries(frame?.f ?? {}).filter(
@@ -852,9 +750,7 @@ function rowsOnScreen(frame: ProbeFrame | undefined) {
   ).length;
 }
 
-/** The transcript between `from` and `to` while a gesture must not scroll it at all. */
 function stillness(log: ProbeLog, from: number, to: number) {
-  // Every frame counts: a gesture that starts a scroll is the bug, not the reader's own motion.
   const moved = motion(window(log, from, to, { keepUserScroll: true }).frames);
   const writes = offsetWrites(log.events, from, to);
   return {
@@ -866,7 +762,6 @@ function stillness(log: ProbeLog, from: number, to: number) {
   };
 }
 
-/** The transcript above the progress card and run footer: the area drawn-motion windows read. */
 function readableArea(layout: Layout): Rect {
   const transcript = layout.transcript ?? fail("no transcript on screen.");
   const bottom = Math.min(
@@ -876,18 +771,12 @@ function readableArea(layout: Layout): Rect {
   return { ...transcript, height: bottom - transcript.y };
 }
 
-/** Opens the history chat at its latest turn and returns the settled layout. */
 async function openHistoryChat() {
   launch(await historyChat());
   await delay(3000);
   return currentLayout();
 }
 
-/**
- * One finger from `from` to `to` (points) through explicit touch moves (~60 moves/s), released at
- * the speed it moved. A real thumb drifts vertically on a sideways swipe, so the sideways cases
- * end 40 pt above or below where they start.
- */
 function drag(from: [number, number], to: [number, number], seconds: number) {
   run(axe, [
     "drag",
@@ -908,17 +797,11 @@ function drag(from: [number, number], to: [number, number], seconds: number) {
   ]);
 }
 
-// Tool activity headers: the completed-work summary ("Worked …") and single tool rows. Only the
-// disclosure button carries the Collapsed/Expanded value; the row around it repeats the label.
 const DISCLOSURE_HEADER = /^(Worked|Ran |Called )/;
 const isDisclosureHeader = (node: AxNode) =>
   DISCLOSURE_HEADER.test(node.AXLabel ?? "") &&
   (node.AXValue === "Collapsed" || node.AXValue === "Expanded");
 
-/**
- * A disclosure header with room above it for a drawn-motion window: the lowest collapsed one, else
- * the lowest expanded one (the case then collapses it first).
- */
 function disclosureHeader(area: Rect) {
   const inView = axMatches(isDisclosureHeader).filter(({ frame }) => {
     const mid = frame.y + frame.height / 2;
@@ -927,11 +810,6 @@ function disclosureHeader(area: Rect) {
   return inView.findLast((node) => node.AXValue === "Collapsed") ?? inView.at(-1);
 }
 
-/**
- * The disclosure header nearest to where `header` was, in its column. Not matched by label: on
- * `main` the Worked summary adds "N tool calls" while expanded. Headers of other turns sit a turn
- * apart, further than a toggle moves the tapped one.
- */
 function headerNear(header: AxMatch) {
   return axMatches(
     (node) => isDisclosureHeader(node) && Math.abs((node.frame?.x ?? 0) - header.frame.x) <= 4,
@@ -947,20 +825,15 @@ function headerNear(header: AxMatch) {
 const cases: Record<string, Case> = {
   "stream-turn": streamCase(false),
   "stream-follow": streamCase(true),
-  // Scrolled up while a reply streams below: what the reader sees must not move.
   "scrolled-up": {
     kind: "guard",
     async run(session, file) {
       launch(session);
       await send("UXSTREAM chunks=150 interval=0");
       await waitForText(END_MARKER, 60_000);
-      // 80 s of streaming: still running when the hold ends, so the hold sees only growth below.
       await send("UXSTREAM chunks=2000 interval=40");
       await delay(2000);
-      // An interactive swipe would also dismiss the keyboard and move every row; settle it first.
       await hideKeyboard();
-      // By coordinates inside the transcript's frame: the iOS transcript is a `List`, which the
-      // UI driver does not offer as a scroll container.
       const area =
         axFrame((node) => node.AXUniqueId === "chat-transcript") ?? fail("no transcript.");
       const x = String(Math.round(area.x + area.width / 2));
@@ -1003,7 +876,6 @@ const cases: Record<string, Case> = {
       };
     },
   },
-  // Keyboard up and down at the end of a transcript: no gap opens above the composer.
   keyboard: {
     kind: "guard",
     async run(session, file) {
@@ -1043,9 +915,6 @@ const cases: Record<string, Case> = {
       };
     },
   },
-  // Cold relaunch into a session with history, three times per sample. Teleports are reported,
-  // not gated: on main the first frame sometimes shows the top of history and then jumps to the
-  // end, but too rarely (3 of 9 launches) for a gate that does not flake.
   relaunch: {
     kind: "guard",
     async run(session, file) {
@@ -1100,11 +969,6 @@ const cases: Record<string, Case> = {
       };
     },
   },
-  // The sidebar drawer opened twice, from the screen edge (with 40 pt of vertical thumb drift) and
-  // with the chat's Show Sidebar button, each time closed by tapping the slid-out chat: the chat
-  // card only slides sideways, so no row may move vertically, the transcript's own pan must not
-  // scroll it, and nothing may write the scroll offset. A guard: the iPhone-reported scroll on
-  // opening does not reproduce with simulated drags, which never start the transcript's pan.
   "sidebar-open-still": {
     kind: "guard",
     prepare: prepareHistory,
@@ -1138,7 +1002,6 @@ const cases: Record<string, Case> = {
         await delay(1500);
         const opened = drawerOpen();
         const closeFrom = Date.now();
-        // The dismissal layer covers the part of the chat card left on screen.
         tapAt(layout.screen.width - 16, y);
         await delay(1500);
         const closed = !drawerOpen();
@@ -1187,11 +1050,6 @@ const cases: Record<string, Case> = {
       return result;
     },
   },
-  // Left-to-right swipes across the middle of the transcript, away from the 44 pt edge zone, each
-  // drifting 40 pt down (`down`) or up (`up`) as a thumb does: horizontal-dominant, so the chat
-  // must not scroll (the transcript locks to its axis) and the drawer must not open (the shell-wide
-  // drag gesture runs alongside the transcript's pan). A guard, like `sidebar-open-still`: on the
-  // simulator `main` passes too.
   "swipe-right-still": {
     kind: "guard",
     prepare: prepareHistory,
@@ -1210,7 +1068,6 @@ const cases: Record<string, Case> = {
         const to = Date.now();
         const drawer = drawerOpen();
         if (drawer) {
-          // Closed again so the next swipe and the end-of-case screen check see the transcript.
           tapAt(layout.screen.width - 16, y);
           await delay(1500);
         }
@@ -1225,8 +1082,6 @@ const cases: Record<string, Case> = {
             rowsOnScreen(lastFrameBefore(log.frames, rounds[0]?.from ?? 0)) >= 2,
         },
         writers,
-        // A drawer the swipe opened slides the whole card sideways, which reads as unexplained
-        // frames rather than vertical motion; the drawer gates cover it.
         drawnMotion: rounds.map(({ from, to }) => ({
           from,
           to,
@@ -1259,9 +1114,6 @@ const cases: Record<string, Case> = {
       return result;
     },
   },
-  // Expand and collapse a Worked/tool disclosure (a collapsed one when any is in view, else an
-  // expanded one, collapsed first): the header the reader tapped keeps its window Y through both
-  // taps, and nothing at or above it moves; only what is below it may.
   "disclosure-header-still": {
     kind: "guard",
     prepare: prepareHistory,
@@ -1269,7 +1121,6 @@ const cases: Record<string, Case> = {
       const layout = await openHistoryChat();
       const area = readableArea(layout);
       let header = disclosureHeader(area);
-      // Earlier turns' headers sit above the latest reply; bring one down into view.
       for (let attempt = 0; !header && attempt < 8; attempt += 1) {
         const top = area.y + area.height * 0.3;
         const x = area.x + area.width / 2;
@@ -1308,7 +1159,6 @@ const cases: Record<string, Case> = {
         row === undefined ? undefined : lastFrameBefore(log.frames, t)?.f[row]?.[1];
       const firstTapRowChange =
         (bottomAt(secondFrom) ?? Number.NaN) - (bottomAt(firstFrom) ?? Number.NaN);
-      // The header's own row and every row above it.
       const heldKeys = new Set(rows.filter(([, [top]]) => top <= y).map(([key]) => key));
       const held = motion(
         window(log, firstFrom, end, { keepUserScroll: true }).frames.map((frame) => ({
@@ -1341,7 +1191,6 @@ const cases: Record<string, Case> = {
           "rows at and above the header hold still every frame (≤1 pt)": held.maxDriftPt <= 1,
         },
         writers: offsetWriters(offsetWrites(log.events, firstFrom, end)),
-        // Down to the header's bottom edge; its chevron rotates by design.
         drawnMotion: [
           {
             from: firstFrom,
@@ -1354,9 +1203,6 @@ const cases: Record<string, Case> = {
       };
     },
   },
-  // Slow drags up into older history until two pages prepend. Each prepend keeps the reading
-  // position (rows shift only as far as the reader's own scroll moved them, so one landing
-  // mid-deceleration counts too), and while the reader is not scrolling no visible row steps.
   "prepend-no-jump": {
     kind: "bad",
     prepare: prepareHistory,
@@ -1371,8 +1217,6 @@ const cases: Record<string, Case> = {
         marks(log.events, "older-prepend").filter((t) => t >= start);
       let drags = 0;
       let pages = 0;
-      // ~250 pt/s at release with a pause after each drag, so pages land both while the reader
-      // moves and while the transcript rests.
       while (drags < 90 && pages < 2) {
         drag([x, top], [x, top + distance], 1.2);
         drags += 1;
@@ -1414,9 +1258,6 @@ const cases: Record<string, Case> = {
   ...blankMatrix(),
 };
 
-// Every combination of keyboard up/down, short/long chat and plain/agent content, each judged by
-// the screen oracle from composer focus until after the reply ends. Short plain chats alone cannot catch
-// a blank transcript during a keyboard-up send in a long chat with agent content (`blank-up-long-agent`).
 function blankMatrix(): Record<string, Case> {
   const matrix: Record<string, Case> = {};
   for (const keyboard of ["up", "down"] as const) {
@@ -1444,24 +1285,18 @@ function blankMatrix(): Record<string, Case> {
             let replied = false;
             while (!replied && Date.now() < until) {
               sent.push(await watchScreen("send", 2000));
-              // The run footer is static text, which the snapshot's target list leaves out. The
-              // app shows it only for a run it watched from its own send.
               replied =
                 axFrame((node) => node.AXLabel?.startsWith("Done in") ?? false) !== undefined;
             }
             if (replied) {
               sent.push(await watchScreen("done", 3000));
             }
-            // A new chat has no text before the send; judge it from the send on.
             const judged = length === "short" ? sent : [focused, ...sent];
             const result = screenGates(readScreens(judged), "from focus to after the reply");
             result.gates[`keyboard ${keyboard} at send (setup)`] =
               keyboardAtSend === (keyboard === "up");
             result.gates["reply finished (setup)"] = replied;
             if (content === "agent" && AGENT_REPLY_LABEL) {
-              // The mock's last step closes the card only after every earlier step succeeded, and
-              // the long reply follows it; a failed step ends the turn with a short error reply.
-              // The label tells this turn's card from the seed turn's, which also completed.
               result.gates["every agent tool step succeeded (setup)"] = sent
                 .flat()
                 .some(
@@ -1490,7 +1325,6 @@ type CaseSummary = {
   samples: Result[];
   passes: Record<string, number>;
   medians: Metrics;
-  /** Offset writers over every sample: total writes and points moved. */
   writers: Record<string, { writes: number; movedPt: number }>;
 };
 const summaries: CaseSummary[] = [];
@@ -1501,15 +1335,11 @@ try {
     for (let sample = 1; sample <= samples; sample += 1) {
       const session = `ux-${name}-${stamp}-${sample}`.toLowerCase();
       const file = path.join(outDir, `${name}-${sample}.jsonl`);
-      // Every case is recorded for review and ends with a screen check, so cases that gate on
-      // motion are also judged on what is drawn.
       const recording = path.join(outDir, `${name}-${sample}.mp4`);
       const video = spawn("xcrun", ["simctl", "io", sim, "recordVideo", "--force", recording], {
         stdio: ["ignore", "ignore", "pipe"],
       });
       owned.recorder = video;
-      // The recording's first frame is drawn when simctl reports the start. Wait for it here: the
-      // cases block the event loop with synchronous commands, which would stamp the line late.
       const videoStartedAt = await new Promise<number>((resolve) => {
         const stopped = () =>
           fail(`the recording of ${name} #${sample} stopped before it started.`);
@@ -1526,7 +1356,6 @@ try {
         readScreens([await watchScreen(`${name}-end`, 1500)]),
         "at the end",
       );
-      // Both gates: without a transcript to read, the text gate passes on zero samples.
       Object.assign(result.gates, settled.gates);
       result.metrics.endTextLines = settled.metrics.minTextLines;
       video.kill("SIGINT");
@@ -1547,18 +1376,12 @@ try {
             ]).stdout,
           ) as { frames: number; strips: number; maxMovePt: number; unexplainedFrames: number };
         });
-        // Per window: which one moved, and at what second of the recording.
         console.log(`ios:behavior: ${name} #${sample} drawn windows ${JSON.stringify(measured)}`);
         result.metrics.drawnMovePt = Math.max(...measured.map((entry) => entry.maxMovePt));
-        // Reported, not gated: on `main` the live bubble → final row handoff redraws the reply
-        // about 2 pt right and 1 pt down for a few frames, which no vertical shift explains.
         result.metrics.drawnUnexplainedFrames = measured.reduce(
           (sum, entry) => sum + entry.unexplainedFrames,
           0,
         );
-        // A window outside the recording reads no frame and a blank area no strips, both as 0 pt
-        // without seeing anything. simctl writes a frame only when the screen changes, so a window
-        // where nothing moved reads one frame: the one on screen when it opened.
         result.gates["recording covers each window with content (setup)"] = measured.every(
           (entry) => entry.frames >= 1 && entry.strips >= 2,
         );
@@ -1572,7 +1395,6 @@ try {
         );
       }
     }
-    // Gates and metrics of every sample: one that failed setup early returns fewer of them.
     const passes: Record<string, number> = {};
     for (const gate of new Set(results.flatMap((result) => Object.keys(result.gates)))) {
       passes[gate] = results.filter((result) => result.gates[gate]).length;

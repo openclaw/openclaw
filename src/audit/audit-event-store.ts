@@ -166,19 +166,26 @@ function pruneAfterInsert(
     retention.rowCount = Math.max(0, retention.rowCount - Number(expired.numAffectedRows ?? 0n));
     pruned = true;
   }
-  if (retention.rowCount > AUDIT_EVENT_MAX_ROWS) {
-    const rowCount =
+  if (cached && retention.rowCount > AUDIT_EVENT_MAX_ROWS) {
+    retention.rowCount =
       normalizeSqliteNumber(
         executeSqliteQueryTakeFirstSync(
           db,
           kysely.selectFrom("audit_events").select((eb) => eb.fn.countAll<number>().as("count")),
         )?.count ?? null,
       ) ?? 0;
+    if (retention.rowCount <= AUDIT_EVENT_MAX_ROWS) {
+      // The count drifted. Rebuild the expiry and sequence facts on the next write too.
+      auditEventRetention.delete(db);
+      return;
+    }
+  }
+  if (retention.rowCount > AUDIT_EVENT_MAX_ROWS) {
     const overflowIds = kysely
       .selectFrom("audit_events")
       .select("sequence")
       .orderBy("sequence", "asc")
-      .limit(Math.max(0, rowCount - (AUDIT_EVENT_MAX_ROWS - AUDIT_EVENT_PRUNE_BATCH_ROWS)));
+      .limit(retention.rowCount - (AUDIT_EVENT_MAX_ROWS - AUDIT_EVENT_PRUNE_BATCH_ROWS));
     const overflow = executeSqliteQuerySync(
       db,
       kysely.deleteFrom("audit_events").where("sequence", "in", overflowIds),
@@ -272,6 +279,10 @@ export function recordAuditEventInDatabase(
           rollback: () => auditEventRetention.delete(db),
           invalidate: () => auditEventRetention.delete(db),
         });
+      }
+      if (inserted && Number(inserted.sequence) !== record.sequence) {
+        auditEventRetention.delete(db);
+        return { ...record, sequence: parseInsertedAuditSequence(inserted.sequence) };
       }
       retention.nextSequence += 1;
       if (inserted) {

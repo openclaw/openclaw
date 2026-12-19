@@ -15,6 +15,7 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isMemoryEmbeddingBillingInactiveError } from "./manager-embedding-errors.js";
 import type { MemoryEmbeddingBatchConfig } from "./manager-sync-base.js";
 
 export function resolveMemoryIndexConcurrency(
@@ -70,14 +71,17 @@ type MemoryBatchRetryResult =
   | { kind: "failure"; error: unknown; attempts: 1 | 2 };
 
 export async function runMemoryEmbeddingBatchTimeoutRetry(params: {
+  signal?: AbortSignal;
   onRetry: () => void;
   run: () => Promise<number[][] | null>;
 }): Promise<MemoryBatchRetryResult> {
   let attempts: 1 | 2 = 1;
   while (true) {
+    params.signal?.throwIfAborted();
     try {
       return { kind: "success", value: await params.run() };
     } catch (error) {
+      params.signal?.throwIfAborted();
       if (attempts === 2 || !/timed out|timeout/i.test(formatErrorMessage(error))) {
         return { kind: "failure", error, attempts };
       }
@@ -229,6 +233,9 @@ function resolveMemoryEmbeddingRetryBudget(
   const status = [fields?.status, fields?.statusCode].find(
     (value): value is number => typeof value === "number" && Number.isInteger(value),
   );
+  if (isMemoryEmbeddingBillingInactiveError(error)) {
+    return undefined;
+  }
   const permanentQuota = [fields?.errorCode, fields?.code, fields?.errorType].some((value) => {
     const code = normalizeOptionalString(value)?.toLowerCase();
     return code === "quota_exceeded" || code === "insufficient_quota";
@@ -274,7 +281,12 @@ export async function runMemoryEmbeddingRetryLoop<T>(params: {
         return false;
       }
       retryBudget = resolveMemoryEmbeddingRetryBudget(profile, err);
-      return retryBudget !== undefined && attempt < retryBudget.attempts;
+      // A provider's minimum must fit the remaining budget, not just one retry's cap.
+      return (
+        retryBudget !== undefined &&
+        attempt < retryBudget.attempts &&
+        (retryBudget.retryAfterMs === undefined || retryBudget.retryAfterMs <= remainingWaitMs)
+      );
     },
     delayMs: ({ attempt }) => {
       return retryBudget

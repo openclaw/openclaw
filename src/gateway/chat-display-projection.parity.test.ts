@@ -1,8 +1,5 @@
 import { expect, it } from "vitest";
-import legacyReply from "../../test/fixtures/legacy-telegram-reply.json" with { type: "json" };
-import quotedRow from "../../test/fixtures/telegram-quote-v2026.12.10.json" with { type: "json" };
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
-import { isIndexedSessionEntry } from "../config/sessions/session-entry-codec.js";
 import { projectChatDisplayMessagesWithState } from "./chat-display-projection.js";
 import { projectSessionMessagePayload } from "./session-transcript-message.js";
 
@@ -88,41 +85,34 @@ it("shows the same rows live, in deltas, and in history for one transcript", () 
   expect(live[4]).toEqual({ ...history[4], [META]: { id: "m8", seq: 8 } });
 });
 
-it("keeps an exact selected Telegram preview in history, delta and live session messages", () => {
-  expect(isIndexedSessionEntry(quotedRow)).toBe(true);
-  expect(
-    isIndexedSessionEntry({ ...quotedRow, message: { ...quotedRow.message, content: {} } }),
-  ).toBe(false);
-  const savedMeta = quotedRow.message["__openclaw"];
-  const message = {
-    ...quotedRow.message,
-    [META]: { ...meta(2)[META], ...savedMeta, upstreamUserText: "omit" },
-  };
-  const [history] = projectChatDisplayMessagesWithState([message], { activity: false }).messages;
-  expect(history?.[META]).toEqual({ ...meta(2)[META], ...savedMeta });
-  for (const historyDelta of [true, false]) {
-    expect(
-      projectSessionMessagePayload({
-        message,
-        sessionKey: "agent:main:main",
-        messageId: "m2",
-        messageSeq: 2,
-        historyDelta,
-      }).payload?.message,
-    ).toEqual(history);
+it("refreshes the chat when a silent ending retires earlier activity from its run", () => {
+  const run = { [META]: { runId: "wake" } };
+  const call = { ...transcript[1], ...run, stopReason: "toolUse" };
+  const result = { ...transcript[2], ...run, isError: true };
+  const final = { ...assistant(4, [text("NO_REPLY")]), ...run, stopReason: "stop" };
+  const request = { sessionKey: "agent:main:main" };
+  const live = projectSessionMessagePayload({ ...request, message: call });
+  expect(live.payload?.message).toMatchObject(run);
+  for (const historyDelta of [false, true]) {
+    const end = projectSessionMessagePayload({ ...request, message: final, historyDelta });
+    expect(end.requiresHistoryReset).toBe(true);
   }
+  const project = (...messages: unknown[]) => {
+    const page = projectChatDisplayMessagesWithState([call, result, ...messages]);
+    return page.messages.map((row) => row[META]);
+  };
+  const hidden = { ...run[META], silentTurnActivity: true };
+  expect(project(final)).toEqual([hidden, hidden]);
+  const help = { ...final, content: [text("Which file should I use?")] };
+  expect(project(help, final)).toEqual([run[META], run[META], run[META]]);
+  const caption = {
+    ...assistant(3, [text("Release chart"), { type: "image", url: "/media/chart.png" }]),
+    [META]: { ...run[META], id: "chart" },
+    phase: "commentary",
+  };
+  const page = projectChatDisplayMessagesWithState([caption, final], {
+    includeCommentaryFallbacks: true,
+  });
+  expect(page.messages).toMatchObject([{ content: [text("Release chart"), { type: "image" }] }]);
+  expect(page.messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity");
 });
-
-it.each([true, false])(
-  "loads a legacy saved reply without isQuote (Telegram transport: %s)",
-  (withTransport) => {
-    const { transport, ...metadata } = legacyReply.message["__openclaw"];
-    const message = {
-      ...legacyReply.message,
-      __openclaw: { ...metadata, ...(withTransport ? { transport } : {}) },
-    };
-    expect(isIndexedSessionEntry({ ...legacyReply, message })).toBe(true);
-    const [loaded] = projectChatDisplayMessagesWithState([message], { activity: false }).messages;
-    expect(loaded?.[META]).toEqual(message["__openclaw"]);
-  },
-);

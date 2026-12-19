@@ -494,7 +494,7 @@ describe("models.list", () => {
             reasoning: true,
             input: ["text", "image"],
             available: true,
-            thinkingLevels: thinkingLevels("off minimal low medium high ultra"),
+            thinkingLevels: thinkingLevels("off? minimal? low? medium? high? ultra"),
             thinkingDefault: "medium",
           },
         ],
@@ -1304,7 +1304,7 @@ describe("models.list", () => {
     expect(payload.models).toEqual([
       expect.objectContaining({
         id: "reasoning-model",
-        thinkingLevels: thinkingLevels("off minimal low medium high xhigh max ultra"),
+        thinkingLevels: thinkingLevels("off? minimal? low? medium? high? xhigh max ultra"),
         thinkingDefault: "medium",
       }),
     ]);

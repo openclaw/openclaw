@@ -1,5 +1,8 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { createChangeListeners } from "../../../../src/shared/listeners.js";
+import { t } from "../../i18n/index.ts";
+import { formatUiError } from "../../lib/format-error.ts";
+import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
 import type {
   SessionCapability,
   SessionPatch,
@@ -8,6 +11,7 @@ import type {
 } from "../../lib/sessions/index.ts";
 import { resolveSessionKey } from "../../lib/sessions/navigation.ts";
 import {
+  areStoredUiSessionKeysEquivalent,
   DEFAULT_AGENT_ID,
   DEFAULT_MAIN_KEY,
   isUiGlobalSessionKey,
@@ -93,6 +97,28 @@ export function getPendingChatPickerPatch(
 ): Promise<boolean> | undefined {
   const patchKey = resolveChatPickerPatchKey(host, sessionKey, agentId);
   return pendingChatPickerPatches.get(host.sessions)?.get(patchKey)?.ready;
+}
+
+// Stored outbox addresses retain their shipped folding; live picker writes stay distinct.
+export function getPendingStoredChatPickerPatch(
+  host: ChatPickerPatchHost,
+  sessionKey: string,
+  agentId?: string,
+): Promise<boolean> | undefined {
+  const patchKey = resolveChatPickerPatchKey(host, sessionKey, agentId);
+  const pending = [...(pendingChatPickerPatches.get(host.sessions) ?? [])]
+    .filter(([key]) => areStoredUiSessionKeysEquivalent(key, patchKey))
+    .map(([, patch]) => patch.ready);
+  if (pending.length < 2) {
+    return pending[0];
+  }
+  // Each writer registers its map cleanup before this join observes settlement.
+  return Promise.all(pending).then((results) => results.every(Boolean));
+}
+
+export function formatChatSettingError(key: string, error: unknown): string {
+  const message = formatUiError(error);
+  return message && isGatewayAccessDeniedError(error) ? message : t(key, { error: message });
 }
 
 export function patchChatSessionSettings(

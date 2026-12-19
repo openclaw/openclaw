@@ -84,16 +84,6 @@ function readPackageNameSync(dir: string): string | null {
   }
 }
 
-async function findPackageRoot(startDir: string, signal?: AbortSignal): Promise<string | null> {
-  for (const current of iterAncestorDirs(startDir)) {
-    const name = await readPackageName(current, signal);
-    if (name === "openclaw") {
-      return current;
-    }
-  }
-  return null;
-}
-
 function findPackageRootSync(startDir: string): string | null {
   for (const current of iterAncestorDirs(startDir)) {
     const name = readPackageNameSync(current);
@@ -165,7 +155,7 @@ function preparePackageRootSearch(opts: PackageRootOptions, preserveInventory: b
 }
 
 export async function resolveOpenClawPackageRoot(
-  opts: PackageRootOptions & { signal?: AbortSignal },
+  opts: PackageRootOptions & { signal?: AbortSignal; checkDeadline?: () => void },
 ): Promise<string | null> {
   opts.signal?.throwIfAborted();
   const search = preparePackageRootSearch(opts, true);
@@ -173,9 +163,11 @@ export async function resolveOpenClawPackageRoot(
     return search.first;
   }
   for (const candidate of search.candidates) {
-    const found = await findPackageRoot(candidate, opts.signal);
-    if (found) {
-      return search.complete(found);
+    for (const current of iterAncestorDirs(candidate)) {
+      opts.checkDeadline?.();
+      if ((await readPackageName(current, opts.signal)) === "openclaw") {
+        return search.complete(current);
+      }
     }
   }
   return search.complete(null);

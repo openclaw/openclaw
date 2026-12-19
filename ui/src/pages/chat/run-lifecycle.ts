@@ -16,6 +16,7 @@ import {
   normalizeDefaultMainSessionAliasForUi,
   resolveUiSelectedSessionAgentId,
   resolveUiConversationIdentity,
+  resolveStoredUiConversationIdentity,
   uiSessionRowMatchesSelectedChat,
 } from "../../lib/sessions/session-key.ts";
 import { reconcileSessionRunTerminal } from "../../lib/sessions/session-run-terminal.ts";
@@ -36,6 +37,7 @@ import { formatConnectError } from "./connect-error.ts";
 import {
   getChatSessionProjection,
   reduceChatSessionProjection,
+  setActiveChatRun,
   setChatRunOwner,
 } from "./history-merge.ts";
 import { resetChatInputHistoryNavigation, type ChatInputHistoryState } from "./input-history.ts";
@@ -189,7 +191,7 @@ export function adoptStartedChatRun(
       host.providerPolicyNotice = null;
     }
   }
-  host.chatRunId = runId;
+  setActiveChatRun(host, runId);
   setChatRunOwner(host, runId);
   if (!adoptedStream) {
     host.chatStream = "";
@@ -305,7 +307,7 @@ async function settleChatAbortResponse(
       } else {
         setChatRunError(state, message, intent.runId ?? undefined, "stop");
       }
-    } else if (result.noActiveRun && state.connected) {
+    } else if (result.refreshHistory && state.connected) {
       await state.refreshCurrentChat?.();
     }
   }
@@ -382,8 +384,8 @@ export async function replayPendingChatAbort(host: ChatAbortHost): Promise<boole
 
 export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptions): Promise<void> {
   host.cancelScheduledRetry?.();
-  const scope = resolveUiConversationIdentity(host, host.sessionKey);
-  chatOutboxOwner(host).admissions.cancelRequests(host, scope);
+  const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
+  chatOutboxOwner(host).admissions.cancelRequests(host, { sessionKey: host.sessionKey });
   setChatQueuePaused(host, true, scope);
   const disconnectedIntent =
     !host.connected && host.client ? currentChatAbortIntent(host, host.client) : null;

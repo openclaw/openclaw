@@ -17,6 +17,7 @@ import {
 } from "../state/openclaw-agent-db.paths.js";
 import { createOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
 import {
+  closeOpenClawStateDatabaseByPathAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
@@ -26,9 +27,7 @@ import { installDeletedAgentDatabaseFences } from "./agent-database-readers.js";
 import { listDirectoryTreeStrictSync } from "./directory-walk.js";
 import * as nodeSqlite from "./node-sqlite.js";
 import { compareValidSemver } from "./semver.js";
-import { readSqliteCleanCloseSeal } from "./sqlite-clean-close-seal.js";
 import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admission.js";
-import { corruptSqliteIndexKey } from "./sqlite-index-corruption.test-support.js";
 import * as integrityWorker from "./sqlite-integrity-worker.js";
 import { planAgentDatabaseMigration } from "./state-migrations.agent-database-plan.js";
 import { migrateLegacyMediaPersistence as migrate } from "./state-migrations.media-persistence.js";
@@ -63,8 +62,8 @@ async function healthyInstall(): Promise<Fixture> {
   const env = { OPENCLAW_STATE_DIR: stateDir };
   const databasePath = createLegacyDatabaseFixture({ env, eventsBySession: { s: [event("e1")] } });
   expect((await migrate({ env })).warnings).toEqual([]);
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+  await closeOpenClawAgentDatabaseByPathAsync(databasePath);
+  await closeOpenClawStateDatabaseByPathAsync(resolveOpenClawStateSqlitePath(env));
   return { env, stateDir, databasePath };
 }
 
@@ -72,7 +71,6 @@ let migratedAgent: Buffer | undefined;
 async function createGuardFixture(): Promise<Fixture> {
   if (!migratedAgent) {
     const fixture = await healthyInstall();
-    await closeOpenClawAgentDatabaseByPathAsync(fixture.databasePath);
     migratedAgent = fs.readFileSync(fixture.databasePath);
     return fixture;
   }
@@ -115,7 +113,6 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   const { env, stateDir, databasePath } = await healthyInstall();
   const agentDir = path.join(stateDir, "agents");
   const agentFiles = fileFacts(agentDir, true);
-  await planAgentDatabaseMigration({ env, configuredAgentDatabaseTargets: [] });
   const before = fileFacts(stateDir);
   const opens = vi.spyOn(nodeSqlite, "openNodeSqliteDatabase");
   const leases = vi.spyOn(maintenanceLease, "withAgentDatabaseMaintenanceLease");
@@ -124,7 +121,8 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   expect(plan.pending).toBe(alwaysWork.length > 0 ? "work" : "none");
   expect(plan.discovery).toEqual({ discovery: "none", "misplaced-copies": "none" });
   expect(Object.entries(conditions).filter(([, answer]) => answer !== "none")).toEqual(alwaysWork);
-  expect(Object.keys(conditions)).toHaveLength(18);
+  // Automatic plans never check integrity; only a checked Doctor plan adds that condition.
+  expect(Object.keys(conditions)).toHaveLength(17);
   if (alwaysWork.length === 0) {
     const reported: string[][] = [];
     const report = (targets: readonly { path: string }[]) =>
@@ -140,54 +138,37 @@ it("plans a healthy database as none, and a Doctor rerun leaves it unleased and 
   expect(fileFacts(agentDir, true)).toEqual(agentFiles);
 });
 
-it.skipIf(alwaysWork.length > 0).each([true, false])(
-  "checks integrity during boot migration only if proof is missing (sealed: %s)",
-  async (sealed) => {
-    const { env, stateDir, databasePath } = await healthyInstall();
-    const maintenance = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
-    try {
-      maintenance.run(() => openOpenClawAgentDatabase({ agentId: "main", env }));
-      closeOpenClawAgentDatabasesForTest();
-    } finally {
-      await maintenance.close();
-    }
-    closeOpenClawStateDatabaseForTest();
-    retireSqliteDatabaseAdmissionForPath(databasePath);
-    const sealPath = `${databasePath}.seal`;
-    expect(
-      readSqliteCleanCloseSeal(databasePath, fs.statSync(databasePath, { bigint: true })),
-    ).toBeDefined();
-    if (!sealed) {
-      fs.unlinkSync(sealPath);
-    }
-    const configPath = path.join(stateDir, "openclaw.json");
-    fs.writeFileSync(
-      configPath,
-      JSON.stringify({ gateway: { mode: "local" }, plugins: { enabled: false } }),
-    );
-    const legacy = path.join(stateDir, "tui", "last-session.json");
-    fs.mkdirSync(path.dirname(legacy));
-    fs.writeFileSync(
-      legacy,
-      JSON.stringify({
-        terminal: { sessionKey: "agent:main:tui-123", updatedAt: 100 },
-      }),
-    );
+it("imports a legacy TUI pointer without verifying its agent database", async () => {
+  const { env, stateDir, databasePath } = await healthyInstall();
+  const maintenance = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
+  try {
+    maintenance.run(() => openOpenClawAgentDatabase({ agentId: "main", env }));
+    closeOpenClawAgentDatabasesForTest();
+  } finally {
+    await maintenance.close();
+  }
+  closeOpenClawStateDatabaseForTest();
+  retireSqliteDatabaseAdmissionForPath(databasePath);
+  const configPath = path.join(stateDir, "openclaw.json");
+  fs.writeFileSync(
+    configPath,
+    JSON.stringify({ gateway: { mode: "local" }, plugins: { enabled: false } }),
+  );
+  const legacy = path.join(stateDir, "tui", "last-session.json");
+  fs.mkdirSync(path.dirname(legacy));
+  fs.writeFileSync(
+    legacy,
+    JSON.stringify({
+      terminal: { sessionKey: "agent:main:tui-123", updatedAt: 100 },
+    }),
+  );
 
-    const check = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
-    await upgradeStateOnGatewayStart({ ...env, OPENCLAW_CONFIG_PATH: configPath }, () => true);
+  const check = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+  await upgradeStateOnGatewayStart({ ...env, OPENCLAW_CONFIG_PATH: configPath }, () => true);
 
-    expect(fs.existsSync(legacy)).toBe(false);
-    expect(check.mock.calls.filter(([pathname]) => pathname === databasePath)).toHaveLength(
-      sealed ? 0 : 1,
-    );
-    if (sealed) {
-      expect(
-        readSqliteCleanCloseSeal(databasePath, fs.statSync(databasePath, { bigint: true })),
-      ).toBeDefined();
-    }
-  },
-);
+  expect(fs.existsSync(legacy)).toBe(false);
+  expect(check.mock.calls.filter(([pathname]) => pathname === databasePath)).toEqual([]);
+});
 
 const archiveFile = (f: Fixture) =>
   path.join(f.stateDir, "agents/main/sessions/legacy.jsonl.deleted.2026-07-24T01-02-03.000Z");
@@ -248,18 +229,6 @@ const guards: Array<{
       sql(f.databasePath, "SELECT count(*) FROM sqlite_schema WHERE name = ?", dropped),
   },
   {
-    condition: "integrity",
-    create: (f) => {
-      const key = String(sql(f.databasePath, "SELECT session_key FROM session_nodes"));
-      const index = String(
-        sql(f.databasePath, `${firstIndex} AND sql LIKE '%(session_key)%' ORDER BY name`),
-      );
-      corruptSqliteIndexKey(f.databasePath, index, key, `${key.slice(0, -1)}~`);
-    },
-    repaired: (f) =>
-      sql(f.databasePath, "SELECT integrity_check = 'ok' FROM pragma_integrity_check"),
-  },
-  {
     condition: "schema-additive",
     create: (f) => sql(f.databasePath, "DROP TABLE session_reactions"),
     repaired: (f) =>
@@ -303,7 +272,7 @@ const guards: Array<{
 
 const unread = new Set(
   alwaysWork.length > 0
-    ? ["transcript-archives", "archive-files", "integrity", ...alwaysWork.map(([c]) => c)]
+    ? ["transcript-archives", "archive-files", ...alwaysWork.map(([c]) => c)]
     : [],
 );
 it.each(guards.filter((guard) => !unread.has(guard.condition)))(

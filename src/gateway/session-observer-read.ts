@@ -12,7 +12,7 @@ import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 import type { GatewaySessionStoreTargetWithStore } from "./session-utils-store.types.js";
 
 export function captureSessionObserverRead(
-  deps: Pick<SessionObserverDeps, "getConfig" | "readSession" | "persistDigest">,
+  deps: Pick<SessionObserverDeps, "getConfig" | "readSession" | "persistDigest" | "onChanged">,
   sessionKey: string,
   agentId: string,
 ): SessionObserverRead {
@@ -87,7 +87,7 @@ export function captureSessionObserverRead(
       if (!target) {
         throw new Error("Session observer persistence requires an admitted source");
       }
-      return defaultPersistDigest({
+      const accepted = await defaultPersistDigest({
         ...params,
         storePath: target.storePath,
         target: {
@@ -102,6 +102,14 @@ export function captureSessionObserverRead(
           return params.stillCurrent?.() !== false;
         },
       });
+      if (accepted && params.digest.health !== "done" && params.digest.health !== "failed") {
+        deps.onChanged?.({
+          key: target.canonicalKey,
+          agentId: target.agentId,
+          storePath: target.storePath,
+        });
+      }
+      return accepted;
     },
   };
   return reader;

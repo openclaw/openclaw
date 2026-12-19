@@ -13,9 +13,11 @@ import type { SessionEntry, SessionToolOverrides } from "../../config/sessions/t
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CronCreatorAuthorityCapability } from "../../gateway/cron-creator-authority-grant.types.js";
 import type { DashboardMessageReadAdmission } from "../../gateway/message-action-turn-capability.js";
+import type { ExecRequestOwner } from "../../infra/exec-request-context.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import type { PluginCommandReplyOptions } from "../../plugins/plugin-command-dispatch-contract.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import type { ToolGrantOptions } from "../../shared/tool-grant.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -26,6 +28,7 @@ import type { MsgContext } from "../templating.js";
 import type { VerboseLevel } from "../thinking.shared.js";
 import type { CommandSessionMetadataChange } from "./command-session-metadata.js";
 import type { PreparedReplyConversation } from "./prompt-session-context.js";
+import type { ProviderNoticeOptions } from "./provider-failure-payload.js";
 import type { ReplyCallbackCustodyBinding } from "./reply-callback-custody.js";
 import type { ReplyOptionsWithOperationRunState } from "./reply-operation-run-state.js";
 import type { ReplySourceBinding } from "./reply-source-binding.types.js";
@@ -51,6 +54,9 @@ export type ReplyRunVerbosity = {
 };
 
 type InternalReplySessionOptions = {
+  turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"] & {
+    readQueuedEdit?: () => Promise<string | undefined>;
+  };
   normalizeThinkingLevelOverride?: boolean;
   withCommandNativeSubagents?: <T>(
     binding: {
@@ -82,13 +88,19 @@ type InternalReplySessionOptions = {
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   mediaNormalizationOwner?: "gateway";
   admittedSessionSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
+  /** Mode of the narrower session whose request this turn runs; see decideSessionExecutionGrant. */
+  senderPermissionMode?: SessionEntry["permissionMode"];
   cronCreatorAuthorityCapability?: CronCreatorAuthorityCapability;
   dashboardReadAdmission?: DashboardMessageReadAdmission;
   expectedExistingSessionId?: string;
   recordedSessionActivity?: { sessionId: string; sessionKey: string; at: number };
+  /** Session whose delivery route this turn must keep (main DM owner pin; see channels/session). */
+  pinnedMainDmRouteSessionKey?: string;
   expectedActiveReplyOperation?: ReplyOperation;
   newlyCreatedSessionId?: string;
   onDeliberateSilentTerminalReply?: () => void;
+  onExecRequestOwnersCaptured?: (owners: readonly ExecRequestOwner[]) => void;
+  progressCardVisibleInChat?: boolean;
   resolveReplyDelivery?: ReplyDeliveryObserver;
   resolveReplyDeliveryFacts?: ReplyDeliveryFactsObserver;
   cleanupBundleMcpOnRunEnd?: boolean;
@@ -108,6 +120,10 @@ type InternalReplySessionOptions = {
   sessionPromptSourceReplyDeliveryMode?: GetReplyOptions["sourceReplyDeliveryMode"];
   queueModeOverride?: QueueMode;
   replyOperation?: ReplyOperation;
+  /** Effective outbound channel selected by dispatch, not inferred from the incoming message. */
+  providerNoticeDeliveryChannel?: string;
+  /** Recovery facts for this input, captured by the immediate reply owner before finalization. */
+  providerNotice?: ProviderNoticeOptions;
   onReplyOperationAdmitted?: (operation: ReplyOperation) => void;
   onReplyOperationOwned?: (operation: ReplyOperation) => boolean | void;
   skillOverrides?: SessionToolOverrides["skills"];
@@ -115,6 +131,7 @@ type InternalReplySessionOptions = {
 };
 
 export type InternalGetReplyOptions = GetReplyOptions &
+  ToolGrantOptions &
   PluginCommandReplyOptions &
   InternalReplySessionOptions &
   ReplyOptionsWithOperationRunState &

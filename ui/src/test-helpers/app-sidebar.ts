@@ -12,6 +12,7 @@ import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { AgentsListResult, GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { RouteId } from "../app-route-paths.ts";
 import { createApplicationRouter } from "../app-routes.ts";
+import { AssistantDock } from "../app/assistant-dock.ts";
 import { createApplicationNavigationPreferences } from "../app/bootstrap-navigation-preferences.ts";
 import { createChatSubmissions } from "../app/chat-submissions.ts";
 import { createApplicationConfigCapability } from "../app/config.ts";
@@ -167,6 +168,7 @@ function usesPrimarySessionList(scope: SessionListOptions = {}) {
   return (
     (!scope.archivedFilter || scope.archivedFilter === "active") &&
     !scope.spawnedBy &&
+    !scope.excludeSubagentKeys &&
     scope.source !== "dashboard" &&
     !scope.ownerId &&
     !scope.involvingMe
@@ -334,6 +336,8 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       }
       return scopedSessions!.listSnapshot(scope);
     },
+    setNavigationRosterVisible: (visible: boolean) =>
+      scopedSessions!.setNavigationRosterVisible(visible),
     subscribeList: (...args: Parameters<SessionCapability["subscribeList"]>) =>
       scopedSessions!.subscribeList(...args),
     observeList: (...args: Parameters<SessionCapability["observeList"]>) =>
@@ -517,6 +521,7 @@ export function createContext(
     gateway,
     ...lifecycle,
     chatSubmissions: createChatSubmissions(),
+    assistantDock: new AssistantDock(),
     navigation: createApplicationNavigationPreferences(lifecycle.theme),
     navigate: vi.fn(),
     router,

@@ -8,7 +8,8 @@ import type {
   SessionsCatalogReadResult,
   SessionsCatalogRouteResult,
 } from "../../packages/gateway-protocol/src/index.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { loadConfig, writeConfigFile } from "../config/config.js";
 import {
   listSessionEntriesCore,
@@ -631,7 +632,7 @@ test("preserves model admission and rolls back revoked owned Beam adoption", asy
       const request = await releaseBeam("7".repeat(32), modelA);
       const historyImport = await import("../plugins/session-catalog-history-import.js");
       const realImport = historyImport.importSessionCatalogHistory;
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       const resume = createDeferredCore();
       const exited = createDeferredCore();
       let scope: { agentId: string; sessionKey: string; sessionId: string } | undefined;
@@ -658,14 +659,7 @@ test("preserves model admission and rolls back revoked owned Beam adoption", asy
         (error: unknown) => ({ error }),
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            pending,
-            "adoption settled before real history import",
-          ),
-          signal,
-        );
+        await entered.waitBefore(pending, "adoption settled before real history import", signal);
         const inflight = expectDefined(scope, "pending destination scope");
         expect(loadSessionEntryReadOnly(inflight)?.initializationPending).toBe(true);
         expect(JSON.stringify(await loadTranscriptEvents(inflight))).toContain(

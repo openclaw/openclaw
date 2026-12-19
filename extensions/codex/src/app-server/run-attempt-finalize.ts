@@ -357,6 +357,7 @@ export async function finalizeCodexAttempt(
           }
         }).assertLegacyCurrent,
         params,
+        contextHandoff: prompt.contextHandoff,
         settlementWarning: warning,
         agentId: sessionAgentId,
         notifyUserMessagePersisted,

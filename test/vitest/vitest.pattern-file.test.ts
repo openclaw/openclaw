@@ -57,9 +57,20 @@ it("plans Node CI test ownership before dependencies are installed", () => {
       "--eval",
       `import { matchesVitestGlob } from './test/vitest/vitest.pattern-file.ts';
            import { nonBrowserTestBasenamePattern } from './test/vitest/vitest.include-patterns.ts';
-           console.log(matchesVitestGlob('ui/src/example.test.ts', 'ui/src/**/' + nonBrowserTestBasenamePattern));`,
+           console.log(String(matchesVitestGlob('ui/src/example.test.ts', 'ui/src/**/' + nonBrowserTestBasenamePattern)));`,
     ],
-    { cwd: root, encoding: "utf8", env: { ...process.env, NODE_OPTIONS: "", NODE_PATH: "" } },
+    {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_OPTIONS: "",
+        NODE_PATH: "",
+        NO_COLOR: undefined,
+        NODE_DISABLE_COLORS: undefined,
+        FORCE_COLOR: "1",
+      },
+    },
   );
   expect(result.trim()).toBe("true");
 });
@@ -139,7 +150,6 @@ it.each([
 it("keeps a large exclusion inventory within Node's compiled-pattern cache budget", () => {
   const candidates = Array.from({ length: 12 }, (_, index) => `src/keep-${index}.test.ts`);
   const exclude = Array.from({ length: 260 }, (_, index) => `src/excluded-${index}.test.ts`);
-  // Node's matcher cache evicts the oldest entry when its size reaches 250.
   const cache = new Set<string>();
   let compilations = 0;
   const matcher = (file: string, pattern: string) => {

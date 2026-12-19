@@ -1,7 +1,4 @@
-import {
-  MessageInjectionPolicyMismatchError,
-  MessageInjectionTargetUnavailableError,
-} from "../../auto-reply/reply/message-injection-authority.js";
+import { MessageInjectionTargetUnavailableError } from "../../auto-reply/reply/message-injection-authority.js";
 import {
   prepareReplyToolAuthority,
   type ReplyToolAuthorityNarrow,
@@ -55,14 +52,17 @@ type ToolAuthorityAttempt = Pick<
   | "modelId"
   | "sandboxSessionKey"
   | "messageChannel"
-  | "toolsAllow"
   | "disableTools"
   | "runId"
   | "abortSignal"
   | "sessionTarget"
   | "toolAuthorityFingerprint"
   | "userTurnTranscriptRecorder"
-> & { hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"] };
+> & {
+  exactToolGrant?: import("../../shared/tool-grant.js").ExactToolGrant;
+  toolsAllow?: ReplyToolAuthorityInput["toolsAllow"];
+  hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"];
+};
 
 export async function withPreparedEmbeddedRunToolAuthority<T, Attempt extends ToolAuthorityAttempt>(
   internal: Pick<
@@ -181,7 +181,7 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
     : prepareReplyToolAuthority(
         {
           originatingChannel: attempt.messageChannel,
-          toolsAllow: attempt.toolsAllow,
+          toolsAllow: attempt.exactToolGrant ?? attempt.toolsAllow,
           disableTools: attempt.disableTools,
           operatorAuthority,
           run: {
@@ -418,35 +418,13 @@ async function withPreparedEmbeddedRunToolAuthorityOwned<T, Attempt extends Tool
                 }
               };
               assertPreparedOwner();
-              const selectedBinding = captureReplyToolAuthorityCallerBinding(
+              return captureReplyToolAuthorityCallerBinding(
                 operation?.projectToolAuthorityFingerprintAsync ?? direct?.projectAsync,
                 caller,
                 expected,
                 route,
                 assertPreparedOwner,
               );
-              if (!selectedBinding) {
-                return undefined;
-              }
-              return {
-                ...selectedBinding,
-                prepare: async () => {
-                  if (!operation && caller && "kind" in caller) {
-                    const selected = direct?.requestedRoute;
-                    if (
-                      selected &&
-                      (selected.provider !== caller.selectedRoute.provider ||
-                        selected.model !== caller.selectedRoute.model)
-                    ) {
-                      throw new MessageInjectionPolicyMismatchError(
-                        "model-fallback-changed",
-                        "The selected model changed before steering",
-                      );
-                    }
-                  }
-                  return selectedBinding.prepare();
-                },
-              };
             },
           );
           const binding: ReturnType<EmbeddedRunToolAuthorityBinding> = {

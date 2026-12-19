@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { NODE_WORKER_WORKSPACE_RETAIN_COMMAND as RETAIN_COMMAND } from "../../infra/node-commands.js";
 import { NODE_WORKER_SUPERVISOR_PROTOCOL_FEATURE } from "../../infra/node-runner-inventory.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -587,8 +588,7 @@ describe("node workspace retain coordinator", () => {
   ] as const)("rechecks %s ownership after repository manifest preparation", async (change) => {
     const placements = [placement()];
     const environments = [environment()];
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     let resultRevision = 0;
     let sessionCurrent = true;
     const { coordinator, invoke, warn } = createHarness({
@@ -608,14 +608,13 @@ describe("node workspace retain coordinator", () => {
         }
       },
       additionalManifestRefs: async () => {
-        entered.resolve();
-        await release.promise;
+        await gate.hold();
         return manifestRead(() => (sessionCurrent ? [baseManifest] : null));
       },
     });
     const startup = coordinator.start();
     try {
-      await entered.promise;
+      await gate.entered;
       expect(invoke).not.toHaveBeenCalled();
       if (change === "placement") {
         placements[0] = placement({ generation: 4 });
@@ -628,7 +627,7 @@ describe("node workspace retain coordinator", () => {
       } else if (change === "pending" || change === "late-pending") {
         placements[0] = placement({ turnClaim });
       }
-      release.resolve();
+      gate.release();
       await startup;
       if (change === "late-pending") {
         expect(invoke).not.toHaveBeenCalled();
@@ -648,7 +647,7 @@ describe("node workspace retain coordinator", () => {
         expectManifests(invoke, [baseManifest, `sha256:${"a".repeat(64)}`], 1);
       }
     } finally {
-      release.resolve();
+      gate.release();
       await startup;
     }
   });

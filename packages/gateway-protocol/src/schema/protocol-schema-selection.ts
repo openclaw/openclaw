@@ -123,6 +123,8 @@ const EXCLUDED_SCHEMA_EXPORTS = [
   "UsersListChannelIdentitiesResultSchema",
   "UsersLinkEmailParamsSchema",
   "UsersLinkEmailResultSchema",
+  "UsersCreateParamsSchema",
+  "UsersCreateResultSchema",
   "UsersMergeParamsSchema",
   "UsersMergeResultSchema",
   "UsersListParamsSchema",

@@ -1,15 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import { captureRequesterOrigin } from "../agents/requester-origin.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
 import { normalizeInputProvenance } from "./input-provenance.js";
-import { readReplyToPreview } from "./reply-preview.js";
 import type { PersistedUserTurnMessage, UserTurnInput } from "./user-turn-input.types.js";
 import type { UserTurnMessagePersistenceParams } from "./user-turn-transcript.types.js";
 
+const REPLY_PREVIEW_TEXT_MAX_CHARS = 2000;
+const REPLY_PREVIEW_SENDER_MAX_CHARS = 200;
 const STEER_TARGET_RUN_ID_MAX_CHARS = 512;
 
 export function buildRunUserTurnIdempotencyKey(runId: string): string {
@@ -19,6 +21,11 @@ export function buildRunUserTurnIdempotencyKey(runId: string): string {
 export function normalizePersistedSteerTargetRunId(value: unknown): string | undefined {
   const normalized = normalizeOptionalString(value);
   return normalized && normalized.length <= STEER_TARGET_RUN_ID_MAX_CHARS ? normalized : undefined;
+}
+
+export function isSteeredTurnInput(message: object): boolean {
+  const meta = asOptionalRecord(Reflect.get(message, "__openclaw"));
+  return typeof meta?.steerTargetRunId === "string";
 }
 
 export function buildChannelUserTurnSender(ctx: MsgContext): UserTurnInput["sender"] {
@@ -64,7 +71,8 @@ export function buildPersistedUserTurnMetadata(
     ? readTranscriptSenderIdentity(input.sender?.identity)
     : undefined;
   const replyToId = normalizeOptionalString(input.replyToId);
-  const replyToPreview = readReplyToPreview(input.replyToPreview);
+  const replyPreviewText = normalizeOptionalString(input.replyToPreview?.text);
+  const replyPreviewSender = normalizeOptionalString(input.replyToPreview?.senderLabel);
   const requesterOrigin = input.requesterOrigin
     ? captureRequesterOrigin({ requesterOrigin: input.requesterOrigin })
     : undefined;
@@ -92,7 +100,21 @@ export function buildPersistedUserTurnMetadata(
       : {}),
     ...(input.humanAddressed ? { humanAddressed: true } : {}),
     ...(replyToId ? { replyToId } : {}),
-    ...(replyToPreview ? { replyToPreview } : {}),
+    ...(replyPreviewText
+      ? {
+          replyToPreview: {
+            text: truncateUtf16Safe(replyPreviewText, REPLY_PREVIEW_TEXT_MAX_CHARS),
+            ...(replyPreviewSender
+              ? {
+                  senderLabel: truncateUtf16Safe(
+                    replyPreviewSender,
+                    REPLY_PREVIEW_SENDER_MAX_CHARS,
+                  ),
+                }
+              : {}),
+          },
+        }
+      : {}),
     ...(input.transport ? { transport: structuredClone(input.transport) } : {}),
     ...(normalizedMedia.length > 0 ? { media: normalizedMedia } : {}),
     ...(input.mediaImageLayout
@@ -249,7 +271,15 @@ export function preparePersistedUserTurnMessageForTranscriptWrite(
   const intent = structuredClone(originalMeta?.intent);
   const senderIsOwner = originalMeta?.senderIsOwner;
   const replyToId = normalizeOptionalString(originalMeta?.replyToId);
-  const replyToPreview = readReplyToPreview(originalMeta?.replyToPreview);
+  const originalReplyPreview = asOptionalRecord(originalMeta?.replyToPreview);
+  const replyPreviewText = normalizeOptionalString(originalReplyPreview?.text);
+  const replyPreviewSender = normalizeOptionalString(originalReplyPreview?.senderLabel);
+  const replyToPreview = replyPreviewText
+    ? {
+        text: replyPreviewText,
+        ...(replyPreviewSender ? { senderLabel: replyPreviewSender } : {}),
+      }
+    : undefined;
   const originalTransport = originalMeta?.transport;
   const steerTargetRunId = normalizePersistedSteerTargetRunId(originalMeta?.steerTargetRunId);
   const humanAddressed = originalMeta?.humanAddressed === true;

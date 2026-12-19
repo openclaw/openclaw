@@ -62,11 +62,28 @@ type MemoryCandidateRequest = {
   limit?: number;
   activeProjectKeys?: readonly string[];
 };
+export type MemoryStoreFieldName =
+  | "title"
+  | "tags"
+  | "excerpt"
+  | "kind"
+  | "subject"
+  | "attribution";
+export type MemoryStoreFieldRequirement = {
+  field: MemoryStoreFieldName;
+  required?: boolean;
+  description?: string;
+  values?: readonly string[];
+};
 export type MemoryStoreRequest = {
   text: string;
   title?: string;
   tags?: readonly string[];
   origin?: "tool" | "flush" | "capture";
+  excerpt?: string;
+  kind?: string;
+  subject?: string;
+  attribution?: string;
 };
 export type MemoryStoreResult =
   | { status: "stored"; reference: MemoryReference }
@@ -77,6 +94,7 @@ export type MemoryProviderCapabilities = {
   candidates: readonly ("trigger" | "project")[];
   projectFilter: boolean;
   store?: boolean;
+  storeFields?: readonly MemoryStoreFieldRequirement[];
 };
 
 export type MemoryProviderHandle = {

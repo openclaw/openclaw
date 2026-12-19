@@ -59,9 +59,20 @@ export function createRequesterSettleBatchCompletion(params: {
         delivered: delivery?.delivered,
         finalAssistantVisibleText: delivery?.finalAssistantVisibleText,
       });
-      if (!params.pause && delivery?.delivered === true && wakeRunId) {
-        await resumeParkedGoal(params.requesterSessionKey, wakeRunId);
+      if (params.pause || !delivery?.delivered) {
+        return;
       }
+      if (wakeRunId) {
+        await resumeParkedGoal(params.requesterSessionKey, wakeRunId);
+        return;
+      }
+      await resumeParkedGoal(
+        params.requesterSessionKey,
+        batch.flatMap((entry) => {
+          const receipt = entry.delivery?.requesterDelivery;
+          return receipt?.state === "consumed" && receipt.runId ? [receipt.runId] : [];
+        }),
+      );
     });
   };
 }

@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { AgentDeletionCommitUncertainError } from "../../agents/agent-lifecycle-registry.js";
+import { sameScheduleLineage } from "../../gateway/openclaw-id/schedule-lineage.js";
+import { scheduleLineageSchema } from "../../gateway/openclaw-id/tunnel-principal-schema.js";
 import { trackAsyncWork } from "../../shared/async-work-scope.js";
 import {
   type CronActiveJobMarker,
@@ -20,7 +22,7 @@ import { removeCronJobBaseSession } from "../session-reaper.js";
 import { removeStaleCronJobFamilyRowsByKey } from "../store.js";
 import type { CronJobMutation } from "../store/job-mutations.types.js";
 import { systemOwnedDeclarationKeyNamespace } from "../system-owned-declaration.js";
-import type { CronJobCreate, CronJobPatch } from "../types.js";
+import type { CronJobCreate, CronJobPatch, CronStoredJob } from "../types.js";
 import { clearRetargetedCronDeliveryAccount } from "./delivery-merge.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
 import { declarativeFields } from "./jobs-declarative.js";
@@ -40,7 +42,9 @@ import {
   registerPendingCronSessionCleanup,
 } from "./locked.js";
 import { normalizeOptionalAgentId } from "./normalize.js";
+import type { OpenClawIdScheduleLineage } from "./openclaw-id-impact.js";
 import { resolveCurrentDefaultAgentId } from "./ops-shared.js";
+import { refreshCronScheduler } from "./scheduler-actor.js";
 import { captureCronSchedulerSnapshot } from "./scheduler-config.js";
 import type {
   CronAddOptions,
@@ -50,7 +54,7 @@ import type {
   CronUpdateOptions,
   CronUpdatePrecondition,
 } from "./state.js";
-import { emit, prepareCronServiceStore } from "./state.js";
+import { discardCommittedJobNotices, emit, prepareCronServiceStore } from "./state.js";
 import {
   captureCronJobMutationSource,
   captureCronServiceMutationSource,
@@ -62,6 +66,74 @@ import {
 } from "./store.js";
 
 const RETRY_ADD_AFTER_SESSION_CLEANUP = new Error("retry add after session cleanup");
+
+export async function suspendOpenClawIdJobs(
+  state: CronServiceState,
+  input: OpenClawIdScheduleLineage,
+  assertCurrent: () => void,
+) {
+  const lineage = scheduleLineageSchema.parse(input);
+  assertCurrent();
+  const { stopWorkStartedBy } = await import("../../gateway/chat-abort-stop-work.js");
+  const preparation = prepareCronServiceStore(state);
+  if (preparation) {
+    await preparation;
+  }
+  const source = captureCronServiceMutationSource(state);
+  const result = { enabled: 0, disabled: 0, stopRequested: 0 };
+  const jobs = await locked(state, async () => {
+    const check = () => {
+      if (state.stopped) {
+        throw new Error("The automation scheduler has stopped.");
+      }
+      assertCurrent();
+    };
+    check();
+    source.assertCurrent();
+    const affected: CronStoredJob[] = [];
+    await persistCronJobMutation({
+      state,
+      source,
+      method: "cron.update",
+      assertCurrent: check,
+      jobMutation: { kind: "suspend-openclaw-id", lineage },
+      jobMutationSnapshot: {
+        nowMs: state.deps.nowMs(),
+        scheduler: await captureCronSchedulerSnapshot(state),
+      },
+      afterCommit() {
+        for (const job of state.store!.jobs) {
+          const suspended = job.openClawIdSuspension;
+          if (!suspended || !sameScheduleLineage(suspended, lineage)) {
+            continue;
+          }
+          affected.push(job);
+          result[suspended.wasEnabled ? "enabled" : "disabled"]++;
+        }
+        result.stopRequested = stopWorkStartedBy({
+          stateIdentityKey: source.context.admission.identity.key,
+          storeKey: source.storeKey,
+          scheduledJobs: affected,
+          reason: "OpenClaw ID reset.",
+        }).stopRequested;
+      },
+      afterPublish() {
+        for (const job of affected) {
+          emit(state, { jobId: job.id, action: "updated", job });
+        }
+        refreshCronScheduler(state);
+      },
+    });
+    return affected;
+  });
+  await Promise.all(
+    jobs.map(async (job) => {
+      await state.deps.stopSuspendedWatcher?.(job);
+      await discardCommittedJobNotices(state, job.id);
+    }),
+  );
+  return result;
+}
 
 export async function quiesceJobs(
   state: CronServiceState,
@@ -146,6 +218,7 @@ export async function add(
         createdActor: opts?.createdActor,
         sourceConversation: opts?.sourceConversation,
         operatorSource: opts?.operatorSource,
+        directGatewayCapture: opts?.directGatewayCapture,
         skillLibrarySelections: opts?.skillLibrarySelections,
         scheduledToolPolicy: opts?.scheduledToolPolicy,
         toolsAllowProvenance: opts?.toolsAllowProvenance,
@@ -157,12 +230,17 @@ export async function add(
       nowMs: state.deps.nowMs(),
       scheduler: await captureCronSchedulerSnapshot(state, configuredChannels, source),
     };
-    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot).catch(
-      (error: unknown) => {
+    const plan = await prepareCronJobMutation(state, source, mutation, mutationSnapshot)
+      .then((prepared) => {
+        if (prepared.job) {
+          opts?.validateJob?.(prepared.job);
+        }
+        return prepared;
+      })
+      .catch((error: unknown) => {
         opts?.onPlanRejected?.();
         throw error;
-      },
-    );
+      });
     if (!plan.job) {
       throw new Error("Cron add produced no job");
     }
@@ -295,6 +373,7 @@ async function updateLoadedJob(params: {
       streamSandbox: opts?.streamSandbox,
       streamOperatorSource: opts?.streamOperatorSource,
       operatorSource: opts?.operatorSource,
+      directGatewayCapture: opts?.directGatewayCapture,
       operatorSourceExecutionRevision: opts?.operatorSourceExecutionRevision,
       sourceConversation: opts?.sourceConversation,
       inferenceBinding: opts?.inferenceBinding,
@@ -306,6 +385,7 @@ async function updateLoadedJob(params: {
       offerOwnerProfileId: opts?.offerOwnerProfileId,
       expectedOfferedOwner: opts?.expectedOfferedOwner,
       requireOwnerReauthorization: opts?.requireOwnerReauthorization,
+      reauthorizeOpenClawId: opts?.reauthorizeOpenClawId,
       operatorSourceCaptured: opts?.operatorSourceCaptured,
       adoptPersonalOwner: opts?.adoptPersonalOwner,
       captured: false,
@@ -387,10 +467,11 @@ async function updateLoadedJob(params: {
     });
   }
   source.assertCurrent();
-  return await persistUpdatedJob({
+  const committedJob = await persistUpdatedJob({
     state,
     previousJob,
     nextJob,
+    editorProfileId: opts?.editorProfileId,
     source,
     commitGuard: opts?.commitGuard,
     streamAuthority: opts,
@@ -403,6 +484,8 @@ async function updateLoadedJob(params: {
     jobMutation: mutation,
     jobMutationSnapshot: mutationSnapshot,
   });
+  const warning = await state.deps.deferredNoticeWarning?.(previousJob, committedJob);
+  return warning ? { ...committedJob, warning } : committedJob;
 }
 
 export async function update(

@@ -1,6 +1,6 @@
 export function buildContextOverflowRecoveryText(): string {
   return (
-    "⚠️ Auto-compaction could not recover this turn. I kept this conversation mapped to the current session. Please try again, use /compact, or use /new to start a fresh session." +
-    "\n\nTry starting a fresh session or using a model with a larger context window."
+    "⚠️ OpenClaw couldn’t shorten this chat enough to continue. The chat is still in the same session." +
+    "\n\nSwitch to a model that can handle more chat history before sending another message."
   );
 }

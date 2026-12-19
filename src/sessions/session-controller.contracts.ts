@@ -82,6 +82,7 @@ type ReplyOperationResult = Exclude<ControllerReplyOperationResult, { kind: "yie
 export type ReplyTurnKind = "visible" | "queued_followup";
 
 type ReplyMessageInjectionOwner = {
+  readonly ownerSettlement: Promise<void>;
   readonly backendIdentity: object;
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;
@@ -323,6 +324,7 @@ export type ReplyRunCompletionObservation = {
 
 export type ReplyRunAdmissionBarrier = {
   settled: Promise<void>;
+  subscribeSettled: (listener: () => void) => () => void;
   source: ReplyRunAdmissionSource;
   sources: Map<OpenClawAgentDatabaseIdentity | undefined, ReplyRunAdmissionSource>;
 };
@@ -499,6 +501,8 @@ export type SessionControllerInput = {
   mailbox: SessionControllerMailbox;
   readonly custody: SessionControllerSourceCustody;
   readonly settlement: ReturnType<typeof createDeferredCore<void>>;
+  /** A steering source can retire before the turn that consumed its attachments. */
+  consumingTurnSettlement?: Promise<void>;
   sourceSessionId?: string;
   target?: SessionTarget;
   source?: FollowupRun;
@@ -507,7 +511,7 @@ export type SessionControllerInput = {
     deliveryRoute?: DeliveryContext;
     run<T>(run: () => Promise<T>): Promise<T>;
   }>;
-  phase: "preparing" | "waiting" | "injecting" | "claimed" | "consumed";
+  phase: "preparing" | "waiting" | "injecting" | "claimed" | "replying" | "consumed";
   readonly injectionOrder: {
     readonly resolved: boolean;
     settled: Promise<boolean>;
@@ -522,7 +526,11 @@ export type SessionControllerInput = {
     accepted?: boolean;
   };
   steerOutcome?: Extract<ChatSteerResult, { status: "queued" }>;
+  /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
+  queuedBehindStuckRun?: true;
   steer?: {
+    timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
+    requestedAtSequence?: number;
     retry: (
       target: ReplyMessageInjectionTarget,
       assertCurrent: () => void,
@@ -544,6 +552,7 @@ export type SessionControllerInput = {
   reject?: (error: unknown) => void;
   task?: (claim: SessionControllerMailboxClaim) => void;
   taskTurnKind?: SessionControllerTurnKind;
+  resolvingControl?: "concurrent" | "serialized" | false;
   mutation?: Mutation;
   withdrawalHolds: number;
   retirementRequested?: boolean;
@@ -551,6 +560,13 @@ export type SessionControllerInput = {
   retirementPending?: boolean;
   payload: "unbound" | "ready" | "summary";
 };
+
+export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
+  return (
+    (input.phase !== "replying" || input.retirementRequested === true) &&
+    !input.claim?.operation?.admissionRetired
+  );
+}
 
 export type SessionControllerMailboxClaim = {
   readonly mailbox: SessionControllerMailbox;
@@ -575,6 +591,8 @@ export type SessionControllerMailbox = {
   claim?: SessionControllerMailboxClaim;
   priority?: SessionControllerInput;
   preparing?: boolean;
+  /** Why the last selection pass selected nothing and the input it refused, for wait diagnostics only. */
+  selectionRefusal?: { reason: string; input: SessionControllerInput };
   wake(): void;
   dispatch?: (claim: SessionControllerMailboxClaim) => Promise<void>;
   dispatchEnabled?: boolean;
@@ -599,6 +617,8 @@ export type SessionControllerMailbox = {
 
 export type SessionControllerSourceAdapter = {
   admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
+  /** Sender ceiling of the admitted run, kept for restart recovery. */
+  permissionCeiling?: SessionPermissionMode;
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;
   readonly authority?: { assertCurrent?(): void; signal?: AbortSignal };
@@ -679,6 +699,8 @@ export type ReplyOperationRunState = {
   sessionEventDelivery?: false;
   admission?: ReplyOperationAdmissionSnapshot;
   followupQueueDisposition?: FollowupQueueDisposition;
+  /** Queued behind an operation the watchdog stopped, with no forced cleanup left to retire it. */
+  queuedBehindStuckRun?: true;
   questionInputHandled?: true;
   messageInjectionAborted?: true;
   agentTurnOwner?: ReplyOperation;
@@ -733,12 +755,6 @@ export type EmbeddedAgentQueueHandle = {
 export type EmbeddedAgentQueueMessageOptions = ReplyBackendQueueMessageOptions;
 
 export type EmbeddedAgentQueueMessageResult = ReplyBackendQueueMessageResult;
-
-export type ActiveEmbeddedRunSnapshot = {
-  transcriptLeafId: string | null;
-  messages?: unknown[];
-  inFlightPrompt?: string;
-};
 
 export type EmbeddedRunToolAuthorityBinding = (registration: {
   sessionId: string;
@@ -797,6 +813,7 @@ export type SessionStopChildrenResult = Readonly<{
   stopped: number;
   failed: number;
   execAborted?: boolean;
+  continuationRetired?: true;
 }>;
 
 export type CapturedSessionControllerEffect = Readonly<{

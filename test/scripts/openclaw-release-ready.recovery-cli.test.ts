@@ -16,9 +16,6 @@ afterEach(() => {
   vi.resetModules();
 });
 
-// Exercise the actual CLI entrypoint through archive loading, recovery authentication,
-// Q-owned npm adoption, retained dispatch intent, and the last live authority check.
-// GitHub is fixture transport only; package sealing and publication are not run.
 describe("release readiness consumes receipt-backed recovery", () => {
   it.each([false, true])(
     "dispatches only with current recovery authority (revoked=%s)",

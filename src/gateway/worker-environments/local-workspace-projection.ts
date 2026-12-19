@@ -19,8 +19,12 @@ import type {
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { resolveTranscriptAppendRefusal } from "../../config/sessions/session-accessor.sqlite-transcript-write-guard.js";
+import type { SessionEntryCurrentSource } from "../../config/sessions/session-entry-current.types.js";
 import { withSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { captureSessionEntryMetadataRead } from "../../config/sessions/session-entry-source-authority.js";
+import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/session-transcript-writer-claim-error.js";
+import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
@@ -28,8 +32,13 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
+import { createWorkerWorkspaceConflictTranscriptHandlers } from "../worker-workspace-conflict-transcript.js";
 import { localWorkspaceProjectionPath } from "./local-workspace-checkout.js";
-import { removeLocalWorkspaceCheckpointCapture } from "./local-workspace-checkpoint.js";
+import {
+  removeLocalWorkspaceCheckpointCapture,
+  withLocalWorkspaceCheckpointStore,
+} from "./local-workspace-checkpoint.js";
+import { LocalWorkspaceConflictError } from "./local-workspace-conflict-error.js";
 import { finishLocalWorkspaceHandoff } from "./local-workspace-handoff.js";
 import { assertLocalWorkspaceProjectionOwner } from "./local-workspace-owner-identity.js";
 import { runLocalWorkspaceProjection } from "./local-workspace-projection-operation.js";
@@ -40,6 +49,7 @@ import type { LocalWorkspaceCustody, LocalWorkspaceOwner } from "./local-workspa
 type PendingWorkspaceOperation<T> = { result: Promise<T>; signal?: AbortSignal };
 const pendingCheckpoints = new Map<string, PendingWorkspaceOperation<void>>();
 const pendingPreparations = new Map<string, PendingWorkspaceOperation<string>>();
+const pendingDurableNotices = new Set<string>();
 
 export function withLocalWorkspacePreparation(
   owner: LocalWorkspaceOwner,
@@ -139,12 +149,11 @@ export function checkpointLocalWorkspace(
     owner,
     [owner.agentId, owner.sessionKey, owner.sessionId, owner.lifecycleRevision],
     (beginCapture) =>
-      withLocalWorkspaceStore({ ...owner, worktreeId: owner.worktree.id }, async (store) => {
+      withLocalWorkspaceCheckpointStore(owner, async (store) => {
         beginCapture();
-        if (
-          !options.knownMutation &&
-          (await probeUnchangedLocalWorkspace(owner, store, ["canonical"]))
-        ) {
+        const live = await liveProjectionOperations(owner, store);
+        const prepared = await live?.prehash();
+        if (prepared === "unchanged" && !options.knownMutation) {
           await removeLocalWorkspaceCheckpointCapture(store.get()!.projection_path, {
             signal: store.signal,
             commitGuard: store.assertCurrent,
@@ -156,6 +165,7 @@ export function checkpointLocalWorkspace(
           store,
           (state, quiescence, capture) =>
             state.synchronize("canonical", {
+              preparedEntries: prepared === "unchanged" ? undefined : prepared,
               captureRejected: true,
               capture,
               afterCapture:
@@ -178,6 +188,7 @@ export async function withSettledLocalWorkspace<T>(
     retireRuntime?: true | "archive";
     restoreSnapshot?: boolean;
     finishRestore?: boolean;
+    allowFileConflict?: boolean;
     sessionOwner?: Pick<
       LocalWorkspaceOwner,
       "agentId" | "sessionKey" | "sessionId" | "lifecycleRevision"
@@ -290,12 +301,49 @@ export async function withSettledLocalWorkspace<T>(
         owner,
         store,
         async (state, quiescence) => {
+          let fileConflict: LocalWorkspaceCustody["fileConflict"];
           if (params.finishRestore) {
             await state.finishRestore();
           } else if (params.restoreSnapshot) {
             await state.restoreSnapshot();
           } else if (state.current().baseline_ref) {
-            await state.synchronize("canonical");
+            // A retained Files edit must check its preview before synchronization.
+            // Replaying a guest patch here could overwrite a newly restored base.
+            let pending = params.allowFileConflict ? await state.pendingFileConflict() : undefined;
+            if (!pending) {
+              try {
+                await state.synchronize("canonical");
+              } catch (error) {
+                if (!params.allowFileConflict || !(error instanceof LocalWorkspaceConflictError)) {
+                  throw error;
+                }
+                pending = await state.pendingFileConflict();
+                if (!pending) {
+                  throw error;
+                }
+              }
+            }
+            if (pending) {
+              const { ref } = pending;
+              fileConflict = {
+                ...pending,
+                settle: async (file) => {
+                  try {
+                    await state.settle();
+                  } catch (other) {
+                    const remaining = await state.pendingFileConflict();
+                    // A different file can still block the next turn after this save.
+                    if (
+                      !(other instanceof LocalWorkspaceConflictError) ||
+                      remaining?.ref !== ref ||
+                      remaining.paths.includes(file)
+                    ) {
+                      throw other;
+                    }
+                  }
+                },
+              };
+            }
             if (params.retireRuntime) {
               await state.synchronize("projection");
             }
@@ -314,6 +362,7 @@ export async function withSettledLocalWorkspace<T>(
                   worktreeId: worktree.id,
                   projectionPath: current.projection_path,
                   projectionRevision: current.revision,
+                  fileConflict,
                   ...(params.retireRuntime === "archive" && {
                     archiveSnapshot: state.archiveSnapshot,
                   }),
@@ -347,7 +396,7 @@ export async function withSettledLocalWorkspace<T>(
 }
 
 export async function withSettledLocalWorkspacePath<T>(
-  params: { cwd: string; assertCurrent?: () => void },
+  params: { cwd: string; assertCurrent?: () => void; allowFileConflict?: boolean },
   operation: (custody?: LocalWorkspaceCustody) => Promise<T>,
 ): Promise<T> {
   const context = captureWorktreeRunEndContext(process.env);
@@ -356,7 +405,12 @@ export async function withSettledLocalWorkspacePath<T>(
   params.assertCurrent?.();
   return record
     ? await withSettledLocalWorkspace(
-        { worktree: record, env, assertCurrent: params.assertCurrent },
+        {
+          worktree: record,
+          env,
+          assertCurrent: params.assertCurrent,
+          allowFileConflict: params.allowFileConflict,
+        },
         operation,
       )
     : await operation();
@@ -367,8 +421,8 @@ export function reuseLocalWorkspaceProjection(
   signal?: AbortSignal,
   beginCapture?: () => void,
 ) {
-  return withLocalWorkspaceStore(
-    { ...owner, worktreeId: owner.worktree.id, signal },
+  return withLocalWorkspaceCheckpointStore(
+    owner,
     async (store) => {
       using phases = observeDiagnosticsTimelinePhases(
         "attempt.setup.sandbox.workspace_selection.reuse.reconcile",
@@ -388,8 +442,9 @@ export function reuseLocalWorkspaceProjection(
         if (store.get()?.baseline_ref) {
           beginCapture?.();
         }
+        const live = await liveProjectionOperations(owner, store);
         return (
-          (await probeUnchangedLocalWorkspace(owner, store, ["canonical", "projection"], (target) =>
+          (await live?.probeUnchanged(["canonical", "projection"], (target) =>
             markPhase(target === "canonical" ? "probeCanonical" : "probeProjection"),
           )) ??
           (await runLocalWorkspaceProjection(owner, store, (state) => state.reuse(), {
@@ -402,15 +457,11 @@ export function reuseLocalWorkspaceProjection(
         phases.mark("attempt.setup.sandbox.workspace_selection.reuse.release");
       }
     },
+    signal,
   );
 }
 
-async function probeUnchangedLocalWorkspace(
-  owner: LocalWorkspaceOwner,
-  store: LocalWorkspaceStore,
-  targets: readonly ("canonical" | "projection")[],
-  markProbe?: (target: "canonical" | "projection") => void,
-) {
+async function liveProjectionOperations(owner: LocalWorkspaceOwner, store: LocalWorkspaceStore) {
   const row = store.get();
   if (
     !row ||
@@ -419,12 +470,7 @@ async function probeUnchangedLocalWorkspace(
   ) {
     return undefined;
   }
-  return await projectionOperations(
-    owner,
-    store,
-    row,
-    await localWorkspaceProjectionPath(owner),
-  ).probeUnchanged(targets, markProbe);
+  return projectionOperations(owner, store, row, await localWorkspaceProjectionPath(owner));
 }
 
 export async function withLocalWorkspaceProjection<T>(
@@ -532,17 +578,25 @@ export async function resolveLocalWorkspaceOwner(params: {
   const metadata = captureSessionEntryMetadataRead(scope, assertActive);
   try {
     let databaseIdentity: string | undefined;
+    let source: SessionEntryCurrentSource | undefined;
     const entry = metadata
       ? metadata.readCurrent()
       : await withSessionEntryReadOnlyInWorker(
           scope,
           assertActive,
-          async (read) => {
+          async (read, reader) => {
             if (!read.ok) {
               throw read.error;
             }
             const preparedEntry = read.value;
             if (databaseIdentity && preparedEntry) {
+              if (reader.source) {
+                source = {
+                  ...reader.source,
+                  sessionKey: scope.sessionKey,
+                  readCustody: reader.readCustody,
+                };
+              }
               retained = retainPreparedSessionEntryPredicate({
                 databaseIdentity,
                 sessionKey: scope.sessionKey,
@@ -587,7 +641,7 @@ export async function resolveLocalWorkspaceOwner(params: {
     ) {
       throw new Error("Local sandbox managed workspace owner changed");
     }
-    const assertSessionCurrent = () => {
+    const assertSessionBinding = () => {
       if (!metadata) {
         assertActive();
         if (!retained?.isCurrent()) {
@@ -605,11 +659,51 @@ export async function resolveLocalWorkspaceOwner(params: {
         throw new Error("Local sandbox workspace changed. Start a new turn.");
       }
     };
+    let workspaceReleased = false;
+    let pendingReports = 0;
+    const notices = source ? pendingDurableNotices : new Set<string>();
+    const releaseIfIdle = () => {
+      if (workspaceReleased && pendingReports === 0) {
+        release();
+      }
+    };
+    const assertSessionCurrent = () => {
+      if (workspaceReleased) {
+        throw new Error("Local sandbox workspace was released. Start a new turn.");
+      }
+      assertSessionBinding();
+    };
     const assertCurrent = () => {
       assertSessionCurrent();
       assertWorktreeCurrent();
     };
     assertCurrent();
+    const transcriptTarget = captureSessionTranscriptTargetBinding({
+      ...scope,
+      storePath: metadata?.storePath ?? source?.path ?? scope.storePath,
+      sessionId: entry.sessionId,
+      expectedOwner: {
+        lifecycleRevision: entry.lifecycleRevision,
+        activeWriterRunId: entry.activeWriterRunId,
+      },
+    });
+    const assertReportCurrent = () => {
+      assertSessionBinding();
+      assertWorktreeCurrent();
+      if (!metadata && !source) {
+        throw new Error("The session store for the workspace notice is unavailable.");
+      }
+      const current = metadata ? metadata.readCurrent() : retained?.readRetainedEntry();
+      const refusal = resolveTranscriptAppendRefusal(current, transcriptTarget, transcriptTarget);
+      if (refusal) {
+        throw new SessionTranscriptWriterClaimReboundError(refusal);
+      }
+    };
+    const { reportNote } = createWorkerWorkspaceConflictTranscriptHandlers(
+      transcriptTarget,
+      assertReportCurrent,
+      source && { source, assertCurrent: assertReportCurrent },
+    );
     const owner: LocalWorkspaceOwner & Disposable = {
       agentId: params.agentId,
       sessionKey: params.sessionKey,
@@ -623,7 +717,36 @@ export async function resolveLocalWorkspaceOwner(params: {
         predicates: [{ kind: "live-binding", record: worktree }],
       },
       env,
-      [Symbol.dispose]: release,
+      async reportNote(message, omissionId) {
+        assertSessionCurrent();
+        const key = source
+          ? JSON.stringify([
+              source.databaseIdentity,
+              source.databaseBirthtime,
+              worktree.id,
+              transcriptTarget,
+              omissionId,
+            ])
+          : omissionId;
+        if (notices.has(key)) {
+          assertReportCurrent();
+          return;
+        }
+        notices.add(key);
+        pendingReports++;
+        try {
+          const write = () => reportNote(message, omissionId);
+          await (metadata ? metadata.withStorage(write) : write());
+        } finally {
+          notices.delete(key);
+          pendingReports--;
+          releaseIfIdle();
+        }
+      },
+      [Symbol.dispose]() {
+        workspaceReleased = true;
+        releaseIfIdle();
+      },
     };
     if (entry.localWorkspaceHandoff) {
       phases.mark("attempt.setup.sandbox.workspace_selection.owner.handoff");

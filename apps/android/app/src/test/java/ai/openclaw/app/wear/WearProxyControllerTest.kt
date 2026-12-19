@@ -3,14 +3,20 @@ package ai.openclaw.app.wear
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.wear.shared.WearEventType
 import ai.openclaw.wear.shared.WearMessage
+import ai.openclaw.wear.shared.WearProtocol
 import ai.openclaw.wear.shared.WearProtocolCodec
 import ai.openclaw.wear.shared.WearProxyCapability
 import ai.openclaw.wear.shared.WearRealtimeTalkSnapshot
 import ai.openclaw.wear.shared.WearRpcMethod
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -897,7 +903,7 @@ class WearProxyControllerTest {
           requestGateway = { method, params, _ ->
             requestedMethod = method
             requestedParams = params
-            if (method == "sessions.resolve") {
+            if (method != "sessions.list") {
               throw WearProxyGatewayException("INVALID_REQUEST", "agent \"main\" does not match session key agent \"work\"")
             }
             json.parseToJsonElement(
@@ -969,13 +975,18 @@ class WearProxyControllerTest {
       val controller =
         WearProxyController(
           requestGateway = { method, params, route ->
-            if (method == "sessions.resolve") {
+            if (method == "sessions.describe") {
               assertEquals("gateway-a", route)
               assertEquals("work", params.getValue("agentId").jsonPrimitive.content)
               assertEquals(key, params.getValue("key").jsonPrimitive.content)
               buildJsonObject {
-                put("ok", true)
-                put("key", resolvedKey)
+                put(
+                  "session",
+                  buildJsonObject {
+                    put("key", resolvedKey)
+                    put("archived", false)
+                  },
+                )
               }
             } else {
               assertEquals("main", params.getValue("agentId").jsonPrimitive.content)
@@ -1035,13 +1046,25 @@ class WearProxyControllerTest {
     runTest {
       val requestedMethods = mutableListOf<String>()
       val requestedParams = mutableListOf<JsonObject>()
+      var archived = false
+      var exists = true
+      var provisional = false
       val controller =
         WearProxyController(
           requestGateway = { method, params, _ ->
             requestedMethods += method
             requestedParams += params
-            if (method == "sessions.resolve") {
-              json.parseToJsonElement("""{"ok":true,"key":"agent:main:watch-selected"}""")
+            if (method == "sessions.describe") {
+              if (!exists) return@WearProxyController json.parseToJsonElement("""{"session":null}""")
+              buildJsonObject {
+                put(
+                  "session",
+                  buildJsonObject {
+                    put("key", "agent:main:watch-selected")
+                    put("archived", archived)
+                  },
+                )
+              }
             } else {
               assertEquals("sessions.list", method)
               json.parseToJsonElement(
@@ -1053,19 +1076,20 @@ class WearProxyControllerTest {
           gatewayStatusText = { "Connected" },
           gatewayRoute = "gateway-a",
           activeAgentId = { "main" },
+          activeSessionKey = { "agent:main:watch-selected" },
+          isProvisionalReplySession = { provisional },
         )
 
-      val response =
-        controller.handle(
-          request(
-            WearRpcMethod.SessionsList,
-            buildJsonObject {
-              put("limit", 5)
-              put("gatewayRoute", "gateway-a")
-              put("selectedSessionKey", "agent:main:watch-selected")
-            },
-          ),
+      val selectionRequest =
+        request(
+          WearRpcMethod.SessionsList,
+          buildJsonObject {
+            put("limit", 5)
+            put("gatewayRoute", "gateway-a")
+            put("selectedSessionKey", "agent:main:watch-selected")
+          },
         )
+      val response = controller.handle(selectionRequest)
 
       assertTrue(response.ok)
       assertEquals(
@@ -1080,7 +1104,7 @@ class WearProxyControllerTest {
               .jsonPrimitive.content
           },
       )
-      assertEquals(listOf("sessions.list", "sessions.resolve"), requestedMethods)
+      assertEquals(listOf("sessions.list", "sessions.describe"), requestedMethods)
       assertEquals("agent:main:watch-selected", requestedParams[1].getValue("key").jsonPrimitive.content)
       assertEquals("main", requestedParams[1].getValue("agentId").jsonPrimitive.content)
       assertTrue(
@@ -1090,6 +1114,108 @@ class WearProxyControllerTest {
           .jsonPrimitive.content
           .toBoolean(),
       )
+      archived = true
+      requestedMethods.clear()
+      val archivedResponse = controller.handle(selectionRequest)
+      assertTrue(archivedResponse.ok)
+      assertFalse(
+        checkNotNull(archivedResponse.result)
+          .jsonObject
+          .getValue("selectedSessionValid")
+          .jsonPrimitive.content
+          .toBoolean(),
+      )
+      assertEquals(listOf("sessions.list", "sessions.describe"), requestedMethods)
+      assertEquals(
+        JsonNull,
+        checkNotNull(archivedResponse.result).jsonObject.getValue("activeSessionKey"),
+      )
+      val phoneOnly = controller.handle(request(WearRpcMethod.SessionsList))
+      assertEquals(
+        JsonNull,
+        checkNotNull(phoneOnly.result).jsonObject.getValue("activeSessionKey"),
+      )
+      exists = false
+      val missing = controller.handle(selectionRequest)
+      assertTrue(missing.ok)
+      assertEquals(JsonNull, checkNotNull(missing.result).jsonObject.getValue("activeSessionKey"))
+      provisional = true
+      val fresh = checkNotNull(controller.handle(selectionRequest).result).jsonObject
+      assertEquals("agent:main:watch-selected", fresh.getValue("activeSessionKey").jsonPrimitive.content)
+      assertEquals("false", fresh.getValue("selectedSessionValid").jsonPrimitive.content)
+    }
+
+  @Test
+  fun phoneTargetLookupFailureKeepsTheRosterWithoutAdvertisingTheTarget() =
+    runBlocking {
+      var slow = false
+      val controller =
+        WearProxyController(
+          requestGateway = { method, _, _ ->
+            if (method == "sessions.describe") {
+              if (slow) awaitCancellation()
+              throw WearProxyGatewayException("UNAVAILABLE", "Metadata unavailable")
+            }
+            assertEquals("sessions.list", method)
+            if (slow) delay(3_000)
+            json.parseToJsonElement("""{"sessions":[{"key":"agent:main:recent"}]}""")
+          },
+          isGatewayConnected = { true },
+          gatewayStatusText = { "Connected" },
+          gatewayRoute = "gateway-a",
+          activeAgentId = { "main" },
+          activeSessionKey = { "agent:main:phone" },
+        )
+      for (delayed in listOf(false, true)) {
+        slow = delayed
+        val response = withTimeout(WearProtocol.RPC_REQUEST_TIMEOUT_MILLIS) { controller.handle(request(WearRpcMethod.SessionsList)) }
+        assertTrue(response.ok)
+        val result = checkNotNull(response.result).jsonObject
+        val recent =
+          result
+            .getValue("sessions")
+            .jsonArray
+            .single()
+            .jsonObject
+        assertEquals("agent:main:recent", recent.getValue("key").jsonPrimitive.content)
+        assertEquals(JsonNull, result.getValue("activeSessionKey"))
+      }
+    }
+
+  @Test
+  fun phoneSelectionChangesDuringRosterReadsSuppressOnlyTheFallback() =
+    runTest {
+      for (changedDuring in listOf("sessions.list", "sessions.describe")) {
+        var phoneKey = "agent:main:old"
+        val controller =
+          WearProxyController(
+            requestGateway = { method, _, _ ->
+              delay(1)
+              if (method == changedDuring) phoneKey = "agent:main:new"
+              if (method == "sessions.list") {
+                json.parseToJsonElement("""{"sessions":[{"key":"agent:main:recent"}]}""")
+              } else {
+                json.parseToJsonElement("""{"session":{"key":"agent:main:old","archived":false}}""")
+              }
+            },
+            isGatewayConnected = { true },
+            gatewayStatusText = { "Connected" },
+            gatewayRoute = "gateway-a",
+            activeAgentId = { "main" },
+            activeSessionKey = { phoneKey },
+          )
+        val response = controller.handle(request(WearRpcMethod.SessionsList))
+        assertTrue(response.ok)
+        val result = checkNotNull(response.result).jsonObject
+        assertEquals(JsonNull, result.getValue("activeSessionKey"))
+        val recent =
+          result
+            .getValue("sessions")
+            .jsonArray
+            .single()
+            .jsonObject
+        assertEquals("agent:main:recent", recent.getValue("key").jsonPrimitive.content)
+      }
     }
 
   @Test

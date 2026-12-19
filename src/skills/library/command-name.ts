@@ -1,13 +1,11 @@
 import { sanitizeSkillCommandName } from "../discovery/command-name.js";
 import type { SkillEntry } from "../types.js";
 
-/** Fits native 32-character limits without truncating the stable 80-bit identity suffix. */
 export function managedSkillCommandName(slug: string, skillId: string): string {
   const label = slug.replace(/-+/g, "_").slice(0, 9).replace(/_+$/, "");
   return `s_${label}_${skillId.replaceAll("-", "").slice(0, 20)}`;
 }
 
-/** Explicit references must never resolve a different bundle that copied a managed command name. */
 export function assertUnambiguousManagedSkillNames(entries: readonly SkillEntry[]): void {
   const managed = new Set(
     entries

@@ -8,7 +8,6 @@ import {
   copyInternalToolResultState,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import { bindGatewayToolPolicyControl } from "./agent-tool-metadata.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
@@ -23,7 +22,6 @@ import {
   isDirectVisibleCatalogTool,
   omitDescribedOutputSchema,
   resolveCatalog,
-  selectDirectMcpToolNames,
 } from "./tool-search-catalog.js";
 import { resolveToolSearchConfig } from "./tool-search-config.js";
 import { renderToolSearchControlText } from "./tool-search-control-result.js";
@@ -237,19 +235,12 @@ export function applyToolSearchCatalog(params: {
 }) {
   const config = params.toolSearchConfig ?? resolveToolSearchConfig(params.config);
   const directToolNames = new Set(normalizeStringEntries(Array.from(params.directToolNames ?? [])));
-  const pinnedToolNames = params.catalogRef?.sessionPinnedToolNames;
-  const directMcpToolNames =
-    config.include || config.exclude || !pinnedToolNames
-      ? new Set<string>()
-      : selectDirectMcpToolNames(params.tools, pinnedToolNames);
   return applyToolCatalogCompaction({
     ...params,
     enabled: config.enabled,
     selection: config,
     isVisibleControlTool: (tool) => shouldExposeControlTool(tool.name, config.mode),
-    isVisibleCatalogTool: (tool) =>
-      isDirectVisibleCatalogTool(tool, directToolNames) ||
-      (directMcpToolNames.has(tool.name) && classifyAgentToolSource(tool).source === "mcp"),
+    isVisibleCatalogTool: (tool) => isDirectVisibleCatalogTool(tool, directToolNames),
   });
 }
 

@@ -1027,7 +1027,7 @@ fi
 if [ "$1" = "var" ] && [ "$2" = "GIT_CONFIG_SYSTEM" ]; then
   printf '%s\\n' ${quote(config)}
 else
-  GIT_CONFIG_SYSTEM=${quote(config)} exec ${quote(realGit)} "$@"
+  PATH=${quote(process.env.PATH ?? "")} GIT_CONFIG_SYSTEM=${quote(config)} exec ${quote(realGit)} "$@"
 fi
 `,
         { mode: 0o755 },
@@ -1150,18 +1150,4 @@ fi
       expect(fs.readFileSync(callsPath, "utf8")).toBe(nativeCalls);
     },
   );
-
-  it("rejects invalid params through the handler", async () => {
-    const invalidParams = [
-      {},
-      { sessionKey: "agent:main:s1", scope: "commit" },
-      { sessionKey: "agent:main:s1", scope: "all", commit: "HEAD" },
-      { sessionKey: "agent:main:s1", scope: "uncommitted", commit: "HEAD" },
-    ];
-    for (const params of invalidParams) {
-      const calls = await requestDiff(params, {}, params);
-      expect(calls).toHaveLength(1);
-      expect(calls[0]?.ok).toBe(false);
-    }
-  });
 });

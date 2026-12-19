@@ -5,9 +5,10 @@ import {
 } from "@openclaw/llm-core/diagnostics";
 import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
 import {
   formatProviderCyberPolicyText,
-  POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
+  withToolSideEffectsNotice,
 } from "../../../shared/assistant-error-format.js";
 import {
   hasAcceptedSessionSpawn,
@@ -58,6 +59,9 @@ type TerminalFailureContext = {
   prepared: { payloadsForVisibleCompletion: EmbeddedAgentRunResult["payloads"] };
 };
 
+export const OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT =
+  "⚠️ The model reached its output token limit before generating an answer. Please try again.";
+
 export function resolveIncompleteTurnPayloadText(params: {
   payloadCount: number;
   rawPayloadCount?: number;
@@ -67,6 +71,11 @@ export function resolveIncompleteTurnPayloadText(params: {
   hadPotentialSideEffects?: boolean;
   hasIntentionalTerminalCompletion?: boolean;
   terminalFailure?: TerminalFailureContext;
+  /**
+   * The host has no separate publisher for tool-failure warnings, so an unanswered
+   * tool failure needs this turn's missing-reply notice instead of deferring to one.
+   */
+  withoutToolFailureWarning?: true;
   attempt: IncompleteTurnAttempt;
 }): string | null {
   const payloads = params.terminalFailure?.prepared.payloadsForVisibleCompletion;
@@ -121,7 +130,7 @@ export function resolveIncompleteTurnPayloadText(params: {
     params.attempt.didSendDeterministicApprovalPrompt ||
     assistantState.silent ||
     (toolFailurePayload && hasTerminalOutput) ||
-    (params.attempt.lastToolError && !toolFailurePayload) ||
+    (params.attempt.lastToolError && !toolFailurePayload && !params.withoutToolFailureWarning) ||
     params.hasIntentionalTerminalCompletion ||
     params.attempt.hasToolMediaBlockReply ||
     resolveSourceReplyDelivery(completionAttempt) !== "missing" ||
@@ -213,9 +222,15 @@ export function resolveIncompleteTurnPayloadText(params: {
       ? "The model returned only reasoning and no answer. Ask again, or turn off thinking for this model on its server."
       : undefined;
   if (params.hadPotentialSideEffects || params.attempt.replayMetadata.hadPotentialSideEffects) {
-    const failureText = promptFailureText ?? assistantFailureText ?? suppressedReasoningText;
+    const failureText =
+      textToolCallFailureText ??
+      preflightFailureText ??
+      (classifyGatewayStorageFailure(promptError) ? promptFailureText : undefined) ??
+      assistantFailureText ??
+      promptFailureText ??
+      suppressedReasoningText;
     return failureText
-      ? `${failureText} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`
+      ? withToolSideEffectsNotice(failureText)
       : MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT;
   }
   if (textToolCallFailureText) {
@@ -245,9 +260,7 @@ export function resolveIncompleteTurnPayloadText(params: {
   return (
     promptFailureText ??
     suppressedReasoningText ??
-    (stopReason === "length"
-      ? "⚠️ The model reached its output token limit before generating an answer. Please try again."
-      : MISSING_REPLY_NOTICE_TEXT)
+    (stopReason === "length" ? OUTPUT_LIMIT_WITHOUT_ANSWER_TEXT : MISSING_REPLY_NOTICE_TEXT)
   );
 }
 

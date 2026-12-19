@@ -1,12 +1,3 @@
-/**
- * Synthetic GitHub tool and wrapper proof. No network, credentials, or session state.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/github-external-content.ts [source.ts] [verify]
- * Freeze the parent with git show BASE:src/security/external-content.ts > parent.ts.
- * Run five independent interleaved parent/parent/candidate triplets. In verify mode,
- * pair the random ID with a fixture ID and compare the complete output across arms.
- * Accept identical bytes, zero dense maps, and lower per-call CPU and allocation
- * for marker-free Unicode at every size beyond the parent/parent spread.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";

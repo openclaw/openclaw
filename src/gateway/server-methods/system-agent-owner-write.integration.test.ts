@@ -1,15 +1,12 @@
 import fs from "node:fs/promises";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/users.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.js";
 import { createAgentTurnTaintState } from "../../agents/embedded-agent-runner/run/turn-taint-state.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
+import { createOpenClawOnlyToolConstructionPlan } from "../../agents/test-helpers/tool-construction-plan.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { createSystemAgentTool } from "../../agents/tools/system-agent-tool.js";
 import * as configValidation from "../../cli/config-cli-validation.js";
@@ -119,15 +116,13 @@ it.for(["active", "revoked", "non-owner"] as const)(
             },
           ],
         ]);
-        const prepared = createDeferred();
-        const release = createDeferred();
+        const preparedGate = createEnteredGate();
         const validate = configValidation.validateConfigMutation;
         const validation = vi
           .spyOn(configValidation, "validateConfigMutation")
           .mockImplementation(async (...args) => {
             const result = await validate(...args);
-            prepared.resolve();
-            await release.promise;
+            await preparedGate.hold();
             return result;
           });
         try {
@@ -153,13 +148,7 @@ it.for(["active", "revoked", "non-owner"] as const)(
                     senderIsOwner: state !== "non-owner",
                     pluginExecutionAuthority: authority,
                     isTurnTainted: taint.isTainted,
-                    toolConstructionPlan: {
-                      includeBaseCodingTools: false,
-                      includeShellTools: false,
-                      includeChannelTools: false,
-                      includeOpenClawTools: true,
-                      includePluginTools: false,
-                    },
+                    toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
                   });
                   const tool = tools.find((entry) => entry.name === "openclaw");
                   assert(tool);
@@ -177,12 +166,9 @@ it.for(["active", "revoked", "non-owner"] as const)(
                     expect(inference).not.toHaveBeenCalled();
                   } else {
                     try {
-                      await withinTest(
-                        awaitGateBeforeSettlement(
-                          prepared.promise,
-                          pending,
-                          "delegated config validation was not reached",
-                        ),
+                      await preparedGate.waitForEntry(
+                        pending,
+                        "delegated config validation was not reached",
                         signal,
                       );
                       expect(handler).toHaveBeenCalledOnce();
@@ -192,7 +178,7 @@ it.for(["active", "revoked", "non-owner"] as const)(
                         lifetime.abort(new Error("Original operator grant revoked"));
                       }
                     } finally {
-                      release.resolve();
+                      preparedGate.release();
                     }
                     expect((await pending).details).toMatchObject({
                       reply: expect.stringContaining("done: config.set"),
@@ -213,7 +199,7 @@ it.for(["active", "revoked", "non-owner"] as const)(
               ),
           );
         } finally {
-          release.resolve();
+          preparedGate.release();
           await engine.dispose();
           releaseAgentRunDelegatedAuthority(approvalAuthority);
         }

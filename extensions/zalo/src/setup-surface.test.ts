@@ -45,7 +45,6 @@ describe("zalo setup wizard", () => {
       });
       const { prompter } = createQueuedWizardPrompter({
         confirmValues: fresh ? [] : [!replaceToken],
-        selectValues: ["plaintext"],
         textValues: ["new-token"],
       });
       const options = { secretInputMode: "plaintext" as const };

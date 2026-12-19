@@ -1,6 +1,5 @@
 import { merge, type Element } from "solid-js";
 import type { GatewaySessionRow } from "../../api/types.ts";
-import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import type { PresentationValue } from "../../lib/presentation.ts";
@@ -8,8 +7,8 @@ import { captureChatDetailsSnapshot } from "./chat-details-snapshot.ts";
 import { chatGoalPresentation } from "./chat-goals.ts";
 import {
   canLoadChatBranches,
+  chatBranchesScopeKey,
   getChatBranchesQueryState,
-  loadChatBranches,
 } from "./chat-history-branches.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
 import type { ChatMobileHost, MobileDetailsRoute } from "./chat-mobile-host.ts";
@@ -163,7 +162,6 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
     >;
     headerDetails: ChatDetailsViewProps | undefined;
     state: ChatPageHost;
-    currentAgentId: string;
     sidebarLayout: SidebarLayout;
     panelDefinitions: readonly SidebarPanelDefinition[];
     catalog: boolean;
@@ -173,7 +171,6 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       nativeHeader,
       headerDetails,
       state,
-      currentAgentId,
       sidebarLayout,
       panelDefinitions,
       catalog,
@@ -213,18 +210,10 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
       headerDetails.mobileBindings.peopleMentions = nativeHeader.mobilePeopleMentions;
       const branchesQuery = getChatBranchesQueryState(state);
       headerDetails.mobileBindings.versions = {
-        scopeKey: JSON.stringify([
-          gatewayPresentationScope(this.context.gateway).key,
-          currentAgentId,
-          state.sessionKey,
-        ]),
+        scopeKey: chatBranchesScopeKey(state) ?? "",
         branches: nativeHeader.branches,
         query: branchesQuery.status === "idle" ? { status: "loading" } : branchesQuery,
-        onRetry: canLoadChatBranches(state)
-          ? () => {
-              void loadChatBranches(state);
-            }
-          : undefined,
+        onRetry: canLoadChatBranches(state) ? this.onHeaderVersionsRetry : undefined,
         branchSwitchDisabledReason: nativeHeader.branchSwitchDisabledReason,
         onBranchSelect: nativeHeader.onBranchSelect,
       };
@@ -305,6 +294,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
         : undefined;
     const conversationMain =
       (sidebarMainPanel(sidebarLayout)?.slot ?? "conversation") === "conversation";
+    const toolGrantRevoke = selectedSession ? this.sessionToolGrantRevoke(selectedSession) : {};
     const headerDetails: ChatDetailsViewProps | undefined = ownsSubagentsPanel
       ? {
           elements,
@@ -322,6 +312,14 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
                   this.sessionSharingCacheKey(selectedSession.key),
                 )
               : undefined,
+            ...(toolGrantRevoke.onRevoke
+              ? {
+                  revokeToolGrantDisabledReason: toolGrantRevoke.disabledReason,
+                  onRevokeToolGrant: (identityId: string, tool: string) =>
+                    void toolGrantRevoke.onRevoke?.(identityId, tool),
+                }
+              : {}),
+            ...(toolGrantRevoke.onClear ? { onClearToolGrants: toolGrantRevoke.onClear } : {}),
             cachedDetails: cached?.details,
             displayPullRequests: this.visibleDetailsPullRequests,
             sessionFactsReady:
@@ -438,7 +436,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           nativePresentation: this.sessionPresentation,
           mobileHost,
           contentPending:
-            this.deferredSessionHydration !== null ||
+            this.transcriptHydrationPending ||
             chatHistoryRequests(state).initialSnapshotHydration?.titlePending === true,
           presentation:
             this.sessionPresentation === "desktop" ? headerPresentation : panePresentation,

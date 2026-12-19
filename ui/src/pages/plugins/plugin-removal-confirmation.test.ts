@@ -92,6 +92,8 @@ it("warns before removing the selected provider and keeps reselection explicit",
     sourceConfig: config,
   };
   context.runtimeConfig.state.configForm = { agents: { defaults: { model: "other/draft" } } };
+  // Wait for the lazy detail controls, not the inspection this click exercises.
+  await import("./settings-view.tsx");
   await clickPluginAction(page, uninstallLabel);
   expect(showConfirmChoiceDialog).not.toHaveBeenCalled();
   expect(showConfirmDialog).not.toHaveBeenCalled();

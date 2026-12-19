@@ -32,7 +32,6 @@ const chatPresentationModules = new Set([
   "ui/src/lib/chat/tool-call-input.ts",
   "src/agents/tool-display-name.ts",
   "ui/src/i18n/locales/en-chat-details.ts",
-  "ui/src/pages/chat/components/chat-details-process-row.tsx",
   "ui/src/pages/chat/components/chat-environment-content.tsx",
 ]);
 
@@ -92,6 +91,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/plugins/plugin-card.tsx":
     case "ui/src/pages/plugins/catalog-skeleton.tsx":
     case "ui/src/components/solid/middle-truncated.tsx":
+    case "ui/src/pages/plugins/plugin-icon-owner.ts":
       return "plugin-catalog-runtime";
     case "ui/src/components/sandbox-host.ts":
     case "ui/src/components/mcp-app-security.ts":
@@ -103,6 +103,8 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/components/solid/modal-dialog.css":
     case "ui/src/components/solid/modal-scroll-lock.css":
       return "route-controls-runtime";
+    case "ui/src/app/control-ui-environment-presentation.runtime.ts":
+      return "control-ui-environment-presentation";
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
     case "ui/src/pages/chat/chatgpt-usage-limit.tsx":
       return "chat-notices-runtime";
@@ -155,8 +157,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/components/widget-preview-layout.ts":
     case "ui/src/lib/chat/youtube-video.ts":
     case "ui/src/lib/gateway-client-kind.ts":
-    case "ui/src/components/session-git-diff.tsx":
-    case "ui/src/lib/sessions/usage.ts":
     case "src/shared/weak-owner-map.ts":
     case "src/shared/agent-run-status.ts":
     case "ui/src/app/assistant-media.ts":
@@ -165,26 +165,24 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "src/shared/html-escape.ts":
     case "src/utils/message-channel-constants.ts":
     case "src/utils/string-readers.ts":
+    // Shared path helpers must stay neutral or settings pull in the chat bundle.
     case "ui/src/components/file-kind.ts":
+    case "ui/src/lib/shortest-suffix-labels.ts":
     case "ui/src/lib/reactive/application-native.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
     case "ui/src/lib/sessions/session-message-subscriptions.runtime.ts":
     case "packages/gateway-client/src/session-subscriptions.ts":
-    case "ui/src/i18n/locales/en-session-skill-library.ts":
     case "ui/src/pages/plugins/detail-tabs.ts":
     case "ui/src/components/confirm-dialog.ts":
     case "ui/src/components/confirm-dialog-loading.tsx":
     case "ui/src/components/menu-surface.ts":
     case "ui/src/components/session-menu-data.ts":
     case "ui/src/components/session-placement-action.ts":
-    case "ui/src/lib/editor-links.ts":
-    case "ui/src/lib/sessions/session-menu-navigation.ts":
     case "src/config/required-worker-profile.ts":
     case "ui/src/app/native-editor-locality.runtime.ts":
     case "ui/src/app/native-gateways.runtime.ts":
     case "ui/src/pages/plugins/icon-loader.ts":
-    case "ui/src/pages/plugins/plugin-icon-owner.ts":
     case "ui/src/components/desktop/desktop-source.ts":
     case "ui/src/components/solid/panel-loading-skeleton.tsx":
     case "ui/src/components/solid/sanitized-html.tsx":
@@ -202,11 +200,15 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "plugin-tool-artwork";
     case "ui/src/styles/panel-loading-skeleton.css":
       return "deferred-ui-support";
+    case "ui/src/lib/mcp-app-confirm-text.ts":
+    case "ui/src/lib/mcp-app-message.ts":
+    case "ui/src/lib/mcp-app-new-conversation.ts":
+    case "ui/src/lib/mcp-app-message-content.ts":
+      return "mcp-app-preview";
     case "ui/src/components/mcp-app-catalog.tsx":
     case "ui/src/lib/mcp-app-catalog.ts":
       return "mcp-app-catalog";
     case "ui/src/components/mcp-app-pane-events.ts":
-    case "ui/src/lib/mcp-app-message-content.ts":
     case "ui/src/lib/protocol-validators.generated/board.js":
     case "ui/src/lib/board/provider.ts":
     case "ui/src/lib/board/gateway-provider.ts":
@@ -301,19 +303,14 @@ export function controlUiStableChunkName(id: string): string | undefined {
       return "chat-transcript-runtime";
     case "ui/src/pages/chat/chat-provider-review-controller.tsx":
       return "chat-provider-review";
-    case "ui/src/pages/chat/chat-send-delivery.runtime.ts":
-    case "ui/src/pages/chat/chat-send-queue-runtime.ts":
-    case "ui/src/pages/chat/chat-model-recovery.runtime.ts":
     case "ui/src/pages/chat/chat-command-dispatch.runtime.ts":
-    case "ui/src/pages/chat/chat-pane-session-operations.ts":
-    case "ui/src/pages/chat/chat-pane-session-operations.runtime.ts":
-      return "chat-interaction-runtime";
+    case "ui/src/i18n/locales/en-chat-command-results.ts":
+      return "chat-command-dispatch";
     case "ui/src/pages/chat/components/chat-context-breakdown.tsx":
     case "src/shared/context-budget-categories.ts":
     case "ui/src/pages/chat/components/chat-context-report.tsx":
-    case "ui/src/pages/chat/components/chat-details-environment-body.tsx":
     case "ui/src/lib/session-context-report.ts":
-      return "chat-interaction-runtime";
+      return "chat-context-breakdown";
     case "node_modules/@solidjs/signals/dist/prod/deferred.js":
       return undefined;
     case "ui/src/pages/chat/components/chat-outputs.tsx":
@@ -405,6 +402,7 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/skills-grouping.ts":
     case "ui/src/lib/skills/index.ts":
     case "ui/src/i18n/locales/en-skill-library.ts":
+    case "ui/src/i18n/locales/en-session-skill-library.ts":
     case "ui/src/i18n/locales/en-skills-browser.ts":
     case "ui/src/pages/skills/skill-status.tsx":
       return "skills-shared";
@@ -589,6 +587,11 @@ export function createControlUiCodeSplitting(options: { includeBootGroups?: bool
         : [
             ...(["shared", "new", "chat"] as const).map((route, index) => {
               const modules = new Set(controlUiBootModules[route]);
+              if (route === "chat") {
+                modules.add("ui/src/pages/chat/chat-send-delivery.runtime.ts");
+                modules.add("ui/src/pages/chat/chat-send-queue-runtime.ts");
+                modules.add("ui/src/pages/chat/chat-model-recovery.runtime.ts");
+              }
               if (route === "shared") {
                 modules.add("ui/src/plugins/control-ui-actions.ts");
                 modules.add("node_modules/@solidjs/signals/dist/prod/deferred.js");

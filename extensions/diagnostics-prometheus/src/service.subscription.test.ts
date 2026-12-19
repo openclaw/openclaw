@@ -580,6 +580,13 @@ openclaw_gc_duration_seconds_bucket{kind="${kind}",le="0.025",reason="other",thr
       durationMs: 10,
     });
   }
+  metrics.record({
+    type: "diagnostic.gc",
+    kind: "mark_sweep_compact",
+    reason: "all_external_memory",
+    thread: "main",
+    durationMs: 10,
+  });
   const core = metrics.render();
   for (const [name, count] of [
     ["worker_request_seconds_count", 400],
@@ -587,7 +594,7 @@ openclaw_gc_duration_seconds_bucket{kind="${kind}",le="0.025",reason="other",thr
     ["gateway_ws_event_frame_bytes", 1800],
     ["gateway_rpc_handler_seconds_count", 170],
     ["worker_heap_space_used_bytes", 390],
-    ["gc_duration_seconds_count", 250],
+    ["gc_duration_seconds_count", 251],
     ["sqlite_reader_operations_total", 257],
     ["sqlite_reader_read_bytes_total", 257],
   ] as const) {
@@ -599,6 +606,7 @@ openclaw_gc_duration_seconds_bucket{kind="${kind}",le="0.025",reason="other",thr
   expectMetrics(core)(`openclaw_gateway_rpc_handler_seconds_count{method="sessions.list"} 1
 openclaw_gc_duration_seconds_count{kind="weak_processing",reason="other",slot="61",thread="code-mode-node.worker.js"} 1
 openclaw_gc_duration_seconds_count{kind="scavenge",reason="forced",thread="main"} 1
+openclaw_gc_duration_seconds_count{kind="mark_sweep_compact",reason="all_external_memory",thread="main"} 1
 openclaw_secret_egress_requests_total{outcome="forwarded",substituted="true"} 1
 openclaw_tool_catalog_total{mode="code-mode",source="client"} 2
 openclaw_tool_catalog_tools_total{mode="code-mode",source="client"} 22

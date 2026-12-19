@@ -9,7 +9,7 @@ import type {
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission,
@@ -725,7 +725,7 @@ describe("server-owned pending input display", () => {
         : undefined;
       if (reference && payloadOwner) {
         sessionStorage.setItem("openclaw.control.outboxTab.v1", reference.tabId);
-        const stored = await outboxPayloadStore.readOutboxPayload(payloadOwner, reference);
+        const stored = await payloadRead.readOutboxPayload(payloadOwner, reference);
         if (stored.status !== "ready") {
           throw new Error(`Expected stored custody bytes: ${stored.reason}`);
         }
@@ -745,7 +745,7 @@ describe("server-owned pending input display", () => {
       expect(getChatPendingInputs(host)?.page).toEqual(acceptedPage);
       if (reference && payloadOwner) {
         await vi.waitFor(async () => {
-          expect(await outboxPayloadStore.readOutboxPayload(payloadOwner, reference)).toEqual({
+          expect(await payloadRead.readOutboxPayload(payloadOwner, reference)).toEqual({
             status: "failed",
             reason: "missing",
           });

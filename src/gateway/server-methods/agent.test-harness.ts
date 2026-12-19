@@ -248,17 +248,13 @@ export function primeMainAgentRun(params?: { sessionId?: string; cfg?: Record<st
   mockSuccessfulAgentCommand();
 }
 
+export function mainAgentParams(message: string, idempotencyKey: string) {
+  return { message, agentId: "main", sessionKey: "agent:main:main", idempotencyKey };
+}
+
 export async function runMainAgent(message: string, idempotencyKey: string) {
   const respond = vi.fn();
-  await invokeAgent(
-    {
-      message,
-      agentId: "main",
-      sessionKey: "agent:main:main",
-      idempotencyKey,
-    },
-    { respond, reqId: idempotencyKey },
-  );
+  await invokeAgent(mainAgentParams(message, idempotencyKey), { respond, reqId: idempotencyKey });
   return respond;
 }
 

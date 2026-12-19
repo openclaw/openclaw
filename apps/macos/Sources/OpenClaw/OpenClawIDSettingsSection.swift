@@ -61,7 +61,7 @@ final class OpenClawIDSettingsModel {
                 device: device,
                 approvedWith: enrolled.approvedWith == .invite
                     ? "Added with an invite" : "Approved from your other device",
-                needsSignIn: self.store.session(for: enrolled) == nil)
+                needsSignIn: self.store.needsSignIn(enrolled))
         }
         if let enrolled = self.store.load() {
             return .owner(
@@ -70,7 +70,7 @@ final class OpenClawIDSettingsModel {
                 runsTools: enrolled.nodeEnrollmentID != nil,
                 approvedWith: enrolled.approvedWith == .recoveryKit
                     ? "Approved with your recovery kit" : "Approved from your other device",
-                needsSignIn: enrolled.nodeEnrollmentID == nil && self.store.session() == nil)
+                needsSignIn: self.store.needsSignIn(enrolled))
         }
         if let join = self.store.pendingJoin() {
             return .pendingJoin(claw: join.hostname)
@@ -125,17 +125,7 @@ final class OpenClawIDSettingsModel {
     /// Starts a new Discovery session for this device's route. It reads the claw only; admission
     /// still comes from the claw's snapshot listing this Mac.
     func signInAgain() {
-        self.run {
-            guard let configuration = MacOpenClawIDConfiguration.current() else {
-                throw OpenClawIDDeviceRouteError.signInRequired
-            }
-            let token = try await MacOpenClawIDSignIn(configuration: configuration).signIn()
-            let session = try await OpenClawIDDiscoveryAccount(origin: configuration.discoveryOrigin)
-                .createSession(idToken: token)
-            self.store.saveSession(session)
-            MacOpenClawIDOperatorRoute.shared.stop()
-            await GatewayEndpointStore.shared.refresh()
-        }
+        self.run { try await self.store.signInAgain() }
     }
 
     @discardableResult
@@ -147,7 +137,7 @@ final class OpenClawIDSettingsModel {
             do {
                 try await operation()
             } catch {
-                self.error = Self.message(error)
+                self.error = Self.message(error, claw: self.store.load()?.hostname)
             }
             self.busy = false
             self.revision += 1
@@ -225,16 +215,19 @@ final class OpenClawIDSettingsModel {
         }
     }
 
-    private static func message(_ error: Error) -> String {
+    nonisolated static func message(_ error: Error, claw: String?) -> String? {
+        if let issue = MacOpenClawIDConnectionIssue(error, claw: claw ?? String(localized: "your claw")) {
+            return issue.message
+        }
         switch error {
         case let refused as OpenClawIDOwnerDeviceActionError where refused.code == "seq_conflict":
-            "The claw changed while this was saved. Try again."
+            return "The claw changed while this was saved. Try again."
         case is OpenClawIDOwnerDeviceActionError:
-            "The claw refused the change. Check that this Mac is still your device."
-        case OpenClawIDDeviceRouteError.signInRequired:
-            "Sign in to OpenClaw ID again to reach your claw."
+            return "The claw refused the change. Check that this Mac is still your device."
+        case MacOpenClawIDSignInError.cancelled, MacOpenClawIDSignInAgainError.differentAccount:
+            return MacOpenClawIDConnectionIssue.signInFailure(error)
         default:
-            "Couldn’t reach your claw. Check that it’s online, then try again."
+            return "Couldn’t reach your claw. Check that it’s online, then try again."
         }
     }
 }

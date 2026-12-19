@@ -6,12 +6,9 @@ import { afterAll, assert, beforeAll, expect, it, onTestFinished, vi } from "vit
 import type { MockInstance } from "vitest";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY } from "../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { readRegisteredAgentDatabasePaths } from "../agents/agent-delete-databases.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import { localStateOwnerFixtureEntrypoint } from "../cli/cli-entrypoint.test-support.js";
 import { runCliProcessChild } from "../cli/cli-process-child.test-helpers.js";
 import {
@@ -19,12 +16,14 @@ import {
   readConfigFileSnapshot,
   registerConfigWriteListener,
 } from "../config/config.js";
+import * as configAudit from "../config/io.audit.js";
 import { resolveAgentModelPrimaryValue } from "../config/model-input.js";
 import { registerSessionMaintenancePreserveKeysProvider } from "../config/sessions/store-maintenance-preserve.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import * as pluginLifecycleLease from "../plugins/plugin-lifecycle-lease.js";
+import { getActiveGatewayRootWorkHolders } from "../process/gateway-work-admission.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { setCanonicalUserPreferences } from "../state/user-preferences.js";
@@ -48,10 +47,11 @@ const cliEntrypoint = resolveRuntimeWorkerArgv(
 );
 
 const agentId = "readiness-agent";
-const publicationEntered = createDeferred();
-const releasePublication = createDeferred();
+const publicationGate = createEnteredGate();
 const creationBookkeepingCompleted = createDeferred();
 let publicationHeld = false;
+const watcherFirstAgent = "watcher-first";
+let observeAcceptedWrite: (() => void) | undefined;
 let reloadScheduler: GatewayScheduler | undefined;
 const token = "agent-config-readiness-token";
 const recoveryRestart = vi.fn(() => {
@@ -91,11 +91,16 @@ beforeAll(async () => {
       reloadScheduler = options.scheduler;
       return startReloader({
         ...options,
+        onConfigAccepted: async (...args) => {
+          await options.onConfigAccepted?.(...args);
+          if (args[2].agents?.entries?.[watcherFirstAgent]) {
+            observeAcceptedWrite?.();
+          }
+        },
         onHotReload: async (...args) => {
           if (!publicationHeld && args[1].agents?.entries?.[agentId]) {
             publicationHeld = true;
-            publicationEntered.resolve();
-            await releasePublication.promise;
+            await publicationGate.hold();
           }
           return options.onHotReload(...args);
         },
@@ -153,7 +158,7 @@ beforeAll(async () => {
 afterAll(async () => {
   const errors: unknown[] = [];
   const cleanups: Array<() => Promise<unknown> | void> = [
-    () => releasePublication.resolve(),
+    () => publicationGate.release(),
     () => client && disconnectGatewayClient(client),
     () => server?.close(),
     () => owner?.release(),
@@ -219,7 +224,7 @@ it("publishes agent mutations before acknowledging immediate session and roster 
     return JSON.parse(result.stdout);
   });
   onTestFinished(async () => {
-    releasePublication.resolve();
+    publicationGate.release();
     await Promise.allSettled([creation]);
   });
   const firstSession = creation.then(() => {
@@ -227,12 +232,10 @@ it("publishes agent mutations before acknowledging immediate session and roster 
     return rpc("sessions.create", { agentId, key });
   });
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        Promise.all([publicationEntered.promise, creationBookkeepingCompleted.promise]),
-        firstSession,
-        "Creation finished before reaching the held config publication",
-      ),
+    await waitForGate(
+      Promise.all([publicationGate.entered, creationBookkeepingCompleted.promise]),
+      firstSession,
+      "Creation finished before reaching the held config publication",
       signal,
     );
     await expect(rpc("agents.list", {})).resolves.toMatchObject({
@@ -245,7 +248,7 @@ it("publishes agent mutations before acknowledging immediate session and roster 
       false,
     );
   } finally {
-    releasePublication.resolve();
+    publicationGate.release();
   }
   await matches(creation, { agentId });
   await matches(rpc("agents.list", {}), roster({ id: agentId }));
@@ -297,14 +300,12 @@ it("finishes agent deletion when personal pins change during cleanup preparation
   const profile = await ensureCanonicalUserProfileForEmail("purge-pins@example.test", {
     env: state.env,
   });
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   let preparations = 0;
   const unregister = registerSessionMaintenancePreserveKeysProvider(async ({ native }) => {
     if (++preparations === 1) {
       expect(native).toBe(false);
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
     }
     return { capture: () => undefined, dispose: () => {} };
   });
@@ -313,26 +314,19 @@ it("finishes agent deletion when personal pins change during cleanup preparation
     (error: unknown) => ({ error }),
   );
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        entered.promise,
-        deletion,
-        "Deletion did not reach cleanup preparation",
-      ),
-      signal,
-    );
+    await gate.waitForEntry(deletion, "Deletion did not reach cleanup preparation", signal);
     const written = await setCanonicalUserPreferences(
       profile.id,
       { [UI_RAIL_SHORTCUTS_PREFERENCE_KEY]: ["session:agent:main:pinned"] },
       { env: state.env },
     );
     expect(written).toMatchObject({ ok: true });
-    release.resolve();
+    gate.release();
     expect(await withinTest(deletion, signal)).toMatchObject({ value: { ok: true, agentId: id } });
     expect(getRuntimeConfig().agents?.entries?.[id]).toBeUndefined();
     expect(preparations).toBe(2);
   } finally {
-    release.resolve();
+    gate.release();
     await deletion;
     unregister();
   }
@@ -478,6 +472,41 @@ it("repeats a completed keep-files deletion as a no-op and later deletes its rec
   expect(await fs.readFile(defaultWorkspaceFile, "utf8")).toBe("keep");
   await fs.access(path.join(state.home, peer));
   expect(recoveryRestart).not.toHaveBeenCalled();
+});
+
+it("uses one reload root for an agent write already published by the watcher", async ({
+  signal,
+}) => {
+  const id = watcherFirstAgent;
+  const accepted = createDeferred();
+  const holders: string[][] = [];
+  observeAcceptedWrite = () => {
+    holders.push(getActiveGatewayRootWorkHolders());
+    accepted.resolve();
+  };
+  const append = configAudit.appendConfigAuditRecord;
+  const audit = vi
+    .spyOn(configAudit, "appendConfigAuditRecord")
+    .mockImplementation(async (...args) => {
+      await append(...args);
+      if (args[0].record.event === "config.write") {
+        await withinTest(accepted.promise, signal);
+      }
+    });
+  try {
+    await matches(rpc("agents.create", { name: id, workspace: path.join(state.home, id) }), {
+      agentId: id,
+    });
+    await matches(rpc("agents.list", {}), roster({ id }));
+    expect(holders.length).toBeGreaterThanOrEqual(2);
+    for (const owners of holders) {
+      expect(owners).toContain("reload:config");
+    }
+  } finally {
+    accepted.resolve();
+    observeAcceptedWrite = undefined;
+    audit.mockRestore();
+  }
 });
 
 it("reports unavailable publication and saved-only mutations", async ({ signal }) => {

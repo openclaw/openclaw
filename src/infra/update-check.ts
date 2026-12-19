@@ -29,7 +29,7 @@ import type { UpdateInstallKind } from "./update-install-kind.js";
 import { updateInstallRootsMatch } from "./update-install-root.js";
 import { describeUnavailableMacosSystemGit } from "./update-macos-git.js";
 import { UPDATE_NETWORK_TIMEOUT_MS } from "./update-network-budget.js";
-import { resolveServingNpmFrontend } from "./update-npm-frontend.js";
+import { resolveServingPackageFrontend } from "./update-npm-frontend.js";
 import { createUpdatePreflightFailure } from "./update-preflight-details.js";
 import type { UpdateFetchFailure } from "./update-run-record.js";
 import { UPDATE_RUNNER_TIMEOUT_MS } from "./update-run-timeouts.js";
@@ -96,6 +96,7 @@ type ExtendedStableResolutionResult =
       status: "resolved";
       selector: "extended-stable";
       version: string;
+      nodeEngine: string | null;
       packageSpec: string;
     }
   | {
@@ -205,6 +206,7 @@ export async function resolveExtendedStablePackage(params: {
     status: "resolved",
     selector: "extended-stable",
     version: selector.version,
+    nodeEngine: exact.nodeEngine,
     packageSpec: `${registryTarget.packageName}@${selector.version}`,
   };
 }
@@ -411,6 +413,7 @@ async function checkGitUpdateStatus(params: {
       const fetched = await runGit(
         "fetch",
         "--quiet",
+        "--no-auto-maintenance",
         "--no-tags",
         "--no-prune",
         "--no-prune-tags",
@@ -561,7 +564,11 @@ export async function resolveNpmChannelTag(
       signal: params.signal,
     });
     return resolved.status === "resolved"
-      ? { tag: resolved.selector, version: resolved.version }
+      ? {
+          tag: resolved.selector,
+          version: resolved.version,
+          metadata: { version: resolved.version, nodeEngine: resolved.nodeEngine },
+        }
       : { tag: channelTag, version: null, reason: resolved.reason };
   }
   const fetchTag = (tag: string) =>
@@ -587,7 +594,7 @@ export async function checkUpdateStatus(params: {
   onGitProbeTimeout?: GitUpdateOptions["onGitProbeTimeout"];
   fetchGit?: boolean;
   useDetachedDevUpstream?: boolean;
-  gitSourceHint?: GitUpdateSourceHint | null;
+  resolveGitSourceHint?: () => Promise<GitUpdateSourceHint | null>;
   includeRegistry?: boolean;
   resolveRegistryChannel?: (status: UpdateInstallIdentity) => UpdateChannel;
 }): Promise<UpdateCheckResult> {
@@ -656,16 +663,21 @@ export async function checkUpdateStatus(params: {
         killProcessTree: true,
       });
     };
-    const frontend = await resolveServingNpmFrontend(root, timeoutMs, runCommand).catch(() => {
-      params.signal?.throwIfAborted();
-      return undefined;
-    });
-    packageManager = frontend
-      ? "npm"
-      : ((await detectGlobalInstallManagerForRoot(runCommand, root, timeoutMs)) ?? "unknown");
+    const servingFrontend = await resolveServingPackageFrontend(root, timeoutMs, runCommand).catch(
+      () => {
+        params.signal?.throwIfAborted();
+        return undefined;
+      },
+    );
+    packageManager =
+      servingFrontend?.manager ??
+      (await detectGlobalInstallManagerForRoot(runCommand, root, timeoutMs)) ??
+      "unknown";
   }
   params.signal?.throwIfAborted();
 
+  const gitSourceHint = isGit ? await params.resolveGitSourceHint?.() : undefined;
+  params.signal?.throwIfAborted();
   const identity = isGit
     ? readGitUpdateIdentity(root, {
         timeoutMs: params.timeoutMs ?? (params.fetchGit ? UPDATE_NETWORK_TIMEOUT_MS : 6000),
@@ -699,7 +711,7 @@ export async function checkUpdateStatus(params: {
           onGitProbeTimeout: params.onGitProbeTimeout,
           fetch: Boolean(params.fetchGit),
           useDetachedDevUpstream: params.useDetachedDevUpstream,
-          gitSourceHint: params.gitSourceHint,
+          gitSourceHint,
         })
       : Promise.resolve(undefined),
     checkDepsStatus({ root, manager: packageManager }),

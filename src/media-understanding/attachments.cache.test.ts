@@ -352,7 +352,6 @@ it.for([true, false])(
   "resolves cwd/state collisions with cwd allowed: %s",
   async (allowedCwd, { base }) => {
     const stateDir = path.join(base, "state");
-    // Thread workers cannot chdir; place the fixture beneath the real cwd.
     await withTestDir({ prefix: "openclaw-media-cwd-", parentDir: process.cwd() }, async (cwd) => {
       const cwdFile = await mediaFile(cwd, "media/inbound/photo.jpg", "cwd-media");
       const relativePath = path.relative(process.cwd(), cwdFile);

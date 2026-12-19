@@ -323,7 +323,10 @@ describe("persistent chat session snapshots", () => {
         speed: { active: false, currentOverride: "off", label: "Standard", supported: true },
         thinkingLevel: "high",
         thinkingDefault: "medium",
-        thinkingLevels: [{ id: "high", label: "High" }],
+        thinkingLevels: [
+          { id: "medium", label: "Medium", fallback: true },
+          { id: "high", label: "High" },
+        ],
         permissionMode: "full",
         defaultPermissionMode: "workspace",
       },
@@ -501,6 +504,19 @@ describe("persistent chat session snapshots", () => {
     expect(await new SessionSnapshotStore().read(sessionKey)).toBeNull();
     expect(await readRawRecord(sessionKey)).toBeUndefined();
     expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
+  });
+
+  it.each(["direct", "prewarmed"])("retires a v19 folded Matrix snapshot (%s)", async (mode) => {
+    const foldedKey = key("agent:main:main:thread:$ab");
+    await putRawRecord(foldedKey, boardSnapshot(foldedKey, "Ambiguous thread reply"), {
+      projectionVersion: 19,
+    });
+    if (mode === "prewarmed") {
+      void prewarmChatSnapshot(foldedKey);
+    }
+    expect(await new SessionSnapshotStore().read(foldedKey)).toBeNull();
+    expect(await readRawRecord(foldedKey)).toBeUndefined();
+    expect(await readRawRecord(foldedKey, METADATA)).toBeUndefined();
   });
 
   it("purges all legacy unscoped history rather than adopting an unknown account", async () => {

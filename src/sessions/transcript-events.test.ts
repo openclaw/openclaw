@@ -4,6 +4,7 @@ import {
   emitSessionTranscriptUpdate,
   onInternalSessionTranscriptUpdate,
   onSessionTranscriptUpdate,
+  readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
   resolveTerminalAssistantTranscriptRunId,
 } from "./transcript-events.js";
@@ -42,6 +43,24 @@ it.each(["assistant", "toolResult"])("persists normalized run ownership on %s ro
     "run-owned",
   );
 });
+
+it.each([{ type: "custom_message" }, { role: "custom" }])(
+  "preserves exact stored failure identities only when requested (%j)",
+  (shape) => {
+    const receipt = {
+      ...shape,
+      customType: "run-failed-before-reply",
+      details: { runId: "run-1 " },
+    };
+    expect(readSessionTranscriptFailureRunId(receipt)).toBe("run-1");
+    expect(readSessionTranscriptFailureRunId(receipt, { exact: true })).toBe("run-1 ");
+    for (const runId of [undefined, null, 42, "", "  "]) {
+      const invalid = { ...receipt, details: { runId } };
+      expect(readSessionTranscriptFailureRunId(invalid)).toBeUndefined();
+      expect(readSessionTranscriptFailureRunId(invalid, { exact: true })).toBeUndefined();
+    }
+  },
+);
 
 it("does not assign output run ownership to user rows", () => {
   const message = { role: "user", content: "prompt" };

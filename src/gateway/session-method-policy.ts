@@ -1,6 +1,11 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
-type SessionMutationTargetField = "key" | "parentSessionKey" | "requesterSessionKey" | "sessionKey";
+type SessionMutationTargetField =
+  | "key"
+  | "sidebarParentKey"
+  | "parentSessionKey"
+  | "requesterSessionKey"
+  | "sessionKey";
 
 type SessionTargetPolicy = {
   fields?: readonly SessionMutationTargetField[];
@@ -38,6 +43,7 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["mcp.app.updateModelContext", { fields: ["sessionKey"], required: true }],
   ["message.action", { fields: ["sessionKey"], runStart: true }],
   ["plugins.sessionAction", { fields: ["sessionKey"] }],
+  ["openclaw.setup.welcome.start", { fields: ["sessionKey"], required: true, runStart: true }],
   ["progressCard.get", { fields: ["sessionKey"], required: true }],
   ["progressCard.put", { fields: ["sessionKey"], required: true }],
   ["progressCard.refresh", { fields: ["sessionKey"], required: true, runStart: true }],
@@ -60,7 +66,7 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["sessions.github.action", { fields: ["sessionKey"], required: true }],
   ["sessions.github.confirm", { fields: ["sessionKey"], required: true }],
   ["sessions.fork", { fields: ["sessionKey"], required: true }],
-  ["sessions.patch", { fields: ["key"], required: true, mayCreate: true }],
+  ["sessions.patch", { fields: ["key", "sidebarParentKey"], required: true, mayCreate: true }],
   ["sessions.goal.update", { fields: ["sessionKey"], required: true }],
   ["sessions.goal.clear", { fields: ["sessionKey"], required: true }],
   ["sessions.providerReview.continue", { fields: ["sessionKey"], required: true, runStart: true }],

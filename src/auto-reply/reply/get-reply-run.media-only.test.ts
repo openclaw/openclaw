@@ -66,6 +66,7 @@ import {
   bindOwnerIngress,
   createOwnerIngress,
 } from "./get-reply-run.owner-ingress.test-support.js";
+import { registerQueuedReplyRoutingCases } from "./get-reply-run.queued-routing.test-support.js";
 import { registerPendingRequesterAuthorityCases } from "./get-reply-run.requester-authority.test-support.js";
 import { registerSteeringIntentProducerCases } from "./get-reply-run.steering-intent.test-support.js";
 import { registerSystemEventAdmissionCases } from "./get-reply-run.system-event-admission.test-support.js";
@@ -106,7 +107,6 @@ import {
 } from "./source-reply-delivery-runtime.js";
 import { buildChannelSourceTurnId } from "./source-turn-id.js";
 import { withReplySystemEventContext } from "./system-event-session-key.js";
-import { telegramPartialQuote } from "./telegram-quote.test-support.js";
 
 const mockInboundUserContext = createInboundUserContextMock(buildInboundUserContext);
 
@@ -854,12 +854,46 @@ describe("runPreparedReply media-only handling", () => {
     );
   });
 
+  it("admits fallback thinking during a primary probe", async () => {
+    const primary = { provider: "openai", model: "chat-latest" };
+    await runPrepared({
+      ...primary,
+      autoFallbackPrimaryProbe: {
+        ...primary,
+        fallbackProvider: "openai",
+        fallbackModel: "gpt-6.3-astra",
+      },
+      modelState: {
+        ...nonReasoningModelState(),
+        resolveThinkingCatalog: async (selection) =>
+          selection?.model === "gpt-6.3-astra"
+            ? [
+                {
+                  provider: "openai",
+                  id: selection.model,
+                  api: "openai-responses",
+                  baseUrl: "https://api.openai.com/v1",
+                  name: "Astra",
+                  reasoning: true,
+                  compat: {
+                    thinkingLevels: ["medium", "persistent"],
+                    supportedReasoningEfforts: ["medium", "persistent"],
+                  },
+                },
+              ]
+            : [],
+      },
+      resolvedThinkLevel: "persistent",
+      opts: { thinkingLevelOverride: "persistent" },
+    });
+    expect(requireRunReplyAgentCall().followupRun.run.thinkLevel).toBe("persistent");
+  });
+
   it.each(["explicit", "stored"] as const)(
     "validates %s thinking while preserving the stored preference",
     async (source) => {
       const sessionEntry: SessionEntry = {
         sessionId: "session-thinking",
-        sessionFile: "/tmp/session-thinking.jsonl",
         thinkingLevel: "high",
         updatedAt: 1,
       };
@@ -1030,6 +1064,103 @@ describe("runPreparedReply media-only handling", () => {
     });
   });
 
+  it.each([
+    ["", "A new caption", "", ""],
+    ["", "Caption after description", "", "A lighthouse"],
+    ["An old caption", "", "", ""],
+    ["See https://example.com/page", "Explain https://example.com/page", "Prepared page", ""],
+  ])(
+    "refreshes a queued Telegram photo caption from '%s' to '%s'",
+    async (initial, latest, page, description) => {
+      resetFollowupTurnTestState();
+      const key = "agent:default:telegram:direct:123";
+      const media = [{ path: "/tmp/input.png", contentType: "image/png" }];
+      let caption = initial;
+      const withPage = (text: string) => (page ? `${text}\n\n${page}` : text);
+      const saved = description
+        ? "[Image]\nUser text:\nCaption after description\nDescription:\nA lighthouse"
+        : withPage(latest);
+      const input = turn(withPage(initial), {
+        ...createProviderSurface("telegram"),
+        ChatType: "direct",
+        RawBody: initial,
+        ChannelContext: { chat: { commandSource: { text: initial, ranges: [] } } },
+        LinkUnderstanding: page ? [page] : undefined,
+        media,
+      });
+      if (description) {
+        const { applyMediaUnderstanding } = await import("../../media-understanding/apply.js");
+        const runner = await import("../../media-understanding/runner.js");
+        const runCapability = vi
+          .spyOn(runner, "runCapability")
+          .mockImplementation(async ({ capability }) => ({
+            decision: { capability, outcome: "success", attachments: [] },
+            outputs:
+              capability === "image"
+                ? [
+                    {
+                      kind: "image.description",
+                      attachmentIndex: 0,
+                      provider: "test",
+                      text: description,
+                    },
+                  ]
+                : [],
+          }));
+        try {
+          input.ctx.Body = "[Telegram Ada]";
+          input.ctx.agentText = initial;
+          await applyMediaUnderstanding({ ctx: input.ctx, cfg: {} });
+        } finally {
+          runCapability.mockRestore();
+        }
+        expect(input.ctx.RawBody).toBe("[Telegram Ada]");
+        expect(input.ctx.agentText).toContain(description);
+        Object.assign(input.sessionCtx, input.ctx, { BodyStripped: input.ctx.agentText });
+      }
+      await runPrepared({
+        ...input,
+        selectPreparedLinks: page ? () => page : undefined,
+        sessionKey: key,
+        opts: {
+          turnAdoptionLifecycle: {
+            admission: "exclusive",
+            readQueuedEdit: async () => caption,
+            onAdopted: () => {},
+          },
+        },
+      });
+      const { followupRun } = requireRunReplyAgentCall();
+      await replaceSessionEntry(
+        { agentId: "default", sessionKey: key, storePath: resolveSessionStorePathCore() },
+        { sessionId: followupRun.run.sessionId, updatedAt: 1 },
+      );
+      expect(enqueueFollowupRun(key, followupRun, { mode: "followup", debounceMs: 0 })).toBe(true);
+      caption = latest;
+      let failure: unknown;
+      scheduleFollowupDrain(key, async (queued) => {
+        try {
+          await executeQueuedFollowupTurnForTest(queued, { runId: "photo", admit: true });
+        } catch (error) {
+          failure = error;
+        }
+      });
+      await expectDefined(followupRun.controllerInput, "queued photo").settlement.promise;
+      expect(failure).toBeUndefined();
+      const expected = saved || "[User sent media without caption]";
+      expect(getFollowupTurnTestState().execute).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          commandBody: expect.stringContaining(expected),
+          transcriptCommandBody: expect.stringContaining(expected),
+        }),
+      );
+      expect(followupRun.userTurnTranscriptRecorder?.message).toMatchObject({
+        content: saved,
+        __openclaw: { media: [expect.objectContaining({ path: "/tmp/input.png" })] },
+      });
+    },
+  );
+
   it("uses the thread starter when history is absent", async () => {
     const params = baseParams({ isNewSession: false });
     for (const context of [params.ctx, params.sessionCtx]) {
@@ -1178,7 +1309,7 @@ describe("runPreparedReply media-only handling", () => {
     });
 
     expect(result).toEqual({
-      text: "I didn't receive any text in your message. Please resend or add a caption.",
+      text: "OpenClaw received no text. Send a message with text or add a caption.",
     });
     expect(vi.mocked(runReplyAgent)).not.toHaveBeenCalled();
   });
@@ -1188,6 +1319,24 @@ describe("runPreparedReply media-only handling", () => {
     OriginatingTo: "webchat:local",
     ChatType: "direct",
   };
+
+  it.each([
+    { label: "message text", text: "A typed message", images: undefined },
+    {
+      label: "an image caption",
+      text: "A typed caption",
+      images: [{ type: "image" as const, data: "AAAA", mimeType: "image/png" }],
+    },
+  ])("prepares a reply when the next message contains $label", async ({ text, images }) => {
+    const result = await runPrepared({
+      ...turn(text, {}, { ...webchatRoute, Provider: "webchat" }),
+      opts: { images },
+    });
+
+    expect(result).toEqual({ text: "ok" });
+    expect(vi.mocked(runReplyAgent)).toHaveBeenCalledOnce();
+    expectTurnText(requireRunReplyAgentCall(), text);
+  });
 
   it("allows webchat pure-image turns when image content is carried outside MediaPath", async () => {
     mockInboundUserContext(
@@ -1353,6 +1502,7 @@ describe("runPreparedReply media-only handling", () => {
     const call = requireRunReplyAgentCall();
     expect(call?.followupRun.prompt).toContain("re-read persona files");
     expect(call?.replyThreadingOverride).toEqual({ implicitCurrentMessage: "deny" });
+    expect(call.followupRun.originatingReplyThreading).toEqual({ implicitCurrentMessage: "deny" });
   });
 
   it("does not leave an active reply operation after auth preparation fails", async () => {
@@ -1685,27 +1835,6 @@ describe("runPreparedReply media-only handling", () => {
       previousRun.complete();
     }
   });
-  it.each([false, true])("records the Telegram reply preview (partial: %s)", async (partial) => {
-    await runPrepared(
-      turn("Why did that change?", {
-        ...telegramPartialQuote,
-        ...(!partial && {
-          ReplyToIsQuote: false,
-          ReplyToQuoteText: undefined,
-          ReplyToBody: "Traffic rose to 8%",
-        }),
-      }),
-    );
-    const record = requireRunReplyAgentCall(-1).followupRun.userTurnTranscriptRecorder?.message;
-    expect(record?.["__openclaw"]?.transport).toMatchObject({ replyToId: "202" });
-    expect(record?.["__openclaw"]?.replyToId).toBeUndefined();
-    expect(record?.["__openclaw"]?.replyToPreview).toEqual({
-      text: partial ? "rose to 8%" : "Traffic rose to 8%",
-      senderLabel: "Riley",
-      ...(partial ? { isQuote: true } : {}),
-    });
-  });
-
   it("runs bare mention replies when the reply target is the current-turn context", async () => {
     mockInboundUserContext(
       jsonContext("Reply target of current user message:", {
@@ -2170,28 +2299,9 @@ describe("runPreparedReply media-only handling", () => {
     expect(secondRun.cliSessionBindingFacts).toEqual(firstRun.cliSessionBindingFacts);
   });
 
-  it("captures the prepared reply policy for queued Slack runs", async () => {
-    await runPrepared({
-      cfg: createConfig({
-        channels: { slack: { replyToMode: "all" } },
-      }),
-      ...turn(
-        "",
-        {
-          ThreadHistoryBody: "Earlier message in this thread",
-          Provider: "slack",
-          OriginatingTo: "C123",
-          ChatType: "group",
-          ReplyToMode: "off",
-        },
-        { media: [{ path: "/tmp/input.png" }], OriginatingChannel: "slack", ReplyToId: "101.001" },
-        { OriginatingChannel: undefined },
-      ),
-    });
-
-    const call = requireRunReplyAgentCall();
-    expect(call?.followupRun.originatingReplyToId).toBe("101.001");
-    expect(call?.followupRun.originatingReplyToMode).toBe("off");
+  registerQueuedReplyRoutingCases(async (overrides) => {
+    await runPrepared(overrides);
+    return requireRunReplyAgentCall().followupRun;
   });
 
   it("keeps cross-channel cron reply policy independent of remembered chat type", async () => {

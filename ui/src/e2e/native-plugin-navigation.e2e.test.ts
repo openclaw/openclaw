@@ -1,5 +1,6 @@
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { createControlUiE2eArtifactDir } from "../test-helpers/control-ui-e2e-artifacts.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
@@ -24,14 +25,14 @@ async function checkNavigation({ page }: { page: Page }, admin: boolean) {
       "plugins.list": { plugins: [], diagnostics: [], mutationAllowed: admin },
       "plugins.controlUi.list": catalog("one"),
       "plugins.controlUi.report": { ok: true },
-      "plugins.controlUi.reload": catalog("two"),
+      "plugins.controlUi.reload": catalog("workspace-default"),
     },
   });
   await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
     route.fulfill({
       status: 200,
       contentType: "text/javascript",
-      body: pluginModule(new URL(route.request().url()).pathname.split("/").at(-2)!, false),
+      body: pluginModule(new URL(route.request().url()).pathname.split("/").at(-2)!),
     }),
   );
   const heading = (name: string) => page.getByRole("heading", { name, exact: true });
@@ -95,18 +96,31 @@ async function checkNavigation({ page }: { page: Page }, admin: boolean) {
   await plugins.waitFor();
   await gateway.waitForRequest("plugins.controlUi.report");
   expect(pageErrors).toEqual([]);
+  await customize.waitFor();
+  expect(await page.getByRole("dialog").count()).toBe(0);
+  const workspace = page.getByRole("combobox", { name: "Workspace", exact: true });
+  expect(await workspace.inputValue()).toBe("");
   if (!admin) {
-    expect(await customize.count()).toBe(0);
+    expect(await button("Reload plugin UI").count()).toBe(0);
     return;
   }
-  await page.locator("openclaw-plugin-manager .settings-group").waitFor();
-  expect(await page.getByRole("dialog").count()).toBe(0);
-  await gateway.setMethodResponse("plugins.controlUi.list", catalog("two"));
+  if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+    const dir = createControlUiE2eArtifactDir("customize");
+    await page.screenshot({ path: `${dir}/workspace.png` });
+  }
+  await button("Keep on reload for Workspace").click();
+  const reports = (await gateway.getRequests("plugins.controlUi.report")).length;
+  await gateway.setMethodResponse("plugins.controlUi.list", catalog("workspace-default"));
   await button("Reload plugin UI").click();
   await gateway.waitForRequest("plugins.controlUi.reload");
+  const activation = await gateway.waitForRequest("plugins.controlUi.report", { after: reports });
+  expect(activation.params).toMatchObject({
+    reports: [{ revision: "workspace-default", status: "activated" }],
+  });
+  expect(await workspace.inputValue()).toBe("");
   await button("Back to app").click();
   await choose(pluginLink);
-  await heading("Fixture revision two").waitFor();
+  await heading("Fixture revision workspace-default").waitFor();
   expect(pageErrors).toEqual([]);
 }
 
@@ -132,6 +146,63 @@ async function checkPhoneTitle({ page }: { page: Page }) {
 }
 
 suite.define(() => {
+  it("keeps first-run setup visible when a plugin selects a workspace", () =>
+    suite.withPage(
+      { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
+      async ({ page }) => {
+        const gateway = await installMockGateway(page, {
+          agentModel: null,
+          deferredMethods: ["openclaw.setup.detect"],
+          operatorScopes: ["operator.admin"],
+          featureMethods: [
+            ...defaultControlUiFeatureMethods,
+            "openclaw.setup.detect",
+            "plugins.controlUi.list",
+            "plugins.controlUi.report",
+          ],
+          methodResponses: {
+            "plugins.controlUi.list": catalog("one"),
+            "plugins.controlUi.report": { ok: true },
+          },
+        });
+        await page.route("**/__openclaw__/plugins/control-ui/ui-fixture/*/index.js", (route) =>
+          route.fulfill({
+            status: 200,
+            contentType: "text/javascript",
+            body: `export default { id: "ui-fixture", activate(host) {
+              host.ui.registerReplacement({
+                id: "workspace", label: "Fixture workspace", surface: "workspace",
+                mount(container) {
+                  const title = document.createElement("h1");
+                  title.textContent = "Fixture workspace";
+                  container.append(title);
+                }
+              });
+              host.ui.selectReplacement("workspace", "workspace");
+            }};`,
+          }),
+        );
+        await page.goto(suite.server.baseUrl);
+        await page.waitForURL("**/settings/model-providers?firstRun=1");
+        const report = await gateway.waitForRequest("plugins.controlUi.report");
+        expect(report.params).toMatchObject({ reports: [{ status: "activated" }] });
+        const workspace = page.getByRole("heading", { name: "Fixture workspace", exact: true });
+        const models = page.getByRole("heading", { name: "Models", exact: true });
+        await workspace.or(models).first().waitFor();
+        if (process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR) {
+          const dir = createControlUiE2eArtifactDir("first-run");
+          await page.screenshot({ path: `${dir}/setup.png` });
+        }
+        expect(await models.isVisible()).toBe(true);
+        expect(await workspace.count()).toBe(0);
+        await page.evaluate(() => {
+          history.pushState(null, "", location.pathname);
+          window.dispatchEvent(new PopStateEvent("popstate"));
+        });
+        await workspace.waitFor();
+      },
+    ));
+
   it("names a plugin page by its own label in the phone header and tab title", () =>
     suite.withPage({ viewport: { width: 390, height: 844 }, serviceWorkers: "block" }, (fixture) =>
       checkPhoneTitle(fixture),

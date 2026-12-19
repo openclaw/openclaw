@@ -344,7 +344,47 @@ describe("Anthropic provider", () => {
     expect(result.usage.cost).not.toHaveProperty("totalOrigin");
   });
 
+  it.each([20, 25])(
+    "keeps split Anthropic iteration counters across nulls through output %i",
+    async (output) => {
+      const client = createAnthropicSseClient([
+        messageStart(wireUsage(50, 0, 6000, 0), "claude-fable-5"),
+        messageDelta({}, { output_tokens: 8, iterations: [wireUsage(50, 8, 6000, 0)] }),
+        messageDelta(
+          {},
+          {
+            input_tokens: null,
+            cache_read_input_tokens: null,
+            cache_creation_input_tokens: null,
+            output_tokens: 20,
+          },
+        ),
+        messageDelta({}, { output_tokens: 20 }),
+        ...messageEnd({ output_tokens: output }),
+      ]);
+      const result = await startStream(client, {
+        id: "claude-fable-5",
+        name: "Claude Fable 5",
+      }).result();
+      expect(result.usage).toMatchObject({
+        input: 50,
+        output,
+        cacheRead: 6000,
+        cacheWrite: 0,
+        totalTokens: 6050 + output,
+        contextUsage: { state: "available", promptTokens: 6050, totalTokens: 6050 + output },
+      });
+    },
+  );
+
   it.each([
+    {
+      name: "advances matching single-iteration context with terminal output",
+      initial: { ...wireUsage(50, 8, 6000, 0), iterations: [wireUsage(50, 8, 6000, 0)] },
+      final: { output_tokens: 20 },
+      expectedUsage: { output: 20, totalTokens: 6070 },
+      contextUsage: { state: "available", promptTokens: 6050, totalTokens: 6070 },
+    },
     {
       name: "keeps final context unavailable for a malformed final iteration",
       initial: wireUsage(12, 0, 120_000, 0),
@@ -390,32 +430,40 @@ describe("Anthropic provider", () => {
     expect(result.usage.contextUsage).toEqual(contextUsage);
   });
 
-  it("prices reported 1-hour cache writes at twice the input rate", async () => {
-    const client = createAnthropicSseClient([
-      messageStart(
-        {
-          ...wireUsage(100, 0, 0, 1_000_000),
-          cache_creation: {
-            ephemeral_5m_input_tokens: 600_000,
-            ephemeral_1h_input_tokens: 400_000,
+  it.each([1_000_000, null])(
+    "prices reported 1-hour cache writes at twice the input rate with aggregate %s",
+    async (aggregate) => {
+      const client = createAnthropicSseClient([
+        messageStart(
+          {
+            ...wireUsage(100, 0, 0, aggregate),
+            cache_creation: {
+              ephemeral_5m_input_tokens: 600_000,
+              ephemeral_1h_input_tokens: 400_000,
+            },
           },
-        },
-        "claude-sonnet-4-6",
-      ),
-      ...messageEnd({ output_tokens: 5 }),
-    ]);
+          "claude-sonnet-4-6",
+        ),
+        ...messageEnd({ output_tokens: 5 }),
+      ]);
 
-    const result = await startStream(client, {
-      cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
-    }).result();
+      const result = await startStream(client, {
+        cost: { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+      }).result();
 
-    expect(result.usage).toMatchObject({
-      cacheWrite: 1_000_000,
-      cacheWrite1h: 400_000,
-      cacheWrite5m: 600_000,
-    });
-    expect(result.usage.cost.cacheWrite).toBeCloseTo(7.75, 10);
-  });
+      expect(result.usage).toMatchObject({
+        cacheWrite: 1_000_000,
+        cacheWrite1h: 400_000,
+        cacheWrite5m: 600_000,
+      });
+      expect(result.usage.contextUsage).toEqual({
+        state: "available",
+        promptTokens: 1_000_100,
+        totalTokens: 1_000_105,
+      });
+      expect(result.usage.cost.cacheWrite).toBeCloseTo(7.75, 10);
+    },
+  );
 
   it("pins Anthropic SDK retries to zero", async () => {
     const model = makeAnthropicModel();

@@ -29,9 +29,12 @@ import {
 } from "./subagent-lifecycle-events.js";
 import type { createSubagentRegistryCompletionRuntime } from "./subagent-registry-completion-runtime.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
-import { subagentRuns } from "./subagent-registry-memory.js";
+import { getSubagentRunsForChildSession, subagentRuns } from "./subagent-registry-memory.js";
 import { resolveSubagentYieldWaitSource } from "./subagent-registry-read.js";
-import { resolveYieldedRunContinuation } from "./subagent-registry-run-pause.js";
+import {
+  hasRequesterFollowupForMessageWait,
+  resolveYieldedRunContinuation,
+} from "./subagent-registry-run-pause.js";
 import type { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { isSameSubagentRunOwner } from "./subagent-run-generation.js";
@@ -52,9 +55,23 @@ export async function settleUnreachableYieldedSubagentRun(params: {
   entry: SubagentRunRecord;
   readScope?: Pick<SweepReadScope, "completionCurrent">;
   complete: CompleteRun;
+  detachRequester: (entry: SubagentRunRecord) => Promise<void>;
   processStartedAt?: number;
 }): Promise<boolean> {
   const { runId, entry, readScope, complete } = params;
+  if (
+    isYieldedSubagentRun(entry) &&
+    resolveYieldedRunContinuation(
+      entry,
+      false,
+      hasRequesterFollowupForMessageWait(
+        entry,
+        getSubagentRunsForChildSession(entry.childSessionKey, resolveSubagentChildAgentId(entry)),
+      ),
+    ).state === "answered"
+  ) {
+    return settleAnsweredMessageWait(params);
+  }
   const processStartedAt = params.processStartedAt ?? performance.timeOrigin;
   let requesterEnded = false;
   if (isYieldedSubagentRun(entry) && entry.waitForMessage) {
@@ -156,6 +173,48 @@ export async function settleUnreachableYieldedSubagentRun(params: {
       });
     }
   }
+  return true;
+}
+
+const ANSWERED_MESSAGE_WAIT_RESULT =
+  "The requester answered this wait with a separate follow-up, which carries its result.";
+
+async function settleAnsweredMessageWait(params: {
+  runId: string;
+  entry: SubagentRunRecord;
+  readScope?: Pick<SweepReadScope, "completionCurrent">;
+  complete: CompleteRun;
+  detachRequester: (entry: SubagentRunRecord) => Promise<void>;
+}): Promise<boolean> {
+  const { runId, entry, readScope, complete } = params;
+  const resultText =
+    entry.requesterSettleWake?.pauseNotice?.acknowledgment ?? ANSWERED_MESSAGE_WAIT_RESULT;
+  subagentRegistryLog.info("Settling subagent message wait answered by a requester follow-up", {
+    runId,
+    requesterSessionKey: entry.requesterSessionKey,
+    yieldedAt: entry.execution.endedAt,
+  });
+  await params.detachRequester(entry);
+  const detached = subagentRuns.get(runId);
+  if (!detached || !isSameSubagentRunOwner(detached, entry) || !isYieldedSubagentRun(detached)) {
+    return true;
+  }
+  await complete(
+    {
+      runId,
+      expectedEntry: detached,
+      recoveryCurrent: readScope?.completionCurrent,
+      endedAt: detached.execution.endedAt,
+      outcome: detached.execution.outcome ?? { status: "ok" },
+      reason: SUBAGENT_ENDED_REASON_COMPLETE,
+      settleYielded: true,
+      sendFarewell: false,
+      accountId: detached.requesterOrigin?.accountId,
+      triggerCleanup: true,
+      completionSnapshot: { resultText, capturedAt: Date.now() },
+    },
+    "sweeper-answered-message-wait",
+  );
   return true;
 }
 

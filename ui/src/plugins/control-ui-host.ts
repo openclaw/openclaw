@@ -396,6 +396,7 @@ export function createControlUiPluginHost(
           runtime.selectReplacement(
             surface,
             id === null ? null : `${owner.descriptor.pluginId}/${id}`,
+            owner.abort.signal,
           );
         }
       },

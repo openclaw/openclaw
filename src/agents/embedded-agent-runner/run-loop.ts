@@ -14,6 +14,11 @@ import { isStrictAgenticExecutionContractActive } from "../execution-contract.js
 import type { FailoverReason } from "../failover/signal.js";
 import { assertModelFallbackTranscriptContinuable } from "../model-fallback-transcript-continuation.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
+import { PreparedModelRuntimeSupersededBeforeRequestError } from "../prepared-model-runtime.errors.js";
+import {
+  persistedUserTurnKey,
+  turnHoldsToolFailureInstruction,
+} from "../tool-outcome-instructions.js";
 import type { ToolOutcomeObservation } from "../tool-outcome-observation.js";
 import { normalizeUsage } from "../usage.js";
 import { resolveSourceReplyDelivery } from "./delivery-evidence.js";
@@ -56,6 +61,7 @@ import {
   prepareTerminalWithSettledTurnFinalization,
   requestSettledTurnFinalizationContext,
 } from "./run/settled-turn-finalization.js";
+import { MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES } from "./run/superseded-runtime-recovery.js";
 import { resolveEmbeddedRunAttemptTerminalState } from "./run/terminal-outcome.js";
 import { resolveEmbeddedRunTerminal } from "./run/terminal-resolution.js";
 import { createEmbeddedRunTerminalRetryState } from "./run/terminal-retry-state.js";
@@ -172,6 +178,10 @@ export async function runPreparedEmbeddedLoop(
   const observeToolOutcome = (observation: ToolOutcomeObservation): void => {
     terminalToolPresentation.observe(observation);
     turnTaintState.observe(observation);
+    terminalRetryState.completionCheck?.uncheckedFileChanges?.observe(
+      observation,
+      terminalToolPresentation.allocatedCount(),
+    );
   };
   let lastRetryFailoverReason: FailoverReason | null = null;
   let codexAppServerRecoveryRetries = 0;
@@ -195,6 +205,7 @@ export async function runPreparedEmbeddedLoop(
     params.sessionPersistence !== "detached" &&
     !(params.sessionManager && !params.sessionManager.getSessionTarget());
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
+    retryState: refresh.providerRetries,
     runInput: admittedRunInput,
     preparedRuntime,
     getSessionId: () => sessionPromptState.sessionId,
@@ -385,6 +396,42 @@ export async function runPreparedEmbeddedLoop(
       } catch (error) {
         accounting.close();
         providerReview.failure(error);
+        if (
+          error instanceof PreparedModelRuntimeSupersededBeforeRequestError &&
+          transcriptContinuation === undefined &&
+          params.pluginRuntimeRefreshContinuation !== true &&
+          refresh.supersededRuntimeRetries < MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES
+        ) {
+          input.laneController.throwIfAborted();
+          log.warn(
+            `prepared model runtime publication superseded before the attempt request; refreshing runtime generation ` +
+              `(${refresh.supersededRuntimeRetries + 1}/${MAX_PREPARED_RUNTIME_SUPERSEDED_RETRIES}) ` +
+              `runId=${params.runId} sessionId=${params.sessionId}`,
+          );
+          return providerReview.finish(
+            refresh.continueAfterSupersededRuntime(
+              {
+                runInput: admittedRunInput,
+                sessionPromptState,
+                usageAccumulator,
+                provider,
+                modelId,
+              },
+              assertAdmittedActive,
+              turnTaintState.isTainted,
+              {
+                continueFromTranscript:
+                  runRetryBudget.attemptsDispatched > 1 &&
+                  sessionPromptState.activePrompt.persisted &&
+                  params.modelRun !== true &&
+                  params.promptMode !== "none",
+                includeToolFailureInstruction:
+                  sessionPromptState.activePrompt.includeToolFailureInstruction,
+                prompt: sessionPromptState.activePrompt.override,
+              },
+            ),
+          );
+        }
         const retryTrace = await failoverRetryController.recoverThrownHarnessAuthFailure(error);
         if (!retryTrace) {
           throw error;
@@ -443,7 +490,10 @@ export async function runPreparedEmbeddedLoop(
         accumulatedReplayState = normalizedAttempt.replayState;
         if (refusal?.category !== "misalignment" && permissionChanges.prepareRestart()) {
           input.laneController.throwIfAborted();
-          sessionPromptState.continueFromCurrentTranscript({ unsettledTail: true });
+          sessionPromptState.continueFromCurrentTranscript({
+            unsettledTail: true,
+            transcript: normalizedAttempt.attempt.messagesSnapshot,
+          });
           recordRunRetry(runRetryBudget, "progress_continuation");
           continue;
         }
@@ -509,7 +559,11 @@ export async function runPreparedEmbeddedLoop(
                 params.modelRun !== true &&
                 params.promptMode !== "none",
               includeToolFailureInstruction:
-                sessionPromptState.activePrompt.includeToolFailureInstruction,
+                sessionPromptState.activePrompt.includeToolFailureInstruction &&
+                !turnHoldsToolFailureInstruction(
+                  attempt.messagesSnapshot,
+                  persistedUserTurnKey(params.userTurnTranscriptRecorder),
+                ),
             },
           );
           return providerReview.finish(supersededContinuation);

@@ -507,7 +507,7 @@ describe("session_status tool", () => {
     addSession(command);
     const tool = getSessionStatusTool(mainKey, { callGateway: agentToolGatewayCallMock });
     try {
-      markProcessAwaitedByYield(command);
+      await markProcessAwaitedByYield(command);
       const busy = await tool.execute("busy", {});
       expect(busy.details).toMatchObject({
         backgroundProcessCount: 1,

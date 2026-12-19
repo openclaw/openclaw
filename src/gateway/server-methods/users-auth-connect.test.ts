@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuthProfileCredential } from "../../agents/auth-profiles/types.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { ProviderAuthResult } from "../../plugins/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -76,7 +77,7 @@ describe("users model-account connection lifecycle", () => {
       expect(invalid).toHaveBeenCalledWith(true, {
         status: "pending",
         step: pending.step,
-        error: expect.any(String),
+        error: "That answer is not valid. Check the sign-in instructions and try again.",
       });
       expect(JSON.stringify(invalid.mock.calls)).not.toContain("secret-invalid");
       expect(registerSecretValueForRedaction).toHaveBeenCalledWith("secret-invalid");
@@ -179,29 +180,52 @@ describe("users model-account connection lifecycle", () => {
     expect(writes).toEqual([credential]);
   });
 
-  it("observes the next provider step after a manual prompt is retired", async () => {
+  it("gives stale answers guidance only when the current step has instructions", async () => {
     const manual = new AbortController();
+    const showNext = createDeferredCore();
     runAuth.mockImplementationOnce(async (ctx) => {
       await ctx.prompter
         .text({ message: "Manual input", sensitive: true, signal: manual.signal })
         .catch(() => undefined);
+      await showNext.promise;
       await ctx.prompter.note("Browser authorization received", "Continue sign-in");
       return authorized;
     });
     const flow = await startFlow();
     const first = await status(flow);
+    const staleAnswer = { stepId: first.step.id, value: "stale" };
     manual.abort(new Error("Browser callback won"));
+    try {
+      const loading = await flowRpc("answer", flow, staleAnswer);
+      const prompter = runAuth.mock.calls[0]![0].prompter;
+      prompter.progress("Checking provider status…");
+      const progress = await status(flow);
+      const waiting = await flowRpc("answer", flow, staleAnswer);
+      expect(loading).toHaveBeenCalledWith(true, {
+        status: "pending",
+        error: "This step has changed.",
+      });
+      expect(progress.step).toMatchObject({
+        type: "progress",
+        message: "Checking provider status…",
+      });
+      expect(waiting).toHaveBeenCalledWith(true, {
+        status: "pending",
+        step: progress.step,
+        error: "This step has changed.",
+      });
+    } finally {
+      showNext.resolve();
+    }
     await vi.waitFor(async () =>
       expect(await status(flow)).toMatchObject({ status: "pending", step: { type: "note" } }),
     );
     const next = await status(flow);
     expect(next.step.id).not.toBe(first.step.id);
-    expect(
-      await flowRpc("answer", flow, { stepId: first.step.id, value: "stale" }),
-    ).toHaveBeenCalledWith(true, {
+    expect(await flowRpc("answer", flow, staleAnswer)).toHaveBeenCalledWith(true, {
       status: "pending",
       step: next.step,
-      error: expect.any(String),
+      error: "This step has changed. Follow the current sign-in instructions.",
     });
     expect(writes).toEqual([]);
     expect(await status(flow)).toEqual(next);
@@ -283,13 +307,11 @@ describe("users model-account connection lifecycle", () => {
     if (phase === "during") {
       exchange.mockReturnValueOnce(deferred.promise);
     }
-    const ready = createDeferredCore();
-    const beforeIo = createDeferredCore();
+    const gate = createEnteredGate();
     if (phase === "before") {
       runAuth.mockImplementationOnce(async (ctx) => {
         const value = await ctx.prompter.text({ message: "Provider credential", sensitive: true });
-        ready.resolve();
-        await beforeIo.promise;
+        await gate.hold();
         ctx.assertCurrent?.();
         return exchange(value, ctx.signal);
       });
@@ -298,7 +320,7 @@ describe("users model-account connection lifecycle", () => {
     const answerer = change === "answerer disconnect" ? createClient() : self;
     await complete(flow, "profile-1", answerer);
     if (phase === "before") {
-      await ready.promise;
+      await gate.entered;
     } else {
       await vi.waitFor(() => expect(exchange).toHaveBeenCalledOnce());
     }
@@ -317,7 +339,7 @@ describe("users model-account connection lifecycle", () => {
     if (change === "answerer disconnect") {
       clients.delete(answerer);
     }
-    beforeIo.resolve();
+    gate.release();
     deferred.resolve(authorized);
     await Promise.allSettled([runAuth.mock.results[0]!.value]);
     if (phase === "before") {

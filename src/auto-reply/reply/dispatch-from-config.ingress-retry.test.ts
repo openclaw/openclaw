@@ -457,158 +457,175 @@ it.each(["old", "new"] as const)(
   },
 );
 
-it.each(["completed", "cancelled", "adoption-rejected", "non-finalized-context"] as const)(
-  "holds ACP ingress custody through %s",
-  async (outcome) => {
-    await withTempState(async (stateDir) => {
-      const sessionKey = "agent:main:acp:ingress";
-      const cfg = {
-        ...automaticDirectReplyConfig,
-        acp: { enabled: true, dispatch: { enabled: true } },
-      };
-      const ctx = buildTestCtx({
-        Provider: "discord",
-        Surface: "discord",
-        ChatType: "direct",
-        SessionKey: sessionKey,
-        MessageSid: "long-acp-turn",
-        BodyForAgent: "Complete the long task",
-      });
-      acpMocks.readAcpSessionEntry.mockReturnValue({ acp: createAcpSessionMeta() });
-      const started = createDeferred();
-      const release = createDeferred();
-      const runtime = createAcpRuntime([]);
-      runtime.runTurn.mockImplementation(async function* () {
-        started.resolve();
-        await release.promise;
-        if (outcome !== "cancelled") {
-          yield { type: "text_delta", text: "Long task completed." };
-        }
-        yield { type: "done", status: outcome === "cancelled" ? "cancelled" : "completed" };
-      });
-      const manager = acpManagerRuntimeMocks.getAcpSessionManager();
-      const runTurn = vi.fn(async (input: AcpRunTurnInput) => {
-        await consumeAcpTurnStream({
-          runtime,
-          turn: {
-            ...input,
-            handle: {
-              sessionKey,
-              backend: "acpx",
-              runtimeSessionName: "runtime:ingress",
-            },
-          },
-          eventGate: { open: true },
-          onBeforePrompt: input.onBeforePrompt,
-          onEvent: input.onEvent,
-        });
-      });
-      acpManagerRuntimeMocks.getAcpSessionManager.mockReturnValue({ ...manager, runTurn });
-      const builder = createTestPluginRegistry();
-      const acpx = createPluginRecord({ id: "acpx", origin: "bundled" });
-      const fallbackPlugin = createPluginRecord({ id: "fallback", origin: "bundled" });
-      builder.registry.plugins.push(acpx, fallbackPlugin);
-      builder.createApi(acpx, { config: cfg }).on(
-        "reply_dispatch",
-        (event, context) => {
-          if (outcome === "non-finalized-context") {
-            const copiedContext = { ...event.ctx };
-            expect(isFinalizedInboundContext(copiedContext)).toBe(false);
-            return tryDispatchAcpReplyHook({ ...event, ctx: copiedContext }, context);
-          }
-          return tryDispatchAcpReplyHook(event, context);
-        },
-        { priority: 10 },
-      );
-      const fallback = vi.fn(() => undefined);
-      builder.createApi(fallbackPlugin, { config: cfg }).on("reply_dispatch", fallback);
-      const hooks = createHookRunner(builder.registry);
-      hookMocks.runner.runReplyDispatch.mockImplementation((event, context) =>
-        hooks.runReplyDispatch(event, context as PluginHookReplyDispatchContext),
-      );
-      const queue = createTestIngressQueue(stateDir);
-      const released = observeChannelIngressQueueWrite(queue, "release");
-      await queue.enqueue("long-acp-turn", { text: "Complete the long task" });
-      let dispatcher = createDispatcher();
-      const controller = new AbortController();
-      let dispatched = createDeferred();
-      const rejected = new Error("Ingress adoption refused");
-      let rejectAdoption = outcome === "adoption-rejected";
-      const drain = createChannelIngressDrain({
-        queue,
-        retryPolicy: { baseMs: 1, maxMs: 1 },
-        dispatchClaimedEvent: async (_event, lifecycle) => {
-          const replyOptions = bindIngressLifecycleToReplyOptions(lifecycle);
-          if (rejectAdoption) {
-            replyOptions.turnAdoptionLifecycle.onAdopted = async () => {
-              throw rejected;
-            };
-          }
-          try {
-            await dispatchReplyFromConfig({
-              ctx,
-              cfg,
-              dispatcher,
-              replyOptions: { ...replyOptions, abortSignal: controller.signal },
-            });
-          } finally {
-            dispatched.resolve();
-          }
-        },
-      });
-      try {
-        await drain.drainOnce();
-        if (outcome === "adoption-rejected") {
-          await dispatched.promise;
-          await released;
-          await drain.waitForIdle();
-          expect(runtime.runTurn).not.toHaveBeenCalled();
-          expect(fallback).not.toHaveBeenCalled();
-          expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-          expect(await queue.listPending()).toMatchObject([{ id: "long-acp-turn", attempts: 1 }]);
-          rejectAdoption = false;
-          dispatcher = createDispatcher();
-          dispatched = createDeferred();
-          await vi.advanceTimersByTimeAsync(1);
-          expect(await drain.drainOnce()).toEqual({ started: 1 });
-          await started.promise;
-          release.resolve();
-          await dispatched.promise;
-          await drain.waitForIdle();
-        } else {
-          await awaitGateBeforeSettlement(
-            started.promise,
-            dispatched.promise,
-            "ACP dispatch ended before backend submission",
-          );
-          expect(await queue.listClaims()).toEqual([]);
-          await vi.advanceTimersByTimeAsync(300_001);
-          expect(runTurn.mock.calls[0]?.[0].signal?.aborted).not.toBe(true);
-          expect(await drain.drainOnce()).toEqual({ started: 0 });
-          if (outcome === "cancelled") {
-            controller.abort();
-          }
-          release.resolve();
-          await dispatched.promise;
-        }
-        await drain.waitForIdle();
-        if (outcome !== "cancelled") {
-          expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(
-            expect.objectContaining({ text: "Long task completed." }),
-          );
-        } else {
-          expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
-        }
-        expect(runtime.runTurn).toHaveBeenCalledOnce();
-        expect(await queue.listPending()).toEqual([]);
-        expect((await queue.enqueue("long-acp-turn", { text: "duplicate" })).kind).toBe(
-          "completed",
-        );
-      } finally {
-        release.resolve();
-        drain.dispose();
-        await drain.waitForIdle();
-      }
+it.each([
+  "completed",
+  "cancelled",
+  "cancelled-runtime-rejects",
+  "adoption-rejected",
+  "non-finalized-context",
+] as const)("holds ACP ingress custody through %s", async (outcome) => {
+  await withTempState(async (stateDir) => {
+    const sessionKey = "agent:main:acp:ingress";
+    const cfg = {
+      ...automaticDirectReplyConfig,
+      acp: { enabled: true, dispatch: { enabled: true } },
+    };
+    const ctx = buildTestCtx({
+      Provider: "discord",
+      Surface: "discord",
+      ChatType: "direct",
+      SessionKey: sessionKey,
+      MessageSid: "long-acp-turn",
+      BodyForAgent: "Complete the long task",
     });
-  },
-);
+    acpMocks.readAcpSessionEntry.mockReturnValue({ acp: createAcpSessionMeta() });
+    const started = createDeferred();
+    const release = createDeferred();
+    const cancelled = outcome === "cancelled" || outcome === "cancelled-runtime-rejects";
+    const runtime = createAcpRuntime([]);
+    runtime.runTurn.mockImplementation(async function* () {
+      started.resolve();
+      await release.promise;
+      if (outcome === "cancelled-runtime-rejects") {
+        throw new Error("ACP runtime turn interrupted");
+      }
+      if (outcome !== "cancelled") {
+        yield { type: "text_delta", text: "Long task completed." };
+      }
+      yield { type: "done", status: outcome === "cancelled" ? "cancelled" : "completed" };
+    });
+    const manager = acpManagerRuntimeMocks.getAcpSessionManager();
+    const runTurn = vi.fn(async (input: AcpRunTurnInput) => {
+      await consumeAcpTurnStream({
+        runtime,
+        turn: {
+          ...input,
+          handle: {
+            sessionKey,
+            backend: "acpx",
+            runtimeSessionName: "runtime:ingress",
+          },
+        },
+        eventGate: { open: true },
+        onBeforePrompt: input.onBeforePrompt,
+        onEvent: input.onEvent,
+      });
+    });
+    acpManagerRuntimeMocks.getAcpSessionManager.mockReturnValue({ ...manager, runTurn });
+    const builder = createTestPluginRegistry();
+    const acpx = createPluginRecord({ id: "acpx", origin: "bundled" });
+    const fallbackPlugin = createPluginRecord({ id: "fallback", origin: "bundled" });
+    builder.registry.plugins.push(acpx, fallbackPlugin);
+    const acpxHandlerRuns: Promise<unknown>[] = [];
+    builder.createApi(acpx, { config: cfg }).on(
+      "reply_dispatch",
+      (event, context) => {
+        const run =
+          outcome === "non-finalized-context"
+            ? (() => {
+                const copiedContext = { ...event.ctx };
+                expect(isFinalizedInboundContext(copiedContext)).toBe(false);
+                return tryDispatchAcpReplyHook({ ...event, ctx: copiedContext }, context);
+              })()
+            : tryDispatchAcpReplyHook(event, context);
+        acpxHandlerRuns.push(run);
+        return run;
+      },
+      { priority: 10 },
+    );
+    const fallback = vi.fn(() => undefined);
+    builder.createApi(fallbackPlugin, { config: cfg }).on("reply_dispatch", fallback);
+    const hookLogger = { warn: vi.fn(), error: vi.fn() };
+    const hooks = createHookRunner(builder.registry, { logger: hookLogger });
+    hookMocks.runner.runReplyDispatch.mockImplementation((event, context) =>
+      hooks.runReplyDispatch(event, context as PluginHookReplyDispatchContext),
+    );
+    const queue = createTestIngressQueue(stateDir);
+    const released = observeChannelIngressQueueWrite(queue, "release");
+    await queue.enqueue("long-acp-turn", { text: "Complete the long task" });
+    let dispatcher = createDispatcher();
+    const controller = new AbortController();
+    let dispatched = createDeferred();
+    const rejected = new Error("Ingress adoption refused");
+    let rejectAdoption = outcome === "adoption-rejected";
+    const drain = createChannelIngressDrain({
+      queue,
+      retryPolicy: { baseMs: 1, maxMs: 1 },
+      dispatchClaimedEvent: async (_event, lifecycle) => {
+        const replyOptions = bindIngressLifecycleToReplyOptions(lifecycle);
+        if (rejectAdoption) {
+          replyOptions.turnAdoptionLifecycle.onAdopted = async () => {
+            throw rejected;
+          };
+        }
+        try {
+          await dispatchReplyFromConfig({
+            ctx,
+            cfg,
+            dispatcher,
+            replyOptions: { ...replyOptions, abortSignal: controller.signal },
+          });
+        } finally {
+          dispatched.resolve();
+        }
+      },
+    });
+    try {
+      await drain.drainOnce();
+      if (outcome === "adoption-rejected") {
+        await dispatched.promise;
+        await released;
+        await drain.waitForIdle();
+        expect(runtime.runTurn).not.toHaveBeenCalled();
+        expect(fallback).not.toHaveBeenCalled();
+        expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+        expect(await queue.listPending()).toMatchObject([{ id: "long-acp-turn", attempts: 1 }]);
+        rejectAdoption = false;
+        dispatcher = createDispatcher();
+        dispatched = createDeferred();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(await drain.drainOnce()).toEqual({ started: 1 });
+        await started.promise;
+        release.resolve();
+        await dispatched.promise;
+        await drain.waitForIdle();
+      } else {
+        await awaitGateBeforeSettlement(
+          started.promise,
+          dispatched.promise,
+          "ACP dispatch ended before backend submission",
+        );
+        expect(await queue.listClaims()).toEqual([]);
+        await vi.advanceTimersByTimeAsync(300_001);
+        expect(runTurn.mock.calls[0]?.[0].signal?.aborted).not.toBe(true);
+        expect(await drain.drainOnce()).toEqual({ started: 0 });
+        if (cancelled) {
+          controller.abort();
+        }
+        if (outcome === "cancelled-runtime-rejects") {
+          await dispatched.promise;
+        }
+        release.resolve();
+        await dispatched.promise;
+      }
+      await drain.waitForIdle();
+      if (!cancelled) {
+        expect(dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ text: "Long task completed." }),
+        );
+      } else {
+        const handlerResults = await Promise.allSettled(acpxHandlerRuns);
+        expect(handlerResults.map((result) => result.status)).toEqual(["fulfilled"]);
+        expect(hookLogger.error).not.toHaveBeenCalled();
+        expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+      }
+      expect(runtime.runTurn).toHaveBeenCalledOnce();
+      expect(await queue.listPending()).toEqual([]);
+      expect((await queue.enqueue("long-acp-turn", { text: "duplicate" })).kind).toBe("completed");
+    } finally {
+      release.resolve();
+      drain.dispose();
+      await drain.waitForIdle();
+    }
+  });
+});

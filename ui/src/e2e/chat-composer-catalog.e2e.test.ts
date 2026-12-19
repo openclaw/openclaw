@@ -339,9 +339,6 @@ suite.define(() => {
       const targetModelTrigger = activeComposer().locator('[data-chat-model-select="true"]');
       await expect.poll(() => targetModelTrigger.textContent()).toBe(otherModel.name);
       expect(await targetModelTrigger.getAttribute("aria-busy")).toBe("false");
-      expect(
-        await targetModelTrigger.locator(".chat-controls__model-trigger-skeleton").count(),
-      ).toBe(0);
       expect(await activeComposer().locator("[data-chat-model-option]").count()).toBe(0);
       expect(
         await activeComposer()

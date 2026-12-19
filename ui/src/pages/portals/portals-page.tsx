@@ -12,6 +12,7 @@ import {
   onSettled,
   useContext,
 } from "solid-js";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { ShellLayoutBoundary, ShellLayoutProvider } from "../../app/shell-layout-traits-solid.tsx";
 import type { PortalPanelToggleDetail } from "../../components/panel-toggle-contract.ts";
 import { HubPageHeader } from "../../components/solid/hub-page-header.tsx";
@@ -35,6 +36,7 @@ import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import { showToast } from "../../lib/toast.ts";
+import { trackPortalInventoryScroll } from "./portals-inventory-scroll.ts";
 import { PendingEnvironment, PortalProbeLoading } from "./portals-read-states.tsx";
 import { portalsRouteSearch, readPortalsRoute } from "./portals-route-search.ts";
 import { createPortals, type PortalsModel, type PortalsPresentation } from "./portals-state.ts";
@@ -583,7 +585,33 @@ function PortalReadiness(props: {
   );
 }
 
-export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) {
+function PortalInventory(props: { model: PortalsModel; children: JSX.Element }) {
+  const { gateway } = useApplication();
+  let rail: HTMLElement | undefined;
+  onSettled(() => {
+    if (!rail) {
+      return undefined;
+    }
+    return trackPortalInventoryScroll(
+      rail,
+      props.model.state,
+      () => gatewayPresentationScope(gateway).key,
+    );
+  });
+  return (
+    <aside
+      ref={(element) => {
+        rail = element;
+      }}
+      class="portals-rail"
+      aria-label={t("portalsPage.listLabel")}
+    >
+      {props.children}
+    </aside>
+  );
+}
+
+function PortalContent(props: { model: PortalsModel; mobile?: boolean }) {
   const state = () => props.model.state();
   const receipt = createMemo(() => state().listRead);
   const ready = createMemo(async () => {
@@ -678,7 +706,7 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                     ]}
                   >
                     <Show when={!expanded() && !sidebarLists()}>
-                      <aside class="portals-rail" aria-label={t("portalsPage.listLabel")}>
+                      <PortalInventory model={props.model}>
                         <For each={state().portals} keyed={(portal) => portal.id}>
                           {(portal) => (
                             <button
@@ -759,7 +787,7 @@ export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) 
                             </button>
                           )}
                         </For>
-                      </aside>
+                      </PortalInventory>
                     </Show>
                     <Show
                       when={selectedPortal()}

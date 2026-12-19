@@ -10,8 +10,7 @@ import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runt
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, expect, test } from "vitest";
 import {
-  clearMemoryCoreWorkspaceNamespace,
-  configureMemoryCoreDreamingState,
+  configureMemoryCoreState,
   memoryCoreWorkspaceStateKey,
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntries,
@@ -20,7 +19,7 @@ import {
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(async () => {
-    configureMemoryCoreDreamingState(() => {
+    configureMemoryCoreState(() => {
       throw new Error("memory workspace test store is closed");
     });
     await closeOpenClawStateDatabaseAsync();
@@ -32,7 +31,7 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
 function createFixture(onMutation?: (operation: "register" | "delete") => void, rangeReads = true) {
   const root = tempDirs.make("memory-workspace-state-");
   const env = { OPENCLAW_STATE_DIR: root };
-  configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) => {
+  configureMemoryCoreState(<T>(options: OpenKeyedStoreOptions) => {
     const store = createPluginStateKeyedStoreForTests<T>("memory-core", { ...options, env });
     return {
       ...store,
@@ -108,7 +107,7 @@ test("workspace enumeration isolates corrupt neighbors while preserving order an
   ]);
   await writeValues(scope, { replacement: "new" });
   expect(await readValues(scope)).toEqual({ replacement: "new" });
-  await clearMemoryCoreWorkspaceNamespace(scope);
+  await writeValues(scope, {});
   expect(await readValues(scope)).toEqual({});
   expect(await readValues(foreignNamespace)).toEqual({ other: "other" });
   expect(
@@ -127,7 +126,6 @@ test("workspace enumeration isolates corrupt neighbors while preserving order an
   for (const operation of [
     () => readMemoryCoreWorkspaceEntries(scope),
     () => writeValues(scope, {}),
-    () => clearMemoryCoreWorkspaceNamespace(scope),
   ]) {
     await expect(operation()).rejects.toMatchObject({
       code: "PLUGIN_STATE_CORRUPT",
@@ -143,7 +141,7 @@ test("supports existing keyed-store adapters without range reads", async () => {
   expect(await readValues(scope)).toEqual({ old: "old" });
   await writeValues(scope, { new: "new" });
   expect(await readValues(scope)).toEqual({ new: "new" });
-  await clearMemoryCoreWorkspaceNamespace(scope);
+  await writeValues(scope, {});
   expect(await readValues(scope)).toEqual({});
   expect(await readValues(foreignWorkspace)).toEqual({ foreign: "foreign" });
 });
@@ -191,11 +189,7 @@ test.each(["replacement", "cleanup", "clear"] as const)(
         });
       };
     });
-    const operation = (
-      phase === "clear"
-        ? clearMemoryCoreWorkspaceNamespace(scope)
-        : writeMemoryCoreWorkspaceEntries({ ...scope, entries })
-    ).finally(() => {
+    const operation = writeMemoryCoreWorkspaceEntries({ ...scope, entries }).finally(() => {
       completed = true;
       observeMutation?.();
     });

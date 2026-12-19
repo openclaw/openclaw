@@ -13,6 +13,7 @@ import {
 const procfs = vi.hoisted(() => ({
   readFile: vi.fn<(file: string) => string>(),
   readdir: vi.fn<() => string[]>(),
+  onReadBuffer: vi.fn<(buffer: Buffer) => void>(),
 }));
 
 const observedProcess: PosixProcess = {
@@ -117,8 +118,50 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       original,
       (file) => (procfs.readFile.getMockImplementation() ? procfs.readFile(file) : undefined),
       () => (procfs.readdir.getMockImplementation() ? procfs.readdir() : undefined),
+      procfs.onReadBuffer,
     ),
   };
+});
+
+it("reuses bounded procfs buffers and shares simultaneous full snapshots", async (ctx) => {
+  ctx.onTestFinished(() => {
+    procfs.readFile.mockReset();
+    procfs.readdir.mockReset();
+    procfs.onReadBuffer.mockReset();
+    vi.restoreAllMocks();
+  });
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  const pids = Array.from({ length: 2_000 }, (_, offset) => String(process.pid + offset));
+  procfs.readdir.mockReturnValue(pids);
+  procfs.onReadBuffer.mockClear();
+  let clock = 0;
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+  const afterStart = Promise.withResolvers<PosixProcess[]>();
+  procfs.readFile.mockImplementation((file) => {
+    if (file === "/proc/sys/kernel/random/boot_id") {
+      if (clock === 0) {
+        clock = 2_000;
+        afterStart.resolve(readCodexAppServerProcessSnapshot(10_000));
+      }
+      return "00000000-0000-0000-0000-000000000001";
+    }
+    const pid = Number(file.split("/")[2]);
+    return `${pid} (worker) S ${process.ppid} ${pid}${" 0".repeat(14)} 1 0 12345\n`;
+  });
+  const expired = expect(readCodexAppServerProcessSnapshot(1_000)).rejects.toMatchObject({
+    reason: "deadline",
+  });
+  const snapshots = await Promise.all(
+    Array.from({ length: 20 }, () => readCodexAppServerProcessSnapshot(10_000)),
+  );
+  await expired;
+  await expect(afterStart.promise).resolves.toHaveLength(pids.length);
+  expect(snapshots.map((rows) => rows.length)).toEqual(Array(20).fill(pids.length));
+  expect(procfs.readdir).toHaveBeenCalledTimes(2);
+  const buffers = new Set(procfs.onReadBuffer.mock.calls.map(([buffer]) => buffer));
+  expect(procfs.onReadBuffer).toHaveBeenCalledTimes(2 * (pids.length + 1));
+  const allocatedBytes = [...buffers].reduce((total, buffer) => total + buffer.byteLength, 0);
+  expect(allocatedBytes).toBeLessThanOrEqual((2 * pids.length * 64 * 1024) / 20);
 });
 
 it.skipIf(process.platform !== "linux")(

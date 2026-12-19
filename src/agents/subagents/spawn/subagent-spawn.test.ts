@@ -215,6 +215,46 @@ describe("spawnSubagentDirect seam flow", () => {
     );
   });
 
+  it.each([
+    {
+      task: "Provide a keyboard navigation report. Check in after each step.",
+      expected: "Provide a keyboard navigation report.",
+    },
+    {
+      task: "Provide a mobile layout report. Check in after each step.",
+      label: "   ",
+      expected: "Provide a mobile layout report.",
+    },
+    {
+      task: "/docs/install.md needs a link audit.",
+      expected: "/docs/install.md needs a link audit.",
+    },
+    {
+      task: "1. Compare mobile layouts. 2. Report clipping.",
+      expected: "1. Compare mobile layouts.",
+    },
+    {
+      task: "1. Check keyboard navigation. 2. Report focus traps.",
+      expected: "1. Check keyboard navigation.",
+    },
+    {
+      task: "1. Compare mobile layouts\n2. Report clipping.",
+      expected: "1. Compare mobile layouts",
+    },
+    { task: "revisar  o\nmenu", expected: "revisar o menu" },
+    { task: `${"a".repeat(58)}🦞more`, expected: `${"a".repeat(58)}…` },
+    { task: "<environment_context>internal</environment_context>", expected: undefined },
+    { task: "Read the notes", label: "Release review", expected: undefined },
+  ])("saves only the opening of an unlabeled task: $task", async ({ task, label, expected }) => {
+    const readStore = captureStore();
+    const result = await spawn({ task, label });
+    expect(result.status).toBe("accepted");
+    const entry = readStore()[result.childSessionKey!];
+    expect(entry).toBeDefined();
+    expect(entry?.label).toBe(label?.trim() || undefined);
+    expect(entry?.displayName).toBe(expected);
+  });
+
   afterEach(async () => {
     try {
       await schedulerWork.close();
