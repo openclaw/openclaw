@@ -339,12 +339,9 @@ export async function resolveUpdateCommandTarget(
           rebind: prepared.shouldRestart,
         });
         const serviceRoot = managedServicePlan.rootRedirect?.root ?? managedServicePlan.serviceRoot;
-        // Without a Gateway service the real run still hands the installed package to the
-        // resident launcher, so the preview must start from the same selected release.
-        const serviceless = !serviceRoot && !managedServicePlan.service;
-        if ((serviceRoot || serviceless) && previewPackage) {
+        if ((serviceRoot || !managedServicePlan.service) && previewPackage) {
           installedUpdate = await resolveInstalledPackageFrontend(discoveredRoot, {
-            ...(serviceRoot ? { serviceRoot } : {}),
+            serviceRoot,
             tag: resolveReleasePackageTag(explicitTag),
             channel: requestedChannel ?? undefined,
             sha: opts.sha,
@@ -357,7 +354,7 @@ export async function resolveUpdateCommandTarget(
             };
           }
         }
-        const selectedRoot = serviceless ? installedUpdate?.selectedRoot : undefined;
+        const selectedRoot = installedUpdate?.active.releaseRoot;
         await pkgOwnership.assertUnowned(
           managedServicePlan.rootRedirect?.root ?? selectedRoot ?? root,
         );
