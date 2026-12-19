@@ -105,7 +105,7 @@ export function describeKeysState(status: KeysStatus["status"]): string {
     return "Remote access: starting (confirming this is the running copy of this claw)";
   }
   if (status?.state === "standby") {
-    return "Remote access is off: another copy of this claw is running on another computer and is serving it. Two copies drift apart and can run scheduled work twice. Stop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer; this one takes over automatically once it stops.";
+    return "Remote access is off: another copy of this claw is running on another computer and is serving it. Two copies drift apart and can run scheduled work twice. Stop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer. This copy takes over automatically. If the old Gateway stopped without releasing its registration, you may need to wait up to 5 minutes.";
   }
   if (status?.state !== "keys_refused") {
     return `Remote access: ${status?.state ?? "unknown"}`;
