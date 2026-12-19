@@ -735,7 +735,7 @@ suite.define(() => {
             "chat.history": {
               messages: [],
               sessionId,
-              sessionInfo: { hasActiveRun: false, key: sessionKey, status: "done" },
+              sessionInfo: { sessionId, hasActiveRun: false, key: sessionKey, status: "done" },
             },
             "chat.send": { runId: "retry-run", status: "started" },
           },
