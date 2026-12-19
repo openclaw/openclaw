@@ -1,5 +1,6 @@
 import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import { findQuotingTextToolCallOpener } from "./attempt.js";
 import {
   isOffsetInProtectedRanges,
   type PlainTextToolCallNameMatcher,
@@ -376,24 +377,34 @@ export function projectScrubbedPlainTextToolCallMessage(params: {
       (params.forceIncompleteCandidates && sequence.activeStart !== undefined),
   );
   const last = ranges.at(-1);
-  return last
-    ? {
-        ...projectRangesOntoMessage(
-          record,
-          candidate,
-          ranges,
-          params.preserveEmptyTextBlocks === true,
-        ),
-        ...(last.activeStart !== undefined ||
-        !candidate.text
-          .slice(last.end)
-          .replace(/<\/tool_calls?>/gi, "")
-          .trim()
-          ? { endingCall: candidate.text.slice(last.start, last.end) }
-          : {}),
-        ranges,
-      }
-    : undefined;
+  if (!last) {
+    return undefined;
+  }
+  const endsReply =
+    last.activeStart !== undefined ||
+    !candidate.text
+      .slice(last.end)
+      .replace(/<\/?tool_calls?>/gi, "")
+      .trim();
+  const quoting = endsReply
+    ? undefined
+    : findQuotingTextToolCallOpener(
+        candidate.text,
+        (name) => params.matcher.hasExactName(name),
+        params.resolveProtectedRanges,
+      );
+  // A quoting call parses short, so the removed text may be only part of it, or a call quoted
+  // in its argument. It cannot be delimited; its opening lines carry its identity.
+  const endingCall = endsReply
+    ? candidate.text.slice(last.start, last.end)
+    : quoting
+      ? candidate.text.slice(quoting.start, quoting.end)
+      : undefined;
+  return {
+    ...projectRangesOntoMessage(record, candidate, ranges, params.preserveEmptyTextBlocks === true),
+    ...(endingCall === undefined ? {} : { endingCall }),
+    ranges,
+  };
 }
 
 export function findPotentialCallStart(

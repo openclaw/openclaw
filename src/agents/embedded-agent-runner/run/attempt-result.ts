@@ -1,5 +1,8 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { classifyPlainTextToolCall } from "../../../../packages/tool-call-repair/src/index.js";
+import {
+  classifyPlainTextToolCall,
+  findQuotingTextToolCallOpener,
+} from "../../../../packages/tool-call-repair/src/index.js";
 import { freezeDiagnosticTraceContext } from "../../../infra/diagnostic-trace-context.js";
 import { isTransientNetworkError } from "../../../infra/retryable-network-errors.js";
 import {
@@ -310,7 +313,12 @@ export function completeEmbeddedAttemptResult(
           /<tool_calls?>\s*$/i.test(sourceText.slice(0, inlineStart))) &&
         !isInsideCode(inlineStart, findCodeRegions(sourceText))
           ? inlineCall[1]
-          : undefined);
+          : undefined) ??
+        findQuotingTextToolCallOpener(
+          sourceText,
+          (candidate) => Boolean(resolveToolCallName(candidate, allowedToolNames, undefined, true)),
+          findCodeRegions,
+        )?.name;
       const tagged = sourceText.trim();
       const taggedCall =
         (tagged.endsWith("</tool_call>") ||

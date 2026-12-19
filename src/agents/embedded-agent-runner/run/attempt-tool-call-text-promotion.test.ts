@@ -170,7 +170,57 @@ it.each([
   ["a wrapped call alone", `<tool_call>\n${readCall}\n</tool_call>`, true],
   ["prose before a bare call", `Let me check.\n${readCall}`, true],
   ["prose before a bracket call", 'Let me check.\n[tool:read]\n{"path":"notes.txt"}', true],
+  [
+    "a call whose argument quotes its closing tags",
+    "Let me check.\n<function=read>\n<parameter=path>\nnotes.txt <function=x></parameter></function> copy\n</parameter>\n</function>\n</tool_call>",
+    true,
+  ],
+  [
+    "a call whose argument ends in adjacent quoted closing tags",
+    "Let me check.\n<function=read>\n<parameter=path>\nnotes.txt <function=x></parameter></function>\n</parameter>\n</function>\n</tool_call>",
+    true,
+  ],
+  [
+    "a call whose argument holds another offered call",
+    "Let me check.\n<function=read>\n<parameter=path>\nold </parameter> then </function> seen\n<function=write>\n<parameter=content>\nquoted </parameter></function> copy\n</parameter>\n</function>",
+    true,
+  ],
+  [
+    "a call that parses short before another offered call in its argument",
+    "Let me check.\n<function=read>\n<parameter=path>\nold </parameter></function> seen\n<function=write>\n<parameter=content>\nquoted </parameter></function> copy\n</parameter>\n</function>",
+    true,
+  ],
+  [
+    "a wrapped call before an empty wrapper pair",
+    `Let me check.\n<tool_call>\n${readCall}\n</tool_call>\n<tool_call>\n</tool_call>`,
+    true,
+  ],
   ["prose after the call", `Example:\n${readCall}\nThat is all.`, false],
+  [
+    "a quoting call whose argument copies closing lines",
+    "Example:\n<function=read>\n<parameter=path>\nnotes <function=x></parameter></function> and\n</parameter>\n</function>\ncopied\n</parameter>\n</function>",
+    false,
+  ],
+  [
+    "a compact call before bare closing tags",
+    "Example:\n<function=read><parameter=path>notes.txt</parameter></function>\nThe closing tags are\n</parameter>\n</function>",
+    false,
+  ],
+  [
+    "a mixed-layout call before fenced closing tags",
+    "Example:\n<function=read>\n<parameter=path>\nnotes.txt</parameter></function>\nIt ends with:\n```xml\n</parameter>\n</function>",
+    false,
+  ],
+  [
+    "a mixed-layout call before prose that ends in closing tags",
+    "Example:\n<function=read>\n<parameter=path>\nnotes.txt</parameter></function>\nThe closing sequence is </parameter></function>",
+    false,
+  ],
+  [
+    "prose after the call that lists closing tags",
+    `Example:\n${readCall}\nThe closing tags are\n</parameter>\n</function>`,
+    false,
+  ],
   ["an unfinished call", "Let me check.\n<function=read>\n<parameter=path>\nnotes.txt", true],
   ["a fenced example", `Example:\n\`\`\`xml\n${readCall}\n\`\`\``, false],
   ["a promoted standalone call", readCall, false],
@@ -180,7 +230,7 @@ it.each([
   const message = assistantMessage([{ type: "text", text }]);
   const wrapped = wrapStreamFnPromoteStandaloneTextToolCalls(
     (() => ({ result: async () => message, async *[Symbol.asyncIterator]() {} })) as never,
-    new Set(["read"]),
+    new Set(["read", "write"]),
     onResult,
   );
   const stream = await wrapped({} as never, {} as never, {} as never);
