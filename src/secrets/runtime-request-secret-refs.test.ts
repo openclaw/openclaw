@@ -2,17 +2,28 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
-import { setRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/runtime-snapshots.js";
+import {
+  noteRuntimeAuthProfileStorePersistedMutation,
+  setRuntimeAuthProfileStoreSnapshot,
+} from "../agents/auth-profiles/runtime-snapshots.js";
 import { getRuntimeConfigSnapshotRefreshHandler } from "../config/runtime-snapshot.js";
-import { activateSecretsRuntimeSnapshot, getActiveSecretsRuntimeSnapshot } from "./runtime.js";
+import {
+  activateSecretsRuntimeSnapshot,
+  getActiveSecretsRuntimeSnapshot,
+  getActiveSecretsRuntimeSnapshotRevision,
+  refreshActiveProviderAuthRuntimeSnapshot,
+  refreshActiveSecretsRuntimeSnapshotForConfig,
+} from "./runtime.js";
 import {
   asConfig,
   loadAuthStoreWithProfiles,
   setupSecretsRuntimeSnapshotTestHooks,
 } from "./runtime.test-support.ts";
+import { withSecureTestNodeCommand } from "./test-node-command.test-support.js";
 
 const { prepareSecretsRuntimeSnapshot } = setupSecretsRuntimeSnapshotTestHooks();
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+afterEach(() => vi.unstubAllEnvs());
 
 function envRef(id: string) {
   return { source: "env", provider: "default", id } as const;
@@ -172,6 +183,91 @@ describe("secrets runtime snapshot request secret refs", () => {
       expect(getActiveSecretsRuntimeSnapshot()?.config.gateway?.auth?.token).toBe(
         "exec-gateway-token",
       );
+    },
+  );
+
+  it.each(["config", "provider"] as const)(
+    "bounds %s refresh conflicts without repeatedly exhausting an exec provider",
+    async (kind) => {
+      await withSecureTestNodeCommand(async (command) => {
+        const root = tempDirs.make("openclaw-refresh-conflicts-");
+        vi.stubEnv("OPENCLAW_STATE_DIR", root);
+        const callsPath = path.join(root, "calls.log");
+        const scriptPath = path.join(root, "resolve.mjs");
+        await fs.writeFile(
+          scriptPath,
+          [
+            'import fs from "node:fs";',
+            `fs.appendFileSync(${JSON.stringify(callsPath)}, "call\\n");`,
+            "process.stdin.resume();",
+            "process.stdin.on('end', () => process.stdout.write(JSON.stringify({",
+            '  protocolVersion: 1, values: { "model-key": "synthetic-provider-key" }',
+            "})));",
+          ].join("\n"),
+        );
+        const config = asConfig({
+          agents: { entries: { main: { agentDir: path.join(root, "agent") } } },
+          secrets: {
+            providers: {
+              execmain: { source: "exec", command, args: [scriptPath], jsonOnly: true },
+            },
+          },
+          models: {
+            providers: {
+              openai: {
+                baseUrl: "https://openai.example.test/v1",
+                apiKey: { source: "exec", provider: "execmain", id: "model-key" },
+                models: [],
+              },
+            },
+          },
+        });
+        let conflictsRemaining = 0;
+        activateSecretsRuntimeSnapshot(
+          await prepareSnapshot(
+            config,
+            { OPENCLAW_STATE_DIR: root },
+            {
+              agentDirs: [path.join(root, "agent")],
+              loadAuthStore: () => {
+                if (conflictsRemaining > 0) {
+                  conflictsRemaining -= 1;
+                  noteRuntimeAuthProfileStorePersistedMutation(undefined, {
+                    credentialsChanged: true,
+                    stateChanged: false,
+                    profileIds: [],
+                  });
+                }
+                return loadAuthStoreWithProfiles({});
+              },
+            },
+          ),
+        );
+        const revision = getActiveSecretsRuntimeSnapshotRevision();
+        const sourceConfig = asConfig({ ...config, gateway: { port: 19_001 } });
+        const refresh = () =>
+          kind === "config"
+            ? refreshActiveSecretsRuntimeSnapshotForConfig({ sourceConfig })
+            : refreshActiveProviderAuthRuntimeSnapshot();
+        await fs.writeFile(callsPath, "");
+        // Finite churn also lets the unfixed owner settle, rather than hanging the test.
+        conflictsRemaining = 6;
+        const result = await refresh().catch((error: unknown) => error);
+        const calls = (await fs.readFile(callsPath, "utf8")).split("\n").filter(Boolean);
+        expect(calls, result instanceof Error ? result.message : "refresh succeeded").toHaveLength(
+          3,
+        );
+        expect(result).toBeInstanceOf(Error);
+        expect(result).toHaveProperty(
+          "message",
+          expect.stringContaining("Secrets runtime refresh"),
+        );
+        expect(getActiveSecretsRuntimeSnapshotRevision()).toBe(revision);
+
+        conflictsRemaining = 0;
+        await expect(refresh()).resolves.toBe(true);
+        expect(getActiveSecretsRuntimeSnapshotRevision()).toBe(revision + 1);
+      });
     },
   );
 
