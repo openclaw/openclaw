@@ -2,6 +2,8 @@ import type { Message } from "grammy/types";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isTelegramForumServiceMessage } from "./forum-service-message.js";
 
 const TELEGRAM_DM_TOPIC_ADOPT_WINDOW_SEC = 3;
 const TELEGRAM_DM_TOPIC_ADOPT_MAX_ENTRIES = 512;
@@ -44,6 +46,31 @@ export function getTelegramAdoptedDmThreadId(message: object): number | undefine
   // SAFETY: Only the module-private symbol key is read from the message.
   const carried = (message as AdoptedDmTopicCarrier)[ADOPTED_DM_THREAD_ID];
   return typeof carried === "number" ? carried : adoptedDmThreadIds.get(message);
+}
+
+// A reply can carry the same message_thread_id as a private topic. While
+// queued, an adopted topic has its ID in the payload instead of on the message.
+export function isTelegramDmTopicMessage(message: unknown, adoptedDmThreadId?: unknown): boolean {
+  return (
+    isRecord(message) &&
+    isRecord(message.chat) &&
+    message.chat.type === "private" &&
+    (message.is_topic_message === true ||
+      isTelegramForumServiceMessage(message) ||
+      getTelegramAdoptedDmThreadId(message) !== undefined ||
+      parseStrictPositiveInteger(adoptedDmThreadId) !== undefined)
+  );
+}
+
+export function withoutTelegramDmTopicMarker(message: Message): Message {
+  if (!(ADOPTED_DM_THREAD_ID in message)) {
+    return message;
+  }
+  // The state store rejects symbol keys. Keep the live marker for later routing
+  // and persist the topic only in the message's thread binding.
+  const copy = { ...message };
+  delete copy[ADOPTED_DM_THREAD_ID];
+  return copy;
 }
 
 function resolveTelegramUpdateMessage(update: unknown): object | undefined {

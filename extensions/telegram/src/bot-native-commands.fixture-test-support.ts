@@ -4,6 +4,7 @@ import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { vi } from "vitest";
 import type { OpenClawConfig, TelegramAccountConfig } from "../runtime-api.js";
 import type { registerTelegramNativeCommands } from "./bot-native-commands.js";
+import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { setTelegramRuntime } from "./runtime.js";
 
 useBundledProviderPolicyArtifactsForTest(["openai", "anthropic"]);
@@ -74,6 +75,7 @@ export function createTelegramPrivateCommandContext(params?: {
   threadId?: number;
 }) {
   return {
+    me: telegramBotInfoForTest,
     match: params?.match ?? "",
     message: {
       message_id: params?.messageId ?? 1,
@@ -95,6 +97,7 @@ export function createTelegramGroupCommandContext(params?: {
   username?: string;
 }) {
   return {
+    me: telegramBotInfoForTest,
     match: params?.match ?? "",
     message: {
       message_id: params?.messageId ?? 2,

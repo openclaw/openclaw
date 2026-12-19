@@ -33,7 +33,7 @@ import {
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { resolveTelegramAccount } from "./accounts.js";
-import { normalizeTelegramApiRoot } from "./api-root.js";
+import { normalizeTelegramApiRoot, telegramApiEndpointId } from "./api-root.js";
 import { createTelegramHandlers } from "./bot-handlers.runtime.js";
 import type { TelegramPluginCommandContinuation } from "./bot-handlers.types.js";
 import { createTelegramMessageProcessor } from "./bot-message.js";
@@ -68,6 +68,7 @@ import {
 import type { TelegramSendChatActionHandler } from "./sendchataction-401-backoff.js";
 import { createTelegramSequentializer } from "./sequentialize.js";
 import { createTelegramThreadBindingManager } from "./thread-bindings.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { prepareTelegramWidgetQueryContextAsync } from "./widgets/widget-query-context.js";
 
 export async function createTelegramBotCore(
@@ -298,8 +299,20 @@ export async function createTelegramBotCore(
     return resolveTelegramScopedGroupConfig(turnTelegramCfg, chatId, messageThreadId);
   };
 
+  // A standalone monitor can supply the only credential. Never turn an unavailable
+  // account token or a removed token file into an explicit monitor identity.
+  const explicitBotUserId =
+    account.enabled &&
+    account.tokenSource === "none" &&
+    !telegramCfg.botToken &&
+    !telegramCfg.tokenFile
+      ? resolveTelegramBotUserIdFromToken(opts.token)
+      : undefined;
   const botContext = {
     bot,
+    explicitBotUserId,
+    // A buffered update belongs to this client even after an account reload.
+    botApiEndpointId: telegramApiEndpointId(normalizedApiRoot),
     runtime,
     opts: runtimeOpts,
     resolveTelegramGroupConfig,
@@ -357,6 +370,7 @@ export async function createTelegramBotCore(
   const threadBindingManager = threadBindingPolicy.enabled
     ? await createTelegramThreadBindingManager({
         cfg,
+        explicitBotUserId,
         accountId: account.accountId,
         idleTimeoutMs: resolveThreadBindingIdleTimeoutMsForChannel(threadBindingScope),
         maxAgeMs: resolveThreadBindingMaxAgeMsForChannel(threadBindingScope),

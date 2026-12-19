@@ -12,6 +12,9 @@ import type { createTelegramPromptContextProjectionCursor } from "./prompt-conte
 import type { TelegramApiOverride } from "./send-context.js";
 
 export type TelegramSendOpts = {
+  /** @internal Require the selected client to own the private topic. */
+  expectedBotUserId?: number;
+  expectedApiEndpointId?: string;
   cfg: OpenClawConfig;
   token?: string;
   accountId?: string;

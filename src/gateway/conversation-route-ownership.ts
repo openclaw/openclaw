@@ -35,7 +35,14 @@ import { ConversationInputError } from "./conversation-errors.js";
 
 type ConversationRouteCandidate = Pick<
   ConversationRecord,
-  "accountId" | "channel" | "kind" | "parentConversationRef" | "peerId" | "target" | "threadId"
+  | "accountId"
+  | "channel"
+  | "kind"
+  | "parentConversationRef"
+  | "peerId"
+  | "target"
+  | "threadId"
+  | "threadOwnerId"
 > & {
   nativeChannelId?: string;
   routeContext?: ConversationRouteContext;
@@ -61,6 +68,8 @@ function pluginRouteOwnerInput(
       peerId: conversation.peerId,
       target: conversation.target,
       ...(conversation.threadId ? { threadId: conversation.threadId } : {}),
+      ...(conversation.threadOwnerId ? { threadOwnerId: conversation.threadOwnerId } : {}),
+      ...("firstSeenAt" in conversation ? { fromRegistry: true as const } : {}),
       ...(conversation.nativeChannelId ? { nativeChannelId: conversation.nativeChannelId } : {}),
       ...(conversation.routeContext ? { context: conversation.routeContext } : {}),
     },
