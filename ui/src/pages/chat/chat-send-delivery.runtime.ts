@@ -107,7 +107,7 @@ export async function sendPreparedChatQueueItem(
     queued = prepared;
   }
   const checkRetry =
-    queued.retryLifecycleRevision !== undefined && options?.backgroundRetryLeaf === undefined
+    queued.retryLifecycleRevision !== undefined && !options?.verifyBackgroundRetry
       ? retryOwnerIsCurrent
       : undefined;
   return settleDeliverySettings(
@@ -142,9 +142,16 @@ export async function sendPreparedChatQueueItem(
       if (!retryOwnerIsCurrent()) {
         return "failed";
       }
-      const expectedLeafEntryId = checkRetry
+      let expectedLeafEntryId = checkRetry
         ? resolveQueuedChatLeaf(host, settledItem, options)
         : initialLeafEntryId;
+      if (options?.verifyBackgroundRetry) {
+        const verified = await options.verifyBackgroundRetry(settledItem);
+        if (typeof verified === "string" || verified.backgroundRetryLeaf === undefined) {
+          return verified === "stop" ? "storage-failed" : "pending";
+        }
+        expectedLeafEntryId = verified.backgroundRetryLeaf;
+      }
       const routingSessionKey = queued.routingSessionKey;
       const route = routingSessionKey ?? queueSessionKey;
       let prepared = finishChatDeliveryAdmission(host, settledItem, storageMode, options);

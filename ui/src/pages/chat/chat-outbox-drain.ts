@@ -77,7 +77,7 @@ export type QueuedChatSendOptions = PendingComposerSnapshot & {
     isCurrent: () => boolean;
   };
   expectedLeafEntryId?: string | null;
-  backgroundRetryLeaf?: string | null;
+  verifyBackgroundRetry?: (item: ChatQueueItem) => Promise<StoredChatOutboxReadiness>;
   pendingSettings?: Promise<boolean>;
   restoreOnTerminalFailure?: boolean;
   routingSessionKey?: string;
@@ -139,6 +139,7 @@ async function reconcileStoredChatOutboxHead(
   dependencies: ChatOutboxDrainDependencies,
   reconcileActiveRun = false,
   ownsOfflineDelivery?: () => boolean,
+  verifyRetry = false,
 ): Promise<StoredChatOutboxReadiness> {
   const client = host.client;
   const connectionEpoch = host.connectionEpoch;
@@ -185,11 +186,7 @@ async function reconcileStoredChatOutboxHead(
     return "blocked";
   }
   const requiresIdle = chatOutboxRequiresIdle(item);
-  if (
-    !requiresIdle &&
-    (item.retryLifecycleRevision === undefined ||
-      visibleDeliverySessionMatches(host, outbox, routingSessionKey))
-  ) {
+  if (!requiresIdle && !verifyRetry) {
     return { status: "send", item };
   }
   if (requiresIdle && !reconcileActiveRun) {
@@ -203,6 +200,7 @@ async function reconcileStoredChatOutboxHead(
   }
   // An anchored offline send carries its saved conversation and branch for the Gateway to check.
   const anchored = Boolean(
+    !verifyRetry &&
     item.offlineTarget &&
     item.sessionId &&
     item.expectedLeafEntryId?.trim() &&
@@ -526,11 +524,13 @@ async function drainStoredChatOutbox(
       return stop();
     }
     let acceptedItem = item;
-    let backgroundRetryLeaf: string | null | undefined;
     let offlineAdmission: QueuedChatSendOptions["offlineAdmission"];
+    const backgroundRetry = !visible && item.retryLifecycleRevision !== undefined;
+    const reconcileActiveRun = lane.reconcileActiveRun;
     if (!freshAdmission || !visible) {
-      const reconcileActiveRun = lane.reconcileActiveRun;
       lane.reconcileActiveRun = false;
+    }
+    if (!backgroundRetry && (!freshAdmission || !visible)) {
       const reconciled = await reconcileStoredChatOutboxHead(
         host,
         outbox,
@@ -553,7 +553,6 @@ async function drainStoredChatOutbox(
         continue;
       }
       acceptedItem = reconciled.item;
-      backgroundRetryLeaf = reconciled.backgroundRetryLeaf;
       if (offline) {
         offlineAdmission = {
           mode: reconciled.admission ?? "history",
@@ -580,13 +579,27 @@ async function drainStoredChatOutbox(
     const sendOwnerIsCurrent = captureChatConnectionOwner(host);
     const sendOwnerKey = outboxOwnerKey(host);
     const sendingClient = host.client;
+    const verifyBackgroundRetry = backgroundRetry
+      ? (current: ChatQueueItem) =>
+          sendOwnerIsCurrent() && outboxOwnerKey(host) === sendOwnerKey
+            ? reconcileStoredChatOutboxHead(
+                host,
+                outbox,
+                current,
+                dependencies,
+                reconcileActiveRun,
+                offline?.isCurrent,
+                true,
+              )
+            : Promise.resolve("stop" as const)
+      : undefined;
     const result = await dependencies.sendQueuedChatMessage(
       host,
       item.id,
       {
         ...pendingOptions,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),
-        ...(!visible ? { routingSessionKey: undefined, backgroundRetryLeaf } : {}),
+        ...(!visible ? { routingSessionKey: undefined, verifyBackgroundRetry } : {}),
         ...(chatOutboxOwner(host).hasVolatile(host, item.id) ? { storageMode: "memory" } : {}),
       },
       outbox.sessionKey,

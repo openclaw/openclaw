@@ -437,8 +437,7 @@ export async function reconcileStoredChatOutboxHead(
       });
       return "blocked";
     }
-    const backgroundRetryLeaf =
-      reviewedRetry && !visible ? (row?.activeLeafEntryId ?? null) : undefined;
+    const backgroundRetryLeaf = reviewedRetry ? (row?.activeLeafEntryId ?? null) : undefined;
     if (backgroundRetryLeaf !== undefined && !chatOutboxRequiresIdle(item)) {
       return { status: "send", item: current, backgroundRetryLeaf };
     }

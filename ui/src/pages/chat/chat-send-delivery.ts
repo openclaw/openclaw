@@ -55,7 +55,7 @@ export async function sendQueuedChatMessage(
   const retrySessionKey = queued.sessionKey ?? queuedSessionKey;
   const retryAgentId = queued.agentId;
   const reviewed =
-    queued.retryLifecycleRevision !== undefined && options?.backgroundRetryLeaf === undefined
+    queued.retryLifecycleRevision !== undefined && !options?.verifyBackgroundRetry
       ? queued
       : undefined;
   if (
@@ -101,18 +101,16 @@ export async function sendQueuedChatMessage(
   if (!reviewed && !retryOwnerIsCurrent()) {
     return preparationStorageFailed ? "storage-failed" : "failed";
   }
-  let expectedLeafEntryId =
-    options?.backgroundRetryLeaf !== undefined
-      ? options.backgroundRetryLeaf
-      : resolveQueuedChatLeaf(host, queued, options);
-  const history =
-    !reviewed &&
-    (queued.sendAttempts ||
-      (queued.offlineTarget &&
-        options?.offlineAdmission &&
-        options.offlineAdmission.mode !== "history"))
-      ? undefined
-      : waitForQueuedChatHistory(host, queued, queuedSessionKey, options);
+  let expectedLeafEntryId = resolveQueuedChatLeaf(host, queued, options);
+  const needsHistory =
+    reviewed ||
+    (!queued.sendAttempts &&
+      (!queued.offlineTarget ||
+        !options?.offlineAdmission ||
+        options.offlineAdmission.mode === "history"));
+  const history = needsHistory
+    ? waitForQueuedChatHistory(host, queued, queuedSessionKey, options)
+    : undefined;
   if (history) {
     const ready = await history;
     if (!retryOwnerIsCurrent()) {
