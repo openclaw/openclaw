@@ -176,7 +176,9 @@ export function resolveGoogleThinkingProfile({
     { id: "medium" },
     { id: "adaptive" },
     { id: "high" },
-    ...(typeof effectiveThinkingLevelMap?.xhigh === "string" ? [{ id: "xhigh" as const }] : []),
+    ...(isGeminiThinkingLevelModel && effectiveThinkingLevelMap?.xhigh === "xhigh"
+      ? [{ id: "xhigh" as const }]
+      : []),
   ];
 
   const requestedDefaultLevel =

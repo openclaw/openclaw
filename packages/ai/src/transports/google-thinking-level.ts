@@ -1,4 +1,11 @@
+import type { ThinkingLevelMap } from "@openclaw/llm-core";
 import { isGoogleGemini3ProModel, isGoogleGemini4Model } from "../internal/google-model-family.js";
+
+export function googleSupportsXHighThinking(model: {
+  thinkingLevelMap?: ThinkingLevelMap | null;
+}): boolean {
+  return model.thinkingLevelMap?.xhigh === "xhigh";
+}
 
 export function googleFlashSupportsMinimalThinking(modelId: string): boolean {
   if (isGoogleGemini4Model(modelId) || isGoogleGemini3ProModel(modelId)) {

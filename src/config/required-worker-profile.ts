@@ -52,7 +52,7 @@ export function assertRequiredWorkerDispatch(
   }
   if (
     request.profileId !== required ||
-    request.executionMode !== "worker-turn" ||
+    request.executionMode !== "remote-exec" ||
     request.machineClass !== undefined ||
     request.os !== undefined
   ) {

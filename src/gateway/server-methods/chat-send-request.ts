@@ -363,6 +363,22 @@ export function normalizeChatSendRequest(params: {
     turnKind === "main" &&
     !rawMessage.startsWith("/") &&
     !rawMessage.startsWith("!");
+  if (p.retryAbortedAttempt && !p.requireIdle) {
+    return reject("Retrying a stopped attempt requires idle admission.");
+  }
+  const targetPrecondition = captureSessionWorkTarget(p);
+  if (
+    p.requireIdle &&
+    (!ordinaryChat ||
+      params.activeSteer ||
+      providerReview ||
+      p.queueMode ||
+      !p.sessionId?.trim() ||
+      !targetPrecondition?.matches({ sessionId: p.sessionId }) ||
+      !p.expectedLeafEntryId?.trim())
+  ) {
+    return reject("Idle admission requires an anchored ordinary message.");
+  }
   if (
     mentions.value &&
     (!(isBrowserOperatorUiClient(clientInfo) || isNativeAppUiClient(clientInfo)) ||
@@ -397,22 +413,29 @@ export function normalizeChatSendRequest(params: {
   const modelMessage = workContext
     ? [rawMessage, formatChatWorkContext(workContext.snapshot)].filter(Boolean).join("\n\n")
     : rawMessage;
-  const targetPrecondition = captureSessionWorkTarget(p);
-  const requestInput = JSON.stringify([
-    p.message,
-    ...(params.activeSteer
-      ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
-      : []),
-    p.mentions?.map(({ profileId, start, end }) => [profileId, start, end]) ?? [],
-    ...(p.toolBindings?.knowledge_scribe
-      ? [{ knowledgeScribe: p.toolBindings.knowledge_scribe }]
-      : []),
-    ...(workContext ? [workContext.snapshot] : []),
-    ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
-    ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
-    ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
-    ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
-  ]);
+  const requestInput = p.requireIdle
+    ? stableStringify({
+        ...p,
+        attachments: normalizedAttachments,
+        thinking,
+        fastMode,
+        retryAbortedAttempt: undefined,
+      })
+    : JSON.stringify([
+        p.message,
+        ...(params.activeSteer
+          ? [{ operation: "active-steer", sessionId: p.sessionId, ...params.activeSteer }]
+          : []),
+        p.mentions?.map(({ profileId, start, end }) => [profileId, start, end]) ?? [],
+        ...(p.toolBindings?.knowledge_scribe
+          ? [{ knowledgeScribe: p.toolBindings.knowledge_scribe }]
+          : []),
+        ...(workContext ? [workContext.snapshot] : []),
+        ...(p.useTalkSettings ? [{ useTalkSettings: true }] : []),
+        ...(p.appContext ? [{ appContext: stableStringify(p.appContext) }] : []),
+        ...(providerReview ? [providerReview.review.id, providerReview.target.sessionId] : []),
+        ...(targetPrecondition ? [targetPrecondition.requestIdentity] : []),
+      ]);
 
   const value: NormalizedChatSendRequest = {
     ...(params.activeSteer ? { activeSteer: params.activeSteer } : {}),

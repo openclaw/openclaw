@@ -115,6 +115,19 @@ describe("Google transport thinking config", () => {
       options: { reasoning },
       expected: { includeThoughts: true, ...(thinkingLevel ? { thinkingLevel } : {}) },
     })),
+    ...[
+      ["high", "HIGH"],
+      ["xhigh", "XHIGH"],
+      ["max", "XHIGH"],
+    ].map(([reasoning, thinkingLevel]) => ({
+      name: `Gemini 4 Hydrogen row with an xhigh entry sends ${reasoning} as ${thinkingLevel}`,
+      model: {
+        id: "gemini-4-hydrogen",
+        thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      },
+      options: { reasoning },
+      expected: { includeThoughts: true, thinkingLevel },
+    })),
     {
       name: "catalogued Gemini Helium disabled thinking floor",
       model: { id: "gemini-helium", thinkingLevelMap: heliumRow?.thinkingLevelMap },
@@ -132,7 +145,7 @@ describe("Google transport thinking config", () => {
       ["low", "LOW"],
       ["medium", "MEDIUM"],
       ["high", "HIGH"],
-      ["xhigh", "HIGH"],
+      ["xhigh", "XHIGH"],
     ].map(([reasoning, thinkingLevel]) => ({
       name: `catalogued Gemini Helium ${reasoning} thinking`,
       model: { id: "gemini-helium", thinkingLevelMap: heliumRow?.thinkingLevelMap },
@@ -140,10 +153,22 @@ describe("Google transport thinking config", () => {
       expected: { includeThoughts: true, thinkingLevel },
     })),
     {
-      name: "fixture xhigh map stays HIGH on GenerateContent",
-      model: { id: "gemini-4-fixture", thinkingLevelMap: { xhigh: "xhigh" } },
+      name: "Gemini 4 row without an xhigh entry keeps xhigh at HIGH",
+      model: { id: "gemini-4-carbon", thinkingLevelMap: { minimal: null, xhigh: null } },
       options: { reasoning: "xhigh" },
       expected: { includeThoughts: true, thinkingLevel: "HIGH" },
+    },
+    {
+      name: "Gemma 4 row with an xhigh entry still sends HIGH",
+      model: { id: "gemma-4-26b-a4b-it", thinkingLevelMap: { xhigh: "xhigh" } },
+      options: { reasoning: "xhigh" },
+      expected: { includeThoughts: true, thinkingLevel: "HIGH" },
+    },
+    {
+      name: "Gemini 2.5 row with an xhigh entry keeps the high budget",
+      model: { id: "gemini-2.5-pro", thinkingLevelMap: { xhigh: "xhigh" } },
+      options: { reasoning: "xhigh" },
+      expected: { includeThoughts: true, thinkingBudget: 32768 },
     },
     {
       name: "adaptive Gemini 2.5 uses a dynamic budget",
@@ -323,6 +348,62 @@ describe("google thinking policy", () => {
     });
     expect(adaptivePayload.generationConfig.thinkingConfig).toEqual({
       includeThoughts: true,
+    });
+  });
+
+  it.each([
+    {
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      thinkingLevel: "xhigh",
+      expected: "XHIGH",
+    },
+    {
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      thinkingLevel: "max",
+      expected: "XHIGH",
+    },
+    {
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      thinkingLevel: "high",
+      expected: "HIGH",
+    },
+    { thinkingLevelMap: { minimal: null }, thinkingLevel: "xhigh", expected: "HIGH" },
+    { thinkingLevelMap: { minimal: null, xhigh: null }, thinkingLevel: "xhigh", expected: "HIGH" },
+  ] as const)(
+    "sanitizes Gemini 4 thinkingLevelMap $thinkingLevelMap at $thinkingLevel to $expected",
+    ({ thinkingLevelMap, thinkingLevel, expected }) => {
+      const payload = {
+        generationConfig: {
+          thinkingConfig: { includeThoughts: true, thinkingLevel: "HIGH" },
+        },
+      };
+
+      sanitizeGoogleThinkingPayload({
+        payload,
+        modelId: "gemini-4-hydrogen",
+        thinkingLevel,
+        thinkingLevelMap,
+      });
+
+      expect(payload.generationConfig.thinkingConfig).toEqual({
+        includeThoughts: true,
+        thinkingLevel: expected,
+      });
+    },
+  );
+
+  it("preserves an upstream XHIGH thinkingLevel when no override is supplied", () => {
+    const payload = {
+      generationConfig: {
+        thinkingConfig: { includeThoughts: true, thinkingLevel: "XHIGH" },
+      },
+    };
+
+    sanitizeGoogleThinkingPayload({ payload, modelId: "gemini-4-hydrogen" });
+
+    expect(payload.generationConfig.thinkingConfig).toEqual({
+      includeThoughts: true,
+      thinkingLevel: "XHIGH",
     });
   });
 });
