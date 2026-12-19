@@ -47,3 +47,30 @@ it("points a pending activation at Gateway start instead of support", () => {
   expect(repairRefusal()).toBe(`Update pending-run: ${guidance}.`);
   expect(staleUpdateRunGuidance(run)).toBe(guidance);
 });
+
+it("keeps a pending activation for repair past the abandonment window only when asked", () => {
+  const stateDir = dirs.make("pending-activation-aged-");
+  vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  fs.mkdirSync(path.join(stateDir, "git-install", "releases"), { recursive: true });
+  fs.writeFileSync(
+    path.join(stateDir, "git-install", "releases", ".trial"),
+    JSON.stringify({ v: 2, runId: "pending-run", phase: "pending", attempts: 0 }),
+  );
+  const run = createUpdateRunRecordFixture("pending-run", {
+    phase: "activating",
+    status: "running",
+    createdAtMs: Date.now() - 7_200_000,
+    updatedAtMs: Date.now() - 7_200_000,
+    finishedAtMs: null,
+  });
+
+  const repair = inspectUpdateRepairDriverAdmission([run], undefined, undefined, {
+    preservePendingActivation: true,
+  });
+  expect(repair.kind).toBe("conflict");
+  expect(repair.kind === "conflict" && repair.message).toContain(
+    "prepared and waiting for the next Gateway start",
+  );
+  // Node-only trial retirement and Doctor keep the inactivity rule.
+  expect(inspectUpdateRepairDriverAdmission([run], undefined).kind).toBe("recovery");
+});

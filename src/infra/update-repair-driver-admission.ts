@@ -2,6 +2,7 @@ import { inspectSelfAndAncestorPidsSync } from "./restart-stale-pids.js";
 import {
   formatUpdateRunOwnership,
   inspectUpdateRunDriverAbandonment,
+  isPendingUpdateRunActivation,
   isUpdateRunContinuationCandidate,
   recordedUpdateRunDrivers,
 } from "./update-run-activity.js";
@@ -76,13 +77,18 @@ export function inspectUpdateRepairDriverAdmission(
   runs: UpdateRunRecord[],
   inheritedRunId: string | undefined,
   legacyCreatedAtMs?: number,
+  options: { preservePendingActivation?: boolean } = {},
 ): UpdateRepairDriverAdmission {
   let continuation: UpdateRunRecord | undefined;
   for (const run of runs) {
     const check = inspectCurrentUpdateRunContinuation(run, inheritedRunId, legacyCreatedAtMs);
     if (check === "continuation") {
       continuation = run;
-    } else if (!inspectUpdateRunDriverAbandonment(run, { explicit: true })) {
+    } else if (
+      // A prepared --no-restart update waits for the next Gateway start, however long that takes.
+      (options.preservePendingActivation && isPendingUpdateRunActivation(run)) ||
+      !inspectUpdateRunDriverAbandonment(run, { explicit: true })
+    ) {
       return {
         kind: "conflict",
         reason: check === "ancestry-unverified" ? "ancestry-unverified" : "driver-conflict",
