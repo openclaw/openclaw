@@ -35,14 +35,9 @@ export function isOrdinaryFinalText(
   );
 }
 
-export function canReplayAmbiguousFinalText(
-  entry: QueuedDelivery,
-  reconciliation?: ChannelMessageUnknownSendReconciliationResult | null,
-): boolean {
+export function isAmbiguousFinalTextCandidate(entry: QueuedDelivery): boolean {
   return (
     entry.retryAmbiguousFinalText === true &&
-    reconciliation?.status !== "not_sent" &&
-    !(reconciliation?.status === "unresolved" && reconciliation.retryable === true) &&
     (entry.ambiguousTransportError === true || entry.recoveryState === "send_attempt_started") &&
     resolveDeliveryQueueAttemptCount(entry) <
       Math.min(FINAL_TEXT_RECOVERY_MAX_ATTEMPTS, resolveMaxRetries(entry))
@@ -51,14 +46,42 @@ export function canReplayAmbiguousFinalText(
 
 export type UnknownSendReplay = "blind" | "proven";
 
-export function resolveUnknownSendReplay(
+type UnknownSendRecovery =
+  | Extract<ChannelMessageUnknownSendReconciliationResult, { status: "sent" }>
+  | { status: "replay"; mode: UnknownSendReplay }
+  | { status: "defer"; error: string }
+  | { status: "terminal"; error: string };
+
+export function resolveUnknownSendRecovery(
   entry: QueuedDelivery,
-  reconciliation?: ChannelMessageUnknownSendReconciliationResult | null,
-): UnknownSendReplay | undefined {
-  if (reconciliation?.status === "not_sent" && entry.recoveryState === "send_attempt_started") {
-    return "proven";
+  reconciliation: ChannelMessageUnknownSendReconciliationResult | null,
+): UnknownSendRecovery {
+  const state = `delivery state is ${entry.recoveryState}`;
+  let error = `${state}; refusing blind replay without adapter reconciliation`;
+  switch (reconciliation?.status) {
+    case "sent":
+      return reconciliation;
+    case "not_sent":
+      return entry.recoveryState === "send_attempt_started"
+        ? { status: "replay", mode: "proven" }
+        : { status: "terminal", error: `${state}; refusing full replay after post-send evidence` };
+    case "unresolved":
+      if (reconciliation.error) {
+        error = `${state} and reconciliation is unresolved: ${reconciliation.error}`;
+      }
+      if (reconciliation.retryable === true) {
+        const exhausted = resolveDeliveryQueueAttemptCount(entry) >= resolveMaxRetries(entry);
+        return { status: exhausted ? "terminal" : "defer", error };
+      }
+      break;
+    case undefined:
+      break;
+    default:
+      reconciliation satisfies never;
   }
-  return canReplayAmbiguousFinalText(entry, reconciliation) ? "blind" : undefined;
+  return isAmbiguousFinalTextCandidate(entry)
+    ? { status: "replay", mode: "blind" }
+    : { status: "terminal", error };
 }
 
 export function shouldInspectQueuedDelivery(entry: QueuedDelivery, now: number): boolean {

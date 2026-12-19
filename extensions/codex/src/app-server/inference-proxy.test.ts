@@ -2,6 +2,7 @@ import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { once } from "node:events";
 import { Agent, createServer, request, type IncomingHttpHeaders } from "node:http";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { expectCollected } from "openclaw/plugin-sdk/test-env";
 import {
   type ClientOptions,
   WebSocket,
@@ -846,4 +847,50 @@ it("preserves WebSocket connection error headers and body for native auth recove
     "content-type": "application/json",
   });
   expect(text).toBe(body);
+});
+
+it("releases completed WebSocket request bodies while keeping the connection reusable", async () => {
+  const final = JSON.stringify({ type: "response.completed", response: { id: "finished" } });
+  const received = await upstreamFixture(final);
+  const retentionProbe = "x".repeat(1024 * 1024);
+  const model = "synthetic-model";
+  const bodies: WeakRef<object>[] = [];
+  const executions: AbortController[] = [];
+  let released = 0;
+  const { proxy, body, registration } = await fixture(false, "", undefined, (preparedRequest) => {
+    bodies.push(new WeakRef(preparedRequest.body));
+    const execution = new AbortController();
+    executions.push(execution);
+    return {
+      signal: execution.signal,
+      assertCurrent: () => {},
+      release: () => {
+        expect(preparedRequest.body.model).toBe(model);
+        released++;
+      },
+    };
+  });
+  const socket = connect(proxy);
+  await once(socket, "open");
+  for (let index = 0; index < 2; index++) {
+    const response = once(socket, "message");
+    socket.send(
+      JSON.stringify({
+        ...body,
+        type: "response.create",
+        model,
+        retentionProbe,
+      }),
+    );
+    expect((await response)[0].toString()).toBe(final);
+    expect(received[index]).toMatchObject({ retentionProbe });
+    await vi.waitFor(() => expect(released).toBe(index + 1));
+    await expectCollected(...bodies);
+    executions[index]!.abort();
+    expect(socket.readyState).toBe(WebSocket.OPEN);
+  }
+  const closed = once(socket, "close");
+  registration.release();
+  await closed;
+  expect(released).toBe(2);
 });

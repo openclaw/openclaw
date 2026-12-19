@@ -379,7 +379,6 @@ it("routes status model changes through the original operator policy and preserv
       createdActor: { type: "human", source: "profile", id: limited.id },
       providerOverride: "fixture",
       modelOverride: "blocked",
-      agentRuntimeOverride: "openclaw",
     },
   });
   await withPluginRuntimeGatewayRequestScope(target.gatewayScope, async () => {

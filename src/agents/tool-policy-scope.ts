@@ -1,3 +1,9 @@
+import {
+  type ToolGrant,
+  isExactToolGrant,
+  toolGrantNames,
+  toolGrantPolicy,
+} from "../shared/tool-grant.js";
 import type { ResolvedConversationCapabilityProfile } from "./conversation-capability-profile.js";
 import { readToolAllowlistIntersection, toolPolicyRestrictsTools } from "./tool-policy.js";
 
@@ -8,15 +14,17 @@ type ToolPolicyScopePolicy = Pick<
 
 export function resolveRequestedToolPolicy(params: {
   disableTools?: boolean;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
 }): { allow?: string[]; deny?: string[] } | undefined {
   const runtimeRestrictions =
-    params.toolsAllow && (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow]);
-  return params.disableTools || runtimeRestrictions?.some((allow) => allow.length === 0)
+    params.toolsAllow &&
+    (isExactToolGrant(params.toolsAllow)
+      ? [params.toolsAllow]
+      : (readToolAllowlistIntersection(params.toolsAllow) ?? [params.toolsAllow]));
+  return params.disableTools ||
+    runtimeRestrictions?.some((allow) => toolGrantNames(allow).length === 0)
     ? { deny: ["*"] }
-    : params.toolsAllow
-      ? { allow: params.toolsAllow }
-      : undefined;
+    : toolGrantPolicy(params.toolsAllow);
 }
 
 export function promptToolsAllowRestrictsTools(toolsAllow?: string[]): boolean {
@@ -50,7 +58,7 @@ export function classifyToolPolicyScope(params: {
 
 export function isSessionEventSteerEligible(params: {
   disableTools?: boolean;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   scheduled: boolean;
   runtimePluginToolGrant?: unknown;
   swarmCollector?: boolean;

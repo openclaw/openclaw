@@ -21,7 +21,7 @@ import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import * as oauth from "./github-oauth-lifecycle.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
-import { handleGatewayRequest } from "./server-methods.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { initializeSessionReadContext } from "./server-methods/sessions-read-cache.test-support.js";
 import { identifiedClient } from "./server-methods/sessions-sharing.test-support.js";
 import { createGatewayWorkerDispatchAdmission } from "./server-worker-placement-dispatch-admission.js";
@@ -240,14 +240,11 @@ test.each(["allowed", "policy", "source", "stop"] as const)(
     context.workerSessionPlacementService = placements;
     await initializeSessionReadContext(context);
     const rpc = async (method: string, params: Record<string, unknown>) => {
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: { type: "req", id: method, method, params },
+      const { request, respond } = startExactAuthorizationRequest(method, params, {
         client,
         context,
-        respond,
-        isWebchatConnect: () => false,
       });
+      await request;
       expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls)).toBe(true);
       return respond.mock.calls[0]?.[1];
     };

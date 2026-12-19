@@ -72,9 +72,8 @@ if [[ "$ci_qualification" == "true" ]]; then
   [[ "${GITHUB_RUN_ATTEMPT:-1}" != "1" ]] || effective_runner_backend="$qualification_runner_backend"
 fi
 if [[ "$boat_requested" == "true" ]]; then
-  author="${SOURCE_AUTHOR:-}"
-  boat_users=" davemorin jalehman joshavant steipete vincentkoc "
-  if [[ "$GITHUB_REPOSITORY" == "openclaw/openclaw" && "$fork_pull_request" == "false" && "${GITHUB_RUN_ATTEMPT:-1}" == "1" && "$boat_users" == *" $author "* && "$boat_users" == *" ${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR} "* ]]; then
+  if [[ "$GITHUB_REPOSITORY" == "openclaw/openclaw" && "$fork_pull_request" == "false" && "${GITHUB_RUN_ATTEMPT:-1}" == "1" ]] &&
+    [[ "$GITHUB_EVENT_NAME" == "push" || "$GITHUB_EVENT_NAME" == "pull_request" || "$ci_qualification" == "true" ]]; then
     runner_profile=hybrid
     node_runner_backend=boat
     effective_runner_backend=boat
@@ -101,7 +100,7 @@ try {
 } catch {
   console.error('::warning::Boat limits unavailable; using GitHub-hosted CI.');
 }
-console.log(budget);
+process.stdout.write(`${budget}\n`);
 JS
       )"
       echo "Boat admission: up to $boat_node_job_limit Node jobs; remaining jobs use $runner_profile CI."

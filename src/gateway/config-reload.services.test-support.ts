@@ -287,6 +287,167 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
         expect(harness.onRestart).not.toHaveBeenCalled();
       });
 
+      it.each([
+        "enable",
+        "reload",
+        "install",
+        "same owner",
+        "policy change",
+        "package update",
+      ] as const)(
+        "keeps a busy plugin's pending settings separate from an independent request: %s",
+        async (action) => {
+          const other = { enabled: action === "reload" };
+          const settings = (mode: string, notes = other) =>
+            pluginConfig({
+              codex: { enabled: true, config: { sandbox: mode } },
+              notes,
+            });
+          const initialConfig = settings("original");
+          let config: OpenClawConfig = settings("pending");
+          const builder = createTestPluginRegistry();
+          const record = createPluginRecord({ id: "codex", source: "/synthetic/codex.ts" });
+          builder.registry.plugins.push(record);
+          builder.createApi(record, { config: {} });
+          setActivePluginRegistry(builder.registry);
+          const owner = createPluginRegistryOwner(builder.registry);
+          const instance = getPluginInstance(record);
+          assert(instance);
+          const release = instance.retainWork("prepared-generation-lease");
+          const runtime = { ...codexRuntime("notes-activation"), pluginIds: ["notes"] };
+          const original = {
+            source: "npm" as const,
+            version: "1.0.0",
+            installedAt: "2026-12-15T00:00:00Z",
+          };
+          let installed = original;
+          const promoteSnapshot = vi.fn(async () => true);
+          const harness = await createReadyReloader(async () => snapshotOf(config), {
+            initialConfig,
+            promoteSnapshot,
+            initialPluginInstallRecords: { codex: original },
+            readPluginInstallRecords: async () => ({ codex: installed }),
+            onHotReload: async (plan, next) => {
+              if (
+                instance.retainedWorkCount &&
+                next.plugins?.entries?.codex?.config?.sandbox === "pending"
+              ) {
+                throw drainFailure(
+                  "pending-settings",
+                  new PluginAdmittedWorkDeferredError("busy", [instance]),
+                );
+              }
+              return {
+                status: "applied",
+                runtime: plan.pluginLifecycle ? runtime : codexRuntime("retry"),
+              };
+            },
+          });
+          try {
+            await flushWatcherChange(harness);
+            expect(harness.onConfigAccepted).not.toHaveBeenCalled();
+            config = settings("pending", { enabled: true });
+            if (action === "policy change") {
+              config.plugins = { ...config.plugins, deny: ["unrelated"] };
+            }
+            if (action === "package update") {
+              installed = { ...original, version: "2.0.0" };
+            } else if (action === "install") {
+              installed = { ...original, installedAt: "2026-12-16T00:00:00Z" };
+            }
+            const result = applyPluginChange(harness, config, {
+              reason: action === "reload" || action === "install" ? action : "enable",
+              pluginIds: action === "same owner" ? ["codex", "notes"] : ["notes"],
+            });
+            if (
+              action === "same owner" ||
+              action === "policy change" ||
+              action === "package update"
+            ) {
+              await expect(result).rejects.toThrow("admitted work did not settle");
+              expect(harness.onHotReload.mock.lastCall?.[1]).toEqual(config);
+              return;
+            }
+            expect((await result).pluginIds).toEqual(["notes"]);
+            expect(harness.onHotReload.mock.lastCall?.[1]).toEqual(
+              settings("original", { enabled: true }),
+            );
+            expect(harness.onConfigAccepted).not.toHaveBeenCalled();
+            expect(promoteSnapshot).not.toHaveBeenCalled();
+            expect(instance.retainedWorkCount).toBe(1);
+            release();
+            await flushReload(harness.reloader);
+            expect(harness.onConfigAccepted.mock.lastCall?.[0]).toEqual(config);
+            expect(harness.onHotReload.mock.lastCall?.[0].changedPaths).toEqual([
+              "plugins.entries.codex.config.sandbox",
+            ]);
+          } finally {
+            release();
+            await harness.reloader.stop();
+            await owner.close();
+          }
+        },
+      );
+
+      it("applies ready settings from a mixed plugin edit and retries only the busy owner", async () => {
+        const settings = (first: string, second: string) =>
+          pluginConfig({
+            first: { enabled: true, config: { mode: first } },
+            second: { enabled: true, config: { mode: second } },
+          });
+        const config = settings("new", "new");
+        const builder = createTestPluginRegistry();
+        const instances = ["first", "second"].map((id) => {
+          const record = createPluginRecord({ id, source: `/synthetic/${id}.ts` });
+          builder.registry.plugins.push(record);
+          builder.createApi(record, { config: {} });
+          const instance = getPluginInstance(record);
+          assert(instance);
+          return instance;
+        });
+        setActivePluginRegistry(builder.registry);
+        const owner = createPluginRegistryOwner(builder.registry);
+        const busy = instances[0];
+        assert(busy);
+        const release = busy.retainWork("prepared-generation-lease");
+        const harness = await createReadyReloader(async () => snapshotOf(config), {
+          initialConfig: settings("old", "old"),
+          onHotReload: async (_plan, next) => {
+            if (busy.retainedWorkCount && next.plugins?.entries?.first?.config?.mode === "new") {
+              throw new PluginRuntimeApplicationError(
+                "busy",
+                {
+                  operationId: "mixed",
+                  generation: getPluginRuntimeGeneration(),
+                  phase: "prepare",
+                  committed: false,
+                  pluginIds: ["first", "second"],
+                },
+                { cause: new PluginAdmittedWorkDeferredError("busy", instances) },
+              );
+            }
+            return "applied";
+          },
+        });
+        try {
+          await flushWatcherChange(harness);
+          await flushReload(harness.reloader);
+          expect(harness.onConfigApplied.mock.lastCall?.[1]).toEqual(settings("old", "new"));
+          expect(harness.onConfigAccepted).not.toHaveBeenCalled();
+          expect(busy.retainedWorkCount).toBe(1);
+          release();
+          await flushReload(harness.reloader);
+          expect(harness.onConfigAccepted.mock.lastCall?.[0]).toEqual(config);
+          expect(harness.onHotReload.mock.lastCall?.[0].changedPaths).toEqual([
+            "plugins.entries.first.config.mode",
+          ]);
+        } finally {
+          release();
+          await harness.reloader.stop();
+          await owner.close();
+        }
+      });
+
       it("applies a later Talk edit while plugin work and cleanup keep the replacement deferred", async () => {
         const initialConfig: OpenClawConfig = {
           ...codexConfig("read-only"),

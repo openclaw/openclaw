@@ -11,6 +11,8 @@ import type { SystemPromptRuntimeInfo } from "./system-prompt.types.js";
 
 const BLIND_WORKSPACE_PLACEHOLDER = "<workspace>";
 
+export const TURN_ENVIRONMENT_HEADING = "## Turn Environment";
+
 export function blindRuntime(
   runtimeInfo: SystemPromptRuntimeInfo | undefined,
 ): SystemPromptRuntimeInfo | undefined {
@@ -94,10 +96,35 @@ export function buildRuntimeLine(
     channel: runtimeChannel,
     channel_capabilities: runtimeChannel && (normalizedRuntimeCapabilities.join(",") || "none"),
   };
-  return `Runtime: ${Object.entries(fields)
+  return `Runtime: ${formatRuntimeFields(fields)}`;
+}
+
+function formatRuntimeFields(fields: Record<string, string | undefined>): string {
+  return Object.entries(fields)
     .filter(([, value]) => value)
     .map(([key, value]) => `${key}=${value}`)
-    .join(" | ")}`;
+    .join(" | ");
+}
+
+export function buildSessionRuntimeLine(runtimeInfo?: SystemPromptRuntimeInfo): string {
+  return buildRuntimeLine(
+    runtimeInfo && { ...runtimeInfo, activeNode: undefined, activeNodeIdentity: undefined },
+  );
+}
+
+export function buildTurnRuntimeLine(
+  runtimeInfo?: SystemPromptRuntimeInfo,
+  runtimeChannel?: string,
+  runtimeCapabilities: string[] = [],
+): string | undefined {
+  const fields = formatRuntimeFields({
+    channel: runtimeChannel,
+    channel_capabilities:
+      runtimeChannel && (normalizePromptCapabilityIds(runtimeCapabilities).join(",") || "none"),
+    active_node: runtimeInfo?.activeNode && sanitizeForPromptLiteral(runtimeInfo.activeNode),
+    active_node_identity: runtimeInfo?.activeNodeIdentity,
+  });
+  return fields ? `This turn: ${fields}` : undefined;
 }
 export function completeSystemPromptRuntime(
   systemPrompt: string,

@@ -31,6 +31,7 @@ import {
   runLiveProviderCatalog,
 } from "./provider-catalog-live-outcome.internal.js";
 import {
+  applyProviderManifestModelDefaults,
   buildSingleProviderApiKeyCatalog,
   type ManifestProviderCatalogEntry,
 } from "./provider-catalog-shared.js";
@@ -46,6 +47,7 @@ import {
 } from "./provider-model-shared.js";
 
 export { LiveModelCatalogHttpError, runLiveProviderCatalog };
+export { resolveOpenAICompatibleModelDefaults } from "../agents/bundled-model-identity-facts.js";
 export { fetchLiveProviderModelIds, getCachedLiveProviderModelRows };
 export {
   fetchLiveProviderModelRows,
@@ -63,6 +65,7 @@ export type {
 export { clearLiveCatalogCacheForTests } from "./provider-catalog-shared.js";
 export {
   buildOpenAICompatibleLiveModels,
+  readEligibleOpenAICompatibleLiveModelId,
   readLiveModelCatalogBooleanField,
   readLiveModelCatalogPositiveSafeIntegerField,
   readLiveModelCatalogStringField,
@@ -122,6 +125,7 @@ export type BuildOpenAICompatibleProviderCatalogParams = {
   providerId: string;
   providerAliases?: readonly string[];
   buildProvider: () => ModelProviderConfig | Promise<ModelProviderConfig>;
+  manifestModelDefaults?: ProviderCatalogContext["manifestModelDefaults"];
   allowExplicitBaseUrl?: boolean;
   modelDiscovery?: OpenAICompatibleModelDiscoveryOptions;
   discoveryMode?: "strict";
@@ -554,7 +558,7 @@ export async function buildOpenAICompatibleProviderCatalog(
   if (!result || !("provider" in result)) {
     return result;
   }
-  return await buildOpenAICompatibleLiveProviderCatalog({
+  const catalog = await buildOpenAICompatibleLiveProviderCatalog({
     providerId: params.providerId,
     providerConfig: result.provider,
     apiKey: auth.apiKey,
@@ -564,6 +568,13 @@ export async function buildOpenAICompatibleProviderCatalog(
     signal: params.ctx.signal,
     discoveryMode: params.discoveryMode,
   });
+  if (!params.manifestModelDefaults || !catalog || !("provider" in catalog)) {
+    return catalog;
+  }
+  return {
+    ...catalog,
+    provider: applyProviderManifestModelDefaults(catalog.provider, params.manifestModelDefaults),
+  };
 }
 
 export async function resolveRecommendedStarterModel(params: {
@@ -575,11 +586,18 @@ export async function resolveRecommendedStarterModel(params: {
   fetchGuard?: LiveModelCatalogFetchGuard;
   signal?: AbortSignal;
 }): Promise<string | undefined> {
-  const [{ refreshRemoteModelCatalog }, { readRemoteModelCatalogProviderRecommendations }] =
-    await Promise.all([
-      import("../model-catalog/remote-refresh.js"),
-      import("../model-catalog/remote-overlay.js"),
-    ]);
+  const [
+    { isRemoteModelCatalogRefreshEnabled },
+    { refreshRemoteModelCatalog },
+    { readRemoteModelCatalogProviderRecommendations },
+  ] = await Promise.all([
+    import("../model-catalog/remote-config.js"),
+    import("../model-catalog/remote-refresh.js"),
+    import("../model-catalog/remote-overlay.js"),
+  ]);
+  if (!isRemoteModelCatalogRefreshEnabled(params.config)) {
+    return undefined;
+  }
   const [served] = await Promise.all([
     fetchLiveProviderModelIds({
       providerId: params.providerId,

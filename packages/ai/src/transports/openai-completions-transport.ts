@@ -6,6 +6,7 @@ import type {
   SimpleStreamOptions,
   StreamFn,
 } from "@openclaw/llm-core";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type OpenAI from "openai";
 import type { ChatCompletion, ChatCompletionChunk } from "openai/resources/chat/completions.js";
 import { getEnvApiKey } from "../env-api-keys.js";
@@ -36,6 +37,7 @@ import { prepareModelRequestBody } from "./model-request-body.js";
 import { hasOpenAICompatibleConversationTurn } from "./openai-compatible-conversation-turn.js";
 import { readCompletionsCacheWriteTtl } from "./openai-completions-cache-control.js";
 import {
+  clearOpenAICompletionsToolFields,
   isNativeOpenAIEndpoint,
   resolveOpenAICompletionsCompat,
 } from "./openai-completions-compat.js";
@@ -268,12 +270,25 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
   };
 }
 
+function withoutToolFields(payload: unknown) {
+  if (!isRecord(payload)) {
+    return payload;
+  }
+  const next = { ...payload };
+  clearOpenAICompletionsToolFields(next);
+  return next;
+}
+
 export function streamOpenAICompletionsRequest(
   model: Model<"openai-completions">,
   context: Context,
   options: OpenAICompletionsOptions | undefined,
-  mode: "direct" | "managed",
+  entry: "direct" | "simple" | "managed",
 ) {
+  // Raw provider callers own their explicit wire protocol. Simple requests
+  // keep direct transport defaults but follow the model's tool capability.
+  const mode = entry === "simple" ? "direct" : entry;
+  const noTools = entry !== "direct" && !supportsModelTools(model);
   const { eventStream, stream } = createWritableTransportEventStream();
   void (async () => {
     const output: MutableAssistantOutput = createAssistantOutput(model);
@@ -287,7 +302,7 @@ export function streamOpenAICompletionsRequest(
       const cacheRetention = resolveCacheRetention(options?.cacheRetention);
       const policy =
         mode === "direct"
-          ? { mode, compat: resolveOpenAICompletionsCompat(model), cacheRetention }
+          ? { mode, compat: resolveOpenAICompletionsCompat(model), cacheRetention, noTools }
           : { mode };
       const { client, sawStreamDONE } =
         policy.mode === "direct"
@@ -418,7 +433,8 @@ export function streamOpenAICompletionsRequest(
             })();
       const builtParams = buildOpenAICompletionsRequest(model, requestContext, options, policy);
       let params = builtParams;
-      const encodeBody = prepareModelRequestBody(options);
+      // Hooks and request policy can replace or mutate the payload after construction.
+      const encodeBody = prepareModelRequestBody(options, noTools ? withoutToolFields : undefined);
       const nextParams = await awaitProviderLifecycleCallback(
         options?.onPayload ? () => options.onPayload?.(params, model) : undefined,
         options?.signal,
@@ -434,6 +450,7 @@ export function streamOpenAICompletionsRequest(
       }
       if (mode === "managed") {
         if (
+          !noTools &&
           (options as { openclawCodeModeToolSurface?: unknown } | undefined)
             ?.openclawCodeModeToolSurface === true
         ) {

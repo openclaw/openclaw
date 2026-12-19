@@ -8,7 +8,7 @@ const AGENT_HARNESS_TOOL_CONSTRUCTION_COMPAT_RECORD = {
   warningStarts: "2026-10-04",
   removeAfter: "2026-12-31",
   replacement:
-    "Await hostCapabilities.createToolSurfaceAsync, createOpenClawCodingToolsAsync, or createAgentHarnessToolSurfaceRuntimeAsync with the existing arguments. Released synchronous factories retain their array results and completion timing through 2026-12-31; removal ships in the first January 2027 stable release without an SDK major.",
+    "Await hostCapabilities.createToolSurfaceAsync, createOpenClawCodingToolsAsync, or createAgentHarnessToolSurfaceRuntimeAsync with the existing arguments. The first two synchronous factories return tool arrays. createAgentHarnessToolSurfaceRuntime returns an object with synchronous compactTools and cleanup. These contracts hold through 2026-12-31. Removal ships in the first January 2027 stable release without an SDK major.",
   docsPath: "/plugins/sdk-migration/compatibility-policy#harness-tool-construction",
   surfaces: [
     "AgentHarnessHostCapabilities.createToolSurface",

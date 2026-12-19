@@ -99,11 +99,17 @@ export function prepareExtensionBoundaryProjects(rootDir: string, extensionIds: 
     }
     const config = `${BOUNDARY_CACHE_ROOT}/compile/${extensionId}.tsconfig.json`;
     const configPath = path.resolve(rootDir, config);
+    const configDirectory = path.dirname(configPath);
     const contents = `${JSON.stringify(
       {
-        extends: path.join(pluginRoot, "tsconfig.json"),
-        compilerOptions: { rootDir: parsed.options.rootDir },
-        files: [...roots].toSorted(),
+        extends: portableRelativePath(configDirectory, path.join(pluginRoot, "tsconfig.json")),
+        compilerOptions: {
+          rootDir:
+            parsed.options.rootDir === undefined
+              ? undefined
+              : portableRelativePath(configDirectory, parsed.options.rootDir),
+        },
+        files: [...roots].toSorted().map((file) => portableRelativePath(configDirectory, file)),
         include: [],
         exclude: [],
       },

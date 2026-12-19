@@ -2,8 +2,19 @@ import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { Type } from "typebox";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AgentTool } from "../../../../packages/agent-core/src/types.js";
+import { makeProviderModel } from "../../../../packages/ai/src/providers/provider-model.test-support.js";
+import { createAssistantOutput } from "../../../../packages/ai/src/transports/assistant-output.js";
+import { processResponsesStream } from "../../../../packages/ai/src/transports/openai-responses-stream-internal.js";
+import {
+  completed,
+  message as responsesMessage,
+  outputItem,
+} from "../../../../packages/ai/src/transports/openai-responses-stream-parity.test-helpers.js";
 import { createReplyOperation, type ReplyOperation } from "../../../sessions/session-controller.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.wrapper.js";
+import { addSession, appendOutput, markExited } from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
+import { resetProcessRegistryForTests } from "../../bash-process-registry.test-support.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -39,13 +50,14 @@ afterEach(() => {
 const call = (id: string, name: string, args: Record<string, unknown>) => [
   { type: "toolCall" as const, id, name, arguments: args },
 ];
-type Step = string | AssistantMessage["content"];
+type Step = string | AssistantMessage["content"] | AssistantMessage;
 
 type RunKind = {
   oneShotCliRun?: boolean;
   trigger?: "user" | "cron";
   spawnedBy?: string;
   terminalReplyExpectation?: "result-required";
+  contextTokenBudget?: number;
 };
 const oneShotCli: RunKind = {
   oneShotCliRun: true,
@@ -56,7 +68,7 @@ const oneShotCli: RunKind = {
 async function runScript(
   steps: Step[],
   run: RunKind = oneShotCli,
-  options: { streamReplies?: boolean; completionCheck?: boolean } = {},
+  options: { streamReplies?: boolean; completionCheck?: boolean; finalStopReason?: "length" } = {},
 ) {
   const uncheckedFileChanges = createUncheckedFileChanges();
   const delivered: string[] = [];
@@ -127,7 +139,17 @@ async function runScript(
     }
     const step = steps[Math.min(requests++, steps.length - 1)]!;
     return createAssistantResultStream(
-      createAssistant(model, step, typeof step === "string" ? "stop" : "toolUse"),
+      typeof step === "string" || Array.isArray(step)
+        ? createAssistant(
+            model,
+            step,
+            typeof step !== "string"
+              ? "toolUse"
+              : requests >= steps.length
+                ? (options.finalStopReason ?? "stop")
+                : "stop",
+          )
+        : { ...step, api: model.api, provider: model.provider, model: model.id },
     );
   });
   await session.prompt("Fix the parser and verify it.");
@@ -148,6 +170,9 @@ async function runScript(
     notices: session.messages.filter(
       (message) =>
         message.role === "custom" && message.customType === "openclaw.unchecked-file-changes",
+    ),
+    jobResults: session.messages.filter(
+      (message) => message.role === "custom" && message.customType === "openclaw.run-job-results",
     ),
   };
 }
@@ -173,6 +198,56 @@ it("sends one notice when a file changed after the last command, then lets the r
   );
 });
 
+it("sends the unchecked-file notice once, then the finished job's result, before a one-shot run ends", async () => {
+  const job = createProcessSessionFixture({ id: "build-job", backgrounded: true });
+  Object.assign(job, { scopeKey: "agent:main:main", runWaitsForExit: true });
+  addSession(job);
+  appendOutput(job, "stdout", "BUILD_JOB_DONE");
+  markExited(job, 0, null, "completed");
+  try {
+    const result = await runScript(
+      [
+        call("test-1", "exec", { command: "pytest" }),
+        call("patch-1", "apply_patch", { input: "patch" }),
+        "Fixed it.",
+        call("test-2", "exec", { command: "pytest" }),
+        "Verified: all tests pass.",
+      ],
+      { ...oneShotCli, contextTokenBudget: 128_000 },
+    );
+
+    expect(result.notices).toHaveLength(1);
+    expect(result.jobResults).toHaveLength(1);
+    expect(result.followUps).toHaveLength(2);
+    expect(result.followUps[0]).toContain("1 file changed after your last command ran");
+    expect(result.followUps[1]).toContain("BUILD_JOB_DONE");
+    expect(result.followUps[1]).toContain("Process exited with code 0.");
+    expect(result.requests).toBe(6);
+    expect(result.payloads.at(-1)).toBe("Verified: all tests pass.");
+  } finally {
+    resetProcessRegistryForTests();
+  }
+});
+
+it("leaves a finished job pending when a one-shot answer stops on the output limit", async () => {
+  const job = createProcessSessionFixture({ id: "build-job", backgrounded: true });
+  Object.assign(job, { scopeKey: "agent:main:main", runWaitsForExit: true });
+  addSession(job);
+  appendOutput(job, "stdout", "BUILD_JOB_DONE");
+  markExited(job, 0, null, "completed");
+  try {
+    const result = await runScript(
+      [call("test-1", "exec", { command: "pytest" }), ""],
+      { ...oneShotCli, contextTokenBudget: 128_000 },
+      { completionCheck: false, finalStopReason: "length" },
+    );
+    expect(result.jobResults).toHaveLength(0);
+    expect(result.followUps.join("\n")).not.toContain("BUILD_JOB_DONE");
+  } finally {
+    resetProcessRegistryForTests();
+  }
+});
+
 it("finishes without a notice or extra model call when a command ran after the last change", async () => {
   const result = await runScript([
     call("patch-1", "apply_patch", { input: "patch" }),
@@ -184,6 +259,39 @@ it("finishes without a notice or extra model call when a command ran after the l
   expect(result.followUps).toHaveLength(0);
   expect(result.requests).toBe(3);
   expect(result.payloads).toEqual(["Fixed and verified: all tests pass."]);
+});
+
+it("ends on a structured OpenAI refusal after an edit without a notice or extra turn", async () => {
+  const model = makeProviderModel("openai-responses", "openai", "gpt-5.6-luna");
+  const refusal = createAssistantOutput(model);
+  await processResponsesStream(
+    (async function* () {
+      yield outputItem(
+        "done",
+        {
+          ...responsesMessage("msg_refusal", ""),
+          content: [{ type: "refusal", refusal: "I can't help." }],
+        },
+        0,
+      );
+      yield completed("resp");
+    })(),
+    refusal,
+    { push: () => undefined },
+    model,
+  );
+
+  const result = await runScript([
+    call("test-1", "exec", { command: "pytest" }),
+    call("patch-1", "apply_patch", { input: "patch" }),
+    refusal,
+    "Re-ran the checks.",
+  ]);
+
+  expect(result.notices).toHaveLength(0);
+  expect(result.followUps).toHaveLength(0);
+  expect(result.requests).toBe(3);
+  expect(result.payloads).toEqual(["I can't help."]);
 });
 
 it("treats a subagent's nested Code Mode patch as a change and the cell itself as no check", async () => {

@@ -19,7 +19,7 @@ import {
   resolveUiConversationIdentity,
   resolveUiSessionRowAgentId,
 } from "../../lib/sessions/session-key.ts";
-import { parseSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
+import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import type { SessionConnectionScope } from "../../lib/sessions/session-types.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { requestSharedHistory } from "./chat-history-request.ts";
@@ -73,7 +73,7 @@ export type SubagentsPanelRow = {
   stopAccess: SessionMethodAccess;
 };
 
-export type SubagentsPanelInput = {
+type SubagentsPanelInput = {
   sessionKey: string;
   agentId: string;
   presented: boolean;
@@ -604,7 +604,6 @@ export class SubagentsPanelData {
     if (!this.current(this.generation)) {
       return;
     }
-    this.selection.handleEvent(event);
     if (event.event === "chat") {
       const payload = asOptionalRecord(event.payload);
       if (
@@ -620,7 +619,8 @@ export class SubagentsPanelData {
       return;
     }
     if (event.event === "sessions.changed") {
-      const info = parseSessionChangedEvent(event.payload)?.[0];
+      const info = readSessionChangedEvent(event.payload);
+      this.selection.handleSessionChange(event.payload, info);
       if (info && ["reset", "rewind", "branch-switch", "compact"].includes(info.reason ?? "")) {
         const row = this.sessions.find((candidate) =>
           areUiSessionKeysEquivalent(candidate.key, info.key),

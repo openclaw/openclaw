@@ -16,7 +16,7 @@ import { spawnProcess } from "../../src/process/spawn-utils.js";
 import { shutdownProcessSupervisor } from "../../src/process/supervisor/index.js";
 import { createProcessSupervisor } from "../../src/process/supervisor/supervisor.js";
 import { spawnTerminalPty } from "../../src/process/terminal-pty.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -220,8 +220,7 @@ try {
           const used = process.cpuUsage(cpu);
           let allocatedBytes: number | undefined;
           if (values.allocation) {
-            const { profile } = await inspector.post("HeapProfiler.stopSampling");
-            allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+            allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
             inspector.disconnect();
           }
           const groups = fs.readFileSync(trace, "utf8").trim().split("\n");

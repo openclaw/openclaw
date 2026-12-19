@@ -243,6 +243,8 @@ export type ChatItem =
       label?: string;
       modelChange?: { from: string; to: string };
       handoffDetail?: string;
+      /** Inline prompt sizes before the change and on its first reply ("182.4k → 24.1k tokens"). */
+      handoffMetric?: string;
       description?: string;
       sentenceCase?: true;
       startsTurn?: true;
@@ -261,6 +263,8 @@ export type ChatItem =
         messageId: string;
         data: Record<string, unknown>;
       };
+      failure?: true;
+      files?: string;
       runError?: RunFailureNotice;
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;

@@ -43,6 +43,7 @@ export type CronJobBase<TSchedule, TSessionTarget, TWakeMode, TPayload, TDeliver
     idleOnly?: boolean;
     cyberAccessProgram?: CronJob["cyberAccessProgram"];
     sessionTarget: TSessionTarget;
+    /** @deprecated The schedule controls job timing. Both values are kept for compatibility. */
     wakeMode: TWakeMode;
     payload: TPayload;
     delivery?: TDelivery;

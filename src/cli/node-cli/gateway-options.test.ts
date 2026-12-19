@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { encodePairingSetupCode } from "../../pairing/setup-code.js";
+import { encodePairingSetupCode } from "../../pairing/setup-code-payload.js";
 import { resolveNodeGatewayOptions, resolveNodePairGatewayOptions } from "./gateway-options.js";
 
 const TLS_FINGERPRINT = "ab".repeat(32);

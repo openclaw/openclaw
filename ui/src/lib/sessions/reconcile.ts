@@ -28,7 +28,6 @@ import { preserveOmittedThinkingMetadata } from "./session-thinking-metadata.ts"
 export {
   preserveRosterPresentationMetadata,
   readSessionChangedEvent,
-  reconcileSessionChangedRow,
   reconcileSessionRow,
 } from "./session-row-reconcile.ts";
 export type { SessionReconcileOptions, SessionRowObservation } from "./session-row-reconcile.ts";
@@ -178,18 +177,31 @@ export function reconcileSessionChanged(
   payload: unknown,
   options: SessionReconcileOptions = {},
   project?: SessionChangedRowProjection,
+): SessionChangedResult {
+  return reconcileParsedSessionChanged(
+    result,
+    sessionChangedSnapshots(payload).map(parseSessionChangedEvent),
+    options,
+    project,
+  );
+}
+
+export function reconcileParsedSessionChanged(
+  result: SessionsListResult | null,
+  snapshots: readonly (ParsedSessionChangedEvent | null)[],
+  options: SessionReconcileOptions,
+  project?: SessionChangedRowProjection,
   accepts: (info: SessionChangedEventInfo) => boolean = () => true,
 ): SessionChangedResult {
   let nextResult = result;
   let primary: SessionChangedResult | undefined;
   const admittedRows: GatewaySessionRow[] = [];
-  for (const snapshot of sessionChangedSnapshots(payload)) {
-    const parsed = parseSessionChangedEvent(snapshot);
+  for (const [index, parsed] of snapshots.entries()) {
     const info = parsed?.[0];
     if (info && !accepts(info)) {
       continue;
     }
-    if (info && snapshot !== payload) {
+    if (info && index !== 0) {
       const matches = createExistingSessionMatcher(info.key, info.agentId);
       if (nextResult?.sessions.some((row) => row.sessionId !== info.sessionId && matches(row))) {
         continue;

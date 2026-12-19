@@ -9,6 +9,7 @@ import {
   resolveModelCatalogConnect,
   selectGatewayConnectAuth,
   MIN_CLIENT_PROTOCOL_VERSION,
+  OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
   PROTOCOL_VERSION,
   type ConnectParams,
   type GatewayClientMode,
@@ -68,7 +69,7 @@ export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
 
 export type GatewayEventListener = (evt: EventFrame) => void;
 
-export type GatewayBrowserConnectOptions = {
+type GatewayBrowserConnectOptions = {
   includeSessionMessageBodies?: boolean;
   url: string;
   nativeConnectAuth?: NativeGatewayConnectAuth;
@@ -280,6 +281,9 @@ export async function buildBrowserGatewayConnectPlan({
         caps: [
           "agent-kind",
           "approvals",
+          "approval-review-evidence",
+          "template-greeting-pending",
+          "template-scripts",
           "terminal-offset-seq",
           "terminal-session-metadata",
           "terminal-upload-path-style",
@@ -304,6 +308,7 @@ export async function buildBrowserGatewayConnectPlan({
           "invite-pending-profiles",
           "model-selection-policy",
           "model-wait-status",
+          OPTIONAL_AUTH_ACCOUNT_NAME_CAP,
           "question-form-message",
           "question-requester-session",
           ...(!mobileHost ? ["ui-agent-github-settings", "ui-commands"] : []),

@@ -77,6 +77,48 @@ function captureFailure(capture: () => unknown) {
   return captureThrown(capture, "Expected capture to fail");
 }
 
+it("rejects changed private worker bytes during host receipt verification and retires the directory", async () => {
+  const source = fixture(Buffer.from("initial"), "handoff.dat");
+  const createBatch = fsSafeAdvanced.createRootFileOpenBatchSync;
+  let changed: string | undefined;
+  vi.spyOn(fsSafeAdvanced, "createRootFileOpenBatchSync").mockImplementation(() => {
+    const batch = createBatch();
+    return {
+      ...batch,
+      openFile(params) {
+        if (
+          !changed &&
+          path.basename(params.absolutePath) === "handoff.dat" &&
+          params.absolutePath !== source.filename
+        ) {
+          changed = params.rootPath;
+          fs.writeFileSync(params.absolutePath, "changed");
+        }
+        return batch.openFile(params);
+      },
+    };
+  });
+  // The rewrite lands at whichever main-thread check reaches the handoff copy first: the
+  // identity check (lstat) on a verified copy, or the root-aware open on the full-read path.
+  const lstat = fs.lstatSync;
+  vi.spyOn(fs, "lstatSync").mockImplementation(((filename: fs.PathLike, options?: never) => {
+    const target = String(filename);
+    if (!changed && path.basename(target) === "handoff.dat" && target !== source.filename) {
+      changed = path.dirname(target);
+      fs.writeFileSync(target, "changed");
+    }
+    return lstat(filename, options);
+  }) as typeof fs.lstatSync);
+  await expect(
+    preparePluginGenerationArtifact({ rootDir: source.directory, source: source.filename }).then(
+      async ({ artifact }) => artifact.disposeAsync(),
+    ),
+  ).rejects.toThrow(reloadError);
+  expect(changed).toBeDefined();
+  expect(fs.existsSync(changed!)).toBe(false);
+  expectBytes(source.filename, source.bytes);
+});
+
 it.each(["changed bytes", "escaping link"])(
   "rejects tampered retained source: %s",
   async (change) => {

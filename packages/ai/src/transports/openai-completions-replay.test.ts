@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
 import { preparedRequestSuffix } from "../provider-options.js";
+import { assistantMessage, textBlock } from "../provider-transport-parity.test-support.js";
 import { NATIVE_HISTORICAL_TOOL_CALL, PROVIDER_DEFERRED_TOOL_NAMES } from "../provider-types.js";
 import type { Context, Model } from "../types.js";
 import { createZeroUsage } from "../usage.test-support.js";
@@ -260,6 +261,42 @@ describe("Chat Completions historical tools", () => {
 });
 
 describe("buildOpenAICompletionsParams sanitizes reasoning replay fields", () => {
+  it.each([
+    ["mistral", "https://api.mistral.ai/v1", true],
+    ["custom", "https://api.mistral.ai/v1", true],
+    ["mistral", "https://proxy.example/v1", false],
+  ] as const)("replays thinking chunks only to Mistral (%s, %s)", (provider, baseUrl, native) => {
+    const model = makeCompletionsModel({
+      provider,
+      baseUrl,
+      id: "mistral-5-flash",
+      reasoning: true,
+    });
+    const call = { type: "toolCall" as const, id: "call12345", name: "lookup", arguments: {} };
+    const think = { type: "thinking" as const, thinking: "check" };
+    const chunk = { type: "thinking", thinking: [textBlock("check")] };
+    const context: Context = {
+      messages: [
+        assistantMessage(model, [think, call], { stopReason: "toolUse" }),
+        makeTextToolResult(call.id, call.name, "42", false, 2),
+        assistantMessage(model, [textBlock("A"), think, textBlock("B")]),
+        { role: "user", content: "Again?", timestamp: 4 },
+      ],
+    };
+    const { messages } = buildOpenAICompletionsParams(model, context, undefined);
+    expect(messages[0]).toEqual({
+      role: "assistant",
+      content: native ? [chunk] : null,
+      tool_calls: [
+        { id: call.id, type: "function", function: { name: call.name, arguments: "{}" } },
+      ],
+    });
+    expect(messages[2]).toEqual({
+      role: "assistant",
+      content: native ? [textBlock("A"), chunk, textBlock("B")] : "A\nB",
+    });
+  });
+
   it.each([
     ["native reasoning", "native reasoning"],
     ["", "streamed reasoning"],

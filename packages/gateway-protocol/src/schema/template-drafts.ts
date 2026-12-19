@@ -18,16 +18,18 @@ export const TemplateDraftDocumentSchema = closedObject({
   name: Type.String({ pattern: "^[a-z][a-z0-9_-]{0,63}$" }),
   description: Type.Optional(Text),
   version: Type.String({ minLength: 1, maxLength: 128 }),
-  scope: TemplateDraftScopeSchema,
+  scope: Type.Union([TemplateDraftScopeSchema, Type.Null()]),
   manifest: Type.String({ maxLength: 256_000 }),
   files: Type.Array(
     closedObject({
       path: Type.String({ minLength: 1, maxLength: 512 }),
       content: Type.String({ maxLength: 256_000 }),
+      executable: Type.Optional(Type.Literal(true)),
     }),
     { maxItems: 64 },
   ),
   avatar: Type.Optional(Type.String({ minLength: 1, maxLength: 512 })),
+  skippedBinaryFiles: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 export const TemplatesDraftsCreateParamsSchema = closedObject({
   agentId: Target.agentId,
@@ -122,6 +124,7 @@ export type TemplatesDraftsReviewResult = {
   files: Array<{ path: string; content?: string; workspacePaths?: string[] }>;
   iconUrl?: string;
   scope: TemplateDraftDocument["scope"];
+  skippedBinaryFiles?: number;
   publicationState?:
     | { status: "pending" | "published"; publication: TemplatesDraftsPublishResult }
     | { status: "failed"; reason: "blocked" | "failed" | "expired" }

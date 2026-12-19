@@ -35,7 +35,7 @@ function create(service: Service, idempotencyKey: string, overrides: Partial<Req
 
 function nodeService(
   overrides: Partial<WorkerProvider>,
-  options: Parameters<typeof support.createService>[1] = {},
+  options: Parameters<typeof support.createService>[1],
   requiresNodeEnrollment = true,
 ) {
   return support.createService(

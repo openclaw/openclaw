@@ -7,8 +7,15 @@ import {
   HTTP_AUTH_SCHEME_PATTERN,
   HTTP_AUTH_SERIALIZED_QUOTE_PATTERN,
 } from "../../packages/acp-core/src/structured-auth-redaction.js";
+import { CONDITIONAL_COMPARISON_PREFIX } from "../../packages/ai/src/utils/diagnostic-source-pattern.js";
+import type { createDiagnosticSourceValuePredicate } from "../../packages/ai/src/utils/diagnostic-source.js";
 import { PAIRING_REDACT_PATTERNS } from "./redact-pairing.js";
-import type { RedactMatch, RedactPattern } from "./redact-pattern-runtime.js";
+import {
+  parseRedactPatternSource,
+  rewriteOpenEndedRepeats,
+  type RedactMatch,
+  type RedactPattern,
+} from "./redact-pattern-runtime.js";
 import { PEM_REDACT_PATTERN_SOURCE } from "./redact-pem.js";
 
 export const PAYMENT_CREDENTIAL_ENV_KEYS = String.raw`CARD[_-]?NUMBER|CARD[_-]?CVC|CARD[_-]?CVV|CVC|CVV|SECURITY[_-]?CODE|PAYMENT[_-]?CREDENTIAL|SHARED[_-]?PAYMENT[_-]?TOKEN`;
@@ -32,7 +39,7 @@ export const STANDALONE_ASSIGNMENT_QUOTED_REDACT_PATTERN = String.raw`(^|[\s,;({
 const STANDALONE_ASSIGNMENT_REDACT_PATTERN = String.raw`(^|[\s,;({\["])(?:${STANDALONE_ASSIGNMENT_SECRET_KEYS})=(["'\x60]?[^\s&#"'\x60<>]+)`;
 export const CONFIG_QUOTED_ASSIGNMENT_SECRET_KEYS = String.raw`access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|hook[-_]?token|api[-_]?(?:key|secret)|secret[-_]?key|key[-_]?material|authorization|jwt|token|secret|password|passphrase|pass|passwd|${PAYMENT_CREDENTIAL_QUERY_KEYS}`;
 export const CONFIG_QUOTED_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])(?:(?:${CONFIG_QUOTED_ASSIGNMENT_SECRET_KEYS})(?:\s*:\s*|\s+=\s*|=\s*)|[a-z0-9][a-z0-9._-]{0,79}[-_](?:${CONFIG_PREFIXED_PASSWORD_ASSIGNMENT_SECRET_KEYS})\s*[:=]\s*|[a-z0-9_.-]{1,80}\.(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=]\s*)(["'\x60])((?:(?!\2)[^\r\n])+)\2/g`;
-const CONFIG_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])(?:(?:${CONFIG_COLON_ASSIGNMENT_SECRET_KEYS})\s*:\s*|(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})(?:\s+=\s*|=\s+))([^\s#"'\x60<>]+)/g`;
+const CONFIG_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])(?=(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=])(?<!${CONDITIONAL_COMPARISON_PREFIX})(?:(?:${CONFIG_COLON_ASSIGNMENT_SECRET_KEYS})\s*:\s*|(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})(?:\s+=(?!={1,2}[ \t])\s*|=\s+))([^\s#"'\x60<>]+)/gm`;
 const CONFIG_DIRECT_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])(?:${CONFIG_DIRECT_ASSIGNMENT_SECRET_KEYS})=([^\s#"'\x60<>]+)/g`;
 const CONFIG_PREFIXED_PASSWORD_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])[a-z0-9][a-z0-9._-]{0,79}[-_](?:${CONFIG_PREFIXED_PASSWORD_ASSIGNMENT_SECRET_KEYS})\s*[:=]\s*([^\s#"'\x60<>]+)/g`;
 const CONFIG_NAMESPACED_ASSIGNMENT_REDACT_PATTERN = String.raw`/(^|[\s,{])[a-z0-9_.-]{1,80}\.(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=]\s*([^\s#"'\x60<>]+)/g`;
@@ -292,7 +299,7 @@ function* matchBarePassAssignments(text: string): Iterable<RedactMatch> {
   }
 }
 
-const BARE_PASS_ASSIGNMENT_MATCHER = Object.freeze({
+export const BARE_PASS_ASSIGNMENT_MATCHER = Object.freeze({
   source: "bare-pass-assignment",
   exec: matchBarePassAssignments,
 });
@@ -451,7 +458,60 @@ export const DEFAULT_REDACT_PATTERNS: readonly RedactPattern[] = [
   AWS_SECRET_ACCESS_KEY_MATCHER,
 ];
 
-export function createBackendRedactPatterns() {
+export function createBackendRedactPatterns(
+  createSourceValuePredicate: typeof createDiagnosticSourceValuePredicate,
+) {
+  const [configAssignmentSource, configAssignmentFlags] = parseRedactPatternSource(
+    CONFIG_ASSIGNMENT_REDACT_PATTERN,
+  );
+  const CONFIG_ASSIGNMENT_RE = new RegExp(
+    rewriteOpenEndedRepeats(configAssignmentSource, configAssignmentFlags),
+    configAssignmentFlags,
+  );
+  const INDEXED_SOURCE_VALUE_RE =
+    /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\[(?:[A-Za-z_]\w*|int\([A-Za-z_]\w*\))\]$/u;
+  const CONFIG_KEY_PROBE = new RegExp(
+    String.raw`[:=](?<=(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=])`,
+  );
+
+  function* matchConfigAssignments(text: string): Iterable<RedactMatch> {
+    if (!CONFIG_KEY_PROBE.test(text)) {
+      return;
+    }
+    const sourceValue = createSourceValuePredicate();
+    const lineBreaks = text.matchAll(/[\r\n]/gu);
+    let lineStart = 0;
+    let lineEnd = -1;
+    for (const match of text.matchAll(CONFIG_ASSIGNMENT_RE)) {
+      const value = match[2]!;
+      if (
+        /:[ \t]*$/u.test(match[0].slice(0, match[0].length - value.length)) &&
+        sourceValue(text, match.index + (match[1]?.length ?? 0), value)
+      ) {
+        continue;
+      }
+      if (INDEXED_SOURCE_VALUE_RE.test(value)) {
+        const start = match.index + match[0].length - value.length;
+        while (lineEnd < start) {
+          lineStart = lineEnd + 1;
+          lineEnd = lineBreaks.next().value?.index ?? text.length;
+        }
+        if (
+          /^[ \t]*[A-Za-z_]\w*[ \t]*=[ \t]*$/u.test(text.slice(lineStart, start)) &&
+          /^[ \t]*$/u.test(text.slice(start + value.length, lineEnd))
+        ) {
+          continue;
+        }
+      }
+      yield { match: match[0], groups: match.slice(1), input: text, offset: match.index };
+    }
+  }
+
+  const configAssignment = Object.freeze({
+    source: CONFIG_ASSIGNMENT_REDACT_PATTERN,
+    exec: matchConfigAssignments,
+  });
+
   // Select the contiguous contextual rules only in the backend; the browser
   // consumes the flat default table without constructing this second policy.
   const alwaysOnText = [
@@ -514,9 +574,6 @@ export function createBackendRedactPatterns() {
     STANDALONE_ASSIGNMENT_QUOTED_REDACT_PATTERN,
     STANDALONE_ASSIGNMENT_REDACT_PATTERN,
   ]);
-  const CONFIG_KEY_PROBE = new RegExp(
-    String.raw`[:=](?<=(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=])`,
-  );
   const CONFIG_QUOTED_PROBE = new RegExp(
     String.raw`[:=](?<=(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=])\s*["'\x60]`,
   );
@@ -587,6 +644,10 @@ export function createBackendRedactPatterns() {
   ]);
 
   return {
+    defaultPatterns: DEFAULT_REDACT_PATTERNS.map((pattern) =>
+      pattern === CONFIG_ASSIGNMENT_REDACT_PATTERN ? configAssignment : pattern,
+    ),
+    configAssignment,
     alwaysOnText,
     bodySecretKeys,
     credentialHeaderField,

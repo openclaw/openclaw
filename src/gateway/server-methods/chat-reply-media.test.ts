@@ -114,7 +114,8 @@ it("keeps a small ZIP while identifying the unchanged oversized original", async
   const small = await smallZip.generateAsync({ type: "nodebuffer", compression: "STORE" });
   const large = await largeZip.generateAsync({ type: "nodebuffer", compression: "STORE" });
   const smallPath = await writeMedia(path.join(workspaceDir, "orders-sample.zip"), small);
-  const largePath = await writeMedia(path.join(workspaceDir, "orders-large.zip"), large);
+  const largeName = process.platform === "win32" ? "orders-large.zip" : "orders|14:30:05.zip";
+  const largePath = await writeMedia(path.join(workspaceDir, largeName), large);
   const payload = expectDefined(
     await normalizeReplyMedia(cfg, [
       {
@@ -134,7 +135,7 @@ it("keeps a small ZIP while identifying the unchanged oversized original", async
     managedMediaLocalRoots: getAgentScopedMediaLocalRoots(cfg, "main"),
   });
   expect(assistantContent).toContainEqual(
-    attachmentError("file-too-large", "orders-large.zip", "document", "application/zip"),
+    attachmentError("file-too-large", largeName, "document", "application/zip"),
   );
   expect(assistantContent?.filter((block) => block.type === "text")).toEqual([
     { type: "text", text: "Saved the import pack." },

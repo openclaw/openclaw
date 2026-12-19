@@ -3,9 +3,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import * as ts from "typescript/ast";
 import { z } from "zod";
+import { loadCheckSources, parseCheckArgs, resolveCheckBase } from "./lib/check-sources.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { createNativeTypeScriptParser } from "./lib/native-typescript.mts";
-import { loadRatchetSources, parseRatchetArgs, resolveRatchetBase } from "./lib/shrink-ratchet.mts";
 import { getPropertyNameText, unwrapExpression } from "./lib/ts-guard-utils.mts";
 
 const manifestPath = "src/infra/runtime-process-manifest.ts";
@@ -163,19 +163,17 @@ function lifecycleOwnerChanged(
 
 export function main(root = process.cwd(), argv = process.argv.slice(2)): number {
   try {
-    const args = parseRatchetArgs(argv);
-    const base = resolveRatchetBase(root, args);
-    if (!base || args.prune) {
-      throw new Error(
-        "Runtime process lifecycle validation requires a Git base and has no prune mode.",
-      );
+    const args = parseCheckArgs(argv);
+    const base = resolveCheckBase(root, args);
+    if (!base) {
+      throw new Error("Runtime process lifecycle validation requires a Git base.");
     }
     const basePaths = containsGitFile(root, base, registryPath)
       ? [manifestPath, registryPath]
       : [manifestPath];
-    const previous = loadRatchetSources(root, basePaths, base);
+    const previous = loadCheckSources(root, basePaths, base);
     const current = args.staged
-      ? loadRatchetSources(root, [manifestPath, registryPath])
+      ? loadCheckSources(root, [manifestPath, registryPath])
       : new Map(
           [manifestPath, registryPath].map((file) => [
             file,

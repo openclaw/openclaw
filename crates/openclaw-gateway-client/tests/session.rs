@@ -1,38 +1,21 @@
 use futures_util::{SinkExt, StreamExt};
 use openclaw_gateway_client::{
-    ClientError, ConnectAttempt, DispatchRejection, Event, GatewayClient, GatewayClientConfig,
+    ClientError, ConnectAttempt, ConnectChallenge, DispatchRejection, Event, GatewayClient,
+    GatewayClientConfig,
 };
 use serde_json::{json, Value};
-use std::{io, time::Duration};
-use tokio::net::TcpListener;
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use std::{io, net::SocketAddr, time::Duration};
+use tokio::net::{TcpListener, TcpStream};
+use tokio_tungstenite::{accept_async, tungstenite::Message, WebSocketStream};
 
 #[tokio::test]
 async fn connects_publishes_events_and_correlates_requests() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-1","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-
-        let connect = receive_json(&mut socket).await;
+        let (mut socket, connect) = receive_connect(&listener, "nonce-1").await;
         assert_eq!(connect["method"], "connect");
         assert_eq!(connect["params"]["role"], "node");
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        send_hello(&mut socket, &connect, 4).await;
         send_json(
             &mut socket,
             json!({
@@ -54,18 +37,15 @@ async fn connects_publishes_events_and_correlates_requests() {
         socket.close(None).await.unwrap();
     });
 
-    let session = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        |challenge| async move {
-            assert_eq!(challenge.nonce, "nonce-1");
-            assert_eq!(challenge.issued_at_ms, 1_700_000_000_123);
-            Ok::<_, io::Error>(json!({
-                "minProtocol":4, "maxProtocol":4,
-                "client":{"id":"node-host","version":"test","platform":"test","mode":"node"},
-                "role":"node", "scopes":[]
-            }))
-        },
-    )
+    let session = GatewayClient::connect(client_config(address), |challenge| async move {
+        assert_eq!(challenge.nonce, "nonce-1");
+        assert_eq!(challenge.issued_at_ms, 1_700_000_000_123);
+        Ok::<_, io::Error>(json!({
+            "minProtocol":4, "maxProtocol":4,
+            "client":{"id":"node-host","version":"test","platform":"test","mode":"node"},
+            "role":"node", "scopes":[]
+        }))
+    })
     .await
     .unwrap();
     assert_eq!(session.hello()["protocol"], 4);
@@ -89,27 +69,9 @@ async fn connects_publishes_events_and_correlates_requests() {
 
 #[tokio::test]
 async fn dispatch_guard_rejects_before_wire_without_closing_the_session() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-guard","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-guard").await;
 
         let request = receive_json(&mut socket).await;
         assert_eq!(request["method"], "node.after-rejection");
@@ -123,12 +85,9 @@ async fn dispatch_guard_rejects_before_wire_without_closing_the_session() {
         .await;
     });
 
-    let session = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        |_| async { Ok::<_, io::Error>(json!({"role":"node"})) },
-    )
-    .await
-    .unwrap();
+    let session = GatewayClient::connect(client_config(address), node_params)
+        .await
+        .unwrap();
     let rejected = session
         .request_with_deadline(
             "node.rejected",
@@ -166,27 +125,9 @@ async fn dispatch_guard_rejects_before_wire_without_closing_the_session() {
 
 #[tokio::test]
 async fn dispatch_guard_rejection_after_enqueue_retires_the_session() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-guard-retire","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-guard-retire").await;
 
         let closed = tokio::time::timeout(Duration::from_secs(1), socket.next())
             .await
@@ -197,12 +138,9 @@ async fn dispatch_guard_rejection_after_enqueue_retires_the_session() {
         );
     });
 
-    let session = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        |_| async { Ok::<_, io::Error>(json!({"role":"node"})) },
-    )
-    .await
-    .unwrap();
+    let session = GatewayClient::connect(client_config(address), node_params)
+        .await
+        .unwrap();
     let rejected = session
         .request_with_dispatch_deadline(
             "node.invalid-guard",
@@ -236,21 +174,10 @@ async fn dispatch_guard_rejection_after_enqueue_retires_the_session() {
 
 #[tokio::test]
 async fn protocol_fallback_reconnects_once_with_a_fresh_challenge() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
         for (nonce, expected_attempt) in [("nonce-v4", "current"), ("nonce-v3", "fallback")] {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut socket = accept_async(tcp).await.unwrap();
-            send_json(
-                &mut socket,
-                json!({
-                    "type":"event", "event":"connect.challenge",
-                    "payload":{"nonce":nonce,"ts":1_700_000_000_123_u64}
-                }),
-            )
-            .await;
-            let connect = receive_json(&mut socket).await;
+            let (mut socket, connect) = receive_connect(&listener, nonce).await;
             assert_eq!(connect["params"]["attempt"], expected_attempt);
             if expected_attempt == "current" {
                 send_json(
@@ -266,20 +193,13 @@ async fn protocol_fallback_reconnects_once_with_a_fresh_challenge() {
                 )
                 .await;
             } else {
-                send_json(
-                    &mut socket,
-                    json!({
-                        "type":"res", "id":connect["id"], "ok":true,
-                        "payload":{"type":"hello-ok","protocol":3}
-                    }),
-                )
-                .await;
+                send_hello(&mut socket, &connect, 3).await;
             }
         }
     });
 
     let session = GatewayClient::connect_with_protocol_fallback(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
+        client_config(address),
         3,
         |challenge, attempt| async move {
             let attempt = match attempt {
@@ -300,30 +220,12 @@ async fn protocol_fallback_reconnects_once_with_a_fresh_challenge() {
 
 #[tokio::test]
 async fn protocol_fallback_accepts_released_v3_mismatch_response() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
         for (nonce, fallback) in [("nonce-v4", false), ("nonce-v3", true)] {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut socket = accept_async(tcp).await.unwrap();
-            send_json(
-                &mut socket,
-                json!({
-                    "type":"event", "event":"connect.challenge",
-                    "payload":{"nonce":nonce,"ts":1_700_000_000_123_u64}
-                }),
-            )
-            .await;
-            let connect = receive_json(&mut socket).await;
+            let (mut socket, connect) = receive_connect(&listener, nonce).await;
             if fallback {
-                send_json(
-                    &mut socket,
-                    json!({
-                        "type":"res", "id":connect["id"], "ok":true,
-                        "payload":{"type":"hello-ok","protocol":3}
-                    }),
-                )
-                .await;
+                send_hello(&mut socket, &connect, 3).await;
             } else {
                 send_json(
                     &mut socket,
@@ -342,7 +244,7 @@ async fn protocol_fallback_accepts_released_v3_mismatch_response() {
     });
 
     let session = GatewayClient::connect_with_protocol_fallback(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
+        client_config(address),
         3,
         |challenge, attempt| async move {
             Ok::<_, io::Error>(json!({
@@ -371,20 +273,9 @@ async fn protocol_fallback_does_not_retry_unstructured_or_unrelated_errors() {
         ),
         ("unrelated rejection", json!({"expectedProtocol":3})),
     ] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let (listener, address) = loopback_listener().await;
         let server = tokio::spawn(async move {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut socket = accept_async(tcp).await.unwrap();
-            send_json(
-                &mut socket,
-                json!({
-                    "type":"event", "event":"connect.challenge",
-                    "payload":{"nonce":"nonce-no-retry","ts":1_700_000_000_123_u64}
-                }),
-            )
-            .await;
-            let connect = receive_json(&mut socket).await;
+            let (mut socket, connect) = receive_connect(&listener, "nonce-no-retry").await;
             send_json(
                 &mut socket,
                 json!({
@@ -402,7 +293,7 @@ async fn protocol_fallback_does_not_retry_unstructured_or_unrelated_errors() {
         });
 
         let result = GatewayClient::connect_with_protocol_fallback(
-            GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
+            client_config(address),
             3,
             |_, _| async { Ok::<_, io::Error>(json!({})) },
         )
@@ -414,24 +305,11 @@ async fn protocol_fallback_does_not_retry_unstructured_or_unrelated_errors() {
 
 #[tokio::test]
 async fn protocol_mismatch_after_fallback_is_terminal() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
         for (attempt, expected_protocol) in [(1, 3), (2, 4)] {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut socket = accept_async(tcp).await.unwrap();
-            send_json(
-                &mut socket,
-                json!({
-                    "type":"event", "event":"connect.challenge",
-                    "payload":{
-                        "nonce":format!("nonce-{attempt}"),
-                        "ts":1_700_000_000_123_u64
-                    }
-                }),
-            )
-            .await;
-            let connect = receive_json(&mut socket).await;
+            let (mut socket, connect) =
+                receive_connect(&listener, &format!("nonce-{attempt}")).await;
             send_json(
                 &mut socket,
                 json!({
@@ -456,12 +334,11 @@ async fn protocol_mismatch_after_fallback_is_terminal() {
         );
     });
 
-    let result = GatewayClient::connect_with_protocol_fallback(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        3,
-        |_, _| async { Ok::<_, io::Error>(json!({})) },
-    )
-    .await;
+    let result =
+        GatewayClient::connect_with_protocol_fallback(client_config(address), 3, |_, _| async {
+            Ok::<_, io::Error>(json!({}))
+        })
+        .await;
     assert!(matches!(
         result,
         Err(ClientError::Gateway {
@@ -474,27 +351,9 @@ async fn protocol_mismatch_after_fallback_is_terminal() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn request_deadline_includes_session_queue_wait() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-queue","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-queue").await;
 
         let first = receive_json(&mut socket).await;
         assert_eq!(first["method"], "node.blocking-guard");
@@ -518,15 +377,10 @@ async fn request_deadline_includes_session_queue_wait() {
         .await;
     });
 
-    let config = GatewayClientConfig::new(format!("ws://{address}"))
-        .unwrap()
+    let config = client_config(address)
         .request_timeout(Duration::from_secs(1))
         .max_in_flight(3);
-    let session = GatewayClient::connect(config, |_| async {
-        Ok::<_, io::Error>(json!({"role":"node"}))
-    })
-    .await
-    .unwrap();
+    let session = GatewayClient::connect(config, node_params).await.unwrap();
 
     let (guard_started_tx, guard_started_rx) = std::sync::mpsc::channel();
     let (guard_release_tx, guard_release_rx) = std::sync::mpsc::channel();
@@ -575,36 +429,15 @@ async fn request_deadline_includes_session_queue_wait() {
 
 #[tokio::test]
 async fn idle_disconnect_unblocks_the_retained_event_receiver() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-close","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-close").await;
         socket.close(None).await.unwrap();
     });
 
-    let session = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        |_| async { Ok::<_, io::Error>(json!({"role":"node"})) },
-    )
-    .await
-    .unwrap();
+    let session = GatewayClient::connect(client_config(address), node_params)
+        .await
+        .unwrap();
     let result = tokio::time::timeout(Duration::from_secs(1), session.next_event())
         .await
         .expect("idle disconnect must unblock next_event");
@@ -614,36 +447,15 @@ async fn idle_disconnect_unblocks_the_retained_event_receiver() {
 
 #[tokio::test]
 async fn raw_event_subscription_closes_with_the_session() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-subscribe","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-subscribe").await;
         socket.close(None).await.unwrap();
     });
 
-    let session = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        |_| async { Ok::<_, io::Error>(json!({"role":"node"})) },
-    )
-    .await
-    .unwrap();
+    let session = GatewayClient::connect(client_config(address), node_params)
+        .await
+        .unwrap();
     let mut events = session.subscribe();
     assert!(matches!(
         session.wait_closed().await,
@@ -660,28 +472,10 @@ async fn raw_event_subscription_closes_with_the_session() {
 
 #[tokio::test]
 async fn default_buffer_retains_256_small_events() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let (assertions_done_tx, assertions_done_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-buffer","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-buffer").await;
         for seq in 0..256 {
             send_json(
                 &mut socket,
@@ -693,12 +487,9 @@ async fn default_buffer_retains_256_small_events() {
         let _ = assertions_done_rx.await;
     });
 
-    let session = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        |_| async { Ok::<_, io::Error>(json!({"role":"node"})) },
-    )
-    .await
-    .unwrap();
+    let session = GatewayClient::connect(client_config(address), node_params)
+        .await
+        .unwrap();
     session.request("test.buffered", Value::Null).await.unwrap();
     for seq in 0..256 {
         let event = session.next_event().await.unwrap();
@@ -711,28 +502,10 @@ async fn default_buffer_retains_256_small_events() {
 
 #[tokio::test]
 async fn oversized_retained_event_lags_without_closing_the_session() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let (assertions_done_tx, assertions_done_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-large-event","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-large-event").await;
         send_json(
             &mut socket,
             json!({
@@ -750,15 +523,10 @@ async fn oversized_retained_event_lags_without_closing_the_session() {
         let _ = assertions_done_rx.await;
     });
 
-    let config = GatewayClientConfig::new(format!("ws://{address}"))
-        .unwrap()
+    let config = client_config(address)
         .event_capacity(2)
         .max_event_buffer_bytes(1024);
-    let session = GatewayClient::connect(config, |_| async {
-        Ok::<_, io::Error>(json!({"role":"node"}))
-    })
-    .await
-    .unwrap();
+    let session = GatewayClient::connect(config, node_params).await.unwrap();
     session.request("test.buffered", Value::Null).await.unwrap();
     assert!(matches!(
         session.next_event().await,
@@ -776,28 +544,10 @@ async fn oversized_retained_event_lags_without_closing_the_session() {
 #[tokio::test]
 async fn abandoned_request_releases_its_in_flight_permit() {
     for caller_owned in [false, true] {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let (listener, address) = loopback_listener().await;
         let (first_seen_tx, first_seen_rx) = tokio::sync::oneshot::channel();
         let server = tokio::spawn(async move {
-            let (tcp, _) = listener.accept().await.unwrap();
-            let mut socket = accept_async(tcp).await.unwrap();
-            send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-abandon","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-            let connect = receive_json(&mut socket).await;
-            send_json(
-                &mut socket,
-                json!({
-                    "type":"res", "id":connect["id"], "ok":true,
-                    "payload":{"type":"hello-ok","protocol":4}
-                }),
-            )
-            .await;
+            let mut socket = accept_v4_session(&listener, "nonce-abandon").await;
             let first = receive_json(&mut socket).await;
             assert_eq!(first["method"], "node.first");
             first_seen_tx.send(()).unwrap();
@@ -813,15 +563,10 @@ async fn abandoned_request_releases_its_in_flight_permit() {
             .await;
         });
 
-        let config = GatewayClientConfig::new(format!("ws://{address}"))
-            .unwrap()
+        let config = client_config(address)
             .request_timeout(Duration::from_millis(250))
             .max_in_flight(1);
-        let session = GatewayClient::connect(config, |_| async {
-            Ok::<_, io::Error>(json!({"role":"node"}))
-        })
-        .await
-        .unwrap();
+        let session = GatewayClient::connect(config, node_params).await.unwrap();
         let first_session = session.clone();
         let mut first = tokio::spawn(async move {
             if caller_owned {
@@ -858,27 +603,9 @@ async fn abandoned_request_releases_its_in_flight_permit() {
 
 #[tokio::test]
 async fn drains_a_queued_event_before_reporting_disconnect() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-final","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-final").await;
         send_json(
             &mut socket,
             json!({
@@ -889,12 +616,9 @@ async fn drains_a_queued_event_before_reporting_disconnect() {
         socket.close(None).await.unwrap();
     });
 
-    let session = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        |_| async { Ok::<_, io::Error>(json!({"role":"node"})) },
-    )
-    .await
-    .unwrap();
+    let session = GatewayClient::connect(client_config(address), node_params)
+        .await
+        .unwrap();
     assert!(matches!(
         session.wait_closed().await,
         Err(ClientError::Closed(_))
@@ -916,28 +640,10 @@ async fn drains_a_queued_event_before_reporting_disconnect() {
 
 #[tokio::test]
 async fn surfaces_websocket_ping_as_transport_activity() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let (subscribed_tx, subscribed_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-ping","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-ping").await;
         subscribed_rx.await.unwrap();
         socket
             .send(Message::Ping(vec![1, 2, 3].into()))
@@ -947,12 +653,9 @@ async fn surfaces_websocket_ping_as_transport_activity() {
         assert!(matches!(pong, Message::Pong(_)));
     });
 
-    let session = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        |_| async { Ok::<_, io::Error>(json!({"role":"node"})) },
-    )
-    .await
-    .unwrap();
+    let session = GatewayClient::connect(client_config(address), node_params)
+        .await
+        .unwrap();
     let mut activity = session.subscribe_transport_activity();
     subscribed_tx.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(1), activity.changed())
@@ -964,29 +667,10 @@ async fn surfaces_websocket_ping_as_transport_activity() {
 
 #[tokio::test]
 async fn websocket_ping_remains_available_when_rpc_capacity_is_full() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let (request_seen_tx, request_seen_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge",
-                "payload":{"nonce":"nonce-saturated-ping","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-saturated-ping").await;
 
         let request = receive_json(&mut socket).await;
         assert_eq!(request["method"], "node.blocked");
@@ -1007,11 +691,10 @@ async fn websocket_ping_remains_available_when_rpc_capacity_is_full() {
     });
 
     let session = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}"))
-            .unwrap()
+        client_config(address)
             .request_timeout(Duration::from_secs(1))
             .max_in_flight(1),
-        |_| async { Ok::<_, io::Error>(json!({"role":"node"})) },
+        node_params,
     )
     .await
     .unwrap();
@@ -1030,29 +713,10 @@ async fn websocket_ping_remains_available_when_rpc_capacity_is_full() {
 
 #[tokio::test]
 async fn malformed_idle_text_is_activity_and_does_not_close_the_session() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let (subscribed_tx, subscribed_rx) = tokio::sync::oneshot::channel();
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge",
-                "payload":{"nonce":"nonce-malformed-idle","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-malformed-idle").await;
         subscribed_rx.await.unwrap();
         socket
             .send(Message::Text("not gateway json".into()))
@@ -1069,12 +733,9 @@ async fn malformed_idle_text_is_activity_and_does_not_close_the_session() {
         .await;
     });
 
-    let session = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        |_| async { Ok::<_, io::Error>(json!({"role":"node"})) },
-    )
-    .await
-    .unwrap();
+    let session = GatewayClient::connect(client_config(address), node_params)
+        .await
+        .unwrap();
     let mut activity = session.subscribe_transport_activity();
     subscribed_tx.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(1), activity.changed())
@@ -1093,28 +754,9 @@ async fn malformed_idle_text_is_activity_and_does_not_close_the_session() {
 
 #[tokio::test]
 async fn malformed_response_does_not_close_a_session_with_a_pending_request() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge",
-                "payload":{"nonce":"nonce-malformed-pending","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        let mut socket = accept_v4_session(&listener, "nonce-malformed-pending").await;
         let request = receive_json(&mut socket).await;
         socket
             .send(Message::Text(
@@ -1132,12 +774,9 @@ async fn malformed_response_does_not_close_a_session_with_a_pending_request() {
         .await;
     });
 
-    let session = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        |_| async { Ok::<_, io::Error>(json!({"role":"node"})) },
-    )
-    .await
-    .unwrap();
+    let session = GatewayClient::connect(client_config(address), node_params)
+        .await
+        .unwrap();
     assert_eq!(
         session
             .request("node.with-malformed", json!({}))
@@ -1150,78 +789,42 @@ async fn malformed_response_does_not_close_a_session_with_a_pending_request() {
 
 #[tokio::test]
 async fn connect_response_uses_the_request_timeout() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-slow","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
+        let (mut socket, connect) = receive_connect(&listener, "nonce-slow").await;
         tokio::time::sleep(Duration::from_millis(30)).await;
-        send_json(
-            &mut socket,
-            json!({
-                "type":"res", "id":connect["id"], "ok":true,
-                "payload":{"type":"hello-ok","protocol":4}
-            }),
-        )
-        .await;
+        send_hello(&mut socket, &connect, 4).await;
     });
 
-    let config = GatewayClientConfig::new(format!("ws://{address}"))
-        .unwrap()
+    let config = client_config(address)
         .challenge_timeout(Duration::from_millis(10))
         .request_timeout(Duration::from_millis(100));
-    let session = GatewayClient::connect(config, |_| async {
-        Ok::<_, io::Error>(json!({"role":"node"}))
-    })
-    .await
-    .expect("connect response may outlive the challenge timeout");
+    let session = GatewayClient::connect(config, node_params)
+        .await
+        .expect("connect response may outlive the challenge timeout");
     assert_eq!(session.hello()["protocol"], 4);
     server.await.unwrap();
 }
 
 #[tokio::test]
 async fn websocket_establishment_uses_the_connect_timeout() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
         let (_tcp, _) = listener.accept().await.unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
     });
 
-    let config = GatewayClientConfig::new(format!("ws://{address}"))
-        .unwrap()
-        .connect_timeout(Duration::from_millis(25));
-    let result = GatewayClient::connect(config, |_| async {
-        Ok::<_, io::Error>(json!({"role":"node"}))
-    })
-    .await;
+    let config = client_config(address).connect_timeout(Duration::from_millis(25));
+    let result = GatewayClient::connect(config, node_params).await;
     assert!(matches!(result, Err(ClientError::ConnectTimeout)));
     server.abort();
 }
 
 #[tokio::test]
 async fn connect_rejection_preserves_recovery_details() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let (listener, address) = loopback_listener().await;
     let server = tokio::spawn(async move {
-        let (tcp, _) = listener.accept().await.unwrap();
-        let mut socket = accept_async(tcp).await.unwrap();
-        send_json(
-            &mut socket,
-            json!({
-                "type":"event", "event":"connect.challenge", "payload":{"nonce":"nonce-2","ts":1_700_000_000_123_u64}
-            }),
-        )
-        .await;
-        let connect = receive_json(&mut socket).await;
+        let (mut socket, connect) = receive_connect(&listener, "nonce-2").await;
         send_json(&mut socket, json!({
             "type":"res", "id":connect["id"], "ok":false,
             "error":{"code":"NOT_PAIRED","message":"pairing required",
@@ -1230,10 +833,9 @@ async fn connect_rejection_preserves_recovery_details() {
         })).await;
     });
 
-    let result = GatewayClient::connect(
-        GatewayClientConfig::new(format!("ws://{address}")).unwrap(),
-        |_| async { Ok::<_, io::Error>(json!({})) },
-    )
+    let result = GatewayClient::connect(client_config(address), |_| async {
+        Ok::<_, io::Error>(json!({}))
+    })
     .await;
     let Err(ClientError::Gateway {
         details,
@@ -1286,10 +888,55 @@ async fn pinned_trust_rejects_plaintext_before_connecting() {
     assert!(matches!(result, Err(ClientError::Tls(_))));
 }
 
-async fn acknowledge_buffered_events<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>)
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
+type TestSocket = WebSocketStream<TcpStream>;
+
+async fn loopback_listener() -> (TcpListener, SocketAddr) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    (listener, address)
+}
+
+fn client_config(address: SocketAddr) -> GatewayClientConfig {
+    GatewayClientConfig::new(format!("ws://{address}")).unwrap()
+}
+
+async fn node_params(_: ConnectChallenge) -> io::Result<Value> {
+    Ok(json!({"role":"node"}))
+}
+
+async fn receive_connect(listener: &TcpListener, nonce: &str) -> (TestSocket, Value) {
+    let (tcp, _) = listener.accept().await.unwrap();
+    let mut socket = accept_async(tcp).await.unwrap();
+    send_json(
+        &mut socket,
+        json!({
+            "type":"event", "event":"connect.challenge",
+            "payload":{"nonce":nonce,"ts":1_700_000_000_123_u64}
+        }),
+    )
+    .await;
+    let connect = receive_json(&mut socket).await;
+    (socket, connect)
+}
+
+async fn send_hello(socket: &mut TestSocket, connect: &Value, protocol: u32) {
+    send_json(
+        socket,
+        json!({
+            "type":"res", "id":connect["id"], "ok":true,
+            "payload":{"type":"hello-ok","protocol":protocol}
+        }),
+    )
+    .await;
+}
+
+async fn accept_v4_session(listener: &TcpListener, nonce: &str) -> TestSocket {
+    let (mut socket, connect) = receive_connect(listener, nonce).await;
+    send_hello(&mut socket, &connect, 4).await;
+    socket
+}
+
+async fn acknowledge_buffered_events(socket: &mut TestSocket) {
     // The response follows every event on the same socket, so the client must
     // process those events before completing the request and starting to drain.
     let barrier = receive_json(socket).await;
@@ -1301,20 +948,14 @@ where
     .await;
 }
 
-async fn send_json<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>, value: Value)
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
+async fn send_json(socket: &mut TestSocket, value: Value) {
     socket
         .send(Message::Text(value.to_string().into()))
         .await
         .unwrap();
 }
 
-async fn receive_json<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>) -> Value
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
+async fn receive_json(socket: &mut TestSocket) -> Value {
     let message = socket.next().await.unwrap().unwrap();
     serde_json::from_str(message.into_text().unwrap().as_str()).unwrap()
 }

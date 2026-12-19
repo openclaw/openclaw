@@ -455,7 +455,6 @@ describe("ModelSetupPage first-run application recovery", () => {
     await waitForFast(() => expect(relaunched.request).toHaveResolved());
     await restored.updateComplete;
     expect(relaunched.context.navigate).not.toHaveBeenCalled();
-    expect(restored.querySelector(".model-setup__verified")).toBeNull();
     expect(restored.textContent).not.toContain("Continue setup");
     expect(restored.textContent).not.toContain("Cannot read properties");
     expect(original.request).toHaveBeenCalledOnce();

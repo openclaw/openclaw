@@ -282,10 +282,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-activity-summaries.plugin-lifetime.test.ts",
   "src/gateway/session-activity-summaries.retry.test.ts",
   "src/gateway/session-activity-summaries.test.ts",
-  "src/gateway/session-companion-ask.persistence.test.ts",
-  "src/gateway/session-companion-context.test.ts",
   "src/gateway/session-companion-rpc.test.ts",
-  "src/gateway/session-companion-runtime.test.ts",
   "src/gateway/session-companion.test.ts",
   "src/gateway/session-control-preflights.incognito.test.ts",
   "src/gateway/session-control.incognito.test.ts",
@@ -321,6 +318,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/session-project-move.test.ts",
   "src/gateway/session-repository-materialization.test.ts",
   "src/gateway/session-repository-publication-handoff.test.ts",
+  "src/gateway/session-restart-resume-bounded-admission.test.ts",
   "src/gateway/session-restart-resume-custody.refusal.test.ts",
   "src/gateway/session-restart-resume-custody.test.ts",
   "src/gateway/session-restart-resume.admission.test.ts",
@@ -435,6 +433,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/live-events.test.ts",
   "src/gateway/worker-environments/local-workspace-conversion.test.ts",
   "src/gateway/worker-environments/local-workspace-diagnostics.test.ts",
+  "src/gateway/worker-environments/local-workspace-projection.conflict.test.ts",
   "src/gateway/worker-environments/local-workspace-projection.test.ts",
   "src/gateway/worker-environments/local-workspace-store.test.ts",
   "src/gateway/worker-environments/local-workspace-template.test.ts",
@@ -657,7 +656,7 @@ export const gatewayServerSerialTestFiles = [
   "src/gateway/server.plugin-reload-send-revocation.product.test.ts",
 ];
 
-export const gatewayServerBackedHttpTestFiles = [
+const gatewayServerBackedHttpTestFiles = [
   "src/gateway/embeddings-http.test.ts",
   "src/gateway/models-http.test.ts",
   "src/gateway/openai-http.test.ts",
@@ -768,6 +767,19 @@ export const gatewayCoreTestExclude = [
 export const gatewayServerExcludedTestFiles = [
   "src/gateway/gateway.test.ts",
   ...cliProcessTestFiles.filter((file) => file.startsWith("src/gateway/")),
+];
+
+export const gatewayServerTestInclude = [
+  "src/gateway/**/*server*.test.ts",
+  ...gatewayServerBackedHttpTestFiles,
+];
+
+export const gatewayServerTestExclude = [
+  ...databaseWorkerCoreTestFiles,
+  ...gatewayDatabaseWorkerTestFiles,
+  "src/gateway/server-methods/**/*.test.ts",
+  ...gatewayServerExcludedTestFiles,
+  ...gatewayServerIsolatedTestFiles,
 ];
 
 const gatewayServerBackedHttpTestFileSet = new Set(gatewayServerBackedHttpTestFiles);

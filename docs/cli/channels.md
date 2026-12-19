@@ -41,6 +41,8 @@ embedded tabs and line breaks as visible escapes. JSON preserves the original la
 
 Disabling a plugin does not uninstall it. Its channels remain `installed: true` in the inventory; with `--all`, an installed channel without configured accounts has `origin: "available"` even when its plugin is disabled.
 
+When you set `channels.<id>.enabled` to `false`, the channel stays in the inventory. Its saved settings no longer trigger automatic plugin activation, even if the plugin and channel have different IDs. The agent skips its tools, actions and prompt hints. WebChat still offers the standard reply action.
+
 In an explicit multi-agent setup, workspace-scoped channel plugins come from
 `agents.defaults.systemAgent.agentId`. Without that owner, `channels list`
 returns the shared bundled, managed, and global inventory with a diagnostic;
@@ -94,8 +96,8 @@ state plus successful or failed account checks and audits. Channels are checked
 concurrently with a bounded deadline per channel, including account resolution and
 status hooks. A timed-out channel returns its recorded state with a warning instead
 of preventing healthy channels from returning their results.
-If the gateway is unreachable, `channels status` falls back to config-only summaries
-instead of live check output.
+If the gateway is unreachable, `channels status` shows config-only summaries
+and reads local plugin metadata in place without copying the database.
 
 If the Gateway answers with an error, such as an unknown `--channel`, the command
 reports that error and exits nonzero instead of showing an unreachable fallback.
@@ -299,7 +301,9 @@ If a manual stop times out because an account task ignores cancellation,
 Automatic restarts remain suppressed until the manual start; failed cleanup
 still reports an error.
 
-Accounts explicitly disabled in channel or account configuration are skipped without resolving inactive credentials. An unavailable configured secret on an enabled account still returns an RPC error instead of starting with another credential.
+`channels.start` skips an explicitly disabled channel or account. For listed accounts, it skips credential resolution. For unlisted accounts, the adapter can still report an unknown account. Even if the adapter recognizes the account, it stays disabled.
+
+An unavailable configured secret on an enabled account still returns an RPC error instead of starting with another credential.
 
 Unlike this recovery path, `openclaw channels logout` clears the account's credentials and requires login again; `openclaw gateway restart` restarts the whole Gateway. See [Restart recovery](/gateway/restart-recovery) for the crash-loop breaker and its manual `channels.start` override.
 

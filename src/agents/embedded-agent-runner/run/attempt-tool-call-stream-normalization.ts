@@ -10,7 +10,6 @@ import {
 } from "./attempt-tool-call-name-resolution.js";
 import { wrapStreamObjectEvents } from "./stream-wrapper.js";
 
-const BLANK_TOOL_CALL_NAME_DESCRIPTION = "blank tool name";
 type UnknownToolLoopGuardState = {
   lastUnknownToolName?: string;
   count: number;
@@ -20,17 +19,20 @@ type ToolCallMessageState =
   | undefined
   | { kind: "allowed" }
   | { kind: "incomplete" }
-  | { kind: "malformed"; toolName: string }
+  | { kind: "malformed" }
   | { kind: "unknown"; toolName: string };
 
-function rewriteUnknownToolLoopMessage(message: unknown, toolName: string): void {
+function rewriteUnknownToolLoopMessage(message: unknown, toolName?: string): void {
   if (!message || typeof message !== "object") {
     return;
   }
   (message as { content?: unknown }).content = [
     {
       type: "text",
-      text: `I can't use the tool "${toolName}" here because it isn't available. I need to stop retrying it and answer without that tool.`,
+      text:
+        toolName === undefined
+          ? "The model didn’t name a tool, so the tool call couldn’t run."
+          : `The tool “${toolName}” isn’t available in this session.`,
     },
   ];
 }
@@ -163,15 +165,13 @@ export function wrapStreamFnTrimToolCallNames(
         }
 
         if (!hasAllowedToolNames) {
-          return sawBlankStringToolCall
-            ? { kind: "malformed", toolName: BLANK_TOOL_CALL_NAME_DESCRIPTION }
-            : undefined;
+          return sawBlankStringToolCall ? { kind: "malformed" } : undefined;
         }
         if (sawAllowedToolCall) {
           return { kind: "allowed" };
         }
         if (sawBlankStringToolCall && !sawIncompleteToolCall && unknownToolName === undefined) {
-          return { kind: "malformed", toolName: BLANK_TOOL_CALL_NAME_DESCRIPTION };
+          return { kind: "malformed" };
         }
         if (sawIncompleteToolCall) {
           return { kind: "incomplete" };
@@ -195,7 +195,7 @@ export function wrapStreamFnTrimToolCallNames(
         }
         if (toolCallState?.kind === "malformed") {
           if (projection === "result") {
-            rewriteUnknownToolLoopMessage(message, toolCallState.toolName);
+            rewriteUnknownToolLoopMessage(message);
             return true;
           }
           return false;

@@ -250,6 +250,7 @@ function assembleWorkspaceSkillCommandSpecs(
       description,
       modelVisible: isSkillPromptVisible(entry),
       skillSource: resolveSkillTelemetrySource(entry.skill),
+      ...(entry.librarySlug ? { librarySlug: entry.librarySlug } : {}),
       ...(dispatch ? { dispatch } : {}),
     };
     const fileHost = resolveSkillFileHost(entry.skill);

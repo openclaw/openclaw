@@ -20,7 +20,7 @@ import workerThreads, { MessagePort } from "node:worker_threads";
 import { transformSync } from "esbuild";
 import type { SqliteWorkerOperationAdmission } from "../../src/infra/sqlite-worker-operation-admission.js";
 import type { DomainScope } from "../../src/state/openclaw-state-worker-store.types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -739,13 +739,7 @@ try {
       let sampledBytes: number | undefined;
       if (values.allocation) {
         const { profile } = await inspector.post("HeapProfiler.stopSampling");
-        sampledBytes = 0;
-        const pending = [profile.head];
-        while (pending.length) {
-          const node = pending.pop()!;
-          sampledBytes += node.selfSize;
-          pending.push(...node.children);
-        }
+        sampledBytes = sumSampledHeapBytes(profile.head);
         inspector.disconnect();
       }
       const settled = await sample(iterations, "settled");
