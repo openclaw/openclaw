@@ -1172,7 +1172,7 @@ export function selectSwitchView(params: {
     ...messages.slice(historyEnd, pendingStart).map(withoutContextUsage),
   ];
   let handoffStubs: ReadonlyMap<AgentMessage, AgentMessage> | undefined;
-  if (selection.fullResults.size) {
+  if (selection.fullResults.size && !params.messageBytes) {
     const { elided, stubs } = restoreHandoffResults({
       history,
       fullResults: selection.fullResults,
