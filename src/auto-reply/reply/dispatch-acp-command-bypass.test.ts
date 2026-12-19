@@ -63,4 +63,13 @@ describe("shouldBypassAcpDispatchForCommand", () => {
     const ctx = commandContext("!poll", { CommandAuthorized: true, CommandSource: "text" });
     expect(shouldBypassAcpDispatchForCommand(ctx, { commands: { bash: true } })).toBe(true);
   });
+
+  it("returns false for punctuation-only bangs so they reach the ACP runtime as chat", () => {
+    for (const command of ["!?", "!!!", "!?? Really?"]) {
+      const ctx = commandContext(command, { CommandAuthorized: true, CommandSource: "text" });
+      expect(shouldBypassAcpDispatchForCommand(ctx, { commands: { bash: true } }), command).toBe(
+        false,
+      );
+    }
+  });
 });

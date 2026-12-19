@@ -981,6 +981,21 @@ it.each([
   });
 });
 
+it("resolves every normalization-core source subpath before the package root", () => {
+  const aliases = resolveSourcePackageAliasesForVite();
+  const findIndex = (subpath: string) => aliases.findIndex((alias) => alias.find === subpath);
+  const rootIndex = findIndex("@openclaw/normalization-core");
+  expect(rootIndex).toBeGreaterThan(0);
+  expect(findIndex("@openclaw/normalization-core/bang-command-input")).toBeGreaterThan(-1);
+  expect(findIndex("@openclaw/normalization-core/bang-command-input")).toBeLessThan(rootIndex);
+  expect(aliases[findIndex("@openclaw/normalization-core/bang-command-input")]?.replacement).toBe(
+    path.join(
+      path.dirname(fileURLToPath(import.meta.url)),
+      "../../../packages/normalization-core/src/bang-command-input.ts",
+    ),
+  );
+});
+
 it("reloads configured source aliases instead of installed package outputs", async () => {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "control-ui-locale-")));
   const entry = path.join(root, "catalog.ts");

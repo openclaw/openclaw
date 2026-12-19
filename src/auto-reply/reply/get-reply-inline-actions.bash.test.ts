@@ -74,6 +74,7 @@ function bashInput(
 it.each([
   ["! printf fixture", "printf fixture"],
   ["!(printf fixture)", "(printf fixture)"],
+  ["! ?!? printf fixture", "?!? printf fixture"],
   ["/bash printf fixture", "printf fixture"],
   ["@bot ! printf fixture", "printf fixture"],
   ["![ -f fixture ]", "[ -f fixture ]"],
@@ -126,6 +127,14 @@ it.each([
   { body: "explain !poll" },
   { body: "! printf fixture", authorized: false },
   { body: "! printf fixture", literal: true },
+  { body: "!?? Really?", enabled: false },
+  { body: "!!!", enabled: false },
+  { body: "!!!", enabled: true },
+  { body: "!?", enabled: true },
+  { body: "!?!", enabled: true },
+  { body: "!?!? printf fixture", enabled: true },
+  { body: "@bot !?", group: true },
+  { body: "@bot !!!", group: true },
 ])("keeps non-command or gated input out of the shell: $body", async ({ body, ...options }) => {
   const params = bashInput(body, options);
   const thinkingCatalog = vi.fn(() => []);
@@ -145,6 +154,8 @@ it.each(["\\bSean\\b", "\\bSean\\b\\s*"])(
     expect(await handleInlineActions(input("Sean! What happened?"))).toMatchObject({
       kind: "continue",
     });
+    expect(await handleInlineActions(input("Sean!? Really?"))).toMatchObject({ kind: "continue" });
+    expect(await handleInlineActions(input("Sean!?!"))).toMatchObject({ kind: "continue" });
     expect(await handleInlineActions(input("Sean ! echo hello"))).toMatchObject({
       kind: "reply",
       reply: { text: expect.stringContaining("bash is disabled") },
