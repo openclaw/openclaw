@@ -289,6 +289,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     }
     this.indexIdentityState = this.resolveCurrentIndexIdentityState({
       meta,
+      ...(this.isOptionalKeywordOnlyIndex() ? { provider: null, vectorReady: false } : {}),
       providerKeyKnown: false,
     });
     this.indexIdentityDirty =
@@ -421,9 +422,18 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       let outcome: MemorySyncOutcome;
       await this.publishedDatabase.withPublicationGeneration(async () => {
         const hadBootstrapFailure = this.embeddingBootstrapFailure !== undefined;
+        const preserveOptionalKeywordIndex =
+          params?.reason !== "cli" &&
+          params?.reason !== "embedding-bootstrap-recovery" &&
+          params?.reason !== "search-bootstrap" &&
+          (!params?.force || options?.background === true);
+        if (preserveOptionalKeywordIndex && this.isOptionalKeywordOnlyIndex()) {
+          await this.publishedDatabase.refreshFacts().catch(() => undefined);
+        }
         let forceFtsOnly =
-          this.embeddingBootstrapFailure !== undefined &&
-          this.getCachedEmbeddingAvailability()?.ok === false;
+          (this.embeddingBootstrapFailure !== undefined &&
+            this.getCachedEmbeddingAvailability()?.ok === false) ||
+          (preserveOptionalKeywordIndex && this.isOptionalKeywordOnlyIndex());
         if (!forceFtsOnly) {
           try {
             await this.ensureProviderInitialized();
@@ -460,7 +470,12 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
               throw error;
             }
             await this.publishedDatabase.closePublicationWorker();
-            this.beginSyncProviderGeneration({ forceFtsOnly: keywordOnly });
+            const effectiveKeywordOnly =
+              keywordOnly || (preserveOptionalKeywordIndex && this.isOptionalKeywordOnlyIndex());
+            if (effectiveKeywordOnly) {
+              forceFtsOnly = true;
+            }
+            this.beginSyncProviderGeneration({ forceFtsOnly: effectiveKeywordOnly });
             try {
               return await this.runSync(params).then(
                 async (syncOutcome) => {
@@ -579,7 +594,10 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   ): MemoryProviderStatus {
     const aggregateState = snapshot?.aggregate;
     const refusal = this.projectStatusEmbeddingRefusal(snapshot?.embeddingRefusal);
-    const keywordOnly = Boolean(this.embeddingBootstrapFailure || (refusal && !this.provider));
+    const optionalKeywordOnly = this.isOptionalKeywordOnlyIndex();
+    const keywordOnly = Boolean(
+      this.embeddingBootstrapFailure || (refusal && !this.provider) || optionalKeywordOnly,
+    );
     if (keywordOnly) {
       this.refreshKeywordFallbackIndexIdentity();
     } else {
@@ -594,6 +612,17 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       resolveConfiguredModel: () =>
         this.resolveConfiguredIndexIdentity()?.provider.model || this.settings.model,
     });
+    const providerState =
+      optionalKeywordOnly &&
+      this.providerLifecycle.mode !== "degraded" &&
+      this.providerLifecycle.mode !== "fts-only"
+        ? {
+            mode: "fts-only" as const,
+            reason:
+              this.providerUnavailableReason ?? "Memory index is keyword-only (FTS-only mode)",
+            attemptedProviderId: this.settings.provider,
+          }
+        : this.providerLifecycle;
     const activeSemanticProbe = this.provider ? this.vector.semanticAvailable : undefined;
     const semanticAvailable = providerInfo.searchMode === "fts-only" ? false : activeSemanticProbe;
     return {
@@ -631,9 +660,10 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         available: this.fts.available,
         error: this.fts.loadError,
       },
-      fallback: this.fallbackReason
-        ? { from: this.fallbackFrom ?? "local", reason: this.fallbackReason }
-        : undefined,
+      fallback:
+        !keywordOnly && this.fallbackReason
+          ? { from: this.fallbackFrom ?? "local", reason: this.fallbackReason }
+          : undefined,
       vector: {
         enabled: this.vector.enabled,
         index: this.database.facts.vectorState,
@@ -655,7 +685,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         watcher: this.memoryWatcherHealth,
         llamaCppRuntime: getLocalEmbeddingRuntimeFacts(this.provider),
         searchMode: providerInfo.searchMode,
-        providerState: this.providerLifecycle,
+        providerState,
         providerUnavailableReason: this.providerUnavailableReason,
         indexIdentity: this.indexIdentityState,
         automaticRebuildNotice: this.automaticRebuildNotice,
