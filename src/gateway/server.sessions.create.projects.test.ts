@@ -18,6 +18,7 @@ import { ManagedWorktreeService, managedWorktrees } from "../agents/worktrees/se
 import { materializeManagedWorktreeFixtures } from "../agents/worktrees/service.test-support.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   listSessionPendingInputs,
   loadTranscriptEventsSync,
@@ -187,10 +188,8 @@ test.for([
   "remote project $mode (worktree=$worktree, sandboxed=$sandboxed)",
   async ({ mode, worktree, sandboxed, image, baseRef }, { signal: testSignal }) => {
     const ready = mode === "ready";
-    if (ready) {
-      vi.stubEnv("GH_TOKEN", "");
-      vi.stubEnv("GITHUB_TOKEN", "");
-    }
+    vi.stubEnv("GH_TOKEN", "");
+    vi.stubEnv("GITHUB_TOKEN", "");
     const { storePath, projectRoot, project, materialization, materializationStarted } =
       await remoteProjectFixture(`openclaw-remote-${mode}-`, {
         sandboxed,
@@ -429,7 +428,7 @@ test.for([
               status: "failed",
               hasActiveRun: false,
               lastRunId: "remote-project-failed-retry",
-              lastRunError: expect.stringContaining("GitHub denied access"),
+              lastRunError: expect.stringContaining("gateway.projects.nativeGitHubSearch"),
             },
           });
           expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
@@ -486,6 +485,48 @@ test.for([
       materialization.resolve(project);
       await settleWorkspaceRuns(context, storePath, key, true);
       unsubscribe();
+    }
+  },
+);
+
+test.for([
+  { nativeGitHubSearch: false, notice: "enable gateway.projects.nativeGitHubSearch" },
+  { nativeGitHubSearch: true, notice: "GitHub authentication is required." },
+])(
+  "credentialless checkout failure names the shared-identity opt-in only while it is off (nativeGitHubSearch=$nativeGitHubSearch)",
+  async ({ nativeGitHubSearch, notice }, { signal: testSignal }) => {
+    vi.stubEnv("GH_TOKEN", "");
+    vi.stubEnv("GITHUB_TOKEN", "");
+    const { storePath, project, materialization, materializationStarted } =
+      await remoteProjectFixture("openclaw-remote-no-credential-", {});
+    if (nativeGitHubSearch) {
+      setRuntimeConfigSnapshot({
+        ...getRuntimeConfig(),
+        gateway: { ...getRuntimeConfig().gateway, projects: { nativeGitHubSearch: true } },
+      });
+    }
+    const context = { broadcast: vi.fn(), dedupe: new Map() };
+    const { key, sessionId } = await createRemoteSession(context, {});
+    try {
+      await withinTest(materializationStarted.promise, testSignal);
+      materialization.reject(
+        new ProjectCloneError(
+          "auth_required",
+          "GitHub authentication is required. Configure gateway.controlUi.github.token or set GH_TOKEN/GITHUB_TOKEN in the shared Gateway process environment to clone private repositories.",
+        ),
+      );
+      await settleWorkspaceRuns(context, storePath, key);
+      expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
+      expect(
+        loadTranscriptEventsSync({ agentId: "main", sessionKey: key, sessionId, storePath }),
+      ).toContainEqual(
+        expect.objectContaining({
+          customType: "run-failed-before-reply",
+          details: expect.objectContaining({ desktopNotice: expect.stringContaining(notice) }),
+        }),
+      );
+    } finally {
+      materialization.resolve(project);
     }
   },
 );
