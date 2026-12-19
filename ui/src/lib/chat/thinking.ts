@@ -33,6 +33,14 @@ export type ChatThinkingSelectState = {
   defaultOnly: boolean;
 };
 
+function hasConfirmedThinkingLevels(levels: ChatThinkingTarget["thinkingLevels"]): boolean {
+  return Boolean(
+    levels &&
+    (levels.every((level) => !level.fallback) ||
+      levels.some((level) => !level.fallback && level.id !== "ultra")),
+  );
+}
+
 export function resolveThinkingProfileForSession(
   session: ChatThinkingTarget | undefined,
   defaults: ThinkingSessionDefaults,
@@ -86,8 +94,7 @@ export function resolveThinkingProfileForSession(
   );
   const first = profiles[0];
   const profile = first?.thinkingLevels?.some((level) => level.fallback)
-    ? (profiles.find((candidate) => candidate?.thinkingLevels?.every((level) => !level.fallback)) ??
-      first)
+    ? (profiles.find((candidate) => hasConfirmedThinkingLevels(candidate?.thinkingLevels)) ?? first)
     : first;
   if (!profile) {
     return undefined;
@@ -100,7 +107,11 @@ export function resolveThinkingProfileForSession(
         id: normalizeThinkingOptionValue(label),
         label,
       })),
-    thinkingDefault: profile.thinkingDefault ?? first?.thinkingDefault,
+    thinkingDefault:
+      profile.thinkingDefault ??
+      (profile.thinkingLevels?.some((level) => level.id !== "ultra")
+        ? first?.thinkingDefault
+        : undefined),
     reasoning: catalogEntry?.reasoning,
   };
 }

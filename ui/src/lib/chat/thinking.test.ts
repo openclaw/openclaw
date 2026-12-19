@@ -267,3 +267,38 @@ it("uses confirmed catalog levels over a startup fallback roster with an auto ru
   expect(state.options.map(({ value }) => value)).toEqual(["low", "medium", "high"]);
   expect(state.defaultOnly).toBe(false);
 });
+
+it("uses a partially confirmed catalog over a startup fallback roster", () => {
+  const entry = model({
+    agentRuntime: { id: "harness", source: "implicit" },
+    thinkingLevels: [
+      { id: "off", label: "off", fallback: true },
+      { id: "low", label: "low" },
+      { id: "high", label: "high" },
+    ],
+  });
+  const session = {
+    ...sessionFor(entry),
+    agentRuntime: { id: "auto", source: "implicit" as const },
+    thinkingLevels: [
+      { id: "medium", label: "medium", fallback: true },
+      { id: "ultra", label: "ultra" },
+    ],
+  };
+  const state = select({ catalog: [entry], sessionsResult: roster(session, session) });
+  expect(state.options.map(({ value }) => value)).toEqual(["low", "high"]);
+});
+
+it.each([{ ids: [] as string[] }, { ids: ["ultra"] }])(
+  "does not carry a placeholder default into recovered levels %j",
+  ({ ids }) => {
+    const entry = model({ thinkingLevels: ids.map((id) => ({ id, label: id })) });
+    const session = {
+      ...sessionFor(entry),
+      thinkingDefault: "medium",
+      thinkingLevels: [{ id: "medium", label: "medium", fallback: true }],
+    };
+    const state = select({ catalog: [entry], sessionsResult: roster(session, session) });
+    expect(state.inherited.value).toBe("");
+  },
+);
