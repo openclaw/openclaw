@@ -292,9 +292,10 @@ return summary;
 | Missing key  | `await load(key)` returns `undefined`                           |
 | Loaded value | Detached copy                                                   |
 
-On a capacity error, store a smaller value or delete unneeded keys first. For
-larger data needed only in this reply, use `results.save(value)`. An uncaught
-capacity error reports `invalid_input`.
+On a capacity error, store a smaller value or delete unneeded keys first. When
+the total is full, the error names up to 10 stored keys, largest first, with
+their sizes. For larger data needed only in this reply, use
+`results.save(value)`. An uncaught capacity error reports `invalid_input`.
 
 Writes are buffered per cell; later loads in the same cell see them, including
 after `wait`. Other cells see them only after the cell settles `completed`.
