@@ -3,11 +3,11 @@ import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { memoryFixture, useTestTempDirs } from "../extensions/knowledge/test-api.js";
 import { resolveSessionTranscriptsDirForAgent } from "../src/config/sessions/paths.js";
+import { withMemoryOperatorRequest } from "../src/gateway/server-methods/memory-provider.test-support.js";
 import { sessionPathForFile } from "../src/plugin-sdk/memory-core-host-engine-sessions.js";
 import {
   openMemoryHistoryReader,
   type MemoryHistoryPage,
-  type MemoryHistoryOpenParams,
 } from "../src/plugin-sdk/memory-host-search.js";
 import { createPluginStateRuntimeStores } from "../src/plugin-state/plugin-state-store.js";
 import {
@@ -17,7 +17,7 @@ import {
 } from "../src/plugins/memory-provider-runtime.audience.test-support.js";
 
 const tempDirs = useTestTempDirs();
-const cfg: MemoryHistoryOpenParams["cfg"] = {
+const cfg: import("../src/config/types.openclaw.js").OpenClawConfig = {
   memory: { search: { sources: ["sessions"], experimental: { sessionMemory: true } } },
   tools: { sessions: { visibility: "all" } },
 };
@@ -53,11 +53,12 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
     const firstObservedAt = 1_700_000_000_000;
     await fs.utimes(archive, firstObservedAt / 1000, firstObservedAt / 1000);
     const sourcePath = sessionPathForFile(archive);
-    const reader = await openMemoryHistoryReader({
-      cfg,
-      agentId: "main",
-      context: childMemoryContext(audience),
-    });
+    const reader = await withMemoryOperatorRequest(cfg, () =>
+      openMemoryHistoryReader({
+        agentId: "main",
+        context: childMemoryContext(audience),
+      }),
+    );
     const source = (await reader.open(sourcePath))!;
     const rendered: string[] = [];
     const origins: MemoryHistoryPage["lineProvenance"] = [];
@@ -137,7 +138,10 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
     const live = f.services.find(
       (service: { id: string }) => service.id === "knowledge:live-state",
     );
-    const run = () => f.service.memory_import_progress({ operation: "check" }, f.tool);
+    const run = () =>
+      withMemoryOperatorRequest(f.api.runtime.config.current({ clone: true }), () =>
+        f.service.memory_import_progress({ operation: "check" }, f.tool),
+      );
     try {
       await expect(run()).rejects.toThrow("interrupted extraction");
       expect(complete).toHaveBeenCalledTimes(2);
@@ -224,6 +228,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
       expect(complete).not.toHaveBeenCalled();
       expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(6);
     } finally {
+      reader.close?.();
       await live.stop();
     }
   }));

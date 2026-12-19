@@ -1,9 +1,12 @@
 import { vi } from "vitest";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
   MemoryProviderHandle,
   MemoryReference,
   MemorySearchPage,
 } from "../../plugins/memory-provider-runtime-types.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
+import { createContext } from "../server-plugin-in-process-dispatch.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
@@ -28,4 +31,15 @@ export function createMemoryProvider(
     health: vi.fn(async () => ({ status: "ready" as const })),
     close: vi.fn(async () => {}),
   } satisfies MemoryProviderHandle;
+}
+
+export function withMemoryOperatorRequest<T>(
+  config: OpenClawConfig,
+  run: () => T,
+  client = createMemoryOperatorClient(["operator.admin"]),
+): T {
+  return withPluginRuntimeGatewayRequestScope(
+    { client, context: createContext([], () => config), isWebchatConnect: () => false },
+    run,
+  );
 }

@@ -7,7 +7,6 @@ import type {
   OpenClawPluginApi,
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
@@ -153,14 +152,8 @@ export async function importMemoryHistorySource(params: {
   };
   assertCurrent();
   await progress();
-  const selection = tool.toolBindings?.knowledge_scribe;
   const reader = await openMemoryHistoryReader({
-    cfg: api.runtime.config.current({ clone: true }),
     agentId: access.agentId,
-    sourceSessionKey:
-      isRecord(selection) && typeof selection.sourceSessionKey === "string"
-        ? selection.sourceSessionKey
-        : null,
     context: {
       authority: {
         kind: "session",

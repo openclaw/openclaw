@@ -168,7 +168,6 @@ export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Pa
 }
 
 export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {
-  const sourceSessionKey = host.sessions.selectedKey?.trim() || null;
   const { agents } = await base.invoke("stores_snapshot", { includeRecordCounts: false });
   const failure = (id: string, reason: "importStore" | "importTools" | "importIncomplete") => {
     const row = host.agents.rows.find((entry) => entry.id === id);
@@ -202,7 +201,6 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         setup,
         text,
         crypto.randomUUID(),
-        sourceSessionKey,
       );
       if (!run?.runId) {
         throw incomplete();
@@ -245,7 +243,6 @@ export async function startScribe(
   setup: ScribeSetup,
   text: string,
   attempt: string,
-  sourceSessionKey: string | null = host.sessions.selectedKey?.trim() || null,
 ) {
   if (snapshot.scribe.requiredTools) {
     const { missing } = await base.invoke("scribe_preflight", {
@@ -262,13 +259,7 @@ export async function startScribe(
     const sessionKey = await conversation(host, snapshot, agentId);
     const scope =
       setup.scribe === "memory" && "sources" in setup.options
-        ? {
-            kind: "memory",
-            sources: setup.options.sources,
-            ...(setup.options.sources.includes("sessions") && sourceSessionKey
-              ? { sourceSessionKey }
-              : {}),
-          }
+        ? { kind: "memory", sources: setup.options.sources }
         : setup.scribe;
     return host.request<{ runId: string }>("chat.send", {
       sessionKey,

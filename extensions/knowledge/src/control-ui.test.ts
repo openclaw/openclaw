@@ -218,11 +218,7 @@ it.each([
   const { name, identityName, snapshotName, label } = scenario;
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
-  let selectedKey = "agent:ember:source";
-  const create = vi.fn(async ({ agentId }: { agentId: string }) => {
-    selectedKey = `agent:${agentId}:dock:new`;
-    return selectedKey;
-  });
+  const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
   const sends: unknown[] = [];
   let queued = true;
   const request = async (method: string, params: Record<string, unknown>) => {
@@ -273,13 +269,7 @@ it.each([
       ...host.agents,
       rows: name === undefined ? [] : [{ id: "birch", name, identity: { name: identityName } }],
     },
-    sessions: {
-      ...host.sessions,
-      create,
-      get selectedKey() {
-        return selectedKey;
-      },
-    },
+    sessions: { ...host.sessions, create },
   });
   await expect(
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
@@ -292,7 +282,6 @@ it.each([
         knowledge_scribe: {
           kind: "memory",
           sources: ["memory-md", "lancedb", "daily-notes", "sessions"],
-          sourceSessionKey: "agent:ember:source",
         },
       },
     })),

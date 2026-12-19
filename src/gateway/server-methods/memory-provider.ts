@@ -1,12 +1,15 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { assertAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { AgentSelectionRequiredError } from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveDefaultAgentId } from "../../agents/agent-scope.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { MemorySearchRequest } from "../../plugins/memory-provider-runtime-types.js";
+import type { MemoryCallerContext } from "../../plugins/memory-provider-types.js";
 import { getActiveMemoryProviderCore } from "../../plugins/memory-runtime.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { hasMultipleResidentSessionSharingIdentities } from "../../state/user-profile-list.js";
+import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
 import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { refuseAgentOutsideRole } from "./agent-id-shared.js";
@@ -100,9 +103,17 @@ function parseOperation(method: string, params: Record<string, unknown>) {
 }
 
 async function captureMemoryReadAuthority(
-  options: GatewayRequestHandlerOptions,
+  options: Pick<
+    GatewayRequestHandlerOptions,
+    "client" | "context" | "signal" | "hasCurrentClientAuthority"
+  >,
   assertRequestCurrent: () => void,
-): Promise<{ scopes: readonly string[]; assertCurrent: () => void; release: () => void }> {
+): Promise<{
+  scopes: readonly string[];
+  signal?: AbortSignal;
+  assertCurrent: () => void;
+  release: () => void;
+}> {
   const { client, context, signal, hasCurrentClientAuthority } = options;
   if (isSyntheticGatewayCaller(client) || client?.internal?.remoteIngressPrincipal) {
     const captured = await prepareGatewayOperatorRunAuthority({
@@ -116,7 +127,12 @@ async function captureMemoryReadAuthority(
     }
     return {
       scopes: captured.authority.scopes,
-      assertCurrent: assertRequestCurrent,
+      signal: captured.authority.signal,
+      assertCurrent: () => {
+        assertRequestCurrent();
+        assertAdmittedRunOperatorAuthority(captured.authority);
+        captured.authority.signal?.throwIfAborted();
+      },
       release: captured.release,
     };
   }
@@ -131,11 +147,11 @@ async function captureMemoryReadAuthority(
 }
 
 function assertOperatorMemoryAccess(params: {
-  operation: ReturnType<typeof parseOperation>;
+  operation: "search" | "get" | "health";
   scopes: readonly string[];
 }): void {
   if (
-    params.operation.kind !== "health" &&
+    params.operation !== "health" &&
     !params.scopes.includes(ADMIN_SCOPE) &&
     hasMultipleResidentSessionSharingIdentities()
   ) {
@@ -145,14 +161,21 @@ function assertOperatorMemoryAccess(params: {
   }
 }
 
-async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions) {
-  const { params, req, respond, context, client, signal } = options;
-  const cfg = context.getRuntimeConfig();
+export async function prepareMemoryProviderRead(
+  options: Pick<
+    GatewayRequestHandlerOptions,
+    "client" | "context" | "signal" | "hasCurrentClientAuthority"
+  > & {
+    agentId?: unknown;
+    operation: "search" | "get" | "health";
+    assertInvocationCurrent?: () => void;
+  },
+) {
+  const { client, signal } = options;
+  const cfg = options.context.getRuntimeConfig();
   let agentId: string;
-  let operation: ReturnType<typeof parseOperation>;
   try {
-    operation = parseOperation(req.method, params);
-    const requested = requireNonEmptyStringIfPresent(params.agentId, "agentId");
+    const requested = requireNonEmptyStringIfPresent(options.agentId, "agentId");
     if (requested !== undefined) {
       agentId = normalizeAgentId(requested);
       if (normalizeAgentId(`${requested}a`) === "a" || !listAgentIds(cfg).includes(agentId)) {
@@ -168,38 +191,86 @@ async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions
     if (!(error instanceof TypeError || error instanceof AgentSelectionRequiredError)) {
       throw error;
     }
-    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, error.message));
-    return;
+    return { error: errorShape(ErrorCodes.INVALID_REQUEST, error.message) };
   }
-  if (refuseAgentOutsideRole(client, cfg, agentId, respond)) {
-    return;
+  let refusal: ReturnType<typeof errorShape> | undefined;
+  refuseAgentOutsideRole(client, cfg, agentId, (_ok, _payload, error) => {
+    refusal = error;
+  });
+  if (refusal) {
+    return { error: refusal };
   }
-
   let open = true;
+  let captured: Awaited<ReturnType<typeof captureMemoryReadAuthority>> | undefined;
+  const close = () => {
+    if (!open) {
+      return;
+    }
+    open = false;
+    captured?.release();
+  };
   const assertRequestCurrent = () => {
     signal?.throwIfAborted();
     client?.connectionSignal?.throwIfAborted();
     if (!open) {
       throw new Error("Memory request ended. Start a new request to retry.");
     }
+    options.assertInvocationCurrent?.();
   };
-  let captured: Awaited<ReturnType<typeof captureMemoryReadAuthority>> | undefined;
-  let provider: Awaited<ReturnType<typeof getActiveMemoryProviderCore>>["provider"] = null;
   try {
     assertRequestCurrent();
     captured = await captureMemoryReadAuthority(options, assertRequestCurrent);
-    const { scopes, assertCurrent } = captured;
-    assertOperatorMemoryAccess({ operation, scopes });
+    const method = options.operation === "health" ? "memory.status" : `memory.${options.operation}`;
+    if (!authorizeOperatorScopesForMethod(method, captured.scopes).allowed) {
+      throw new Error("Memory provider reads require operator.read scope.");
+    }
+    assertOperatorMemoryAccess({ operation: options.operation, scopes: captured.scopes });
+    const assertCurrent = captured.assertCurrent;
     assertCurrent();
+    const signals = [signal, client?.connectionSignal, captured.signal].filter(
+      (value): value is AbortSignal => value !== undefined,
+    );
+    const context: MemoryCallerContext = {
+      authority: { kind: "operator", scopes: captured.scopes, connId: client?.connId },
+      assertCurrent,
+      signal: signals.length ? AbortSignal.any(signals) : undefined,
+    };
+    return { cfg, agentId, context, close };
+  } catch (error) {
+    close();
+    return { error: errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)) };
+  }
+}
+
+async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions) {
+  const { params, req, respond } = options;
+  let operation: ReturnType<typeof parseOperation>;
+  try {
+    operation = parseOperation(req.method, params);
+  } catch (error) {
+    if (!(error instanceof TypeError)) {
+      throw error;
+    }
+    respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, error.message));
+    return;
+  }
+  const admitted = await prepareMemoryProviderRead({
+    ...options,
+    agentId: params.agentId,
+    operation: operation.kind,
+    assertInvocationCurrent: options.assertHandlerCurrent,
+  });
+  if (admitted.error) {
+    respond(false, undefined, admitted.error);
+    return;
+  }
+  let provider: Awaited<ReturnType<typeof getActiveMemoryProviderCore>>["provider"] = null;
+  try {
     const acquired = await getActiveMemoryProviderCore({
-      cfg,
-      agentId,
+      cfg: admitted.cfg,
+      agentId: admitted.agentId,
       purpose: operation.kind === "search" ? "default" : "cli",
-      context: {
-        authority: { kind: "operator", scopes: captured.scopes, connId: client?.connId },
-        assertCurrent,
-        signal,
-      },
+      context: admitted.context,
     });
     provider = acquired.provider;
     if (!provider) {
@@ -211,16 +282,19 @@ async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions
         : operation.kind === "get"
           ? await provider.get(operation.input)
           : await provider.health();
-    assertCurrent();
-    respond(true, { version: 2, agentId, providerId: acquired.providerId, ...result }, undefined);
+    admitted.context.assertCurrent();
+    respond(
+      true,
+      { version: 2, agentId: admitted.agentId, providerId: acquired.providerId, ...result },
+      undefined,
+    );
   } catch (error) {
     respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
   } finally {
-    open = false;
     try {
       await provider?.close();
     } finally {
-      captured?.release();
+      admitted.close();
     }
   }
 }

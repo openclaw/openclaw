@@ -78,10 +78,8 @@ export type MemoryHistorySource = {
 };
 
 export type MemoryHistoryOpenParams = {
-  cfg: OpenClawConfig;
   agentId: string;
   context: import("../plugins/memory-provider-types.js").MemoryCallerContext;
-  sourceSessionKey?: string | null;
 };
 
 export type MemoryHistoryReader = {

@@ -1,4 +1,3 @@
-import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { resolveMemorySearchSourceConfig } from "../agents/memory-search.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { assertMemoryCallerCurrent } from "../plugins/memory-audience.js";
@@ -13,7 +12,6 @@ import {
   sessionPathForSessionIdentity,
 } from "./memory-core-host-engine-sessions.js";
 import type { MemoryHistoryOpenParams, MemoryHistoryReader } from "./memory-host-search.js";
-import { resolveEffectiveSessionToolsVisibility } from "./session-visibility.js";
 
 export {
   closeActiveMemorySearchManagerCore as closeActiveMemorySearchManager,
@@ -27,70 +25,40 @@ export {
 export async function openMemoryHistoryReader(
   params: MemoryHistoryOpenParams,
 ): Promise<MemoryHistoryReader> {
-  if (
-    params.sourceSessionKey === undefined ||
-    (params.context.authority.kind === "session" && params.context.authority.conversationRecall)
-  ) {
-    return openSelectedMemoryHistoryReader(params);
-  }
-  const search = resolveMemorySearchSourceConfig(params.cfg, params.agentId);
-  const visibility = resolveEffectiveSessionToolsVisibility({
-    cfg: params.cfg,
-    sandboxed: params.context.authority.kind === "session" && params.context.authority.sandboxed,
-  });
-  if (
-    !search.enabled ||
-    !search.searchSources.includes("sessions") ||
-    visibility === "agent" ||
-    visibility === "all"
-  ) {
-    return openSelectedMemoryHistoryReader(params);
-  }
-  const { prepareMemoryHistorySourceContext } =
-    await import("./memory-host-search.source-context.js");
-  const source = await prepareMemoryHistorySourceContext(params);
-  try {
-    return {
-      ...(await openSelectedMemoryHistoryReader(
-        { ...params, cfg: source.cfg, agentId: source.agentId, context: source.context },
-        source.excludedSessionKey,
-      )),
-      close: source.close,
-    };
-  } catch (error) {
-    source.close();
-    throw error;
-  }
-}
-
-async function openSelectedMemoryHistoryReader(
-  params: MemoryHistoryOpenParams,
-  excludedSessionKey = params.context.authority.kind === "session"
-    ? params.context.authority.sessionKey
-    : undefined,
-): Promise<MemoryHistoryReader> {
-  const { cfg, agentId } = params;
   const caller = params.context;
-  const authority = caller.authority;
   if (
-    authority.kind !== "session" ||
-    !authority.audience ||
-    authority.audience.agentId !== agentId
+    caller.authority.kind !== "session" ||
+    !caller.authority.audience ||
+    caller.authority.audience.kind !== "owner-private" ||
+    caller.authority.audience.agentId !== params.agentId
   ) {
-    throw new Error("History reading requires an admitted session memory audience for this agent.");
+    throw new Error("History import requires its admitted destination conversation.");
   }
-  const assertCaller = caller.assertCurrent.bind(caller);
-  const context = Object.freeze({
-    authority: Object.freeze({
-      ...authority,
-      ...(authority.conversationRecall
-        ? { conversationRecall: Object.freeze({ ...authority.conversationRecall }) }
-        : {}),
-    }),
+  assertMemoryCallerCurrent(caller);
+  const excludedSessionKey = caller.authority.sessionKey;
+  const [{ resolveInProcessGatewayDispatch }, { prepareMemoryProviderRead }] = await Promise.all([
+    import("../gateway/server-plugin-in-process-authority.js"),
+    import("../gateway/server-methods/memory-provider.js"),
+  ]);
+  const dispatch = resolveInProcessGatewayDispatch("memory.get", { agentId: params.agentId });
+  const admitted = await prepareMemoryProviderRead({
+    client: dispatch.operatorSourceClient,
+    context: dispatch.context,
+    hasCurrentClientAuthority: dispatch.hasCurrentClientAuthority,
+    agentId: params.agentId,
+    operation: "get",
     signal: caller.signal,
-    assertCurrent: assertCaller,
+    assertInvocationCurrent: () => {
+      assertMemoryCallerCurrent(caller);
+      dispatch.assertContextCurrent();
+      dispatch.assertInvocationCurrent();
+    },
   });
-  const assertCurrent = () => assertMemoryCallerCurrent(context);
+  if (admitted.error) {
+    throw new Error(admitted.error.message);
+  }
+  const { cfg, agentId, context } = admitted;
+  const assertCurrent = () => context.assertCurrent();
   const readCurrent = async () => {
     assertCurrent();
     await waitForMemoryCallerRead(context);
@@ -100,13 +68,7 @@ async function openSelectedMemoryHistoryReader(
     entry.transcriptSource === "sqlite"
       ? sessionPathForSessionIdentity(entry.agentId, entry.sessionId)
       : sessionPathForFile(entry.sessionFile);
-  type Source = Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>[number] & {
-    sourceLineLimit?: number;
-  };
-  const revisionOf = (source: Source) =>
-    source.contentRevision && source.sourceLineLimit !== undefined
-      ? sha256StableValue([source.contentRevision, source.sourceLineLimit]).digest
-      : source.contentRevision;
+  type Source = Awaited<ReturnType<typeof listMemorySessionCorpusEntries>>[number];
   let listedSources: Source[] | undefined;
   const historyEnabled = () => {
     const config = resolveMemorySearchSourceConfig(cfg, agentId);
@@ -144,10 +106,9 @@ async function openSelectedMemoryHistoryReader(
     const visible = await filterMemorySearchHitsBySessionVisibility({
       cfg,
       agentId,
-      requesterSessionKey: context.authority.sessionKey,
-      sandboxed: context.authority.sandboxed,
-      conversationRecall: context.authority.conversationRecall,
-      includeSourceLineLimit: true,
+      requesterSessionKey: undefined,
+      sandboxed: false,
+      trustedAgentScope: context.authority.kind === "operator",
       hits: sources.map((entry) => ({
         path: pathOf(entry),
         source: "sessions" as const,
@@ -158,13 +119,17 @@ async function openSelectedMemoryHistoryReader(
       })),
     });
     await readCurrent();
-    const limits = new Map(visible.map((entry) => [entry.path, entry.sourceLineLimit]));
-    return sources.flatMap((entry) =>
-      limits.has(pathOf(entry)) ? [{ ...entry, sourceLineLimit: limits.get(pathOf(entry)) }] : [],
-    );
+    const allowed = new Set(visible.map((entry) => entry.path));
+    return sources.filter((entry) => allowed.has(pathOf(entry)));
   };
-  await readCurrent();
+  try {
+    await readCurrent();
+  } catch (error) {
+    admitted.close();
+    throw error;
+  }
   return {
+    close: admitted.close,
     signal: context.signal,
     assertCurrent,
     async listSources() {
@@ -172,7 +137,7 @@ async function openSelectedMemoryHistoryReader(
       return listedSources.map((entry) => ({
         providerId: "memory-core",
         id: pathOf(entry),
-        revision: revisionOf(entry),
+        revision: entry.contentRevision,
       }));
     },
     async open(sourcePath) {
@@ -194,10 +159,7 @@ async function openSelectedMemoryHistoryReader(
       target = source;
       const assertUnchanged = async () => {
         const current = await select();
-        if (
-          current.contentRevision !== source.contentRevision ||
-          current.sourceLineLimit !== source.sourceLineLimit
-        ) {
+        if (current.contentRevision !== source.contentRevision) {
           throw new Error(
             "The selected history source changed; its next checkpoint was not advanced.",
           );
@@ -207,7 +169,7 @@ async function openSelectedMemoryHistoryReader(
         reference: Object.freeze({
           providerId: "memory-core",
           id: sourcePath,
-          revision: revisionOf(source),
+          revision: source.contentRevision,
         }),
         ...(source.updatedAtMs !== undefined ? { updatedAt: source.updatedAtMs } : {}),
         assertCurrent,
@@ -219,7 +181,6 @@ async function openSelectedMemoryHistoryReader(
             {
               entry: source,
               signal: context.signal,
-              sourceLineLimit: source.sourceLineLimit,
             },
             async (page) => {
               assertCurrent();

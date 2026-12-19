@@ -139,8 +139,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
   hits: MemorySearchResult[];
   conversationRecall?: ConversationRecallContext;
   trustedAgentScope?: boolean;
-  includeSourceLineLimit?: boolean;
-}): Promise<Array<MemorySearchResult & { sourceLineLimit?: number }>> {
+}): Promise<MemorySearchResult[]> {
   if (!params.hits.some((hit) => hit.source === "sessions")) {
     return params.conversationRecall?.corpus === "sessions" ? [] : params.hits;
   }
@@ -338,7 +337,7 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     );
   };
 
-  const next: Array<MemorySearchResult & { sourceLineLimit?: number }> = [];
+  const next: MemorySearchResult[] = [];
   for (const hit of params.hits) {
     if (hit.source !== "sessions") {
       if (!conversationRecall || conversationRecall.corpus === "configured") {
@@ -402,7 +401,6 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
       continue;
     }
     let allowResetAnchor = false;
-    let sourceLineLimit: number | undefined;
     const anchorSessionId = anchorEntry?.sessionId?.trim();
     if (
       conversationRecall &&
@@ -414,15 +412,12 @@ export async function filterMemorySearchHitsBySessionVisibility(params: {
     ) {
       const cutoff = await resolveAnchorResetCutoff();
       allowResetAnchor = cutoff?.state === "valid" && hit.endLine < cutoff.cutoffLine;
-      if (params.includeSourceLineLimit && allowResetAnchor && cutoff?.state === "valid") {
-        sourceLineLimit = cutoff.cutoffLine - 1;
-      }
     }
     const allowed = areSessionKeysAllowed(keys, archiveReason === "reset" || allowResetAnchor);
     if (!allowed) {
       continue;
     }
-    next.push(sourceLineLimit === undefined ? hit : { ...hit, sourceLineLimit });
+    next.push(hit);
   }
   return next;
 }

@@ -522,17 +522,6 @@ it("accepts only an explicit Scribe start from the operator UI, without general 
   expect((await normalizeValue({ ...plain, ...selected })).toolBindings).toEqual(
     selected.toolBindings,
   );
-  const source = { kind: "memory", sources: ["sessions"], sourceSessionKey: "agent:main:source" };
-  expect(
-    (await normalizeValue({ ...plain, toolBindings: { knowledge_scribe: source } })).toolBindings,
-  ).toEqual({ knowledge_scribe: source });
-  await expectRejected({ toolBindings: { knowledge_scribe: { ...source, sourceSessionKey: 1 } } });
-  await expectRejected({
-    toolBindings: { knowledge_scribe: { ...source, sourceSessionKey: " source " } },
-  });
-  await expectRejected({
-    toolBindings: { knowledge_scribe: { ...source, audience: { kind: "owner-private" } } },
-  });
   await expectRejected({
     toolBindings: {
       knowledge_scribe: { kind: "memory", sources: ["memory-md"], agentId: "other" },

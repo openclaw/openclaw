@@ -498,32 +498,33 @@ embedding input limits. These facades avoid loading provider registries or
 writable-store initialization into worker threads. They are bundled runtime
 contracts, not third-party typed SDK entrypoints.
 
-### Selected history reader
+### Configured history import reader
 
 The bundled `memory-host-search` facade provides `openMemoryHistoryReader` for
-application-owned learning from a selected Memory Core transcript. Pass the
-current config, admitted agent and the existing
-`MemoryCallerContext` copied from trusted host context, never model input.
-The facade binds that caller for its lifetime, including abort, access loss,
-host-minted audience, sandbox and conversation-recall restrictions. It does not
-grant access to another agent or a Knowledge destination.
+application-owned import of an agent's configured Memory Core history. It is not
+a session-scoped search API. Pass the admitted destination agent and its existing
+`MemoryCallerContext`; model-supplied authority objects do not grant access.
+The host admits this new read through the same operator-memory owner as
+`memory.get`, including configured-agent, role, scope and shared-Gateway
+administrator checks. Without that admission the operation fails, rather than
+reporting missing sources as a completed import.
 
-The reader lists only configured, visible sources and opens a canonical source path.
-Disabled history selection returns an empty list. Each opened source exposes its
-real reference/revision and streamed rendered
-pages with source lines, message timestamps and origin provenance. Return `false`
-to stop receiving pages; the reader still finishes source verification before
-returning. The requesting conversation is excluded. Selection,
-Forget and visibility remain enforced by Memory Core. The completed read also applies
-Memory Core’s rendered-source eligibility check; excluded sources must not be
-passed for learning. Missing live-session metadata does not disqualify an archive.
-Retained readers reject
-expired authority, removed selection or changed source revisions. Consumers
-must preserve role/provenance when splitting a rendered line and settle their
-own publication receipts before advancing a learning checkpoint.
+The reader uses the admitted runtime configuration and canonical eligible source
+inventory, including Forget and rendered-source exclusions. It excludes only the
+import destination transcript; independent source conversations remain covered.
+Disabled history selection returns an empty inventory. Genuine empty admitted
+inventories can complete without lessons. Ordinary Memory Core session search and
+reset-recall privacy are unchanged.
 
-Pass the current operation's cancellation signal in `MemoryCallerContext.signal`.
-It cancels pending reads and callback waits. With that signal, application-owned
-callbacks may await model work and publication without consuming the transcript
-worker's read budget. Callbacks must pass the same signal to their own work and
-settle any accepted effects through their existing owners.
+Each opened source carries its canonical revision and rendered pages with source
+lines, message timestamps and origin provenance. A completed read verifies the
+source and its final eligibility. Return `false` to stop receiving pages while
+verification settles. Missing live timestamps do not disqualify an archive.
+Consumers preserve provenance and settle accepted publication receipts before
+advancing checkpoints.
+
+The reader retains its admitted operation until `close()`; call it on every exit.
+Retained handles reject reads after closure, Stop, access loss or source change.
+Use the reader's cancellation signal for model and publication work.
+Application-owned callback lifetime permits those awaits without disabling the
+normal read deadline for other transcript callers.
