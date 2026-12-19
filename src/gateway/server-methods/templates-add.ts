@@ -33,7 +33,12 @@ import type { PluginInstallBatchReload } from "../../plugins/install-runtime-bat
 import { reloadManagedPlugin } from "../../plugins/management-mutations.js";
 import { listManagedPlugins } from "../../plugins/management-service.js";
 import { captureGatewayRootWorkAdmissionContinuationScope } from "../../process/gateway-work-admission.js";
-import { TemplateAddMutationError } from "../../templates/add-mutation-error.js";
+import {
+  isTemplateExistingSessionConflictError,
+  TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE,
+  TemplateAddMutationError,
+  throwIfTemplateSessionConflict,
+} from "../../templates/add-mutation-error.js";
 import { assertTemplatesEnabled, TemplatesDisabledError } from "../../templates/availability.js";
 import { ClawHubSourceError } from "../../templates/clawhub-source.js";
 import type { TemplateSetupOpening } from "../../templates/conversation.js";
@@ -144,6 +149,9 @@ export function reportTemplateAddFailure(
   }
   if (operation === "apply" && isTemplateManifestConflict(error)) {
     return `${error.message} Nothing was kept. Ask the publisher to move the conflicting workspace file and publish a corrected release before adding it again.`;
+  }
+  if (operation === "apply" && isTemplateExistingSessionConflictError(error)) {
+    return TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE;
   }
   if (
     error instanceof TemplatesDisabledError ||
@@ -471,6 +479,7 @@ export async function applyTemplateAddForRequest(
                 : "Ordinary session preparation outcome is uncertain",
             );
           }
+          throwIfTemplateSessionConflict(onboarding.existingSessionConflict);
           if (onboarding.status !== "completed" || !onboarding.rollback) {
             throw new Error(
               onboarding.status === "error"
@@ -645,6 +654,7 @@ export const templatesAddHandlers: GatewayRequestHandlers = {
               error instanceof TemplateGatewayConsentError ||
               error instanceof TemplateSkillConsentError ||
               isTemplateManifestConflict(error) ||
+              isTemplateExistingSessionConflictError(error) ||
               (error instanceof ClawHubSourceError &&
                 error.code === "clawhub_risk_acknowledgement_required")
             ? ErrorCodes.INVALID_REQUEST

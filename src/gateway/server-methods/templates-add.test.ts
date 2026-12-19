@@ -4,6 +4,11 @@ import type { TemplatesAddApplyResult } from "../../../packages/gateway-protocol
 import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import type { CronJob } from "../../cron/types.js";
+import {
+  TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
+  TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE,
+  TemplateAddMutationError,
+} from "../../templates/add-mutation-error.js";
 import { ClawHubSourceError } from "../../templates/clawhub-source.js";
 import {
   TemplateGatewayPlanBlockedError,
@@ -467,6 +472,20 @@ it.each([
     },
   ],
   [new ClawHubSourceError("clawhub_artifact_unavailable", "No artifact"), { code: "UNAVAILABLE" }],
+  [
+    new TemplateAddMutationError(
+      TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
+      "internal detail /private/store/agent:secret-id:main",
+    ),
+    { message: TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE },
+  ],
+  [
+    new TemplateAddMutationError("add_failed", "raw backend detail"),
+    {
+      code: "UNAVAILABLE",
+      message: "Could not add this Template. Review Gateway logs before retrying.",
+    },
+  ],
 ] as const)("maps Add service rejection %s", async (error, expected) => {
   applyAdd.mockRejectedValueOnce(error);
   const replies = await callAdd("apply");

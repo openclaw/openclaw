@@ -32,6 +32,7 @@ import { recordAgentProvenance, type AgentCreatedVia } from "../state/agent-prov
 import { createOpenClawAgentDatabasePathMatcher } from "../state/openclaw-agent-db.paths.js";
 import { prepareOpenClawAgentDatabaseExecution } from "../state/openclaw-agent-execution.js";
 import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
+import { isTemplateExistingSessionConflictError } from "../templates/add-mutation-error.js";
 import { resolveUserPath } from "../utils.js";
 import { DuplicateAgentError } from "./agent-create-error.js";
 import { writeIdentityFile } from "./agent-create-identity.js";
@@ -294,7 +295,6 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
     ? resolveUserPath(requestedAgentDir.trim())
     : undefined;
   const transformConfig = params.transformConfig ?? transformConfigFileWithRetry;
-  let configCommitReceipt: ConfigCommitReceipt | undefined;
   let creating = false;
   let identityPublished = false;
   let held: HeldAgentDatabase[] = [];
@@ -367,6 +367,8 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
       }
       const restoringRetained = recoveryPaths.length > 0 || deletion?.deleteFiles === false;
       let tombstoneClaimed = false;
+      let configCommitReceipt: ConfigCommitReceipt | undefined;
+      let createdWorkspaceDir: string | undefined;
       const committed = await transformConfig<CreateAgentSuccess>({
         afterWrite: { mode: "auto" },
         maxAttempts: 1,
@@ -550,7 +552,7 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             throw new UnfinishedRoleBootstrapError();
           }
           beforePersistentApply();
-          const workspace = await ensureAgentWorkspace({
+          const workspaceOptions = {
             dir: workspaceDir,
             guard: { assertHost, recoveryHoldPredicate: recoveryHoldPredicate() },
             ensureBootstrapFiles: !skipBootstrap && !params.deferInitialization,
@@ -573,6 +575,9 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
               ? []
               : (params.skipOptionalBootstrapFiles ??
                 nextConfig.agents?.defaults?.skipOptionalBootstrapFiles),
+          };
+          const workspace = await ensureAgentWorkspace(workspaceOptions, (dir) => {
+            createdWorkspaceDir = dir;
           });
           if (workspace.dir !== workspaceDir) {
             const entries = listAgentEntries(nextConfig);
@@ -630,9 +635,33 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
             },
           };
         },
+      }).catch(async (error: unknown) => {
+        if (configCommitReceipt) {
+          const stagedReceipt = configCommitReceipt;
+          try {
+            await withCreationClaim(async () => await stagedReceipt.rollback());
+          } catch (rollbackError) {
+            throw new Error(
+              `${String(error)}\nstaged config rollback failed: ${String(rollbackError)}`,
+              { cause: rollbackError },
+            );
+          }
+        }
+        if (
+          params.deferInitialization &&
+          createdWorkspaceDir &&
+          isTemplateExistingSessionConflictError(error)
+        ) {
+          try {
+            beforePersistentApply();
+            await fs.rmdir(createdWorkspaceDir);
+          } catch {
+            // Keep the original failure if authority expired or the directory is no longer empty.
+          }
+        }
+        throw error;
       });
       const committedReceipt = configCommitReceipt;
-      configCommitReceipt = undefined;
       const result = {
         ...committed.result!,
         config: committed.nextConfig,
@@ -682,17 +711,6 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
       return result;
     });
   } catch (error) {
-    if (configCommitReceipt) {
-      const stagedReceipt = configCommitReceipt;
-      try {
-        await withCreationClaim(async () => await stagedReceipt.rollback());
-      } catch (rollbackError) {
-        throw new Error(
-          `${String(error)}\nstaged config rollback failed: ${String(rollbackError)}`,
-          { cause: rollbackError },
-        );
-      }
-    }
     if (error instanceof DuplicateAgentError) {
       return createError(
         "already-exists",

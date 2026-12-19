@@ -26,6 +26,11 @@ import {
 } from "../test-utils/agent-deletion-journal.js";
 import { workspaceIdentity } from "./add-checkpoint.js";
 import {
+  TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
+  TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE,
+  TemplateAddMutationError,
+} from "./add-mutation-error.js";
+import {
   applyTemplateAddPlanStateless,
   type StatelessTemplateAddOptions,
 } from "./add-stateless.js";
@@ -861,5 +866,26 @@ describe("stateless Template Add", () => {
     expect(packages).not.toHaveBeenCalled();
     expect(mcp).not.toHaveBeenCalled();
     expect(existsSync(plan.agent.workspace)).toBe(false);
+  });
+
+  it("rolls back the new workspace and rethrows an existing main session conflict", async () => {
+    const plan = await buildPlan();
+    await expect(
+      apply(plan, {
+        getCurrentConfig: () => config,
+        prepareAgentSession: async () => {
+          throw new TemplateAddMutationError(
+            TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
+            TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE,
+          );
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "TemplateAddMutationError",
+      code: TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
+      message: TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE,
+    });
+    expect(existsSync(plan.agent.workspace)).toBe(false);
+    expect(config.agents.entries).not.toHaveProperty(plan.agent.finalId);
   });
 });

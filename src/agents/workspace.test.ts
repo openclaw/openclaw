@@ -878,3 +878,15 @@ describe.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
     );
   },
 );
+
+it("invokes onDirCreated only when ensureAgentWorkspace creates the workspace directory", async () => {
+  const freshDir = path.join(tempDir, "newly-created-workspace");
+  const createdDirs: string[] = [];
+  const options = { dir: freshDir, ensureBootstrapFiles: false };
+  const onDirCreated = (dir: string) => createdDirs.push(dir);
+  await ensureAgentWorkspace(options, onDirCreated);
+  expect(createdDirs).toEqual([freshDir]);
+
+  await ensureAgentWorkspace(options, onDirCreated);
+  expect(createdDirs).toEqual([freshDir]);
+});

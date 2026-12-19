@@ -558,6 +558,10 @@ The catalog shows the ClawHub warning with **Add anyway** before any agent is ke
 Gateway Add kept so Add continues its setup. `--workspace` selects a new path for
 local preview or offline Add. Trust warnings and plugin capabilities require their own acknowledgements.
 
+An agent ID can still have a saved main chat after you remove the agent from
+your config. If Add reports an existing main session, choose a different
+`--agent-id` and try again. OpenClaw leaves the saved chat intact.
+
 For `add` and `dev`, an explicitly empty `--agent-id` is invalid. Omit the option
 to use the default unused ID.
 

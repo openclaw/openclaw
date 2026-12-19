@@ -3,6 +3,10 @@ import { recordAgentRunTerminalOutcome } from "../channels/turn/agent-run-termin
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import type { RuntimeEnv } from "../runtime.js";
+import {
+  TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
+  TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE,
+} from "../templates/add-mutation-error.js";
 import { createLocalTemplateConversationAdapters } from "./templates-agent-conversation.js";
 
 const mocks = vi.hoisted(() => ({
@@ -162,4 +166,18 @@ it("rechecks owner authority after model completion before printing a success", 
   );
   expect(runtime.log).not.toHaveBeenCalled();
   expect(mocks.publish).not.toHaveBeenCalled();
+});
+it("surfaces a bounded conflict error when the target main session already exists", async () => {
+  mocks.prepare.mockResolvedValueOnce({
+    status: "error",
+    sessionKey,
+    existingSessionConflict: true,
+    error: "session creation requires a new ordinary session",
+  });
+  const { adapters } = fixture();
+  await expect(adapters.prepareAgentSession!(config)).rejects.toMatchObject({
+    name: "TemplateAddMutationError",
+    code: TEMPLATE_EXISTING_SESSION_CONFLICT_CODE,
+    message: TEMPLATE_EXISTING_SESSION_CONFLICT_MESSAGE,
+  });
 });

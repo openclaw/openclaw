@@ -25,7 +25,10 @@ import {
 } from "./add-checkpoint.js";
 import { prepareTemplateInitializationIntent } from "./add-initialization-intent.js";
 import { createTemplateInstallReceipts } from "./add-install-receipts.js";
-import { TemplateAddMutationError } from "./add-mutation-error.js";
+import {
+  isTemplateExistingSessionConflictError,
+  TemplateAddMutationError,
+} from "./add-mutation-error.js";
 import { sameCommittedAgent } from "./add-plan-helpers.js";
 import { rollbackWorkspaceBootstrapSeedForAdd } from "./add-state-write.js";
 import type {
@@ -353,6 +356,14 @@ export async function applyTemplateAddPlanStateless(
           pkg.origin === "template-introduced" &&
           pkg.status !== "rolled_back",
       ) || mcpServers.some((server) => server.origin === "template-introduced");
+    if (
+      !configCommitted &&
+      cleanupErrors.length === 0 &&
+      !sharedRetained &&
+      isTemplateExistingSessionConflictError(error)
+    ) {
+      throw error;
+    }
     const retainedMessage = sharedRetained
       ? " Shared plugins or MCP servers already added were kept; remove them separately if unused."
       : "";
