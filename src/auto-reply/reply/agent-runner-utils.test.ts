@@ -463,12 +463,6 @@ describe("agent-runner-utils", () => {
     ).toBeUndefined();
     expect(
       resolveFollowupCurrentMessageId({
-        messageId: "announce-1",
-        run: makeRun({ inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" } }),
-      } as FollowupRun),
-    ).toBeUndefined();
-    expect(
-      resolveFollowupCurrentMessageId({
         messageId: "sentinel-1",
         originatingReplyToId: "inbound-guid-9",
         run: makeRun({

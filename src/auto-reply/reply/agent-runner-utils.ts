@@ -129,10 +129,7 @@ export function resolveSessionReplyMessageId(
       ? sessionCtx.ReplyToId
       : undefined;
   }
-  if (
-    sessionCtx.InternalTurnSource !== undefined ||
-    sessionCtx.InputProvenance?.kind === "inter_session"
-  ) {
+  if (sessionCtx.InternalTurnSource !== undefined) {
     return undefined;
   }
   if (isInternalMessageChannel(sessionCtx.Provider ?? sessionCtx.Surface)) {
@@ -199,9 +196,6 @@ export function resolveFollowupCurrentMessageId(queued: FollowupRun): string | u
   const provenance = queued.run.inputProvenance;
   if (provenance?.kind === "internal_system") {
     return provenance.sourceTool === "restart-sentinel" ? queued.originatingReplyToId : undefined;
-  }
-  if (provenance?.kind === "inter_session") {
-    return undefined;
   }
   return queued.messageId;
 }
