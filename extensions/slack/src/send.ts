@@ -47,7 +47,7 @@ import {
   getSlackWriteClient,
 } from "./client.js";
 import { assertSlackDetachedTargetAllowed } from "./detached-target-admission.js";
-import { enrichSlackWebApiError } from "./errors.js";
+import { enrichSlackWebApiError, getSlackWebApiErrorData } from "./errors.js";
 import { chunkSlackMrkdwnText, markdownToSlackMrkdwnChunks } from "./format.js";
 import { SLACK_EDIT_TEXT_MAX_BYTES, SLACK_TEXT_LIMIT } from "./limits.js";
 import type { SlackEventScope } from "./monitor/event-scope.js";
@@ -61,6 +61,7 @@ import type { SlackUnfurlOptions } from "./post-message-payload.js";
 import {
   annotateSlackPostResult,
   createSlackSendReceiptFromResults,
+  type SlackPreparedRoute,
   type SlackSendResult,
 } from "./send-results.js";
 import { recordSlackThreadParticipation } from "./sent-thread-cache.js";
@@ -779,28 +780,71 @@ export async function sendMessageSlack(
       if (opts.replyBroadcast && opts.mediaUrl) {
         throw new Error("Slack replyBroadcast is only supported for text or block thread replies.");
       }
-      const directUserPostChannelId =
-        !opts.deliveryQueueId && recipient.kind === "user" && !opts.mediaUrl && !opts.threadTs
+      const requiresDmLookup = Boolean(opts.deliveryQueueId || opts.mediaUrl || opts.threadTs);
+      const shouldResolveTrackedDm =
+        !requiresDmLookup &&
+        recipient.kind === "user" &&
+        Boolean(opts.onDeliveryResult || opts.onPlatformSendDispatch);
+      let directUserPostChannelId =
+        !requiresDmLookup && !shouldResolveTrackedDm && recipient.kind === "user"
           ? recipient.id
           : undefined;
-      const channelId = directUserPostChannelId
-        ? directUserPostChannelId
-        : await resolveChannelId(client, recipient, {
+      let channelId: string;
+      if (directUserPostChannelId) {
+        channelId = directUserPostChannelId;
+      } else if (shouldResolveTrackedDm) {
+        try {
+          channelId = await resolveChannelId(client, recipient, {
             accountId: account.accountId,
             token: delivery.credential,
             ...(delivery.dmCacheOwner ? { dmCacheOwner: delivery.dmCacheOwner } : {}),
           });
+        } catch (err) {
+          const errorCode = normalizeOptionalString(getSlackWebApiErrorData(err)?.error);
+          const isMissingScope =
+            errorCode === "missing_scope" ||
+            (err instanceof Error && /\bmissing_scope\b/i.test(err.message));
+          if (!isMissingScope) {
+            throw err;
+          }
+          directUserPostChannelId = recipient.id;
+          channelId = recipient.id;
+        }
+      } else {
+        channelId = await resolveChannelId(client, recipient, {
+          accountId: account.accountId,
+          token: delivery.credential,
+          ...(delivery.dmCacheOwner ? { dmCacheOwner: delivery.dmCacheOwner } : {}),
+        });
+      }
       const deliveredResults: SlackSendResult[] = [];
+      const buildPreparedRoute = (threadTs?: string): SlackPreparedRoute | undefined => {
+        if (directUserPostChannelId) {
+          return undefined;
+        }
+        return Object.freeze({
+          requestedTo: to,
+          recipientKind: delivery.recipient.kind,
+          recipientId: delivery.recipient.id,
+          channelId,
+          ...(delivery.teamId ? { teamId: delivery.teamId } : {}),
+          ...(threadTs ? { threadTs } : {}),
+        });
+      };
       const reportDelivery = async (
         result: SlackSendResult,
         deliveredBlocks?: (Block | KnownBlock)[],
         acceptedText?: string,
       ) => {
+        const preparedRoute = buildPreparedRoute(
+          result.threadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs),
+        );
         const deliveryResult = annotateSlackPostResult(
           result,
           delivery.teamId,
           deliveredBlocks,
           acceptedText,
+          preparedRoute,
         );
         deliveredResults.push(deliveryResult);
         await opts.onDeliveryResult?.(deliveryResult);
@@ -1023,25 +1067,31 @@ export async function sendMessageSlack(
           sourceMarkdown: messages.length === 1 ? trimmedMessage : undefined,
           metadata,
         });
-        if (pendingBlockFallback && partDelivery.meta?.slackQuestionActionIds.length) {
+        if (pendingBlockFallback && partDelivery.meta?.slackQuestionActionIds?.length) {
           questionDelivery = partDelivery;
         }
       }
 
       const deliveredThreadTs =
         canonicalDeliveredThreadTs ?? normalizeSlackThreadTsCandidate(opts.threadTs);
+      const slackPreparedRoute = buildPreparedRoute(deliveredThreadTs);
+      const finalMeta =
+        questionDelivery?.meta || slackPreparedRoute
+          ? {
+              ...(questionDelivery?.meta
+                ? {
+                    ...questionDelivery.meta,
+                    slackQuestionMessageId: questionDelivery.messageId,
+                  }
+                : {}),
+              ...(slackPreparedRoute ? { slackPreparedRoute } : {}),
+            }
+          : undefined;
       return {
         messageId: lastMessageId,
         channelId: deliveredChannelId,
         threadTs: deliveredThreadTs,
-        ...(questionDelivery?.meta
-          ? {
-              meta: {
-                ...questionDelivery.meta,
-                slackQuestionMessageId: questionDelivery.messageId,
-              },
-            }
-          : {}),
+        ...(finalMeta ? { meta: finalMeta } : {}),
         receipt: createSlackSendReceiptFromResults(deliveredResults, deliveredThreadTs),
       };
     } catch (err) {
