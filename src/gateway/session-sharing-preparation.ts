@@ -67,6 +67,8 @@ import { prepareGatewaySessionStoreTargetReadOnly } from "./session-utils-store-
 import { findCanonicalStoreMatch } from "./session-utils-store-selection.js";
 
 export { SessionMutationFactsUnavailableError, captureSessionMutationRouting };
+
+export class SessionSharingDiscoveryInvalidatedError extends SessionMutationFactsUnavailableError {}
 export type { PreparedSessionSourceFacts, SessionFactsRead };
 
 export function prepareSessionMutationFacts(
@@ -125,6 +127,9 @@ export async function prepareSessionMutationFacts(
     }
   };
   const assertActive = () => {
+    if (active && invalidated && !facts) {
+      throw new SessionSharingDiscoveryInvalidatedError();
+    }
     if (!active || invalidated) {
       throw new SessionMutationFactsUnavailableError();
     }
