@@ -188,6 +188,17 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
     if (argumentError) {
       throw argumentError;
     }
+    if (
+      parsedListings.some(
+        (entry, index) =>
+          getVitestSubcommand(invocations[index]!.args) === "list" &&
+          entry?.options.project?.length,
+      )
+    ) {
+      throw new VitestUsageError(
+        "Native --project filters require one selected config. Select that config before listing.",
+      );
+    }
     return null;
   }
 

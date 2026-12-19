@@ -35,7 +35,9 @@ inventory; forwarded paths do not select additional projects.
 Use the project wrapper for discovery. The CI shard executor rejects `list` so
 inventory requests cannot change a test job into a partial or non-executing run.
 
-Plain-text `list --filesOnly` supports multiple projects. For JSON output, run
+Plain-text `list --filesOnly` supports multiple projects. Native `--project`
+filters require one selected config; select that config before listing, because
+Vitest rejects a config with no matching project. For JSON output, run
 one command per project with distinct filenames: the wrapper forwards the same
 `--json` option to every selected config and rejects shared destinations before
 execution. Ordinary test-run JSON aggregation is unchanged. Relative destinations

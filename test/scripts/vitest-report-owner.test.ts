@@ -427,7 +427,7 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
   );
 
   reportTest.for([false, true])(
-    "lists the selected package project across mixed E2E configs (watch flag: %s)",
+    "rejects a project filter across mixed E2E configs before listing (watch flag: %s)",
     async (watch, { expect, reports }) => {
       const result = await reports.run("changed-package", {
         entry: "projects",
@@ -445,14 +445,15 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
         ],
         env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
       });
-      expect(result.code, result.stderr).toBe(0);
-      expect(result.stdout).toContain("packages/sdk/src/app-sdk-external-boundary.e2e.test.ts");
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Native --project filters require one selected config");
+      expect(result.stdout).toBe("");
       expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
     },
   );
 
   reportTest(
-    "lists the selected package project across mixed E2E files",
+    "rejects a project filter across mixed E2E files before listing",
     async ({ expect, reports }) => {
       const ordinary = "src/commands/models.set.e2e.test.ts";
       fs.mkdirSync(path.join(reports.root, "src/commands"), { recursive: true });
@@ -465,9 +466,9 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
         nativeArgs: ["list", "--project", "package-contract", "--filesOnly"],
         env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
       });
-      expect(result.code, result.stderr).toBe(0);
-      expect(result.stdout).toContain(packaged);
-      expect(result.stdout).not.toContain(ordinary);
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("Native --project filters require one selected config");
+      expect(result.stdout).toBe("");
       expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
     },
   );
