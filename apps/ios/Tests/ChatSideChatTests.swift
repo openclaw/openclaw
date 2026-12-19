@@ -36,7 +36,7 @@ struct ChatSideChatTests {
     @Test func `creation refusals give distinct next steps without exposing session keys`() {
         func refusal(_ code: String) -> String {
             ChatSideChat.creationFailure(GatewayResponseError(
-                method: "sessions.create", code: code, message: "Parent session private-key is still active", details: nil))
+                method: "sessions.create", code: code, message: "Session private-key is busy", details: nil))
         }
         let messages = [refusal("UNAVAILABLE"), refusal("FORBIDDEN"), refusal("INVALID_REQUEST")]
         #expect(Set(messages).count == 3)
