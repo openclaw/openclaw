@@ -210,7 +210,7 @@ function* createMessageToolSteps(
   const actions = discovered?.actions;
   const baseSchema = discovered?.schema ?? MessageToolSchema;
   const description =
-    buildMessageToolDescription(actions) +
+    buildMessageToolDescription(actions, discovered?.channelActions) +
     (supportsPromptReactions && (!actions || actions.includes("react"))
       ? " When the current WebChat prompt permits reactions, react with emoji (and optional remove:true) as the agent. Omit channel, target, and messageId. This stays local; use an explicit external channel and messageId for external reactions."
       : "");
