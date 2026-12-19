@@ -18,6 +18,7 @@ import {
   resolvePluginInstanceOwner,
   type PluginInstanceOwner,
 } from "./plugin-instance-scope.js";
+import { pluginHandsOverTurns } from "./plugin-turn-handover-eligibility.js";
 import type {
   PluginChannelRegistration,
   PluginRecord,
@@ -415,15 +416,38 @@ export function isPluginRecordActive(registry: PluginRegistry, record: PluginRec
   );
 }
 
+const isPluginRecordAdmitting = (r: PluginRecord) =>
+  !r.enabled ||
+  r.status !== "loaded" ||
+  (!pluginInstanceState.records.get(r)?.revoked && getPluginInstance(r)?.acceptingCalls !== false);
+
 export function isPluginRegistryRecordSetAdmitting(registryView: PluginRegistry): boolean {
-  const registry = getPluginRegistryResourceOwner(registryView);
-  return registry.plugins.every(
-    (record) =>
-      !record.enabled ||
-      record.status !== "loaded" ||
-      (!pluginInstanceState.records.get(record)?.revoked &&
-        getPluginInstance(record)?.acceptingCalls !== false),
+  return getPluginRegistryResourceOwner(registryView).plugins.every(isPluginRecordAdmitting);
+}
+
+export function resolveReplacedBorrowedRegistry(registryView: PluginRegistry) {
+  const owner = getPluginRegistryResourceOwner(registryView);
+  const published = getPluginRegistryGatewayOwner(registryView)?.current();
+  if (
+    !published ||
+    getPluginRegistryResourceOwner(published) === owner ||
+    owner.plugins.every(isPluginRecordAdmitting)
+  ) {
+    return null;
+  }
+  const isReady = (n: PluginRecord) =>
+    n.enabled && n.status === "loaded" && isPluginRecordAdmitting(n);
+  const replaced = new Set(
+    owner.plugins.flatMap((r) =>
+      isPluginRecordBorrowed(owner, r) &&
+      !isPluginRecordAdmitting(r) &&
+      pluginHandsOverTurns(r) &&
+      published.plugins.some((n) => n.id === r.id && n !== r && isReady(n))
+        ? [r.id]
+        : [],
+    ),
   );
+  return replaced.size > 0 ? { published, replaced } : null;
 }
 
 export function revokePluginRecord(registry: PluginRegistry, record: PluginRecord): void {
