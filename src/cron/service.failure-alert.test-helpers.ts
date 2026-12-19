@@ -44,17 +44,20 @@ export function setupFailureAlertSuite() {
       runScriptJob: vi.fn<NonNullable<Deps["runScriptJob"]>>(async () => runResult),
     };
     const { sendCronFailureAlert, runScriptJob, ...deps } = mocks;
-    const cron = new CronService({
-      ...cronTestDeps({ storePath }),
-      cronConfig:
-        params.failureAlert === undefined ? undefined : { failureAlert: params.failureAlert },
-      log: noopLogger,
-      ...deps,
-      ...(params.scriptRunnerUnavailable ? {} : { runScriptJob }),
-      ...(params.useFallback ? {} : { sendCronFailureAlert }),
-    });
+    const createService = () =>
+      new CronService({
+        ...cronTestDeps({ storePath }),
+        cronConfig:
+          params.failureAlert === undefined ? undefined : { failureAlert: params.failureAlert },
+        log: noopLogger,
+        ...deps,
+        ...(params.scriptRunnerUnavailable ? {} : { runScriptJob }),
+        ...(params.useFallback ? {} : { sendCronFailureAlert }),
+      });
+    const cron = createService();
     return {
       cron,
+      createService,
       ...mocks,
       addJob: (name: string, overrides?: Partial<CronJobCreate>) =>
         cron.add({

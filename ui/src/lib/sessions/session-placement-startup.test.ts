@@ -8,6 +8,7 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { useFakeClock as fakeTimers } from "../../test-helpers/fake-clock.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import {
   gatewayErrorFrame,
   gatewaySuccessFrame,
@@ -229,13 +230,11 @@ describe("session placement startup", () => {
   });
 
   it("reports a definitive dispatch rejection while placement reconciliation is pending", async () => {
-    const request = vi.fn().mockRejectedValue(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "unknown cloud profile",
-        retryable: false,
-      }),
-    );
+    const request = vi
+      .fn()
+      .mockRejectedValue(
+        gatewayRequestError("INVALID_REQUEST", "unknown cloud profile", { retryable: false }),
+      );
 
     await expect(start(request)).resolves.toEqual({
       status: "dispatch-rejected",
@@ -307,9 +306,7 @@ describe("session placement startup", () => {
       }
       if (method === "sessions.describe") {
         if (unavailableReads++ < 8) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Gateway temporarily unavailable",
+          throw gatewayRequestError("UNAVAILABLE", "Gateway temporarily unavailable", {
             retryable: true,
             details: { reason: "gateway-restarting" },
           });
@@ -370,9 +367,7 @@ describe("session placement startup", () => {
         request.mockResolvedValue({ session: { placement: pending } });
       } else {
         request.mockRejectedValue(
-          new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "gateway restarting",
+          gatewayRequestError("UNAVAILABLE", "gateway restarting", {
             retryable: true,
             details: { reason: "gateway-restarting" },
           }),
@@ -522,11 +517,7 @@ describe("session placement startup", () => {
             return sessionRow(lookup);
           }),
         "chat.send": () => {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "message rejected",
-            retryable: false,
-          });
+          throw gatewayRequestError("INVALID_REQUEST", "message rejected", { retryable: false });
         },
         "sessions.reclaim": () => ({ ok: true }),
       });

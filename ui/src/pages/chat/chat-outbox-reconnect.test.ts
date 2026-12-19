@@ -15,6 +15,7 @@ import {
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -348,10 +349,7 @@ it.each(["legacy Retry", "history Discard", "second rejection"])(
     const [a, b] = await saveOffline("anchor", "A", "B");
     const history = idleChatHistory();
     history.sessionInfo.sessionId = "original";
-    const refusal = new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "Review the target",
-    });
+    const refusal = gatewayRequestError("INVALID_REQUEST", "Review the target");
     const send = vi.fn(ack("ok")).mockRejectedValueOnce(refusal);
     const host = makeChatHost({
       currentSessionId: "original",
@@ -421,9 +419,7 @@ it("uses legacy checks after a definite busy refusal, with the same key", async 
 });
 
 function busyRefusal() {
-  return new GatewayRequestError({
-    code: "UNAVAILABLE",
-    message: "Busy",
+  return gatewayRequestError("UNAVAILABLE", "Busy", {
     retryable: true,
     details: { reason: "chat-session-busy" },
   });
@@ -574,9 +570,7 @@ it.each(["original", "replacement"])(
     history.sessionInfo.sessionId = sessionId;
     history.sessionInfo.activeLeafEntryId = "refreshed-leaf";
     const send = vi.fn(ack("started")).mockRejectedValueOnce(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "Review the target",
+      gatewayRequestError("INVALID_REQUEST", "Review the target", {
         details: { reason: "active-leaf-changed" },
       }),
     );
@@ -644,9 +638,7 @@ it.each(
       status: "running",
     };
     const send = vi.fn(ack("started")).mockRejectedValueOnce(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "Review the target",
+      gatewayRequestError("INVALID_REQUEST", "Review the target", {
         details: { reason: "active-leaf-changed" },
       }),
     );
@@ -867,10 +859,7 @@ it.each([
   }
   if (scenario === "legacy") {
     send.mockImplementationOnce(() => {
-      throw new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "unexpected property 'retryAbortedAttempt'",
-      });
+      throw gatewayRequestError("INVALID_REQUEST", "unexpected property 'retryAbortedAttempt'");
     });
     await retryQueuedChatMessage(host, input.id, { source: "user" });
     await resumeStoredChatOutboxes(host);
@@ -1096,10 +1085,10 @@ it("keeps a guarded replay under review after legacy validation until its receip
   const { input, sent } = await loseGuardedAck();
   const send = vi.fn((params: unknown) => {
     if ("requireIdle" in requireRecord(params, "legacy send")) {
-      throw new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "invalid chat.send params: at root: unexpected property 'requireIdle'",
-      });
+      throw gatewayRequestError(
+        "INVALID_REQUEST",
+        "invalid chat.send params: at root: unexpected property 'requireIdle'",
+      );
     }
     return ack("started")(params);
   });
@@ -1165,12 +1154,14 @@ it.each(["payload", "attachment", "capable peer"])(
     const sent = requestCalls(offlineHost.request, "chat.send")[0]![1];
     expect(sent).toMatchObject({ requireIdle: true, idempotencyKey: input.sendRunId });
 
-    const send = vi.fn(ack("in_flight")).mockRejectedValueOnce(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "invalid chat.send params: at root: unexpected property 'requireIdle'",
-      }),
-    );
+    const send = vi
+      .fn(ack("in_flight"))
+      .mockRejectedValueOnce(
+        gatewayRequestError(
+          "INVALID_REQUEST",
+          "invalid chat.send params: at root: unexpected property 'requireIdle'",
+        ),
+      );
     const next = makeChatHost({ requestHandlers: { "chat.send": send } });
     const detach = chatOutboxOwner(next).subscribe(next);
     await resumeStoredChatOutboxes(next);
@@ -1226,10 +1217,10 @@ it.each(["retry", "receipt", "unattempted"])(
       const legacy = makeChatHost({
         requestHandlers: {
           "chat.send": () => {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "invalid chat.send params: at root: unexpected property 'requireIdle'",
-            });
+            throw gatewayRequestError(
+              "INVALID_REQUEST",
+              "invalid chat.send params: at root: unexpected property 'requireIdle'",
+            );
           },
         },
       });
@@ -1337,10 +1328,7 @@ it.each(["failed history", "active run", "failed subscription", "an active roste
             return saved;
           }
           if (siblingState === "failed history") {
-            throw new GatewayRequestError({
-              code: "INVALID_REQUEST",
-              message: "No sibling history",
-            });
+            throw gatewayRequestError("INVALID_REQUEST", "No sibling history");
           }
           return { messages: [] };
         },
@@ -2348,9 +2336,7 @@ describe("stored delivery commit boundaries", () => {
                 armed = true;
               }
               if (phase === "reconnect") {
-                throw new GatewayRequestError({
-                  code: "UNAVAILABLE",
-                  message: "Gateway temporarily unavailable",
+                throw gatewayRequestError("UNAVAILABLE", "Gateway temporarily unavailable", {
                   retryable: true,
                 });
               }

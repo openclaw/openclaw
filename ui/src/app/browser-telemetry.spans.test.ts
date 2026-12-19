@@ -1,6 +1,8 @@
 /* @vitest-environment jsdom */
 import { faro } from "@grafana/faro-web-sdk";
+import { GatewayPayloadLimitError } from "@openclaw/gateway-client/browser";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { traceChatReply, traceGatewayRequest } from "../api/gateway-request-trace.ts";
 import { startBrowserTelemetry } from "./browser-telemetry.runtime.ts";
 import { BROWSER_TELEMETRY_EXPORT_METHOD } from "./browser-telemetry.ts";
@@ -16,6 +18,9 @@ type ExportedSpan = {
 };
 
 type TraceBatch = {
+  meta?: { page?: { url?: string } };
+  events?: Array<{ name?: string; attributes?: Record<string, string> }>;
+  exceptions?: unknown[];
   traces?: {
     resourceSpans?: Array<{
       scopeSpans?: Array<{
@@ -48,10 +53,13 @@ function settle(trace: ReturnType<typeof traceGatewayRequest>, ok: boolean, erro
 it("exports the chat reply wait, aborts without error status and each reconnect", async () => {
   vi.useFakeTimers();
   const batches: TraceBatch[] = [];
+  let exportBatch = async (batch: TraceBatch) => {
+    batches.push(batch);
+  };
   const listeners = new Set<() => void>();
   let snapshot = {
     phase: "connected",
-    client: { request: async (_method: string, batch: TraceBatch) => batches.push(batch) },
+    client: { request: async (_method: string, batch: TraceBatch) => exportBatch(batch) },
     hello: {
       features: { methods: [BROWSER_TELEMETRY_EXPORT_METHOD] },
       auth: { role: "operator", scopes: ["operator.write"] },
@@ -114,14 +122,121 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
       hello: hello && { ...hello, features: { ...hello.features, methods: [] } },
     });
     await vi.advanceTimersByTimeAsync(1_000);
-    for (let event = 0; event < 30; event += 1) {
-      faro.api.pushEvent("waiting");
+    for (let event = 0; event < 120; event += 1) {
+      faro.api.pushEvent("waiting", { index: String(event) });
     }
+    const otherPage = { page: { url: "https://example.test/settings" } };
+    faro.metas.add(otherPage);
+    faro.api.pushEvent("other-route");
+    faro.metas.remove(otherPage);
     await vi.advanceTimersByTimeAsync(1_000);
+    const beforeReconnect = batches.length;
     publish({ hello });
     await vi.advanceTimersByTimeAsync(121_000);
     publish({});
     await vi.advanceTimersByTimeAsync(1_500);
+    const replayed = batches.slice(beforeReconnect);
+    const waitingBatches = replayed.filter((batch) =>
+      batch.events?.some((event) => event.name === "waiting"),
+    );
+    expect(waitingBatches).toHaveLength(3);
+    const waitingEvents = waitingBatches
+      .flatMap((batch) => batch.events ?? [])
+      .filter((event) => event.name === "waiting");
+    expect(waitingEvents.map((event) => event.attributes?.index)).toEqual(
+      Array.from({ length: 120 }, (_, index) => String(index)),
+    );
+    for (const batch of waitingBatches) {
+      expect(batch.traces).toBeUndefined();
+      expect(batch.events?.length).toBeLessThanOrEqual(50);
+    }
+    expect(
+      replayed.find((batch) => batch.events?.some((event) => event.name === "other-route")),
+    ).toMatchObject({
+      meta: otherPage,
+    });
+
+    const offlineHello = hello && { ...hello, features: { ...hello.features, methods: [] } };
+    publish({ hello: offlineHello });
+    for (let event = 0; event < 200; event += 1) {
+      faro.api.pushEvent("retry", { index: String(event) });
+    }
+    const exportGate = createDeferred();
+    let heldExport = false;
+    exportBatch = async () => {
+      heldExport = true;
+      await exportGate.promise;
+    };
+    publish({ hello });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(heldExport).toBe(true);
+    publish({ hello: offlineHello });
+    for (let event = 200; event < 249; event += 1) {
+      faro.api.pushEvent("retry", { index: String(event) });
+    }
+    exportGate.reject(new Error("fixture inflight disconnect"));
+    await vi.advanceTimersByTimeAsync(0);
+    const beforeRetry = batches.length;
+    exportBatch = async (batch) => {
+      batches.push(batch);
+    };
+    publish({ hello });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      batches
+        .slice(beforeRetry)
+        .flatMap((batch) => batch.events ?? [])
+        .filter((event) => event.name === "retry")
+        .map((event) => event.attributes?.index),
+    ).toEqual(Array.from({ length: 200 }, (_, index) => String(index + 49)));
+
+    publish({ hello: offlineHello });
+    const beforeKinds = batches.length;
+    faro.api.pushEvent("ordered");
+    faro.api.pushError(new Error("fixture ordered error"));
+    publish({ hello });
+    await vi.advanceTimersByTimeAsync(0);
+    const ordered = batches
+      .slice(beforeKinds)
+      .filter(
+        (batch) =>
+          batch.events?.some((event) => event.name === "ordered") || batch.exceptions?.length,
+      );
+    expect(
+      ordered.map((batch) =>
+        batch.events?.some((event) => event.name === "ordered") ? "event" : "exception",
+      ),
+    ).toEqual(["event", "exception"]);
+    expect(ordered.every((batch) => !(batch.events?.length && batch.exceptions?.length))).toBe(
+      true,
+    );
+
+    let rejectedAggregates = 0;
+    exportBatch = async (batch) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(batch)).byteLength;
+      if (bytes > 8_000) {
+        rejectedAggregates += 1;
+        throw new GatewayPayloadLimitError(bytes, 8_000);
+      }
+      batches.push(batch);
+    };
+    publish({ hello: offlineHello });
+    const beforePayload = batches.length;
+    for (let event = 0; event < 2; event += 1) {
+      faro.api.pushEvent("payload", { index: String(event), fixture: "x".repeat(5_000) });
+    }
+    settle(traceGatewayRequest("payload.after"), true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    publish({ hello });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(rejectedAggregates).toBe(1);
+    expect(
+      batches
+        .slice(beforePayload)
+        .flatMap((batch) => batch.events ?? [])
+        .filter((event) => event.name === "payload")
+        .map((event) => event.attributes?.index),
+    ).toEqual(["0", "1"]);
   } finally {
     stop();
   }
@@ -184,4 +299,5 @@ it("exports the chat reply wait, aborts without error status and each reconnect"
     },
   ]);
   expect(named("ui.gateway.connect")[0]!.parentSpanId ?? "").toBe("");
+  expect(named("gateway.rpc payload.after")).toHaveLength(1);
 });

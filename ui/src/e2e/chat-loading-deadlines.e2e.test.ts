@@ -146,30 +146,33 @@ suite.define(() => {
           details: { code: "agent-database-inspection-failed", agentId: "main" },
         },
       };
-      const { gateway, startup, sidebar } = await startPending(page, {
-        featureMethods: catalogMethods,
-        methodResponses: {
-          "sessions.resolve": failure,
-          "sessions.describe": failure,
-          "sessions.list": failure,
-          "sessions.catalog.list": failure,
+      const methods = [
+        "sessions.resolve",
+        "sessions.describe",
+        "sessions.list",
+        "sessions.catalog.list",
+      ];
+      const pending = {
+        __mockError: {
+          code: "UNAVAILABLE",
+          retryable: true,
+          retryAfterMs: 250,
+          message: "Agent main database inspection is pending.",
+          details: { code: "agent-database-inspection-pending", agentId: "main" },
         },
+      };
+      const { gateway, startup, sidebar } = await startPending(page, {
+        startupPendingResponses: 0,
+        awaitInitialRoster: false,
+        featureMethods: catalogMethods,
+        methodResponses: Object.fromEntries(methods.map((method) => [method, pending])),
       });
       await pauseVirtualClock(page);
-      const panelError = page.getByText("Couldn’t load this panel.", { exact: true });
-      let advancedMs = 0;
-      await expect
-        .poll(
-          async () => {
-            if (advancedMs < 150_000) {
-              await page.clock.runFor(1_000);
-              advancedMs += 1_000;
-            }
-            return panelError.isVisible();
-          },
-          { timeout: 30_000 },
-        )
-        .toBe(true);
+      for (const method of methods) {
+        await gateway.setMethodResponse(method, failure);
+      }
+      await page.clock.runFor(5_001);
+
       await page.getByText("Couldn’t load this panel.", { exact: true }).waitFor();
       expect(await startup.count()).toBe(0);
       expect(await page.getByRole("button", { name: "Retry", exact: true }).isEnabled()).toBe(true);
