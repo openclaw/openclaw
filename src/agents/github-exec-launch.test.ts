@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as cliInvocation from "../../cli-invocation.mjs";
 import { CLI_PARENT_BOUND_PRELOAD } from "../../cli-parent-lifetime.mjs";
+import { withNativeSecretService } from "../../test/helpers/native-secret-service.js";
 import { quotePowerShellArg } from "../cli/quote-cli-arg.js";
 import { buildCliRespawnPlan } from "../entry.respawn.js";
 import * as runtimeEntrypoints from "../infra/runtime-process-url.js";
@@ -347,42 +348,48 @@ describe.skipIf(!hasPowerShell)("GitHub launch PowerShell boundary", () => {
   );
 });
 
-it
-  .skipIf(
-    process.platform !== "linux" ||
-      spawnSync("gh", ["--version"]).status !== 0 ||
-      spawnSync("dbus-launch", ["--version"]).status !== 0 ||
-      (await fs.stat(`/run/user/${process.getuid?.()}/bus`).then(
-        () => true,
-        () => false,
-      )) ||
-      (await fs.stat(`/run/user/${process.getuid?.()}/dbus-session`).then(
-        () => true,
-        () => false,
-      )),
-  )
-  .each(["managed", "native"] as const)(
-  "does not leave a D-Bus daemon after %s gh exits",
-  async (mode) => {
-    const root = await tempRoot();
-    const daemons = async () => {
-      const found: number[] = [];
-      for (const pid of await fs.readdir("/proc")) {
-        if (!/^\d+$/.test(pid)) {
-          continue;
-        }
-        try {
-          const [name, env] = await Promise.all([
-            fs.readFile(`/proc/${pid}/comm`, "utf8"),
-            fs.readFile(`/proc/${pid}/environ`, "utf8"),
-          ]);
-          if (name.trim() === "dbus-daemon" && env.split("\0").includes(`HOME=${root}`)) {
-            found.push(Number(pid));
-          }
-        } catch {}
+const headlessGitHubAvailable =
+  process.platform === "linux" &&
+  spawnSync("gh", ["--version"]).status === 0 &&
+  spawnSync("dbus-launch", ["--version"]).status === 0 &&
+  !(await fs.stat(`/run/user/${process.getuid?.()}/bus`).then(
+    () => true,
+    () => false,
+  )) &&
+  !(await fs.stat(`/run/user/${process.getuid?.()}/dbus-session`).then(
+    () => true,
+    () => false,
+  ));
+
+async function sessionDaemons(home: string): Promise<number[]> {
+  const found: number[] = [];
+  for (const pid of await fs.readdir("/proc")) {
+    if (!/^\d+$/.test(pid)) {
+      continue;
+    }
+    try {
+      const [name, env] = await Promise.all([
+        fs.readFile(`/proc/${pid}/comm`, "utf8"),
+        fs.readFile(`/proc/${pid}/environ`, "utf8"),
+      ]);
+      if (name.trim() === "dbus-daemon" && env.split("\0").includes(`HOME=${home}`)) {
+        found.push(Number(pid));
       }
-      return found;
-    };
+    } catch {}
+  }
+  return found;
+}
+
+it
+  .skipIf(!headlessGitHubAvailable)
+  .each(
+    (["managed", "native"] as const).flatMap((mode) =>
+      [undefined, "autolaunch:"].map((address) => ({ mode, address })),
+    ),
+  )(
+  "does not leave a D-Bus daemon after $mode gh exits (address: $address)",
+  async ({ mode, address }) => {
+    const root = await tempRoot();
     try {
       if (mode === "managed") {
         const token = "synthetic-status-token";
@@ -401,7 +408,14 @@ it
         const result = await run(
           buildGitHubExecLaunchArgv(["gh", "auth", "status", "--hostname", "github.com"], profile),
           root,
-          { env: { GH_CONFIG_DIR: profile, HTTPS_PROXY: "http://127.0.0.1:9", NO_PROXY: "" } },
+          {
+            env: {
+              GH_CONFIG_DIR: profile,
+              HTTPS_PROXY: "http://127.0.0.1:9",
+              NO_PROXY: "",
+              DBUS_SESSION_BUS_ADDRESS: address,
+            },
+          },
         );
         const output = `${result.stdout}${result.stderr}`;
         expect(output).toContain("Failed to log in");
@@ -413,19 +427,108 @@ it
             GH_CONFIG_DIR: path.join(root, "empty-gh"),
             GH_TOKEN: undefined,
             GITHUB_TOKEN: undefined,
-            DBUS_SESSION_BUS_ADDRESS: undefined,
+            DBUS_SESSION_BUS_ADDRESS: address,
             XDG_RUNTIME_DIR: undefined,
             DISPLAY: undefined,
             WAYLAND_DISPLAY: undefined,
           }),
         ).resolves.toBeUndefined();
       }
-      expect(await daemons(), "gh exited but left task-owned D-Bus daemons").toEqual([]);
+      expect(await sessionDaemons(root), "gh exited but left task-owned D-Bus daemons").toEqual([]);
     } finally {
-      for (const pid of await daemons()) {
+      for (const pid of await sessionDaemons(root)) {
         killPidIfAlive(pid);
       }
     }
+  },
+);
+
+it
+  .skipIf(
+    !headlessGitHubAvailable ||
+      spawnSync("/bin/sh", [
+        "-c",
+        "command -v gnome-keyring-daemon && command -v gdbus && command -v secret-tool",
+      ]).status !== 0,
+  )
+  .for(
+    (["managed", "native"] as const).flatMap((mode) =>
+      (["socket", "address-file"] as const).map((discovery) => ({ mode, discovery })),
+    ),
+  )(
+  "reads the existing $discovery keyring through $mode gh",
+  async ({ mode, discovery }, { signal }) => {
+    await withNativeSecretService(
+      signal,
+      async (env) => {
+        const home = env.HOME!;
+        const runtime = env.XDG_RUNTIME_DIR!;
+        const fixtureAddress = env.DBUS_SESSION_BUS_ADDRESS!;
+        const initial = await sessionDaemons(home);
+        const token = "synthetic-discovered-keyring-token";
+        const stored = spawnSync(
+          "secret-tool",
+          [
+            "store",
+            "--label=GitHub discovery fixture",
+            "service",
+            "gh:github.com",
+            "username",
+            mode === "native" ? "" : "fixture",
+          ],
+          { env, input: token, encoding: "utf8", timeout: 15000 },
+        );
+        expect(stored.status, stored.stderr).toBe(0);
+        const profile = await profileAt(
+          home,
+          "github.com",
+          mode === "managed" ? "synthetic-launch-token" : undefined,
+        );
+        await fs.writeFile(path.join(profile, "config.yml"), "version: 1\n", { mode: 0o600 });
+        await fs.writeFile(
+          path.join(runtime, "dbus-session"),
+          `DBUS_SESSION_BUS_ADDRESS=${discovery === "socket" ? "disabled:" : fixtureAddress}\r\n`,
+        );
+        const readToken = async (address: string | undefined) => {
+          const commandEnv = {
+            ...env,
+            GH_CONFIG_DIR: profile,
+            GH_TOKEN: undefined,
+            GITHUB_TOKEN: undefined,
+            HTTPS_PROXY: "http://127.0.0.1:9",
+            NO_PROXY: "",
+            DBUS_SESSION_BUS_ADDRESS: address,
+            DISPLAY: undefined,
+            WAYLAND_DISPLAY: undefined,
+          };
+          if (mode === "native") {
+            return await readNativeGitHubToken(commandEnv, false, "github.com");
+          }
+          const result = await run(
+            buildGitHubExecLaunchArgv(
+              ["gh", "auth", "token", "--hostname", "github.com", "--user", "fixture"],
+              profile,
+            ),
+            home,
+            { env: commandEnv },
+          );
+          expect(result.code, result.stderr).toBe(0);
+          return result.stdout.trim();
+        };
+        try {
+          await expect(readToken(fixtureAddress)).resolves.toBe(token);
+          await expect(readToken(undefined)).resolves.toBe(token);
+          expect(await sessionDaemons(home), "gh left an unrelated D-Bus daemon").toEqual(initial);
+        } finally {
+          for (const pid of await sessionDaemons(home)) {
+            if (!initial.includes(pid)) {
+              killPidIfAlive(pid);
+            }
+          }
+        }
+      },
+      discovery === "socket" ? { socketRuntimeDirName: "run,%" } : undefined,
+    );
   },
 );
 
