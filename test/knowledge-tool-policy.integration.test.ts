@@ -70,16 +70,26 @@ import {
 import { replaceSessionEntrySync } from "../src/config/sessions/session-accessor.js";
 import { resolveSessionStorePathForScope } from "../src/config/sessions/session-store-path.js";
 import { resolveCronRunToolsAllow } from "../src/cron/tools-allow.js";
+import { replaceOversizedChatHistoryMessages } from "../src/gateway/chat-history-budget.js";
 import { activateMcpLoopbackClientGrantCapture } from "../src/gateway/mcp-grant-store.js";
 import * as mcp from "../src/gateway/mcp-http-request.test-support.js";
 import { closeMcpLoopbackServer, ensureMcpLoopbackServer } from "../src/gateway/mcp-http.js";
 import { readMcpPayload } from "../src/gateway/mcp-http.test-support.js";
+import {
+  historyPayload,
+  historyRpc,
+  seedHistorySession,
+  seedHistoryTranscript,
+} from "../src/gateway/server-methods/chat-history-fixture.test-support.js";
+import { createHistoryReadContext } from "../src/gateway/server-methods/chat-history.test-helpers.js";
+import { disposeSessionReadContexts } from "../src/gateway/session-read-contexts.test-support.js";
 import { createPluginStateRuntimeStores } from "../src/plugin-state/plugin-state-store.js";
 import { loadOpenClawPlugins } from "../src/plugins/loader.js";
 import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.js";
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../src/plugins/test-helpers/vitest-plugin-host-graph.js";
 import { acquireStandalonePluginToolRegistry } from "../src/plugins/tools.js";
+import { cleanupSessionStateForTest } from "../src/test-utils/session-state-cleanup.js";
 
 vi.mock("../src/agents/participation-access-request.js", async (importOriginal) => {
   const actual =
@@ -2008,6 +2018,86 @@ it.each([
       expect(complete).not.toHaveBeenCalled();
     }
     if (uncheckpointed) {
+      const claimsBefore = (await f.tool("knowledge_records", { kind: "claim" })).records;
+      const publicationsBefore = (await f.tool("knowledge_history", {})).mutations;
+      const expectUnfinished = async () => {
+        expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+          importSummary: { complete: false, unfinished: 1, saved: 0 },
+        });
+        expect(complete).not.toHaveBeenCalled();
+        expect(await checkpoints.lookup(pendingKey)).toBeUndefined();
+        expect(await checkpoints.lookup(key)).toBeUndefined();
+        expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual(
+          claimsBefore,
+        );
+        expect((await f.tool("knowledge_history", {})).mutations).toEqual(publicationsBefore);
+      };
+      const olderCursors = Array.from(
+        { length: 4 },
+        (_, index) =>
+          "history-page:" +
+          Buffer.from(
+            JSON.stringify({
+              sessionId: activity.sessionId,
+              source: "sqlite:legacy-import",
+              messageId: `later-message-${index + 1}`,
+              direction: "older",
+            }),
+          ).toString("base64url"),
+      );
+      request.mockClear();
+      request.mockImplementation(async (_method, params) => {
+        expect(params).toMatchObject({
+          sessionKey: activity.sessionKey,
+          limit: 200,
+          maxBytes: 256 * 1024,
+          maxChars: 64 * 1024,
+        });
+        expect(params).not.toHaveProperty("sessionId");
+        const page =
+          params?.cursor === undefined ? 1 : olderCursors.indexOf(String(params.cursor)) + 2;
+        return {
+          sessionId: activity.sessionId,
+          messages:
+            page === 5
+              ? [{ role: "assistant", content: [originalCall] }]
+              : [
+                  {
+                    role: "assistant",
+                    content: [{ type: "text", text: `Later follow-up ${page}.` }],
+                  },
+                ],
+          hasMore: page < 5,
+          ...(page < 5 && { olderCursor: olderCursors[page - 1] }),
+        };
+      });
+      await expectUnfinished();
+      expect(request.mock.calls.map(([, params]) => params?.cursor)).toEqual([
+        undefined,
+        ...olderCursors.slice(0, 3),
+      ]);
+      for (const partial of [
+        { messages: [], windowReset: true },
+        { messages: [], hasMore: true },
+        {
+          messages: replaceOversizedChatHistoryMessages({
+            messages: [
+              {
+                role: "assistant",
+                content: [originalCall],
+                __openclaw: { id: "z".repeat(4000), seq: 1 },
+              },
+            ],
+            maxSingleMessageBytes: 1_000,
+          }).messages,
+          hasMore: false,
+        },
+      ]) {
+        request.mockClear();
+        request.mockResolvedValue({ sessionId: activity.sessionId, ...partial });
+        await expectUnfinished();
+        expect(request).toHaveBeenCalledOnce();
+      }
       request.mockResolvedValue({
         sessionId: activity.sessionId,
         messages: [{ role: "assistant", content: [originalCall, originalCall] }],
@@ -2036,18 +2126,84 @@ it.each([
       expect(method).toBe("chat.history");
       expect(params).toMatchObject({
         sessionKey: activity.sessionKey,
-        sessionId: activity.sessionId,
         limit: 200,
         maxBytes: 256 * 1024,
         maxChars: 64 * 1024,
       });
+      expect(params).not.toHaveProperty("sessionId");
       return {
         sessionId: activity.sessionId,
-        messages: params?.cursor ? [{ role: "assistant", content: [originalCall] }] : [],
+        messages: params?.cursor
+          ? [
+              {
+                role: "assistant",
+                content: [{ type: "text", text: "Later prose…" }, originalCall],
+                __openclaw: { truncated: true, reason: "display-cap" },
+              },
+            ]
+          : [],
         ...(!params?.cursor && { olderCursor: "original-call-page" }),
       };
     });
+    const handlerResponses: Record<string, unknown>[] = [];
+    await using handlerCleanup = new AsyncDisposableStack();
     if (uncheckpointed) {
+      const config = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
+      setRuntimeConfigSnapshot(config);
+      handlerCleanup.defer(clearRuntimeConfigSnapshot);
+      handlerCleanup.defer(() => cleanupSessionStateForTest({ stateDir: f.f.stateDir }));
+      handlerCleanup.defer(disposeSessionReadContexts);
+      const scope = await seedHistorySession(activity.sessionId);
+      expect(scope.sessionKey).toBe(activity.sessionKey);
+      await seedHistoryTranscript(scope, [
+        [
+          "original-import-message",
+          {
+            role: "assistant",
+            timestamp: 1,
+            content: [originalCall],
+          },
+        ],
+        ...Array.from({ length: 201 }, (_, index): [string, Record<string, unknown>] => [
+          `later-message-${index}`,
+          { role: "assistant", timestamp: index + 2, content: `Later follow-up ${index}.` },
+        ]),
+      ]);
+      const rpc = historyRpc(
+        await createHistoryReadContext({ getRuntimeConfig: () => config }),
+        activity.sessionKey,
+      );
+      request.mockImplementation(async (method, params) => {
+        expect(method).toBe("chat.history");
+        expect(params).toMatchObject({
+          sessionKey: activity.sessionKey,
+          limit: 200,
+          maxBytes: 256 * 1024,
+          maxChars: 64 * 1024,
+        });
+        expect(params).not.toHaveProperty("sessionId");
+        expect(params).not.toHaveProperty("messageId");
+        const history = historyPayload(await rpc("chat.history", params));
+        handlerResponses.push(history);
+        return history;
+      });
+      const claimsBefore = (await f.tool("knowledge_records", { kind: "claim" })).records;
+      const publicationsBefore = (await f.tool("knowledge_history", {})).mutations;
+      f.context.sessionId = activity.sessionId + "-stale";
+      request.mockClear();
+      expect(await f.tool(progress, { operation: "import" })).toMatchObject({
+        importSummary: { complete: false, unfinished: 1, saved: 0 },
+      });
+      expect(request).toHaveBeenCalledOnce();
+      expect(handlerResponses[0]?.sessionId).toBe(activity.sessionId);
+      expect(complete).not.toHaveBeenCalled();
+      expect(await checkpoints.lookup(pendingKey)).toBeUndefined();
+      expect(await checkpoints.lookup(key)).toBeUndefined();
+      expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual(claimsBefore);
+      expect((await f.tool("knowledge_history", {})).mutations).toEqual(publicationsBefore);
+      f.context.sessionId = activity.sessionId;
+      request.mockClear();
+      handlerResponses.length = 0;
       await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
         "overlaps an original imported claim whose wording or identity changed",
       );
@@ -2065,6 +2221,15 @@ it.each([
     });
     expect(complete).toHaveBeenCalledTimes(uncheckpointed ? 2 : 1);
     expect(request).toHaveBeenCalledTimes(2);
+    if (uncheckpointed) {
+      expect(handlerResponses.map((page) => page.sessionId)).toEqual([
+        activity.sessionId,
+        activity.sessionId,
+      ]);
+      expect(handlerResponses[0]?.olderCursor).toEqual(expect.any(String));
+      expect(request.mock.calls[1]?.[1]?.cursor).toBe(handlerResponses[0]?.olderCursor);
+      expect(handlerResponses[1]?.olderCursor).toBeUndefined();
+    }
     expect(
       (await f.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt.state,
     ).toBe("published");
@@ -2194,8 +2359,8 @@ it("recovers a rejected legacy date beside a reconstructable published preferenc
       expect(method).toBe("chat.history");
       expect(params).toMatchObject({
         sessionKey: activity.sessionKey,
-        sessionId: activity.sessionId,
       });
+      expect(params).not.toHaveProperty("sessionId");
       return {
         sessionId: activity.sessionId,
         messages: [

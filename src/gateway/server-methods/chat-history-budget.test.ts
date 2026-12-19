@@ -51,7 +51,7 @@ describe("replaceOversizedChatHistoryMessages", () => {
     expect(messages[0]).not.toBe(last);
   });
 
-  it("returns a metadata-free sentinel when even the placeholder is over budget", () => {
+  it("keeps bounded truncation metadata when original metadata exceeds the placeholder budget", () => {
     const message = {
       role: "user",
       timestamp: 1,
@@ -63,7 +63,10 @@ describe("replaceOversizedChatHistoryMessages", () => {
     expect(messages[0]).toMatchObject({
       content: [{ text: expect.stringContaining("chat.history unavailable") }],
     });
-    expect(messages[0]).not.toHaveProperty("__openclaw");
+    expect(messages[0]).toHaveProperty("__openclaw", { truncated: true, reason: "oversized" });
+    expect(messages[0]).not.toHaveProperty("__openclaw.id");
+    expect(messages[0]).not.toHaveProperty("__openclaw.seq");
+    expect(Buffer.byteLength(JSON.stringify(messages))).toBeLessThan(1_000);
   });
 });
 

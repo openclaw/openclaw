@@ -243,7 +243,10 @@ export async function recoverNotePublications(
     arguments: unknown;
     candidate?: NotePublication;
   };
-  const histories = new Map<string, { calls: ImportCall[]; counts: Map<string, number> }>();
+  const histories = new Map<
+    string,
+    { calls: ImportCall[]; counts: Map<string, number>; complete: boolean }
+  >();
   const callsFor = async (activity: { sessionKey: string; sessionId: string }) => {
     const key = canonical([activity.sessionKey, activity.sessionId]);
     const prior = histories.get(key);
@@ -252,12 +255,14 @@ export async function recoverNotePublications(
     }
     const calls: ImportCall[] = [];
     const counts = new Map<string, number>();
+    const seenCursors = new Set<string>();
+    let complete = false;
+    let intact = true;
     let cursor: string | undefined;
     for (let historyPage = 0; historyPage < 4; historyPage++) {
       assertImportCurrent(context);
       const history = await api.runtime.gateway.request("chat.history", {
         sessionKey: activity.sessionKey,
-        sessionId: activity.sessionId,
         limit: 200,
         maxBytes: 256 * 1024,
         maxChars: 64 * 1024,
@@ -267,14 +272,26 @@ export async function recoverNotePublications(
       if (
         !isRecord(history) ||
         history.sessionId !== activity.sessionId ||
-        !Array.isArray(history.messages)
+        !Array.isArray(history.messages) ||
+        history.windowReset === true ||
+        (history.hasMore !== undefined && typeof history.hasMore !== "boolean")
       ) {
-        calls.length = 0;
-        counts.clear();
         break;
       }
       for (const message of history.messages) {
-        if (!isRecord(message) || message.role !== "assistant" || !Array.isArray(message.content)) {
+        if (!isRecord(message)) {
+          intact = false;
+          continue;
+        }
+        const metadata = message.__openclaw;
+        if (
+          isRecord(metadata) &&
+          metadata.truncated === true &&
+          metadata.reason !== "display-cap"
+        ) {
+          intact = false;
+        }
+        if (message.role !== "assistant" || !Array.isArray(message.content)) {
           continue;
         }
         for (const part of message.content) {
@@ -292,12 +309,21 @@ export async function recoverNotePublications(
           }
         }
       }
-      if (typeof history.olderCursor !== "string" || history.olderCursor === cursor) {
+      if (history.olderCursor === undefined) {
+        complete = intact && history.hasMore !== true && history.nextOffset === undefined;
         break;
       }
+      if (
+        typeof history.olderCursor !== "string" ||
+        !history.olderCursor ||
+        seenCursors.has(history.olderCursor)
+      ) {
+        break;
+      }
+      seenCursors.add(history.olderCursor);
       cursor = history.olderCursor;
     }
-    const result = { calls, counts };
+    const result = { calls, counts, complete };
     histories.set(key, result);
     return result;
   };
@@ -324,7 +350,8 @@ export async function recoverNotePublications(
           : undefined);
       let affected = false;
       if ((!input || pendingProposal) && activity) {
-        const { calls, counts: callCounts } = await callsFor(activity);
+        const { calls, counts: callCounts, complete } = await callsFor(activity);
+        affected = !complete;
         let matched: NotePublication | undefined;
         let ambiguous = false;
         for (const call of calls) {

@@ -110,6 +110,7 @@ function buildChatHistoryUnavailableSentinel(): Record<string, unknown> {
     role: "assistant",
     timestamp: Date.now(),
     content: [{ type: "text", text: CHAT_HISTORY_UNAVAILABLE_SENTINEL }],
+    __openclaw: { truncated: true, reason: "oversized" },
   };
 }
 
