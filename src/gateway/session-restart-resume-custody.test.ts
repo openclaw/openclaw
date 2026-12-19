@@ -469,9 +469,9 @@ async function deliverOwedNoticeAfterRestart(params: {
       log: { warn: vi.fn() },
     };
     restart.context.resolveGatewayContext ??= () => restart.context;
-    const recover = async () => {
+    const recover = async (owed: boolean) => {
       const stores = await prepareRestartStores(restart, [target]);
-      expect(stores?.[0]?.entries.map((row) => row.sessionKey)).toContain(sessionKey);
+      expect(stores?.[0]?.entries.some((row) => row.sessionKey === sessionKey)).toBe(owed);
       await prepareRestartCompletionCustody(restart, stores![0]!);
       expect(restart.log.warn.mock.calls).toEqual([]);
     };
@@ -515,7 +515,10 @@ async function deliverOwedNoticeAfterRestart(params: {
       }
     };
     expect(await settle()).toBe(false);
-    await recover();
+    await recover(true);
+    await settle();
+    expect(received).toHaveLength(1);
+    await recover(false);
     await settle();
     expect(received).toEqual([
       "The Gateway restarted without confirming this subagent's result. Remote work may still be running or may have finished. Check the original worker and its saved work before retrying.",
@@ -608,7 +611,7 @@ it.each([
   { requester: "owner", scopes: [ADMIN_SCOPE], admin: true },
   { requester: "writer", scopes: [READ_SCOPE, WRITE_SCOPE], admin: false },
 ])(
-  "wakes the parent with the saved $requester requester's scopes after a restart",
+  "wakes the parent once across two recoveries with the saved $requester requester's scopes",
   ({ scopes, admin }) =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
       setRuntimeConfigSnapshot({});

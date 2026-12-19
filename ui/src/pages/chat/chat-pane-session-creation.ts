@@ -12,7 +12,10 @@ import {
   type SessionMethodAccess,
 } from "../../lib/session-method-access.ts";
 import type { CatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
-import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
+import {
+  scopedAgentParamsForSession,
+  visibleSessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import { resolveSessionCreateParams } from "../../lib/sessions/session-create-params.ts";
 import {
   isSubagentSessionKey,
@@ -26,9 +29,9 @@ import { canContinueBillingFailure } from "./chat-billing-recovery.ts";
 import { readFailedReply } from "./chat-failed-reply-loader.ts";
 import { isExpiredIncognitoSession, setChatError } from "./chat-history-state.ts";
 import { createChatModelSetupBanner } from "./chat-model-setup.ts";
-import { resolveChatPaneParentSession } from "./chat-pane-header-identity.ts";
 import { ChatPaneRetainedPresentation } from "./chat-pane-retained-presentation.ts";
 import type { bindChatPaneRunRecovery } from "./chat-pane-run-recovery.ts";
+import { beginChatSending } from "./chat-send-state.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import {
   canCreateChatSession,
@@ -69,7 +72,9 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
       this.catalogLoadGeneration === sourceCatalogGeneration &&
       state.sessionKey === sourceSessionKey &&
       resolveChatAgentId(state) === sourceAgentId;
-    state.chatSending = true;
+    const finishSending = beginChatSending(state, (selection) =>
+      visibleSessionMatches(selection, sourceSessionKey, sourceAgentId),
+    );
     try {
       const { continueCapturedCatalogSession } = await retryControlUiImport(
         () => import("./chat-pane-catalog-continuation.runtime.ts"),
@@ -93,10 +98,8 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     } finally {
       if (this.activeCatalogContinuation === continuation) {
         this.activeCatalogContinuation = null;
-        if (state.chatSendingScopeKey == null && state.chatSending) {
-          state.chatSending = false;
-        }
       }
+      finishSending();
     }
   }
 
@@ -137,6 +140,7 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
     selectedSessionArchived: boolean;
     selectedSessionId: string | undefined;
     selectedSession: GatewaySessionRow | undefined;
+    parentSessionTitle: string | undefined;
     sessionKey: string;
     unarchiveAccess: SessionMethodAccess;
     cached?: boolean;
@@ -146,17 +150,13 @@ export abstract class ChatPaneSessionCreation extends ChatPaneRetainedPresentati
       isSubagentSessionKey(params.sessionKey)
     ) {
       const parentKey = resolveUiSessionNavigationParentKey(params.selectedSession);
-      const parent = resolveChatPaneParentSession(
-        params.selectedSession,
-        this.state?.sessionsResult?.sessions ?? [],
-      );
       return {
         kind: "composer-replacement" as const,
         presentation: this.subagentReader ? ("hidden" as const) : ("compact" as const),
         icon: "eye" as const,
         title: t("chat.subagentViewOnly"),
         text: t("chat.subagentSessionDisabled", {
-          parent: parent?.title ?? t("chat.parentSession"),
+          parent: params.parentSessionTitle ?? t("chat.parentSession"),
         }),
         tone: "neutral" as const,
         actionLabel: t("chat.openParentSession"),

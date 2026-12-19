@@ -31,6 +31,7 @@ import {
   buildSessionForkSource,
   preserveSqliteSameKeySessionRolloverLineage,
 } from "./session-entry-lineage.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
 import {
   createMemorySessionMessageCutReader,
   planInPlaceSessionMessageCut,
@@ -108,6 +109,7 @@ function commitParentFork(
       forkSource: buildSessionForkSource({ sessionKey: parentKey, entry: parentEntry }),
       forkedFromParent: true,
       sessionId,
+      ...SESSION_RUN_USAGE_CLEAR_PATCH,
       totalTokens: undefined,
       totalTokensFresh: false,
       totalTokensVersion: undefined,

@@ -22,8 +22,9 @@ vi.mock("./accounts.js", () => {
   };
 });
 
-vi.mock("./client.js", () => {
+vi.mock("./client.js", async (orig) => {
   return {
+    ...(await orig<typeof import("./client.js")>()),
     createMattermostClient: createMattermostClientMock,
     fetchMattermostMe: fetchMattermostMeMock,
   };
@@ -163,6 +164,17 @@ describe("mattermost directory", () => {
       { kind: "channel", id: "channel:pub-1", name: "general", handle: "General" },
       { kind: "group", id: "channel:priv-1", name: "secret", handle: "Secret" },
     ]);
+  });
+
+  it.each(["a", ""])("aggregates peers across teams for query '%s'", async (query) => {
+    mockDefaultAccount();
+    fetchMattermostMeMock.mockResolvedValue({ id: "me" });
+    const u = (...xs: string[]) => xs.map((id) => ({ id, user_id: id }));
+    const q = [u("e", "x", "s"), u("me", "a"), null, u("a", "z"), u("a", "z")];
+    const req = vi.fn(async () => q.shift() ?? Promise.reject(new Error("Mattermost API 403")));
+    createMattermostClientMock.mockReturnValue({ request: req });
+    const res = await listMattermostDirectoryPeers({ cfg: {}, runtime: {} as never, query });
+    expect(res.map((p) => p.id)).toEqual(["user:a", "user:z"]);
   });
 
   it("paginates team members before resolving peer directory users in batches", async () => {

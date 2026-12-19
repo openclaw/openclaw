@@ -41,7 +41,7 @@ export const WORKER_BUNDLE_ARTIFACT_PATHS = [
   WORKER_BUNDLE_RSYNC_RECEIVER_PATH,
 ] as const;
 
-export const WORKER_BUNDLE_CHUNK_PATH_PATTERN = /^worker-chunk-[A-Za-z0-9_-]+\.mjs$/u;
+export const WORKER_BUNDLE_CHUNK_PATH_PATTERN = /^worker-chunk-[A-Za-z0-9_-]+\.(?:mjs|wasm)$/u;
 
 export function workerBundleArchiveRelativePath(sha256: string): string {
   if (!/^[a-f0-9]{64}$/u.test(sha256)) {

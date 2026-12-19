@@ -47,6 +47,7 @@ vi.mock("./providers/shared/guarded-json-api.js", async (importOriginal) => ({
   guardedJsonApiRequest: mocks.carrierRequest,
 }));
 
+// mock-isolation: Runtime wiring tests must not open the call store or start real call timers.
 vi.mock("./manager.js", () => ({
   CallManager: class {
     initialize = mocks.managerInitialize;
@@ -495,6 +496,7 @@ describe("createVoiceCallRuntime lifecycle", () => {
     expect(consultParams).toMatchObject({
       agentId: "support",
       sessionKey: "agent:support:voice:15550009999",
+      toolPolicyCeilingSessionKey: "agent:main:discord:channel:general",
       messageProvider: "voice",
       lane: "voice",
       senderIsOwner: false,
@@ -535,16 +537,23 @@ describe("createVoiceCallRuntime lifecycle", () => {
   it.each([
     { direction: "inbound", senderId: "+15550001234" },
     { direction: "outbound", senderId: "+15550009999" },
-  ])("runs a $direction consult as the remote party's turn", async ({ direction, senderId }) => {
+  ])("keeps the $direction number on a guest turn", async ({ direction, senderId }) => {
     const runAgentTurn = answeringAgent("Answer.");
     setConsultCall({ direction });
 
-    const handler = await startConsult(createRealtimeConfig(), createConsultRuntime(runAgentTurn));
+    const handler = await startConsult(
+      createRealtimeConfig({ toolPolicy: "owner" }, { inboundPolicy: "open" }),
+      createConsultRuntime(runAgentTurn),
+      { commands: { ownerAllowFrom: [senderId] } },
+    );
 
     await expect(handler({ question: "Who is this?" }, "call-1", {})).resolves.toEqual({
       text: "Answer.",
     });
-    expect(consultParamsFrom(runAgentTurn).runContext).toMatchObject({ senderId });
+    expect(consultParamsFrom(runAgentTurn)).toMatchObject({
+      runContext: { senderId },
+      senderIsOwner: false,
+    });
   });
 
   it("applies an explicit responseModel as the consult turn's model override", async () => {

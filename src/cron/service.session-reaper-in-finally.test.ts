@@ -36,7 +36,7 @@ function dueJob(id: string): CronJob {
   });
 }
 
-async function fixture(jobs: CronJob[] = [], deps: Partial<CronServiceDeps> = {}) {
+async function fixture(jobs: CronJob[], deps: Partial<CronServiceDeps>) {
   const store = await makeStorePath();
   const sessionStorePath = path.join(path.dirname(store.storePath), "sessions", "sessions.json");
   await saveCronStore(store.storePath, { version: 1, jobs });

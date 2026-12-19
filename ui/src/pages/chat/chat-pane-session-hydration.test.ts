@@ -34,7 +34,6 @@ function createSecondaryHydrationPane(scopes = ["operator.admin"]) {
       "session.discussion.info",
       "sessions.patch",
       "system.info",
-      "sessions.companion.state",
     ],
     scopes,
   );
@@ -104,14 +103,13 @@ function createSecondaryHydrationPane(scopes = ["operator.admin"]) {
 
 afterEach(() => vi.restoreAllMocks());
 
-it("skips companion hydration for a session-only connection after transcript paint", async () => {
+it("skips branch listing for a session-only connection after transcript paint", async () => {
   const f = createSecondaryHydrationPane(["operator.sessions.write"]);
   await f.deferTranscript()();
   f.commit();
   await f.paintFrame();
   await f.paintFrame();
   expect(f.listBranches).not.toHaveBeenCalled();
-  expect(f.request).not.toHaveBeenCalledWith("sessions.companion.state", expect.anything());
 });
 
 it.each([
@@ -150,10 +148,6 @@ it.each([
   expect(f.patch).toHaveBeenCalledTimes(Number(returning && committed));
   if (!returning) {
     expect(f.listBranches).not.toHaveBeenCalled();
-    expect(f.request).toHaveBeenCalledWith("sessions.companion.state", {
-      sessionKey: f.state.sessionKey,
-      agentId: "work",
-    });
     expect(f.request).toHaveBeenCalledWith("session.discussion.info", expect.anything());
   }
   expect(complete).toHaveBeenCalledOnce();
@@ -186,7 +180,7 @@ it("drops secondary work when the session changes between commit and paint", asy
   expect(complete).toHaveBeenCalledOnce();
 });
 
-it("resumes deferred companion and discussion hydration when a retained pane returns", async () => {
+it("resumes deferred discussion hydration when a retained pane returns", async () => {
   const f = createSecondaryHydrationPane();
   const commitTranscript = f.deferTranscript();
   f.pane.presented = false;
@@ -198,12 +192,9 @@ it("resumes deferred companion and discussion hydration when a retained pane ret
   f.pane.presented = true;
   expect(f.commitEffects).toHaveLength(1);
   f.commit();
-  for (const method of ["session.discussion.info", "sessions.companion.state"]) {
-    expect(f.request).not.toHaveBeenCalledWith(method, expect.anything());
-  }
+  expect(f.request).not.toHaveBeenCalledWith("session.discussion.info", expect.anything());
   void f.paintFrame();
   await f.paintFrame();
 
   expect(f.request).toHaveBeenCalledWith("session.discussion.info", expect.anything());
-  expect(f.request).toHaveBeenCalledWith("sessions.companion.state", expect.anything());
 });

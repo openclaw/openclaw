@@ -3,9 +3,9 @@ import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/config.js";
-import { createDedupeCache, type DedupeCache } from "../../infra/dedupe.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage, hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
+import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
@@ -49,7 +49,10 @@ export type WorktreeOrphanCleanup = {
   failures: Map<string, { dev: number; ino: number; error: unknown; retryAt: number }>;
   nextRetirement?: string;
   nextSnapshotId?: string;
-  failedSnapshots?: DedupeCache;
+  failedSnapshots?: Map<
+    string,
+    Pick<ManagedWorktreeRecord, "removedAt" | "snapshotRef"> & { retryAt: number }
+  >;
 };
 
 function customRetirementParents(
@@ -233,6 +236,7 @@ export async function collectRetiredWorktreeArtifacts({
               `Interrupted worktree creation retained at ${record.path}; inspect its Git registration and native processes before manual recovery`,
             ),
             record.id,
+            "retained-creation",
           );
         }
         if (hasOrphanCandidates && (!reserveForSnapshots || expired.length === 0)) {
@@ -308,7 +312,15 @@ export async function collectRetiredWorktreeArtifacts({
             );
             break;
           }
-          if (delayFailures && orphanCleanup.failedSnapshots?.peek(record.id, performance.now())) {
+          const failure = orphanCleanup.failedSnapshots?.get(record.id);
+          const retryAt =
+            delayFailures &&
+            failure &&
+            failure.removedAt === record.removedAt &&
+            failure.snapshotRef === record.snapshotRef
+              ? failure.retryAt
+              : undefined;
+          if (retryAt !== undefined && performance.now() < retryAt) {
             progress.record(
               "snapshots",
               "deferred",
@@ -318,6 +330,9 @@ export async function collectRetiredWorktreeArtifacts({
             continue;
           }
           beforeRemoval();
+          if (delayFailures) {
+            orphanCleanup.failedSnapshots?.delete(record.id);
+          }
           try {
             const parent = worktreePathKey(path.dirname(record.path));
             if (!record.snapshotRef?.startsWith("refs/openclaw/snapshots/exact-")) {
@@ -398,11 +413,15 @@ export async function collectRetiredWorktreeArtifacts({
           } catch (error) {
             const outcome = progress.error("snapshots", error, record.id);
             if (delayFailures && outcome === "failed") {
-              orphanCleanup.failedSnapshots ??= createDedupeCache({
-                ttlMs: ARTIFACT_RETRY_DELAY_MS,
-                maxSize: 4096,
+              const delay =
+                retryAt === undefined ? ARTIFACT_RETRY_DELAY_MS : 2 * ARTIFACT_RETRY_DELAY_MS;
+              orphanCleanup.failedSnapshots ??= new Map();
+              orphanCleanup.failedSnapshots.set(record.id, {
+                removedAt: record.removedAt,
+                snapshotRef: record.snapshotRef,
+                retryAt: performance.now() + delay,
               });
-              orphanCleanup.failedSnapshots.check(record.id, performance.now());
+              pruneMapToMaxSize(orphanCleanup.failedSnapshots, 4096);
             }
             log.warn(`snapshot retention failed for ${record.id}: ${String(error)}`);
           }
@@ -648,7 +667,7 @@ async function reconcileOrphans(
           const acceptRecord =
             retirement && captureWorktreeRegistryReadGuard(context, "record", retirement);
           const slots = await readPendingWorktrees(env);
-          const current = await readRegistryWorktrees(env);
+          const current = await readRegistryWorktrees(env, { unordered: true });
           const assertPathsCurrent = acceptPaths(undefined);
           const assertRecordCurrent = acceptRecord?.(retirement);
           const owners = await protection.refresh(

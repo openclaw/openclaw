@@ -93,6 +93,7 @@ import { createNodesTool } from "./tools/nodes-tool.js";
 import { createPdfTool } from "./tools/pdf-tool.js";
 import { createAvailablePortalTools } from "./tools/portal-tool.js";
 import { createProgressCardTool } from "./tools/progress-card-tool.js";
+import { resolveProgressCardVisibleInChat } from "./tools/progress-card-visibility.js";
 import { createScreenTool } from "./tools/screen-tool.js";
 import { createSecretsTool } from "./tools/secrets-tool.js";
 import { createSessionProjectTool } from "./tools/session-project-tool.js";
@@ -447,6 +448,7 @@ function* createOpenClawToolsSteps(
     options?.clientCaps?.includes("inline-widgets") !== true;
   const { sessionReadAgentOnly } = resolveSessionReadInvocationPolicy(options);
   const historyAfter = options?.toolBindings?.knowledge_conversation_history_after;
+  const recoverBoundary = options?.toolBindings?.knowledge_conversation_recover_boundary;
   const sessionLookupToolOptions = {
     agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
     sandboxed: options?.sandboxed,
@@ -460,10 +462,18 @@ function* createOpenClawToolsSteps(
       ...options,
       agentId: sessionAgentId,
     });
+  const progressCardVisibleInChat = resolveProgressCardVisibleInChat({
+    config: resolvedConfig,
+    channel: options?.agentChannel ?? options?.gatewayCallerChannel,
+    accountId: options?.agentAccountId ?? options?.gatewayCallerAccountId,
+    explicitVisibleInChat: options?.progressCardVisibleInChat,
+    inputProvenance: options?.inputProvenance,
+  });
   const progressCardTool = progressCardAvailable
     ? createProgressCardTool({
         agentSessionKey: sessionKey,
         agentId: sessionAgentId,
+        visibleInChat: progressCardVisibleInChat,
         onPlanSaved: options?.onProgressCardPlanSaved,
       })
     : null;
@@ -672,6 +682,8 @@ function* createOpenClawToolsSteps(
       ...sessionLookupToolOptions,
       ...(sessionReadAgentOnly && typeof historyAfter === "function"
         ? {
+            recoverBoundary: (key: string, offset: number) =>
+              typeof recoverBoundary === "function" && recoverBoundary(key, offset) === true,
             historyAfter: (key: string) => {
               const stamp: unknown = historyAfter(key);
               return typeof stamp === "number" ? stamp : undefined;

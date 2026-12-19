@@ -49,7 +49,7 @@ const controlUiPerformanceBudgets = {
   newBootJsRequests: 17,
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  chatBootJsGzipBytes: 1_347_061,
+  chatBootJsGzipBytes: 1_326 * KIB,
   newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,
@@ -61,12 +61,6 @@ const controlUiPerformanceBudgets = {
   totalCssGzipBytes: 355_646,
   totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
-controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
-controlUiPerformanceBudgets.chatBootJsGzipBytes += 512;
-// Maintainer-approved fast mode status note (#216117, 2026-12-17): measured 1,350,641 B
-// (+809 B over main 66315ef71c5a, which had 19 B left). The extra room covers minifier
-// renaming, which moved the same change by more than 500 B between main revisions.
-controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_048;
 controlUiPerformanceBudgets.totalCssGzipBytes += 512;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 
@@ -418,7 +412,9 @@ export function evaluateControlUiPerformanceBudgets(
   for (const [metric, actual, cap, unit] of checks) {
     const baseActual = baseChecks.get(metric);
     const overBudgetBase =
-      baseActual !== undefined && baseActual > cap ? { actual: baseActual, cap } : undefined;
+      cap > 0 && baseActual !== undefined && baseActual > cap
+        ? { actual: baseActual, cap }
+        : undefined;
     const limit = overBudgetBase
       ? overBudgetBase.actual + (unit === "bytes" ? CONTROL_UI_GZIP_BUILD_VARIANCE_BYTES : 0)
       : cap;

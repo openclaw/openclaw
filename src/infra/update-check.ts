@@ -413,6 +413,7 @@ async function checkGitUpdateStatus(params: {
       const fetched = await runGit(
         "fetch",
         "--quiet",
+        "--no-auto-maintenance",
         "--no-tags",
         "--no-prune",
         "--no-prune-tags",

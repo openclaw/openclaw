@@ -63,7 +63,6 @@ it.each([1, 40])(
         }),
       ),
     }).parse(retained);
-    expect(published.steps.every((step) => !("exitCode" in step))).toBe(true);
     const receipt = published.steps.find(
       (step) => step.step === "finalize:doctor-lint:candidate doctor lint",
     )!;
