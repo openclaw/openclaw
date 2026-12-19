@@ -41,6 +41,9 @@ export function wrapStreamFnTrimToolCallNames(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
   guardOptions?: ToolCallGuard & { unknownToolThreshold?: number },
+  // The id base this route replays (sanitized and length-capped). History loaded for a new run already
+  // holds that form, so a reused raw id must be compared in it too.
+  toReplayToolCallId?: (id: string) => string,
 ): StreamFn {
   const unknownToolGuardState: UnknownToolLoopGuardState = {
     count: 0,
@@ -59,6 +62,11 @@ export function wrapStreamFnTrimToolCallNames(
       }
     }
     const earlierToolCallIds = new Set(seenToolCallIds);
+    const earlierReplayToolCallIds = toReplayToolCallId
+      ? new Set([...earlierToolCallIds].map(toReplayToolCallId))
+      : undefined;
+    const isEarlierToolCallId = (id: string) =>
+      earlierToolCallIds.has(id) || earlierReplayToolCallIds?.has(toReplayToolCallId!(id)) === true;
     return mapAssistantMessageStream(baseFn(model, context, streamOptions), (stream) => {
       const threshold = guardOptions?.unknownToolThreshold;
       const state = unknownToolGuardState;
@@ -138,7 +146,7 @@ export function wrapStreamFnTrimToolCallNames(
             continue;
           }
           const trimmedId = typeof block.id === "string" ? block.id.trim() : "";
-          if (trimmedId && !earlierToolCallIds.has(trimmedId) && !assignedIds.has(trimmedId)) {
+          if (trimmedId && !isEarlierToolCallId(trimmedId) && !assignedIds.has(trimmedId)) {
             if (block.id !== trimmedId) {
               block.id = trimmedId;
             }
@@ -149,7 +157,7 @@ export function wrapStreamFnTrimToolCallNames(
           let fallbackId = fallbackIdByContentIndex[contentIndex];
           while (
             !fallbackId ||
-            earlierToolCallIds.has(fallbackId) ||
+            isEarlierToolCallId(fallbackId) ||
             usedIds.has(fallbackId) ||
             assignedIds.has(fallbackId)
           ) {
