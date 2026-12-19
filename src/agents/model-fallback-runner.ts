@@ -445,6 +445,7 @@ async function runWithModelFallbackInternal<T>(
         captureHarnessPreflight: true,
         options: {
           ...runOptions,
+          ...(attempts.length ? { previousAttempts: attempts.slice() } : {}),
           ...(candidate.configuredFallbackProfileId
             ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
             : {}),
@@ -536,6 +537,7 @@ async function runWithModelFallbackInternal<T>(
     }
     const failoverContext = { ...candidateRef, ...runAttribution };
     if (err instanceof TranscriptContinuationUnsupportedError) {
+      err.cause ??= lastError;
       transcriptRejection ??= { ...candidateRef, error: err };
       pushSkippedAttempt("route_unavailable", { error: err.message });
       await observeCandidateDecision("skip_candidate", {

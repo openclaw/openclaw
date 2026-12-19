@@ -2,10 +2,26 @@ import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateWithMarker } from "@openclaw/normalization-core/utf16-slice";
 import { areRuntimeModelRefsEquivalent } from "../agents/model-runtime-aliases.js";
+import { normalizeChatType } from "../channels/chat-type.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatRawAssistantErrorForUi } from "../shared/assistant-error-format.js";
 import type { FallbackNoticeState } from "../status/fallback-notice-state.js";
-import type { RuntimeFallbackAttempt } from "./reply/agent-runner-execution.types.js";
+import type {
+  ReplyAgentTurnContext,
+  RuntimeFallbackAttempt,
+} from "./reply/agent-runner-execution.types.js";
+
+export function isPrivateFallbackAudience({
+  followupRun,
+  sessionCtx,
+}: Pick<ReplyAgentTurnContext, "followupRun" | "sessionCtx">) {
+  const chatType = normalizeChatType(sessionCtx.ChatType);
+  return (
+    chatType !== "group" &&
+    chatType !== "channel" &&
+    followupRun.providerFailureAudience !== "member"
+  );
+}
 
 const FALLBACK_REASON_PART_MAX = 80;
 const TRANSIENT_FALLBACK_REASONS = new Set([

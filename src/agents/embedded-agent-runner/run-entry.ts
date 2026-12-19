@@ -189,6 +189,17 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     if (params.selection.cfg.cloudWorkers?.requiredProfile) {
       return policy.runtime;
     }
+    if (
+      runContext?.transcriptContinuation &&
+      !requestedRuntime &&
+      !placementRuntime &&
+      !params.selection.pinnedHarnessId &&
+      policy.runtime === "codex" &&
+      policy.runtimeSource === "implicit" &&
+      !policy.forcedByEnvironment
+    ) {
+      return "openclaw";
+    }
     return requestedRuntime || !placementRuntime
       ? requestedRuntime
       : policy.runtimeSource === "implicit"
@@ -286,6 +297,9 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     ? () => !committedSideEffect()
     : readChannelDeliveryEvidence
       ? () => {
+          if (runContext?.transcriptContinuation) {
+            return true;
+          }
           const evidence = readChannelDeliveryEvidence();
           return (
             !evidence.hasDirectlySentBlockReply &&
@@ -497,6 +511,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             const agentHarnessRuntimeOverride = resolveCandidateRuntime(provider, model);
             const plan = await planCandidate(provider, model, agentHarnessRuntimeOverride);
             const result = await params.runCandidate(provider, model, {
+              previousAttempts: options.previousAttempts,
               resolvedModelSelection,
               modelFallbacksOverride: selection.fallbacksOverride,
               agentHarnessRuntimeOverride,

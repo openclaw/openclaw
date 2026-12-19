@@ -91,6 +91,7 @@ export type TransportDropScenario = {
   retryTransientErrors?: boolean;
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
+  nextProfileAvailable?: boolean;
   fallbackConfigured?: boolean;
   isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
@@ -227,7 +228,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         agentHarness: { id: "embedded" },
       }),
       getApiKeyInfo: () => null,
-      advanceAttemptAuthProfile: vi.fn(async () => false),
+      advanceAttemptAuthProfile: vi.fn(async () => scenario.nextProfileAvailable ?? false),
     },
     getSessionId: () => "session:transport-drop",
   });
@@ -272,6 +273,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         }).continueAfterRepetition,
         genericCompactionRecoveryAllowed: scenario.compactionEnabled ?? false,
         attemptedThinking: new Set(["off"]),
+        setThinkLevel: vi.fn(),
         maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
         refreshTransportForConnectionError: vi.fn(async () => {}),
         snapshot: () => ({
