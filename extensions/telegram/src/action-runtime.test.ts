@@ -821,7 +821,7 @@ describe("Telegram registered action authority and input contracts", () => {
           query: "topics:-1001",
           limit: 1,
         }),
-      ).toEqual([{ kind: "group", id: "-1001:topic:78" }]);
+      ).toEqual([{ kind: "group", id: "-1001:topic:78", threadOwnerId: endpointId() }]);
       const settled = await invoke("thread-delete", deletion, admin);
       expect(settled.details).not.toHaveProperty("warning");
       expect(await loadBindingsFromStore(runtime, "default")).toEqual([]);
@@ -926,7 +926,7 @@ describe("Telegram registered action authority and input contracts", () => {
             query: "topics:-1001",
             limit: 1,
           }),
-        ).toEqual([{ kind: "group", id: sibling }]);
+        ).toEqual([{ kind: "group", id: sibling, threadOwnerId: endpointId() }]);
         const listing = await prepareTelegramThreadListing({
           cfg,
           accountId,
@@ -3156,6 +3156,32 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(await cache.lookup("456:77")).toEqual(prior);
     },
   );
+
+  it("scopes forum listings and directory entries to the endpoint across bots", async () => {
+    const telegram = cfg.channels!.telegram!;
+    telegram.groups = { "-1001": { topics: { "77": {} } } };
+    fixture.responseFor = () => ({ id: -1001, type: "supergroup", is_forum: true });
+    const read = async () => {
+      const params = { cfg, accountId: "default" };
+      const listing = await prepareTelegramThreadListing({
+        ...params,
+        agentId: "main",
+        parent: "-1001",
+        ...directoryContext,
+      });
+      const rows = await listTelegramDirectoryGroupsLive({ ...params, query: "topics:-1001" });
+      expect(rows).toEqual([{ kind: "group", id: "-1001:topic:77", threadOwnerId: endpointId() }]);
+      return listing.threadOwnerId;
+    };
+    const owner = endpointId();
+    expect(await read()).toBe(owner);
+    telegram.botToken = "654321:replacement";
+    telegram.apiRoot += "/";
+    expect(await read()).toBe(owner);
+    telegram.apiRoot += "test";
+    expect(endpointId()).not.toBe(owner);
+    expect(await read()).toBe(endpointId());
+  });
 
   it("binds private import names to the bot ID across rotation and replacement", async () => {
     const telegram = cfg.channels!.telegram!;

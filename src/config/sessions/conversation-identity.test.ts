@@ -145,6 +145,24 @@ it("captures a cron turn's external Telegram forum destination as a group", () =
   );
 });
 
+it("normalizes General before applying the forum endpoint namespace", () => {
+  const resolve = (target: string, owner?: string) =>
+    liveIdentity({
+      Provider: "telegram",
+      ChatType: "group",
+      From: "telegram:group:-100123:topic:1",
+      To: target,
+      MessageThreadId: 1,
+      ConversationRouteThreadOwnerId: owner,
+    });
+  const target = "telegram:-100123:topic:1";
+  const general = resolve(target, "first");
+  expect(general).toMatchObject({ peerId: "-100123", deliveryTarget: "telegram:-100123" });
+  expect(general?.conversationRef).toBe(resolve("telegram:-100123", "first")?.conversationRef);
+  expect(general?.conversationRef).not.toBe(resolve(target, "second")?.conversationRef);
+  expect(general?.conversationRef).not.toBe(resolve(target)?.conversationRef);
+});
+
 it("keeps chosen thread labels separate from an address-only session display", () => {
   const group = {
     chatType: "group" as const,

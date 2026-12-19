@@ -1,4 +1,5 @@
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import type { TelegramThreadSpec } from "./thread-spec.js";
 
 const DEFAULT_TELEGRAM_API_ROOT = "https://api.telegram.org";
 
@@ -37,10 +38,17 @@ export function telegramApiEndpointId(apiRoot?: string): string {
   return prefix === DEFAULT_TELEGRAM_API_ROOT + "/" ? "telegram" : sha256Hex(prefix).slice(0, 32);
 }
 
-// Persist this same opaque owner on inbound, directory and imported rows so
-// the Gateway never joins a private name to another Bot API's topic.
-export function telegramPrivateTopicOwnerId(botUserId: number | undefined, endpoint: string) {
-  if (!botUserId) {
+// Forum topics belong to the endpoint across bots. Preserve existing public
+// Telegram forum references. Private topics also belong to one particular bot.
+export function telegramTopicOwnerId(
+  scope: TelegramThreadSpec["scope"],
+  endpoint: string,
+  botUserId?: number,
+) {
+  if (scope === "forum") {
+    return endpoint === "telegram" ? undefined : endpoint;
+  }
+  if (scope !== "dm" || !botUserId) {
     return undefined;
   }
   return endpoint === "telegram" ? String(botUserId) : `${botUserId}.${endpoint}`;

@@ -133,7 +133,7 @@ export function buildConversationIdentity(params: {
         })
     : undefined;
   const threadId = normalizeThreadId(params.threadId);
-  // The remote account can own a private thread namespace. Include that
+  // The remote account or endpoint can own a thread namespace. Include that
   // parent in both the public ref and SQLite's unique address so reusing a
   // topic number never reassigns existing session links to another owner.
   const owner = normalizeText(params.metadata?.threadOwnerId);
@@ -152,7 +152,8 @@ export function buildConversationIdentity(params: {
     peerId: routedPeerId,
     deliveryTarget: routedTarget,
     threadId,
-    parentConversationRef,
+    // An owner scopes the reference but does not make General a nested conversation.
+    parentConversationRef: parent,
   });
   const peerId = general?.peerId ?? routedPeerId;
   const deliveryTarget = general?.deliveryTarget ?? routedTarget;
@@ -198,6 +199,37 @@ export function resolveLinkedConversationTitle(
     delete metadata.threadSource;
   }
   return { ...(label ? { label } : {}), ...(metadata ? { metadata } : {}) };
+}
+
+export function prepareSessionConversationIdentity(params: {
+  entry: SessionEntry;
+  previousEntry?: SessionEntry | null;
+  routeContext?: ConversationRouteContext | null;
+  threadOwnerId?: string | null;
+}) {
+  const { entry, previousEntry, routeContext, threadOwnerId } = params;
+  const identity = conversationIdentityFromSessionEntry(
+    entry,
+    routeContext ?? (threadOwnerId ? { threadOwnerId } : undefined),
+  );
+  // A route write can reuse the same session key on another server. Neither
+  // the send nor a later projection of the unchanged title names this topic.
+  const addressOnly =
+    threadOwnerId !== undefined ||
+    Boolean(
+      identity?.kind === "group" &&
+      identity.threadId &&
+      entry.topicName &&
+      previousEntry?.topicName === entry.topicName &&
+      previousEntry.displayName === entry.displayName,
+    );
+  if (identity && addressOnly) {
+    delete identity.label;
+    if (entry.subject) {
+      delete identity.fallbackLabel;
+    }
+  }
+  return { identity, addressOnly };
 }
 
 export function conversationIdentityFromSessionEntry(

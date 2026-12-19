@@ -7,7 +7,7 @@ import {
 } from "./session-accessor.sqlite-entry.js";
 import type { SessionEntry } from "./types.js";
 
-export function importedForumThread() {
+export function importedForumThread(threadOwnerId?: string | null) {
   const groupId = "-1007:topic:82";
   const sessionKey = `agent:main:telegram:group:${groupId}`;
   const to = `telegram:${groupId}`;
@@ -20,7 +20,7 @@ export function importedForumThread() {
     deliveryTarget: to,
     threadId: 82,
     label: "Build history",
-    metadata: { threadSource: "imported" },
+    metadata: { threadSource: "imported", ...(threadOwnerId ? { threadOwnerId } : {}) },
   })!;
   // Mirror the first outbound send. No inbound update supplied a topic title.
   const route = {
@@ -28,6 +28,7 @@ export function importedForumThread() {
     accountId: "work",
     to,
     threadId: 82,
+    threadOwnerId,
     ctx: {
       From: from,
       To: to,

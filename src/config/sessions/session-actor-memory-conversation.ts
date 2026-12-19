@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   conversationIdentityFromSessionEntry,
+  prepareSessionConversationIdentity,
   isInheritedGroupAddress,
   resolveLinkedConversationTitle,
   type ConversationIdentity,
@@ -69,15 +70,20 @@ export function syncSessionActorMemoryConversations(
   state: SessionActorMemoryState,
   shared: SessionActorMemoryConversationOwner,
   previousEntry?: SessionEntry,
-  observedContext?: ConversationRouteContext | null,
-  observeConversation = false,
+  options: {
+    routeContext?: ConversationRouteContext | null;
+    observeConversation?: boolean;
+    threadOwnerId?: string | null;
+  } = {},
 ): void {
+  const { routeContext: observedContext, observeConversation, threadOwnerId } = options;
   const entry = state.hot.entry;
   if (!entry) {
     return;
   }
   if (
     !observeConversation &&
+    threadOwnerId === undefined &&
     observedContext === undefined &&
     previousEntry?.sessionId === entry.sessionId &&
     previousEntry.lifecycleRevision === entry.lifecycleRevision &&
@@ -98,7 +104,13 @@ export function syncSessionActorMemoryConversations(
   if (observedContext !== undefined && observedContext !== null && !routeContext) {
     throw new Error("Invalid conversation route context");
   }
-  let identity = conversationIdentityFromSessionEntry(entry, routeContext);
+  const prepared = prepareSessionConversationIdentity({
+    entry,
+    previousEntry,
+    routeContext,
+    threadOwnerId,
+  });
+  let { identity } = prepared;
   if (!identity) {
     state.primaryConversationRef = undefined;
     return;
@@ -108,7 +120,7 @@ export function syncSessionActorMemoryConversations(
       ? state.historicalWindows.get(previousEntry.sessionId)
       : undefined;
   const windows = [state, ...(previousWindow ? [previousWindow] : [])];
-  if (routeContext === undefined) {
+  if (routeContext === undefined && threadOwnerId === undefined) {
     const candidate = identity;
     const links: Array<[string, SessionActorMemoryConversationLink]> = [];
     for (const window of windows) {
@@ -137,7 +149,7 @@ export function syncSessionActorMemoryConversations(
     }
   }
   const now = entry.updatedAt;
-  registerIdentities(shared, [identity], now);
+  registerIdentities(shared, [identity], now, prepared.addressOnly);
   const role = isInheritedGroupAddress(entry, identity) ? "related" : "primary";
   const previous = state.conversationLinks.get(identity.conversationRef);
   const inherited = previous ?? previousWindow?.conversationLinks.get(identity.conversationRef);

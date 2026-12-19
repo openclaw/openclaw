@@ -9,6 +9,7 @@ import {
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   conversationIdentityFromSessionEntry,
+  prepareSessionConversationIdentity,
   isInheritedGroupAddress,
   resolveLinkedConversationTitle,
   type ConversationIdentity,
@@ -32,6 +33,7 @@ import type { SessionEntry } from "./types.js";
 type SessionConversationRole = "participant" | "primary" | "related";
 
 type PreparedSessionConversation = {
+  addressOnly?: boolean;
   identity: ConversationIdentity;
   role: SessionConversationRole;
   routeContext?: ConversationRouteContext | null;
@@ -106,6 +108,7 @@ type SessionConversationWriteInput = {
   previousEntry?: SessionEntry | null;
   canonicalPreviousEntry?: SessionEntry;
   previousWindow?: SessionEntryWindowRow | null;
+  threadOwnerId?: string | null;
   observeConversation?: boolean;
   routeContext?: ConversationRouteContext | null;
   sessionScope: string;
@@ -116,6 +119,7 @@ export function prepareRetainedSessionConversationForWrite(
 ): { conversation: null; primaryConversationId: string | null } | undefined {
   if (
     !params.observeConversation &&
+    params.threadOwnerId === undefined &&
     params.routeContext === undefined &&
     params.canonicalPreviousEntry?.sessionId === params.entry.sessionId &&
     params.canonicalPreviousEntry.lifecycleRevision === params.entry.lifecycleRevision &&
@@ -151,13 +155,14 @@ export function prepareSessionConversationForWrite(params: SessionConversationWr
   if (params.routeContext !== undefined && params.routeContext !== null && !routeContext) {
     throw new Error("Invalid conversation route context");
   }
-  const identity = conversationIdentityFromSessionEntry(params.entry, routeContext);
+  const { identity, addressOnly } = prepareSessionConversationIdentity({ ...params, routeContext });
   if (!identity) {
     return { conversation: null, primaryConversationId: null };
   }
   const conversation: PreparedSessionConversation = {
+    addressOnly,
     identity:
-      routeContext === undefined
+      routeContext === undefined && params.threadOwnerId === undefined
         ? preserveSessionConversationIdentity({
             database: params.database,
             identity,

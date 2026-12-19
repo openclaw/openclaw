@@ -8,7 +8,7 @@ import {
 import { parseStrictInteger, parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { mergeTelegramAccountConfig } from "./account-config.js";
 import { resolveDefaultTelegramAccountSelection } from "./account-selection.js";
-import { telegramApiEndpointId, telegramPrivateTopicOwnerId } from "./api-root.js";
+import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
 import { resolveTelegramBotHasTopicsEnabled } from "./bot-info.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { getOptionalTelegramRuntime } from "./runtime.js";
@@ -93,9 +93,10 @@ export async function listTelegramDirectoryPeersFromConfig(params: DirectoryConf
   }
   const config = resolveTelegramDirectoryConfig(params.cfg, params.accountId);
   const visible = await visibleTopics(params, chatId, configuredTopicIds(config, chatId));
-  const threadOwnerId = telegramPrivateTopicOwnerId(
-    visible.botUserId,
+  const threadOwnerId = telegramTopicOwnerId(
+    "dm",
     telegramApiEndpointId(config.apiRoot),
+    visible.botUserId,
   );
   return visible.ids.slice(0, params.limit ?? undefined).map((id) => ({
     kind: "user" as const,
@@ -126,10 +127,11 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
   if (!scope) {
     return [];
   }
+  const threadOwnerId = telegramTopicOwnerId(scope, telegramApiEndpointId(config.apiRoot));
   return (scope === "forum" ? (await visibleTopics(params, chatId, ids)).ids : ids)
     .map((id) => buildTelegramConversationId({ chatId, thread: { id, scope } }))
     .slice(0, params.limit ?? undefined)
-    .map((id) => ({ kind: "group" as const, id }));
+    .map((id) => ({ kind: "group" as const, id, threadOwnerId }));
 }
 
 export async function resolveTelegramThreadParent(

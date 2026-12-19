@@ -5,7 +5,7 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
-import { telegramPrivateTopicOwnerId } from "./api-root.js";
+import { telegramTopicOwnerId } from "./api-root.js";
 import {
   configuredTopicIds,
   resolveTelegramDirectoryConfig,
@@ -140,9 +140,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
       legacy.push(id);
     }
   }
-  const threadOwnerId = direct
-    ? telegramPrivateTopicOwnerId(scope.botUserId, scope.topicEndpoint)
-    : undefined;
+  const threadOwnerId = telegramTopicOwnerId(kind, scope.topicEndpoint, scope.botUserId);
   const entryIds = [...sources.keys()];
   let onRegistered: (() => Promise<void>) | undefined;
   if (legacy.length && threadOwnerId) {

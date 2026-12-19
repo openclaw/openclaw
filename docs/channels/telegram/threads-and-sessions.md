@@ -80,10 +80,28 @@ known deletions and links from other chats need correction before retrying.
 An import never sends a message, creates a session, grants chat access or
 removes topics missing from the file. Listings still report partial coverage.
 
-Older private sessions can lack a bot ID. OpenClaw keeps their history but
-cannot verify which bot owned the topic. To list the topic for your current
-bot, send a message in it or import its ID. The old label stays with the
-original session.
+### Replace an old conversation reference
+
+A private topic belongs to one bot on one Bot API endpoint. A forum topic
+belongs to the forum on that endpoint. Switching bots on the same account
+and endpoint preserves imported forum names. Changing the `apiRoot` path
+starts a separate directory for both kinds of topic.
+
+An older private session can lack a bot ID. OpenClaw keeps the history and
+label but cannot verify the original bot. If a saved `conversationRef` no
+longer works, verify the bot, endpoint, chat and topic in Telegram. List
+the current account's topics with `message thread list --json`. If the
+topic is missing, preview and apply an import for the verified ID.
+
+```bash
+openclaw message thread import --channel telegram --account work --target=456 --topic 77
+openclaw message thread import --channel telegram --account work --target=456 --topic 77 --apply
+openclaw message thread list --channel telegram --account work --target=456 --json
+```
+
+Find the matching `target` in `payload.threads`. Use its `conversationRef`
+in place of the old value in calls to `conversations.send`. Importing a
+topic leaves old references unchanged.
 
 ## Find configured topics
 

@@ -82,6 +82,21 @@ describe("telegram session route", () => {
     },
   );
 
+  it("scopes forum outbound routes to the selected account endpoint only", async () => {
+    const cfg = config({
+      accounts: { work: { apiRoot: "https://PROXY.example:443/api/", tokenFile: "unused" } },
+    });
+    const work = { cfg, accountId: "work" };
+    const address = "-1001:topic:77";
+    expect(await resolveRoute(address, work)).toMatchObject({
+      threadOwnerId: sha256Hex("https://proxy.example/api/").slice(0, 32),
+      threadId: 77,
+    });
+    expect(await resolveRoute(address)).toMatchObject({ threadOwnerId: null });
+    expect(await resolveRoute("-1001:direct-topic:77", work)).not.toHaveProperty("threadOwnerId");
+    expect(await resolveRoute("-1001", work)).not.toHaveProperty("threadOwnerId");
+  });
+
   it("aligns isolated direct topic sessions with inbound reply routing", async () => {
     const route = await resolveRoute("104506878:topic:174872", {
       cfg: { session: { dmScope: "per-account-channel-peer" } },
@@ -674,6 +689,32 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect(
       await inspectTelegramConversationRouteOwners([saved("123456"), saved("654321")]),
     ).toEqual([mainOwner, null]);
+  });
+
+  it("checks saved forum owners against the endpoint independently of bot identity", async () => {
+    const first = "https://proxy.example/api";
+    const owner = sha256Hex(first + "/").slice(0, 32);
+    const saved = (apiRoot?: string, threadOwnerId?: string) => ({
+      cfg: config({ ...tokenConfig, apiRoot }),
+      accountId: "default",
+      conversation: {
+        kind: "group" as const,
+        peerId: "-100123",
+        target: "-100123:topic:42",
+        threadId: "42",
+        fromRegistry: true as const,
+        threadOwnerId,
+      },
+    });
+    expect(
+      await inspectTelegramConversationRouteOwners([
+        saved("https://PROXY.example:443/api/", owner),
+        saved(first + "/test", owner),
+        saved(first),
+        saved(undefined, owner),
+        saved(),
+      ]),
+    ).toEqual([mainOwner, null, null, null, mainOwner]);
   });
 
   it("separates saved private routes by API endpoint even when the bot ID matches", async () => {

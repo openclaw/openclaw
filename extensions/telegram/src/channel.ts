@@ -42,6 +42,7 @@ import {
   releaseStoppedTelegramAccountResources,
 } from "./account-throttler-lifecycle.js";
 import {
+  mergeTelegramAccountConfig,
   resolveDefaultTelegramAccountId,
   resolveTelegramAccount,
   resolveTelegramAccountConfig,
@@ -57,6 +58,7 @@ import {
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
 import { telegramAgentPrompt } from "./agent-prompt.js";
 import { lookupTelegramChatId } from "./api-fetch.js";
+import { telegramApiEndpointId, telegramTopicOwnerId } from "./api-root.js";
 import { telegramApprovalCapability } from "./approval-native.js";
 import * as auditModule from "./audit.js";
 import {
@@ -469,7 +471,17 @@ export const telegramPlugin = createChatChannelPlugin({
           ...(isGroup && resolvedThreadId !== undefined ? { threadId: resolvedThreadId } : {}),
         });
         if (isGroup) {
-          return baseRoute;
+          if (thread.scope !== "forum" || resolvedThreadId === undefined) {
+            return baseRoute;
+          }
+          const endpoint = telegramApiEndpointId(
+            mergeTelegramAccountConfig(params.cfg, accountId).apiRoot,
+          );
+          // Returning to the public endpoint must drop a previous proxy's namespace.
+          return {
+            ...baseRoute,
+            threadOwnerId: telegramTopicOwnerId(thread.scope, endpoint) ?? null,
+          };
         }
         const inboundBaseSessionKey = resolveTelegramOutboundDirectBaseSessionKey({
           cfg: params.cfg,
