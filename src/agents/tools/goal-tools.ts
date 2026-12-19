@@ -11,6 +11,7 @@ import {
   updateSessionGoalStatus,
 } from "../../config/sessions/goals.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { SessionGoal } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
@@ -20,6 +21,7 @@ import {
 } from "../../sessions/input-provenance.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { stringEnum } from "../schema/typebox.js";
+import { markToolExecutionRefused } from "../tool-effect-receipt.js";
 import {
   type AnyAgentTool,
   ToolInputError,
@@ -35,6 +37,7 @@ type GoalToolOptions = {
   runSessionKey?: string;
   sessionAgentId?: string;
   config?: OpenClawConfig;
+  goalContinuationUnavailable?: true;
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
 };
 
@@ -79,6 +82,40 @@ function resolveGoalSessionScope(options: GoalToolOptions) {
   };
 }
 
+const GOAL_RUNTIME_REFUSAL = "runtime_cannot_pursue_goals";
+
+async function refuseGoalActivationOnUnsupportedRuntime(
+  options: GoalToolOptions,
+  scope: ReturnType<typeof resolveGoalSessionScope>,
+  toolName: "create_goal" | "update_goal",
+) {
+  // The executing runtime's capability is the authoritative admission fact.
+  // External agent runtimes route every turn through the host tool loopback,
+  // which sets goalContinuationUnavailable on the grant; built-in execution
+  // leaves it unset and always pursues goals. The saved entry.agentHarnessId
+  // records the last turn's runtime, not the one running now, so reading it
+  // here would refuse a goal on the first supported turn after a chat switches
+  // off an external harness. It is read only to label the refusal.
+  if (options.goalContinuationUnavailable !== true) {
+    return undefined;
+  }
+  const entry = await readSessionEntryReadOnlyInWorker({
+    sessionKey: scope.sessionKey,
+    storePath: scope.storePath,
+  });
+  return markToolExecutionRefused(
+    jsonResult({
+      status: "refused",
+      reason: GOAL_RUNTIME_REFUSAL,
+      ...(entry?.agentHarnessId ? { runtime: entry.agentHarnessId } : {}),
+      error:
+        "This session's runtime does not start automatic goal turns, so a goal here would never be pursued.",
+      nextAction: `Do not retry ${toolName}. Tell the user that goals are unavailable on this runtime, then continue the requested work within this turn.`,
+    }),
+    { kind: "gated", reason: GOAL_RUNTIME_REFUSAL },
+  );
+}
+
 export function createGetGoalTool(options: GoalToolOptions): AnyAgentTool {
   return {
     label: "Get Goal",
@@ -121,6 +158,10 @@ export function createCreateGoalTool(options: GoalToolOptions): AnyAgentTool {
         message: "token_budget must be a positive integer",
       });
       const scope = resolveGoalSessionScope(options);
+      const refusal = await refuseGoalActivationOnUnsupportedRuntime(options, scope, "create_goal");
+      if (refusal) {
+        return refusal;
+      }
       const goal = await createSessionGoal({
         ...scope,
         actor: { type: "agent", id: scope.sessionKey },
@@ -154,6 +195,16 @@ export function createUpdateGoalTool(options: GoalToolOptions): AnyAgentTool {
       }
       const note = readToolStringParam(params, "note");
       const scope = resolveGoalSessionScope(options);
+      if (status === "resume") {
+        const refusal = await refuseGoalActivationOnUnsupportedRuntime(
+          options,
+          scope,
+          "update_goal",
+        );
+        if (refusal) {
+          return refusal;
+        }
+      }
       const mutation = {
         ...scope,
         actor: { type: "agent" as const, id: scope.sessionKey },

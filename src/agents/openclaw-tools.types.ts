@@ -72,6 +72,7 @@ export type OpenClawSharedToolsOptions = {
   fixedToolListing?: boolean;
   githubPublicationAvailable?: boolean;
   sessionProjectMoveEligible?: boolean;
+  goalContinuationUnavailable?: true;
   cronCreatorAuthorityUnavailableReason?: CronToolOptions["creatorAuthorityUnavailableReason"];
   computerContextEpoch?: { value: number };
   computerExecutionId?: string;

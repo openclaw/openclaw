@@ -103,7 +103,7 @@ vi.mock("../cli-runner/prepare-mcp.js", () => ({
     state.grantContext = options.context;
     return {
       mcpGrant: {
-        context: { sessionKey: "agent:main:main", senderIsOwner: true },
+        context: { ...options.context, sessionKey: "agent:main:main", senderIsOwner: true },
         toolPolicyConfig: {},
       },
     };
@@ -359,6 +359,11 @@ describe("openHarnessToolLoopback", () => {
       { authProfileStore: { profiles: { model: {} } }, toolAuthProfileStore: store },
     );
     expect(resolveGrant(loopback)?.toolAuth).toEqual(expect.objectContaining({ store }));
+  });
+
+  it("marks the grant's runtime as one that never continues goals", async () => {
+    const { loopback } = await open();
+    expect(resolveGrant(loopback)?.context).toMatchObject({ goalContinuationUnavailable: true });
   });
 
   it("leaves tools the run policy denies out of the grant", async () => {

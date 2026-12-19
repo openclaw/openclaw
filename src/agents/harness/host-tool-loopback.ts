@@ -211,6 +211,7 @@ export async function openHarnessToolLoopback(params: {
     modelProvider: attempt.provider ?? "",
     modelId: attempt.modelId ?? "",
   });
+  context.goalContinuationUnavailable = true;
   const excluded = [...(excludedTools ?? []), ...(attempt.disableMessageTool ? ["message"] : [])];
   if (excluded.length) {
     context.excludedToolNames = excluded;
