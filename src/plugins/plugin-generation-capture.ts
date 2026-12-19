@@ -26,6 +26,7 @@ import {
   type PluginSourceCustodyFork,
   type PluginInspectedModule,
   createPluginGenerationModuleLookup,
+  retainRecoverySource,
 } from "./plugin-generation-source-lookup.js";
 import { drainPluginGenerationSteps } from "./plugin-generation-steps.js";
 import {
@@ -157,6 +158,7 @@ export function* createPluginGenerationArtifactSteps(
   );
   const receipt = createPluginGenerationReceipt(sourceOnly ? undefined : nativeAdmission.prepared);
   const { additions, capture: acquireSources, assertModuleAvailable } = sourceCapture;
+  let sourceTransferred = false;
   const captureAdmitted = <T>(run: () => T) => {
     const acquired = execute ? execute(() => acquireSources(run)) : acquireSources(run);
     nativeAdmission.finish(receipt.finish());
@@ -686,6 +688,16 @@ export function* createPluginGenerationArtifactSteps(
       retainSourceCustody: markPluginSourceCaptureOperation(() =>
         custodyFacts(sourceLookup.captureRecoverySource),
       ),
+      takeSourceCustody: markPluginSourceCaptureOperation(() => {
+        if (retained || sourceTransferred) {
+          throw new Error("Only an owned plugin source can be transferred");
+        }
+        const custody = acquireSources(() =>
+          custodyFacts(() => retainRecoverySource(recoveryInput(), sourceCapture)),
+        ).value;
+        sourceTransferred = true;
+        return custody;
+      }),
       describeSourceCustody: () => custodyFacts(recoveryInput),
       ...(captureForCustody && !retained && !resolveFrozenInput
         ? {
@@ -712,10 +724,17 @@ export function* createPluginGenerationArtifactSteps(
         directory,
       }),
       dispose: () => {
-        (retained?.source ?? sourceCapture).dispose();
+        if (!sourceTransferred) {
+          (retained?.source ?? sourceCapture).dispose();
+        }
         clearCaptures();
       },
-      disposeAsync: () => (retained?.source ?? sourceCapture).disposeAsync().then(clearCaptures),
+      disposeAsync: async () => {
+        if (!sourceTransferred) {
+          await (retained?.source ?? sourceCapture).disposeAsync();
+        }
+        clearCaptures();
+      },
     };
   } catch (error) {
     if (failureCleanup === "capture") {
