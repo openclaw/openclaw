@@ -57,6 +57,7 @@ function attachmentMetadata(attachments: readonly ChatAttachment[] = []) {
     attachment.id,
     attachment.mimeType,
     attachment.origin ?? null,
+    attachment.recordedAudio ?? false,
     attachment.fileName ?? "",
     attachment.sizeBytes ?? -1,
     attachment.browserAnnotation ?? null,

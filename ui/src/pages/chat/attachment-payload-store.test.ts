@@ -27,6 +27,7 @@ import { projectMessageMedia } from "./components/chat-message-media-projection.
 import { stubObjectUrls } from "./components/chat-message-media.test-helpers.ts";
 import {
   captureDurableChatAttachments,
+  captureDurableGoalPreviousAttachments,
   hydrateDurableComposerAttachments,
 } from "./durable-composer-persistence.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
@@ -199,6 +200,30 @@ it("keeps restored and independently cloned preview ownership separate", async (
   expect(getChatAttachmentPreviewUrl(clone)).toBe(second);
   releaseChatAttachmentPayloads([clone]);
   expect(revoked).toEqual([first, second]);
+});
+
+it("keeps recorded audio when a goal edit stores its originals separately", async () => {
+  const recording: ChatAttachment = {
+    id: "recorded-audio",
+    mimeType: "audio/wav",
+    fileName: "recording.wav",
+    recordedAudio: true,
+    dataUrl: "data:audio/wav;base64,UklGRg==",
+  };
+  const stored = captureDurableGoalPreviousAttachments(
+    {
+      action: "edit",
+      goalId: "goal",
+      previousDraft: { chatMessage: "Draft", chatAttachments: [recording] },
+    },
+    [],
+  )?.[0];
+  assert(stored && typeof stored === "object", "Missing rollback recording");
+  const [restored] = await hydrateDurableComposerAttachments([stored]);
+  assert(restored, "Missing restored recording");
+  owned.push(restored);
+  expect(restored).toMatchObject({ recordedAudio: true, fileName: recording.fileName });
+  expect(getChatAttachmentDataUrl(restored)).toBe(recording.dataUrl);
 });
 
 it("retains inline previews when object URLs are unavailable", () => {

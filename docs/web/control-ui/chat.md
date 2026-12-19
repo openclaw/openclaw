@@ -140,9 +140,17 @@ The Context panel shows remaining space and reserve when a prompt budget is know
 
 When the provider reports a prompt cache lifetime, the Usage table shows **Prompt cache**: `warm for 2:30`, `warm until 2:31 PM` (over five minutes left), `expired`, or `—` during a run. `/usage` reports the same.
 
+### Send a recording
+
+Turn on **Settings → Labs → Audio recordings** (off by default). In Chat or New Session, click the microphone and speak. Select **Send** while recording to send the clip, or click the microphone again to stop and review it first. You can play or remove the clip before sending. **Escape** cancels recording. Recordings in one message share a 16 MiB limit. Recording stops sooner if you reach the attachment limit.
+
+Use the Gateway’s built-in runtime with a model whose Responses endpoint accepts audio input. Remote workers, CLI backends and plugin runtimes cannot forward recordings. The model receives the WAV file and any text you type, not a transcript. Chat shows the waveform and, when available, a transcript below it. **Settings → Talk → Voice notes** selects the transcriber. **Automatic** uses a ready local Talk transcriber that can also transcribe files. If none is available, you can still send and play the clip. When OpenClaw resends conversation history, it includes the newest recordings that fit in 16 MiB, starting with the current message. It marks older clips that do not fit as omitted rather than sending their captions.
+
+To use the microphone for editable text instead, turn **Audio recordings** off.
+
 ### Voice dictation
 
-Click the microphone to dictate into the draft and again to stop and keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
+With **Audio recordings** off, click the microphone to dictate into the draft and again to stop and keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
 
 If the connection drops while dictating in an existing chat, the Gateway can finish transcribing received audio. Reopen the conversation in the same browser and account to recover the text into the composer. The Gateway holds it in memory for up to 30 minutes; it does not survive a Gateway restart. Recovery never sends a message.
 

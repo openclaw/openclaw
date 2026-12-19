@@ -74,6 +74,7 @@ function captureDurableChatAttachment(attachment: ChatAttachment): StoredAttachm
     draftId: attachment.draftId ?? attachment.id,
     mimeType: attachment.mimeType,
     origin: attachment.origin || undefined,
+    recordedAudio: attachment.recordedAudio || undefined,
     fileName: attachment.fileName || undefined,
     sizeBytes: typeof attachment.sizeBytes === "number" ? attachment.sizeBytes : undefined,
     browserAnnotation: attachment.browserAnnotation || undefined,

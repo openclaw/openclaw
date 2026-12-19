@@ -116,6 +116,7 @@ export class ChatAttachmentReadLifecycle {
     destination: ChatAttachmentReadDestination,
     limits?: ChatAttachmentLimits,
     stagedBytes = 0,
+    options?: Pick<ChatAttachment, "recordedAudio">,
   ): PendingChatAttachmentRead[] {
     this.project(attachments);
     let total = stagedBytes;
@@ -132,6 +133,7 @@ export class ChatAttachmentReadLifecycle {
         attachment: {
           id: generateAttachmentId(),
           origin: "file",
+          ...(options?.recordedAudio ? { recordedAudio: true } : {}),
           mimeType: file.type || "application/octet-stream",
           fileName: file.name || undefined,
           sizeBytes: file.size,
@@ -256,10 +258,12 @@ export function readChatAttachmentFile(
     attachmentLimits?: ChatAttachmentLimits;
     uploadConfig?: ApplicationConfigCapability;
   },
+  onSettled?: (attachment?: ChatAttachment) => void,
 ): void {
   const signal = props.readSignal ?? reads.readSignal;
   if (signal.aborted) {
     reads.remove(entry);
+    onSettled?.();
     return;
   }
   const reader = new FileReader();
@@ -323,6 +327,7 @@ export function readChatAttachmentFile(
       showToast({ message: t(failureMessage), placement: "top-center", severity: "error" });
     }
     entry.destination.onPendingReadsChange?.(-1);
+    onSettled?.(entry.state === "ready" ? entry.attachment : undefined);
   };
   const abort = () => cancel("aborted");
   const onTimeout = () => cancel("error");
