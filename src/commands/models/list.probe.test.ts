@@ -281,14 +281,15 @@ function privateAudioConfig(): OpenClawConfig {
   };
 }
 
-it.each([
+it.each<{ name: string; mixed: boolean; named: boolean; candidate: boolean; replace?: boolean }>([
   { name: "provider", mixed: false, named: false, candidate: true },
   { name: "provider without candidate", mixed: false, named: false, candidate: false },
   { name: "named without candidate", mixed: true, named: true, candidate: false },
   { name: "mixed without candidate", mixed: true, named: false, candidate: false },
+  { name: "mixed replace mode", mixed: true, named: false, candidate: false, replace: true },
 ])(
   "does not use an audio-only credential for $name checks",
-  async ({ mixed, named, candidate }) => {
+  async ({ mixed, named, candidate, replace = false }) => {
     await state.writeAuthProfiles({
       version: 1,
       profiles: {
@@ -314,8 +315,29 @@ it.each([
         data: [{ id: "gpt-5.5", object: "model", capabilities: { chat: true } }],
       });
     });
+    const cfg = privateAudioConfig();
+    if (replace) {
+      cfg.models = {
+        mode: "replace",
+        providers: {
+          openai: providerConfig({
+            models: [
+              {
+                id: "gpt-5.5",
+                name: "Chat",
+                reasoning: false,
+                input: ["text"],
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                contextWindow: 16384,
+                maxTokens: 1024,
+              },
+            ],
+          }),
+        },
+      };
+    }
     const input = probeInput(
-      privateAudioConfig(),
+      cfg,
       named ? { profileIds: [audioProfileId] } : { includeDirectKeys: true },
     );
     input.modelCandidates = candidate ? input.modelCandidates : [];
@@ -333,13 +355,35 @@ it.each([
         model: "openai/gpt-5.5",
       });
     }
-    if (mixed && !named && !candidate) {
+    if (mixed && !named && !candidate && !replace) {
       expect(fetch).toHaveBeenCalled();
     } else {
       expect(fetch).not.toHaveBeenCalled();
     }
   },
 );
+
+it("skips a named private profile whose provider infers audio-only capability", async () => {
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      "groq:transcription": { type: "api_key", provider: "groq", key: "test-audio-only-key" },
+    },
+  });
+  const cfg = privateAudioConfig();
+  cfg.tools!.media!.models = [
+    { provider: "groq", profile: "groq:transcription", baseUrl: audioBaseUrl },
+  ];
+  const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Unexpected request"));
+  const input = probeInput(cfg, { provider: "groq", profileIds: ["groq:transcription"] });
+  input.providers = ["groq"];
+  input.modelCandidates = [];
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { profileId: "groq:transcription", status: "skipped", reasonCode: "media_endpoint" },
+  ]);
+  expect(fetch).not.toHaveBeenCalled();
+  expect(mocks.runner).not.toHaveBeenCalled();
+});
 
 it("skips private audio SecretRefs before resolving them", async () => {
   await state.writeAuthProfiles({

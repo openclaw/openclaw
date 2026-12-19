@@ -261,11 +261,10 @@ export async function buildProbeTargets(params: {
     ];
   };
   const audioOnlyProfiles = new Map<string, Set<string>>();
-  if (
-    cfg.tools?.media?.models?.some(
-      (entry) => entry.profile && entry.capabilities?.includes("audio"),
-    )
-  ) {
+  if (cfg.tools?.media?.models?.some((entry) => entry.profile)) {
+    const { buildMediaUnderstandingCapabilityRegistry } =
+      await import("../../media-understanding/provider-capability-registry.js");
+    const providerRegistry = buildMediaUnderstandingCapabilityRegistry(cfg);
     const sharingCandidates = configuredProbeModelRefs(
       cfg,
       params.agentId ?? resolveDefaultAgentId(cfg),
@@ -285,6 +284,7 @@ export async function buildProbeTargets(params: {
             profileId,
             profile: store.profiles[profileId],
             configBound: binding.kind === "profile" && binding.profileId === profileId,
+            providerRegistry,
             model: candidates.get(providerKey),
             modelCandidates: sharingCandidates,
             workspaceDir,

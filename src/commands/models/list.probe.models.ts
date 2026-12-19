@@ -9,6 +9,7 @@ import { modelKey } from "../../agents/model-ref-shared.js";
 import {
   buildModelAliasIndex,
   resolveConfiguredModelFallbacks,
+  resolveConfiguredModelRef,
   resolveModelRefFromString,
 } from "../../agents/model-selection-resolve.js";
 import { normalizeProviderId, parseModelRef } from "../../agents/model-selection.js";
@@ -19,6 +20,8 @@ import {
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
 import { readUtilityModelSetting } from "../../agents/utility-model-setting.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { resolveEffectiveMediaEntryCapabilities } from "../../media-understanding/entry-capabilities.js";
+import type { MediaUnderstandingCapabilityRegistry } from "../../media-understanding/types.js";
 import { createProviderModelRoutesResolver } from "../../plugins/provider-model-routes.js";
 import { DEFAULT_PROVIDER } from "./shared.js";
 
@@ -41,10 +44,11 @@ export function configuredProbeModelRefs(cfg: OpenClawConfig, agentId: string): 
     allowPluginNormalization: false,
   };
   const aliasIndex = buildModelAliasIndex(selection);
-  const primary = resolveNativeModelPrimary(cfg, agentId);
+  const rawPrimary = resolveNativeModelPrimary(cfg, agentId);
+  const primary = rawPrimary ? resolveConfiguredModelRef(selection) : undefined;
+  const primaryProfile = splitTrailingAuthProfile(rawPrimary ?? "").profile;
   const utility = readUtilityModelSetting(cfg, agentId);
-  return [
-    ...(primary ? [primary] : []),
+  const candidates = [
     ...resolveConfiguredModelFallbacks(selection),
     ...(utility.kind === "explicit" ? [utility.modelRef] : []),
     ...(utility.kind !== "disabled" ? utility.fallbacks : []),
@@ -55,6 +59,12 @@ export function configuredProbeModelRefs(cfg: OpenClawConfig, agentId: string): 
       ? [`${modelKey(resolved.ref.provider, resolved.ref.model)}${profile ? `@${profile}` : ""}`]
       : [];
   });
+  return primary
+    ? [
+        `${modelKey(primary.provider, primary.model)}${primaryProfile ? `@${primaryProfile}` : ""}`,
+        ...candidates,
+      ]
+    : candidates;
 }
 
 export async function isAudioOnlyProbeProfile(params: {
@@ -63,6 +73,7 @@ export async function isAudioOnlyProbeProfile(params: {
   profileId: string;
   profile: AuthProfileCredential | undefined;
   configBound: boolean;
+  providerRegistry: MediaUnderstandingCapabilityRegistry;
   model?: string;
   modelCandidates: string[];
   workspaceDir?: string;
@@ -91,7 +102,13 @@ export async function isAudioOnlyProbeProfile(params: {
   );
   if (
     !bindings.length ||
-    bindings.some((entry) => entry.capabilities?.length !== 1 || entry.capabilities[0] !== "audio")
+    bindings.some((entry) => {
+      const capabilities = resolveEffectiveMediaEntryCapabilities({
+        entry,
+        providerRegistry: params.providerRegistry,
+      });
+      return capabilities?.length !== 1 || capabilities[0] !== "audio";
+    })
   ) {
     return false;
   }
@@ -149,6 +166,23 @@ export async function loadProbeModelCatalog(
   if (!scoped.length) {
     return catalog;
   }
+  const ordinaryProviders = new Set(ordinary.map(normalizeProviderId));
+  const entries = catalog.filter((row) => ordinaryProviders.has(normalizeProviderId(row.provider)));
+  const config = scope.config ?? {};
+  if (config.models?.mode === "replace") {
+    const { overlayConfiguredModelCatalog } = await import("../../agents/model-catalog.js");
+    return [
+      ...entries,
+      ...overlayConfiguredModelCatalog({
+        catalog: [],
+        config,
+        workspaceDir: scope.workspaceDir,
+      }).filter(
+        (row) =>
+          scoped.includes(normalizeProviderId(row.provider)) && row.inference?.chat !== false,
+      ),
+    ];
+  }
   const [
     { cloneAuthProfileStore },
     { createProviderAuthResolver },
@@ -168,9 +202,6 @@ export async function loadProbeModelCatalog(
     import("../../plugins/plugin-metadata-snapshot.js"),
     import("../../plugins/provider-catalog-outcome.js"),
   ]);
-  const ordinaryProviders = new Set(ordinary.map(normalizeProviderId));
-  const entries = catalog.filter((row) => ordinaryProviders.has(normalizeProviderId(row.provider)));
-  const config = scope.config ?? {};
   const pluginMetadataSnapshot = resolvePluginMetadataSnapshot({
     config,
     workspaceDir: scope.workspaceDir,

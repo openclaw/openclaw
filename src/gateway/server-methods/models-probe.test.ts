@@ -196,6 +196,32 @@ it("probes the requested provider so overrides and model selection resolve", asy
   );
 });
 
+it("keeps the inferred provider of a bare configured primary", async () => {
+  const cfg: OpenClawConfig = {
+    agents: { defaults: { model: "local-chat" } },
+    models: {
+      providers: {
+        local: {
+          baseUrl: "https://chat.example.test/v1",
+          models: [
+            {
+              id: "local-chat",
+              name: "Local chat",
+              reasoning: false,
+              input: ["text"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 16384,
+              maxTokens: 1024,
+            },
+          ],
+        },
+      },
+    },
+  };
+  await probe({ provider: "local" }, cfg);
+  expectProbe({ modelCandidates: ["local/local-chat"] });
+});
+
 it("does not invent a native default for a harness-runtime agent", async () => {
   const cfg: OpenClawConfig = {
     agents: { entries: { main: { runtime: { type: "acp" }, model: "harness/model" } } },
