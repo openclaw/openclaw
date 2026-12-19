@@ -53,6 +53,35 @@ describe("renderModelProviders", () => {
     expect(text(alert)).toContain("Couldn’t load model settings. Refresh and try again.");
     expect(text(alert)).toContain("Synthetic provider refusal");
     expect(alert.querySelectorAll(".settings-row__desc")).toHaveLength(2);
+    expect(container.querySelector(".model-providers__refresh-button")).not.toBeNull();
+  });
+
+  it("offers Retry for a recoverable load failure", () => {
+    const container = mount(props({ cards: [], error: "Synthetic provider refusal" }));
+    const retry = [...container.querySelectorAll("button")].find((candidate) =>
+      candidate.textContent?.includes("Retry"),
+    );
+    expect(retry).toBeDefined();
+    expect(container.querySelector(".model-providers__refresh-button")).not.toBeNull();
+  });
+
+  it("shows the read-access denial without Retry or Refresh controls", () => {
+    const container = mount(
+      props({
+        cards: [],
+        error:
+          "This connection doesn’t have read access to model providers. Ask the person who manages your access to grant it.",
+        providerReadDenied: true,
+      }),
+    );
+    const retry = [...container.querySelectorAll("button")].find((candidate) =>
+      candidate.textContent?.includes("Retry"),
+    );
+    expect(retry).toBeUndefined();
+    expect(container.querySelector(".model-providers__refresh-button")).toBeNull();
+    const alert = container.querySelector('[role="alert"]')!;
+    expect(text(alert)).toContain("read access to model providers");
+    expect(text(alert)).not.toContain("Couldn’t load model settings. Refresh and try again.");
   });
   it("keeps access details in open model options and out of selected settings triggers", async () => {
     const onPrimaryChange = vi.fn();

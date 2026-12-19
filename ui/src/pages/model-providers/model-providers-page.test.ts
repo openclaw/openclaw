@@ -1319,3 +1319,35 @@ it("applies provider navigation without replacing an edited search during revali
   page.routeData = { ...routeData, provider: "" };
   await waitForSolid(() => expect(search()?.value ?? "").toBe(""));
 });
+
+it("shows a missing read-access notice instead of a forever skeleton for session-only operators", async () => {
+  const { context, snapshot, gatewaySource } = createHarness("main");
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  snapshot.hello = {
+    ...snapshot.hello!,
+    auth: { role: "operator", scopes: ["operator.sessions.write"] },
+  };
+  gatewaySource.publish({ ...snapshot });
+  const page = createPage(context);
+  page.routeData = {
+    gateway: context.gateway,
+    gatewaySnapshot: snapshot,
+    selectionIntentRevision: context.settingsAgentSelection.intentRevision,
+    data: EMPTY_MODEL_PROVIDERS_DATA,
+    client: snapshot.client,
+    agentId: "main",
+  };
+  mountPage(page);
+  await page.updateComplete;
+  expect(page.view.props.loading).toBe(false);
+  expect(page.view.props.error).toContain("read access to model providers");
+  expect(page.view.props.providerReadDenied).toBe(true);
+  expect(page.renderRoot.textContent).toContain("read access to model providers");
+  expect(page.renderRoot.querySelector(".settings-loading-skeleton")).toBeNull();
+  expect(page.renderRoot.querySelector(".model-providers__refresh-button")).toBeNull();
+  const retryButton = [...page.renderRoot.querySelectorAll("button")].find((button) =>
+    button.textContent?.includes("Retry"),
+  );
+  expect(retryButton).toBeUndefined();
+});

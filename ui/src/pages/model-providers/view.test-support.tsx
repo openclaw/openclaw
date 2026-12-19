@@ -36,6 +36,7 @@ export function props(overrides: Partial<ModelProvidersViewProps> = {}): ModelPr
     refreshing: false,
     error: null,
     providerUsageFailed: false,
+    providerReadDenied: false,
     updatedAt: 1,
     onOpenAgent: () => undefined,
     basePath: "",

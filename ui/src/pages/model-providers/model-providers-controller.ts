@@ -10,6 +10,7 @@ import { isGatewayMethodAdvertised } from "../../lib/gateway-methods.ts";
 import { GatewayPageBinding } from "../../lib/gateway-page-binding.ts";
 import { canonicalModelAuthProviderId } from "../../lib/model-auth.ts";
 import * as modelCatalog from "../../lib/model-catalog-store.ts";
+import { formatMissingOperatorReadScopeMessage } from "../../lib/permission-error.ts";
 import {
   projectGateway,
   projectAgentSelection,
@@ -424,6 +425,13 @@ export function createModelProviders(
 
   function ensureInitialData() {
     if (!readAccess) {
+      if (gateway.connected && state.data === null && routeDataObserved && !loaderPending) {
+        state.data = {
+          ...EMPTY_MODEL_PROVIDERS_DATA,
+          error: formatMissingOperatorReadScopeMessage("model providers"),
+        };
+        dataClient = null;
+      }
       return;
     }
     if (
@@ -666,6 +674,8 @@ export function createModelProviders(
       loading: state.data === null && !rosterError && !noSelectableAgents,
       refreshing: core.loading,
       error: rosterError ?? (noSelectableAgents ? t("agents.noAgents") : data.error),
+      providerReadDenied:
+        !readAccess && gatewaySnapshot.phase === "connected" && !rosterError && !noSelectableAgents,
       providerUsageFailed: data.providerUsageFailed,
       updatedAt: data.updatedAt,
       onOpenAgent: (agentId: string) => navigateToAgent(context, agentId, null, "overview"),
