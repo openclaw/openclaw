@@ -14,15 +14,18 @@ import {
   ServiceInspectionError,
   formatServiceInspectionReason,
 } from "../../daemon/service-inspection-error.js";
+import * as serviceLock from "../../daemon/service-operation-lock.js";
 import { readGatewayServiceState, type GatewayService } from "../../daemon/service.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
+import { StateDatabaseAdmissionPendingError } from "../../infra/gateway-state-owner-errors.js";
 import * as openClawTmp from "../../infra/tmp-openclaw-dir.js";
 import { stopSupervisedPredecessorGateway } from "../../infra/update-candidate-predecessor-stop.js";
 import { createDoctorServiceInspectionBudget } from "../../infra/update-doctor-deadline.js";
 import { createManagedHandoffLeaseStore } from "../../infra/update-managed-service-handoff-lease.js";
 import { findUpdateGatewayStop } from "../../infra/update-run-gateway-stop.js";
 import { createUpdateRun, getUpdateRun } from "../../infra/update-run-ledger.js";
+import { StateDatabaseReadAdmissionInvalidatedError } from "../../state/openclaw-state-db-async-lifecycle.js";
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { createUpdateCommandExecutionGuards } from "./update-command-execution-guards.js";
@@ -199,6 +202,9 @@ it.each(["authority-lost", "ordinary"] as const)(
       expect(collectNestedErrorCandidates(error)).toContain(refusal);
       if (scenario === "authority-lost") {
         expect(collectNestedErrorCandidates(error)).toContain(lost);
+        expect(String(error)).toContain(
+          "Native preparation lost custody (stage=drain, original=operation:unsafe-stop, recheck=caller:other, stopMutation=false)",
+        );
         expect(
           collectNestedErrorCandidates(error).some(
             (cause) => cause instanceof AggregateError && cause.errors.includes(refusal),
@@ -693,6 +699,62 @@ it.each(["before stop", "after stop"] as const)(
       } finally {
         await closeStateDatabaseForTest();
       }
+    }),
+);
+
+it.each([false, true])(
+  "reports native preparation custody without disclosing causes (mutation=%s)",
+  (mutated) =>
+    withServiceHome(async (home) => {
+      mockProcessPlatform("linux");
+      let revoked = false;
+      const recheck = new StateDatabaseAdmissionPendingError(
+        "/private/db",
+        "private admission details",
+      );
+      const original = new StateDatabaseReadAdmissionInvalidatedError("private invalidation");
+      const unrelated = Object.assign(new Error("private cleanup"), { code: "SQLITE_BUSY" });
+      const wrapped = new AggregateError([unrelated, original], "private native envelope");
+      if (mutated) {
+        vi.spyOn(serviceLock, "withGatewayServiceOperationLock").mockImplementationOnce(
+          async (_env, operation) =>
+            operation(() => {
+              if (revoked) {
+                throw recheck;
+              }
+            }),
+        );
+      }
+      mockMaintenanceService(home, {
+        isEnabled: async () => true,
+        stop: async ({ onMutation, assertCurrent }) => {
+          if (mutated) {
+            onMutation?.({ mode: "systemctl-stop" });
+          }
+          revoked = true;
+          try {
+            assertCurrent?.();
+          } catch (error) {
+            expect(error).toBe(original);
+            throw wrapped;
+          }
+        },
+      });
+      const failure = await maybeStopManagedServiceBeforeMutableUpdate({
+        ...maintenanceDefaults,
+        retainNativeIdentity: true,
+        assertCurrent: (phase) => {
+          if (revoked && (phase !== "restore" || !mutated)) {
+            throw phase === "restore" ? recheck : original;
+          }
+        },
+      }).catch((error: unknown) => error);
+      assert(failure instanceof AggregateError);
+      expect(failure.errors).toEqual([wrapped, recheck]);
+      expect(failure.cause).toBe(recheck);
+      expect(failure.message).toBe(
+        `Native preparation lost custody (stage=native-stop, original=caller:read-invalidated, recheck=${mutated ? "native" : "caller"}:state-admission-pending, stopMutation=${mutated})`,
+      );
     }),
 );
 

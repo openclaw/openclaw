@@ -1,12 +1,28 @@
-import { ServiceInspectionError } from "../../daemon/service-inspection-error.js";
+import {
+  ServiceInspectionError,
+  GatewayServiceStopUnsafeError,
+  GatewayMaintenanceResidentChangedError,
+  isServiceInspectionReason,
+} from "../../daemon/service-inspection-error.js";
+import { GatewayServiceAuthorityError } from "../../daemon/service-update-authority.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
+  GatewayStateOwnerContentionError,
+  StateDatabaseAccessError,
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
 } from "../../infra/gateway-state-owner-errors.js";
+import { isSqliteLockError } from "../../infra/sqlite-error-diagnostics.js";
+import { SqliteCoordinatorError } from "../../infra/sqlite-lifecycle-errors.js";
+import {
+  SqliteWorkerAdmissionTimeoutError,
+  hasSqliteWorkerErrorCode,
+} from "../../infra/sqlite-worker-error.js";
+import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import { createUpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
+import { isStateDatabaseReadAdmissionInvalidatedError } from "../../state/openclaw-state-db-async-lifecycle.js";
 
 /** Preserve the rejecting owner before aggregation and public diagnostic projection. */
 export function createManagedServiceStopError(error: unknown, env?: NodeJS.ProcessEnv) {
@@ -43,4 +59,63 @@ export function createManagedServiceStopError(error: unknown, env?: NodeJS.Proce
       ],
     },
   );
+}
+
+const nativeFailureKinds = [
+  [GatewayServiceStopUnsafeError, "unsafe-stop"],
+  [GatewayMaintenanceResidentChangedError, "resident-changed"],
+  [GatewayServiceAuthorityError, "service-authority"],
+  [DoctorMaintenanceRefusalError, "doctor-refusal"],
+  [GatewayStateOwnerContentionError, "state-contention"],
+  [StateDatabaseAdmissionPendingError, "state-admission-pending"],
+  [StateDatabaseOfflineMaintenanceError, "offline-maintenance"],
+  [StateDatabaseAccessError, "state-access"],
+  [SqliteWorkerAdmissionTimeoutError, "sqlite-admission-timeout"],
+  [SqliteCoordinatorError, "sqlite-coordinator"],
+  [UpdatePreMutationError, "pre-mutation"],
+] as const;
+
+export type GuardFailure = { guard: "caller" | "native"; error: unknown };
+
+// Native callers may wrap a guard refusal. Attribute only the same thrown object,
+// never a matching message. Doctor prints this summary instead of the cause graph.
+export function nativeFailure(error: unknown, failure?: GuardFailure) {
+  try {
+    const graph = collectNestedErrorCandidates(error);
+    const matched =
+      failure &&
+      (error === failure.error ||
+        (failure.error instanceof Error && graph.includes(failure.error)));
+    const guard = matched ? failure.guard : "operation";
+    const causes =
+      matched && error !== failure.error ? collectNestedErrorCandidates(failure.error) : graph;
+    for (const cause of causes) {
+      if (isStateDatabaseReadAdmissionInvalidatedError(cause)) {
+        return `${guard}:read-invalidated`;
+      }
+      if (isSqliteLockError(cause)) {
+        return `${guard}:sqlite-lock`;
+      }
+      for (const code of ["closed", "overloaded", "unavailable", "outcome-unknown"] as const) {
+        if (hasSqliteWorkerErrorCode(cause, code)) {
+          return `${guard}:sqlite-${code}`;
+        }
+      }
+    }
+    for (const cause of causes) {
+      if (cause instanceof ServiceInspectionError) {
+        const reason = cause.reason;
+        return `${guard}:${typeof reason === "string" && isServiceInspectionReason(reason) ? reason : "inspection"}`;
+      }
+      for (const [type, kind] of nativeFailureKinds) {
+        if (cause instanceof type) {
+          return `${guard}:${kind}`;
+        }
+      }
+    }
+    return `${guard}:other`;
+  } catch {
+    // Diagnostic inspection must not replace either failure.
+    return "unclassified";
+  }
 }
