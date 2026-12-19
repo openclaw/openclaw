@@ -504,7 +504,7 @@ it.each([false, true])(
     if (pending) {
       await closeOpenClawAgentDatabasesAsync();
       const release = createDeferred();
-      const waiting = createDeferred();
+      let retry: Promise<void> | undefined;
       const admission = { env: database.env, source: "startup" as const };
       recordAgentDatabaseAdmissions(
         [
@@ -521,26 +521,24 @@ it.each([false, true])(
       const sweep = withAgentDatabasePreparationContext(
         () => ({
           hasPendingAgents: true,
-          waitForAgentPreparation: () => {
-            waiting.resolve();
-            return release.promise;
-          },
+          waitForAgentPreparation: () => release.promise,
           registerInputRecovery: () => {},
           isAgentInputRecoveryPending: () => false,
         }),
-        () => sweepSessionStateWatchNotices(database),
+        () =>
+          sweepSessionStateWatchNotices({
+            ...database,
+            trackDeferredSweep: (run) => (retry = run()),
+          }),
       );
       try {
-        await awaitGateBeforeSettlement(
-          waiting.promise,
-          sweep,
-          "Sweep exited while inspection was pending",
-        );
+        await sweep;
+        expect(retry).toBeDefined();
         expect(peekSystemEventEntries(watchers[0])).toHaveLength(0);
       } finally {
         recordAgentDatabaseAdmissions([], admission);
         release.resolve();
-        await sweep;
+        await retry;
       }
       expect(peekSystemEventEntries(watchers[0])).toHaveLength(1);
     } else {
