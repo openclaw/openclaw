@@ -1332,6 +1332,17 @@ describe("delivery-queue recovery", () => {
     expect(deliverInput).toEqual(expect.objectContaining(storedOptions));
     expect(deliverInput).not.toHaveProperty("mirror");
   });
+  it("recovers a queued send with its session but without a live receipt source", async () => {
+    const session = { key: "agent:main:fixture", agentId: "main" };
+    await enqueue({ session });
+    await recover({ deliver });
+    expect(deliver).toHaveBeenCalledOnce();
+    const delivery = mockCallRecord(deliver);
+    expect(delivery).not.toHaveProperty("messageActionSource");
+    expect(delivery.session).toEqual(session);
+    expect(await loadPendingDeliveries(tmpDir())).toHaveLength(0);
+  });
+
   it("continues past high-backoff entries and recovers ready entries behind them", async () => {
     const now = Date.now();
     const blockedId = await enqueue({ payloads: [{ text: "blocked" }] });

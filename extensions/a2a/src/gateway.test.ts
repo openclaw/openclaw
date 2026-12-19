@@ -3,11 +3,20 @@ import { registerPluginHttpRoute } from "openclaw/plugin-sdk/webhook-ingress";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { a2aChannelPlugin } from "./channel.js";
 import { createA2aGatewayFixture } from "./gateway.test-support.js";
+import {
+  a2aPeerScope,
+  clearA2aTaskReadReceipts,
+  currentReceiptGeneration,
+  getTaskReceipt,
+  recordAcceptedSend,
+} from "./task-receipts.js";
 import * as taskStores from "./task-store.js";
 import { createTerminalStoreFixture } from "./task-store.test-support.js";
 
 afterEach(() => {
+  clearA2aTaskReadReceipts();
   resetPluginRuntimeStateForTest();
+  vi.restoreAllMocks();
 });
 
 describe("A2A gateway account lifecycle", () => {
@@ -32,6 +41,48 @@ describe("A2A gateway account lifecycle", () => {
     expect(fixture.ctx.getStatus()).toEqual(
       expect.objectContaining({ lifecycle: "stopped", running: false, connected: false }),
     );
+  });
+
+  it("revokes receipts before an awaited store stop that later fails", async () => {
+    const fixture = createA2aGatewayFixture();
+    let release!: () => void;
+    let stopping!: () => void;
+    const beganStopping = new Promise<void>((resolve) => {
+      stopping = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(taskStores.A2aTaskStore.prototype, "stop").mockImplementation(async () => {
+      stopping();
+      await gate;
+      throw new Error("synthetic store stop failure");
+    });
+    const lifecycle = a2aChannelPlugin.gateway!.startAccount!(fixture.ctx);
+    await vi.waitFor(() => expect(fixture.ctx.getStatus().lifecycle).toBe("ready"));
+    const scope = a2aPeerScope({
+      accountId: "default",
+      peerName: "hermes",
+      url: "https://peer.example/a2a",
+      outboundToken: undefined,
+    });
+    expect(
+      recordAcceptedSend({
+        peerScope: scope,
+        taskId: "task-1",
+        source: "fixture-source",
+        contextId: "fixture-context",
+        generation: currentReceiptGeneration(),
+      }),
+    ).toBe(true);
+    fixture.controller.abort();
+    await beganStopping;
+    try {
+      expect(getTaskReceipt(scope, "task-1")).toBeUndefined();
+    } finally {
+      release();
+      await expect(lifecycle).rejects.toThrow("synthetic store stop failure");
+    }
   });
 
   it("restores terminal state before admitting any HTTP routes", async () => {

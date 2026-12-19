@@ -130,6 +130,37 @@ describe("agent-runner-utils", () => {
       };
     }
 
+    it("captures the host lifecycle at mint time when reset retains the session ID", () => {
+      let lifecycleRevision = "before-reset";
+      const turn = {
+        ...makeTurn(),
+        getActiveSessionEntry: () => ({
+          sessionId: source.sessionId,
+          updatedAt: 1,
+          lifecycleRevision,
+        }),
+      };
+      const first = mintReplyMessageActionTurnCapability(turn, source.runId);
+      lifecycleRevision = "after-reset";
+      const next = mintReplyMessageActionTurnCapability(turn, source.runId);
+      try {
+        expect(
+          resolveMessageActionTurnAuthorization({ ...source, token: first })
+            ?.sessionLifecycleRevision,
+        ).toBe("before-reset");
+        expect(
+          resolveMessageActionTurnAuthorization({ ...source, token: next })
+            ?.sessionLifecycleRevision,
+        ).toBe("after-reset");
+        expect(resolveMessageActionTurnCapability({ ...source, token: next })).not.toHaveProperty(
+          "sessionLifecycleRevision",
+        );
+      } finally {
+        revokeMessageActionTurnCapability(first);
+        revokeMessageActionTurnCapability(next);
+      }
+    });
+
     it("mints host-only dashboard authority for the original admitted identity", () => {
       const turn = makeTurn();
       const now = Date.now();

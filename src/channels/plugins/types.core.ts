@@ -591,6 +591,8 @@ export type ChannelMessageActionContext = {
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   sessionKey?: string | null;
   sessionId?: string | null;
+  /** Host-attested source lifecycle for channel actions that bind task receipts. */
+  sessionLifecycleRevision?: string | null;
   inboundEventKind?: InboundEventKind;
   agentId?: string | null;
   gateway?: {
@@ -677,6 +679,10 @@ export type ChannelMessageActionAdapter = {
     result: unknown;
     send: ChannelToolSend;
   }) => ChannelToolSend | null;
+  /** @internal Forward the host-resolved message-action source to the send adapter. */
+  forwardMessageActionSource?: boolean;
+  /** Add provider-specific fields to a confirmed core send's message-tool result. */
+  projectSendResult?: (result: MessageReceiptSourceResult) => Record<string, unknown>;
   prepareSendPayload?: (params: {
     ctx: ChannelMessageActionContext;
     to: string;

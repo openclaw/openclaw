@@ -4,7 +4,7 @@ import {
   listBundledChannelPluginIds,
 } from "./test-helpers/bundled-channel-plugin-loader.js";
 
-const MESSAGE_TOOL_ARTIFACT_PLUGIN_IDS = ["imessage", "slack"] as const;
+const MESSAGE_TOOL_ARTIFACT_PLUGIN_IDS = ["a2a", "imessage", "slack"] as const;
 
 describe("bundled channel message-tool artifact parity", () => {
   const artifactDescribers = new Map<string, unknown>();

@@ -160,6 +160,13 @@ export type ChannelMessageSendTextContext<TConfig = OpenClawConfig> = {
   to: string;
   text: string;
   sessionKey?: string;
+  /** @internal Identity of the message action that initiated this delivery. */
+  messageActionSource?: {
+    agentId: string;
+    sessionKey: string;
+    sessionId: string;
+    sessionLifecycleRevision?: string | null;
+  };
   accountId?: string | null;
   deps?: OutboundSendDeps;
   replyToId?: string | null;
@@ -217,6 +224,7 @@ export type ChannelMessageSendResult = {
   outcome?: MessageReceiptSourceResult["outcome"];
   receipt: MessageReceipt;
   messageId?: string;
+  meta?: Record<string, unknown>;
   target?: MessageReceiptSourceResult["target"];
 };
 

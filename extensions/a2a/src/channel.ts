@@ -36,6 +36,7 @@ import {
 import { DEFAULT_ACCOUNT_ID } from "./accounts.js";
 import { A2A_CHANNEL_ID, a2aChannelSetupPlugin } from "./channel-base.js";
 import { dispatchA2aInbound } from "./inbound.js";
+import { a2aMessageActions } from "./message-actions.js";
 import { sendA2aChannelText } from "./outbound.js";
 import {
   A2aProtocolError,
@@ -47,6 +48,7 @@ import {
 } from "./protocol.js";
 import { filterA2aReplyPayload } from "./reply-payload.js";
 import { getA2aChannelRuntime } from "./runtime.js";
+import { clearA2aTaskReadReceipts, taskReceiptSource } from "./task-receipts.js";
 import { A2aTaskStore, openTerminalStore } from "./task-store.js";
 import type { A2aChannelConfig, ResolvedA2aChannelAccount } from "./types.js";
 
@@ -142,10 +144,16 @@ const a2aChannelMessageAdapter = defineChannelMessageAdapter({
         accountId: ctx.accountId,
         to: ctx.to,
         text: ctx.text,
+        receiptSource: taskReceiptSource(ctx.messageActionSource),
         assertDirectAdapterHandoff: ctx.assertDirectAdapterHandoff,
       });
       return {
         messageId: result.messageId,
+        meta: {
+          taskId: result.taskId,
+          contextId: result.contextId,
+          readAvailable: result.readAvailable,
+        },
         receipt: createMessageReceiptFromOutboundResults({
           results: [{ channel: A2A_CHANNEL_ID, messageId: result.messageId }],
           kind: "text",
@@ -236,6 +244,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
         },
       }),
     }),
+    actions: a2aMessageActions,
     gateway: {
       startAccount: async (ctx) => {
         const { account } = ctx;
@@ -573,6 +582,7 @@ export const a2aChannelPlugin: ChannelPlugin<ResolvedA2aChannelAccount> = create
           ctx.setStatus(channelReadyPatch({ accountId: account.accountId }));
           await waitUntilAbort(ctx.abortSignal);
         } finally {
+          clearA2aTaskReadReceipts();
           for (const unregister of unregisterRoutes.toReversed()) {
             unregister();
           }

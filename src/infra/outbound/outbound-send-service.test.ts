@@ -161,6 +161,39 @@ it("forces durable core delivery and accepts the route before publishing its rec
   expect(onDeliveryResult).toHaveBeenCalledWith(evidence);
 });
 
+it("forwards only an attested source to the opted-in core adapter", async () => {
+  mocks.dispatch.mockResolvedValue(null);
+  const identity = { agentId: "main", sessionKey: "agent:main:fixture", sessionId: "incarnation" };
+  const channelPlugin = plugin("direct", { forwardMessageActionSource: true });
+  await send({
+    channelPlugin,
+    agentId: identity.agentId,
+    input: { sessionKey: identity.sessionKey, sessionId: identity.sessionId },
+  });
+  expect(mocks.send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messageActionSource: undefined }),
+  );
+  await send({
+    channelPlugin,
+    agentId: identity.agentId,
+    input: {
+      sessionKey: identity.sessionKey,
+      sessionId: identity.sessionId,
+      messageActionSource: identity,
+    },
+  });
+  expect(mocks.send).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      messageActionSource: identity,
+      session: expect.not.objectContaining({ messageActionSource: expect.anything() }),
+    }),
+  );
+  await send({ channelPlugin: plugin("direct"), input: { messageActionSource: identity } });
+  expect(mocks.send).toHaveBeenLastCalledWith(
+    expect.objectContaining({ messageActionSource: undefined }),
+  );
+});
+
 it("marks message-action controls once before core queue persistence", async () => {
   const buttons = (value: string): ReplyPayload["presentation"] => ({
     blocks: [{ type: "buttons", buttons: [{ label: "A", action: { type: "callback", value } }] }],
