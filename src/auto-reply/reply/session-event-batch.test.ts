@@ -4,10 +4,12 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   consumeSelectedSystemEventEntries,
   enqueueRequiredSystemEventEntry,
+  peekSystemEvents,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import * as owedStore from "../../sessions/owed.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import type { SessionEventOptions, SessionEventReceipt } from "./session-event-contract.js";
 
 const mocks = vi.hoisted(() => ({ enqueue: vi.fn() }));
@@ -251,6 +253,68 @@ test("does not repeat a refused admission while all wake slots are still occupie
   expect(read).toHaveBeenCalledTimes(1);
   expect(withheld).toHaveBeenCalledWith(item, "failed");
   expect(mocks.enqueue).not.toHaveBeenCalled();
+});
+
+function storedCompletion(text: string) {
+  return enqueueBatchedSessionEventForHost(text, {
+    agentId: "main",
+    sessionKey,
+    source: "exec",
+    execResultStored: true,
+    sourceTurnId: `exec:${text}`,
+    expectedTarget: target,
+  });
+}
+
+test("keeps both results when a poll acknowledges the first during storage", async () => {
+  prepareBatch();
+  const stored = createDeferredCore<void>();
+  using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
+  const first = storedCompletion("first");
+  const second = storedCompletion("second");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(fold).toHaveBeenCalledTimes(1);
+  stored.resolve(undefined);
+  expect(first.cancel()).toBe(false);
+  expect(peekSystemEvents(sessionKey)).toEqual(["first", "second"]);
+  await expect(second.settled).resolves.toMatchObject({ status: "completed" });
+  expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith("first\nsecond", expect.anything());
+  expect(peekSystemEvents(sessionKey)).toHaveLength(0);
+});
+
+test("releases the lane when every stored result is acknowledged", async () => {
+  prepareBatch();
+  const stored = createDeferredCore<void>();
+  using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
+  const first = storedCompletion("first");
+  const second = storedCompletion("second");
+  const later = completion("later");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(fold).toHaveBeenCalledTimes(1);
+  expect(first.cancel()).toBe(false);
+  expect(first.cancel()).toBe(false);
+  expect(second.cancel()).toBe(true);
+  stored.resolve(undefined);
+  await expect(first.settled).resolves.toMatchObject({ status: "cancelled" });
+  await expect(second.settled).resolves.toMatchObject({ status: "cancelled" });
+  await expect(later.settled).resolves.toMatchObject({ status: "completed" });
+  expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith("later", expect.anything());
+});
+
+test("honors individual acknowledgements if combining stored results fails", async () => {
+  prepareBatch();
+  const stored = createDeferredCore<void>();
+  using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
+  const first = storedCompletion("first");
+  const second = storedCompletion("second");
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(fold).toHaveBeenCalledTimes(1);
+  expect(second.cancel()).toBe(false);
+  stored.reject(new Error("storage refused"));
+  await expect(first.settled).resolves.toMatchObject({ status: "failed", executionStarted: false });
+  await expect(second.settled).resolves.toMatchObject({ status: "cancelled" });
+  expect(mocks.enqueue).not.toHaveBeenCalled();
+  expect(peekSystemEvents(sessionKey)).toHaveLength(0);
 });
 
 test("coalesces close completions and keeps waking a long task without a human message", async () => {

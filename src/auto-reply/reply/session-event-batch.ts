@@ -38,7 +38,7 @@ type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   releaseAuthority?: () => void;
   settled: Deferred<SessionEventOutcome>;
   accepted: Deferred<Awaited<SessionEventReceipt["accepted"]>>;
-  batch?: { receipt: SessionEventReceipt; size: number; cancelled: Set<HeldOccurrence> };
+  batch?: { receipt?: SessionEventReceipt; size: number; cancelled: Set<HeldOccurrence> };
 };
 
 const lanes = new Map<string, HeldOccurrence[]>();
@@ -117,8 +117,20 @@ export function enqueueBatchedSessionEventForHost(
       if (!batch) {
         return !member.retired && claim.ownership.cancel();
       }
+      if (member.retired || batch.cancelled.has(member)) {
+        return false;
+      }
       batch.cancelled.add(member);
-      return batch.cancelled.size === batch.size && batch.receipt.cancel();
+      if (batch.cancelled.size < batch.size) {
+        return false;
+      }
+      if (batch.receipt) {
+        return batch.receipt.cancel();
+      }
+      for (const pending of batch.cancelled) {
+        pending.ownership.cancel();
+      }
+      return true;
     },
     settled: member.settled.promise,
     accepted: member.accepted.promise,
@@ -126,7 +138,7 @@ export function enqueueBatchedSessionEventForHost(
 }
 
 function retire(key: string, member: HeldOccurrence) {
-  if (member.retired || member.batch) {
+  if (member.retired || member.batch?.receipt) {
     return;
   }
   member.retired = true;
@@ -207,11 +219,20 @@ function startGroup(key: string, held: HeldOccurrence[]) {
   );
   const [head, ...others] = storedResults;
   if (head && others.length > 0) {
+    // The write can absorb every sibling into the first row before its promise settles.
+    const batch = { size: group.length, cancelled: new Set<HeldOccurrence>() };
+    for (const member of group) {
+      member.batch = batch;
+    }
     void fold(head, others).then(
       () => startSharedTurn(key, held, group, target, occurrences, text),
       (error: unknown) => {
         for (const member of group) {
-          member.ownership.release();
+          if (batch.cancelled.has(member)) {
+            member.ownership.cancel();
+          } else {
+            member.ownership.release();
+          }
         }
         refuseSharedTurn(key, held, group, occurrences, error);
       },
@@ -230,6 +251,9 @@ function refuseSharedTurn(
 ) {
   consumeSelectedSystemEventEntries(group[0]!.queueKey, occurrences);
   for (const member of group) {
+    if (member.retired) {
+      continue;
+    }
     member.retired = true;
     member.releaseAuthority?.();
     member.accepted.resolve({ ok: false, error: String(error) });
@@ -252,6 +276,10 @@ function startSharedTurn(
   text: string,
 ) {
   const first = group[0]!;
+  if (group.every((member) => member.retired)) {
+    startGroup(key, held);
+    return;
+  }
   for (const member of group) {
     member.ownership.release();
   }
@@ -270,7 +298,11 @@ function startSharedTurn(
     refuseSharedTurn(key, held, group, occurrences, error);
     return;
   }
-  const batch = { receipt, size: group.length, cancelled: new Set<HeldOccurrence>() };
+  const batch = {
+    receipt,
+    size: group.length,
+    cancelled: first.batch?.cancelled ?? new Set<HeldOccurrence>(),
+  };
   for (const member of group) {
     member.batch = batch;
     member.releaseAuthority?.();
