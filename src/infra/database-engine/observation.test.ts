@@ -238,6 +238,8 @@ describe("database engine observation", () => {
     expect(contents).not.toContain("secret");
 
     createSubsystemLogger("database").warn("Connection is unavailable");
-    expect(consoleOutput).toHaveBeenCalledWith(expect.stringContaining("Connection is unavailable"));
+    expect(consoleOutput).toHaveBeenCalledWith(
+      expect.stringContaining("Connection is unavailable"),
+    );
   });
 });
