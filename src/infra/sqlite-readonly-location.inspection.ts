@@ -43,6 +43,7 @@ import {
   assertExistingDatabaseIdentity,
   readDatabaseFileIdentity,
 } from "./sqlite-worker-identity.js";
+import { writeSqliteWorkerResponse } from "./sqlite-worker-stdout.js";
 
 export async function inspectSqliteReadOnlyLocation(
   args: string[],
@@ -272,9 +273,15 @@ export async function runSqliteReadOnlyInspection(args: string[]): Promise<void>
     if (!result.ok) {
       process.exitCode = 1;
     }
-    await new Promise<void>((resolve, reject) => {
-      process.stdout.write(JSON.stringify(result), (error) => (error ? reject(error) : resolve()));
-    });
+    if (args[0] === "sync") {
+      await writeSqliteWorkerResponse(result);
+    } else {
+      await new Promise<void>((resolve, reject) => {
+        process.stdout.write(JSON.stringify(result), (error) =>
+          error ? reject(error) : resolve(),
+        );
+      });
+    }
     delivered = true;
     if (prepared) {
       releaseSnapshotTempDirectory(prepared.cleanupRoot ?? path.dirname(prepared.location));
