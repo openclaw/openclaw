@@ -1067,6 +1067,28 @@ describe("keep-warm eligibility", () => {
     },
   );
 
+  it("skips keep-warm when a custom context engine owns the assembled prefix", async () => {
+    await withWarmSession("keep-warm-custom-context-engine", async ({ seed, workspaceDir }) => {
+      keepWarmInfo.mockClear();
+      await seed("custom-engine");
+      await mockWorker(workspaceDir);
+      vi.mocked(runtimeConfig.getRuntimeConfig).mockReturnValue({
+        agents: { defaults: { model: { primary: "openai/gpt-5.6" } } },
+        plugins: { slots: { contextEngine: "lossless-claw" } },
+      });
+      const forkSpy = mockPing();
+
+      await runPromptCacheKeepWarm(new AbortController().signal);
+
+      expect(forkSpy).not.toHaveBeenCalled();
+      expect(
+        keepWarmInfo.mock.calls
+          .filter(([message]) => message === "Prompt cache keep-warm skipped")
+          .map(([, meta]) => (meta as { reason: string }).reason),
+      ).toEqual(["custom context engine"]);
+    });
+  });
+
   it("still pings an ultrafast session whose route sends no service tier", async () => {
     await withWarmSession("keep-warm-ultrafast-untiered", async ({ seed, workspaceDir }) => {
       await seed("untiered", { fastMode: "ultrafast" });

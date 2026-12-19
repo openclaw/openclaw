@@ -141,6 +141,7 @@ const NOTED_SKIPS = new Set([
   "prewarm unsupported on this route",
   "prewarm unsupported on the ultrafast tier",
   "not interactive",
+  "custom context engine",
 ]);
 const MAX_NOTED_SKIPS = 256;
 
@@ -234,6 +235,13 @@ async function readPlan(
   /** Receives the route that answered the last settled reply, once read. */
   observed: { answering?: { provider: string; model: string } } = {},
 ): Promise<Plan | string> {
+  const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
+  if (contextEngine && contextEngine !== defaultSlotIdForKey("contextEngine")) {
+    // A custom engine may keep summaries keyed by the parent session. The prewarm fork
+    // assembles under a fresh key, so it cannot rebuild that prefix and would pay to
+    // write a cache the next real turn never reads.
+    return "custom context engine";
+  }
   if (entry.archivedAt !== undefined || entry.pendingFinalDelivery) {
     return "archived or delivering";
   }
@@ -255,11 +263,8 @@ async function readPlan(
   });
   const branch = manager.getBranch();
   const { model } = resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry });
-  const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   const idleEnabled =
-    !isIdleSummaryDisabled(cfg) &&
-    (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
-    !(entry.chatType === "direct" && getMemoryProviderRuntime());
+    !isIdleSummaryDisabled(cfg) && !(entry.chatType === "direct" && getMemoryProviderRuntime());
   if (
     held &&
     idleEnabled &&
