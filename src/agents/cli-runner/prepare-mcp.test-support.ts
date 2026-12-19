@@ -522,6 +522,7 @@ export function registerCliMcpPreparationTests({
     expect(preparedBackend.env).toMatchObject({
       OPENCLAW_MCP_TOKEN: token,
       OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
+      OPENCLAW_MCP_SESSION_KEY: sessionKey,
     });
     expect(JSON.stringify(preparedBackend.env)).not.toContain(messageActionTurnCapability);
     expect(scopedArgs).toMatchObject({ messageActionTurnCapability });

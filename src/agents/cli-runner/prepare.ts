@@ -1189,6 +1189,7 @@ async function prepareCliRunContextWithinReadFence(
         ? {
             OPENCLAW_MCP_TOKEN: mcpClientGrantCapture.transportToken,
             OPENCLAW_MCP_CLI_CAPTURE_KEY: "",
+            ...(params.sessionKey ? { OPENCLAW_MCP_SESSION_KEY: params.sessionKey } : {}),
           }
         : undefined,
       warn: (message) => cliBackendLog.warn(message),
