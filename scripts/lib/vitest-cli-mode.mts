@@ -1,19 +1,7 @@
-import { createCLI } from "vitest/node";
+import { vitestCliOptions } from "./vitest-cli-options.generated.mts";
 
 const NON_RUN_VITEST_SUBCOMMANDS = new Set(["bench", "list", "related"]);
-const VITEST_OPTION_TAKES_VALUE = (() => {
-  const cli = createCLI();
-  return new Map<string, boolean>(
-    [cli.globalCommand, ...cli.commands].flatMap((command) =>
-      command.options.flatMap((option) =>
-        option.names.map(
-          (name) =>
-            [`${name.length === 1 ? "-" : "--"}${name}`, option.isBoolean !== true] as const,
-        ),
-      ),
-    ),
-  );
-})();
+const VITEST_OPTION_TAKES_VALUE = new Map<string, boolean>(vitestCliOptions);
 
 export function vitestOptionConsumesNextArg(arg: string, nextArg?: string): boolean {
   const token = arg.replace(/[=]$/u, "");

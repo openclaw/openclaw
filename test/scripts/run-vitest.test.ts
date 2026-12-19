@@ -6,7 +6,8 @@ import { createInterface } from "node:readline";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { parseCLI } from "vitest/node";
+import { createCLI, parseCLI } from "vitest/node";
+import { renderVitestCliOptions } from "../../scripts/generate-vitest-cli-options.mts";
 import { resolveVitestCliEntry } from "../../scripts/lib/vitest-build-prerequisites.mts";
 import { resolveExplicitVitestMode } from "../../scripts/lib/vitest-cli-mode.mts";
 import {
@@ -43,6 +44,13 @@ import { awaitGateBeforeSettlement, withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { testRunnerFixtureEnv } from "./prepared-script-wrapper.test-support.js";
 import { captureWatchdog, childTermination } from "./run-vitest.test-support.js";
+
+it("keeps pre-bootstrap option metadata aligned with native Vitest", () => {
+  expect(
+    fs.readFileSync(nodePath.resolve("scripts/lib/vitest-cli-options.generated.mts"), "utf8"),
+    "Run node scripts/generate-vitest-cli-options.mts after updating Vitest",
+  ).toBe(renderVitestCliOptions(createCLI()));
+});
 
 const posixIt = process.platform === "win32" ? it.skip : it;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);

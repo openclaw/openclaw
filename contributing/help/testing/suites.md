@@ -34,6 +34,10 @@ use the CLI `--root` or current directory for this check; use absolute paths whe
 configs set different roots. JSON stdout, including JSON tag listings, requires
 one project invocation so the output remains one JSON value.
 
+After updating Vitest, run `node scripts/generate-vitest-cli-options.mts`. The
+tooling tests verify that its option definitions stay aligned with the installed
+version while dependency bootstrap remains independent of Vitest.
+
 The QA site requires Docker and source (the npm tarball omits QA Lab); the VM
 runner requires Multipass. See [QA runners](qa-runners.md).
 
