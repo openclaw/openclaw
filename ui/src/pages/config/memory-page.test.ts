@@ -259,20 +259,36 @@ it.each(["overview", "memories", "failed-import"] as const)(
     const saved = deferred<void>();
     const finished = Promise.withResolvers<void>();
     const search = deferred<unknown>();
-    let intent: { id: string; agentId: string; baseHash: string; restore: null } | null = null;
+    let intent: {
+      id: string;
+      agentId: string;
+      baseHash: string;
+      restore: null;
+      hash?: string;
+      rollback?: string;
+    } | null = null;
     let switched = false;
     let completed = false;
     const patches: unknown[] = [];
-    const run = vi.fn(() => finished.promise);
+    const run = vi.fn((_input: { agentId: string }) => finished.promise);
     const settingsRequest: PageOptions["settingsRequest"] = async (method, params) => {
       if (method === "memory.knowledgeImport.check") {
         return { blocked: null };
       }
       if (method === "memory.knowledgeImport.state") {
-        const p = params as { operation: string; agentId: string; baseHash: string };
+        const p = params as {
+          operation: string;
+          agentId: string;
+          baseHash: string;
+          reason?: string;
+          rollback?: boolean;
+        };
         if (p.operation === "prepare") {
           intent = { id: "switch-resume", agentId: p.agentId, baseHash: p.baseHash, restore: null };
+        } else if (p.operation === "rollback" && intent && p.reason) {
+          intent = { ...intent, rollback: intent.rollback ?? p.reason };
         } else if (p.operation === "finish") {
+          expect(p.rollback === true).toBe(Boolean(intent?.rollback));
           intent = null;
           completed = true;
         }
@@ -319,7 +335,7 @@ it.each(["overview", "memories", "failed-import"] as const)(
         setEnabled: async (pluginId, enabled) => {
           switched = pluginId !== "memory-core" || !enabled;
           if (!switched) {
-            page.context.runtimeConfig.state.configSnapshot = configSnapshot({}, "restored");
+            page.context.runtimeConfig.state.configSnapshot = configSnapshot({}, "before");
             page.element.configObject = {};
           }
           return committed(pluginId, enabled);
@@ -365,7 +381,7 @@ it.each(["overview", "memories", "failed-import"] as const)(
     expect(run).not.toHaveBeenCalled();
     const reopened = open();
     await waitForSolid(() =>
-      expect(run).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentId: "ember" })),
+      expect(run.mock.calls.map(([input]) => input.agentId)).toEqual(["ember"]),
     );
     await waitText(reopened.element, "This agent's store is created on first authorized use.");
     if (panel === "memories") {
@@ -391,6 +407,7 @@ it.each(["overview", "memories", "failed-import"] as const)(
       );
       await waitText(reopened.element, "open the Settings tab and choose OpenClaw Memory");
       expect(intent).toMatchObject({ id: "switch-resume", baseHash: "before" });
+      expect(intent).not.toHaveProperty("hash");
       expect(completed).toBe(false);
       expect(patches).toHaveLength(1);
       reopened.element.routeData = memoryTabRoute("settings");
@@ -410,6 +427,21 @@ it.each(["overview", "memories", "failed-import"] as const)(
         ).not.toBe("true");
       });
       expect(reopened.element.textContent).not.toContain("This engine is disabled");
+      expect(reopened.context.runtimeConfig.state.configSnapshot?.hash).toBe("before");
+      reopened.element.remove();
+      const returned = open();
+      await waitForSolid(() => expect(completed || patches.length > 1).toBe(true));
+      expect(patches).toHaveLength(1);
+      expect(run.mock.calls.map(([input]) => input.agentId)).toEqual(["ember"]);
+      expect(intent).toBeNull();
+      expect(completed).toBe(true);
+      expect(switched).toBe(false);
+      expect(returned.context.runtimeConfig.state.configSnapshot?.hash).toBe("before");
+      await waitText(returned.element, "Memory Core is back on. Birch can’t read its notes.");
+      returned.element.routeData = memoryTabRoute("settings");
+      await waitForSolid(() => expect(activeEngine(returned.element)).toBe("memory-core"));
+      expect(returned.element.textContent).not.toContain("This engine is disabled");
+      expect(returned.context.navigate).not.toHaveBeenCalled();
       return;
     }
     finished.resolve();

@@ -72,18 +72,16 @@ export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (option
             restore: memory ?? null,
           };
         }
+      } else if (operation === "finish" && !intent) {
+        respond(true, { intent: null });
+        return;
       } else if (!intent || intent.id !== params.id) {
         throw new MemorySwitchRefusal("This memory switch is no longer pending.");
       } else if (operation === "saved" && typeof params.hash === "string" && params.hash) {
         if (!intent.hash) {
           intent = { ...intent, hash: params.hash };
         }
-      } else if (
-        operation === "rollback" &&
-        intent.hash &&
-        typeof params.reason === "string" &&
-        params.reason
-      ) {
+      } else if (operation === "rollback" && typeof params.reason === "string" && params.reason) {
         if (!intent.rollback) {
           intent = { ...intent, rollback: params.reason };
         }
@@ -103,7 +101,7 @@ export const memoryKnowledgeImportHandler: GatewayRequestHandler = async (option
             ? { operation: "update", action: "set", value: intent }
             : { operation: "delete", action: "delete" },
         );
-        if (result.status === "conflict") {
+        if (result.status === "conflict" && (operation !== "finish" || result.current.value)) {
           throw new MemorySwitchRefusal(
             "The memory switch changed. Reopen Memory settings to check it.",
           );

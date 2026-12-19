@@ -829,11 +829,11 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         return;
       }
       failure = t("memoryPage.upgrade.importFailed", { reason });
-      if (intent?.hash) {
+      if (intent) {
         const rollback = intent.rollback
           ? intent
           : (await state({ operation: "rollback", id: intent.id, reason })).intent;
-        if (!rollback?.hash || !rollback.rollback) {
+        if (!rollback?.rollback) {
           throw new Error(t("memoryPage.upgrade.failed"));
         }
         intent = rollback;
@@ -856,13 +856,17 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
             ) {
               return { applied: true };
             }
-            if (snapshot.hash !== hash) {
+            if (!hash || snapshot.hash !== hash) {
               return null;
             }
             return patchSettings(hash, rollback.restore);
           },
           { canDispatch: () => current() && canDispatchPluginMutation(connection) },
         );
+        if (!hash && !restored.value) {
+          failure = t("memoryPage.upgrade.restoreUnconfirmed");
+          return;
+        }
         failure = restored.value
           ? t(
               restored.value.applied

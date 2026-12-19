@@ -220,7 +220,13 @@ describe("memory.search gateway method", () => {
           throw new Error(error.message);
         }
         return payload as {
-          intent: { id: string; agentId: string; agents: string[]; hash?: string } | null;
+          intent: {
+            id: string;
+            agentId: string;
+            agents: string[];
+            hash?: string;
+            rollback?: string;
+          } | null;
         };
       };
       await expect(
@@ -268,7 +274,45 @@ describe("memory.search gateway method", () => {
         hash: "switched",
         rollback: "Import failed.",
       });
-      await invoke({ operation: "finish", id: intent!.id, rollback: true });
+      const finish = { operation: "finish", id: intent!.id, rollback: true };
+      await expect(Promise.all([invoke(finish), invoke(finish)])).resolves.toEqual([
+        { intent: null },
+        { intent: null },
+      ]);
+      await expect(invoke(finish)).resolves.toEqual({ intent: null });
+      await expect(invoke(finish, "requester-a", stopped.signal)).rejects.toThrow(
+        "Request authority ended",
+      );
+      expect((await invoke({ operation: "read" })).intent).toBeNull();
+      const replacement = (await invoke({ operation: "prepare", baseHash, agentId: "ember" }))
+        .intent!;
+      expect(replacement.id).not.toBe(intent!.id);
+      await expect(invoke(finish)).rejects.toThrow("This memory switch is no longer pending.");
+      expect((await invoke({ operation: "read" })).intent?.id).toBe(replacement.id);
+      const finishForward = { operation: "finish", id: replacement.id };
+      await expect(Promise.all([invoke(finishForward), invoke(finishForward)])).resolves.toEqual([
+        { intent: null },
+        { intent: null },
+      ]);
+      await expect(invoke(finishForward)).resolves.toEqual({ intent: null });
+      const unknown = (await invoke({ operation: "prepare", baseHash, agentId: "ember" })).intent!;
+      const unknownRollback = { ...rollback, id: unknown.id };
+      await expect(invoke(unknownRollback, "requester-a", stopped.signal)).rejects.toThrow(
+        "Request authority ended",
+      );
+      expect((await invoke({ operation: "read" })).intent).not.toHaveProperty("rollback");
+      await invoke(unknownRollback);
+      await invoke({ ...unknownRollback, reason: "Later failure." });
+      expect((await invoke({ operation: "read" })).intent).toMatchObject({
+        id: unknown.id,
+        baseHash,
+        rollback: "Import failed.",
+      });
+      expect((await invoke({ operation: "read" })).intent).not.toHaveProperty("hash");
+      await expect(invoke({ operation: "finish", id: unknown.id })).rejects.toThrow(
+        "restoring its previous settings",
+      );
+      await invoke({ operation: "finish", id: unknown.id, rollback: true });
       expect((await invoke({ operation: "read" })).intent).toBeNull();
       expect(getActiveMemorySearchManagerCore).not.toHaveBeenCalled();
     });
