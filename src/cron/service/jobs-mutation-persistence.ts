@@ -44,6 +44,9 @@ import { rescheduleDeferredNotices } from "./wake.js";
 type WatcherSource = NonNullable<CronStoredJob["operatorSource"]>["source"];
 
 function watcherGrantSnapshot(source: WatcherSource, bothDirect: boolean) {
+  if (source.kind === "channel") {
+    return source.snapshot;
+  }
   const { snapshot } = source;
   if (snapshot.sourceIngress === "principal") {
     return snapshot;
@@ -54,8 +57,11 @@ function watcherGrantSnapshot(source: WatcherSource, bothDirect: boolean) {
   return { ...grant, authPolicy: policy, device: canSwitchDevice ? undefined : device };
 }
 
-function watcherGrantGeneration({ snapshot }: WatcherSource) {
-  const policy = snapshot.authPolicy;
+function watcherGrantGeneration(source: WatcherSource) {
+  if (source.kind === "channel") {
+    return "";
+  }
+  const policy = source.snapshot.authPolicy;
   return policy?.browserOrigin
     ? policy.grantGeneration.replace(
         /^\{"browserOriginAllowed":true,/u,
@@ -69,6 +75,9 @@ function watcherGrantChanged(previous: CronStoredJob, saved: CronStoredJob) {
   const after = saved.operatorSource?.source;
   if (!before || !after || before === after) {
     return false;
+  }
+  if (before.kind === "channel" || after.kind === "channel") {
+    return !isDeepStrictEqual(before, after);
   }
   const oldScopes = before.snapshot.scopes;
   const newScopes = after.snapshot.scopes;
@@ -87,12 +96,11 @@ function watcherGrantChanged(previous: CronStoredJob, saved: CronStoredJob) {
 }
 
 function isIndependentOperator(source: WatcherSource) {
-  const { snapshot } = source;
   return (
     source.kind === "gateway" &&
-    snapshot.sourceIngress !== "principal" &&
-    !snapshot.openclawIdPrincipal &&
-    !snapshot.participationCeiling
+    source.snapshot.sourceIngress !== "principal" &&
+    !source.snapshot.openclawIdPrincipal &&
+    !source.snapshot.participationCeiling
   );
 }
 

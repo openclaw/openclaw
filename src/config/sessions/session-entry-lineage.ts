@@ -66,6 +66,7 @@ type SpawnAuthorityReceipt = Pick<
 type InheritedSessionToolPolicy = Pick<
   SessionEntry,
   | "inheritedTelegramPostingRestrictions"
+  | "personalReminderSurface"
   | "inheritedToolPolicyVersion"
   | "inheritedToolPolicySource"
   | "delegatedOperatorSource"
@@ -93,6 +94,7 @@ export function preserveSessionInheritedToolPolicy(
   entry: InheritedSessionToolPolicy | undefined,
 ): InheritedSessionToolPolicy {
   return {
+    ...(entry?.personalReminderSurface ? { personalReminderSurface: true } : {}),
     ...(entry?.delegatedToolPolicy
       ? { delegatedToolPolicy: structuredClone(entry.delegatedToolPolicy) }
       : {}),

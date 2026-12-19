@@ -66,6 +66,7 @@ import {
   bindOwnerIngress,
   createOwnerIngress,
 } from "./get-reply-run.owner-ingress.test-support.js";
+import { registerQueuedPersonalReminderCase } from "./get-reply-run.queued-personal-reminder.test-support.js";
 import { registerQueuedReplyRoutingCases } from "./get-reply-run.queued-routing.test-support.js";
 import { registerPendingRequesterAuthorityCases } from "./get-reply-run.requester-authority.test-support.js";
 import { registerSteeringIntentProducerCases } from "./get-reply-run.steering-intent.test-support.js";
@@ -438,6 +439,8 @@ function expectTurnText(call: ReturnType<typeof requireRunReplyAgentCall>, text:
 }
 
 describe("runPreparedReply media-only handling", () => {
+  registerQueuedPersonalReminderCase({ runPrepared });
+
   describe.each(["followup", "collect"] as const)("queued owner authority: %s", (mode) => {
     it.each([
       "owner",

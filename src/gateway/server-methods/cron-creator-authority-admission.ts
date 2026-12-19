@@ -4,13 +4,16 @@ import type {
 } from "../../agents/admitted-run-operator-authority.types.js";
 import {
   createCronCreatorAuthorityCapability,
+  isPersonalReminderDelegation,
   readPersonalCronGrant,
 } from "../../agents/cron-creator-authority-context.js";
+import { requesterCreatorProfileId } from "../../agents/requester-origin.js";
 import {
   consumeRequesterCronAuthorityAdmission,
   revokeRequesterCronAuthority,
 } from "../../agents/subagents/requester-cron-authority.js";
 import { resolvePersonalCronProfileId } from "../../cron/personal-management.js";
+import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-policy.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
@@ -21,11 +24,12 @@ import type { GatewayClient } from "./shared-types.js";
 
 export type GatewayCronCreatorAuthorityAdmission = Readonly<{
   runId: string;
-  callerOrigin: { kind: "local" } | { kind: "unknown" };
+  callerOrigin: CronScheduledToolCallerOrigin;
   managementEntitlement?: CronCreatorAuthorityCapability["managementEntitlement"];
   personalProfileId?: string;
   personalEditsOnly?: true;
   callerScopedCreation?: true;
+  personalReminder?: CronCreatorAuthorityCapability["personalReminder"];
   isCurrent?: () => boolean;
   bindRunScope?: (scope: CronCreatorAuthorityCapability) => void;
   boundRunScope?: CronCreatorAuthorityCapability;
@@ -135,9 +139,38 @@ export function resolveGatewayCronCreatorAuthorityAdmission(params: {
   request: AgentRunRequest;
   inputProvenance?: InputProvenance;
   grant?: TurnGrant;
+  hasRestoredCronContinuation?: boolean;
   isOneShotModelRun: boolean;
 }): GatewayCronCreatorAuthorityAdmission | undefined {
   const request = params.request;
+  const caller = params.client?.internal?.agentToolCaller;
+  const delegated = caller?.personalReminder;
+  if (
+    params.client?.internal?.syntheticClient === true &&
+    params.client.internal.agentRunTracking === "native_subagent" &&
+    request.lane === "subagent" &&
+    !params.hasRestoredCronContinuation &&
+    !params.isOneShotModelRun &&
+    isPersonalReminderDelegation(delegated) &&
+    caller?.requesterOrigin?.sessionKey === delegated.origin.sessionKey &&
+    requesterCreatorProfileId(caller.requesterOrigin) === delegated.origin.profileId &&
+    delegated.isCurrent()
+  ) {
+    // Admission transfers an independently retained human source; the parent
+    // run's ordinary settlement must not retire the accepted child's authority.
+    const childSource = delegated.claim();
+    if (!childSource) {
+      return undefined;
+    }
+    return Object.freeze({
+      runId: params.runId,
+      callerOrigin: { kind: "external" as const, channel: "telegram" },
+      callerScopedCreation: true as const,
+      personalReminder: delegated.origin,
+      isCurrent: childSource.isCurrent,
+      release: childSource.release,
+    });
+  }
   if (params.client?.internal?.syntheticClient === true && !params.isOneShotModelRun) {
     const continuation = consumeRequesterCronAuthorityAdmission({
       runId: params.runId,

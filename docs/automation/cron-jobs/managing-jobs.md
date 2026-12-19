@@ -96,6 +96,25 @@ Save or enable your agent-turn automation as its signed-in `operator.write` owne
 
 Management access is granted when the turn is admitted and applies only to that run. Channel owner membership is rechecked against the current owner list before each change; allowlists, wildcards, display names, account IDs, and session routes do not establish ownership. If access is denied or expires, retry from a fresh owner or administrator turn, or use the **Automations** page. After `sessions_yield`, a verified continuation keeps its existing scheduling rights; removal from the owner list, cancellation, session reset or archive, a new user turn, or a Gateway restart ends them. Ordinary inter-session messages and child results do not grant management access. Each admin request is logged under `cron: admin management`.
 
+### Linked Telegram callers
+
+A linked Telegram user with `operator.cron` (also included in `operator.write` and
+`operator.admin`) can create one-time or recurring
+Agent-turn automations in the conversation where they asked. The job captures
+only tools available to that user's admitted turn. An explicit tool cap is
+checked against that surface; scheduling never grants owner or administrator
+authority.
+
+The same person can list, inspect, update, run, and remove their jobs in later
+turns in that conversation. Another participant in a shared topic cannot manage
+them. Delivery stays in the originating chat/topic and bot account, or can be
+disabled. Host-command jobs, script/event triggers, and unrelated destinations
+still require their existing separate authority.
+
+`tools.gatewayPolicy.automations.scope: "caller"` is a restriction, not an
+enable switch. Ordinary tool allow/deny policies and the agent's restrictions
+still apply; adding a person to `commands.ownerAllowFrom` is not needed.
+
 ### CLI management
 
 For older automations missing creator account metadata, run `openclaw doctor --fix`. Doctor reconciles the account only when the stored creator identity proves it; otherwise an authenticated administrator must recover the job. Existing tool permissions and attribution stay intact.

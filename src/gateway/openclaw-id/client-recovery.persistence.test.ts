@@ -61,6 +61,7 @@ import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-c
 import { restoreCronOperatorSource } from "../cron-operator-source.js";
 import { GitHubPublicationRecoveryPendingError } from "../github-publication-failure.js";
 import { admitGitHubPublicationRequester } from "../github-publication-requester.js";
+import { gatewayOperatorSnapshot } from "../operator-run-recovery-source.codec.js";
 import {
   restoreGatewayOperatorSource,
   restoreScheduledAutomationOperator,
@@ -1296,7 +1297,9 @@ it("retains a scheduled grant across a jointly signed key change", async ({ stat
     if (!saved) {
       throw new Error("job disappeared");
     }
-    expect(saved.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(principal());
+    expect(gatewayOperatorSnapshot(saved.operatorSource?.source)?.openclawIdPrincipal).toEqual(
+      principal(),
+    );
     expect(JSON.stringify(saved)).not.toContain(pin);
     expect(JSON.stringify(saved)).not.toContain(originalKey);
     const restore = () =>

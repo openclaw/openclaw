@@ -13,6 +13,7 @@ export const gatewayPluginTestFiles = [
   "test/plugins/reef-shutdown.gateway.test.ts",
   "test/plugins/session-share-publication.gateway.test.ts",
   "test/plugins/team-reports-http.gateway.test.ts",
+  "test/plugins/telegram-personal-reminder-authority.gateway.test.ts",
 ];
 
 export const gatewayDatabaseWorkerTestFiles = [

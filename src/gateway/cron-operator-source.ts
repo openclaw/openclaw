@@ -25,11 +25,10 @@ import {
 } from "./operator-refusal.js";
 import {
   hasAutomationAdminDelegation,
+  gatewayOperatorSnapshot,
   decodeGatewayOperatorRecoverySource,
-} from "./operator-run-recovery-source.codec.js";
-import type {
-  OperatorRunRecoverySnapshot,
-  RestartRecoveryOperatorSource,
+  type RestartRecoveryOperatorSource,
+  type OperatorRunRecoverySnapshot,
 } from "./operator-run-recovery-source.codec.js";
 import {
   restoreScheduledAutomationOperator,
@@ -101,10 +100,11 @@ export async function restoreCronOperatorSource(params: {
           source.agentId ||
         (target && target.agentId !== source.agentId) ||
         (source.kind !== "gateway" &&
-          ((current.payload.kind !== "agentTurn" && !source.snapshot.openclawIdPrincipal) ||
+          ((current.payload.kind !== "agentTurn" &&
+            !gatewayOperatorSnapshot(source)?.openclawIdPrincipal) ||
             !(
               (policy?.mode === "account" && policy.ownerSessionKey === source.sessionKey) ||
-              (source.snapshot.openclawIdPrincipal &&
+              (gatewayOperatorSnapshot(source)?.openclawIdPrincipal &&
                 current.schedule.kind === "stream" &&
                 current.payload.kind === "command")
             ) ||
@@ -127,7 +127,10 @@ export async function restoreCronOperatorSource(params: {
           ? "operator.write"
           : undefined,
       agentId: target?.agentId ?? source.agentId,
-      source: { kind: "gateway", snapshot: source.snapshot },
+      source:
+        source.kind === "channel"
+          ? { kind: "channel", snapshot: source.snapshot }
+          : { kind: "gateway", snapshot: source.snapshot },
       context,
       assertCurrent,
     });
@@ -211,32 +214,10 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   ownerDeviceAction?: "control" | "replace";
   capture: T;
   context: GatewayRequestContext;
-}): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent" | "usesStandingAuthority"> {
+  allowControlBootstrap?: boolean;
+}): Omit<T, "operatorSource"> & CronSourceCapture {
   const previous = params.job.operatorSource;
   const fresh = params.capture.operatorSource;
-  if (!previous) {
-    return params.capture;
-  }
-  const replaceRemovedDevice = params.ownerDeviceAction === "replace";
-  if (replaceRemovedDevice) {
-    const original = previous.source.snapshot.openclawIdPrincipal;
-    const replacement = fresh?.snapshot.openclawIdPrincipal;
-    if (
-      !original?.authority ||
-      !replacement?.authority ||
-      original.kind !== replacement.kind ||
-      !sameScheduleLineage(original.authority, replacement.authority) ||
-      (original.kind === "member" &&
-        replacement.kind === "member" &&
-        original.accountId !== replacement.accountId) ||
-      fresh?.snapshot.sourceIngress !== "control-ui" ||
-      fresh.snapshot.participationCeiling ||
-      fresh.snapshot.profileId !== previous.source.snapshot.profileId ||
-      !isDeepStrictEqual(fresh.snapshot.grant, previous.source.snapshot.grant)
-    ) {
-      throw new AutomationEditError("device");
-    }
-  }
   const processDefinition =
     params.patch.schedule !== undefined &&
     (params.job.schedule.kind === "stream" ||
@@ -251,56 +232,111 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
       Object.keys(params.patch).every((key) =>
         ["schedule", "enabled", "description", "displayName"].includes(key),
       ));
-  const participantControl = controlOnly && previous.source.snapshot.participationCeiling;
+  if (!previous) {
+    if (!controlOnly || params.allowControlBootstrap) {
+      return params.capture;
+    }
+    return {
+      ...params.capture,
+      operatorSource: undefined,
+      assertOperatorSourceCurrent: () => {
+        params.capture.assertOperatorSourceCurrent?.();
+        if (params.context.cron.getJob(params.job.id)?.operatorSource !== undefined) {
+          throw new Error("Original automation source changed during the control edit.");
+        }
+      },
+    };
+  }
   if (
-    !participantControl &&
-    (!fresh ||
-      (previous.source.kind !== "gateway" && !previous.source.snapshot.openclawIdPrincipal))
+    controlOnly &&
+    previous.executionRevision !== resolveCronOperatorExecutionRevision(params.job)
   ) {
-    return params.capture;
+    throw new TypeError("This automation's authenticated source no longer matches its definition.");
   }
+  const assertPreviousCurrent = () => {
+    params.capture.assertOperatorSourceCurrent?.();
+    if (!isDeepStrictEqual(params.context.cron.getJob(params.job.id)?.operatorSource, previous)) {
+      throw new Error("The automation's original source changed during the control edit.");
+    }
+  };
+  const previousGateway = gatewayOperatorSnapshot(previous.source);
+  const freshGateway = gatewayOperatorSnapshot(fresh);
+  const replaceRemovedDevice = params.ownerDeviceAction === "replace";
+  if (replaceRemovedDevice) {
+    const original = previousGateway?.openclawIdPrincipal;
+    const replacement = freshGateway?.openclawIdPrincipal;
+    if (
+      !original?.authority ||
+      !replacement?.authority ||
+      original.kind !== replacement.kind ||
+      !sameScheduleLineage(original.authority, replacement.authority) ||
+      (original.kind === "member" &&
+        replacement.kind === "member" &&
+        original.accountId !== replacement.accountId) ||
+      freshGateway?.sourceIngress !== "control-ui" ||
+      freshGateway.participationCeiling ||
+      freshGateway.profileId !== previousGateway?.profileId ||
+      !isDeepStrictEqual(freshGateway.grant, previousGateway?.grant)
+    ) {
+      throw new AutomationEditError("device");
+    }
+  }
+  const participantControl = controlOnly && previousGateway?.participationCeiling;
   const sameRequester =
-    !participantControl && previous.source.snapshot.profileId === fresh?.snapshot.profileId;
-  const sameDevice = isSameOpenClawIdTunnelPrincipal(
-    previous.source.snapshot.openclawIdPrincipal,
-    fresh?.snapshot.openclawIdPrincipal,
-  );
-  if (sameRequester && !controlOnly && !replaceRemovedDevice) {
+    !participantControl && fresh && previous.source.snapshot.profileId === fresh.snapshot.profileId;
+  if (!controlOnly && !replaceRemovedDevice) {
+    const involvesChannel = previous.source.kind === "channel" || fresh?.kind === "channel";
+    const sameChannel =
+      previous.source.kind === "channel" &&
+      fresh?.kind === "channel" &&
+      isDeepStrictEqual(previous.source.snapshot.reference, fresh.snapshot.reference);
+    if (!fresh || !sameRequester || (involvesChannel && !sameChannel)) {
+      throw new TypeError(
+        "Changing this automation's execution requires its original requester or explicit ownership reauthorization.",
+      );
+    }
     return params.capture;
   }
-  if (fresh && sameRequester && (sameDevice || replaceRemovedDevice)) {
-    const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
+  if (
+    // Legacy sources are tied to the originating session. A control edit by
+    // the same person must not replace that binding with a standalone grant.
+    (!controlOnly || previous.source.kind === "gateway") &&
+    previousGateway &&
+    freshGateway &&
+    sameRequester &&
+    (replaceRemovedDevice ||
+      isSameOpenClawIdTunnelPrincipal(
+        previousGateway.openclawIdPrincipal,
+        freshGateway.openclawIdPrincipal,
+      )) &&
+    isDeepStrictEqual(previousGateway.rolePolicy, freshGateway.rolePolicy)
+  ) {
+    const scopes = intersectOperatorScopes(freshGateway.scopes, previousGateway.scopes);
     return {
       ...params.capture,
       usesStandingAuthority: true,
       operatorSource: freezeJsonSnapshot({
-        ...fresh,
+        ...fresh!,
         snapshot: {
-          ...fresh.snapshot,
+          ...freshGateway,
           scopes,
-          modelPolicy: previous.source.snapshot.modelPolicy,
-          localOperator: previous.source.snapshot.localOperator && fresh.snapshot.localOperator,
-          ...(fresh.snapshot.sourceIngress !== "principal"
+          modelPolicy: previousGateway.modelPolicy,
+          localOperator: previousGateway.localOperator && freshGateway.localOperator,
+          ...(freshGateway.sourceIngress !== "principal"
             ? {
                 automationAdmin:
-                  hasAutomationAdminDelegation(previous.source.snapshot) &&
-                  hasAutomationAdminDelegation(fresh.snapshot) &&
+                  hasAutomationAdminDelegation(previousGateway) &&
+                  hasAutomationAdminDelegation(freshGateway) &&
                   operatorScopeSatisfied("operator.admin", scopes),
               }
             : {}),
           controlUiAdmin:
-            previous.source.snapshot.controlUiAdmin &&
-            fresh.snapshot.controlUiAdmin &&
+            previousGateway.controlUiAdmin &&
+            freshGateway.controlUiAdmin &&
             operatorScopeSatisfied("operator.admin", scopes),
         },
-      }),
-      assertOperatorSourceCurrent: () => {
-        if (
-          !isDeepStrictEqual(params.context.cron.getJob(params.job.id)?.operatorSource, previous)
-        ) {
-          throw new Error("The automation's standing scope changed during the control edit.");
-        }
-      },
+      }) as RestartRecoveryOperatorSource,
+      assertOperatorSourceCurrent: assertPreviousCurrent,
     };
   }
   if (!controlOnly) {
@@ -312,10 +348,6 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     ...params.capture,
     usesStandingAuthority: true,
     operatorSource: previous.source,
-    assertOperatorSourceCurrent: () => {
-      if (!isDeepStrictEqual(params.context.cron.getJob(params.job.id)?.operatorSource, previous)) {
-        throw new Error("The automation's original source changed during the control edit.");
-      }
-    },
+    assertOperatorSourceCurrent: assertPreviousCurrent,
   };
 }

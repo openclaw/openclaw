@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
 import {
   bindCronManagementGrant,
@@ -13,10 +14,15 @@ import {
   withGatewayToolCallerIdentity,
 } from "../../agents/tools/gateway-caller-context.js";
 import {
+  createChannelReminderAuthorityFactory,
+  resolvePersonalReminderOrigin,
+} from "../../auto-reply/reply/personal-reminder-origin.js";
+import {
   clearRuntimeConfigSnapshot,
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
@@ -24,6 +30,7 @@ import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.j
 import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
+import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
 import { loadCronStore } from "../../cron/store.js";
 import type { CronJobCreate, CronJobPatch } from "../../cron/types.js";
 import {
@@ -39,13 +46,19 @@ import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-a
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { pruneStaleControlPlaneBuckets } from "../control-plane-rate-limit.js";
-import { revokeCronCreatorAuthorityRunScope } from "../cron-creator-authority-grant.js";
+import {
+  mintCronCreatorAuthorityGrant,
+  revokeCronCreatorAuthorityRunScope,
+} from "../cron-creator-authority-grant.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
+import { decideTurnGrant } from "../operator-admission.js";
 import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
+import { bindSessionRowProjection } from "../session-row-projection-access.js";
+import { createSessionRowProjection } from "../session-row-projection.js";
 import { roleClient, rolePolicyConfig } from "../session-sharing.test-utils.js";
 import { cronHandlers } from "./cron.js";
 import type { GatewayClient, RespondFn } from "./types.js";
@@ -109,6 +122,7 @@ afterEach(() => {
   pruneStaleControlPlaneBuckets(Number.MAX_SAFE_INTEGER);
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 async function withModelTurn(
@@ -139,6 +153,24 @@ async function withModelTurn(
     revokeCronCreatorAuthorityRunScope(capability);
     releaseAgentRunDelegatedAuthority(authority);
   }
+}
+
+function createTestChannelAuthority(profileId: string) {
+  return createAdmittedRunOperatorAuthority({
+    profileId,
+    canonicalIdentity: { profileId },
+    scopes: ["operator.write"],
+    grant: decideTurnGrant(["operator.write"]),
+    channelRecoverySource: {
+      reference: {
+        version: 1,
+        id:
+          profileId === "bob"
+            ? "b67e1510-b18e-4bf9-b585-a4544665f823"
+            : "c083c5f9-1134-4412-bdd1-ea7f2c12c167",
+      },
+    },
+  });
 }
 
 function createPolicyFixture(storePath: string) {
@@ -193,13 +225,29 @@ function createPolicyFixture(storePath: string) {
     readJobs: () => loadCronStore(storePath),
     commandRunner,
     invoke,
-    tool: (identity: AgentRuntimeIdentity) => {
+    tool: (
+      identity: AgentRuntimeIdentity,
+      creatorToolAllowlist?: string[],
+      operator?: ReturnType<typeof createAdmittedRunOperatorAuthority>,
+    ) => {
       gatewayCall.mockImplementation(async (method: string, _options: unknown, params: unknown) => {
         const caller = getGatewayToolCallerIdentity();
-        const response = await invoke(method, params as Record<string, unknown>, {
-          ...identity,
-          ...caller,
-        });
+        const client = operator
+          ? createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] })
+          : undefined;
+        if (client && operator) {
+          client.internal = { ...client.internal, operatorRunAuthority: operator };
+        }
+        const response = await invoke(
+          method,
+          params as Record<string, unknown>,
+          {
+            ...identity,
+            ...caller,
+          },
+          undefined,
+          client,
+        );
         const [ok, value, error] = response;
         if (!ok) {
           throw new Error(error?.message ?? "cron request denied");
@@ -210,6 +258,7 @@ function createPolicyFixture(storePath: string) {
         config: getRuntimeConfigSnapshot() ?? {},
         runId: identity.operationalRunInstance.runId,
         agentSessionKey: identity.sessionKey,
+        creatorToolAllowlist,
       });
     },
   };
@@ -219,10 +268,17 @@ async function withCron(run: (fixture: ReturnType<typeof createPolicyFixture>) =
   await withOpenClawTestState({ label: "cron-gateway-policy" }, async (state) => {
     setRuntimeConfigSnapshot({});
     const fixture = createPolicyFixture(state.statePath("cron", "jobs.json"));
+    const projection = await createSessionRowProjection({
+      cfg: {},
+      getConfig: fixture.context.getRuntimeConfig,
+      context: fixture.context,
+    });
+    bindSessionRowProjection(fixture.context, () => projection);
     try {
       await fixture.cron.start();
       await run(fixture);
     } finally {
+      projection.dispose();
       fixture.cron.stop();
       await fixture.scheduler.stop();
     }
@@ -421,6 +477,12 @@ describe("Gateway automation policy", () => {
     "allows %s to manage only the current conversation's jobs without a management policy",
     async (scope) => {
       await withCron(async ({ cron, invoke, readJobs }) => {
+        for (const sessionKey of ["agent:main:main", "agent:main:other"]) {
+          await upsertSessionEntryCore(
+            { agentId: "main", sessionKey },
+            { sessionId: sessionKey, updatedAt: 1, visibility: "shared" },
+          );
+        }
         const owned = await addOwnedJob(cron);
         const foreign = await cron.add({
           ...jobInput,
@@ -876,4 +938,625 @@ it.each([true, false])("transfers an automation without changing enabled=%s", as
       }
     },
   );
+});
+
+// Exercise the real cron handlers with two humans sharing the same group session.
+it("limits personal reminder reads and removal to the originating human in one topic", async () => {
+  vi.stubEnv("OPENAI_API_KEY", "synthetic-reminder-fixture-key");
+  await withCron(async ({ cron, invoke }) => {
+    const sessionKey = "agent:main:main";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      { sessionId: sessionKey, updatedAt: 1, visibility: "shared" },
+    );
+    const add = (profileId: string, threadId = "topic-1") =>
+      cron.add(
+        {
+          ...jobInput,
+          schedule: { kind: "at", at: "2030-01-01T00:00:00.000Z" },
+          owner: { sessionKey, agentId: "main", accountId: "default" },
+          delivery: {
+            mode: "announce",
+            channel: "telegram",
+            to: "group-1",
+            accountId: "default",
+            threadId,
+          },
+        },
+        {
+          createdActor: { type: "human", source: "profile", id: profileId },
+          scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+            ownerSessionKey: sessionKey,
+            ownerAccountId: "default",
+          }),
+        },
+      );
+    const alice = await add("alice");
+    const bob = await add("bob");
+    const aliceOtherTopic = await add("alice", "topic-2");
+    await withModelTurn("channel-owner", async (identity) => {
+      const scope = expectDefined(
+        createCronCreatorAuthorityCapability(
+          identity.operationalRunInstance.runId,
+          { kind: "local" },
+          undefined,
+          () => true,
+          undefined,
+          true,
+          {
+            personalReminder: {
+              profileId: "alice",
+              agentId: "main",
+              sessionKey,
+              sessionId: sessionKey,
+              accountId: "default",
+              to: "group-1",
+              threadId: "topic-1",
+            },
+          },
+        ),
+        "alice scope",
+      );
+      const bobScope = expectDefined(
+        createCronCreatorAuthorityCapability(
+          identity.operationalRunInstance.runId,
+          { kind: "local" },
+          undefined,
+          () => true,
+          undefined,
+          true,
+          {
+            personalReminder: {
+              profileId: "bob",
+              agentId: "main",
+              sessionKey,
+              sessionId: sessionKey,
+              accountId: "default",
+              to: "group-1",
+              threadId: "topic-1",
+            },
+          },
+        ),
+        "bob scope",
+      );
+      const call = (
+        method: string,
+        params: Record<string, unknown>,
+        profile: string,
+        runtime: Partial<AgentRuntimeIdentity> = {},
+      ) => {
+        const client = createSyntheticPluginRuntimeClient({ scopes: ["operator.write"] });
+        client.internal = {
+          ...client.internal,
+          operatorRunAuthority: createTestChannelAuthority(profile),
+        };
+        return invoke(
+          method,
+          params,
+          {
+            ...identity,
+            turnSourceChannel: "telegram",
+            turnSourceAccountId: "default",
+            turnSourceTo: "group-1",
+            turnSourceThreadId: "topic-1",
+            ...runtime,
+            cronCreatorAuthorityGrant: mintCronCreatorAuthorityGrant(
+              profile === "bob" ? bobScope : scope,
+              undefined,
+              undefined,
+              undefined,
+              "requester",
+              undefined,
+              profile,
+            ),
+          },
+          undefined,
+          client,
+        );
+      };
+      try {
+        const list = await call("cron.list", { includeDisabled: true }, "alice");
+        expect(list[0]).toBe(true);
+        expect(list[1]).toMatchObject({ jobs: [expect.objectContaining({ id: alice.id })] });
+        const delegated = await call("cron.get", { id: alice.id }, "alice", {
+          agentId: "worker",
+          sessionKey: "agent:worker:subagent:child",
+          turnSourceTo: "different-runtime-route",
+          turnSourceAccountId: "other",
+        });
+        expect(delegated[0]).toBe(true);
+        expectDenied(await call("cron.get", { id: bob.id }, "alice"), "cron job not found");
+        expectDenied(
+          await call("cron.get", { id: aliceOtherTopic.id }, "alice"),
+          "cron job not found",
+        );
+        expectDenied(
+          await call("cron.remove", { id: aliceOtherTopic.id }, "alice"),
+          "Automation not found",
+        );
+        expectDenied(await call("cron.remove", { id: bob.id }, "alice"), "Automation not found");
+        for (const method of ["cron.bind"]) {
+          const denied = await call(method, { id: alice.id }, "alice");
+          expect(denied[0]).toBe(false);
+          expect(denied[2]?.message).toMatch(
+            /Caller automations allow only|missing scope: operator.admin/,
+          );
+        }
+        const reminder = {
+          ...jobInput,
+          schedule: { kind: "at", at: "2030-01-01T00:00:00.000Z" },
+          deleteAfterRun: true,
+          sessionTarget: "current",
+          sessionKey,
+          payload: { kind: "agentTurn", message: "Reminder", toolsAllow: [] },
+          delivery: {
+            mode: "announce",
+            channel: "telegram",
+            to: "group-1",
+            accountId: "default",
+            threadId: "topic-1",
+          },
+        };
+        const created = await call("cron.add", reminder, "alice");
+        expect(created[0], created[2]?.message).toBe(true);
+        const createdId = (created[1] as { id: string }).id;
+        const storedReminder = expectDefined(cron.getJob(createdId), "stored caller reminder");
+        expect(storedReminder).toMatchObject({
+          ownerProfileId: "alice",
+          createdActor: { type: "human", source: "profile", id: "alice" },
+          failureAlert: false,
+        });
+        const externalDefaults = {
+          deps: {
+            defaultAgentId: "main",
+            cronConfig: {
+              failureAlert: { enabled: true, after: 1, channel: "telegram", to: "other-group" },
+            },
+          },
+        };
+        expect(
+          resolveFailureAlert(externalDefaults, { ...storedReminder, failureAlert: undefined }),
+        ).toMatchObject({ channel: "telegram", to: "other-group" });
+        expect(resolveFailureAlert(externalDefaults, storedReminder)).toBeNull();
+        expect((await cron.readJob(createdId))?.failureAlert).toBe(false);
+        for (const failureAlert of [
+          null,
+          {},
+          { after: 1, channel: "telegram", to: "other-group" },
+        ]) {
+          expectDenied(
+            await call("cron.update", { id: createdId, patch: { failureAlert } }, "alice"),
+            "Caller automations require",
+          );
+          expect(cron.getJob(createdId)?.failureAlert).toBe(false);
+        }
+        const safeEnqueue = vi
+          .spyOn(cron, "enqueueRun")
+          .mockImplementationOnce(async (_id, _mode, opts) => {
+            opts?.commitGuard?.();
+            return { ok: true, enqueued: true, runId: "safe-reminder-run" };
+          });
+        expect((await call("cron.run", { id: createdId }, "alice"))[0]).toBe(true);
+        expect(safeEnqueue).toHaveBeenCalledOnce();
+        safeEnqueue.mockRestore();
+        const racedEnqueue = vi
+          .spyOn(cron, "enqueueRun")
+          .mockImplementationOnce(async (_id, _mode, opts) => {
+            const reread = vi.spyOn(cron, "getJob").mockReturnValue({
+              ...storedReminder,
+              failureAlert: undefined,
+            });
+            try {
+              opts?.commitGuard?.();
+              throw new Error("Expected the commit guard to reject inherited alerts");
+            } finally {
+              reread.mockRestore();
+            }
+          });
+        expectDenied(await call("cron.run", { id: createdId }, "alice"), "failure alerts");
+        expect(racedEnqueue).toHaveBeenCalledOnce();
+        racedEnqueue.mockRestore();
+        const legacySource = {
+          version: 1 as const,
+          kind: "channel" as const,
+          agentId: "main",
+          sessionKey,
+          sourceRunId: "legacy-reminder-source",
+          snapshot: {
+            reference: { version: 1 as const, id: "c083c5f9-1134-4412-bdd1-ea7f2c12c167" },
+            profileId: "alice",
+            scopes: ["operator.write"],
+          },
+        };
+        const legacy = await cron.add(
+          {
+            ...jobInput,
+            enabled: true,
+            schedule: { kind: "at", at: "2030-01-01T00:00:00.000Z" },
+            sessionTarget: "current",
+            sessionKey,
+            owner: { sessionKey, agentId: "main", accountId: "default" },
+            delivery: {
+              mode: "announce",
+              channel: "telegram",
+              to: "group-1",
+              accountId: "default",
+              threadId: "topic-1",
+            },
+          },
+          {
+            createdActor: { type: "human", source: "profile", id: "alice" },
+            operatorSource: legacySource,
+            sourceConversation: { sessionKey, sessionId: sessionKey },
+            scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+              ownerSessionKey: sessionKey,
+              ownerAccountId: "default",
+            }),
+          },
+        );
+        expect(legacy.enabled).toBe(true);
+        expect(legacy.failureAlert).toBeUndefined();
+        expect(legacy.operatorSource?.source).toEqual(legacySource);
+        const enqueue = vi.spyOn(cron, "enqueueRun");
+        expectDenied(await call("cron.run", { id: legacy.id }, "alice"), "failure alerts");
+        expect(enqueue).not.toHaveBeenCalled();
+        enqueue.mockRestore();
+        const beforePause = structuredClone(expectDefined(cron.getJob(legacy.id), "legacy job"));
+        expectDenied(
+          await call("cron.update", { id: legacy.id, patch: { enabled: false } }, "bob"),
+          "Automation not found",
+        );
+        for (const unsafe of [
+          { enabled: false, failureAlert: null },
+          {
+            enabled: false,
+            delivery: { mode: "announce", channel: "telegram", to: "other-group" },
+          },
+          { enabled: false, payload: { kind: "agentTurn", message: "changed" } },
+        ]) {
+          expect((await call("cron.update", { id: legacy.id, patch: unsafe }, "alice"))[0]).toBe(
+            false,
+          );
+          expect(cron.getJob(legacy.id)?.enabled).toBe(true);
+        }
+        expect(
+          (
+            await call(
+              "cron.update",
+              {
+                id: legacy.id,
+                expectedConfigRevision: "stale-revision",
+                patch: { enabled: false },
+              },
+              "alice",
+            )
+          )[0],
+        ).toBe(false);
+        expect(cron.getJob(legacy.id)?.enabled).toBe(true);
+        const paused = await call(
+          "cron.update",
+          { id: legacy.id, patch: { enabled: false } },
+          "alice",
+        );
+        expect(paused[0], paused[2]?.message).toBe(true);
+        const afterPause = expectDefined(await cron.readJob(legacy.id), "paused legacy job");
+        expect(afterPause.enabled).toBe(false);
+        for (const field of [
+          "owner",
+          "ownerProfileId",
+          "createdActor",
+          "delivery",
+          "failureAlert",
+          "operatorSource",
+          "sourceConversation",
+          "scheduledToolPolicy",
+          "runtimeAuthority",
+          "toolsAllowProvenance",
+          "agentId",
+          "sessionKey",
+          "sessionTarget",
+          "schedule",
+          "payload",
+          "trigger",
+        ] as const) {
+          expect(afterPause[field], field).toEqual(beforePause[field]);
+        }
+        expectDenied(
+          await call("cron.update", { id: legacy.id, patch: { enabled: true } }, "alice"),
+          "Caller automations require",
+        );
+        expect(cron.getJob(legacy.id)?.enabled).toBe(false);
+        await cron.remove(legacy.id);
+        const recurring = await call(
+          "cron.add",
+          {
+            ...reminder,
+            deleteAfterRun: false,
+            schedule: { kind: "every", everyMs: 60000 },
+          },
+          "alice",
+        );
+        expect(recurring[0], recurring[2]?.message).toBe(true);
+        const recurringId = (recurring[1] as { id: string }).id;
+        expect((await call("cron.get", { id: recurringId }, "alice"))[0]).toBe(true);
+        expectDenied(await call("cron.get", { id: recurringId }, "bob"), "cron job not found");
+        const disabled = await call(
+          "cron.update",
+          { id: recurringId, patch: { enabled: false } },
+          "alice",
+        );
+        expect(disabled[0], disabled[2]?.message).toBe(true);
+        expect((await call("cron.runs", { id: recurringId, limit: 1 }, "alice"))[0]).toBe(true);
+        expect((await call("cron.remove", { id: recurringId }, "alice"))[0]).toBe(true);
+        expectDenied(await call("cron.get", { id: createdId }, "bob"), "cron job not found");
+        expectDenied(await call("cron.remove", { id: createdId }, "bob"), "Automation not found");
+        expect((await call("cron.remove", { id: createdId }, "alice"))[0]).toBe(true);
+        for (const bad of [
+          { ...reminder, delivery: { ...reminder.delivery, to: "another-group" } },
+          { ...reminder, delivery: { ...reminder.delivery, threadId: "another-topic" } },
+          { ...reminder, sessionKey: "agent:main:other" },
+          {
+            ...reminder,
+            payload: { kind: "agentTurn", message: "x", toolsAllowIsDefault: true, toolsAllow: [] },
+          },
+          { ...reminder, payload: { kind: "agentTurn", message: "x", toolsAllow: ["*"] } },
+          { ...reminder, trigger: { script: "return true" } },
+          { ...reminder, failureAlert: { after: 1, to: "other" } },
+        ]) {
+          expectDenied(await call("cron.add", bad, "alice"), "Caller automations require");
+        }
+        expect((await call("cron.remove", { id: alice.id }, "alice"))[0]).toBe(true);
+        expect((await call("cron.get", { id: bob.id }, "bob"))[0]).toBe(true);
+      } finally {
+        revokeCronCreatorAuthorityRunScope(scope);
+        revokeCronCreatorAuthorityRunScope(bobScope);
+      }
+    });
+  });
+});
+
+it.each([
+  {
+    label: "one-shot reminder",
+    schedule: { kind: "at", at: "2030-01-01T00:00:00.000Z" },
+    tools: [],
+  },
+  {
+    label: "tool-using recurring job",
+    schedule: { kind: "every", everyMs: 60_000 },
+    tools: ["read"],
+  },
+])("manages an accepted $label from a fresh nonowner topic turn", async ({ schedule, tools }) => {
+  vi.stubEnv("OPENAI_API_KEY", "synthetic-reminder-fixture-key");
+  await withCron(async ({ cron, tool, invoke }) => {
+    const sessionKey = "agent:main:telegram:group:-1001234567890:topic:99";
+    const sessionId = "reminder-topic-session";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      { sessionId, updatedAt: 1, visibility: "shared" },
+    );
+    const otherSessionKey = "agent:main:telegram:group:-1001234567890:topic:100";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey: otherSessionKey },
+      { sessionId: "other-topic-session", updatedAt: 1, visibility: "shared" },
+    );
+    let sequence = 0;
+    const turn = async (
+      profileId: string,
+      args: Record<string, unknown>,
+      route: { threadId?: string; accountId?: string; sessionKey?: string } = {},
+      personalProfileId?: string,
+    ) => {
+      const turnSessionKey = route.sessionKey ?? sessionKey;
+      const turnSessionId = route.sessionKey ? "other-topic-session" : sessionId;
+      const runId = "reminder-turn-" + ++sequence;
+      const { operationalRunInstance } = createTestAdmittedRunContext(runId);
+      const authority = claimAgentRunDelegatedAuthority(operationalRunInstance);
+      const operator = createTestChannelAuthority(profileId);
+      const replyRoute = {
+        channel: "telegram",
+        to: "telegram:-1001234567890",
+        accountId: route.accountId ?? "default",
+        threadId: route.threadId ?? "99",
+      };
+      const personalReminder = resolvePersonalReminderOrigin({
+        eligible: true,
+        messageProvider: "telegram",
+        operator,
+        requesterProfileId: profileId,
+        sessionKey: turnSessionKey,
+        sessionId: turnSessionId,
+        replyRoute,
+      });
+      const factory = expectDefined(
+        createChannelReminderAuthorityFactory({
+          inherited: false,
+          fresh: true,
+          messageProvider: "telegram",
+          senderId: profileId,
+          accountId: replyRoute.accountId,
+          cronOwner: {},
+          isCurrentChannelOwner: () => false,
+          isCurrentPersonalRequester: () => true,
+          personalReminder,
+          personalProfileId,
+          operator,
+        }),
+        "reminder authority factory",
+      );
+      const scope = expectDefined(factory(runId), "fresh reminder scope");
+      const identity: AgentRuntimeIdentity = {
+        kind: "agentRuntime",
+        agentId: "main",
+        sessionKey: turnSessionKey,
+        operationalRunInstance,
+        delegatedAuthority: { kind: "local", ...authority },
+        turnSourceChannel: "telegram",
+        turnSourceAccountId: replyRoute.accountId,
+        turnSourceTo: replyRoute.to,
+        turnSourceThreadId: replyRoute.threadId,
+      };
+      try {
+        return await runWithCronCreatorAuthorityCapability(scope, () =>
+          withGatewayToolCallerIdentity({ ...identity, approvalAuthority: authority }, () =>
+            tool(identity, ["read"], operator).execute(runId, args),
+          ),
+        );
+      } finally {
+        revokeCronCreatorAuthorityRunScope(scope);
+        releaseAgentRunDelegatedAuthority(authority);
+      }
+    };
+    const created = await turn("alice", {
+      action: "add",
+      job: {
+        name: "Personal reminder",
+        schedule,
+        sessionTarget: "current",
+        payload: { kind: "agentTurn", message: "Reminder", toolsAllow: tools },
+        delivery: { mode: "announce" },
+      },
+    });
+    const id = (created.details as { id: string }).id;
+    expect(cron.getJob(id)).toMatchObject({
+      ownerProfileId: "alice",
+      enabled: true,
+      payload: { toolsAllow: tools },
+    });
+    expect((await turn("alice", { action: "list", includeDisabled: true })).details).toMatchObject({
+      jobs: [expect.objectContaining({ id })],
+      total: 1,
+    });
+    expect((await turn("alice", { action: "get", jobId: id })).details).toMatchObject({ id });
+    await turn("alice", { action: "update", jobId: id, job: { enabled: false } });
+    expect(cron.getJob(id)).toMatchObject({ enabled: false, payload: { toolsAllow: tools } });
+    await expect(
+      turn("alice", {
+        action: "update",
+        jobId: id,
+        job: { payload: { toolsAllow: ["write"] } },
+      }),
+    ).rejects.toThrow(/cannot be carried from this creator turn/);
+    expect(cron.getJob(id)).toMatchObject({ payload: { kind: "agentTurn", toolsAllow: tools } });
+    for (const [profileId, route] of [
+      ["bob", {}],
+      ["alice", { threadId: "100" }],
+      ["alice", { accountId: "other" }],
+    ] as const) {
+      expect(
+        (await turn(profileId, { action: "list", includeDisabled: true }, route)).details,
+      ).toMatchObject({ jobs: [], total: 0 });
+      for (const action of ["get", "remove"]) {
+        await expect(turn(profileId, { action, jobId: id }, route)).rejects.toThrow(/not found/);
+      }
+    }
+    // A verified personal editor keeps its released management surface across
+    // topics, without acquiring a new route or a manual-run capability there.
+    const otherTopic = { threadId: "100", sessionKey: otherSessionKey };
+    const beforePersonalEdit = expectDefined(cron.getJob(id), "personal job before edit");
+    expect(
+      (await turn("alice", { action: "list", includeDisabled: true }, otherTopic, "alice")).details,
+    ).toMatchObject({ jobs: [expect.objectContaining({ id })], total: 1 });
+    expect(
+      (await turn("alice", { action: "get", jobId: id }, otherTopic, "alice")).details,
+    ).toMatchObject({ id });
+    await turn(
+      "alice",
+      { action: "update", jobId: id, job: { enabled: true } },
+      otherTopic,
+      "alice",
+    );
+    expect(cron.getJob(id)).toMatchObject({
+      enabled: true,
+      owner: beforePersonalEdit.owner,
+      delivery: beforePersonalEdit.delivery,
+      sourceConversation: beforePersonalEdit.sourceConversation,
+      operatorSource: beforePersonalEdit.operatorSource,
+    });
+    await expect(
+      turn(
+        "alice",
+        {
+          action: "update",
+          jobId: id,
+          job: { delivery: { mode: "announce", channel: "telegram", to: "telegram:elsewhere" } },
+        },
+        otherTopic,
+        "alice",
+      ),
+    ).rejects.toThrow();
+    expect(cron.getJob(id)?.delivery).toEqual(beforePersonalEdit.delivery);
+    await expect(
+      turn(
+        "alice",
+        {
+          action: "update",
+          jobId: id,
+          job: { payload: { toolsAllow: ["write"] } },
+        },
+        otherTopic,
+        "alice",
+      ),
+    ).rejects.toThrow();
+    expect(cron.getJob(id)?.payload).toEqual(beforePersonalEdit.payload);
+    for (const action of ["run", "remove"]) {
+      await expect(turn("alice", { action, jobId: id }, otherTopic, "alice")).rejects.toThrow();
+    }
+    expect(
+      (await turn("bob", { action: "list", includeDisabled: true }, otherTopic, "alice")).details,
+    ).toMatchObject({ jobs: [], total: 0 });
+    expect((await turn("alice", { action: "remove", jobId: id })).details).toMatchObject({
+      removed: true,
+    });
+    expectDenied(await invoke("cron.get", { id }), "cron job not found");
+  });
+});
+
+it("preserves a channel requester's source and conversation during an admin timing edit", async () => {
+  await withCron(async ({ cron, invoke }) => {
+    const sessionKey = "agent:main:telegram:group:source:topic:9";
+    const sessionId = "channel-source-session";
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      { sessionId, updatedAt: 1, visibility: "shared" },
+    );
+    const source = {
+      version: 1 as const,
+      kind: "channel" as const,
+      agentId: "main",
+      sessionKey,
+      sourceRunId: "channel-create",
+      snapshot: {
+        reference: { version: 1 as const, id: "c083c5f9-1134-4412-bdd1-ea7f2c12c167" },
+        profileId: "channel-member",
+        scopes: ["operator.write"],
+      },
+    };
+    const job = await cron.add(
+      {
+        ...jobInput,
+        sessionTarget: "current",
+        sessionKey,
+        owner: { agentId: "main", sessionKey, accountId: "default" },
+      },
+      {
+        operatorSource: source,
+        sourceConversation: { sessionKey, sessionId },
+        scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+          ownerSessionKey: sessionKey,
+          ownerAccountId: "default",
+        }),
+      },
+    );
+    const before = expectDefined(cron.getJob(job.id), "original job");
+    const result = await invoke("cron.update", {
+      id: job.id,
+      patch: { schedule: { kind: "every", everyMs: 7_200_000 } },
+    });
+    expect(result[0], result[2]?.message).toBe(true);
+    const after = expectDefined(cron.getJob(job.id), "updated job");
+    expect(after.operatorSource?.source).toEqual(source);
+    expect(after.sourceConversation).toEqual(before.sourceConversation);
+    expect(after.schedule).toMatchObject({ kind: "every", everyMs: 7_200_000 });
+  });
 });

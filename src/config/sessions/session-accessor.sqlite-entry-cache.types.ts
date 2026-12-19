@@ -61,6 +61,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     subagentRole: entry.subagentRole,
     subagentControlScope: entry.subagentControlScope,
     completionOwnerSessionKey: entry.completionOwnerSessionKey,
+    personalReminderSurface: entry.personalReminderSurface,
     inheritedToolPolicyVersion: entry.inheritedToolPolicyVersion,
     inheritedToolPolicySource: entry.inheritedToolPolicySource,
     delegatedOperatorSource: entry.delegatedOperatorSource,

@@ -1016,7 +1016,7 @@ describe("cron method validation", () => {
 
     const mismatch = await invokeCron("cron.add", agentTurnCronParams(), {
       context,
-      client: callerClientWithCronCreatorAuthority({ ...grant, runId: "run-other" }),
+      client: callerClientWithCronCreatorAuthority(grant, "run-other"),
     });
     expectResponseError(mismatch.respond, {
       code: "INVALID_REQUEST",

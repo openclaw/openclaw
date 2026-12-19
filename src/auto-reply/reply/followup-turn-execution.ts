@@ -10,6 +10,7 @@ import { isChannelRunAuthorizationError } from "../../channels/message-access/ru
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain-state.js";
 import { settleProgressVisibilityCallbackResult } from "../../channels/progress-visibility.js";
 import type { TypingMode } from "../../config/types.js";
+import { revokeCronCreatorAuthorityRunScope } from "../../gateway/cron-creator-authority-grant.js";
 import { getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
@@ -477,23 +478,32 @@ export async function executeFollowupTurn(params: {
         });
       turn.operation.abortSignal.throwIfAborted();
       const run = turn.queued.run;
-      const channelOwner =
-        run.senderIsOwner &&
-        isFreshChannelCronAuthorityTurn({
-          messageProvider: run.messageProvider,
-          senderId: run.senderId,
-          isRoomEvent: roomEvent,
-          inputProvenance: run.inputProvenance,
-          spawnedBy: run.spawnedBy,
-          suppressNextUserMessagePersistence: run.suppressNextUserMessagePersistence,
-        })
-          ? turn.queued.createChannelCronAuthority?.(
-              turn.runId,
-              getCommandOwnerAuthority(run)?.isCurrent,
-            )
+      const candidate = isFreshChannelCronAuthorityTurn({
+        messageProvider: run.messageProvider,
+        senderId: run.senderId,
+        isRoomEvent: roomEvent,
+        inputProvenance: run.inputProvenance,
+        spawnedBy: run.spawnedBy,
+        suppressNextUserMessagePersistence: run.suppressNextUserMessagePersistence,
+      })
+        ? turn.queued.createChannelCronAuthority?.(
+            turn.runId,
+            getCommandOwnerAuthority(run)?.isCurrent,
+          )
+        : undefined;
+      // Factory presence alone cannot authorize a non-owner reminder.
+      const channelAuthority =
+        run.senderIsOwner ||
+        (candidate?.personalReminder &&
+          candidate.personalReminder.profileId === turn.queued.operatorAuthority?.profileId &&
+          candidate.isCurrent?.() === true)
+          ? candidate
           : undefined;
+      if (candidate && !channelAuthority) {
+        revokeCronCreatorAuthorityRunScope(candidate);
+      }
       const capability =
-        channelOwner ??
+        channelAuthority ??
         (!roomEvent &&
         !run.scheduledAutomation &&
         !run.inputProvenance &&

@@ -149,13 +149,15 @@ it.each([false, true])(
       ...previousJob,
       payload: { kind: "systemEvent", text: "changed execution" },
     };
+    const originalSource = structuredClone(source);
     const reconcile = () =>
       reconcileCronOperatorSource({ job, previousJob, defaultAgentId: "main" });
-    if (participant) {
-      expect(reconcile).toThrow(/participant/i);
-    } else {
-      reconcile();
-      expect(job.operatorSource).toBeUndefined();
-    }
+    expect(reconcile).toThrow(
+      "This automation cannot retain its authenticated source for the requested definition.",
+    );
+    expect(job.operatorSource).toBe(source);
+    expect(job.operatorSource).toEqual(originalSource);
+    expect(previousJob.operatorSource).toBe(source);
+    expect(previousJob.operatorSource).toEqual(originalSource);
   },
 );

@@ -89,6 +89,7 @@ import {
   resolveGatewayRequesterToolPolicies,
   resolveGatewaySenderAuthority,
 } from "./tool-resolution-authority.js";
+import { filterPersonalReminderOwnerDeny } from "./tool-resolution.personal-reminder.js";
 
 type GatewayScopedToolSurface = "http" | "loopback";
 
@@ -187,14 +188,20 @@ export async function resolveGatewayScopedTools(
   const effectiveToolPolicy = resolveConfiguredToolPolicy(params.cfg);
   const policyAgentId = effectiveToolPolicy.agentId ?? runtimePolicyAgentId;
   const senderId = params.channelContext?.sender?.id;
+  const personalChild =
+    surface === "loopback" &&
+    params.personalReminder &&
+    params.admittedRunContext &&
+    params.isGrantCurrent;
   const requesterPolicies = await resolveGatewayRequesterToolPolicies(params, {
     runtimePolicySessionKey,
     policyAgentId,
     embeddedRunPolicy:
       nodeExecSurface || (surface === "loopback" && params.nodeExecAllowed === true),
     accountId: gatewayCaller.accountId,
+    livePersonalReminder: Boolean(personalChild),
   });
-  const { groupPolicy, senderPolicy, subagentPolicy, inheritedToolPolicy } = requesterPolicies;
+  const { groupPolicy, senderPolicy, inheritedToolPolicy, subagentPolicy } = requesterPolicies;
   const completionHandoff =
     stableSessionSurface && requesterPolicies.requesterPolicySource === "completion-handoff";
   const sessionPermissionPolicy = params.sessionPermissionPolicy;
@@ -237,7 +244,10 @@ export async function resolveGatewayScopedTools(
     params.admittedRunContext &&
     getAdmittedRunDelegatedAuthority(params.admittedRunContext);
   const ownerOnlyGatewayDeny = [
-    ...scheduledTools.ownerOnlyDeny(senderIsOwner, sessionPortalTarget !== undefined),
+    ...filterPersonalReminderOwnerDeny(
+      scheduledTools.ownerOnlyDeny(senderIsOwner, sessionPortalTarget !== undefined),
+      Boolean(personalChild),
+    ),
     ...resolveOperatorScopedToolDenylist(senderIsOwner, sessionControlAuthority),
     ...(senderIsOwner !== true &&
     !assignmentAdmitted &&
@@ -469,6 +479,10 @@ export async function resolveGatewayScopedTools(
     pluginToolDenylist: catalogDenylist,
     cronCreatorToolAllowlist,
     cronCreatorToolAllowlistCaptureRef,
+    personalReminder:
+      surface === "loopback" && params.admittedRunContext && params.isGrantCurrent
+        ? params.personalReminder
+        : undefined,
     inheritedToolAllowlist,
     inheritedToolDenylist,
     inheritedToolPolicySource: requesterPolicies.inheritedToolPolicySource,

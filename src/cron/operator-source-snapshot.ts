@@ -6,12 +6,15 @@ import type { SessionCreatedActor } from "../config/sessions/session-entry-prove
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isSameOpenClawIdTunnelPrincipal } from "../gateway/openclaw-id/tunnel-principal.js";
 import { resolveCreatorSandbox } from "../gateway/operator-role-policy.js";
-import { decodeGatewayOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
+import {
+  decodeGatewayOperatorRecoverySource,
+  gatewayOperatorSnapshot,
+} from "../gateway/operator-run-recovery-source.codec.js";
 import type { CronStoredJob } from "./types.js";
 
 export function readCronOperatorSnapshot(job: Pick<CronStoredJob, "operatorSource">) {
   return job.operatorSource
-    ? decodeGatewayOperatorRecoverySource(job.operatorSource.source).snapshot
+    ? gatewayOperatorSnapshot(decodeGatewayOperatorRecoverySource(job.operatorSource.source))
     : undefined;
 }
 

@@ -13,6 +13,8 @@ export type PreparedRequesterProfile = Readonly<{
   id: string;
   displayName: string | null;
   operatorAuthority?: AdmittedRunOperatorAuthority | ChannelOperatorDenial;
+  /** Live ingress-owned check of the admitted channel link and operator policy. */
+  operatorIsCurrent?: () => boolean;
   isCurrent: () => boolean;
 }>;
 

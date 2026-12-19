@@ -14,6 +14,7 @@ import { admitScheduledOccurrence } from "../../cron/execution-context-admission
 import { readScheduledSenderBit } from "../../cron/execution-context-registry.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import { readCronRunHistoryPageForTests } from "../../cron/run-history.test-support.js";
+import { createAccountCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { CronService } from "../../cron/service.js";
 import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { loadCronStore, noteCronJobsStoreCommit, saveCronStore } from "../../cron/store.js";
@@ -45,6 +46,7 @@ import {
   listCronStandingGrants,
 } from "../operator-approval-store.js";
 import { createOperatorApproval } from "../operator-approval-store.test-support.js";
+import { gatewayOperatorSnapshot } from "../operator-run-recovery-source.codec.js";
 import { restoreGatewayOperatorSource } from "../operator-run-recovery.js";
 import {
   expectCurrent,
@@ -343,9 +345,10 @@ it("seals watched-command executable edits to the editing device", async () => {
           { client: b.client, context, hasCurrentClientAuthority: () => peers.has(editor.peerKey) },
         );
         const saved = expectDefined(await cron.readJob(job.id), row.name);
-        expect(saved.operatorSource?.source.snapshot.openclawIdPrincipal?.peerKey, row.name).toBe(
-          row.changed ? editor.peerKey : original.peerKey,
-        );
+        expect(
+          gatewayOperatorSnapshot(saved.operatorSource?.source)?.openclawIdPrincipal?.peerKey,
+          row.name,
+        ).toBe(row.changed ? editor.peerKey : original.peerKey);
         jobs.push({ id: job.id, changed: row.changed });
       }
       peers.delete(editor.peerKey);
@@ -603,9 +606,10 @@ it.each([
               },
             ),
           ).resolves.toMatchObject({ id: job.id });
-          expect(cron.getJob(job.id)?.operatorSource?.source.snapshot.openclawIdPrincipal).toEqual(
-            fixture.snapshot.openclawIdPrincipal,
-          );
+          expect(
+            gatewayOperatorSnapshot(cron.getJob(job.id)?.operatorSource?.source)
+              ?.openclawIdPrincipal,
+          ).toEqual(fixture.snapshot.openclawIdPrincipal);
           expect(cron.getJob(job.id)?.schedule).toMatchObject({
             kind: "every",
             everyMs: 7_200_000,
@@ -844,7 +848,7 @@ it("keeps owner-only standing within the retained scope and fences control edits
         context,
       });
       expect(control.operatorSource?.snapshot.scopes).not.toContain("operator.admin");
-      expect(control.operatorSource?.snapshot.controlUiAdmin).toBe(false);
+      expect(gatewayOperatorSnapshot(control.operatorSource)?.controlUiAdmin).toBe(false);
       expect(() => control.assertOperatorSourceCurrent?.()).not.toThrow();
       await cron.update(
         job.id,
@@ -854,7 +858,231 @@ it("keeps owner-only standing within the retained scope and fences control edits
           operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(job),
         },
       );
-      expect(() => control.assertOperatorSourceCurrent?.()).toThrow("standing scope changed");
+      const narrowed = expectDefined(cron.getJob(job.id), "concurrently narrowed job");
+      const narrowedSource = structuredClone(narrowed.operatorSource);
+      expect(gatewayOperatorSnapshot(narrowedSource?.source)?.scopes).toEqual(["operator.read"]);
+      expect(() => control.assertOperatorSourceCurrent?.()).toThrow(
+        "The automation's original source changed during the control edit.",
+      );
+      await expect(
+        cron.update(
+          job.id,
+          { enabled: false },
+          { commitGuard: control.assertOperatorSourceCurrent },
+        ),
+      ).rejects.toThrow("The automation's original source changed during the control edit.");
+      expect(cron.getJob(job.id)?.enabled).toBe(true);
+      expect(cron.getJob(job.id)?.operatorSource).toEqual(narrowedSource);
+
+      const sessionKey = "agent:main:telegram:group:proof:topic:99";
+      const channelSource = {
+        version: 1 as const,
+        kind: "channel" as const,
+        agentId: "main",
+        sessionKey,
+        sessionId: "channel-parent",
+        sourceRunId: "channel-turn",
+        snapshot: {
+          reference: { version: 1 as const, id: "c083c5f9-1134-4412-bdd1-ea7f2c12c167" },
+          profileId: "channel-member",
+          scopes: ["operator.write"],
+        },
+      };
+      const legacyInput = {
+        name: "legacy source control",
+        enabled: false,
+        schedule: { kind: "every" as const, everyMs: 3_600_000 },
+        sessionTarget: "current" as const,
+        wakeMode: "next-heartbeat" as const,
+        owner: { agentId: "main", sessionKey, accountId: "default" },
+        payload: { kind: "agentTurn" as const, message: "legacy task", toolsAllow: [] },
+      };
+      const legacyPolicy = createAccountCronScheduledToolPolicy({
+        ownerSessionKey: sessionKey,
+        ownerAccountId: "default",
+      });
+      const legacyJob = await cron.add(legacyInput, {
+        sourceConversation: { sessionKey, sessionId: "channel-parent" },
+        scheduledToolPolicy: legacyPolicy,
+      });
+      const legacyTiming = { schedule: { kind: "every" as const, everyMs: 7_200_000 } };
+      const legacyCapture = {
+        operatorSource: channelSource,
+        assertOperatorSourceCurrent: () => {},
+      };
+      const noBootstrap = retainCronControlSource({
+        job: legacyJob,
+        patch: legacyTiming,
+        capture: legacyCapture,
+        context,
+      });
+      expect(noBootstrap.operatorSource).toBeUndefined();
+      await cron.update(legacyJob.id, legacyTiming, {
+        commitGuard: noBootstrap.assertOperatorSourceCurrent,
+      });
+      expect(cron.getJob(legacyJob.id)?.operatorSource).toBeUndefined();
+      const explicitUiEnable = retainCronControlSource({
+        job: cron.getJob(legacyJob.id)!,
+        patch: { enabled: true },
+        capture: legacyCapture,
+        context,
+        allowControlBootstrap: true,
+      });
+      expect(explicitUiEnable.operatorSource).toEqual(channelSource);
+      const executableReauthorization = retainCronControlSource({
+        job: cron.getJob(legacyJob.id)!,
+        patch: { payload: { kind: "agentTurn", message: "authorized change" } },
+        capture: legacyCapture,
+        context,
+      });
+      expect(executableReauthorization.operatorSource).toEqual(channelSource);
+
+      const historicalSource = {
+        version: 1 as const,
+        agentId: "main",
+        sessionKey,
+        sessionId: "channel-parent",
+        sourceRunId: "old-gateway-turn",
+        snapshot: narrow.snapshot,
+      };
+      const historicalJob = await cron.add(
+        { ...legacyInput, name: "historical gateway source" },
+        {
+          sourceConversation: { sessionKey, sessionId: "channel-parent" },
+          scheduledToolPolicy: legacyPolicy,
+          operatorSource: historicalSource,
+        },
+      );
+      // A fresh gateway session of the same person cannot detach a parent-bound source.
+      const matchingGateway = retainCronControlSource({
+        job: historicalJob,
+        patch: legacyTiming,
+        capture: { operatorSource: source(narrow.snapshot) },
+        context,
+      });
+      expect(matchingGateway.operatorSource).toEqual(historicalSource);
+      const historicalControl = retainCronControlSource({
+        job: historicalJob,
+        patch: legacyTiming,
+        capture: legacyCapture,
+        context,
+      });
+      expect(historicalControl.operatorSource).toEqual(historicalSource);
+      await cron.update(historicalJob.id, legacyTiming, {
+        operatorSource: historicalControl.operatorSource,
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+          ...historicalJob,
+          ...legacyTiming,
+        }),
+        commitGuard: historicalControl.assertOperatorSourceCurrent,
+      });
+      const historicalAfter = cron.getJob(historicalJob.id)!;
+      expect(historicalAfter.operatorSource?.source).toEqual(historicalSource);
+      expect(historicalAfter.operatorSource?.executionRevision).toBe(
+        resolveCronOperatorExecutionRevision(historicalAfter),
+      );
+      await expect(
+        cron.update(historicalJob.id, {
+          sessionTarget: "isolated",
+          sessionKey: "agent:main:main",
+        }),
+      ).rejects.toThrow();
+      expect(cron.getJob(historicalJob.id)?.operatorSource).toEqual(historicalAfter.operatorSource);
+
+      const channelJob = await cron.add(
+        {
+          name: "channel standing ceiling",
+          enabled: false,
+          schedule: { kind: "every", everyMs: 3_600_000 },
+          sessionTarget: "current",
+          wakeMode: "next-heartbeat",
+          owner: { agentId: "main", sessionKey, accountId: "default" },
+          payload: { kind: "agentTurn", message: "member task", toolsAllow: [] },
+        },
+        {
+          operatorSource: channelSource,
+          sourceConversation: { sessionKey, sessionId: "channel-parent" },
+          scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+            ownerSessionKey: sessionKey,
+            ownerAccountId: "default",
+          }),
+        },
+      );
+      const administrativeCapture = {
+        operatorSource: source({ ...handshake, controlUiAdmin: true }),
+        assertOperatorSourceCurrent: () => {},
+      };
+      expect(() =>
+        retainCronControlSource({
+          job: {
+            ...channelJob,
+            operatorSource: { ...channelJob.operatorSource!, executionRevision: "stale" },
+          },
+          patch: { enabled: true },
+          capture: administrativeCapture,
+          context,
+        }),
+      ).toThrow("no longer matches");
+      const timing = { schedule: { kind: "every" as const, everyMs: 7_200_000 } };
+      const retained = retainCronControlSource({
+        job: channelJob,
+        patch: timing,
+        capture: administrativeCapture,
+        context,
+      });
+      expect(retained.operatorSource).toEqual(channelSource);
+      expect(gatewayOperatorSnapshot(retained.operatorSource)).toBeUndefined();
+      await cron.update(channelJob.id, timing, {
+        operatorSource: retained.operatorSource,
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+          ...channelJob,
+          ...timing,
+        }),
+        commitGuard: retained.assertOperatorSourceCurrent,
+      });
+      expect(cron.getJob(channelJob.id)?.operatorSource?.source).toEqual(channelSource);
+      const current = cron.getJob(channelJob.id)!;
+      const secondTiming = { schedule: { kind: "every" as const, everyMs: 10_800_000 } };
+      const withoutFreshCapture = retainCronControlSource({
+        job: current,
+        patch: secondTiming,
+        capture: {},
+        context,
+      });
+      expect(withoutFreshCapture.operatorSource).toEqual(channelSource);
+      await cron.update(channelJob.id, secondTiming, {
+        operatorSource: withoutFreshCapture.operatorSource,
+        operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision({
+          ...current,
+          ...secondTiming,
+        }),
+        commitGuard: withoutFreshCapture.assertOperatorSourceCurrent,
+      });
+      const afterTiming = cron.getJob(channelJob.id)!;
+      expect(afterTiming.operatorSource?.source).toEqual(channelSource);
+      expect(afterTiming.operatorSource?.executionRevision).toBe(
+        resolveCronOperatorExecutionRevision(afterTiming),
+      );
+      await expect(
+        cron.update(channelJob.id, { sessionTarget: "isolated", sessionKey: "agent:main:main" }),
+      ).rejects.toThrow();
+      expect(cron.getJob(channelJob.id)?.operatorSource).toEqual(afterTiming.operatorSource);
+      expect(() =>
+        retainCronControlSource({
+          job: afterTiming,
+          patch: { payload: { kind: "agentTurn", message: "replacement" } },
+          capture: {},
+          context,
+        }),
+      ).toThrow("original requester");
+      expect(() =>
+        retainCronControlSource({
+          job: cron.getJob(channelJob.id)!,
+          patch: { payload: { kind: "agentTurn", message: "admin replacement" } },
+          capture: administrativeCapture,
+          context,
+        }),
+      ).toThrow("original requester");
     } finally {
       cron.stop();
       setOpenClawIdTunnelPrincipalLookup(undefined);

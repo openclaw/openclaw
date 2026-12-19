@@ -20,12 +20,33 @@ import type {
   CronCreatorAuthorityGrant,
   CronCreatorAuthorityRunScope,
   CronManagementEntitlement,
+  PersonalReminderOrigin,
 } from "./cron-creator-authority-grant.types.js";
+export type { PersonalReminderOrigin } from "./cron-creator-authority-grant.types.js";
 
 export function isCronModelManagementAllowed(
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
 ): boolean {
   return config?.tools?.gatewayPolicy?.automations?.scope !== "caller";
+}
+
+/** Caller-owned Agent-turn scheduling never grants binding or global controls. */
+export const CALLER_AUTOMATION_METHODS = [
+  "cron.list",
+  "cron.get",
+  "cron.add",
+  "cron.update",
+  "cron.remove",
+  "cron.run",
+  "cron.runs",
+] as const;
+
+export function assertCallerAutomationMethodAllowed(method: string): void {
+  if (!CALLER_AUTOMATION_METHODS.some((allowed) => allowed === method)) {
+    throw new TypeError(
+      "Caller automations allow only list, get, add, update, remove, run, and runs.",
+    );
+  }
 }
 
 export const CRON_MANAGEMENT_METHODS = [
@@ -92,7 +113,10 @@ export function createCronCreatorAuthorityRunScope(
   isCurrent?: () => boolean,
   channelRequester?: CronAuthenticatedChannelRequester,
   callerScopedCreation?: true,
-  personal?: Pick<CronCreatorAuthorityRunScope, "personalProfileId" | "personalEditsOnly">,
+  personal?: Pick<
+    CronCreatorAuthorityRunScope,
+    "personalProfileId" | "personalEditsOnly" | "personalReminder"
+  >,
 ): CronCreatorAuthorityRunScope {
   const abortController = new AbortController();
   const requester = normalizeCronAuthenticatedChannelRequester(channelRequester);
@@ -106,6 +130,9 @@ export function createCronCreatorAuthorityRunScope(
     ...(callerScopedCreation ? { callerScopedCreation } : {}),
     ...(personal?.personalProfileId ? { personalProfileId: personal.personalProfileId } : {}),
     ...(personal?.personalEditsOnly ? { personalEditsOnly: true } : {}),
+    ...(personal?.personalReminder
+      ? { personalReminder: Object.freeze({ ...personal.personalReminder }) }
+      : {}),
     ...(isCurrent ? { isCurrent } : {}),
     active: true,
     abort: () => {
@@ -153,6 +180,10 @@ export function mintCronCreatorAuthorityGrant(
   ) {
     throw management ? expiredManagementError() : expiredAuthorityError();
   }
+  if (scope.personalReminder && creatorProfileId !== scope.personalReminder.profileId) {
+    throw new TypeError("Personal reminder requester does not match the admitted human.");
+  }
+  // Remote admission can prove the requester, never materialize fresh runtime authority.
   if (
     !management &&
     (scope.managementEntitlement || (scope.personalProfileId && !scope.callerScopedCreation)) &&
@@ -217,6 +248,8 @@ export function resolveCronCreatorAuthorityGrantProvenance(
       callerScopedCreation?: true;
       personalProfileId?: string;
       personalEditsOnly?: true;
+      personalReminder?: PersonalReminderOrigin;
+      /** Host-captured causal human; never permission or model input. */
       creatorProfileId?: string;
       callerOrigin?: CronScheduledToolCallerOrigin;
       channelRequester?: CronAuthenticatedChannelRequester;
@@ -244,6 +277,7 @@ export function resolveCronCreatorAuthorityGrantProvenance(
     ...(scope.callerScopedCreation ? { callerScopedCreation: true as const } : {}),
     ...(scope.personalProfileId ? { personalProfileId: scope.personalProfileId } : {}),
     ...(scope.personalEditsOnly ? { personalEditsOnly: true as const } : {}),
+    ...(scope.personalReminder ? { personalReminder: scope.personalReminder } : {}),
     ...(entry.creatorProfileId ? { creatorProfileId: entry.creatorProfileId } : {}),
     ...(dashboardReadCreators.has(scope) ||
     scope.callerOrigin.kind === "local" ||
