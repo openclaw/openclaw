@@ -30,8 +30,6 @@ function scanCapturedBunBundle(source: string, text: string) {
     return undefined;
   }
   const body = text.replace(/\bconst\s+require\s*=\s*[\w$]+\(import\.meta\.url\);/, "");
-  // A word following "require" on the same line (e.g. "require a cursor") cannot
-  // be a call or property access. Keep comments, grouping and line breaks conservative.
   const mayUseRequire = /\brequire\b(?![ \t]+\w)/.test(body);
   if (mayUseRequire || /\b(?:__filename|meta)\b|\bimport\s*\(/.test(body)) {
     return undefined;
