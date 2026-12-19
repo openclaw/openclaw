@@ -7,6 +7,7 @@ import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { createProcessAdapterEvents } from "../../process/supervisor/adapters/process-events.js";
 import * as processSupervisor from "../../process/supervisor/index.js";
 import { createProcessSupervisor } from "../../process/supervisor/supervisor.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
 import * as failoverErrors from "../failover-error.js";
 import { CLI_PARTIAL_OUTPUT_REJECTED_ERROR_CODE } from "../failover/error.js";
@@ -174,15 +175,11 @@ describe("CLI execution cancellation", () => {
     context.params.abortSignal = controller.signal;
   });
 
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-  });
+  afterEach(restoreTimersAndMocks);
 
   it.each([true, false])(
     "marks only rejected protocol on interruption (protocol=%s)",
     async (protocol) => {
-      // Reach the fixture's explicit abort even when policy workers start cold.
       vi.useFakeTimers({ toFake: ["Date"] });
       const stop = createAgentRunDirectAbortError("user-stop");
       context.backendResolved.parseJsonlEvent = (line) => {

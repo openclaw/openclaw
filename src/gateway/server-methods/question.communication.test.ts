@@ -128,8 +128,6 @@ it("approves through a started answer whose access policy fails only its live as
   await fixture(async ({ cfg, creator, ask }) => {
     const pending = ask();
     const question = manager.list()[0]!;
-    // Admitted at request start; the policy now fails its assertion without aborting its signal.
-    // That loss applies on the connection's next request, not to this started answer.
     const client: GatewayClient = {
       ...creator,
       internal: {

@@ -34,7 +34,6 @@ type SidebarAgentMenuSwitcherParams = {
   resolveAvatarUrl: (url: string) => string | null;
   avatarErrorHandler: (url: string) => () => void;
   agentUnreadCount: (agentId: string) => number;
-  /** Absent while this connection cannot turn an agent into a Template. */
   onAgentShare?: (agentId: string) => void;
   onAgentSettings: (agentId: string) => void;
 };
@@ -249,7 +248,6 @@ function renderSidebarAgentMenuSwitcher(
       </span>
     ),
   };
-  // Embedded controls share their agent row's lifetime, not an inventory refresh.
   const rows = mapArray(
     agents,
     (agent) => renderAgentRow(agent, params, () => agent() === autofocusAgent(), controls),

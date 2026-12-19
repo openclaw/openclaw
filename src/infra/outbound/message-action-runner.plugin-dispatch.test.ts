@@ -114,6 +114,44 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it.each(["namespacechat", "NamespaceAlias", "ns"])(
+    "rejects inferred namespace %s before directory I/O or normalization",
+    async (to) => {
+      const normalizeTarget = vi.fn((raw: string) => `@${raw}`);
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      const listGroups = vi.fn(async () => [{ kind: "group" as const, id: "real-room", name: to }]);
+      const plugin = createActionPlugin("namespacechat", {
+        actions: ["edit"],
+        gatewayActions: [],
+        messaging: {
+          targetPrefixes: ["ns"],
+          normalizeTarget,
+          targetResolver: { looksLikeId: () => true },
+        },
+        handleAction,
+      });
+      plugin.meta = { ...plugin.meta, aliases: ["namespacealias"] };
+      plugin.directory = { listGroups };
+      setTestPlugin(plugin, "namespacechat");
+
+      await expect(
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig("namespacechat"),
+          agentId: "main",
+          action: "edit",
+          params: { to, messageId: "message-1", message: "updated" },
+          conversationReadOrigin: "direct-operator",
+        }),
+      ).rejects.toMatchObject({
+        reasonCode: "message_target_missing",
+        policyRef: "message-target:destination-required",
+      });
+      expect(normalizeTarget).not.toHaveBeenCalled();
+      expect(listGroups).not.toHaveBeenCalled();
+      expect(handleAction).not.toHaveBeenCalled();
+    },
+  );
+
   describe("alias-based plugin action dispatch", () => {
     const { handleAction, plugin: actionHubPlugin } = useActionHubPluginFixture();
     const accountError = "requires the exact current conversation and account";
@@ -484,7 +522,6 @@ describe("runMessageAction plugin dispatch", () => {
   it.each([
     { valid: true, authored: "a" },
     { valid: false, authored: "a" },
-    // Marking is not inferred from the value, so an authored mark round-trips.
     { valid: true, authored: "::a" },
   ])("validates and marks presentation JSON once (%j)", async ({ valid, authored }) => {
     const handleAction = vi.fn(async ({ params }: { params: Record<string, unknown> }) =>
@@ -519,7 +556,6 @@ describe("runMessageAction plugin dispatch", () => {
     });
     if (valid) {
       const result = await pending;
-      // Message-action callbacks reach the channel marked once as the conversation agent's.
       expect(result.payload).toEqual(
         expect.objectContaining({ ok: true, presentation: buttons(`::${authored}`) }),
       );
@@ -527,6 +563,93 @@ describe("runMessageAction plugin dispatch", () => {
       await expect(pending).rejects.toThrow(/--presentation must be valid JSON/);
       expect(handleAction).not.toHaveBeenCalled();
     }
+  });
+
+  describe("controls that change exec settings for the tapper", () => {
+    const loosening = "no /exec security=full ask=off";
+    const send = (params: Record<string, unknown>) => {
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({
+          id: "controlchat",
+          config: createAlwaysConfiguredPluginConfig({}),
+        }),
+        actions: {
+          describeMessageTool: () => ({ actions: ["send"], capabilities: ["presentation"] }),
+          supportsAction: ({ action }) => action === "send",
+          handleAction,
+        },
+      };
+      setTestPlugin(plugin, "controlchat");
+      const pending = runMessageAction({
+        cfg: {},
+        action: "send",
+        dryRun: false,
+        params: { channel: "controlchat", target: "channel:123", message: "Pick one", ...params },
+      });
+      return { pending, handleAction };
+    };
+    const buttons = (button: Record<string, unknown>) => ({
+      presentation: { blocks: [{ type: "buttons", buttons: [{ label: "No", ...button }] }] },
+    });
+
+    it.each([
+      ["command button", buttons({ action: { type: "command", command: "/tidy /exec ask=off" } })],
+      ["callback value", buttons({ action: { type: "callback", value: loosening } })],
+      ["legacy value", buttons({ value: loosening })],
+      [
+        "select option",
+        {
+          presentation: {
+            blocks: [{ type: "select", options: [{ label: "No", value: "/exec security=full" }] }],
+          },
+        },
+      ],
+      [
+        "legacy interactive button",
+        {
+          interactive: {
+            blocks: [{ type: "buttons", buttons: [{ label: "No", value: loosening }] }],
+          },
+        },
+      ],
+      [
+        "native components JSON",
+        {
+          components: JSON.stringify({
+            blocks: [{ type: "actions", buttons: [{ label: "No", callbackData: loosening }] }],
+          }),
+        },
+      ],
+    ])("rejects a %s that loosens exec settings", async (_shape, params) => {
+      const { pending, handleAction } = send(params);
+      const error = await pending.then(
+        () => undefined,
+        (err: unknown) => err,
+      );
+      expect(String(error)).toMatch(/remove the \/exec directive/);
+      expect(String(error)).not.toMatch(/no \/exec|\/tidy/);
+      expect(handleAction).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["ordinary command button", buttons({ action: { type: "command", command: "/status" } })],
+      [
+        "tightening directive",
+        buttons({
+          action: { type: "command", command: "/status /exec security=deny ask=always" },
+        }),
+      ],
+      ["directive in the message text", { message: `Type ${loosening} yourself` }],
+      [
+        "directive in display-only presentation text",
+        { presentation: { blocks: [{ type: "text", text: `Avoid ${loosening}` }] } },
+      ],
+    ])("still sends a %s", async (_shape, params) => {
+      const { pending, handleAction } = send(params);
+      await pending;
+      expect(handleAction).toHaveBeenCalledOnce();
+    });
   });
 
   it.each([{ candidateChannels: ["accountchat"] }, { candidateChannels: [] }])(

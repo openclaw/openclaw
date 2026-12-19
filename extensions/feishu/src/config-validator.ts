@@ -27,8 +27,6 @@ const MAX_STICKER_SETS = 32;
 const MAX_STICKERS_PER_SET = 256;
 
 function canonicalTextPattern(maxLength: number): RegExp {
-  // Quantifiers enforce the same scalar bound in Zod and exported JSON Schema;
-  // maxLength alone differs between their UTF-16 and grapheme counting rules.
   return new RegExp(`^(?!\\s)(?![\\s\\S]*\\s$)[^\\p{Cs}]{1,${maxLength}}$`, "u");
 }
 
@@ -54,12 +52,10 @@ const FeishuStickerSetsSchema = z
 
 const FeishuGroupPolicySchema = z.union([
   GroupPolicySchema,
-  // Preserve the shipped Feishu alias while the canonical value remains "open".
   z.literal("allowall").transform(() => "open" as const),
 ]);
 export const FeishuDomainSchema = z.union([
   z.enum(["feishu", "lark"]),
-  // Keep URL last for its JSON Schema format; regex flags are not exported.
   z
     .string()
     .regex(/^[Hh][Tt][Tt][Pp][Ss]:\/\//)
@@ -114,14 +110,8 @@ const MarkdownConfigSchema = z
   .strict()
   .optional();
 
-// Message render mode: auto (default) = detect markdown, raw = plain text, card = always card
 const RenderModeSchema = z.enum(["auto", "raw", "card"]).optional();
 
-// Streaming config: `mode` gates Feishu Card Kit streaming-card replies
-// ("partial" = streaming cards, default; "off" = single final message);
-// `chunkMode`/`block` are the shared delivery controls. Legacy boolean
-// `streaming` and flat chunkMode/blockStreaming/blockStreamingCoalesce keys
-// migrate via `openclaw doctor --fix`.
 const FeishuStreamingSchema = z
   .object({
     mode: z.enum(["off", "partial"]).optional(),
@@ -138,10 +128,6 @@ const ChannelHeartbeatVisibilitySchema = z
   .strict()
   .optional();
 
-/**
- * Dynamic agent creation configuration.
- * When enabled, a new agent is created for each unique DM user.
- */
 export const DynamicAgentCreationSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -152,32 +138,19 @@ export const DynamicAgentCreationSchema = z
   .strict()
   .optional();
 
-/**
- * Dependencies:
- * - wiki requires doc (wiki content is edited via doc tools)
- * - perm can work independently but is typically used with drive
- */
 export const FeishuToolsConfigSchema = z
   .object({
-    doc: z.boolean().optional(), // Document operations (default: true)
-    chat: z.boolean().optional(), // Chat info + member query operations (default: true)
-    wiki: z.boolean().optional(), // Knowledge base operations (default: true, requires doc)
-    drive: z.boolean().optional(), // Cloud storage operations (default: true)
-    perm: z.boolean().optional(), // Permission management (default: false, sensitive)
-    scopes: z.boolean().optional(), // App scopes diagnostic (default: true)
-    bitable: z.boolean().optional(), // Bitable/Base operations (default: true)
+    doc: z.boolean().optional(),
+    chat: z.boolean().optional(),
+    wiki: z.boolean().optional(),
+    drive: z.boolean().optional(),
+    perm: z.boolean().optional(),
+    scopes: z.boolean().optional(),
+    bitable: z.boolean().optional(),
   })
   .strict()
   .optional();
 
-/**
- * Group session scope for routing Feishu group messages.
- * - "group" (default): one session per group chat
- * - "group_sender": one session per (group + sender)
- * - "group_topic": one session per group topic thread (falls back to group if no topic)
- * - "group_topic_sender": one session per (group + topic thread + sender),
- *   falls back to (group + sender) if no topic
- */
 const GroupSessionScopeSchema = z
   .enum(["group", "group_sender", "group_topic", "group_topic_sender"])
   .optional();
@@ -196,14 +169,6 @@ const GroupSessionScopeSchema = z
 const TopicSessionModeSchema = z.enum(["disabled", "enabled"]).optional();
 const ReactionNotificationModeSchema = z.enum(["off", "own", "all"]).optional();
 
-/**
- * Reply-in-thread mode for group chats.
- * - "disabled" (default): Bot replies are normal inline replies
- * - "enabled": Bot replies create or continue a Feishu topic thread
- *
- * When enabled, the Feishu reply API is called with `reply_in_thread: true`,
- * causing the reply to appear as a topic (话题) under the original message.
- */
 const ReplyInThreadSchema = z.enum(["disabled", "enabled"]).optional();
 const RequireMentionInBotThreadsSchema = z
   .boolean()
@@ -260,10 +225,6 @@ const FeishuSharedConfigShape = {
   tts: TtsOverrideSchema,
 };
 
-/**
- * Per-account configuration.
- * All fields are optional - missing fields inherit from top-level config.
- */
 export const FeishuAccountConfigSchema = z
   .object({
     enabled: z.boolean().optional(),
@@ -286,7 +247,6 @@ const FeishuConfigSchemaBase = z
     enabled: z.boolean().optional(),
     defaultAccount: z.string().optional(),
     stickerSets: FeishuStickerSetsSchema.optional(),
-    // Top-level credentials (backward compatible for single-account mode)
     appId: z.string().optional(),
     appSecret: buildSecretInputSchema().optional(),
     encryptKey: buildSecretInputSchema().optional(),

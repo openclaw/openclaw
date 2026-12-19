@@ -1,4 +1,3 @@
-// Run only on an approved benchmark host with --expose-gc --trace-gc-nvp.
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import {
@@ -21,8 +20,11 @@ import type { ControlledSubagentRunsReadContext } from "../../src/agents/subagen
 import type { SubagentRunRecord } from "../../src/agents/subagents/registry/subagent-registry.types.js";
 import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.ts";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { summarizeDurationDistribution } from "../lib/perf-duration-distribution.ts";
-import { recordGcCollections } from "../lib/perf-gc-collections.ts";
+import {
+  summarizeDurationDistribution,
+  summarizeEventLoopDelay,
+} from "../lib/perf-duration-distribution.ts";
+import { createGcSummarizer, recordGcCollections } from "../lib/perf-gc-collections.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 import { generateTeamShapeFixture, parseTeamShapeOptions } from "./team-shape-fixture.ts";
 
@@ -77,7 +79,6 @@ const stateDir = values["state-dir"]
   ? path.resolve(values["state-dir"])
   : mkdtempSync(path.join(os.tmpdir(), "subagent-capture-"));
 const profilePath = path.join(stateDir, "allocation.heapprofile");
-// Identify the main isolate before any source import can start a worker.
 writeGatewayGcTraceMarker("identify-start", profilePath);
 global.gc();
 writeGatewayGcTraceMarker("identify-stop", profilePath);
@@ -253,7 +254,6 @@ try {
       assert.ok(claim);
       claims.set(entry.runId, claim);
     }
-    // Persist the same canonical rows used by resident reads before worker snapshots load.
     fixture.saveSubagentRegistryToSqlite(rows);
     for (const entry of rows.values()) {
       subagentRuns.set(
@@ -272,11 +272,9 @@ try {
   assert.deepEqual(prepared.capture().providerKeys, expected);
 
   if (!teamShape) {
-    // Current live rows override durable facts in both directions; live-only rows also count.
     subagentRuns.set(runId(0), run(0, false));
     subagentRuns.set(runId(60), run(60, true));
     subagentRuns.set(runId(runCount), run(runCount, true));
-    // Real worker commit receipts must update this already-prepared preservation owner.
     const changed = [1, 2, 61];
     await persistence.mutateSubagentRuns(
       changed.map(runId),
@@ -337,7 +335,6 @@ try {
   const read = async (ordinal: number): Promise<ReadOutput> => {
     const controllerSessionKey = parents[ordinal % parents.length]!;
     const actualNow = Date.now;
-    // Only logical read time is fixed; pacing, mutation and performance clocks stay real.
     Date.now = () => logicalNow!;
     try {
       return flow === "prompt"
@@ -358,7 +355,6 @@ try {
     sha256: hash(
       "sha256",
       JSON.stringify(output, (key, value: unknown) => {
-        // Mutations intentionally change this counter without changing read semantics.
         if (key === "attemptCount") {
           return undefined;
         }
@@ -407,7 +403,6 @@ try {
     }
   }
 
-  // Count registry row writes separately; instrumentation is absent during profiling.
   const ids = new Set([...rows.keys(), runId(runCount)]);
   // oxlint-disable-next-line typescript/unbound-method -- The probe forwards the original receiver.
   const originalSet = Map.prototype.set;
@@ -501,12 +496,7 @@ try {
   if (profile) {
     writeFileSync(profilePath, JSON.stringify(profile));
   }
-  const gc = (kind?: number) =>
-    summarizeDurationDistribution(
-      collections
-        .filter((entry) => kind === undefined || entry.kind === kind)
-        .map((entry) => entry.ms),
-    );
+  const gc = createGcSummarizer(collections, summarizeDurationDistribution);
   const totalGc = gc();
   const allocations = profile ? allocation(profile) : undefined;
   const promotion = values["gc-log"]
@@ -564,12 +554,7 @@ try {
     promotion: promotion
       ? { ...promotion, bytesPerOperation: promotion.promotedBytes / operations }
       : null,
-    eventLoop: {
-      samples: loop.count,
-      maxMs: loop.max / 1e6,
-      p95: { samples: loop.count, ms: loop.percentile(95) / 1e6 },
-      p99: { samples: loop.count, ms: loop.percentile(99) / 1e6 },
-    },
+    eventLoop: summarizeEventLoopDelay(loop),
     memory: { before, after, peakRssBytesIncludingSetup: process.resourceUsage().maxRSS * 1024 },
   };
   const output = `${JSON.stringify(result, null, 2)}\n`;

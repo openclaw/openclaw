@@ -26,7 +26,6 @@ afterEach(() => {
   browserState = null;
 });
 
-/** The running host browser the agent's results are checked against. */
 async function hostBrowser() {
   const config = await vi.importActual<typeof import("./browser/config.js")>("./browser/config.js");
   const state: BrowserServerState = {

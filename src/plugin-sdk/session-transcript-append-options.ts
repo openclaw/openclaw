@@ -1,6 +1,5 @@
 import type { LockedTranscriptMessageAppendOptions } from "../config/sessions/session-accessor.types.js";
 
-/** Project the public contract so untyped callers cannot supply private worker authority. */
 export function projectSessionTranscriptAppendOptions<TMessage>(
   options: LockedTranscriptMessageAppendOptions<TMessage>,
 ): LockedTranscriptMessageAppendOptions<TMessage> {

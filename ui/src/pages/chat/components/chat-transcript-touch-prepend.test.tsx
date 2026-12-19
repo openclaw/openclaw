@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import {
   contact,
@@ -9,16 +9,14 @@ import {
   mountChatThread,
 } from "../test-helpers/chat-transcript-native.tsx";
 import {
-  installTranscriptDomMocks,
   flushDeferredRowPrune,
   requireElement,
   threadProps,
-  resetTranscriptTestDom,
   type TestContentRow,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it.each([
   { idleBeforeRelease: false, outsideContact: false },
@@ -73,7 +71,6 @@ it.each([
         );
       touch("touchstart", [...remaining, owned]);
       if (idleBeforeRelease) {
-        // The finger can remain down after native offset notifications settle.
         vi.useFakeTimers();
         container.scrollTop = 10;
         container.dispatchEvent(new Event("scroll"));

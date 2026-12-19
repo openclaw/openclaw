@@ -43,7 +43,6 @@ it.each([
     expect(connections.manage).toBeUndefined();
     expect(publication.failedAttempt).toBeUndefined();
     await manager.setLocale("de");
-    // Preserve dependency registrations across cold imports; skip already-defined elements.
     const define = customElements.define.bind(customElements);
     const registration = vi
       .spyOn(customElements, "define")

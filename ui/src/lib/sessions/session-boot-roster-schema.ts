@@ -8,7 +8,6 @@ const actor = json.object({
   id: text,
   label: text,
 });
-// Routing and the first header need stable row facts, never live activity or permissions.
 const row = json.object({
   key: json.refine(json.text, (key) => !isIncognitoSessionKey(key)),
   kind: json.enumeration(["direct", "group", "global", "unknown"]),

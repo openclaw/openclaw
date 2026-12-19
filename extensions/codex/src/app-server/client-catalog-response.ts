@@ -34,7 +34,6 @@ export type CodexCatalogDecodeResult = {
   failures: CodexAppServerParseFailure[];
 };
 
-/** Each worker invocation parses and projects one complete transport frame. */
 export function decodeCodexCatalogFrame(input: CodexCatalogDecodeInput): CodexCatalogDecodeResult {
   const failures: CodexCatalogDecodeResult["failures"] = [];
   const parsed = parseCodexAppServerMessage(
@@ -122,7 +121,6 @@ export function projectCodexCatalogMessage(
     } else {
       const thread = message.result.thread;
       const projected = projectCodexCatalogNativeThread(thread, sanitizeTerminalText);
-      // Catalog eligibility also selects the native history pagination protocol.
       message.result = {
         thread: {
           ...projected,

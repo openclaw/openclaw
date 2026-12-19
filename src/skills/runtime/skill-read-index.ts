@@ -15,7 +15,6 @@ type SkillReadFacts = {
   resources?: { resolved: SkillReadResources; discoverable: SkillReadResources };
 };
 
-// Keep derived facts outside the plain-data contract, scoped to the exact snapshot.
 const skillReadFacts = new WeakMap<SkillSnapshot, SkillReadFacts>();
 
 function resolveSkillReadRoots(skills: readonly Skill[], previous: readonly SkillReadRoot[] = []) {
@@ -105,19 +104,16 @@ function prepareSnapshotResources(snapshot: SkillSnapshot, facts: SkillReadFacts
   return (facts.resources = { resolved, discoverable });
 }
 
-/** Publish read facts for an owned, immutable snapshot. */
 export function prepareSkillReadIndex(snapshot: SkillSnapshot): ReadonlyMap<string, Skill> {
   const facts = getSkillReadFacts(snapshot);
   prepareSnapshotResources(snapshot, facts);
   return facts.index;
 }
 
-/** Attribution can see caller-owned SDK snapshots and does not publish roots. */
 export function resolveSkillReadIndex(snapshot: SkillSnapshot): ReadonlyMap<string, Skill> {
   return getSkillReadFacts(snapshot).index;
 }
 
-/** Direct SDK callers can supply their own mutable snapshot. */
 export function resolvePromptSkillReadRoots(snapshot: SkillSnapshot | undefined) {
   if (snapshot?.resolvedSkills) {
     return (
@@ -146,7 +142,6 @@ function selectAdditionalLibrarySkills(
   return additions;
 }
 
-/** Transfer captures its own mutable copy for appending explicit selections. */
 export function resolveSkillResourceCandidates(
   snapshot: SkillSnapshot,
   libraryEntries: readonly SkillEntry[],
@@ -157,7 +152,6 @@ export function resolveSkillResourceCandidates(
   return skills;
 }
 
-/** Resource access includes eligible immutable pins beyond the prompt projection. */
 export function prepareSkillReadResources(
   snapshot: SkillSnapshot | undefined,
   libraryEntries: readonly SkillEntry[],
@@ -170,8 +164,6 @@ export function prepareSkillReadResources(
     return discoverable;
   }
   const additions = selectAdditionalLibrarySkills(snapshot, discoverable.skills, libraryEntries);
-  // The library loader builds each pin's baseDir from the absolute state directory
-  // and a validated revision. Only pins missing from discovery need to be added.
   return additions.length
     ? {
         skills: [...discoverable.skills, ...additions],

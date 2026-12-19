@@ -42,7 +42,6 @@ export function normalizeMSTeamsDelegatedTokens(value: unknown): MSTeamsDelegate
   if (!value || typeof value !== "object") {
     return null;
   }
-  // Microsoft explicitly retains old refresh grants after exchange, so a crashed claim can resume.
   const candidate = value as Partial<MSTeamsDelegatedRefreshClaim> &
     Partial<MSTeamsDelegatedTokens>;
   const token = candidate.refreshClaim ? candidate.credential : candidate;

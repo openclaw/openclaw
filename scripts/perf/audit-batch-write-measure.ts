@@ -1,20 +1,3 @@
-/**
- * Audit writer kernel CPU/allocation and commit-count measurement with synthetic metadata.
- * This process represents the writer isolate, not Gateway main-thread CPU or queue wait.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/audit-batch-write-measure.ts \
- *   --output .local/audit-base-1 --iterations 3000 [--allocation] [--source-dir <saved-owners>]
- * Alternate base/candidate, then repeat allocation separately. --source-dir loads saved
- * audit owner modules in place, preserving their relative imports. Use all changed owners.
- * Each turn records identity, decision, tool, paired run, progress and terminal message.
- * The default batch holds 24 items; --batch-size 1 also checks sparse queues.
- * No collection or retention settings change.
- * Accept identical persisted rows/order and fewer commits with lower CPU/allocation.
- * Setup, warmup and verification are untimed. Report host load alongside raw results.
- * --fixture copies a closed synthetic database from audit-retention-fixture.mjs.
- * --pager-extension loads transcript-active-facts-vfs.c (compiled as bufprobe).
- * Pager reads are logical file reads, not physical disk I/O; measure timing separately.
- * --max-main-page-reads enforces a workload-specific read budget for regression proof.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { constants, copyFileSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
@@ -231,7 +214,6 @@ database.db.exec = (sql) => {
   }
   return exec(sql);
 };
-// This mix's tool/run autocommits are counted separately from explicit COMMITs.
 const prepare = database.db.prepare.bind(database.db);
 database.db.prepare = (sql: string) => {
   const statement = prepare(sql);

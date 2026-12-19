@@ -7,7 +7,6 @@ export function createNodeWorkerCommand(): Command {
     .option("--no-desktop-sharing", "Disable the app's desktop viewer capability");
 }
 
-/** Collect repeatable, comma-separated exact node command ids without treating patterns as globs. */
 function collectNodeCommandIds(value: string, previous: string[] = []): string[] {
   const ids = value.split(",").map((id) => id.trim());
   if (ids.some((id) => !id)) {
@@ -28,7 +27,6 @@ export function addNodeCommandOptions(command: Command): Command {
       "Advertise the full default command surface and forget any saved --commands allowlist",
     )
     .hook("preAction", (_command, actionCommand) => {
-      // Commander conflicts are local-only; include flags split across node and its leaf.
       const opts = actionCommand.optsWithGlobals();
       if (opts.allCommands && opts.commands !== undefined) {
         actionCommand.error("--all-commands cannot be combined with --commands", {

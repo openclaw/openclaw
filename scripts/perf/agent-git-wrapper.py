@@ -44,7 +44,6 @@ try:
                     'user.email=fixture@example.invalid', 'commit', '-q', '--allow-empty',
                     '-m', 'synthetic'], env=env, check=True)
     iterations = 100 if preload else 1000
-    # Counted owner work: one shell and one Git per version/probe call, before and after.
     for command in ['--version', 'rev-parse --verify HEAD']:
         for control in [True, False]:
             for pair in range(5):

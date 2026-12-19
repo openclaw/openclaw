@@ -112,8 +112,8 @@ function expectCredential(current: Fixture, key: string) {
   expect([current.readPersisted(), current.read()]).toEqual([credential(key), credential(key)]);
 }
 
-function expectDenied(authority: Fixture["authority"], message = "authority is unavailable") {
-  expect(() => authority.readCurrentCredential()).toThrow(message);
+function expectDenied(authority: Fixture["authority"]) {
+  expect(() => authority.readCurrentCredential()).toThrow("authority is unavailable");
 }
 
 function withCommit(current: Fixture, observe: () => void, operation: () => void) {
@@ -258,7 +258,6 @@ function observePhysicalCommit(db: DatabaseSync, assert: () => void) {
 
 function failAfterNativeWrite(db: DatabaseSync, assertDenied: () => void) {
   const prepare = db.prepare.bind(db);
-  // Discard cached statements before simulating a write that loses its acknowledgement.
   db.setAuthorizer(() => constants.SQLITE_OK);
   const fault = vi.spyOn(db, "prepare").mockImplementation((sql) => {
     const statement = prepare(sql);
@@ -596,7 +595,6 @@ describe.each(["shared-state", "agent"] as const)("%s released SDK credential wr
       const save = () =>
         current.inSdk(() =>
           runOuterTransaction(() => {
-            // This observer predates the save; committed facts must still precede every observer.
             deferSqlitePostCommitPublication(current.database.db, () => {
               observed = current.read();
             });
@@ -869,7 +867,6 @@ it.each(["commit", "rollback"])(
     const connection = createSqlPublicationTestConnection(db);
     const next = store("worker-anchored");
     const writeInDatabase = machineStateWrites.writeConfigMachineStateInDatabase;
-    // Exercise the real writer on SQLite while the worker receives a distinct engine handle.
     const writer = vi
       .spyOn(machineStateWrites, "writeConfigMachineStateInDatabase")
       .mockImplementation((_db, key, value) => writeInDatabase(database.db, key, value));

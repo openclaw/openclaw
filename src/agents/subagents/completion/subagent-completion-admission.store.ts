@@ -78,7 +78,6 @@ type AdmissionReceipt =
 type MutationReceipt = SubagentCompletionMutationResult & { writeId: string };
 
 const CHILD_STATUS_CUSTOM_TYPE = "subagent-completion";
-// Chat-only line for an idle requester; the model reads the status entry, not this line.
 const CHILD_STATUS_NOTICE_CUSTOM_TYPE = "subagent-completion-notice";
 const MAX_CHILD_STATUS_CHARS = 8_000;
 const MAX_STATUS_CHARS = 32_000;
@@ -92,7 +91,6 @@ const PLAIN_DELIVERY_FAILURES: Partial<Record<FailoverReason, string>> = {
 const NEXT_ACTION =
   "If you still need this work, resume it with sessions_send or start a new child with sessions_spawn.";
 
-/** `budget` is this child's share of the whole entry, so a large cohort stays bounded. */
 async function formatChildStatus(child: SubagentRunRecord, budget: number) {
   const pauseNotice = isSubagentPausedByYield(child)
     ? child.requesterSettleWake?.pauseNotice
@@ -121,14 +119,12 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number) {
     : killed || ended === "interrupted" || ended === "ok"
       ? ""
       : NEXT_ACTION;
-  // Every rendered part, its "\n\n" joins and the truncation note count against `budget`.
   const actionChars = nextAction ? nextAction.length + 2 : 0;
   const header = truncateUtf16Safe(
     `Child "${truncateUtf16Safe(label, 200)}" (session ${child.childSessionKey}, run ${child.runId}): ${status}`,
     Math.max(0, Math.min(1_000, budget - actionChars)),
   );
   const resultBudget = Math.max(0, budget - header.length - actionChars - 2);
-  // A retired or replaced row keeps its frozen captured result.
   const result = pauseNotice
     ? (pauseNotice.acknowledgment ?? "")
     : killed
@@ -138,8 +134,6 @@ async function formatChildStatus(child: SubagentRunRecord, budget: number) {
           () => resolveSubagentCompletionResultText(child),
         )) ?? "");
   const shownText = result.trim();
-  // sessions_history caps each text block, so a kept child itself is the reader for the rest;
-  // delete cleanup removes the child session, leaving no reader to name.
   const note =
     child.cleanup === "delete"
       ? "\n[Result truncated.]"
@@ -211,7 +205,7 @@ async function appendChildStatusToRequester(
   batch: readonly SubagentRunRecord[],
   reason: string | undefined,
   assertCurrent: () => void,
-): Promise<void> {
+): Promise<"requesterBusy" | undefined> {
   const shown = batch.filter(
     (child) =>
       child.expectsCompletionMessage !== false &&
@@ -222,7 +216,7 @@ async function appendChildStatusToRequester(
   );
   const first = shown[0];
   if (!first) {
-    return;
+    return undefined;
   }
   const requester = {
     agentId: first.requesterAgentId,
@@ -240,7 +234,12 @@ async function appendChildStatusToRequester(
   const current = await readSessionEntryReadOnlyInWorker(scope);
   assertCurrent();
   if (!current?.sessionId) {
-    return;
+    return undefined;
+  }
+  // An active run keeps its history in memory. A row written now would appear
+  // mid-history on its next run and change every later message position.
+  if (isSessionRunActive(current.sessionId)) {
+    return "requesterBusy";
   }
   const target = childStatusTarget(scope, current);
   const status = await prepareChildStatus(shown);
@@ -250,6 +249,7 @@ async function appendChildStatusToRequester(
       appendSessionTranscriptReport(target, {
         kind: "custom",
         customTypes: [CHILD_STATUS_CUSTOM_TYPE],
+        customRunId: runId,
         selectReport: (latest) =>
           matchesChildStatus(latest, runId, content)
             ? undefined
@@ -273,6 +273,7 @@ async function appendChildStatusToRequester(
     ...(reason ? { deliveryError: reason } : {}),
   });
   await appendChildStatusNotice(target, status, reason, assertCurrent);
+  return undefined;
 }
 
 async function appendChildStatusNotice(
@@ -297,6 +298,7 @@ async function appendChildStatusNotice(
       appendSessionTranscriptReport(target, {
         kind: "custom",
         customTypes: [CHILD_STATUS_NOTICE_CUSTOM_TYPE],
+        customRunId: runId,
         selectReport: (latest) =>
           matchesChildStatus(latest, runId, waiting ? notice : delivery)
             ? undefined
@@ -477,7 +479,7 @@ type CompletionMutationOptions = {
 
 type CompletionMutationPublication = {
   applied: boolean | null;
-  publication: "published" | "unchanged";
+  publication: "published" | "unchanged" | "requesterBusy";
 };
 
 function sameCompletionCancellationOwner(
@@ -584,12 +586,10 @@ async function mutateCompletion(
             new Error("Subagent completion acknowledged an incomplete native publication"),
           );
         }
-        // Retain known commits before source retirement can refuse their publication.
         let receiptRetentionFailure: { error: unknown } | undefined;
         try {
           options.onCommitted?.(receipt, planned.mutation);
         } catch (error) {
-          // A custody callback failure cannot discard already committed postimages.
           receiptRetentionFailure = { error };
         }
         return {
@@ -620,7 +620,6 @@ export async function settleSubagentCompletionDelivery(
           "Subagent completion delivery generation changed",
         );
       }
-      // The registry freezes the source row; only delivery changes here.
       const subagent = {
         ...current,
         delivery: current.delivery && { ...current.delivery },
@@ -645,10 +644,10 @@ export async function settleSubagentCompletionDelivery(
   );
 }
 
-/** A delivery that never reached the requester's turn settles by appending its status. */
+/** Returns "requesterBusy" while the requester runs; the child stays owed for a later retry. */
 export async function settleSubagentCompletionInHistory(
   params: { subagent: SubagentRunRecord } & CompletionMutationOptions,
-): Promise<boolean> {
+): Promise<boolean | "requesterBusy"> {
   const context = params.context ?? captureOpenClawStateWorkerContext();
   const assertCurrent = () => {
     assertSubagentRegistryWriteSourceCurrent(context);
@@ -665,11 +664,14 @@ export async function settleSubagentCompletionInHistory(
     }
   };
   // The history entry must commit before the row can retire its result.
-  await appendChildStatusToRequester(
+  const appended = await appendChildStatusToRequester(
     [params.subagent],
     getDeliveryLastError(params.subagent),
     assertCurrent,
   );
+  if (appended === "requesterBusy") {
+    return "requesterBusy";
+  }
   return settleSavedChildStatus({ ...params, context, assertCurrent });
 }
 
@@ -788,14 +790,10 @@ function currentRequesterEntries(
     if (!rows.has(expected.runId) && committed?.result.retiredRunIds.includes(expected.runId)) {
       return { subagent: expected };
     }
-    // Terminal bookkeeping settles the owed wake, not the child's old execution custody.
-    // Cleanup can change that custody while this exact wave remains owed.
-    // Committed receipts validate their own postimages in the transaction owner.
     const current =
       operation === "transition" && !committed
         ? currentCompletionOwner(rows, expected)
         : rows.get(expected.runId);
-    // A pause notice belongs to this child, even when a resumed sibling rekeys the cohort.
     const settlesPauseNotice =
       operation === "settle" &&
       isSubagentPausedByYield(current) &&
@@ -850,7 +848,6 @@ type RequesterCompletionMutationOptions = CompletionMutationOptions & {
   onPublished?: () => void;
 };
 
-/** The wake episode retains this receipt until its current host owner can adopt it. */
 export async function mutateRequesterCompletionBatch(
   params: RequesterCompletionMutationOptions & {
     entries: readonly SubagentRunRecord[];
@@ -869,11 +866,14 @@ export async function mutateRequesterCompletionBatch(
     };
     assertReportCurrent();
     // Delete cleanup may retire the last result row. Its history entry must commit first.
-    await appendChildStatusToRequester(
+    const appended = await appendChildStatusToRequester(
       params.entries.map((entry) => subagentRuns.get(entry.runId) ?? entry),
       params.operation.outcome.error,
       assertReportCurrent,
     );
+    if (appended === "requesterBusy") {
+      return { applied: false, publication: "requesterBusy" };
+    }
   }
   const publication = await mutateCompletion(
     params.entries,

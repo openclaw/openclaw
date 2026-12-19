@@ -1,5 +1,3 @@
-// Membership stays on each session entry's category field; this module owns
-// which groups exist, their display order, and bulk member category updates.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import { updateSessionGroupCategoriesInWorker } from "../config/sessions/session-group-categories.js";
@@ -67,11 +65,6 @@ function normalizeSidebarSectionOrder(
   return [...normalized];
 }
 
-/**
- * Replaces the ordered catalog. Dropping a name whose group still has member
- * sessions is rejected: member sweeps stay owned by sessions.groups.delete,
- * so a put can never leave dangling categories that resurrect the group.
- */
 export async function putSessionGroups(params: {
   cfg: OpenClawConfig;
   names: readonly string[];
@@ -107,10 +100,6 @@ export async function putSessionGroups(params: {
   return result.snapshot.groups;
 }
 
-/**
- * Absorbs a category assigned through sessions.patch so the catalog keeps
- * covering every group an operator UI can observe, appended at the end.
- */
 export async function ensureSessionGroupRegistered(
   name: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -187,11 +176,9 @@ async function mutateSessionGroup(
     const source = prepared.source;
     try {
       const { stores, groups } = await readSessionGroupMembershipInWorker(params.cfg, env);
-      // Each store sweep costs a write worker; a store without members has nothing to move.
       const memberAgents = new Set(
         groups.find(([name]) => name === from)?.[1].map((member) => member.agentId),
       );
-      // Category updates preserve updatedAt so group maintenance cannot reorder sessions.
       for (const target of stores) {
         if (!memberAgents.has(target.agentId)) {
           continue;
@@ -204,7 +191,6 @@ async function mutateSessionGroup(
         });
       }
       params.assertCurrent?.();
-      // The state worker rereads all stores in the retirement transaction so late assignments retain the source.
       const retired = await mutateSessionGroupCatalog(
         {
           kind: "retire",

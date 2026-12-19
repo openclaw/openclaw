@@ -4,7 +4,6 @@ import type { prepareAgentCommandExecutionIdentity } from "../agent-command-exec
 import type { PreparedAgentCommandExecution } from "./prepare.js";
 import type { AgentCommandOpts } from "./types.js";
 
-/** Finish accepted persistence before releasing the command's transient owners. */
 export async function finishAgentCommandCleanup(params: {
   prepared: Pick<PreparedAgentCommandExecution, "runId">;
   terminalError?: unknown;

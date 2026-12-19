@@ -31,7 +31,6 @@ function normalizeNostrSenderPubkey(value: string): string | null {
 
 export const nostrIngressIdentity = {
   key: "nostr-pubkey",
-  // The bus drops every event whose signature does not verify against its pubkey.
   authentication: "verified",
   normalizeEntry: normalizeNostrAllowEntry,
   normalizeSubject: normalizeNostrSenderPubkey,

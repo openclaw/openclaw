@@ -85,7 +85,6 @@ describe("durable CLI for an npx copy", () => {
   });
 
   it("names the explicit install instead of planning a missing durable copy", async () => {
-    // Doctor keeps the service's CLI instead of planning the npx entry.
     const retained = path.join(root, "global", "dist", "index.js");
     fs.mkdirSync(path.dirname(retained), { recursive: true });
     fs.writeFileSync(retained, "");

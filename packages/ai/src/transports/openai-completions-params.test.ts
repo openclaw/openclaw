@@ -1103,12 +1103,47 @@ describe("OpenAI completions compatibility and tools", () => {
         ],
       },
     );
-    // The surviving tool is parameter-free and open as written, so it is sent non-strict.
     expect(params.tools?.map((entry) => entry.function)).toEqual([
       expect.objectContaining({ name: "lookup_weather", strict: false }),
     ]);
     expect(params.tool_choice).toBe("required");
   });
+
+  it.each(["direct", "managed"] as const)(
+    "keeps an explicit tool schema profile local to its request in %s mode",
+    (mode) => {
+      const title = Object.freeze({ type: "string", minLength: 1, maxLength: 120, pattern: "\\S" });
+      const parameters = objectSchema({
+        title,
+        nested: objectSchema({
+          code: { type: "string", maxLength: 2_000 },
+          pattern: { type: "string", maxLength: 1_999 },
+        }),
+      });
+      const context = toolContext(parameters);
+      const project = (toolSchemaProfile?: string) => {
+        const model = { ...proxy, compat: { supportsStrictMode: false, toolSchemaProfile } };
+        return requestMode(mode, model, undefined, context).tools?.[0]?.function.parameters;
+      };
+      const plain = project();
+      const cleaned = project("llamacpp");
+      expect(plain).toHaveProperty("properties.title", title);
+      expect(cleaned).toHaveProperty("properties.title", {
+        type: "string",
+        minLength: 1,
+        maxLength: 120,
+      });
+      expect(cleaned).toHaveProperty("properties.nested.properties", {
+        code: { type: "string" },
+        pattern: { type: "string", maxLength: 1_999 },
+      });
+      expect(project("gemini")).toHaveProperty("properties.title", { type: "string" });
+      expect(project("unknown")).toEqual(plain);
+      expect(project(" LlamaCpp ")).toEqual(cleaned);
+      expect(project()).toEqual(plain);
+      expect(parameters.properties.title.pattern).toBe("\\S");
+    },
+  );
 
   it("normalizes projected schemas according to strictness and compatibility", () => {
     const cases = [
@@ -1142,7 +1177,6 @@ describe("OpenAI completions compatibility and tools", () => {
     }
   });
 
-  // A declared route sends strict: false even for a schema closed as written; others omit it.
   it("sends strict: false only on a route that declares the field", () => {
     const closed = objectSchema(
       { path: { type: "string" } },
@@ -1150,7 +1184,6 @@ describe("OpenAI completions compatibility and tools", () => {
     );
     const strictOf = (model: Partial<ToolsModel>, parameters: Record<string, unknown>) =>
       request(model, undefined, toolContext(parameters)).tools?.[0]?.function;
-    // An undeclared custom endpoint sends the tool exactly as before: no strict field.
     expect(strictOf(proxy, closed)).not.toHaveProperty("strict");
     expect(strictOf({ ...proxy, compat: { supportsStrictMode: true } }, closed)).toHaveProperty(
       "strict",

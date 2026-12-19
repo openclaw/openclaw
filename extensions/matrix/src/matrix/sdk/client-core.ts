@@ -60,7 +60,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     if (this.transactionScopeId) {
       return this.transactionScopeId;
     }
-    // The memoized identity belongs to this client generation, not its first waiter.
     const active =
       this.transactionScopePromise ??
       withoutMatrixSendCurrentness(async () => {
@@ -84,8 +83,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
         }
         this.selfUserId = userId;
         this.transactionScopeDeviceId = deviceId;
-        // Include both device and token identities. This deliberately fails closed
-        // across credential rotation even where a homeserver could reuse a device txn scope.
         return sha256Hex(
           `${this.transactionScopeHomeserver}\0${userId}\0${deviceId ?? ""}\0${this.transactionScopeAccessTokenHash}`,
         );
@@ -180,7 +177,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     transactionId?: string,
     beforeWireDispatch?: (dispatch: MatrixMessageWireDispatch) => Promise<void>,
   ): Promise<string> {
-    // Keep ephemeral sends on the same per-wire guard as durable transaction IDs.
     const assertCurrent = captureMatrixSendContext(this)?.assertCurrent;
     const wireTransactionId =
       transactionId ?? (beforeWireDispatch || assertCurrent ? this.client.makeTxnId() : undefined);
@@ -242,8 +238,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
       return "m.room.encrypted";
     }
     try {
-      // A missing local room/state is unknown; only the homeserver can prove
-      // that encryption was never enabled before plaintext leaves the client.
       await this.getRoomStateEvent(roomId, "m.room.encryption", "");
       return "m.room.encrypted";
     } catch (error) {
@@ -270,8 +264,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
       throw new Error("Encrypted Matrix room: enable encryption before sending messages");
     }
     const room = this.client.getRoom(roomId);
-    // matrix-js-sdk skips encryption for unknown rooms; authoritative state
-    // alone does not hydrate its Room or configure the crypto backend.
     if (
       !room ||
       (!room.hasEncryptionStateEvent() && !(await crypto.isEncryptionEnabledInRoom(roomId)))
@@ -289,8 +281,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
           "thumbnail_url" in content.info &&
           typeof content.info.thumbnail_url === "string"))
     ) {
-      // Room encryption can change after media uploads; never reference a
-      // plaintext primary or thumbnail from a newly encrypted room event.
       throw new Error("Encrypted Matrix room contains unencrypted media; retry the send");
     }
     return "m.room.encrypted";
@@ -302,8 +292,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     content: Record<string, unknown>,
   ): Promise<string> {
     return await this.sendQueue.enqueue(roomId, async () => {
-      // SDK encryption trusts these wire event types without inspecting their
-      // payload; only SDK encryption and the dedicated redaction owner may emit them.
       if (
         eventType === EventType.RoomMessageEncrypted.toString() ||
         eventType === EventType.RoomRedaction.toString()
@@ -452,8 +440,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
     } = {},
   ): Promise<MatrixRelationsPage> {
     const result = await this.client.relations(roomId, eventId, relationType, eventType, opts);
-    // Untyped relation queries include ciphertext even without cached room state;
-    // the SDK only awaits decryption itself for an explicitly encrypted query.
     const events = result.originalEvent ? [result.originalEvent, ...result.events] : result.events;
     await Promise.all(events.map((event) => this.client.decryptEventIfNeeded(event)));
     return {
@@ -473,8 +459,6 @@ export abstract class MatrixClientCore extends MatrixClientBase {
         await handler(sync, context);
       } catch (error) {
         const failure = error instanceof Error ? error : new Error(String(error));
-        // The SDK only logs a rejected store callback; the monitor must retire
-        // this generation instead of leaving a stopped sync loop marked healthy.
         this.emitter.emit("sync.unexpected_error", failure);
         throw failure;
       }

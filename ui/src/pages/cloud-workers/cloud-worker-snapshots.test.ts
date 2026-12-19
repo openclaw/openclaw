@@ -92,6 +92,39 @@ describe("Cloud environments", () => {
     },
   );
 
+  it("keeps a settled pool refusal on reconnect but retires it on connection replacement", async () => {
+    const refusal = new GatewayRequestError({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { reason: "request-start-timeout" },
+      message: "Synthetic request did not start",
+    });
+    retainGatewayResponsePayload(refusal, undefined);
+    const { page, request, client, harness, runtimeConfig } = mountTestPage(methods, {
+      response: (method) => (method === "config.patch" ? Promise.reject(refusal) : undefined),
+    });
+    await runtimeConfig.ensureLoaded();
+    await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
+    change(input(page, "Pool limit"), "6");
+    click(page, "Save pool");
+    await waitForSolid(() => expect(showToast).toHaveBeenCalledOnce());
+    const notice = vi.mocked(showToast).mock.calls[0]?.[0];
+    expect(notice?.message).toContain("Saving the pool limit didn’t start");
+    expect(notice?.signal?.aborted).toBe(false);
+    harness.publish(false, client, null);
+    harness.publish(true, client, gatewayHelloForMethods(methods));
+    await waitForSolid(() => expect(button(page, "Save pool").disabled).toBe(false));
+    expect(input(page, "Pool limit").value).toBe("6");
+    expect(notice?.signal?.aborted).toBe(false);
+    harness.publish(
+      true,
+      { request } as unknown as GatewayBrowserClient,
+      gatewayHelloForMethods(methods),
+    );
+    await waitForSolid(() => expect(notice?.signal?.aborted).toBe(true));
+    expect(request.mock.calls.filter(([method]) => method === "config.patch")).toHaveLength(1);
+  });
+
   it("keeps snapshot absence unknown after a pending or failed first image read", async () => {
     const first = createDeferred<unknown>();
     const retry = createDeferred<unknown>();
@@ -258,7 +291,6 @@ describe("Cloud environments", () => {
       flush();
       expect(rebuildUnavailable(page)).toBe(true);
       pending[2]!.resolve(inventory);
-      // Reconnect's permission receipt and initial load coalesce into one trailing refresh.
       await waitForSolid(() => expect(reads).toBe(5));
       await waitRebuild(page);
       expect(page.textContent).not.toContain("Retired inventory failure");
@@ -481,6 +513,62 @@ describe("Cloud environments", () => {
       expect(patch?.baseHash).toBe("snapshot-config");
     },
   );
+
+  it("dismisses a repository refusal when another repository replaces the editor", async () => {
+    const result = localSnapshot();
+    result.images.push({
+      ...result.images[0]!,
+      checkpointId: "image-tools",
+      projectLabel: "github.com/acme/tools",
+      projectRoot: "/projects/tools",
+    });
+    const refusal = new GatewayRequestError({
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { reason: "request-start-timeout" },
+      message: "Synthetic request did not start",
+    });
+    retainGatewayResponsePayload(refusal, undefined);
+    const { page, request } = mountTestPage(methods, {
+      result,
+      config: {
+        cloudWorkers: {
+          profiles: { "linux-build": machineProfile(), large: machineProfile("large") },
+          projectProfiles: {
+            "github.com/acme/app": "linux-build",
+            "github.com/acme/tools": "large",
+          },
+        },
+      },
+      response: (method) => (method === "config.patch" ? Promise.reject(refusal) : undefined),
+    });
+    await waitForSolid(() => expect(button(sheet(page), "Change").disabled).toBe(false));
+    click(sheet(page), "Change");
+    change(
+      expectDefined(
+        sheet(page).querySelector<HTMLSelectElement>('select[aria-label="Default profile"]'),
+        "Default profile selector",
+      ),
+      "large",
+    );
+    await configPatch(request);
+    await waitForSolid(() => expect(showToast).toHaveBeenCalled());
+    const notice = vi.mocked(showToast).mock.calls.at(-1)?.[0];
+    expect(notice?.message).toContain("Changing this repository’s default profile didn’t start");
+    expect(notice?.signal?.aborted).toBe(false);
+    const tools = expectDefined(
+      [...page.querySelectorAll<HTMLButtonElement>(".cloud-environments__row")].find((row) =>
+        row.textContent?.includes("github.com/acme/tools"),
+      ),
+      "Tools repository row",
+    );
+    tools.click();
+    await waitForSolid(() =>
+      expect(sheet(page).getAttribute("aria-label")).toBe("github.com/acme/tools"),
+    );
+    expect(notice?.signal?.aborted).toBe(true);
+    expect(request.mock.calls.filter(([method]) => method === "config.patch")).toHaveLength(1);
+  });
 
   it.each([0, 1])("validates retention minima and saves keepPrevious=%s", async (keepPrevious) => {
     const { page, request } = mountTestPage(methods);

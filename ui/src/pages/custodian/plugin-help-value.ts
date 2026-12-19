@@ -7,7 +7,6 @@ import { REDACTED_SENTINEL } from "../../lib/config-form-utils.ts";
 
 registerPluginManagementEnglish();
 
-/** Sensitive containers are refused whole before JSON serialization. */
 export function formatPluginHelpValue(value: unknown, sensitive: boolean): string {
   if (sensitive) {
     return "<redacted>";
@@ -26,7 +25,6 @@ export function formatPluginHelpValue(value: unknown, sensitive: boolean): strin
     }
     if (entry && typeof entry === "object") {
       const entries = Object.entries(entry);
-      // Map keys are also serialized into the draft; inspect them before truncation.
       if (
         entries.length + pending.length + scanned > 1000 ||
         entries.some(([key]) => redactSensitiveUrlLikeString(key) !== key)

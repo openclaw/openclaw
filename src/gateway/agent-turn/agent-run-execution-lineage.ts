@@ -50,7 +50,6 @@ export function prepareAgentRunExecutionIdentityFacts(
   return spawnFacts;
 }
 
-/** Consume authenticated spawn provenance once, at the child admission owner. */
 function resolveExecutionIdentitySpawnFacts(
   identity: AgentRuntimeIdentity | undefined,
   representedProfileId?: string,

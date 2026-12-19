@@ -228,8 +228,6 @@ it("keeps the owner's SQLite writer lock across worker reads and reader close", 
     expect(await tryIndependentWriter(databasePath)).toBe("busy");
     const results = await manager.search("axolotl", { lexicalOnly: true });
     expect(results.some((result) => result.path === "memory/worker-lock.md")).toBe(true);
-    // POSIX locks belong to the process: an unsafe descriptor close in another
-    // thread could silently release this owner's lock even though its transaction remains open.
     expect(await tryIndependentWriter(databasePath)).toBe("busy");
   } finally {
     db.exec("ROLLBACK");

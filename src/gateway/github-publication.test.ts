@@ -15,6 +15,8 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { createPersonalPublicationFixture } from "./github-personal-publication.test-support.js";
+import { publicationPullRequestResponse } from "./github-publication-git.test-support.js";
 import {
   BRANCH,
   NEW_HEAD,
@@ -130,21 +132,28 @@ const workerTranscript = ({ agentId, sessionId, sessionKey } = REQUEST) =>
 
 describe("Gateway GitHub publication", () => {
   installGitHubPublicationTestHarness();
-  it("warns that retired publication methods fail instead of promising continued support", () => {
+  it("rejects retired publication methods and warns once for each replacement", async () => {
+    const { coordinator, action } = await createPersonalPublicationFixture();
     const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
     try {
-      const coordinator = createGitHubPublicationCoordinator();
       withPluginRuntimePluginScope({ pluginId: "publication-compat-diagnostic" }, () => {
         for (let attempt = 0; attempt < 2; attempt += 1) {
           expect(() => coordinator.deferOrphanedRequests()).toThrow(
             "Use deferOrphanedRequestsAsync and await completion.",
           );
+          expect(() => coordinator.read("absent")).toThrow("Use readAsync and await completion.");
+          expect(() => coordinator.personalStatus(action, action, "absent", undefined)).toThrow(
+            "Use personalStatusAsync and await completion.",
+          );
         }
       });
-      expect(warning).toHaveBeenCalledExactlyOnceWith(
-        "Plugin publication-compat-diagnostic: deferOrphanedRequests is deprecated; use deferOrphanedRequestsAsync instead. This method no longer performs publication work; use its replacement. Final compatibility day: 2026-12-31. Removal ships in the first January 2027 stable release; no SDK major is required.",
-        { code: "DEP_PLUGIN_SDK", type: "DeprecationWarning" },
-      );
+      expect(warning).toHaveBeenCalledTimes(3);
+      for (const method of ["deferOrphanedRequests", "read", "personalStatus"]) {
+        expect(warning).toHaveBeenCalledWith(
+          `Plugin publication-compat-diagnostic: ${method} is deprecated; use ${method}Async instead. This method no longer performs publication work; use its replacement. Final compatibility day: 2026-12-31. Removal ships in the first January 2027 stable release; no SDK major is required.`,
+          { code: "DEP_PLUGIN_SDK", type: "DeprecationWarning" },
+        );
+      }
     } finally {
       warning.mockRestore();
     }
@@ -152,7 +161,6 @@ describe("Gateway GitHub publication", () => {
 
   it("does not create publication state when reading an absent receipt", async () => {
     const database = openOpenClawStateDatabase();
-    // Older admitted stores can lack this additive, first-publication table.
     database.db.exec("DROP TABLE IF EXISTS github_publication_requests");
     const coordinator = coordinatorFor(database);
     expect(await coordinator.readAsync("absent")).toBeUndefined();
@@ -380,7 +388,6 @@ describe("Gateway GitHub publication", () => {
           await withinTest(duplicateSettled.promise, signal);
         }
         releaseRepository();
-        // Release the duplicate's native settlement before joining either caller.
         duplicateReply.release();
         await expect(Promise.all(requests)).resolves.toEqual([
           expect.objectContaining({ status: "published" }),
@@ -432,6 +439,9 @@ describe("Gateway GitHub publication", () => {
         if (argv.includes("log") && argv.includes("--format=%B")) {
           return commandResult(message);
         }
+        if (argv.includes("cat-file") && argv.includes("commit")) {
+          return commandResult(`tree ${WORKSPACE_TREE}\nparent ${OLD_HEAD}\n\n${message}`);
+        }
         if (argv.includes(`${NEW_HEAD}^{tree}`)) {
           return commandResult(`${WORKSPACE_TREE}\n`);
         }
@@ -462,7 +472,19 @@ describe("Gateway GitHub publication", () => {
         }
         if (pullLookup(command)) {
           return commandResult(
-            pullRequestExists ? JSON.stringify([{ html_url: PULL_URL, state: "open" }]) : "[]\n",
+            pullRequestExists
+              ? JSON.stringify([
+                  publicationPullRequestResponse({
+                    url: PULL_URL,
+                    state: "open",
+                    userId: 42,
+                    headRef: BRANCH,
+                    headSha: NEW_HEAD,
+                    baseRef: "main",
+                    body: "",
+                  }),
+                ])
+              : "[]\n",
           );
         }
         return undefined;
@@ -544,7 +566,6 @@ describe("Gateway GitHub publication", () => {
     expect(await runtime.coordinator.readAsync(requested.requestId)).toMatchObject({
       status: "requested",
     });
-    // A sweep cannot publish while result settlement still owns the workspace.
     await runtime.reconcilePublications();
     expect(commandCalls).toHaveLength(publicationCallsBeforeHandoff);
     await placements.completeWorkspaceResultAndReleaseTurn(claim);
@@ -572,7 +593,6 @@ describe("Gateway GitHub publication", () => {
     let events = await workerTranscript();
     expect(publicationTranscriptMessages(events, requested.requestId)).toHaveLength(1);
 
-    // A process restart also retires the report writer's retained state admission.
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
     closeOpenClawStateDatabaseForTest();

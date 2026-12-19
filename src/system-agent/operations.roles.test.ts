@@ -120,7 +120,6 @@ describe("custodian role creation through persisted configuration", () => {
           expect(result).toMatchObject({ bootstrapPending: true });
           expect(await readText(workspace, "BOOTSTRAP.md")).not.toHaveLength(0);
           expect(await readText(workspace, "IDENTITY.md")).not.toContain("QA Writer");
-          // Completing the identity ceremony must not consume the agent's operating purpose.
           await writeText(workspace, "IDENTITY.md", "# Identity\n\n- **Name:** QA Writer\n");
           await fs.unlink(path.join(workspace, "BOOTSTRAP.md"));
           await expect(

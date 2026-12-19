@@ -11,17 +11,9 @@ import {
 } from "./plugin-model-catalog.js";
 import type { PersistedPluginModelCatalog } from "./plugin-model-catalog.kernel.js";
 
-/**
- * Prepares to save the generated catalogs a Gateway discovery worker accepted. Workers cannot
- * write, so the main thread saves them; a restart or plugin reload then starts from the last
- * accepted rows instead of waiting for discovery. Capture auth before discovery starts, so a
- * credential removed meanwhile is stripped from the saved catalogs.
- */
 export async function preparePluginModelCatalogSave(agentDir: string, env: NodeJS.ProcessEnv) {
   const authSnapshot = await capturePluginModelCatalogAuth(agentDir, env);
   return async (pluginCatalogs: readonly PersistedPluginModelCatalog[]) => {
-    // Share the models.json queue with the other writers of this agent's catalogs. Discovery
-    // can outlive the startup preparation that started it; write as an ordinary caller.
     await MODELS_JSON_STATE.writeQueue
       .enqueue(path.join(agentDir, "models.json"), () =>
         runOutsideAgentDatabasePreparation(() =>
@@ -39,16 +31,11 @@ export async function preparePluginModelCatalogSave(agentDir: string, env: NodeJ
         ),
       )
       .catch((error: unknown) => {
-        // The rows still publish; only the copy for the next start is lost.
         process.emitWarning(`Could not save the discovered model catalog: ${String(error)}`);
       });
   };
 }
 
-/**
- * Signing out of a provider ends the account whose listing was saved. Drop its saved rows first,
- * so the next sign-in (another account or an API key) starts from its own listing.
- */
 export async function forgetSignedOutPluginModelCatalogRows(agentDir: string, provider: string) {
   const providerId = normalizeProviderId(provider);
   const removedProviderBaseUrls: Record<string, string> = {};

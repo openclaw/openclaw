@@ -60,7 +60,6 @@ describe("AppSidebar agent menu hover", () => {
         expect(menuElement()).toBeNull();
       };
 
-      // Revealing the sidebar beneath a stationary pointer is not hover intent.
       await expectClosedAfter("pointerenter", 300);
       await expectClosedAfter("pointermove", 299);
       await expectClosedAfter("pointerleave", 1);

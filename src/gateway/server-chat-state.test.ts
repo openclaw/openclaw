@@ -303,6 +303,76 @@ describe("createChatRunState", () => {
     ]);
   });
 
+  it.each(["full", "summary"] as const)(
+    "replays the running backup before a provider wait (%s)",
+    (mode) => {
+      const { event, events, wire } = progressHarness(mode);
+      const backup = {
+        phase: "fallback",
+        selectedProvider: "example",
+        selectedModel: "primary",
+        activeProvider: "example",
+        activeModel: "backup",
+      };
+      event(1, "lifecycle", { ...backup, reason: "capacity", attempts: ["private diagnostic"] });
+      event(2, "run_status", { phase: "waiting_for_model", reason: "response" });
+      expect(events()).toEqual([
+        wire(1, "lifecycle", backup),
+        wire(2, "run_status", { phase: "waiting_for_model", reason: "response" }),
+      ]);
+      event(3, "run_status", { phase: "starting_model" });
+      expect(events()).toEqual([
+        wire(1, "lifecycle", backup),
+        wire(3, "run_status", { phase: "starting_model" }),
+      ]);
+      event(4, "lifecycle", { ...backup, activeModel: "next" });
+      expect(events()).toEqual([wire(4, "lifecycle", { ...backup, activeModel: "next" })]);
+      event(5, "assistant", { text: "Answer" });
+      expect(events()).toEqual([wire(5, "assistant", {})]);
+    },
+  );
+
+  it.each(["full", "summary"] as const)(
+    "does not replay a completed switch as a running backup (%s)",
+    (mode) => {
+      const { event, events, wire } = progressHarness(mode);
+      const backup = {
+        phase: "fallback",
+        selectedProvider: "example",
+        selectedModel: "primary",
+        activeProvider: "example",
+        activeModel: "backup",
+      };
+      event(1, "lifecycle", backup);
+      event(2, "run_status", { phase: "waiting_for_model", reason: "response" });
+      event(3, "lifecycle", { ...backup, attempts: [], attemptSummaries: [] });
+      expect(events()).toEqual([]);
+      event(4, "lifecycle", { phase: "finishing" });
+      event(5, "lifecycle", {
+        ...backup,
+        attempts: [{ reason: "capacity" }],
+        attemptSummaries: ["example/primary capacity"],
+      });
+      expect(events()).toEqual([wire(4, "lifecycle", { phase: "finishing" })]);
+    },
+  );
+
+  it("retires the running backup on restoration without replaying a composer notice", () => {
+    const { event, events } = progressHarness();
+    event(1, "lifecycle", {
+      phase: "fallback",
+      selectedModel: "example/primary",
+      activeModel: "example/backup",
+    });
+    event(2, "run_status", { phase: "waiting_for_model", reason: "slot" });
+    event(3, "lifecycle", {
+      phase: "fallback_cleared",
+      selectedModel: "example/primary",
+      activeModel: "example/primary",
+    });
+    expect(events()).toEqual([]);
+  });
+
   const fallbackTransition = {
     phase: "fallback_step",
     fallbackStepFromModel: "primary/model",

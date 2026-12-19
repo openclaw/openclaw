@@ -267,7 +267,6 @@ it("excludes only registered templates while preserving checkout edits and neste
       expect(plan.resources.isIncluded(path.join(agentDir, "durable.txt"))).toBe(true);
       expect(plan.resources.isIncluded(path.join(credentials, "auth.json"))).toBe(true);
     });
-    // Default remains a full backup; the flag changes only the template owner.
     const full = await runBackupCli(state, true, env);
     expect(full.code, full.stderr).toBe(0);
     expect(

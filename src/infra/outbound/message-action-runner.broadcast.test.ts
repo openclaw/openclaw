@@ -75,7 +75,7 @@ function registerNative(
     },
   );
 }
-function broadcast(input: Omit<Partial<MessageActionInput>, "cfg" | "action"> = {}) {
+function broadcast(input: Omit<Partial<MessageActionInput>, "cfg" | "action">) {
   return runMessageAction({
     cfg: {},
     action: "broadcast",
@@ -117,7 +117,7 @@ function cancellationGate(sentBeforeError?: true) {
 }
 async function canceledBroadcast(
   gate: ReturnType<typeof cancellationGate>,
-  input: Parameters<typeof broadcast>[0] = {},
+  input: Parameters<typeof broadcast>[0],
 ) {
   const pending = broadcast({ ...input, assertDirectAdapterHandoff: gate.assertCurrent });
   await gate.cancel();
@@ -450,7 +450,7 @@ describe("broadcast send outcomes through native actions", () => {
     sessionKey: "agent:main:telegram:direct:123456789",
     sourceReplyDeliveryMode: "message_tool_only",
   } as const;
-  const explicitRoute = (allowAcrossProviders = true, options: Partial<MessageActionInput> = {}) =>
+  const explicitRoute = (allowAcrossProviders: boolean, options: Partial<MessageActionInput>) =>
     runMessageAction({
       ...sourceInput,
       cfg: {
