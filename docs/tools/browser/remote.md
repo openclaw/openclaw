@@ -235,6 +235,23 @@ Notes:
 - See the [Browser Use OpenClaw guide](https://docs.browser-use.com/cloud/tutorials/integrations/openclaw)
   for additional examples and provider options.
 
+### Cloudbrowser
+
+To attach to an existing Chrome desktop, set `CLOUDBROWSER_CDP_URL` in the
+Gateway environment to the complete CDP link issued for that desktop. Keep its
+browser-specific path and query string. On the Gateway host, configure a named
+profile and restart the Gateway to load the environment variable:
+
+```bash
+openclaw config set browser.profiles.cloudbrowser.cdpUrl '${CLOUDBROWSER_CDP_URL}'
+```
+
+With the desktop running, use `openclaw browser --browser-profile cloudbrowser tabs`
+to list its tabs. If the owner pauses the desktop, resume it in Cloudbrowser
+before reconnecting with the same link. List the tabs again to get current
+handles. See the [Cloudbrowser setup guide](https://cloudbrowser.tv/openclaw-browser)
+for creating and configuring the CDP link.
+
 ### Notte
 
 [Notte](https://www.notte.cc) is a cloud platform for running headless
