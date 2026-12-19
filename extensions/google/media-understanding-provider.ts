@@ -24,10 +24,6 @@ const DEFAULT_GOOGLE_VIDEO_PROMPT = "Describe the video.";
 
 type GeminiThinkingConfig = { thinkingLevel?: string; thinkingBudget?: number };
 
-// Maps tools.media providerOptions.google.{thinkingLevel,thinkingBudget} onto
-// generationConfig.thinkingConfig. Other keys are ignored. Gemini rejects a
-// request that sets both, which can happen when tools.media.audio defaults set
-// one and a tools.media.models[] entry sets the other, so refuse it up front.
 function resolveGeminiThinkingConfig(
   query: AudioTranscriptionRequest["query"],
 ): GeminiThinkingConfig | undefined {
