@@ -185,7 +185,10 @@ it("retains unchanged transports and catalogs across publication, including acti
     await publish(config("new"));
     const refreshed = await get(config("new"));
     expect((await refreshed.getCatalog()).servers.healthy).toBe(originalCatalog.servers.healthy);
-    await expect(probe(original, "changed")).rejects.toThrow(/disposed|retir/);
+    const readResource = expectDefined(original.readResource, "resource reader");
+    const guidance = /retry MCP discovery on the next turn/i;
+    await expect(readResource("changed", "test://example")).rejects.toThrow(guidance);
+    await expect(probe(original, "changed")).rejects.toThrow(guidance);
     await fs.writeFile(held, "release");
     expect(await result).toEqual(healthy);
     expect(await probe(refreshed, "healthy")).toEqual(healthy);

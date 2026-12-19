@@ -142,7 +142,9 @@ function createServerMcpRuntime(
   let serverBackoff: McpServerBackoffState | undefined;
   const failIfDisposed = () => {
     if (retiredCatalog) {
-      throw new Error(`bundle-mcp runtime disposed for session ${params.sessionId}`);
+      throw new Error(
+        `bundle-mcp runtime disposed for session ${params.sessionId}. Retry MCP discovery on the next turn.`,
+      );
     }
   };
   const requireConnectedSession = (): BundleMcpSession => {
