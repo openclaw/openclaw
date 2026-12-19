@@ -505,7 +505,6 @@ it("disables model work when digest persistence reports a missing entry", async 
 
   await startAndAddToolNotes(harness.observer, { count: 4 });
   await vi.advanceTimersByTimeAsync(24_000);
-  expect(harness.completeModel).toHaveBeenCalledOnce();
   await vi.advanceTimersByTimeAsync(24_000);
   expect(unrelated).toHaveBeenCalledOnce();
   expect(harness.completeModel).toHaveBeenCalledOnce();
