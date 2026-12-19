@@ -677,13 +677,7 @@ function TokenRow(props: {
         <button
           class="btn btn--sm"
           disabled={disabled()}
-          onClick={() =>
-            props.devices.onDeviceRotate(
-              props.device,
-              props.tokenSummary.role,
-              props.tokenSummary.scopes,
-            )
-          }
+          onClick={() => props.devices.onDeviceRotate(props.device, props.tokenSummary.role)}
         >
           {t("devices.inventory.rotate")}
         </button>

@@ -959,6 +959,49 @@ describe("GatewayBrowserClient", () => {
     });
   });
 
+  it("does not offer role refresh for an explicit scope request", async () => {
+    storeDeviceAuthToken({ token: STORED_CRED, scopes: ["operator.read"] });
+    const scopes = ["operator.sessions.read"];
+    const { connectFrame } = await startConnect(createClient({ scopes }));
+    expect(connectFrame.params.scopes).toEqual(scopes);
+    expect(connectFrame.params.caps).not.toContain("operator-role-refresh");
+  });
+
+  it("signs in again with the approved scopes after a role promotion", async () => {
+    useNodeFakeTimers();
+    const scopes = ["operator.read", "operator.sessions.write"];
+    const approvedScopes = ["operator.read", "operator.write"];
+    storeDeviceAuthToken({ token: STORED_CRED, scopes });
+    const onClose = vi.fn();
+    const { ws, connectFrame } = await startConnect(createClient({ onClose }));
+    expect(connectFrame.params.caps).toContain("operator-role-refresh");
+    expect(connectFrame.params.scopes).toEqual(scopes);
+    ws.emitMessage({
+      type: "res",
+      id: connectFrame.id,
+      ok: false,
+      error: {
+        code: "UNAVAILABLE",
+        message: "Role changed",
+        retryable: true,
+        details: { code: "AUTH_DEVICE_TOKEN_STALE", approvedScopes },
+      },
+    });
+    await expectSocketClosed(ws);
+    ws.emitClose(4008, "connect failed");
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onClose).not.toHaveBeenCalled();
+    const { connectFrame: retry } = await continueConnect(getLatestWebSocket(), "nonce-2");
+    expect(retry.params.auth).toBeUndefined();
+    expect(retry.params.scopes).toEqual(approvedScopes);
+    expect(retry.params.caps).toContain("operator-role-refresh");
+    expectSignedPayloadFields(signDevicePayloadMock.mock.calls.at(-1)?.[1], {
+      scopes: approvedScopes,
+      token: "",
+      nonce: "nonce-2",
+    });
+  });
+
   it("selects the replacement token after a successful self rotation retires the page epoch", async () => {
     const { digest, digestMock } = prepareSelfMutation();
     const state = createDeviceTokenState(async () => ({
