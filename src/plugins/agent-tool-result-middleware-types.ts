@@ -3,7 +3,7 @@ import type { PluginToolMatcher } from "./hook-types.js";
 
 export type OpenClawAgentToolResult<TResult = unknown> = AgentToolResult<TResult>;
 
-export type AgentToolResultMiddlewareRuntime = "openclaw" | "codex" | "agentsapi";
+export type AgentToolResultMiddlewareRuntime = "openclaw" | "codex" | "agentsapi" | "vibe";
 
 export type AgentToolResultMiddlewareEvent = {
   threadId?: string;

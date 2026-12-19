@@ -1,4 +1,5 @@
 import {
+  createAgentHarnessAssistantMessage,
   emitAgentHarnessAttemptEvent,
   makeZeroUsageSnapshot,
 } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
@@ -8,6 +9,7 @@ import {
   type AgentHarnessAttemptParamsV2,
   type AgentHarnessAttemptResult,
   type AgentMessage,
+  type NormalizedUsage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
@@ -121,7 +123,7 @@ function assistantMessage(
 
 type VibeTurnProjection = {
   handle: (method: string, params: Record<string, unknown>) => void;
-  flush: () => Promise<void>;
+  flush: (usage?: NormalizedUsage) => Promise<void>;
   visibleTexts: () => string[];
   readonly lastToolError: AgentHarnessAttemptResult["lastToolError"];
 };
@@ -137,12 +139,30 @@ export function projectVibeTurn(
   const settled = new Set<string>();
   const texts: string[] = [];
   let lastToolError: AgentHarnessAttemptResult["lastToolError"];
+  let pendingText: { id: string; text: string } | undefined;
+  async function commitText(tokenUsage?: NormalizedUsage) {
+    if (!pendingText) {
+      return;
+    }
+    const { id, text } = pendingText;
+    pendingText = undefined;
+    await record(id, [
+      createAgentHarnessAssistantMessage(
+        { api: params.model.api, provider: params.provider, modelId: params.modelId },
+        text,
+        { aborted: false, tokenUsage },
+      ),
+    ]);
+  }
   let messageStarted = false;
   let queue = Promise.resolve();
   const emit = (event: Parameters<NonNullable<AgentHarnessAttemptParamsV2["onAgentEvent"]>>[0]) =>
     emitAgentHarnessAttemptEvent(params, event, { label: "Vibe", log: embeddedAgentLog });
 
   const visit = async (id: string, entry: Entry) => {
+    if (pendingText && pendingText.id !== id) {
+      await commitText();
+    }
     const type = entry.type;
     const status = entry.generationStatus;
     if (type === "message" && entry.role === "assistant") {
@@ -160,7 +180,7 @@ export function projectVibeTurn(
         settled.add(id);
         if (text) {
           texts.push(text);
-          await record(id, [assistantMessage(params, [{ type: "text", text }])]);
+          pendingText = { id, text };
         }
       }
       return;
@@ -266,7 +286,7 @@ export function projectVibeTurn(
 
   return {
     handle,
-    flush: async () => {
+    flush: async (usage) => {
       await queue;
       for (const [id, entry] of entries) {
         if (entry.type === "message" && entry.role === "assistant" && !settled.has(id)) {
@@ -275,6 +295,7 @@ export function projectVibeTurn(
         }
       }
       await queue;
+      await commitText(usage);
     },
     visibleTexts: () => texts,
     get lastToolError() {

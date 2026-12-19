@@ -4,6 +4,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   buildAgentHookContextChannelFields,
   buildEmbeddedAttemptToolRunContext,
+  createAgentToolResultMiddlewareRunner,
   embeddedAgentLog,
   extractMessagingToolSend,
   extractMessagingToolSendResult,
@@ -255,6 +256,13 @@ export async function buildVibeToolSurface(
   const toolMetas: VibeToolSurface["toolMetas"] = [];
   const runtimeFacts: VibeToolSurface["runtimeFacts"] = { acceptedSessionSpawns: [] };
   let lastToolError: VibeToolSurface["lastToolError"];
+  const middleware = createAgentToolResultMiddlewareRunner({
+    runtime: "vibe",
+    agentId,
+    sessionId: params.sessionId,
+    sessionKey: params.sessionKey,
+    runId: params.runId,
+  });
   const executionBoundaries = createAgentHarnessToolExecutionBoundaryRegistry();
   const contextTokens = params.contextTokenBudget ?? params.model.contextWindow;
   const maxOutputChars =
@@ -435,7 +443,15 @@ export async function buildVibeToolSurface(
               }
             }
           : undefined,
-      applyMiddleware: async (event) => event.result,
+      applyMiddleware: (event) =>
+        middleware.applyToolResultMiddleware({
+          toolCallId,
+          toolName: name,
+          cwd,
+          args: event.args,
+          isError: isToolResultError(event.result),
+          result: event.result,
+        }),
       onExecutionResult: entry
         ? (execution) => {
             executionBoundary = execution.boundary;

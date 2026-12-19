@@ -11,6 +11,7 @@ describe("normalizeAgentToolResultMiddlewareRuntimes", () => {
   it.each([
     { declared: ["openclaw", "codex", "agentsapi"], expected: ["openclaw", "codex", "agentsapi"] },
     { declared: ["codex"], expected: ["codex"] },
+    { declared: ["vibe"], expected: ["vibe"] },
   ])(
     "defaults omitted runtimes to the manifest declaration $declared",
     ({ declared, expected }) => {

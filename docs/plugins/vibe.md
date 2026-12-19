@@ -61,17 +61,21 @@ OpenClaw runtime.
 - **OpenClaw tools.** Vibe sees the turn's OpenClaw tools, such as `message`,
   `sessions_list` and `cron`, under an `openclaw` namespace. They run in
   OpenClaw with the same tool policy and approvals as on the OpenClaw runtime.
+  Plugins such as [Tokenjuice](/tools/tokenjuice) can transform OpenClaw tool
+  results before Vibe sees them. This does not change Vibe’s own shell output.
 - **Approvals.** When Vibe asks before running a command or editing a file,
   OpenClaw shows its usual approval prompt. With full access, Vibe runs its
   tools without asking. Vibe can't enforce an exec allowlist or
   `ask: "always"`; turns with those settings are refused.
 - **Steering.** A message sent while Vibe is replying joins the running turn.
-- **Images.** Vibe receives images attached to a new turn alongside your message.
+- **Images.** With a vision model, attach images to a new turn or send them
+  while Vibe is replying to steer the running turn.
+- **Usage.** OpenClaw reports tokens used across the turn’s model calls,
+  including cached input. Context usage reflects the latest call only.
 - **Sessions.** Each chat keeps its Vibe session. After two idle minutes,
   the process stops. The next message starts a new process and resumes the session.
-- **Compaction.** Use `/compact` while the chat's Vibe process is running. Vibe
-  summarizes its own history. After an idle shutdown, send a message to resume
-  the session before compacting it.
+- **Compaction.** `/compact` summarizes the saved Vibe session, even after
+  idle shutdown. Use the same workspace, model and credentials.
 - **Thinking.** OpenClaw applies the selected level to this session only. If Vibe
   does not support it, choose one of the levels in the error message.
 - **Host access.** Vibe runs its tools on the Gateway host, outside OpenClaw's
@@ -85,10 +89,6 @@ OpenClaw runtime.
 | Key                                      | Default           | Meaning                                            |
 | ---------------------------------------- | ----------------- | -------------------------------------------------- |
 | `plugins.entries.vibe.config.binaryPath` | `vibe-app-server` | Path to `vibe-app-server`, or a command on `PATH`. |
-
-## Limitations
-
-- Plugin tool-result middleware doesn't run on Vibe turns.
 
 ## Vibe over ACP
 

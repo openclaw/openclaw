@@ -155,6 +155,28 @@ async function runTurn(state, sessionId, turnId, text) {
     entryId: messageId,
     patch: [{ op: "replace", path: "/generationStatus", value: "completed" }],
   });
+  if (text.includes("usage-check")) {
+    const usage = (state.usage ??= {
+      sessionPromptTokens: 0,
+      sessionCompletionTokens: 0,
+      sessionCachedTokens: 0,
+    });
+    const report = () =>
+      notify("session/statsUpdated", { sessionId, turnId, contextWindow: 128000, stats: usage });
+    report();
+    for (const [prompt, completion, cached] of [
+      [100, 12, 30],
+      [160, 8, 90],
+    ]) {
+      usage.sessionPromptTokens += prompt;
+      usage.sessionCompletionTokens += completion;
+      usage.sessionCachedTokens += cached;
+      usage.contextTokens = prompt + completion;
+      usage.lastTurnPromptTokens = prompt;
+      report();
+      report();
+    }
+  }
   state.turn = undefined;
   markLeft(sessionId, false);
   notify("turn/completed", { sessionId, turn: { ...turn, status: "completed" } });

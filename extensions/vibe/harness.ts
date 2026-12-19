@@ -13,6 +13,7 @@ import {
   agentHarnessAttemptTerminal,
   buildAgentHookContextChannelFields,
   clearActiveEmbeddedRun,
+  detectAndLoadAgentHarnessPromptImages,
   embeddedAgentLog,
   execPolicy,
   resolveBootstrapContextForRun,
@@ -26,6 +27,7 @@ import {
   type AgentHarnessCompactResult,
   type AgentHarnessV2,
   type AgentMessage,
+  type NormalizedUsage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionCommitFinalizer } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
@@ -56,7 +58,7 @@ import { ensureVibePluginRoot } from "./src/plugin-root.js";
 import { initializeChannel, VibeRpcError, VibeServer } from "./src/server.js";
 import { buildVibeToolSurface, type VibeToolSurface } from "./src/tools.js";
 
-export type VibeSessionBinding = { sessionId: string; compatibility: string };
+export type VibeSessionBinding = { sessionId: string; compatibility: string; compactKey: string };
 type VibeHarnessOptions = {
   binaryPath?: string;
   sessionStore: Pick<PluginStateKeyedStore<VibeSessionBinding>, "lookup" | "register" | "delete">;
@@ -75,9 +77,9 @@ type AttemptHooks = {
   onNotification: (method: string, params: Record<string, unknown>) => void;
 };
 type OpenSession = {
-  compactKey: string;
   server: VibeServer;
   vibeSessionId: string;
+  counters: ReturnType<typeof usageCounters>;
   key: string;
   attempt?: AttemptHooks;
   idle?: ReturnType<typeof setTimeout>;
@@ -117,6 +119,33 @@ function compactKey(
   profile: string | undefined,
 ) {
   return JSON.stringify([workspace, model, profile, apiKey ? sha256(apiKey) : "vibe-login"]);
+}
+
+function tokenCount(value: unknown) {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
+}
+
+function usageCounters(session: Record<string, unknown>) {
+  const usage = isRecord(session.tokenUsage) ? session.tokenUsage : {};
+  return {
+    prompt: tokenCount(usage.inputTokens),
+    output: tokenCount(usage.outputTokens),
+    cached: tokenCount(usage.cachedInputTokens),
+  };
+}
+
+function vibeMessage(text: string, images: AgentHarnessAttemptParamsV2["images"]) {
+  return [
+    { type: "text", text },
+    ...(images ?? []).map((image, index) => ({
+      type: "image",
+      attachment: {
+        alias: `image-${index + 1}`,
+        mimeType: image.mimeType,
+        source: { kind: "inline", data: image.data },
+      },
+    })),
+  ];
 }
 
 function turnError(turn: Record<string, unknown>, authProfileId?: string): Error {
@@ -241,15 +270,15 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
   }
 
   async function openSession(input: {
-    compactKey: string;
     sessionId: string;
     apiKey?: string;
     key: string;
-    tools: VibeToolSurface;
+    definitions: VibeToolSurface["definitions"];
     workspace: string;
     modelId: string;
     approvalPolicy: ApprovalPolicy;
     resumeId?: string;
+    compactOnly?: boolean;
     signal?: AbortSignal;
   }): Promise<{ open: OpenSession; fresh: boolean }> {
     const existing = sessions.get(input.sessionId);
@@ -313,7 +342,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       const initialized = await initializeChannel(channel, {
         version: vibePackage.version,
         pluginRoot: root.pluginRoot,
-        tools: input.tools.definitions,
+        tools: input.definitions,
         signal: input.signal,
       });
       if (!input.apiKey && initialized.cliAuthMechanism !== "oidc") {
@@ -331,11 +360,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           );
           fresh = false;
         } catch (error) {
-          if (!(error instanceof VibeRpcError) || error.code !== "not_found") {
+          if (input.compactOnly || !(error instanceof VibeRpcError) || error.code !== "not_found") {
             throw error;
           }
           options.logger?.warn(`Vibe session ${input.resumeId} is gone; starting a new one.`);
         }
+      }
+      if (input.compactOnly && !result) {
+        throw new Error("Missing Vibe session for compaction.");
       }
       result ??= await channel.request(
         "session/start",
@@ -347,10 +379,13 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       if (typeof session.id !== "string") {
         throw new Error("Vibe returned no session id.");
       }
+      if (input.compactOnly && session.id !== input.resumeId) {
+        throw new Error("Vibe resumed a different session for compaction.");
+      }
       const open: OpenSession = {
-        compactKey: input.compactKey,
         server,
         vibeSessionId: session.id,
+        counters: usageCounters(session),
         key: input.key,
       };
       holder.open = open;
@@ -578,6 +613,8 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       };
       let open: OpenSession | undefined;
       let turnId: string | undefined;
+      let attemptUsage: NormalizedUsage | undefined;
+      let contextTokens: number | undefined;
       let settled = false;
       let aborted = false;
       let timedOut = false;
@@ -647,23 +684,41 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           }
           assertCurrent();
           assertInjection();
-          await open.server.channel.request(
+          const prepared = await detectAndLoadAgentHarnessPromptImages({
+            prompt: text,
+            workspaceDir: workspace,
+            agentWorkspaceDir: params.workspaceDir,
+            model: params.model,
+            config: params.config,
+            agentId: sessionAgentId,
+            existingImages: injection?.images,
+            imageOrder: injection?.imageOrder,
+            media: injection?.media,
+            userTurnTranscriptRecorder: injection?.userTurnTranscriptRecorder,
+          });
+          if (prepared.failedMediaCount) {
+            throw new Error("Vibe could not load an image for steering.");
+          }
+          assertCurrent();
+          assertInjection();
+          const response = await open.server.channel.request(
             "turn/steer",
             {
               sessionId: open.vibeSessionId,
               expectedTurnId: turnId,
-              message: [
-                {
-                  type: "text",
-                  text: buildCurrentInboundPrompt({
-                    prompt: text,
-                    context: injection?.currentInboundContext,
-                  }),
-                },
-              ],
+              message: vibeMessage(
+                buildCurrentInboundPrompt({
+                  prompt: text,
+                  context: injection?.currentInboundContext,
+                }),
+                prepared.images,
+              ),
             },
             signal,
           );
+          if (response.accepted !== true) {
+            throw new Error("Vibe did not accept the steering message.");
+          }
           injection?.onQueueAccepted?.(true);
           const recorder = injection?.userTurnTranscriptRecorder;
           if (recorder) {
@@ -699,6 +754,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           throw new Error("Vibe requires guarded message injection.");
         },
         messageInjectionV2,
+        supportsQueueMessageImages: params.model.input.includes("image"),
         supportsTranscriptCommitWait: true,
         isStreaming: () => Boolean(turnId) && !settled,
         isAborted: () => aborted,
@@ -824,6 +880,56 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
               return decision === "allow-once" ? "approve" : "deny";
             }),
           onNotification: (method, event) => {
+            if (
+              method === "session/statsUpdated" &&
+              open &&
+              event.sessionId === open.vibeSessionId &&
+              isRecord(event.stats)
+            ) {
+              const stats = event.stats;
+              contextTokens = tokenCount(event.contextWindow) || contextTokens;
+              const prompt = tokenCount(stats.sessionPromptTokens);
+              const output = tokenCount(stats.sessionCompletionTokens);
+              const cached = tokenCount(stats.sessionCachedTokens);
+              const previous = open.counters;
+              if (
+                prompt < previous.prompt ||
+                output < previous.output ||
+                cached < previous.cached
+              ) {
+                return;
+              }
+              const inputDelta = prompt - previous.prompt;
+              const outputDelta = output - previous.output;
+              if (!inputDelta && !outputDelta) {
+                return;
+              }
+              open.counters = { prompt, output, cached };
+              const cacheDelta = Math.min(inputDelta, cached - previous.cached);
+              const totalTokens = tokenCount(stats.contextTokens);
+              attemptUsage = {
+                input: (attemptUsage?.input ?? 0) + inputDelta - cacheDelta,
+                cacheRead: (attemptUsage?.cacheRead ?? 0) + cacheDelta,
+                output: (attemptUsage?.output ?? 0) + outputDelta,
+                total: (attemptUsage?.total ?? 0) + inputDelta + outputDelta,
+                contextUsage: totalTokens
+                  ? {
+                      state: "available",
+                      promptTokens: tokenCount(stats.lastTurnPromptTokens),
+                      totalTokens,
+                    }
+                  : { state: "unavailable" },
+              };
+              if (outputDelta && !signal.aborted) {
+                try {
+                  params.hostCapabilities.reportOutputTokens?.(outputDelta);
+                } catch (error) {
+                  failure = error;
+                  cancellation.abort();
+                }
+              }
+              return;
+            }
             projection.handle(method, event);
             const turn = isRecord(event.turn) ? event.turn : undefined;
             if (
@@ -841,11 +947,10 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           },
         };
         const opened = await openSession({
-          compactKey: compactKey(workspace, params.modelId, apiKey, params.authProfileId),
           sessionId: params.sessionId,
           apiKey,
           key,
-          tools: surface,
+          definitions: surface.definitions,
           workspace,
           modelId: params.modelId,
           approvalPolicy,
@@ -883,17 +988,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           "turn/start",
           {
             sessionId: open.vibeSessionId,
-            message: [
-              { type: "text", text },
-              ...(params.images ?? []).map((image, index) => ({
-                type: "image",
-                attachment: {
-                  alias: `image-${index + 1}`,
-                  mimeType: image.mimeType,
-                  source: { kind: "inline", data: image.data },
-                },
-              })),
-            ],
+            message: vibeMessage(text, params.images),
           },
           signal,
         );
@@ -912,6 +1007,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         await options.sessionStore.register(params.sessionId, {
           sessionId: open.vibeSessionId,
           compatibility,
+          compactKey: compactKey(workspace, params.modelId, apiKey, params.authProfileId),
         });
         params.onExecutionStarted?.({ backend: "vibe" });
         if (signal.aborted) {
@@ -925,7 +1021,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           })),
         ]);
         settled = true;
-        await projection.flush();
+        await projection.flush(attemptUsage);
         if (turn.status === "failed" && !aborted) {
           throw turnError(turn, params.authProfileId);
         }
@@ -1010,6 +1106,8 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         const delivery = tools?.delivery;
         return {
           terminal,
+          attemptUsage,
+          ...(contextTokens ? { contextTokens, contextTokensSource: "runtime" as const } : {}),
           assistantTexts: texts.length ? [texts.join("\n\n")] : [],
           messagesSnapshot: messages,
           lastAssistant,
@@ -1072,15 +1170,16 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     const operation = queue.enqueue(sessionId, async () => {
       hostCapabilities.assertActive();
       params.abortSignal?.throwIfAborted();
-      const open = sessions.get(sessionId);
+      const existing = sessions.get(sessionId);
       const workspace = await realpath(params.workspaceDir);
       const apiKey = params.resolvedApiKey ?? (process.env.MISTRAL_API_KEY?.trim() || undefined);
+      const binding = await options.sessionStore.lookup(sessionId);
       if (
         disposed ||
-        !open ||
-        !open.server.channel.isOpen() ||
-        open.compactKey !== compactKey(workspace, params.model, apiKey, params.authProfileId) ||
-        (await options.sessionStore.lookup(sessionId))?.sessionId !== open.vibeSessionId
+        !params.model ||
+        !binding?.sessionId ||
+        binding.compactKey !== compactKey(workspace, params.model, apiKey, params.authProfileId) ||
+        (existing && existing.vibeSessionId !== binding.sessionId)
       ) {
         return { ok: false, compacted: false, reason: "missing_thread_binding" };
       }
@@ -1097,8 +1196,27 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       };
       const timeout = AbortSignal.timeout(resolveCompactionTimeoutMs(params.config));
       const signal = params.abortSignal ? AbortSignal.any([params.abortSignal, timeout]) : timeout;
+      hostCapabilities.assertActive();
+      const warm = existing?.server.channel.isOpen() ? existing : undefined;
+      const open =
+        warm ??
+        (
+          await openSession({
+            sessionId,
+            workspace,
+            apiKey,
+            modelId: params.model,
+            key: "compact",
+            resumeId: binding.sessionId,
+            compactOnly: true,
+            definitions: [],
+            approvalPolicy: "ask",
+            signal,
+          })
+        ).open;
       clearTimeout(open.idle);
       try {
+        hostCapabilities.assertActive();
         await runAgentHarnessBeforeCompactionHook({ sessionFile: params.sessionFile, ctx });
         hostCapabilities.assertActive();
         const { summary, state } = await open.server.channel.request(
@@ -1119,6 +1237,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         ) {
           throw new Error("Vibe did not confirm compaction of this session.");
         }
+        open.counters = usageCounters(state.session);
         await runAgentHarnessAfterCompactionHook({
           sessionFile: params.sessionFile,
           ctx,
@@ -1145,7 +1264,11 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         }
         throw error;
       } finally {
-        scheduleRelease(sessionId, open);
+        if (warm) {
+          scheduleRelease(sessionId, open);
+        } else {
+          await release(sessionId);
+        }
       }
     });
     inFlight.add(operation);

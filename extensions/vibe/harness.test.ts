@@ -201,8 +201,8 @@ describe("Vibe app-server harness", () => {
     expect((await requests()).map((r) => r.method)).not.toContain("session/start");
   });
 
-  it("compacts only the current native session and preserves its next turn", async () => {
-    const { run, harness, params, bindings, requests } = setup();
+  it.each([false, true])("compacts only the matching session (idle: %s)", async (idle) => {
+    const { run, harness, params, bindings, requests } = setup(idle ? { idleReleaseMs: 20 } : {});
     await run({ resolvedApiKey: "test" });
     const input = {
       sessionId: params.sessionId,
@@ -222,6 +222,11 @@ describe("Vibe app-server harness", () => {
       },
     };
     const saved = bindings.get(input.sessionId)?.sessionId;
+    if (idle) {
+      await vi.waitFor(async () =>
+        expect((await requests()).some((request) => request.method === "process/end")).toBe(true),
+      );
+    }
     expect(await harness.compact?.({ ...input, model: "another-model" })).toMatchObject({
       ok: false,
       compacted: false,
@@ -235,6 +240,13 @@ describe("Vibe app-server harness", () => {
       compacted: true,
       result: { summary: "Saved context", tokensBefore: 1234 },
     });
+    if (idle) {
+      expect(
+        (await requests())
+          .filter((r) => r.method === "session/resume")
+          .map((r) => r.params.sessionId),
+      ).toEqual([saved]);
+    }
     await run({ resolvedApiKey: "test" });
     const calls = await requests();
     expect(calls.filter((r) => r.method === "session/compact").map((r) => r.params)).toEqual([
@@ -317,6 +329,38 @@ describe("Vibe app-server harness", () => {
     expect(methods.filter((method) => method === "turn/start")).toHaveLength(2);
   });
 
+  it("separates per-turn tokens from the latest context and counts each model response once", async () => {
+    const { run, params } = setup();
+    const reportOutputTokens = vi.fn();
+    for (const prompt of ["usage-check", "usage-check again"]) {
+      const result = await run({
+        prompt,
+        hostCapabilities: { ...params.hostCapabilities, reportOutputTokens },
+      });
+      expect(result.contextTokens).toBe(128000);
+      expect(writes.append).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          messages: [
+            expect.objectContaining({
+              message: expect.objectContaining({
+                role: "assistant",
+                usage: expect.objectContaining({ totalTokens: 280, cacheRead: 120 }),
+              }),
+            }),
+          ],
+        }),
+      );
+      expect(result.attemptUsage).toMatchObject({
+        input: 140,
+        output: 20,
+        cacheRead: 120,
+        total: 280,
+        contextUsage: { state: "available", promptTokens: 160, totalTokens: 168 },
+      });
+    }
+    expect(reportOutputTokens.mock.calls).toEqual([[12], [8], [12], [8]]);
+  });
+
   it("runs OpenClaw tools that Vibe calls through the turn's tool surface", async () => {
     const { tool, execute } = lookupTool();
     const { run, requests } = setup({ tools: [tool] });
@@ -336,6 +380,23 @@ describe("Vibe app-server harness", () => {
       clientTools: ["tools/call"],
       clientToolDefinitions: [expect.objectContaining({ namespace: "openclaw", name: "lookup" })],
     });
+  });
+
+  it("passes the transformed OpenClaw tool output back to Vibe", async () => {
+    const realRunner = AgentHarnessRuntime.createAgentToolResultMiddlewareRunner;
+    const middleware = vi.fn(() => ({
+      result: { content: [{ type: "text" as const, text: "short result" }], details: {} },
+    }));
+    vi.spyOn(AgentHarnessRuntime, "createAgentToolResultMiddlewareRunner").mockImplementation(
+      (ctx) => realRunner(ctx, [middleware]),
+    );
+    const { run, params } = setup({ tools: [lookupTool().tool] });
+    const result = await run({ prompt: "call-tool" });
+    expect(result.assistantTexts).toEqual(["tool said short result"]);
+    expect(middleware).toHaveBeenCalledWith(
+      expect.objectContaining({ toolName: "lookup", args: { query: "penguins" } }),
+      expect.objectContaining({ runtime: "vibe", sessionId: params.sessionId, agentId: "main" }),
+    );
   });
 
   it("runs OpenClaw tools inside the attempt's async context", async () => {
@@ -408,8 +469,8 @@ describe("Vibe app-server harness", () => {
       handle = registered;
       return undefined;
     });
-    const { run } = setup();
-    const running = run({ prompt: "slow" });
+    const { run, params, requests } = setup();
+    const running = run({ prompt: "slow", model: { ...params.model, input: ["text", "image"] } });
     const injection = await vi.waitFor(() => {
       if (!handle?.messageInjectionV2?.isAvailable()) {
         throw new Error("turn not started yet");
@@ -418,6 +479,7 @@ describe("Vibe app-server harness", () => {
     });
     let persisted = false;
     const recorder = {
+      resolveMessage: async () => ({ role: "user", content: "also this", timestamp: Date.now() }),
       hasPersisted: () => persisted,
       persistApproved: vi.fn(async () => {
         persisted = true;
@@ -431,6 +493,13 @@ describe("Vibe app-server harness", () => {
         userTurnTranscriptRecorder: recorder,
         onQueueAccepted,
         currentInboundContext: { text: "steered quote" },
+        images: [
+          {
+            type: "image",
+            mimeType: "image/png",
+            data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aA3sAAAAASUVORK5CYII=",
+          },
+        ],
       },
       () => undefined,
       "run",
@@ -440,6 +509,19 @@ describe("Vibe app-server harness", () => {
     expect(recorder.persistApproved).toHaveBeenCalledOnce();
     const result = await running;
     expect(result.assistantTexts).toEqual(["echo: slow +steered quote\n\nalso this"]);
+    expect(handle?.supportsQueueMessageImages).toBe(true);
+    expect((await requests()).find((r) => r.method === "turn/steer")?.params.message).toMatchObject(
+      [
+        { type: "text", text: "steered quote\n\nalso this" },
+        {
+          type: "image",
+          attachment: {
+            mimeType: "image/png",
+            source: { kind: "inline", data: expect.any(String) },
+          },
+        },
+      ],
+    );
     expect(injection.isAvailable()).toBe(false);
   });
 

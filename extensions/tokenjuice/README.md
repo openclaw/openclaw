@@ -2,7 +2,7 @@
 
 Official Tokenjuice output compaction plugin for OpenClaw.
 
-Tokenjuice compacts noisy OpenClaw `exec` and `bash` tool results in embedded runs and OpenClaw dynamic tools in the Codex app-server harness. Native codex-rs shell results returned to the model stay unchanged. It does not rewrite commands, rerun commands, or change exit codes.
+Tokenjuice compacts noisy OpenClaw `exec` and `bash` tool results in embedded runs and on OpenClaw tools in the Codex and Vibe harnesses. Native Codex and Vibe shell results returned to the model stay unchanged. It does not rewrite commands, rerun commands, or change exit codes.
 
 ## Install
 
