@@ -1,5 +1,6 @@
 import { readAcpSessionControlInWorker } from "../acp/runtime/session-meta-source.worker.js";
 import { requestSessionEntryCurrentAdmission } from "../config/sessions/session-entry-current-admission.worker.js";
+import { retryBusyWorkerBegin } from "../infra/sqlite-worker-admission-retry.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import type {
   WorkerOperationHandlers,
@@ -12,6 +13,8 @@ import {
   type SessionStateEventInput,
 } from "./session-state-events.kernel.js";
 import type { SessionStateWorkerOperations } from "./session-state-events.worker-contract.js";
+
+const SESSION_STATE_BEGIN_RETRY_MS = 500;
 
 export const sessionStateRecordOperations = {
   "sessionState.record": (
@@ -37,15 +40,25 @@ export const sessionStateRecordOperations = {
       return { rows: [], notices: [] };
     }
     admit("transaction");
-    return context.write(({ db }) => {
-      assertAcpControl();
-      const recorded = recordSessionStateEventsInDatabase(
-        db,
-        events.filter((event) => current(db, event)).map((event) => ({ event, now })),
-      );
-      admit("commit");
-      assertAcpControl();
-      return recorded;
-    });
+    return retryBusyWorkerBegin(
+      database,
+      ({ db }) => {
+        assertAcpControl();
+        const recorded = recordSessionStateEventsInDatabase(
+          db,
+          events.filter((event) => current(db, event)).map((event) => ({ event, now })),
+        );
+        admit("commit");
+        assertAcpControl();
+        return recorded;
+      },
+      (operation, busyTimeoutMs) => {
+        if (busyTimeoutMs !== undefined) {
+          admit("transaction");
+        }
+        return context.write(operation, { busyTimeoutMs });
+      },
+      SESSION_STATE_BEGIN_RETRY_MS,
+    );
   },
 } satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;

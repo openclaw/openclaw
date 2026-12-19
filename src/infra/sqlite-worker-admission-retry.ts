@@ -51,6 +51,7 @@ export function retryBusyWorkerBegin<Database extends { db: EngineConnection }, 
   database: Database,
   write: (database: Database) => Result,
   run: (operation: (database: Database) => Result, busyTimeoutMs?: number) => Result,
+  retryTimeoutMs = BEGIN_RETRY_TIMEOUT_MS,
 ): Result {
   let entered = false;
   try {
@@ -70,6 +71,6 @@ export function retryBusyWorkerBegin<Database extends { db: EngineConnection }, 
       throw error;
     }
     assertTransactionUsable(db);
-    return run(write, BEGIN_RETRY_TIMEOUT_MS);
+    return run(write, retryTimeoutMs);
   }
 }
