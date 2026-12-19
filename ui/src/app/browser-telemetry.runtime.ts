@@ -12,6 +12,7 @@ import { TracingInstrumentation } from "@grafana/faro-web-tracing";
 import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { setGatewayRequestTracer } from "../api/gateway-request-trace.ts";
 import { routeIdFromPath } from "../app-route-paths.ts";
+import { listen } from "../lib/reactive/listener.ts";
 import {
   BROWSER_TELEMETRY_EXPORT_METHOD,
   BROWSER_TELEMETRY_OFF_REASON,
@@ -114,9 +115,9 @@ export function createInteractionTracker(
       begin(event);
     }
   };
-  document.addEventListener("click", begin, true);
-  document.addEventListener("submit", begin, true);
-  document.addEventListener("keydown", onKeydown, true);
+  const stopClick = listen(document, "click", begin, true);
+  const stopSubmit = listen(document, "submit", begin, true);
+  const stopKeydown = listen(document, "keydown", onKeydown, true);
   return {
     /** Claims the open interaction for one request and returns the parent context to use. */
     claim(): { context?: Context; release: () => void } {
@@ -167,9 +168,9 @@ export function createInteractionTracker(
       return { trace_id: traceId, span_id: spanId };
     },
     stop() {
-      document.removeEventListener("click", begin, true);
-      document.removeEventListener("submit", begin, true);
-      document.removeEventListener("keydown", onKeydown, true);
+      stopClick();
+      stopSubmit();
+      stopKeydown();
       if (current) {
         finish(current);
       }
@@ -262,7 +263,7 @@ export function startBrowserTelemetry(params: {
   const transport = new GatewayRelayTransport(params.gateway, params.onTracingOff);
   const otel = () => faro.api.getOTEL();
   const tracer = () => otel()?.trace.getTracer("openclaw-control-ui");
-  const interactions = createInteractionTracker(params.basePath, tracer, otel);
+  let interactions: ReturnType<typeof createInteractionTracker> | undefined;
   initializeFaro({
     app: {
       name: "openclaw-control-ui",
@@ -284,7 +285,7 @@ export function startBrowserTelemetry(params: {
       }
       const payload = item.payload as { trace?: unknown };
       if (item.type !== TransportItemType.TRACE && !payload.trace) {
-        const trace = interactions.activeTraceContext();
+        const trace = interactions?.activeTraceContext();
         if (trace) {
           payload.trace = trace;
         }
@@ -292,9 +293,10 @@ export function startBrowserTelemetry(params: {
       return item;
     },
   });
+  interactions = createInteractionTracker(params.basePath, tracer, otel);
   setGatewayRequestTracer((method) => {
     const activeTracer = tracer();
-    if (!activeTracer || method === BROWSER_TELEMETRY_EXPORT_METHOD) {
+    if (!interactions || !activeTracer || method === BROWSER_TELEMETRY_EXPORT_METHOD) {
       return undefined;
     }
     const interaction = interactions.claim();
@@ -332,7 +334,8 @@ export function startBrowserTelemetry(params: {
     setGatewayRequestTracer(undefined);
     stopFlushOnReconnect();
     transport.disable();
-    interactions.stop();
+    interactions?.stop();
+    interactions = undefined;
     faro.pause();
   };
 }

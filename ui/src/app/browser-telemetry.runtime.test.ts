@@ -144,6 +144,26 @@ describe("Control UI interaction tracker", () => {
     expect(errors.map(({ trace }) => trace?.trace_id)).toEqual([traceIdOf(first)]);
   });
 
+  it.each(["click", "submit", "keydown"])(
+    "captures %s before the target and releases it on stop",
+    (type) => {
+      const { tracker, spans } = track();
+      const target = document.body;
+      const fire = () =>
+        target.dispatchEvent(
+          type === "keydown" ? new KeyboardEvent(type, { key: "Enter" }) : new Event(type),
+        );
+      fire();
+      const request = tracker.claim();
+      expect(request.context).toBeDefined();
+      request.release();
+      tracker.stop();
+      fire();
+      expect(tracker.claim().context).toBeUndefined();
+      expect(spans).toMatchObject([{ name: `ui.${type}`, ended: 1 }]);
+    },
+  );
+
   it("exports nothing for clicks and keys that start no request", () => {
     const { spans, tracker } = track();
     document.body.click();
