@@ -59,6 +59,7 @@ function allowsCrossFilesystemDiscovery(value = "") {
 export function findSessionGitRoot(
   directory: string,
   discovery?: GitCheckoutDiscovery,
+  worktreeRoot?: string,
 ): string | undefined {
   const ceilings = discoveryCeilings(discovery?.ceilings);
   const crossDevices = allowsCrossFilesystemDiscovery(discovery?.acrossFilesystem);
@@ -69,7 +70,7 @@ export function findSessionGitRoot(
       return current;
     }
     const parent = path.dirname(current);
-    if (parent === current || ceilings?.has(parent)) {
+    if (current === worktreeRoot || parent === current || ceilings?.has(parent)) {
       return undefined;
     }
     if (!crossDevices) {
@@ -99,6 +100,41 @@ export function runSessionGitDiscovery(
   });
 }
 
+async function probeSessionCheckout(directory: string, mode: "explicit" | "marker") {
+  const marked = mode === "marker";
+  const result = await runSessionGitDiscovery(
+    directory,
+    [
+      "rev-parse",
+      "--show-object-format",
+      ...(marked
+        ? ["--is-inside-work-tree", "--show-cdup", "--absolute-git-dir"]
+        : ["--show-toplevel"]),
+      "--verify",
+      "--quiet",
+      "HEAD",
+    ],
+    marked ? {} : { env: { GIT_IMPLICIT_WORK_TREE: "0" } },
+  );
+  if (result.termination !== "exit") {
+    throw createGitCommandError("git rev-parse", result);
+  }
+  if (result.code !== 0 && result.code !== 1) {
+    return { missingWorktree: Boolean(result.stdout) };
+  }
+  const lines = result.stdout.replace(/\n$/, "").split("\n");
+  const objectFormat = lines.shift();
+  const head = result.code === 0 ? lines.pop() : undefined;
+  if (marked && (lines.shift() !== "true" || lines.shift() !== "")) {
+    return undefined;
+  }
+  const selected = physicalPath(normalizeGitPathForFilesystem(lines.join("\n")));
+  if (!selected || (marked && selected !== readGitMetadataDirectories(directory)?.gitDir)) {
+    return undefined;
+  }
+  return { checkout: { root: marked ? directory : selected, head, objectFormat } };
+}
+
 let warnedMissingWorktree = false;
 
 export async function readSessionGitCheckout(
@@ -109,52 +145,25 @@ export async function readSessionGitCheckout(
   if (!directory) {
     return undefined;
   }
-  const marker = findSessionGitRoot(directory, discovery);
-  if (!marker && !discovery.hasGitDir) {
+  const explicit = discovery.hasGitDir
+    ? await probeSessionCheckout(directory, "explicit")
+    : undefined;
+  const bound = explicit?.checkout;
+  if (bound && !isPathInside(bound.root, directory)) {
     return undefined;
   }
-  const result = await runSessionGitDiscovery(
-    marker ?? directory,
-    [
-      "rev-parse",
-      "--show-object-format",
-      ...(marker
-        ? ["--is-inside-work-tree", "--show-cdup", "--absolute-git-dir"]
-        : ["--show-toplevel"]),
-      "--verify",
-      "--quiet",
-      "HEAD",
-    ],
-    marker ? {} : { env: { GIT_IMPLICIT_WORK_TREE: "0" } },
-  );
-  if (result.termination !== "exit") {
-    throw createGitCommandError("git rev-parse", result);
-  }
-  if (result.code !== 0 && result.code !== 1) {
-    if (!marker && result.stdout && !warnedMissingWorktree) {
-      warnedMissingWorktree = true;
-      createSubsystemLogger("git/checkout").warn(
-        "Git couldn’t identify the session’s worktree from GIT_DIR. Set GIT_WORK_TREE or the repository’s core.worktree to the worktree root that contains the session folder.",
-      );
+  const marker = findSessionGitRoot(directory, discovery, bound?.root);
+  if (marker) {
+    if (bound && marker !== bound.root) {
+      return undefined;
     }
-    return undefined;
+    return (await probeSessionCheckout(marker, "marker"))?.checkout;
   }
-  const lines = result.stdout.replace(/\n$/, "").split("\n");
-  const objectFormat = lines.shift();
-  const head = result.code === 0 ? lines.pop() : undefined;
-  if (marker && (lines.shift() !== "true" || lines.shift() !== "")) {
-    return undefined;
+  if (explicit?.missingWorktree && !warnedMissingWorktree) {
+    warnedMissingWorktree = true;
+    createSubsystemLogger("git/checkout").warn(
+      "Git couldn’t identify the session’s worktree from GIT_DIR. Set GIT_WORK_TREE or the repository’s core.worktree to the worktree root that contains the session folder.",
+    );
   }
-  const selected = physicalPath(normalizeGitPathForFilesystem(lines.join("\n")));
-  if (!selected) {
-    return undefined;
-  }
-  if (
-    marker
-      ? selected !== readGitMetadataDirectories(marker)?.gitDir
-      : !isPathInside(selected, directory)
-  ) {
-    return undefined;
-  }
-  return { root: marker ?? selected, head, objectFormat };
+  return bound;
 }

@@ -14,10 +14,16 @@ import {
   readGitBranchTrackingRemotes,
   readGitRefs,
 } from "../infra/git-root.js";
-import { canReadGitFilesystemRefs } from "../infra/git-worker-context.js";
+import {
+  canReadGitFilesystemRefs,
+  gitFilesystemEnvironmentRevision,
+} from "../infra/git-worker-context.js";
 import type { GitCheckoutDiscovery, GitWorkerOperations } from "../infra/git-worker-contract.js";
 import { findSessionGitRoot, readSessionGitCheckout } from "../sessions/session-git-checkout.js";
-import { readCheckoutDiffRevision } from "./control-ui-session-diff-revision.js";
+import {
+  readCheckoutDiffRevision,
+  readGitInstallationFiles,
+} from "./control-ui-session-diff-revision.js";
 import {
   gitOutput,
   isAncestor,
@@ -41,6 +47,7 @@ export async function readCheckoutGitRevision(
   {
     root: cwd,
     scope,
+    gitSearchPath,
     branch,
     defaultBranch,
     summaryOnly = false,
@@ -49,7 +56,8 @@ export async function readCheckoutGitRevision(
   }: GitReadOperations["checkout.revision"]["input"],
   timing?: DiffReadTiming,
 ): Promise<GitReadOperations["checkout.revision"]["output"]> {
-  if (!canReadGitFilesystemRefs()) {
+  const environment = gitFilesystemEnvironmentRevision();
+  if (!environment) {
     return unavailableDiffRevision(timing, "no-revision-environment");
   }
   try {
@@ -82,6 +90,16 @@ export async function readCheckoutGitRevision(
         return null;
       }
       configs.push(...(revisionPaths ?? []).filter((file) => file !== os.devNull));
+      if (gitSearchPath !== undefined) {
+        if (!gitSearchPath || nodePath.dirname(root).includes(nodePath.delimiter)) {
+          return null;
+        }
+        const installation = await readGitInstallationFiles(root, environment, gitSearchPath);
+        if (!installation?.config.length) {
+          return null;
+        }
+        configs.push(...installation.config.filter((file) => file !== os.devNull));
+      }
       paths.push(
         nodePath.join(checkout.refsBase, "objects"),
         nodePath.join(checkout.refsBase, "refs"),

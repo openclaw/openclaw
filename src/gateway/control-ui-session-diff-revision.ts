@@ -24,11 +24,16 @@ const smallDiffRevisions = new Map<
   }
 >();
 
-async function readGitInstallationFiles(
+export async function readGitInstallationFiles(
   root: string,
   environment: string,
+  gitSearchPath?: string,
 ): Promise<GitInstallationFiles | null> {
-  const executable = resolveExecutablePath("git", { cwd: root, useCache: false });
+  const executable = resolveExecutablePath("git", {
+    cwd: root,
+    useCache: false,
+    env: gitSearchPath === undefined ? process.env : { PATH: gitSearchPath },
+  });
   if (!executable) {
     return null;
   }

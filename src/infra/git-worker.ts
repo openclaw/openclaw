@@ -235,10 +235,16 @@ function checkoutConfigPaths(env: NodeJS.ProcessEnv) {
   const paths = globalConfig
     ? [globalConfig]
     : [path.join(home, ".gitconfig"), path.join(xdg, "git", "config")];
+  let gitSearchPath: string | undefined;
   if (!/^(?:1|true|yes|on)$/i.test(resolveEnvironmentValue(env, "GIT_CONFIG_NOSYSTEM") ?? "")) {
-    paths.push(resolveEnvironmentValue(env, "GIT_CONFIG_SYSTEM") || "/etc/gitconfig");
+    const system = resolveEnvironmentValue(env, "GIT_CONFIG_SYSTEM");
+    if (system) {
+      paths.push(system);
+    } else {
+      gitSearchPath = resolveEnvironmentValue(env, "PATH") ?? "";
+    }
   }
-  return paths;
+  return { paths, gitSearchPath };
 }
 
 export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
@@ -288,7 +294,7 @@ export async function runGitWorkerOperation<Command extends GitWorkerCommand>(
           .digest("hex")
       : undefined;
   if (admitted.type === "checkout.revision" && admitted.input.scope === "context") {
-    admitted.input.paths = checkoutConfigPaths(baseEnv);
+    admitted.input = { ...admitted.input, ...checkoutConfigPaths(baseEnv) };
   }
   const operation = executeOperation(state, admitted, baseEnv, {
     ...options,

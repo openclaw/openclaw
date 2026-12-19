@@ -61,6 +61,7 @@ export type GitReadOperations = {
     input: {
       root: string;
       scope: "context" | "refs" | "worktree" | "diff";
+      gitSearchPath?: string;
       branch?: string;
       defaultBranch?: string;
       summaryOnly?: boolean;

@@ -48,13 +48,14 @@ an absolute alias can fail even when the saved file remains readable through an
 admitted workspace-relative reference. Reading never creates a sandbox or
 reconstructs an unavailable historical mapping.
 
-The Changes view requires an admitted checkout. In an unmanaged private sandbox,
-you can browse Files. Changes returns `not_git` without running host Git.
+Changes requires an admitted checkout. Unmanaged private sandboxes support
+Files, but Changes returns `not_git` without running host Git.
 
-Changes, baselines, and pull request details use the nearest `.git` marker after
-resolving symlinks. Without one, `GIT_DIR` alone doesn't identify the worktree.
-Set `GIT_WORK_TREE` in the Gateway environment or repository-local `core.worktree`
-to the absolute path of the worktree containing the session folder.
+Changes, baselines, and pull request details resolve symlinks and search for the
+nearest `.git` marker up to the configured worktree root. Without a marker,
+`GIT_DIR` alone is insufficient. Set `GIT_WORK_TREE` in the Gateway environment
+or repository-local `core.worktree` to the absolute worktree root containing
+the session folder.
 
 ## Managed project workspaces
 

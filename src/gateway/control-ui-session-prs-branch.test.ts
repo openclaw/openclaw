@@ -16,6 +16,7 @@ import {
 } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as worktreeGit from "../agents/worktrees/git.js";
+import { resolveExecutablePath } from "../infra/executable-path.js";
 import { runGitReadOperation } from "../infra/git-read-cache.js";
 import { resetGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import {
@@ -183,8 +184,16 @@ describe("session branch diff stats", () => {
     await initializeRepo();
     await connectGithub();
     const readContext = () => runGitReadOperation({ type: "checkout.context", input: { root } });
-    vi.spyOn(worktreeGit, "runGitBytes")
-      .mockResolvedValueOnce({
+    const { runGitBytes } = worktreeGit;
+    let attempts = 0;
+    vi.spyOn(worktreeGit, "runGitBytes").mockImplementation(async (cwd, args, options) => {
+      if (!args.includes("rev-parse") || ++attempts > 2) {
+        return runGitBytes(cwd, args, options);
+      }
+      if (attempts === 2) {
+        throw new Error("Git failed to start");
+      }
+      return {
         stdout: Buffer.alloc(0),
         stderr: Buffer.alloc(0),
         code: null,
@@ -193,8 +202,8 @@ describe("session branch diff stats", () => {
         termination: "timeout",
         timeoutMs: 120_000,
         windowsEncoding: null,
-      })
-      .mockRejectedValueOnce(new Error("Git failed to start"));
+      };
+    });
     await expect(readContext()).rejects.toThrow("Git did not finish");
     await expect(readContext()).rejects.toThrow("Git failed to start");
     await expect(readContext()).resolves.toMatchObject({ root, branch: "main" });
@@ -229,43 +238,63 @@ describe("session branch diff stats", () => {
     await expect(readContext()).resolves.toBeNull();
   });
 
-  it.each(["included", "global", "system"])(
-    "refreshes a nested subscription when only the %s origin changes",
-    async (source) => {
-      await initializeRepo();
-      await trackRemote("main");
-      const origin = "https://github.com/example/checkout.git";
-      await git("remote", "add", "origin", origin);
-      await git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-      const nested = path.join(root, "nested");
-      await fs.mkdir(nested);
-      const external = path.join(root, "external.config");
-      if (source === "included") {
-        await git("config", "include.path", external);
-      } else if (source === "global") {
-        vi.stubEnv("GIT_CONFIG_GLOBAL", external);
-      } else {
-        vi.stubEnv("GIT_CONFIG_NOSYSTEM", "0");
-        vi.stubEnv("GIT_CONFIG_SYSTEM", external);
-      }
-      const select = async (repo: string) => {
-        const url = `https://github.com/example/${repo}.git`;
-        await fs.writeFile(external, `[url "${url}"]\n\tinsteadOf = ${origin}\n`);
-        expect((await git("remote", "get-url", "origin")).stdout.trim()).toBe(url);
-      };
-      const load = () =>
-        loadControlUiSessionPullRequests(
-          { sessionKey: `agent:main:${source}-origin` },
-          { resolveGitRoot: async () => nested },
-        );
-      vi.stubGlobal("fetch", routedFetch([]));
-      await select("project");
-      expect((await load()).repository?.repo).toBe("project");
-      await select("other");
-      expect((await load()).repository?.repo).toBe("other");
-      expect(globalThis.fetch).not.toHaveBeenCalled();
-    },
-  );
+  it.each([
+    "included",
+    "global",
+    "system",
+    ...(process.platform === "win32" ? [] : ["installation", "disabled"]),
+  ])("refreshes a nested subscription when only the %s origin changes", async (source) => {
+    await initializeRepo();
+    await trackRemote("main");
+    const origin = "https://github.com/example/checkout.git";
+    await git("remote", "add", "origin", origin);
+    await git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+    const nested = path.join(root, "nested");
+    await fs.mkdir(nested);
+    const external = path.join(root, "external.config");
+    if (source === "included") {
+      await git("config", "include.path", external);
+    } else if (source === "global") {
+      vi.stubEnv("GIT_CONFIG_GLOBAL", external);
+    } else if (source === "system") {
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "0");
+      vi.stubEnv("GIT_CONFIG_SYSTEM", external);
+    } else {
+      const binary = resolveExecutablePath("git", { cwd: root, useCache: false })!;
+      await fs.writeFile(
+        path.join(root, "git"),
+        `#!/bin/sh
+export GIT_CONFIG_SYSTEM="\${0%/*}/external.config"
+exec '${binary.replaceAll("'", "'\\''")}' "$@"
+`,
+        { mode: 0o755 },
+      );
+      vi.stubEnv("GIT_CONFIG_SYSTEM", undefined);
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", source === "disabled" ? "1" : "0");
+      vi.stubEnv("PATH", `${root}${path.delimiter}${process.env.PATH ?? ""}`);
+      onTestFinished(resetGitWorkers);
+    }
+    const select = async (repo: string) => {
+      const url = `https://github.com/example/${repo}.git`;
+      await fs.writeFile(external, `[url "${url}"]\n\tinsteadOf = ${origin}\n`);
+      expect((await git("remote", "get-url", "origin")).stdout.trim()).toBe(
+        source === "disabled" ? origin : url,
+      );
+    };
+    const load = (refresh = false) =>
+      loadControlUiSessionPullRequests(
+        { sessionKey: `agent:main:${source}-origin`, refresh },
+        { resolveGitRoot: async () => nested },
+      );
+    vi.stubGlobal("fetch", routedFetch([]));
+    await select("project");
+    expect((await load()).repository?.repo).toBe(source === "disabled" ? "checkout" : "project");
+    await select("other");
+    expect((await load()).repository?.repo).toBe(source === "disabled" ? "checkout" : "other");
+    await select("third");
+    expect((await load(true)).repository?.repo).toBe(source === "disabled" ? "checkout" : "third");
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
 
   it("rechecks the pushed tip on ordinary subscriptions with indexed Git settings", async () => {
     await initializeFeatureWork({ trackFeature: true });
