@@ -298,6 +298,9 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           rawUsage: result.usage,
           result: {
             text: result.text,
+            ...(result.webSearchResults !== undefined
+              ? { webSearchResults: result.webSearchResults }
+              : {}),
             provider: result.provider,
             model: result.model,
             agentId,

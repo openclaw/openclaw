@@ -269,6 +269,19 @@ async function runIsolatedCompletionOwned(
           "The check requires the selected host credential and model.",
         );
       }
+      if (request.webSearch) {
+        const backend = cliOwner && resolveCliBackendConfig(cliOwner, config, { agentId });
+        if (
+          cliOwner !== "claude-cli" ||
+          !backend ||
+          !backend.resolveManagedNativeTools?.({ config, agentId }).includes("WebSearch")
+        ) {
+          throw new IsolatedCompletionError(
+            "unsupported",
+            "Isolated web search requires Claude CLI with native WebSearch enabled.",
+          );
+        }
+      }
       if (cliOwner) {
         return await withTempWorkspace(
           { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-isolated-completion-" },
@@ -303,6 +316,7 @@ async function runIsolatedCompletionOwned(
             );
             try {
               request.assertCurrent?.();
+              let webSearchResults: IsolatedCompletionResult["webSearchResults"];
               const execute = () =>
                 runCliAgent({
                   preparedRunAdmission,
@@ -328,7 +342,15 @@ async function runIsolatedCompletionOwned(
                   assertCurrent: request.assertCurrent,
                   mapOperatorAuthorizationError: request.mapOperatorAuthorizationError,
                   executionMode: "side-question",
-                  cliToolAvailability: { native: [], openClaw: [] },
+                  cliToolAvailability: {
+                    native: request.webSearch ? ["WebSearch"] : [],
+                    openClaw: [],
+                  },
+                  onWebSearchResults: request.webSearch
+                    ? (results) => {
+                        webSearchResults = results;
+                      }
+                    : undefined,
                   disableTools: true,
                   disableCliLiveSession: true,
                   cleanupCliLiveSessionOnRunEnd: true,
@@ -336,7 +358,7 @@ async function runIsolatedCompletionOwned(
                   requireExplicitMessageTarget: true,
                   isolatedCompletion: true,
                   isolatedCompletionPurpose: request.purpose ?? "isolated-completion",
-                  outputTextPolicy: request.outputTextPolicy,
+                  outputTextPolicy: request.webSearch ? "strict-visible" : request.outputTextPolicy,
                 });
               const dispatch = () =>
                 observeIsolatedCompletionUsage(
@@ -372,6 +394,12 @@ async function runIsolatedCompletionOwned(
                   "Isolated CLI completion returned side-effect evidence; result rejected.",
                 );
               }
+              if (request.webSearch && !webSearchResults) {
+                throw new IsolatedCompletionError(
+                  "output-rejected",
+                  "Claude CLI returned no successful structured WebSearch receipt.",
+                );
+              }
               const payloads = result.payloads ?? [];
               if (
                 payloads.some(
@@ -404,7 +432,8 @@ async function runIsolatedCompletionOwned(
               }
               const { usage, diagnosticUsage } = result.meta?.agentMeta ?? {};
               return {
-                text,
+                text: request.webSearch ? "" : text,
+                ...(webSearchResults ? { webSearchResults } : {}),
                 provider,
                 model: normalizeCliModel(request.model, backend.config),
                 owner: { kind: "cli", id: cliOwner },

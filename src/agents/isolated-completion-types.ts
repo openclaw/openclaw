@@ -30,6 +30,7 @@ export type RunIsolatedCompletionParams = {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   mapOperatorAuthorizationError?: (error: unknown) => Error;
   thinkLevel?: ThinkLevel;
+  webSearch?: true;
   outputSchema?: AgentHarnessIsolatedCompletionParamsV2["outputSchema"];
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   answerTokenBudget?: number;

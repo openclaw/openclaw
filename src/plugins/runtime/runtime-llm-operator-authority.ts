@@ -49,6 +49,11 @@ export function bindLlmOperatorAuthority(
     const params = { ...input };
     return runWithAsyncWorkResources(async (onAcquired) => {
       if (hostCaller?.kind === "context-engine") {
+        if (params.execution?.webSearch) {
+          throw createLlmOperatorAuthorizationError(
+            new Error("Native search requires a conversation tool caller."),
+          );
+        }
         return await complete(params, {
           signal: params.signal,
           assertCurrent: () => {},
@@ -74,6 +79,13 @@ export function bindLlmOperatorAuthority(
           );
         }
         borrowed?.assertCurrent();
+        if (params.execution?.webSearch) {
+          const assertToolAllowed = borrowed?.assertToolAllowed ?? caller?.assertToolAllowed;
+          if (!assertToolAllowed) {
+            throw new Error("Native search requires the conversation tool policy.");
+          }
+          assertToolAllowed("web_search");
+        }
         if (
           borrowed &&
           caller &&

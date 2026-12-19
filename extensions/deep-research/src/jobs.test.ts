@@ -22,6 +22,28 @@ const start = {
 };
 
 describe("durable research tool", () => {
+  it("retains the native search route when an accepted job is reopened", async () => {
+    const { jobs, api, scheduler, context, sessionWork } = await fixture();
+    vi.spyOn(sessionWork, "admit").mockResolvedValue({
+      target: {
+        agentId: context.agentId,
+        sessionKey: context.sessionKey,
+        sessionId: context.sessionId,
+      },
+      recoverable: true,
+      nativeWebSearch: true,
+    });
+    const accepted = await jobs.start(
+      { question: "Research the river." },
+      "native-route",
+      context,
+      undefined,
+      undefined,
+      true,
+    );
+    const reopened = new ResearchJobs(api, scheduler, sessionWork);
+    expect((await reopened.read(accepted.id, context)).nativeWebSearch).toBe(true);
+  });
   it("keeps a large start result within the transcript limit", async () => {
     const { tool, runtime } = await fixture();
     vi.mocked(runtime.gateway.request)

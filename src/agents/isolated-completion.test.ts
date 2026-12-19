@@ -588,22 +588,33 @@ describe("runIsolatedCompletion", () => {
   );
 
   it.each([
-    undefined,
-    "session-activity-summary",
-    "conversation-label",
-    "session-observer",
+    [undefined, undefined],
+    ["session-activity-summary", undefined],
+    ["conversation-label", undefined],
+    ["session-observer", undefined],
+    [undefined, true],
   ] as const)(
-    "routes purpose %s through one empty-tool CLI run with reported usage",
-    async (purpose) => {
+    "routes purpose %s through one CLI run with reported usage (search=%s)",
+    async (purpose, webSearch) => {
       const usage = { input: 8, output: 3, cacheRead: 2, total: 13 };
+      const hits = [{ url: "https://example.test/receipt", title: "Receipt" }];
+      const authProfileId = webSearch ? "anthropic:chosen" : undefined;
       cliReply();
-      mocks.runCliAgent.mockResolvedValue({
-        payloads: [{ text: '{"cli":true}' }],
-        meta: { agentMeta: { usage } },
+      mocks.resolveCliBackendConfig.mockReturnValue({
+        config: { command: "claude" },
+        resolveManagedNativeTools: () => ["WebSearch"],
+      });
+      mocks.runCliAgent.mockImplementationOnce(async (params) => {
+        params.onWebSearchResults?.(hits);
+        return {
+          payloads: [{ text: webSearch ? "https://example.test/assistant" : '{"cli":true}' }],
+          meta: { agentMeta: { usage } },
+        };
       });
 
-      await expect(cliComplete({ purpose })).resolves.toStrictEqual({
-        text: '{"cli":true}',
+      await expect(cliComplete({ purpose, webSearch, authProfileId })).resolves.toStrictEqual({
+        text: webSearch ? "" : '{"cli":true}',
+        ...(webSearch ? { webSearchResults: hits } : {}),
         provider: "anthropic",
         model: "claude-test",
         owner: cliOwner,
@@ -613,11 +624,11 @@ describe("runIsolatedCompletion", () => {
       expectCall(mocks.runCliAgent, {
         provider: "claude-cli",
         modelProvider: "anthropic",
-        authProfileId: undefined,
+        authProfileId,
         executionMode: "side-question",
         isolatedCompletion: true,
         disableTools: true,
-        cliToolAvailability: { native: [], openClaw: [] },
+        cliToolAvailability: { native: webSearch ? ["WebSearch"] : [], openClaw: [] },
         isolatedCompletionPurpose: purpose ?? "isolated-completion",
         disableCliLiveSession: true,
         timeoutMs: expect.any(Number),
@@ -627,6 +638,8 @@ describe("runIsolatedCompletion", () => {
       expect(params?.timeoutMs).toBeGreaterThan(0);
       expect(params?.timeoutMs).toBeLessThanOrEqual(1_000);
       expect(params?.trigger).toBeUndefined();
+      expect(params?.onWebSearchResults).toEqual(webSearch ? expect.any(Function) : undefined);
+      expect(mocks.runCliAgent).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -654,6 +667,27 @@ describe("runIsolatedCompletion", () => {
         selected: { authProfileId: requestedProfile },
       });
       expectCall(mocks.runCliAgent, { authProfileId: selectedProfile });
+    },
+  );
+
+  it.each(["api", "disabled", "missing-receipt"] as const)(
+    "refuses unavailable structured search: %s",
+    async (scenario) => {
+      cliReply("https://example.test/not-a-receipt");
+      const backend = {
+        config: { command: "claude" },
+        resolveManagedNativeTools: () => (scenario === "disabled" ? [] : ["WebSearch"]),
+      };
+      mocks.resolveCliBackendConfig.mockReturnValue(backend);
+      if (scenario === "api") {
+        mocks.isCliRuntimeAliasForProvider.mockReturnValue(false);
+      }
+      const run =
+        scenario === "api" ? complete({ webSearch: true }) : cliComplete({ webSearch: true });
+      await expect(run).rejects.toMatchObject({
+        code: scenario === "missing-receipt" ? "output-rejected" : "unsupported",
+      });
+      expect(mocks.runCliAgent).toHaveBeenCalledTimes(scenario === "missing-receipt" ? 1 : 0);
     },
   );
 

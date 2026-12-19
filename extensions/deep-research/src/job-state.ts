@@ -11,6 +11,7 @@ export type ResearchJob = {
   version: 1;
   id: string;
   request: ResearchRequest;
+  nativeWebSearch?: true;
   sessionKey: string;
   sessionId: string;
   agentId: string;

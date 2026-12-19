@@ -10,6 +10,7 @@ import type { UsageLike } from "./usage.js";
 
 export type IsolatedCompletionResult = {
   text: string;
+  webSearchResults?: Array<{ url: string; title?: string }>;
   provider: string;
   model: string;
   owner: { kind: "cli" | "harness"; id: string };

@@ -97,6 +97,7 @@ type GatewayToolCallerIdentity = {
   receiptAuthority?: SessionSourceAssertion;
   receiptAdmissions?: readonly GatewayToolCallerReceiptAdmission[];
   assertToolAllowed?: (toolName: string) => void;
+  nativeWebSearch?: true;
   workerTurnClaim?: WorkerSessionTurnClaim;
   workspaceBaseRefreshSandbox?: import("../sandbox/types.js").SandboxContext;
   workspacePrAdoptionSessionId?: string;
@@ -589,6 +590,7 @@ export async function withGatewayToolCallerIdentity<T>(
       ),
       receiptAdmissions: receiptAdmissions.length ? receiptAdmissions : undefined,
       assertToolAllowed,
+      ...(inheritedValue("nativeWebSearch") ? { nativeWebSearch: true as const } : {}),
       approvalSignals: approvalSignals.length ? approvalSignals : undefined,
       workerTurnClaim: inheritedValue("workerTurnClaim"),
       workerTurnExecutionIdentityCapability: inheritedValue(

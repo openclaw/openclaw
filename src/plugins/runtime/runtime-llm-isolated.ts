@@ -180,6 +180,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
     const { runIsolatedCompletion } = await import("../../agents/isolated-completion.js");
     const input = {
       purpose: "plugin-completion",
+      ...(request.execution.webSearch ? { webSearch: true as const } : {}),
       config: cfg,
       provider: params.provider,
       model: params.model,
@@ -202,7 +203,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
     } satisfies Parameters<typeof runIsolatedCompletion>[0];
     const { assertFallbackAllowed } = params;
     const fallbacks =
-      assertFallbackAllowed && !params.authProfileId
+      assertFallbackAllowed && !params.authProfileId && !request.execution.webSearch
         ? resolveConfiguredModelFallbacks({ cfg, agentId })
         : [];
     if (!assertFallbackAllowed || !fallbacks.length) {

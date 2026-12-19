@@ -76,7 +76,11 @@ function emitToolResultOnce(
   isError: boolean,
   result: unknown,
   onToolResult?: (delta: CliToolResultDelta) => void,
-  resultRecord?: { name?: string; nativeResultId?: string },
+  resultRecord?: {
+    name?: string;
+    nativeResultId?: string;
+    webSearchResults?: CliToolResultDelta["webSearchResults"];
+  },
 ): void {
   if (tracker.resultDeliveredIds.has(toolCallId)) {
     return;
@@ -94,6 +98,7 @@ function emitToolResultOnce(
           },
         }
       : {}),
+    ...(resultRecord?.webSearchResults ? { webSearchResults: resultRecord.webSearchResults } : {}),
     isError,
     result,
   });
@@ -243,11 +248,50 @@ function isClaudeToolResultError(content: unknown): boolean {
   return isRecord(content) && typeof content.type === "string" && content.type.endsWith("_error");
 }
 
+function readClaudeWebSearchResults(value: unknown): CliToolResultDelta["webSearchResults"] {
+  if (!isRecord(value) || typeof value.query !== "string" || !Array.isArray(value.results)) {
+    return undefined;
+  }
+  const results: NonNullable<CliToolResultDelta["webSearchResults"]> = [];
+  let structured = false;
+  for (const group of value.results) {
+    if (typeof group === "string") {
+      if (group.startsWith("Web search error:")) {
+        return undefined;
+      }
+      continue;
+    }
+    if (
+      !isRecord(group) ||
+      typeof group.tool_use_id !== "string" ||
+      !group.tool_use_id.trim() ||
+      !Array.isArray(group.content)
+    ) {
+      return undefined;
+    }
+    structured = true;
+    for (const hit of group.content) {
+      if (!isRecord(hit) || typeof hit.url !== "string" || !URL.canParse(hit.url)) {
+        return undefined;
+      }
+      if (!["http:", "https:"].includes(new URL(hit.url).protocol)) {
+        return undefined;
+      }
+      results.push({
+        url: hit.url,
+        ...(typeof hit.title === "string" ? { title: hit.title } : {}),
+      });
+    }
+  }
+  return structured ? results : undefined;
+}
+
 function emitClaudeToolResultBlock(
   tracker: ToolUseTracker,
   block: Record<string, unknown>,
   onToolResult: ((delta: CliToolResultDelta) => void) | undefined,
   nativeResultId?: string,
+  nativeResult?: unknown,
 ): void {
   const toolCallId = typeof block.tool_use_id === "string" ? block.tool_use_id.trim() : "";
   if (toolCallId) {
@@ -258,7 +302,12 @@ function emitClaudeToolResultBlock(
         (block.type !== "tool_result" && isClaudeToolResultError(block.content)),
       block.content,
       onToolResult,
-      { nativeResultId },
+      {
+        nativeResultId,
+        ...(block.is_error !== true && tracker.startedTools.get(toolCallId)?.name === "WebSearch"
+          ? { webSearchResults: readClaudeWebSearchResults(nativeResult) }
+          : {}),
+      },
     );
   }
 }
@@ -388,6 +437,9 @@ export function dispatchClaudeCliStreamingToolEvent(params: {
           params.onToolResult,
           !assistant && isClaudeStreamJsonDialect(params)
             ? normalizeOptionalString(params.parsed.uuid)
+            : undefined,
+          !assistant && content.length === 1 && isClaudeStreamJsonDialect(params)
+            ? params.parsed.tool_use_result
             : undefined,
         );
       }

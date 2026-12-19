@@ -258,6 +258,9 @@ export class ResearchJobs {
       version: 1,
       id,
       request,
+      ...(webEnabled && request.engine !== "google" && admission?.nativeWebSearch
+        ? { nativeWebSearch: true as const }
+        : {}),
       sessionKey: context.sessionKey,
       sessionId: context.sessionId,
       agentId: context.agentId,
@@ -607,6 +610,7 @@ export class ResearchJobs {
         },
         memo,
         new Date(job.createdAt).toISOString(),
+        job.nativeWebSearch,
       );
       assertCurrent();
       job.cancelRequested =

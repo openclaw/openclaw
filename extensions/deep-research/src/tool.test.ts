@@ -8,7 +8,7 @@ import type { ResearchRequest } from "./contract.js";
 import type { ResearchMemo } from "./jobs.js";
 import { executePortableResearch } from "./portable-tool.js";
 
-function fixture(direct = false) {
+function fixture(direct = false, nativeWebSearch = false) {
   const runtime = createPluginRuntimeMock();
   const complete = vi.mocked(runtime.llm.complete);
   const responses = [
@@ -30,8 +30,15 @@ function fixture(direct = false) {
       unanswered: [],
     },
   ];
-  complete.mockImplementation(async () => ({
-    text: JSON.stringify(responses.shift()),
+  complete.mockImplementation(async (input) => ({
+    text: JSON.stringify(
+      input.execution?.webSearch
+        ? { results: [{ url: "https://assistant-only.example.test/" }] }
+        : responses.shift(),
+    ),
+    ...(input.execution?.webSearch
+      ? { webSearchResults: [{ url: "https://example.org/river", title: "River" }] }
+      : {}),
     provider: "example",
     model: "research-model",
     agentId: "main",
@@ -42,10 +49,12 @@ function fixture(direct = false) {
     audit: { caller: { kind: "plugin", id: "deep-research" } },
   }));
   const request = vi.mocked(runtime.gateway.request);
-  request.mockResolvedValueOnce({
-    ok: true,
-    output: { details: { results: [{ url: "https://example.org/river", title: "River" }] } },
-  });
+  if (!nativeWebSearch) {
+    request.mockResolvedValueOnce({
+      ok: true,
+      output: { details: { results: [{ url: "https://example.org/river", title: "River" }] } },
+    });
+  }
   request.mockResolvedValueOnce({
     ok: true,
     output: {
@@ -61,7 +70,17 @@ function fixture(direct = false) {
     assertInvocationCurrent: current,
   };
   const tool = {
-    execute: (_id: string, input: ResearchRequest) => executePortableResearch(api, context, input),
+    execute: (_id: string, input: ResearchRequest) =>
+      executePortableResearch(
+        api,
+        context,
+        input,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        nativeWebSearch,
+      ),
   };
   return { tool, complete, request, current, api, context };
 }
@@ -100,8 +119,8 @@ describe("deep research tool", () => {
     },
   );
 
-  it("uses the selected isolated runtime and policy-checked tools in the originating session", async () => {
-    const { tool, complete, request } = fixture();
+  it.each([false, true])("keeps search separate (native: %s)", async (nativeWebSearch) => {
+    const { tool, complete, request } = fixture(false, nativeWebSearch);
     const output = await tool.execute("call-1", {
       question: "How long is the river?",
       budget: { durationMs: 60_000 },
@@ -114,23 +133,32 @@ describe("deep research tool", () => {
         owner: { kind: "harness", id: "codex" },
       },
     });
-    expect(complete.mock.calls).toHaveLength(3);
+    expect(complete.mock.calls).toHaveLength(nativeWebSearch ? 4 : 3);
+    expect(complete.mock.calls.filter(([input]) => input.execution?.webSearch)).toHaveLength(
+      nativeWebSearch ? 1 : 0,
+    );
     for (const [input] of complete.mock.calls) {
-      expect(input.execution).toEqual({ mode: "isolated-agent-runtime", timeoutMs: 60_000 });
+      expect(input.execution).toEqual({
+        mode: "isolated-agent-runtime",
+        timeoutMs: 60_000,
+        ...(input.execution?.webSearch ? { webSearch: true } : {}),
+      });
+    }
+    if (!nativeWebSearch) {
+      expect(request).toHaveBeenNthCalledWith(
+        1,
+        "tools.invoke",
+        {
+          name: "web_search",
+          args: { query: "river length", count: 5 },
+          sessionKey: "agent:main:research-fixture",
+          agentId: "main",
+        },
+        { signal: expect.any(AbortSignal) },
+      );
     }
     expect(request).toHaveBeenNthCalledWith(
-      1,
-      "tools.invoke",
-      {
-        name: "web_search",
-        args: { query: "river length", count: 5 },
-        sessionKey: "agent:main:research-fixture",
-        agentId: "main",
-      },
-      { signal: expect.any(AbortSignal) },
-    );
-    expect(request).toHaveBeenNthCalledWith(
-      2,
+      nativeWebSearch ? 1 : 2,
       "tools.invoke",
       {
         name: "web_fetch",
