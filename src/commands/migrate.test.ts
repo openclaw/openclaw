@@ -104,7 +104,7 @@ function migrated(planned: MigrationPlan): MigrationApplyResult {
   };
 }
 
-function mockMigration(planned: MigrationPlan = plan()) {
+function mockMigration(planned: MigrationPlan) {
   mocks.provider.plan.mockResolvedValue(planned);
   mocks.provider.apply.mockResolvedValue(migrated(planned));
   return planned;
@@ -130,7 +130,7 @@ function setInteractive() {
   Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
 }
 
-function authPlan(status: MigrationPlan["items"][number]["status"] = "skipped"): MigrationPlan {
+function authPlan(status: MigrationPlan["items"][number]["status"]): MigrationPlan {
   return plan({
     items: [
       {

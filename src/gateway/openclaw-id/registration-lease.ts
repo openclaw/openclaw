@@ -3,7 +3,7 @@ import type { RecoveryAuthority } from "./client-recovery.js";
 import type { ExclusiveRegistration } from "./exclusive-registration.js";
 
 type Binding = RecoveryAuthority["binding"];
-export type LeasePin = { clawId: string; bindingDigest: string };
+type LeasePin = { clawId: string; bindingDigest: string };
 export type LeaseSigner = {
   /** The pinned binding this run may lease, or null until setup has settled. */
   pin(): LeasePin | null;
@@ -12,11 +12,11 @@ export type LeaseSigner = {
   /** True only when Discovery's current published checkpoints are this run's accepted state. */
   matches(current: unknown): boolean;
 };
-export type LeaseAnswer =
+type LeaseAnswer =
   | { status: "granted"; holder: string; validForMs: number; current?: unknown }
   | { status: "refused" }
   | { status: "released" };
-export type LeaseTransport = {
+type LeaseTransport = {
   challenge(clawId: string, signal: AbortSignal): Promise<string>;
   lease(clawId: string, statement: string, signal: AbortSignal): Promise<LeaseAnswer>;
 };
