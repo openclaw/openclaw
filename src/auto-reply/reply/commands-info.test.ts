@@ -657,7 +657,18 @@ describe("handleToolsCommand", () => {
     expect(toolsTestState.releaseRuntimeModel).toHaveBeenCalledOnce();
   });
 
-  it("returns usage when arguments are provided", async () => {
+  it("renders the same list for /tools compact as for /tools", async () => {
+    const run = (body: string) =>
+      handleToolsCommandImpl(buildCommandTestParamsImpl(body, buildConfig()), true);
+    expect(await run("/tools compact")).toEqual(await run("/tools"));
+  });
+
+  it("does not match /toolsfoo", async () => {
+    const params = buildCommandTestParamsImpl("/toolsfoo", buildConfig());
+    expect(await handleToolsCommandImpl(params, true)).toBeNull();
+  });
+
+  it("returns usage for an authorized sender with unknown arguments", async () => {
     const result = await handleToolsCommandImpl(
       buildCommandTestParamsImpl("/tools extra", buildConfig(), undefined, {
         workspaceDir: "/tmp",
@@ -754,19 +765,40 @@ describe("handleToolsCommand", () => {
     expect(toolsTestState.releaseRuntimeModel).toHaveBeenCalledOnce();
   });
 
-  it("ignores unauthorized senders", async () => {
-    const params = buildCommandTestParamsImpl("/tools", buildConfig(), undefined, {
-      workspaceDir: "/tmp",
+  describe.each(["/tools", "/tools extra"])("denied %s", (body) => {
+    it.each<{ name: string; ctx: Partial<MsgContext>; reply?: { text: string } }>([
+      { name: "stays silent for a channel text sender", ctx: {} },
+      {
+        name: "explains the allowlist policy to a WebChat caller",
+        ctx: {
+          Provider: "webchat",
+          Surface: "webchat",
+          GatewayClientScopes: ["operator.write"],
+          TurnGrant: decideTurnGrant(["operator.write"]),
+        },
+        reply: {
+          text: expect.stringContaining(
+            "`commands.allowFrom` does not include this Gateway client",
+          ),
+        },
+      },
+      {
+        name: "refuses a native command",
+        ctx: { CommandSource: "native" },
+        reply: { text: "You are not authorized to use this command." },
+      },
+    ])("$name", async ({ ctx, reply }) => {
+      const params = buildCommandTestParamsImpl(
+        body,
+        { ...buildConfig(), commands: { text: true, allowFrom: { "*": ["someone-else"] } } },
+        ctx,
+      );
+
+      const result = await handleToolsCommandImpl(params, true);
+
+      expect(result).toStrictEqual({ shouldContinue: false, ...(reply ? { reply } : {}) });
+      expect(toolsTestState.resolveToolsMock).not.toHaveBeenCalled();
     });
-    params.command = {
-      ...params.command,
-      isAuthorizedSender: false,
-      senderId: "unauthorized",
-    };
-
-    const result = await handleToolsCommandImpl(params, true);
-
-    expect(result).toEqual({ shouldContinue: false });
   });
 
   it("uses the configured default account when /tools omits AccountId", async () => {
