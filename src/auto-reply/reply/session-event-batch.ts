@@ -321,15 +321,24 @@ function startSharedTurn(
   text: string,
 ) {
   const first = group[0]!;
+  let combined: HeldOccurrence["occurrence"] | undefined;
+  for (const member of group) {
+    if (first.batch) {
+      combined ??= member.ownership.rekeyForBatch(text);
+    }
+    member.ownership.release();
+  }
   if (group.every((member) => member.retired)) {
     startGroup(key, held);
     return;
   }
-  for (const member of group) {
-    member.ownership.release();
-  }
   if (first.batch) {
     first.batch.folded = { head: first, settled: createDeferredCore() };
+    if (combined) {
+      // A stale removal for one command must not abort the combined turn.
+      consumeSelectedSystemEventEntries(first.queueKey, occurrences);
+      occurrences = [combined];
+    }
   }
   let receipt: SessionEventReceipt;
   try {

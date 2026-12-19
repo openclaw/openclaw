@@ -2,6 +2,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { wakeOwedExec } from "../../agents/bash-tools.exec-notify.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
+  claimSystemEventTurn,
   consumeSelectedSystemEventEntries,
   enqueueRequiredSystemEventEntry,
   peekSystemEventEntries,
@@ -354,6 +355,65 @@ test.each([
       expect(completed).toHaveBeenCalledWith(item.id);
       expect(completed).toHaveBeenCalledWith(second.id);
     }
+  },
+);
+
+test.each([false, true])(
+  "protects a shared turn with no retries left, removeBeforeHandoff=%s",
+  async (removeBeforeHandoff) => {
+    prepareBatch();
+    const stored = createDeferredCore();
+    using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
+    using read = vi.spyOn(owedStore, "readPendingOwed").mockResolvedValue(undefined);
+    const second = { ...item, id: "exec:second", text: "second result" };
+    const aborted = vi.fn();
+    const completed = vi.fn();
+    let pollFirst: (() => boolean) | undefined;
+    const wakes = [item, second].map((entry) =>
+      wakeOwedExec(
+        entry,
+        { expectedTarget: target },
+        (cancel) => {
+          if (entry === item) {
+            pollFirst = cancel;
+          }
+        },
+        0,
+        completed,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fold).toHaveBeenCalledTimes(1);
+    const first = peekSystemEventEntries(sessionKey).slice(0, 1);
+    if (removeBeforeHandoff) {
+      expect(consumeSelectedSystemEventEntries(sessionKey, first)).toHaveLength(1);
+    } else {
+      expect(pollFirst?.()).toBe(false);
+    }
+    mocks.enqueue.mockImplementationOnce((_text: string, options: SessionEventOptions) => {
+      const owner = claimSystemEventTurn(sessionKey, options.occurrences ?? [], aborted, "main");
+      if (!owner) {
+        throw new Error("missing shared occurrence");
+      }
+      consumeSelectedSystemEventEntries(sessionKey, first);
+      owner.start();
+      return {
+        id: "turn",
+        cancel: owner.cancel,
+        accepted: Promise.resolve({ ok: true }),
+        settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
+      };
+    });
+    stored.resolve(undefined);
+    await Promise.all(wakes);
+    expect(aborted).not.toHaveBeenCalled();
+    expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith(
+      `${item.text}\n${second.text}`,
+      expect.anything(),
+    );
+    expect(completed).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(peekSystemEvents(sessionKey)).toHaveLength(0);
   },
 );
 
