@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { createComponent, createSignal } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { contextBudgetStatusFixture } from "../../../../src/config/sessions/context-budget.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow, ModelAuthStatusProvider } from "../../api/types.ts";
@@ -96,6 +96,10 @@ const assistant = (overrides: Record<string, unknown>) => ({
 
 const weekly = (provider: string, displayName: string, usedPercent: number) =>
   planProvider(provider, displayName, [["Week", usedPercent]]);
+
+beforeAll(async () => {
+  await import("./components/chat-composer-quota-metrics.tsx");
+});
 
 afterEach(async () => {
   await resetComposerFixture();
