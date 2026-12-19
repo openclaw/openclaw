@@ -19,6 +19,7 @@ import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-co
 import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
+  fallbackModelAttemptOptions,
   runFallbackModelAttempt,
   runInitialModelFallbackAttempt,
   type TestModelFallbackRunnerParams,
@@ -228,12 +229,10 @@ function makeCompletedFallbackRunner(
   ];
   return async <T>(params: Parameters<typeof modelFallbackModule.runWithModelFallback<T>>[0]) => ({
     outcome: "completed" as const,
-    result: await runFallbackModelAttempt(
-      params,
-      provider,
-      model,
-      attempts.at(-1)?.reason ?? "unknown",
-    ),
+    result: await params.run(provider, model, {
+      ...fallbackModelAttemptOptions(params, attempts.at(-1)?.reason ?? "unknown"),
+      previousAttempts: attempts,
+    }),
     provider,
     model,
     attempts,
@@ -3339,18 +3338,34 @@ describe("runReplyAgent typing", () => {
     },
   );
 
-  it("keeps fallback transition notices when block streaming has no final text", async () => {
+  it("sends one fallback notice per backup without blocking the next attempt", async () => {
     const sessionEntry = makeSessionEntry();
     const sessionStore = { main: sessionEntry };
     const onBlockReply = vi.fn();
 
-    state.runEmbeddedAgentMock.mockImplementationOnce(async (params: AgentRunParams) => {
-      await params.onBlockReply?.({ text: "streamed answer" });
-      return { payloads: [], meta: {} };
-    });
+    const error = new FailoverError("quota", { reason: "rate_limit" });
+    state.runEmbeddedAgentMock
+      .mockRejectedValueOnce(error)
+      .mockImplementationOnce(async (params: AgentRunParams) => {
+        await params.onBlockReply?.({ text: "streamed answer" });
+        return { payloads: [], meta: {} };
+      });
     const fallbackSpy = vi
       .spyOn(modelFallbackModule, "runWithModelFallback")
-      .mockImplementationOnce(makeCompletedFallbackRunner(fireworksCooldownFallback()));
+      .mockImplementationOnce(async (params) => {
+        const fallback = fireworksCooldownFallback();
+        const backup = { provider: "google", model: "gemini-2.5-flash" };
+        await expect(makeCompletedFallbackRunner({ ...fallback, ...backup })(params)).rejects.toBe(
+          error,
+        );
+        expect(
+          await params.canFallbackAfterError?.({ ...backup, error, attempt: 2, total: 3 }),
+        ).toBe(true);
+        return makeCompletedFallbackRunner({
+          ...fallback,
+          attempts: [...fallback.attempts, { ...backup, reason: "rate_limit", error: "quota" }],
+        })(params);
+      });
     try {
       const { run } = createMinimalRun({
         blockStreamingEnabled: true,
@@ -3362,10 +3377,19 @@ describe("runReplyAgent typing", () => {
       const res = await run();
       const payloads = Array.isArray(res) ? res : res ? [res] : [];
 
-      expect(onBlockReply).toHaveBeenCalled();
-      expect(payloads).toHaveLength(1);
-      expect(payloads[0]?.text).toContain("Model Fallback:");
-      expect(payloads[0]?.text).not.toContain("streamed answer");
+      expect(onBlockReply).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({
+          isFallbackNotice: true,
+          text: expect.stringContaining("Model Fallback:"),
+        }),
+      );
+      expect(onBlockReply.mock.calls[1]?.[0]).toMatchObject({
+        isFallbackNotice: true,
+        text: expect.stringContaining("deepinfra/"),
+      });
+      expect(onBlockReply.mock.calls[2]?.[0]).toMatchObject({ text: "streamed answer" });
+      expect(payloads).toHaveLength(0);
     } finally {
       fallbackSpy.mockRestore();
     }
