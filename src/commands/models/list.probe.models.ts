@@ -306,13 +306,15 @@ export async function loadProbeModelCatalog(
         onProviderCatalogOutcome: (outcome) => outcomes.push(outcome),
       },
     );
-    const accountOutcomes = outcomes.filter(
+    const providerOutcomes = outcomes.filter(
+      (outcome) => normalizeProviderId(outcome.provider) === provider,
+    );
+    const accountOutcomes = providerOutcomes.filter(
       (outcome) =>
-        normalizeProviderId(outcome.provider) === provider &&
         outcome.status === "ready" &&
         (!outcome.profileId || !excludedProfiles.get(provider)?.has(outcome.profileId)),
     );
-    if (!accountOutcomes.length) {
+    if (providerOutcomes.length && !accountOutcomes.length) {
       continue;
     }
     const authStorage = AuthStorage.inMemory();
@@ -336,15 +338,16 @@ export async function loadProbeModelCatalog(
           (row) =>
             normalizeProviderId(row.provider) === provider &&
             row.inference?.chat !== false &&
-            accountOutcomes.some(
-              (outcome) =>
-                (!outcome.listedModelIds && !outcome.modelIdCatalog) ||
-                isModelInCredentialListing([outcome], {
-                  provider,
-                  profileId: outcome.profileId,
-                  modelId: row.id,
-                }),
-            ),
+            (!providerOutcomes.length ||
+              accountOutcomes.some(
+                (outcome) =>
+                  (!outcome.listedModelIds && !outcome.modelIdCatalog) ||
+                  isModelInCredentialListing([outcome], {
+                    provider,
+                    profileId: outcome.profileId,
+                    modelId: row.id,
+                  }),
+              )),
         ),
     );
   }

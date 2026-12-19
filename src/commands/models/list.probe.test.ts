@@ -674,7 +674,13 @@ it("does not use a private fallback pin for a public primary", async () => {
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it("does not substitute a model when the remaining account's listing fails", async () => {
+it.each([
+  { name: "does not substitute a model when the remaining account's listing fails", relay: false },
+  { name: "checks a custom relay without requiring a live listing", relay: true },
+])("$name", async ({ relay }) => {
+  if (relay) {
+    vi.stubEnv("OPENAI_BASE_URL", "https://chat-relay.example.test/v1");
+  }
   await state.writeAuthProfiles({
     version: 1,
     profiles: {
@@ -690,10 +696,19 @@ it("does not substitute a model when the remaining account's listing fails", asy
   });
   const input = probeInput(privateAudioConfig(), { profileIds: ["openai:profile"] });
   input.modelCandidates = [];
-  expect((await probe.runAuthProbes(input)).results).toMatchObject([{ status: "no_model" }]);
-  expect(headers).toContain("Bearer test-failed-listing-key");
+  expect((await probe.runAuthProbes(input)).results).toMatchObject([
+    { status: relay ? "ok" : "no_model" },
+  ]);
   expect(headers).not.toContain("Bearer test-audio-only-key");
-  expect(mocks.runner).not.toHaveBeenCalled();
+  if (relay) {
+    expect(headers).toEqual([]);
+    expect(mocks.runner).toHaveBeenCalledWith(
+      expect.objectContaining({ authProfileId: "openai:profile" }),
+    );
+  } else {
+    expect(headers).toContain("Bearer test-failed-listing-key");
+    expect(mocks.runner).not.toHaveBeenCalled();
+  }
 });
 
 it("lists a config-bound profile even when stored order excludes it", async () => {
