@@ -882,7 +882,7 @@ async function resumeRestartStore(
                   )
                 : undefined;
               assertRecoveryCurrent();
-              authority?.assertCurrent();
+              authority?.assertCurrent?.();
               captured.assertCurrent?.();
               originalInput = savedInput?.message;
               const originalSelection = readRecordedMemoryScribeSelection(
