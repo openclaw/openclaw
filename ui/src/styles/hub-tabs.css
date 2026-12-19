@@ -65,15 +65,8 @@
 }
 
 .hub-tab:focus-visible {
-  outline: none;
+  outline-offset: -2px;
   border-radius: var(--radius-sm);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
-}
-
-.hub-tab[active]:focus-visible {
-  box-shadow:
-    0 2px 0 var(--indicator-color),
-    0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 
 @media (forced-colors: active) {
@@ -274,29 +267,28 @@
 }
 
 .content-header.hub-page-header--stacked.sessions-hub-header .hub-page-header__tabs > .hub-tabs {
-  gap: 24px;
-  margin-inline-start: 0;
+  gap: 16px;
+  margin-inline-start: -4px;
   padding-block-end: 0;
   box-shadow: none;
 }
 
 .sessions-hub-header .hub-tab {
   position: relative;
-  padding: 10px 0 11px;
+  padding: 10px 4px 11px;
   font-size: 14px;
   font-weight: 500;
   line-height: 20px;
 }
 
-.sessions-hub-header .hub-tab[active],
-.sessions-hub-header .hub-tab[active]:focus-visible {
+.sessions-hub-header .hub-tab[active] {
   box-shadow: none;
 }
 
 .sessions-hub-header .hub-tab[active]::after {
   content: "";
   position: absolute;
-  inset-inline: 0;
+  inset-inline: 4px;
   inset-block-end: 0;
   height: 2px;
   border-radius: 2px;

@@ -397,6 +397,10 @@
   inset: -4px;
 }
 
+.sidebar-rail__pin:focus-visible {
+  outline-offset: -2px;
+}
+
 .sidebar-rail__pin {
   display: flex;
   position: relative;

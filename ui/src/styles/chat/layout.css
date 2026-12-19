@@ -245,6 +245,11 @@ openclaw-pending-session-create {
   pointer-events: none;
 }
 
+.chat-pane__responsive-header:focus-visible,
+.agent-chat__composer-width-edge:focus-visible {
+  outline-offset: -2px;
+}
+
 .agent-chat__search-bar {
   display: flex;
   align-items: center;
@@ -260,7 +265,7 @@ openclaw-pending-session-create {
 
   &:has(input:focus-visible) {
     outline: 2px solid var(--accent);
-    outline-offset: -1px;
+    outline-offset: -2px;
   }
 
   & svg {
