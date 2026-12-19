@@ -197,7 +197,7 @@ async function maintainWorktreePacks(
   onlyIfBacklogged: boolean,
   schedule: PackSchedule,
   startRun: GitOperationStarter,
-): Promise<boolean> {
+): Promise<{ packDirectory: string; retirementPending: boolean }> {
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
     params.commitGuard?.();
@@ -228,10 +228,10 @@ async function maintainWorktreePacks(
     assertCurrent();
     schedule.retry = undefined;
     await report(0, 0);
-    return false;
+    return { packDirectory, retirementPending: false };
   }
   const commonDir = await git.requireGitPath(repoRoot, ["rev-parse", "--git-common-dir"], options);
-  return await withContentGitSlot(async () => {
+  const retirementPending = await withContentGitSlot(async () => {
     const packs = await readPacks();
     assertCurrent();
     const before = packs.filter((name) => name.endsWith(".pack")).length;
@@ -258,6 +258,7 @@ async function maintainWorktreePacks(
     }
     return after?.retirementPending ?? false;
   }, params.signal);
+  return { packDirectory, retirementPending };
 }
 
 async function consolidatePacks(
@@ -544,6 +545,27 @@ async function consolidatePacks(
   };
 }
 
+function isCommitGraphLockContention(result: git.GitResult, lockPath: string): boolean {
+  if (result.termination !== "exit" || result.code !== 1) {
+    return false;
+  }
+  const file = lockPath.replaceAll(path.sep, "/");
+  const stderr = `\n${result.stderr}`;
+  const refusal = `\nfatal: Unable to create '${file}': File exists.`;
+  if (!stderr.includes(refusal)) {
+    return false;
+  }
+  const errors = stderr
+    .replace(refusal, "")
+    .split(/\r?\n/u)
+    .filter((line) => /^(fatal|error):/u.test(line));
+  return (
+    errors.length === 2 &&
+    errors[0] === "error: failed to write commit-graph" &&
+    errors[1] === "error: task 'commit-graph' failed"
+  );
+}
+
 const GIT_MAINTENANCE_DEFERRAL = {
   writable:
     "Git maintenance deferred because a sandbox can write this repository or its Git metadata",
@@ -687,7 +709,7 @@ export function createWorktreeGitMaintenance(
             }
             schedules.set(repoRoot, scheduled);
             await report(state.stage);
-            scheduled.retirementPending = await maintainWorktreePacks(
+            const packs = await maintainWorktreePacks(
               repoRoot,
               env ?? process.env,
               context,
@@ -703,6 +725,7 @@ export function createWorktreeGitMaintenance(
               scheduled,
               startRun,
             );
+            scheduled.retirementPending = packs.retirementPending;
             if (onlyIfBacklogged) {
               await report("completed");
               return;
@@ -751,15 +774,45 @@ export function createWorktreeGitMaintenance(
               return;
             }
             await report(state.stage);
-            await withContentGitSlot(
-              () =>
-                git.requireGit(
-                  repoRoot,
-                  ["maintenance", "run", "--auto", "--task=commit-graph", "--task=loose-objects"],
-                  options,
-                ),
-              params.signal,
-            );
+            const graphRefused = await withContentGitSlot(async () => {
+              // Git reads reachable commits before it tries to lock the graph.
+              const lockPath = path.join(
+                packs.packDirectory,
+                "../info/commit-graphs/commit-graph-chain.lock",
+              );
+              const lock = await lstatIfExists(lockPath).catch(() => undefined);
+              const args = ["maintenance", "run", "--auto"];
+              if (!lock?.isFile()) {
+                args.push("--task=commit-graph");
+              }
+              args.push("--task=loose-objects");
+              const result = await git.runGit(repoRoot, args, {
+                ...options,
+                env: { ...options.env, LC_ALL: "C" },
+              });
+              if (
+                !lock &&
+                isCommitGraphLockContention(result, lockPath) &&
+                (await lstatIfExists(lockPath))?.isFile() !== false
+              ) {
+                return true;
+              }
+              requireGitCommandOutput(`git ${args.join(" ")}`, result);
+              if (lock?.isFile()) {
+                log.info(`Skipped the commit-graph check for ${repoRoot} because the lock exists.`);
+              }
+              return false;
+            }, params.signal);
+            if (graphRefused) {
+              progress.record(
+                "git-maintenance",
+                "deferred",
+                "Git commit-graph is locked. Check for an interrupted writer if this persists.",
+                repoRoot,
+              );
+              await report("throttled");
+              return;
+            }
             await report("completed");
           },
         );
