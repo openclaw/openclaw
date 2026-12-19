@@ -1,6 +1,7 @@
 import type { ConversationListItem } from "@openclaw/gateway-protocol";
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createRequireRecord } from "../../../../test/helpers/record.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
@@ -136,6 +137,79 @@ it("keeps account and topic routing operator-authored without rediscovering cach
   page.patchForm({ deliveryTo: "-100new" });
   expect(page.cron.cronForm).toMatchObject(workRoute);
 });
+
+it.each([
+  [undefined, undefined],
+  ["tg-reports", "tg-alerts"],
+  ["reports", undefined],
+  [undefined, "reports"],
+  ["", ""],
+] as const)(
+  "saves explicit accounts after a channel change (report: %s, alert: %s)",
+  async (report, alert) => {
+    const job = digestJob("account-intent", {
+      delivery: {
+        mode: "announce",
+        channel: "slack",
+        to: "C123",
+        accountId: "reports",
+        failureDestination: { accountId: "slack-backup" },
+      },
+      failureAlert: { after: 1, cooldownMs: 0, accountId: "reports" },
+    });
+    const request = cronRpc({
+      "cron.list": () => cronListResponse([job]),
+      "cron.update": () => job,
+      "conversations.list": () => directoryResult(),
+    });
+    const { page } = await mountPage(request);
+    page.selectJob(job);
+    page.patchForm({ deliveryChannel: "telegram", deliveryTo: "42" });
+    if (report !== undefined) {
+      page.patchForm({ deliveryAccountId: report });
+    }
+    if (alert !== undefined) {
+      page.patchForm({ failureAlertAccountId: alert });
+    }
+    page.submitForm();
+    await waitForCronPage(() =>
+      expect(request).toHaveBeenCalledWith("cron.update", expect.anything()),
+    );
+    const requireRecord = createRequireRecord("record", "expected-label-record");
+    const savedPatch = () => {
+      const params = request.mock.calls.findLast(([method]) => method === "cron.update")?.[1];
+      // oxlint-disable-next-line unicorn/prefer-structured-clone -- verify omitted fields on the wire
+      const wire = requireRecord(JSON.parse(JSON.stringify(params)), "cron.update request");
+      return requireRecord(wire.patch, "cron.update patch");
+    };
+    const patch = savedPatch();
+    expect(patch.delivery).toMatchObject({
+      mode: "announce",
+      channel: "telegram",
+      to: "42",
+      ...(report !== undefined ? { accountId: report || null } : {}),
+    });
+    if (report === undefined) {
+      expect(patch.delivery).not.toHaveProperty("accountId");
+    }
+    expect(patch.delivery).not.toHaveProperty("failureDestination");
+    expect(patch.failureAlert).toEqual({
+      after: 1,
+      cooldownMs: 0,
+      ...(alert !== undefined ? { accountId: alert || null } : {}),
+    });
+    await waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
+    if (report === "reports") {
+      page.patchForm({ description: "Next edit" });
+      page.submitForm();
+      await waitForCronPage(() => expectCalls(request, ["cron.update"], 2));
+      expect(savedPatch().delivery).not.toHaveProperty("accountId");
+      expect(savedPatch().failureAlert).not.toHaveProperty("accountId");
+      await waitForCronPage(() => expect(page.cron.cronMutations.size).toBe(0));
+    }
+    page.remove();
+  },
+);
 
 it("restores saved recipient suggestions when canceling an edit with a directory read pending", async () => {
   const pending = pendingDirectory();

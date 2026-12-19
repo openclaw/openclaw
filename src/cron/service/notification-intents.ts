@@ -6,6 +6,12 @@ import type { CronDelivery, CronJob, CronMessageChannel, CronStoredJob } from ".
 
 export type CronNotificationRouting = { defaultAgentId?: string };
 
+export function hasCronDirectFailureAlert(
+  scope: CronStoredJob["directFailureAlert"],
+): scope is NonNullable<CronStoredJob["directFailureAlert"]> {
+  return scope === "failureAlert" || scope === "failureDestination" || scope === "both";
+}
+
 export function captureCronNotificationRouting(
   rawDefaultAgentId: string | undefined,
   configuredDefaultAgentId: string | undefined,
@@ -24,6 +30,7 @@ export type CronNotificationJob = Pick<
   | "sessionTarget"
   | "sessionKey"
   | "sourceConversation"
+  | "directFailureAlert"
   | "wakeMode"
   | "owner"
 > & {
@@ -42,6 +49,9 @@ export function cronNotificationJob(job: CronStoredJob): CronNotificationJob {
     sessionTarget: job.sessionTarget,
     sessionKey: job.sessionKey,
     ...(job.sourceConversation && { sourceConversation: { ...job.sourceConversation } }),
+    ...(hasCronDirectFailureAlert(job.directFailureAlert) && {
+      directFailureAlert: job.directFailureAlert,
+    }),
     owner: job.owner ? { ...job.owner } : undefined,
     wakeMode: job.wakeMode,
     payloadKind: job.payload.kind,
@@ -97,7 +107,11 @@ export function resolveCronFailureAlertSessionRoute(
     sessionTarget: job.sessionTarget,
     sessionKey: job.sessionKey,
   });
-  if (route.mode === "webhook" || hasExplicitCronDeliveryTarget(route)) {
+  if (
+    route.mode === "webhook" ||
+    hasExplicitCronDeliveryTarget(route) ||
+    hasCronDirectFailureAlert(job.directFailureAlert)
+  ) {
     return { sessionKey };
   }
   const source = job.sourceConversation;

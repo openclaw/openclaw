@@ -13,7 +13,6 @@ import {
   type CronDeliveryDefaultsScope,
 } from "./delivery-defaults.js";
 import { hasExplicitCronDeliveryTarget } from "./delivery-target-validation.js";
-import { hasCanonicalCronDeliveryMode } from "./store/delivery-codec.js";
 import type { CronDelivery, CronJob, CronMessageChannel } from "./types.js";
 
 export type CronDeliveryPlan = Pick<
@@ -89,14 +88,6 @@ export function resolveCronDeliveryPlan(
     source: "delivery",
     requested: resolvedMode === "announce",
   };
-}
-
-export function resolveCronDeliveryAccountRoute(job: Pick<CronJob, "delivery">) {
-  if (!hasCanonicalCronDeliveryMode(job.delivery)) {
-    return null;
-  }
-  const plan = resolveCronDeliveryPlan(job);
-  return { channel: plan.mode === "none" ? resolveAnnounceChannel(plan) : plan.channel };
 }
 
 type CronFailureDeliveryPlan = CronFailureDestinationInput & {

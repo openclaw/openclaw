@@ -110,6 +110,11 @@ export type DeferredNoticePickup =
       hookTo: number | undefined;
     };
 
+type CronDeliveryContextResolver<T = DeliveryContext> = (params: {
+  sessionKey?: string;
+  agentId?: string;
+}) => T | undefined | Promise<T | undefined>;
+
 export type CronServiceDeps = {
   env?: NodeJS.ProcessEnv;
   nowMs?: () => number;
@@ -156,10 +161,10 @@ export type CronServiceDeps = {
       deliveryContext?: DeliveryContext;
     },
   ) => CronSystemEventEnqueueResult;
-  resolveOriginDeliveryContext?: (params: {
-    sessionKey?: string;
-    agentId?: string;
-  }) => DeliveryContext | undefined | Promise<DeliveryContext | undefined>;
+  resolveOriginDeliveryContext?: CronDeliveryContextResolver;
+  resolveStoredDeliveryContext?: CronDeliveryContextResolver<
+    DeliveryContext & { usedSharedMainFallback?: boolean }
+  >;
   resumeOpenClawIdSuspension?: () => Promise<void>;
   retiringOpenClawIdLineage?: () =>
     | import("./openclaw-id-impact.js").OpenClawIdScheduleLineage

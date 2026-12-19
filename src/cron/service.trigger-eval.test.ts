@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { assertValidCronUpdatePatch } from "../gateway/server-methods/cron-input-validation.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -627,26 +628,64 @@ describe("cron trigger evaluation", () => {
         },
       },
     ],
+    ["alert selector clear", { failureAlert: { channel: null, to: null } }],
     ["new prompt", { payload: { kind: "agentTurn", message: "different task" } }, true],
     ["new command", { payload: { kind: "command", argv: ["other"] } }, true],
     ["tool policy", { payload: { kind: "agentTurn", toolsAllow: ["read"] } }, true],
   ])(
     "preserves once completion ownership after a %s edit",
     async (_label, patch, replacement = false) => {
-      const pending = await pendingWatcher({
-        schedule: { kind: "every", everyMs: 60_000 },
-        payload:
-          patch.payload?.kind === "command"
-            ? { kind: "command", argv: ["check"], timeoutSeconds: 120 }
-            : { kind: "agentTurn", message: "base message", timeoutSeconds: 120 },
-      });
+      const alertClear = patch.failureAlert !== undefined;
+      const options = alertClear
+        ? { operatorSource: writeSource, directGatewayCapture: true }
+        : undefined;
+      const pending = await pendingWatcher(
+        {
+          schedule: { kind: "every", everyMs: 60_000 },
+          payload:
+            patch.payload?.kind === "command"
+              ? { kind: "command", argv: ["check"], timeoutSeconds: 120 }
+              : { kind: "agentTurn", message: "base message", timeoutSeconds: 120 },
+          ...(alertClear
+            ? {
+                agentId: "main",
+                delivery: {
+                  mode: "announce" as const,
+                  channel: "telegram",
+                  to: "42",
+                  accountId: "tg-reports",
+                },
+                failureAlert: { channel: "slack", to: "slack:C123", accountId: "slack-alerts" },
+              }
+            : {}),
+        },
+        options,
+      );
       const { h, jobId } = pending;
-      await h.cron.update(jobId, patch);
+      if (options) {
+        const running = h.cron.getJob(jobId)!;
+        const preview = await assertValidCronUpdatePatch({
+          cfg: {},
+          defaultAgentId: "main",
+          currentJob: running,
+          patch,
+        });
+        const edited = await h.cron.update(jobId, patch, {
+          ...options,
+          operatorSourceExecutionRevision: resolveCronOperatorExecutionRevision(preview),
+        });
+        expect(edited.delivery).toEqual(running.delivery);
+        expect(edited.operatorSource?.source).toEqual(running.operatorSource?.source);
+        expect(edited.failureAlert).toEqual({});
+      } else {
+        await h.cron.update(jobId, patch);
+      }
       await finishWatcherRun({ ...pending, recover: false });
 
       const saved = await readStoredJob(h.storePath, jobId);
       expect(saved).toMatchObject({
         ...patch,
+        ...(alertClear ? { failureAlert: {} } : {}),
         enabled: replacement,
         state: { lastRunStatus: "ok" },
       });
@@ -658,7 +697,14 @@ describe("cron trigger evaluation", () => {
       } else {
         expect(saved?.state.nextRunAtMs).toBeUndefined();
         vi.setSystemTime(Date.now() + 60_000);
-        expect(await h.cron.run(jobId, "due")).toMatchObject({ ran: false });
+        const nextRun = await h.cron.run(jobId, "due");
+        expect(nextRun).toMatchObject({ ran: false });
+        if (alertClear) {
+          expect(nextRun).toEqual({ ok: true, ran: false, reason: "not-due" });
+          expect(readHistory(h.storePath, jobId)).toEqual([
+            expect.objectContaining({ status: "ok", completionStatus: "succeeded" }),
+          ]);
+        }
       }
     },
   );

@@ -94,6 +94,62 @@ function applyOutcome(
 }
 
 describe("CronService failure repair", () => {
+  it("keeps moved alerts direct, honors pinned choices, and repairs only after both resets", () =>
+    withRepair(async (f) => {
+      const job = await f.addJob("moved monitor", {
+        ...owned,
+        schedule: { kind: "every", everyMs: 86_400_000 },
+        delivery: {
+          mode: "announce",
+          channel: "slack",
+          to: "channel:C123",
+          accountId: "slack-reports",
+          failureDestination: { accountId: "slack-alerts" },
+        },
+        failureAlert: { after: 1, cooldownMs: 0, accountId: "slack-alerts" },
+      });
+      const telegram = { channel: "telegram", to: "19098681", accountId: "tg-reports" };
+      await f.cron.update(job.id, { delivery: telegram });
+      const moved = await f.cron.readJob(job.id);
+      expect(moved?.failureAlert).toEqual({ after: 1, cooldownMs: 0 });
+      expect(moved?.delivery?.failureDestination).toEqual({});
+      await f.cron.update(job.id, { delivery: { failureDestination: null } });
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 0, 1);
+      expect(f.sendCronFailureAlert).toHaveBeenLastCalledWith(expect.objectContaining(telegram));
+
+      f.runIsolatedAgentJob.mockResolvedValueOnce({
+        status: "ok",
+        delivered: true,
+        checks: [{ id: "replies", requestRepair: "Reader stopped" }],
+      });
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 0, 1);
+      const pinned = { channel: "discord", to: "channel:alerts", accountId: "discord-alerts" };
+      const slack = { channel: "slack", to: "channel:C456", accountId: "slack-next" };
+      await f.cron.update(job.id, {
+        failureAlert: pinned,
+        delivery: { failureDestination: { accountId: "tg-alerts" } },
+      });
+      await f.cron.update(job.id, { delivery: slack });
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 0, 2);
+      expect(f.sendCronFailureAlert).toHaveBeenLastCalledWith(expect.objectContaining(pinned));
+
+      f.runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
+      await f.cron.run(job.id, "force");
+      await f.cron.update(job.id, { failureAlert: null });
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 0, 3);
+      expect(f.sendCronFailureAlert).toHaveBeenLastCalledWith(expect.objectContaining(slack));
+
+      f.runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
+      await f.cron.run(job.id, "force");
+      await f.cron.update(job.id, { delivery: { failureDestination: null } });
+      await f.cron.run(job.id, "force");
+      expectNotifications(f, 1, 3);
+    }));
+
   it(
     "preserves the preceding failure cause across an effectful cancellation",
     repairCase(async (f) => {

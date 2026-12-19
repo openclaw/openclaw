@@ -26,7 +26,12 @@ import type {
   CronToolsAllowExecTarget,
   CronToolsAllowProvenance,
 } from "../types.js";
-import { mergeCronDelivery, mergeCronFailureAlert } from "./delivery-merge.js";
+import {
+  hasCronFailureDestination,
+  mergeCronDelivery,
+  mergeCronFailureAlert,
+  setCronDirectFailureAlert,
+} from "./delivery-merge.js";
 import { resolveInitialCronDelivery } from "./initial-delivery.js";
 import { normalizeDeclarativeLabel } from "./jobs-declarative.js";
 import { cloneCronJobForMutation } from "./jobs-mutation.js";
@@ -50,6 +55,7 @@ import {
   assertTriggerSupport,
 } from "./jobs-validation.js";
 import { normalizeOptionalAgentId, normalizeRequiredName } from "./normalize.js";
+import { hasCronDirectFailureAlert } from "./notification-intents.js";
 import { mergeCronPayload } from "./payload-merge.js";
 import { describeCronHostExecutionRestriction } from "./state.js";
 
@@ -509,6 +515,21 @@ export function applyJobPatch(
   if ("sessionKey" in patch) {
     job.sessionKey = normalizeOptionalString(patch.sessionKey);
   }
+  if (hasCronDirectFailureAlert(job.directFailureAlert)) {
+    for (const [field, route] of [
+      ["failureAlert", patch.failureAlert],
+      ["failureDestination", patch.delivery?.failureDestination],
+    ] as const) {
+      if (
+        route === false ||
+        route === null ||
+        (route &&
+          ("channel" in route || "to" in route || "threadId" in route || "accountId" in route))
+      ) {
+        setCronDirectFailureAlert(job, field, false);
+      }
+    }
+  }
   if (previousScheduleKind === "stream" && job.schedule.kind !== "stream") {
     job.state.streamStatus = undefined;
     job.state.streamError = undefined;
@@ -644,6 +665,12 @@ export function applyDeclarativeJobSpec(
     job.delivery = structuredClone(delivery);
   } else {
     delete job.delivery;
+  }
+  if (
+    !job.delivery?.failureDestination ||
+    hasCronFailureDestination(job.delivery.failureDestination)
+  ) {
+    setCronDirectFailureAlert(job, "failureDestination", false);
   }
   if (opts.enabledExplicit) {
     if (

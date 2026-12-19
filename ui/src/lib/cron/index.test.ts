@@ -163,7 +163,8 @@ it("preserves an explicit zero timeout in the saved payload", async () => {
 });
 
 function patchOf(call: Record<string, unknown>) {
-  return requireRecord(call.patch, "cron.update patch");
+  // oxlint-disable-next-line unicorn/prefer-structured-clone -- verify omitted fields on the wire
+  return requireRecord(JSON.parse(JSON.stringify(call.patch)), "cron.update patch");
 }
 
 function sent(request: ReturnType<typeof createMethodRequest>, method = "cron.add") {
@@ -584,9 +585,19 @@ it("round-trips hidden delivery destinations through clone and edit", async () =
   state.cronForm.deliveryThreadId = "thread-42";
   const patch = patchOf(await submit());
   expect(patch).not.toHaveProperty("enabled");
-  expect(patch.delivery).toEqual({
+  expect(patch.delivery).not.toHaveProperty("failureDestination");
+  expect({ ...sourceJob.delivery, ...requireRecord(patch.delivery, "delivery patch") }).toEqual({
     ...sourceJob.delivery,
     threadId: "thread-42",
+  });
+
+  const replacement = editJob(sourceJob);
+  replacement.state.cronForm.deliveryFailureDestination = {
+    ...sourceJob.delivery?.failureDestination,
+    accountId: "ops-next",
+  };
+  expect(patchOf(await replacement.submit()).delivery).toHaveProperty("failureDestination", {
+    accountId: "ops-next",
   });
 });
 

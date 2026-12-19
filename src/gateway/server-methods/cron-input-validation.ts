@@ -19,11 +19,9 @@ import {
   assertValidCronAnnounceDelivery,
   assertValidCronFailureAlert,
 } from "../../cron/delivery-channel-validation.js";
+import { resolveCronStoredDeliveryContext } from "../../cron/delivery-context.js";
 import { resolveCronDeliveryDefaultsScope } from "../../cron/delivery-defaults.js";
-import {
-  resolveCronDeliveryAccountRoute,
-  resolveCronDeliveryPlan,
-} from "../../cron/delivery-plan.js";
+import { resolveCronDeliveryPlan } from "../../cron/delivery-plan.js";
 import { assertCronDeliveryInputNonBlankFields } from "../../cron/delivery-target-validation.js";
 import {
   requiresExternalCronDelivery,
@@ -39,8 +37,12 @@ import {
   assertCronScriptToolScopes,
   authorizeCronScriptTools,
 } from "../../cron/script-activation.js";
-import { clearRetargetedCronDeliveryAccount } from "../../cron/service/delivery-merge.js";
-import { resolveFailureAlert } from "../../cron/service/failure-alerts.js";
+import { cronFailureAlertRoutingPatched } from "../../cron/service/delivery-merge.js";
+import {
+  prepareCronAccountRetargeting,
+  resolveFailureAlert,
+} from "../../cron/service/failure-alerts.js";
+import { cronPatchTouchesDeliveryResolution } from "../../cron/service/jobs-validation.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import {
@@ -157,6 +159,7 @@ export async function assertValidCronUpdatePatch(params: {
   currentJob: CronStoredJob;
   patch: CronJobPatch;
   adoptPersonalOwner?: CronStoredJob["owner"];
+  sourceConversation?: CronStoredJob["sourceConversation"];
   toolOptions?: Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">;
 }) {
   const nextJob = structuredClone(params.currentJob);
@@ -168,29 +171,28 @@ export async function assertValidCronUpdatePatch(params: {
     defaultAgentId: params.defaultAgentId,
     cronConfig: params.cfg.cron,
   });
+  if (params.sourceConversation) {
+    nextJob.sourceConversation = { ...params.sourceConversation };
+  }
   const alertDeps = {
     deps: { cronConfig: params.cfg.cron, defaultAgentId: params.defaultAgentId },
   };
-  if (params.patch.delivery) {
-    clearRetargetedCronDeliveryAccount(
-      nextJob.delivery,
-      params.patch.delivery,
-      resolveCronDeliveryAccountRoute(params.currentJob),
-      resolveCronDeliveryAccountRoute(nextJob),
+  const failureAlertPatch = params.patch.failureAlert;
+  const failureAlertRoutingPatched = cronFailureAlertRoutingPatched(failureAlertPatch);
+  if (cronPatchTouchesDeliveryResolution(params.patch) || failureAlertRoutingPatched) {
+    const retargetAccounts = await prepareCronAccountRetargeting(
+      {
+        deps: {
+          ...alertDeps.deps,
+          resolveStoredDeliveryContext: (origin) =>
+            resolveCronStoredDeliveryContext({ cfg: params.cfg, ...origin, fallbackToMain: true }),
+        },
+      },
+      params.currentJob,
+      nextJob,
+      params.patch,
     );
-    const failureDestination = nextJob.delivery?.failureDestination;
-    if (
-      failureDestination &&
-      params.patch.delivery.failureDestination &&
-      clearRetargetedCronDeliveryAccount(
-        failureDestination,
-        params.patch.delivery.failureDestination,
-        resolveFailureAlert(alertDeps, { ...params.currentJob, failureAlert: {} }),
-        resolveFailureAlert(alertDeps, { ...nextJob, failureAlert: {} }),
-      )
-    ) {
-      failureDestination.accountId = undefined;
-    }
+    retargetAccounts(params.currentJob, nextJob, params.patch);
   }
   if (
     "agentId" in params.patch ||
@@ -217,10 +219,6 @@ export async function assertValidCronUpdatePatch(params: {
       delivery: effectiveDelivery,
     });
   }
-  const failureAlertPatch = params.patch.failureAlert;
-  const failureAlertRoutingPatched =
-    failureAlertPatch &&
-    ("channel" in failureAlertPatch || "to" in failureAlertPatch || "mode" in failureAlertPatch);
   const currentAlert = resolveFailureAlert(alertDeps, params.currentJob);
   const nextAlert = resolveFailureAlert(alertDeps, { ...nextJob, delivery: effectiveDelivery });
   const alertNewlyEnabled = currentAlert === null && nextAlert !== null;
@@ -235,12 +233,6 @@ export async function assertValidCronUpdatePatch(params: {
     alertNewlyEnabled ||
     (alertRouteChanged && (params.patch.delivery !== undefined || failureAlertPatch === null))
   ) {
-    clearRetargetedCronDeliveryAccount(
-      nextJob.failureAlert,
-      failureAlertPatch,
-      currentAlert,
-      nextAlert,
-    );
     await assertValidCronFailureAlert({
       cfg: params.cfg,
       failureAlert: nextJob.failureAlert,
