@@ -2027,7 +2027,7 @@ jobs:
           set -euo pipefail
           operation=pack
           # Older selected sources retain their local build and original artifact contract.
-          if [[ "$BUNDLED_RECOVERY" == "true" ]] && grep -q 'native-runtime-bundled-recovery-v1' scripts/macos-native-runtime-artifact.mjs; then
+          if [[ "$BUNDLED_RECOVERY" == "true" ]] && grep -Fq '"pack-recovery"' scripts/macos-native-runtime-artifact.mjs; then
             operation=pack-recovery
           fi
           node .ci-harness/scripts/macos-native-runtime-artifact.mjs "$operation" .artifacts/macos-native-runtime "$TARGET_SHA"

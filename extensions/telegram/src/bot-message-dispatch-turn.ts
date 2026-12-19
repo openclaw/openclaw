@@ -355,7 +355,9 @@ function createTelegramDispatchReplyOptions(
     reasoningPayloadsEnabled: turn.durableReasoningPayloadsEnabled,
     onToolStart: (payload) => enqueueDraftEvent(turn, () => handleToolStart(turn, payload)),
     onItemEvent: (payload) => handleItemEvent(turn, payload),
-    onPlanUpdate: (payload) => enqueueDraftEvent(turn, () => handlePlanUpdate(turn, payload)),
+    onPlanUpdate: turn.answerLane.stream
+      ? (payload) => enqueueDraftEvent(turn, () => handlePlanUpdate(turn, payload))
+      : undefined,
     onApprovalEvent: (payload) =>
       enqueueDraftEvent(turn, async () =>
         (await canPushToolProgress(turn))
