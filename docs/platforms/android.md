@@ -16,6 +16,7 @@ The official Android app is available on [Google Play](https://play.google.com/s
 
 - Role: companion node app (Android does not host the Gateway).
 - Gateway required: yes (run it on macOS, Linux, or Windows via WSL2).
+- Minimum Android version: **Android 12 or newer (API level 31+)** for both Google Play and sideloaded installs. On an older device, use the [Control UI](/web/control-ui) if its browser meets the requirements. The browser does not provide Android node capabilities.
 - Install: [Google Play](https://play.google.com/store/apps/details?id=ai.openclaw.app&hl=en_IN) or `OpenClaw-Android.apk` from a [GitHub Release](https://github.com/openclaw/openclaw/releases) that lists both required assets (see [Install outside Google Play](/platforms/android#install-outside-google-play)), [Getting Started](/start/getting-started) for the Gateway, then [Pairing](/channels/pairing).
 - Gateway: [Runbook](/gateway) + [Configuration](/gateway/configuration).
   - Protocols: [Gateway protocol](/gateway/protocol) (nodes + control plane).
