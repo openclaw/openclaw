@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { isAgentRunDirectAbortReason } from "../../agents/run-termination.js";
 import { runSessionMutation } from "../../sessions/session-controller.lifecycle.js";
 import {
@@ -1381,13 +1382,11 @@ describe("gateway agent handler chat.abort integration", () => {
     prime();
     const agentResult = createDeferred<HeldAgentResult>();
     let settlement: Promise<void> | undefined;
-    let onExecutionStarted: (() => void | Promise<void>) | undefined;
-    mocks.agentCommand.mockImplementation(
-      (opts: { onExecutionStarted?: () => void | Promise<void> }) => {
-        onExecutionStarted = opts.onExecutionStarted;
-        return agentResult.promise;
-      },
-    );
+    let onExecutionStarted: AgentCommandGatewayIngressOpts["onExecutionStarted"];
+    mocks.agentCommand.mockImplementation((opts) => {
+      onExecutionStarted = opts.onExecutionStarted;
+      return agentResult.promise;
+    });
 
     const context = makeContext();
     const respond = vi.fn();
@@ -1451,13 +1450,11 @@ describe("gateway agent handler chat.abort integration", () => {
     await mutationStarted;
     const agentResult = createDeferred<HeldAgentResult>();
     let settlement: Promise<void> | undefined;
-    let onExecutionStarted: (() => void | Promise<void>) | undefined;
-    mocks.agentCommand.mockImplementation(
-      (opts: { onExecutionStarted?: () => void | Promise<void> }) => {
-        onExecutionStarted = opts.onExecutionStarted;
-        return agentResult.promise;
-      },
-    );
+    let onExecutionStarted: AgentCommandGatewayIngressOpts["onExecutionStarted"];
+    mocks.agentCommand.mockImplementation((opts) => {
+      onExecutionStarted = opts.onExecutionStarted;
+      return agentResult.promise;
+    });
     const context = makeContext();
     const respond = vi.fn();
     const admissionStartedAtMs = nowMs;
