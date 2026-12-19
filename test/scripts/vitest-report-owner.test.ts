@@ -238,7 +238,7 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
-  reportTest.for(["single", "serial"])(
+  reportTest.for(["single", "serial"] as const)(
     "preserves native usage-error status for malformed listing (%s)",
     async (mode, { expect, reports }) => {
       const result = await reports.run(mode, {
