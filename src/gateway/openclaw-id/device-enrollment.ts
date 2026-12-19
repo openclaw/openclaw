@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import {
   bytesToBase64url,
   deviceEnrollmentCode,
@@ -8,6 +9,26 @@ import type { OpenClawIdAuthority } from "./authority.js";
 import type { EnrollRelay } from "./ceremony-relay.js";
 import type { ClientTrust } from "./client-trust.js";
 import type { V2GatewaySigner } from "./live-authority-key.js";
+
+type RelayedEnrollment = Awaited<ReturnType<EnrollRelay["listEnrollments"]>>[number];
+
+function publishedAtRevision(trust: ClientTrust) {
+  return Boolean(
+    trust.delivery &&
+    !trust.delivery.pending &&
+    trust.delivery.accepted?.checkpoint.membershipRevision === trust.revision,
+  );
+}
+
+function committedDevice(trust: ClientTrust, item: RelayedEnrollment) {
+  return trust.subjects.some(
+    ({ registration, devices }) =>
+      registration.accountId === item.accountId &&
+      devices.some(
+        (device) => device.peerKey === item.peerKey && isDeepStrictEqual(device.keys, item.keys),
+      ),
+  );
+}
 
 type Enrollment = {
   id: string;
@@ -111,6 +132,13 @@ export function createDeviceEnrollment(inputs: {
         return;
       }
       const id = item.requestId;
+      if ((!open || open.id !== id) && committedDevice(trust, item)) {
+        if (publishedAtRevision(trust)) {
+          await relay.postResult(clawId, holder, id, { ok: true }, signal);
+          open = undefined;
+        }
+        return;
+      }
       if (!open || open.id !== id) {
         const connection = {};
         inputs.account(connection, item.accountId);
@@ -142,13 +170,7 @@ export function createDeviceEnrollment(inputs: {
         }
       }
       const settled = inputs.trust();
-      if (
-        !current(entry) ||
-        !settled ||
-        (entry.result &&
-          (settled.delivery?.pending ||
-            settled.delivery?.accepted?.checkpoint.membershipRevision !== settled.revision))
-      ) {
+      if (!current(entry) || !settled || (entry.result && !publishedAtRevision(settled))) {
         return;
       }
       await relay.postResult(clawId, holder, id, { ok: entry.result }, signal);
