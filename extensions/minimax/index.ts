@@ -48,7 +48,11 @@ import { buildMinimaxMusicGenerationProvider } from "./music-generation-provider
 import { resolveMiniMaxRefreshRegion } from "./oauth-region.js";
 import type { MiniMaxRegion } from "./oauth.js";
 import { applyMinimaxApiConfig, applyMinimaxApiConfigCn } from "./onboard.js";
-import { buildMinimaxProvider, resolveMinimaxCatalogBaseUrl } from "./provider-catalog.js";
+import {
+  buildMinimaxDiscoveryProvider,
+  buildMinimaxProvider,
+  resolveMinimaxCatalogBaseUrl,
+} from "./provider-catalog.js";
 import {
   createMinimaxPortalProvider,
   createMinimaxProvider,
@@ -180,7 +184,7 @@ async function resolveApiCatalog(ctx: ProviderCatalogContext): Promise<ProviderC
       outcomes: [{ provider: API_PROVIDER_ID, profileId: auth.profileId, status: "unavailable" }],
     };
   }
-  const defaults = buildMinimaxProvider(ctx.env);
+  const defaults = buildMinimaxDiscoveryProvider(ctx.env);
   const providerConfig = {
     ...defaults,
     baseUrl: getProviderBaseUrl(ctx.config, API_PROVIDER_ID) ?? defaults.baseUrl,
@@ -243,7 +247,7 @@ async function resolvePortalCatalog(ctx: ProviderCatalogContext): Promise<Provid
   const explicitBaseUrl = normalizeOptionalString(explicitProvider?.baseUrl);
 
   const providerConfig = {
-    ...buildMinimaxProvider(ctx.env),
+    ...buildMinimaxDiscoveryProvider(ctx.env),
     ...(explicitBaseUrl ? { baseUrl: explicitBaseUrl } : {}),
     apiKey,
   };

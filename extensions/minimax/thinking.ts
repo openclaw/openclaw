@@ -4,6 +4,7 @@ import { MINIMAX_M31_FLASH_DEFAULT_THINKING_LEVELS } from "./model-profiles/m31-
 
 export const MINIMAX_M31_MODEL_ID = "MiniMax-M3.1-Flash";
 export const MINIMAX_M31_PREVIEW_MODEL_ID = "MiniMax-M3.1-Flash-Preview";
+export const DEEPSEEK_FLASH_MODEL_ID = "DeepSeek-Flash";
 
 const ADAPTIVE_THINKING_LEVELS = ["off", "adaptive"] as const;
 const MINIMAX_M31_THINKING_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
