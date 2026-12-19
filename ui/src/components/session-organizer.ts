@@ -469,8 +469,8 @@ export class SessionOrganizer {
       }
       event.preventDefault();
       event.stopPropagation();
+      const target = this.sidebarSectionDropTarget;
       if (drop) {
-        const target = this.sidebarSectionDropTarget;
         void this.reorderSidebarSection(
           source,
           sectionId,
@@ -479,10 +479,11 @@ export class SessionOrganizer {
         this.finishSidebarSectionDrag();
       } else {
         data.dropEffect = "move";
-        this.sidebarSectionDropTarget = {
-          sectionId,
-          position: dropPosition(event, this.sectionHeaders.get(sectionId)),
-        };
+        const position = dropPosition(event, this.sectionHeaders.get(sectionId));
+        if (target?.sectionId === sectionId && target.position === position) {
+          return;
+        }
+        this.sidebarSectionDropTarget = { sectionId, position };
         this.sessionDropTarget = null;
         this.notify();
       }

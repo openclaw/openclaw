@@ -216,6 +216,24 @@ describe("AppSidebar section reordering", () => {
     await waitForFast(() => expect(harness.groupsPut).toHaveBeenCalled());
   });
 
+  it("notifies once per section placement and drops on the last side without waiting for paint", async () => {
+    const { sidebar, header, section, harness } = await mountWithGroups(["Alpha", "Beta"]);
+    const transfer = createDataTransferStub();
+    dispatchDragEvent(header("category:Alpha"), "dragstart", transfer);
+    const target = header("category:Beta");
+    vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 200, 30));
+    const notify = vi.spyOn(sidebar.sessionOrganizer, "notify");
+    dispatchDragEvent(target, "dragover", transfer, 114);
+    dispatchDragEvent(target, "dragover", transfer, 115);
+    dispatchDragEvent(section("category:Beta"), "dragover", transfer, 150);
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(harness.groupsPut).not.toHaveBeenCalled();
+    dispatchDragEvent(target, "drop", transfer);
+    await waitForFast(() =>
+      expect(harness.groupsPut).toHaveBeenCalledWith(["Beta", "Alpha"], expect.any(Array)),
+    );
+  });
+
   it("keeps new-session link gestures separate from section dragging and menus", async () => {
     const { sidebar, header } = await mountWithGroups(["Alpha"]);
     const dataTransfer = createDataTransferStub();
