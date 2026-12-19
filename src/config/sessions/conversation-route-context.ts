@@ -13,6 +13,7 @@ const MAX_STORED_ROUTE_CONTEXT_LENGTH = 140_000;
 
 export type ConversationRouteContext = {
   peerId?: string;
+  threadOwnerId?: string;
   guildId?: string;
   teamId?: string;
   parentPeerId?: string;
@@ -54,7 +55,7 @@ export function parseConversationRouteContext(
     return undefined;
   }
   const context: ConversationRouteContext = {};
-  for (const key of ["peerId", "guildId", "teamId", "parentPeerId"] as const) {
+  for (const key of ["peerId", "threadOwnerId", "guildId", "teamId", "parentPeerId"] as const) {
     const id = normalizeBoundedId(value[key]);
     if (value[key] !== undefined && !id) {
       return undefined;
@@ -81,6 +82,9 @@ export function conversationRouteContextFromMsgContext(
   const parentPeerId = normalizeBoundedId(ctx.ThreadParentId);
   return parseConversationRouteContext({
     ...(ctx.ConversationRoutePeerId !== undefined ? { peerId: ctx.ConversationRoutePeerId } : {}),
+    ...(ctx.ConversationRouteThreadOwnerId !== undefined
+      ? { threadOwnerId: ctx.ConversationRouteThreadOwnerId }
+      : {}),
     ...(channel === "discord" && spaceId ? { guildId: spaceId } : {}),
     ...((channel === "slack" || channel === "mattermost" || channel === "msteams") && spaceId
       ? { teamId: spaceId }

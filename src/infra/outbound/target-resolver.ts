@@ -218,6 +218,7 @@ export async function resolveChannelTarget(params: {
   preferredKind?: ChannelDirectoryEntryKind;
   runtime?: RuntimeEnv;
   unknownTargetMode?: "error" | "normalized";
+  assertAccountLookup?: (plugin: ChannelPlugin) => void;
   plugin?: ChannelPlugin;
 }): Promise<ResolveMessagingTargetResult> {
   const raw = params.input.trim();
@@ -246,7 +247,7 @@ export async function resolveChannelTarget(params: {
   });
   const resolvePluginTarget = (requireIdLike?: boolean) =>
     maybeResolvePluginMessagingTarget({ ...params, input: raw, plugin, requireIdLike });
-  if (
+  const idLike =
     normalizedInput &&
     !reservedLiteral &&
     looksLikeTargetId({
@@ -254,8 +255,13 @@ export async function resolveChannelTarget(params: {
       raw: normalizedInput.raw,
       normalized,
       plugin,
-    })
-  ) {
+    });
+  // Local IDs need no account access. Check before any resolver or directory
+  // lookup, including a hit in the account's directory cache.
+  if (plugin && (!idLike || plugin.messaging?.targetResolver?.resolveTarget)) {
+    params.assertAccountLookup?.(plugin);
+  }
+  if (idLike) {
     const target = await resolvePluginTarget(true);
     return target ? { ok: true, target } : normalizedResult();
   }

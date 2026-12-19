@@ -13,10 +13,7 @@ import {
 import { projectSessionGoal } from "../config/sessions/goals-transitions.js";
 import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
 import { isRouteIdentityOriginLabel } from "../config/sessions/metadata-projection.js";
-import {
-  deliveryThreadTitleRoute,
-  supportsPrivateThreadTitles,
-} from "../config/sessions/thread-title.js";
+import { resolveSessionDeliveryDisplayName } from "../config/sessions/thread-title.js";
 import {
   type prepareProjectedAgentRunProgressState,
   resolveProjectedAgentRunProgressState,
@@ -49,21 +46,6 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     return groupTitle;
   }
   const origin = sessionDeliveryOrigin(entry);
-  const privateTelegramTopicTitle =
-    !isGroupSession &&
-    supportsPrivateThreadTitles(channel) &&
-    normalizeOptionalString(entry?.topicName) !== undefined &&
-    // SDK writes can supply a destination without inbound chat metadata. Once
-    // the title has an owner, only that exact destination may display it.
-    (entry?.topicNameRoute === undefined
-      ? origin?.provider === channel && origin?.chatType === "direct" && origin.threadId != null
-      : entry.topicNameRoute !== null &&
-        entry.topicNameRoute === deliveryThreadTitleRoute(entry.delivery))
-      ? buildGroupDisplayTitle({ topicName: entry?.topicName })
-      : undefined;
-  if (privateTelegramTopicTitle !== undefined) {
-    return privateTelegramTopicTitle;
-  }
   const id = parsed?.id;
   const compactGroupFallback =
     isGroupSession && channel
@@ -82,7 +64,9 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     isGroupSession &&
     entry?.displayName === compactGroupFallback
       ? undefined
-      : entry?.displayName;
+      : isGroupSession
+        ? entry?.displayName
+        : resolveSessionDeliveryDisplayName(entry);
   const displayName =
     storedDisplayName ??
     groupTitle ??
@@ -94,7 +78,9 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
   if (parseAgentSessionKey(key)?.rest.startsWith("dashboard:")) {
     return undefined;
   }
-  const originLabel = origin?.label;
+  const originLabel = isGroupSession
+    ? origin?.label
+    : resolveSessionDeliveryDisplayName(entry, origin?.label);
   const originIsRouteIdentity = isRouteIdentityOriginLabel(originLabel, origin?.from);
   const originIsGenericGroupFallback =
     channel === "imessage" &&

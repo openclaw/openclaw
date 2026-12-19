@@ -22,7 +22,10 @@ export function stripTelegramInternalPrefixes(to: string): string {
   return to.trim().replace(TELEGRAM_INTERNAL_PREFIXES_RE, "").trim();
 }
 
-export function telegramThreadParent(value: string) {
+export function telegramThreadParent(
+  value: string,
+  inputError: (message: string) => Error = Error,
+) {
   const { chatId, messageThreadId, directMessagesTopicId } = parseTelegramTarget(value);
   if (
     messageThreadId != null ||
@@ -30,7 +33,7 @@ export function telegramThreadParent(value: string) {
     !/^-?[1-9]\d*$/.test(chatId) ||
     parseStrictInteger(chatId) === undefined
   ) {
-    throw new Error("Select one numeric Telegram parent chat, without a topic suffix.");
+    throw inputError("Select one numeric Telegram parent chat, without a topic suffix.");
   }
   return chatId;
 }
@@ -89,8 +92,12 @@ export const telegramDirectMessaging = {
 
 export function normalizeTelegramOutboundTarget(raw: string): string {
   const trimmed = raw.trim();
-  const legacyGroupMatch = /^group:(-?\d+(?::(?:direct-topic|topic):\d+|:\d+)?)$/i.exec(trimmed);
-  return legacyGroupMatch?.[1] ?? raw;
+  // Numeric channel IDs are local. A positive suffix can mean a topic
+  // on the username "channel", so only strip this prefix on negative IDs.
+  const numeric = /^(?:group:|channel:(?=-))(-?\d+(?::(?:direct-topic|topic):\d+|:\d+)?)$/i.exec(
+    trimmed,
+  );
+  return numeric?.[1] ?? raw;
 }
 
 export function normalizeTelegramLookupTarget(raw: string): string | undefined {
@@ -136,6 +143,15 @@ export function parseTelegramTarget(to: string): TelegramTarget {
     chatId: normalized,
     chatType: match ? "unknown" : resolveTelegramChatType(normalized),
   };
+}
+
+// A delivery ID can be inherited from an ordinary private reply. Only a
+// matching topic address corroborates an unflagged ID in Telegram's receipt.
+export function matchesTelegramTopicAddress(
+  target: TelegramTarget,
+  threadId: number | undefined,
+): boolean {
+  return threadId !== undefined && target.messageThreadId === threadId;
 }
 
 export function hasRejectedTelegramTopic(raw: string): boolean {

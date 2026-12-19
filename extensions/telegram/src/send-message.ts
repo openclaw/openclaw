@@ -46,7 +46,6 @@ import {
 } from "./send-outbound.js";
 import { createTelegramPreparedSender, type TelegramPreparedSendPart } from "./send-prepared.js";
 import { recordSentMessage } from "./sent-message-cache.js";
-import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 
 const MAX_TELEGRAM_PHOTO_DIMENSION_SUM = 10_000;
 const MAX_TELEGRAM_PHOTO_ASPECT_RATIO = 20;
@@ -57,19 +56,19 @@ export async function sendMessageTelegram(
   opts: TelegramSendOpts,
 ): Promise<TelegramSendResult> {
   return withTelegramApiContext(opts, async (apiContext): Promise<TelegramSendResult> => {
-    const { cfg, account, api, ownerAgentId } = apiContext;
+    const { cfg, account, api, ownerAgentId, botUserId } = apiContext;
     const recordActivity = () =>
       recordChannelActivity({
         channel: "telegram",
         accountId: account.accountId,
         direction: "outbound",
       });
-    const botUserId = resolveTelegramBotUserIdFromToken(opts.token || account.token);
     const {
       requestedTo,
       requestedThreadId,
       chatId,
       threadSpec,
+      promptThread,
       threadParams: preparedThreadParams,
       request: requestWithChatNotFound,
     } = await prepareTelegramOutbound({
@@ -122,7 +121,7 @@ export async function sendMessageTelegram(
         ...(botUserId !== undefined ? { botUserId } : {}),
         chatId,
         ...(threadSpec?.id !== undefined ? { messageThreadId: threadSpec.id } : {}),
-        ...(threadSpec ? { successfulSendThread: threadSpec } : {}),
+        ...promptThread,
         ...params,
         promptContextProjection: projection,
       });

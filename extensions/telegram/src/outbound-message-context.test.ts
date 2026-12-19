@@ -12,6 +12,10 @@ import {
   clearTelegramRuntimeForTest as clearTelegramRuntime,
   resetTelegramMessageCacheForTest as resetTelegramMessageCacheBucketsForTest,
 } from "./runtime.test-support.js";
+import {
+  readTelegramTopicSnapshot,
+  resolveTelegramTopicNameCacheScope,
+} from "./topic-name-cache.js";
 
 let cfg: OpenClawConfig;
 let testState: OpenClawTestState;
@@ -97,6 +101,88 @@ describe("recordOutboundMessageForPromptContext", () => {
           { scope: "direct-messages", id: 77 },
         ]);
       }
+    },
+  );
+
+  it.each(["matched", "different chat", "different topic"])(
+    "records a confirmed inbox send only for a matching address (%s)",
+    async (scenario) => {
+      const recording = recordAndRead(
+        {
+          chat: { type: "supergroup", id: scenario === "different chat" ? -1002 : -1001 },
+          direct_messages_topic: { topic_id: scenario === "different topic" ? 78 : 77 },
+          message_thread_id: 999,
+        },
+        { chatId: -1001, successfulSendThread: { scope: "direct-messages", id: 77 } },
+      );
+      if (scenario === "different chat") {
+        await expect(recording).rejects.toThrow("in the owning chat");
+      } else {
+        await recording;
+      }
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+      const snapshot = await readTelegramTopicSnapshot("-1001", scope, "direct-messages");
+      expect([...snapshot.keys()]).toEqual(scenario === "matched" ? [77] : []);
+      expect((await readTelegramTopicSnapshot("-1001", scope)).size).toBe(0);
+    },
+  );
+
+  it.each(["invoices", "main"])(
+    "records confirmed topics in the selected store for %s",
+    async (owner) => {
+      cfg.session = { store: testState.statePath("{agentId}", "sessions.json") };
+      cfg.agents = { ownership: "explicit", entries: { main: {}, invoices: {} } };
+      if (owner === "main") {
+        cfg.bindings = [{ agentId: owner, match: { channel: "telegram", accountId } }];
+      }
+      await recordOutboundMessageForPromptContext({
+        cfg,
+        account: { accountId, name: "Billing" },
+        ownerAgentId: "invoices",
+        chatId: -1001,
+        messageId: 700,
+        message: { chat: { id: -1001, type: "supergroup" }, message_thread_id: 7, text: "Sent" },
+        successfulSendThread: { scope: "forum", id: 7 },
+      });
+      for (const ownerAgentId of ["invoices", "main"]) {
+        const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
+        const snapshot = await readTelegramTopicSnapshot("-1001", scope);
+        expect(Boolean(snapshot.get(7)?.observedAt)).toBe(ownerAgentId === owner);
+      }
+    },
+  );
+
+  it.each([false, true])(
+    "checks topic evidence on a contextual private reply (%s)",
+    async (isTopic) => {
+      const cached = await recordAndRead(
+        {
+          chat: privateChat,
+          message_thread_id: 77,
+          text: "reply",
+          ...(isTopic ? { is_topic_message: true } : {}),
+        },
+        { contextThread: { scope: "dm", id: 77 } },
+      );
+      expect(cached?.threadId).toBe("77");
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+      const snapshot = await readTelegramTopicSnapshot("42", scope);
+      expect(Boolean(snapshot.get(77)?.observedAt)).toBe(isTopic);
+    },
+  );
+
+  it.each([77, 78, undefined])(
+    "requires the matching provider topic for an inbound topic reply with receipt %s",
+    async (receipt) => {
+      const cached = await recordAndRead(
+        { chat: privateChat, message_thread_id: receipt, text: "reply" },
+        { messageThreadId: 77, contextThread: { scope: "dm", id: 77 }, inboundDmTopicId: 77 },
+      );
+      expect(Boolean(cached?.threadBinding?.confirmedDmTopic)).toBe(receipt === 77);
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+      expect([...(await readTelegramTopicSnapshot("42", scope)).keys()]).toEqual(
+        receipt === 77 ? [77] : [],
+      );
     },
   );
 
