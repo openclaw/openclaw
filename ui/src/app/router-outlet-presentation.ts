@@ -1,6 +1,5 @@
 import type { RouteMatch, Router, RouterState } from "@openclaw/uirouter";
 import { createEffect, createSignal, onCleanup } from "solid-js";
-import { isRetryableGatewayStartupUnavailableError } from "../../../packages/gateway-protocol/src/startup-unavailable.ts";
 import {
   isAgentDatabaseInspectionPendingError,
   resolveGatewayReadRetryDelayMs,
@@ -101,10 +100,7 @@ export function createRouterOutletPresentation<
       startupTimer = undefined;
       return;
     }
-    if (
-      !isAgentDatabaseInspectionPendingError(match.error) &&
-      !isRetryableGatewayStartupUnavailableError(match.error)
-    ) {
+    if (!isAgentDatabaseInspectionPendingError(match.error)) {
       clearStartupRetry();
       return;
     }

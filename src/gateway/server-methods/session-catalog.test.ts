@@ -260,27 +260,29 @@ describe("session catalog Gateway methods", () => {
       unavailableGatewayMethods: new Set(STARTUP_UNAVAILABLE_GATEWAY_METHODS),
     };
 
+    const expectStartupRefusal = (respond: unknown, method: string) =>
+      expect(respond).toHaveBeenCalledWith(
+        false,
+        undefined,
+        expect.objectContaining({
+          code: ErrorCodes.UNAVAILABLE,
+          message: expect.stringContaining("not published yet: pi"),
+          retryable: true,
+          retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
+          details: { ...gatewayStartupUnavailableDetails(), method },
+        }),
+      );
+
     useCatalogs();
-    const pending = await call(
+    expectStartupRefusal(
+      await call("sessions.catalog.resolve", params, config, undefined, startupContext),
       "sessions.catalog.resolve",
-      params,
-      config,
-      undefined,
-      startupContext,
     );
-    expect(pending).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: ErrorCodes.UNAVAILABLE,
-        message: expect.stringContaining("not published yet: pi"),
-        retryable: true,
-        retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
-        details: gatewayStartupUnavailableDetails(),
-      }),
+    expectStartupRefusal(
+      await call("sessions.catalog.list", { catalogId: "pi" }, config, undefined, startupContext),
+      "sessions.catalog.list",
     );
 
-    // Plugin registration lands before startup methods unlock; the same request now succeeds.
     useCatalogs(provider("pi"));
     const published = await call(
       "sessions.catalog.resolve",
