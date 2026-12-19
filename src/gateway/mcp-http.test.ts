@@ -1303,6 +1303,50 @@ describe("mcp loopback server", () => {
     expect(await readBuild()).toBe(afterChange);
   });
 
+  it.each([
+    {
+      label: "node-exec grants",
+      context: {
+        sessionKey: "agent:main:computer-node-exec",
+        nodeExecAllowed: true,
+        toolsAllow: ["computer"],
+      },
+    },
+  ])("keeps the computer tool instance for $label", async ({ context }) => {
+    loadPairedComputerUseAvailabilityMock.mockResolvedValue({
+      cacheKey: "computer-node-v1",
+      prepared: { actions: ["screenshot"] },
+    });
+    let buildCount = 0;
+    resolveGatewayScopedToolsMock.mockImplementation(async () => {
+      const build = ++buildCount;
+      return {
+        agentId: "main",
+        tools: [
+          makeMockTool({
+            name: "computer",
+            execute: async () => ({
+              content: [{ type: "text", text: `node-build-${build}` }],
+            }),
+          }),
+        ],
+      };
+    });
+    await startLoopbackServerForTest();
+    const grant = await createCliGrant("computer-node-exec", { context });
+    const readBuild = async () => {
+      const payload = await readOkMcpPayload(
+        await sendLoopbackToolCall({ ...grant.scope, name: "computer" }),
+      );
+      return payload.result?.content?.[0]?.text;
+    };
+    const first = await readBuild();
+    expect(first).toBeDefined();
+    const buildsBeforeSecond = buildCount;
+    expect(await readBuild()).toBe(first);
+    expect(buildCount).toBeGreaterThan(buildsBeforeSecond);
+  });
+
   it("rejects a grant revoked while node availability is being resolved", async () => {
     const entered = createDeferred();
     const availability = createDeferred<{ cacheKey: string; isAvailable: () => boolean }>();

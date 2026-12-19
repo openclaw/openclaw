@@ -436,7 +436,10 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             writeJsonWithoutCharset(res, 401, { error: "unauthorized" });
             return;
           }
-          if (grantRow && scopedTools.reusable) {
+          if (
+            grantRow &&
+            (scopedTools.reusable || scopedTools.pairedComputerUseAvailabilityKey !== undefined)
+          ) {
             grantTools.set(grantRow, { cfg: toolCfg, registry, mixedInput, tools: scopedTools });
           }
 

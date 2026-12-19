@@ -252,7 +252,7 @@ async function resolvePairedComputerNodeScope(
     if (availability?.cacheKey === reuseTools.pairedComputerUseAvailabilityKey) {
       return {
         params: { ...params, pairedComputerUseAvailability: availability },
-        policyResolved: reuseTools,
+        ...(reuseTools.reusable ? { policyResolved: reuseTools } : {}),
       };
     }
   }
@@ -447,10 +447,34 @@ async function constructMcpLoopbackTools(
     ),
   );
   const presentedNames = new Set(scoped.tools.map((tool) => tool.name));
+  const resolvedTools = tools.filter((tool) => presentedNames.has(tool.name));
+  // Live-fact catalogs (node exec availability or portal session facts) rebuild
+  // each call, but the paired computer tool owns screenshot frames and
+  // observationIds. Carry that instance across rebuilds while the paired-node
+  // catalog fingerprint is unchanged.
+  const preservedComputerTool =
+    params.reuseTools?.pairedComputerUseAvailabilityKey !== undefined &&
+    params.reuseTools.pairedComputerUseAvailabilityKey ===
+      params.pairedComputerUseAvailability?.cacheKey
+      ? params.reuseTools.tools.find(
+          (tool) =>
+            readMcpLoopbackToolName(tool) === "computer" && isAgentToolExecutionAvailable(tool),
+        )
+      : undefined;
+  const toolsWithPreservedComputer =
+    preservedComputerTool === undefined
+      ? resolvedTools
+      : resolvedTools.map((tool) =>
+          readMcpLoopbackToolName(tool) === "computer" &&
+          isAgentToolExecutionAvailable(tool) &&
+          tool !== preservedComputerTool
+            ? preservedComputerTool
+            : tool,
+        );
   return {
     agentId: scoped.agentId,
     workspaceDir: scoped.workspaceDir,
-    tools: tools.filter((tool) => presentedNames.has(tool.name)),
+    tools: toolsWithPreservedComputer,
     toolSchema: toolSchema.filter((tool) => presentedNames.has(tool.name)),
     sessionFacts,
     ...(params.pairedComputerUseAvailability
