@@ -632,6 +632,7 @@ async function appendLargeToolExchange(
     answer?: boolean;
     unansweredCall?: boolean;
     commentaryAfterResult?: Record<string, unknown>;
+    answerFields?: Record<string, unknown>;
   } = {},
 ) {
   // Another native thread answered on the thread's own route, so no switch view applies.
@@ -668,7 +669,10 @@ async function appendLargeToolExchange(
     });
   }
   if (options.answer !== false) {
-    await transcript.appendMessageAsync(previous("TOOL_HEAVY_ANSWER", later + 4));
+    await transcript.appendMessageAsync({
+      ...previous("TOOL_HEAVY_ANSWER", later + 4),
+      ...options.answerFields,
+    });
   }
 }
 
@@ -705,6 +709,30 @@ it("resumes with completed oversized tool exchanges as visible text and an omiss
   expect(saved).toContain("LARGE_RESULT");
 });
 
+it("resumes when the answer after the result is explicitly finished", async () => {
+  const seed = hostSeedParams();
+  const { params } = seed;
+  const harness = selectedHarness();
+  await runTurn(params, harness, "codex-first");
+  await appendLargeToolExchange(seed, {
+    answerFields: {
+      endTurn: true,
+      content: [
+        {
+          type: "text",
+          text: "TOOL_HEAVY_ANSWER",
+          textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+        },
+      ],
+    },
+  });
+  params.contextTokenBudget = 32_000;
+  const delivered = JSON.stringify(selectedItems(await runTurn(params, harness, "codex-resume")));
+  expect(delivered).toContain("TOOL_HEAVY_ANSWER");
+  expect(delivered).toContain("completed tool exchange");
+  expect(delivered).not.toContain("LARGE_RESULT");
+});
+
 it.each([
   ["no visible answer after the result", { answer: false }],
   ["a call that never got its result", { unansweredCall: true }],
@@ -724,6 +752,21 @@ it.each([
   [
     "only phase commentary after the result",
     { answer: false, commentaryAfterResult: { phase: "commentary" } },
+  ],
+  [
+    "an unfinished response (endTurn false) after the result",
+    {
+      answerFields: {
+        endTurn: false,
+        content: [
+          {
+            type: "text",
+            text: "TOOL_HEAVY_ANSWER",
+            textSignature: JSON.stringify({ v: 1, id: "msg_answer", phase: "final_answer" }),
+          },
+        ],
+      },
+    },
   ],
   [
     "only signature-marked commentary after the result",
@@ -809,6 +852,7 @@ it("omits tool details only from exchanges that completed with a visible answer"
     [question, result("a", 3), answer],
     [question, call("a", 2), result("a", 3), call("a", 4), result("a", 5), answer],
     [question, call("a", 2), result("a", 3), { ...answer, phase: "commentary" }],
+    [question, call("a", 2), result("a", 3), { ...answer, endTurn: false }],
     [
       question,
       call("a", 2),

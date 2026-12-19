@@ -113,13 +113,15 @@ function readTextSignaturePhase(part: object): unknown {
   }
 }
 
-// A terminal answer the user saw: not progress commentary (top-level or signature phase), a
-// streamed segment, an async delivery, or a failed attempt (the same marks the recent-conversation
-// reader treats as unfinished).
+// A terminal answer the user saw: not an unfinished response (endTurn false), progress commentary
+// (top-level or signature phase), a streamed segment, an async delivery, or a failed attempt (the
+// same marks the recent-conversation reader treats as unfinished).
 function isTerminalAssistantAnswer(message: AgentMessage) {
   return (
     message.role === "assistant" &&
     message.stopReason === "stop" &&
+    // The agent loop continues a stop with endTurn false: the response is unfinished.
+    Reflect.get(message, "endTurn") !== false &&
     !message.errorMessage &&
     Reflect.get(message, "phase") !== "commentary" &&
     Reflect.get(message, "openclawStreamFallback") === undefined &&
