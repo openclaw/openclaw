@@ -125,7 +125,11 @@ export async function runMemoryFlushIfNeeded(
     return { sessionEntry: entry, outcome: "skipped" };
   }
 
-  if (!entry || hasAlreadyFlushedForCurrentCompaction(entry)) {
+  if (
+    !entry ||
+    (params.recoveryContextTokenBudget === undefined &&
+      hasAlreadyFlushedForCurrentCompaction(entry))
+  ) {
     assertMemoryFlushCurrent();
     return { sessionEntry: entry, outcome: "skipped" };
   }
@@ -221,6 +225,7 @@ export async function runMemoryFlushIfNeeded(
       ...params,
       sessionEntry: entry,
       flushRunId,
+      sourceRunId: params.opts?.runId,
       resolution: memoryFlushResolution,
       sandboxToolPolicy,
       abortSignal,
