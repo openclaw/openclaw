@@ -77,6 +77,7 @@ export { formatCliCommand } from "../cli/command-format.js";
 export { wrapWebContent } from "../security/external-content.js";
 
 export { nativeWebSearchCodecs } from "./provider-web-search-codecs.js";
+export { selectMcpEnvelope } from "./provider-web-search-mcp.js";
 export {
   buildResponsesSearchPayload,
   buildResponsesSearchRequest,

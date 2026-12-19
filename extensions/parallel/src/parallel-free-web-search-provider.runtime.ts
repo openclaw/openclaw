@@ -10,6 +10,7 @@ import {
   mergeScopedSearchConfig,
   resolveProviderWebSearchPluginConfig,
   type SearchConfigRecord,
+  selectMcpEnvelope,
   withTrustedWebSearchEndpoint,
 } from "openclaw/plugin-sdk/provider-web-search";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -25,51 +26,6 @@ const PLUGIN_VERSION = readPluginPackageVersion({ require });
 const USER_AGENT = `openclaw-parallel/${PLUGIN_VERSION} (${process.platform})`;
 
 type JsonRpcMessage = Record<string, unknown>;
-
-function selectMcpEnvelope(text: string, requestId: string): JsonRpcMessage {
-  let envelope: JsonRpcMessage = {};
-  const selectMessage = (message: unknown): boolean => {
-    if (!isRecord(message) || !("result" in message || "error" in message)) {
-      return false;
-    }
-    envelope = message;
-    return message.id === requestId;
-  };
-  const selectPayload = (json: string): boolean => {
-    const payload = safeParseJson<unknown>(json);
-    return Array.isArray(payload) ? payload.some(selectMessage) : selectMessage(payload);
-  };
-
-  const body = text.trim();
-  if (!body) {
-    return envelope;
-  }
-  if (body.startsWith("{") || body.startsWith("[")) {
-    selectPayload(body);
-    return envelope;
-  }
-
-  let dataLines: string[] = [];
-  const flush = (): boolean => {
-    if (dataLines.length === 0) {
-      return false;
-    }
-    const matched = selectPayload(dataLines.join("\n"));
-    dataLines = [];
-    return matched;
-  };
-
-  for (const raw of body.split("\n")) {
-    const line = raw.replace(/\r$/, "");
-    if (line.startsWith("data:")) {
-      dataLines.push(line.slice("data:".length).replace(/^ /, ""));
-    } else if (line.trim() === "" && flush()) {
-      return envelope;
-    }
-  }
-  flush();
-  return envelope;
-}
 
 function extractMcpToolPayload(envelope: JsonRpcMessage): Record<string, unknown> {
   if ("error" in envelope) {
@@ -182,7 +138,7 @@ export async function executeParallelFreeWebSearchProviderTool(
         },
       });
       const mcpSessionId = init.sessionIdHeader ?? undefined;
-      const initEnvelope = selectMcpEnvelope(init.text, initId);
+      const initEnvelope = selectMcpEnvelope(init.text, initId, "prefer-request-id");
       const negotiatedVersion =
         (isRecord(initEnvelope.result) && typeof initEnvelope.result.protocolVersion === "string"
           ? initEnvelope.result.protocolVersion
@@ -204,7 +160,9 @@ export async function executeParallelFreeWebSearchProviderTool(
         sessionId: mcpSessionId,
         protocolVersion: negotiatedVersion,
       });
-      const payload = extractMcpToolPayload(selectMcpEnvelope(call.text, callId));
+      const payload = extractMcpToolPayload(
+        selectMcpEnvelope(call.text, callId, "prefer-request-id"),
+      );
       const allResults = Array.isArray(payload.results) ? payload.results : [];
       const results = allResults.slice(0, Math.max(request.count, 1));
 
