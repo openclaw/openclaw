@@ -177,7 +177,12 @@ it.each([false, true])(
       role: "assistant",
       content: "First answer.",
       timestamp: 1000,
-      usage: { input: 100, output: 20, cost: { total: 1 } },
+      usage: {
+        input: 100,
+        output: 20,
+        cost: { total: 1 },
+        contextUsage: { state: "available", promptTokens: 100, totalTokens: 120 },
+      },
     };
     const group = createMessageGroup(first, "assistant", {
       messages: [
