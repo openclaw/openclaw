@@ -23,7 +23,10 @@ import { getActivePluginRegistryWorkspaceDirFromState } from "../plugins/runtime
 import { dedupeByKey, indexFirstByKey } from "../shared/dedupe-by-key.js";
 import { resolveAgentConfig, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
 import { resolveConfiguredProviderFallback } from "./configured-provider-fallback.js";
-import { hasExactConfiguredProviderModelRef } from "./configured-provider-model.js";
+import {
+  configuredModelKey,
+  hasExactConfiguredProviderModelRef,
+} from "./configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { configuredModelCatalogEntry } from "./model-catalog-entry.js";
 import { findModelCatalogEntry, findModelInCatalog } from "./model-catalog-lookup.js";
@@ -220,7 +223,7 @@ function buildEffectiveModelAliases(
     if (!ref) {
       continue;
     }
-    const key = modelKey(ref.provider, ref.model);
+    const key = configuredModelKey(params.cfg, ref.provider, ref.model);
     // Reinsert replacements so agent-owned aliases win duplicate-alias lookup
     // while an omitted agent alias leaves the inherited record untouched.
     aliasesByKey.delete(key);
@@ -410,6 +413,15 @@ function resolveConfiguredOpenRouterCompatAlias(params: ParseModelRefParams): Mo
 }
 
 function parseModelRefWithCompatAlias(params: ParseModelRefParams): ModelRef | null {
+  // A configured provider-prefixed ID is literal, even on providers without an API override.
+  const slash = params.raw.indexOf("/");
+  if (slash > 0 && hasExactConfiguredProviderModelRef(params.cfg, params.raw)) {
+    const provider = normalizeProviderId(params.raw.slice(0, slash));
+    const model = params.raw.slice(slash + 1).trim();
+    if (modelKey(provider, model) === model) {
+      return { provider, model };
+    }
+  }
   const exactConfiguredProviderRef = resolveExactConfiguredProviderRef(params);
   const exactDefaultProviderRef = params.raw.includes("/")
     ? null
@@ -493,7 +505,7 @@ function buildModelAliasIndexWithManifestContext(
   for (const { alias, ref, qualifiedOnly } of aliases) {
     const aliasKey = normalizeLowercaseStringOrEmpty(alias);
     const match = { alias, ref };
-    const key = modelKey(ref.provider, ref.model);
+    const key = configuredModelKey(params.cfg, ref.provider, ref.model);
     if (!qualifiedOnly) {
       byAlias.set(aliasKey, match);
     }

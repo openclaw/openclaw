@@ -1,3 +1,4 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
@@ -11,7 +12,6 @@ import {
   resolveBundledStaticCatalogModel,
   resolveManifestModelCatalogProviderAliasMetadata,
 } from "./embedded-agent-runner/model.static-catalog.js";
-import { modelKey } from "./model-ref-shared.js";
 
 /** The registry owns transport-derived health routes for each immutable config snapshot. */
 export function resolveFallbackRateLimitModel(lookup: {
@@ -38,7 +38,7 @@ export function resolveFallbackRateLimitModel(lookup: {
     models = new Map();
     routes.set(config, models);
   }
-  const key = modelKey(lookup.provider, lookup.modelId);
+  const key = buildModelCatalogRef(lookup.provider, lookup.modelId);
   if (models?.has(key)) {
     return models.get(key);
   }
