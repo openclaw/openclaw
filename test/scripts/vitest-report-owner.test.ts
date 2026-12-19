@@ -107,7 +107,7 @@ it.for([
   },
 );
 
-it.for(["related", "bench"])(
+it.for(["related", "bench", "list"])(
   "rejects shared native %s JSON destinations before writing",
   async (command, { expect, onTestFinished }) => {
     const lifetime = createFixtureLifetime();
@@ -122,9 +122,9 @@ it.for(["related", "bench"])(
           "--config",
           config,
           command,
-          "--run",
-          "--reporter=json",
-          `--outputFile=${destination}`,
+          ...(command === "list"
+            ? [`--json=${destination}`]
+            : ["--run", "--reporter=json", `--outputFile=${destination}`]),
         ],
       });
       await expect(
@@ -137,6 +137,18 @@ it.for(["related", "bench"])(
           cwd,
         ),
       ).resolves.toBeNull();
+      if (command === "list") {
+        await expect(createVitestReportOwner([invocation("a.config.ts")], cwd)).resolves.toBeNull();
+        await expect(
+          createVitestReportOwner(
+            ["a.config.ts", "b.config.ts"].map((config) => ({
+              config,
+              args: ["--config", config, "list", "--json"],
+            })),
+            cwd,
+          ),
+        ).resolves.toBeNull();
+      }
     });
   },
 );

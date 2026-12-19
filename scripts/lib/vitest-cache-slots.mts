@@ -74,14 +74,44 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
   } catch {
     return run(spec);
   }
+  const nativeRecordPaths = async () => {
+    const projects = `${relativeDirectory}/vitest`;
+    const records: string[] = [];
+    if (await cache.exists(projects)) {
+      for await (const project of cache.entries(projects, { symlinks: "reject" })) {
+        if (project.isSymbolicLink) {
+          throw new Error("Linked Vitest project cache");
+        }
+        if (project.isDirectory) {
+          const projectPath = `${projects}/${project.name}`;
+          for await (const entry of cache.entries(projectPath, { symlinks: "reject" })) {
+            if (entry.isSymbolicLink) {
+              throw new Error("Linked Vitest cache record");
+            }
+          }
+          records.push(`${projectPath}/dependencies.json`);
+        }
+      }
+    }
+    return records;
+  };
   const assigned = {
     ...spec,
     env: { ...spec.env, OPENCLAW_VITEST_OBSERVATION_CACHE_DIR: directory },
   };
   if (!spec.env.OPENCLAW_VITEST_OBSERVATION_DIR) {
+    try {
+      await nativeRecordPaths();
+    } catch {
+      return run(spec);
+    }
     return run(assigned);
   }
-  let clearRecords: () => Promise<void>;
+  const clearRecords = async () => {
+    for (const record of await nativeRecordPaths()) {
+      await cache.remove(record, { force: true });
+    }
+  };
   let lock: FileLockHandle | undefined;
   try {
     const { acquireFileLock } = await import("@openclaw/fs-safe/file-lock");
@@ -96,23 +126,6 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
       staleRecovery: "fail-closed",
       shouldReclaim: () => false,
     });
-    clearRecords = async () => {
-      const projects = `${relativeDirectory}/vitest`;
-      if (await cache.exists(projects)) {
-        const directories: string[] = [];
-        for await (const project of cache.entries(projects, { symlinks: "reject" })) {
-          if (project.isSymbolicLink) {
-            throw new Error("Linked Vitest project cache");
-          }
-          if (project.isDirectory) {
-            directories.push(project.name);
-          }
-        }
-        for (const name of directories) {
-          await cache.remove(`${projects}/${name}/dependencies.json`, { force: true });
-        }
-      }
-    };
     await clearRecords();
   } catch {
     await lock?.release().catch(() => {});

@@ -168,7 +168,7 @@ assert.equal(pruneFsModuleCache(path.resolve("prunable-cache"), 0).removedFiles,
   },
 );
 
-it.skipIf(process.platform === "win32").each(["root", "config", "parent", "project"])(
+it.skipIf(process.platform === "win32").each(["root", "config", "parent", "project", "record"])(
   "leaves a linked %s cache path untouched and uses isolated capture",
   async (position) => {
     const spec = fixture();
@@ -188,9 +188,12 @@ it.skipIf(process.platform === "win32").each(["root", "config", "parent", "proje
         fs.symlinkSync(outside, directory, "dir");
       } else if (position === "parent") {
         fs.symlinkSync(outside, path.join(directory, "vitest"), "dir");
-      } else {
+      } else if (position === "project") {
         fs.mkdirSync(path.join(directory, "vitest"));
         fs.symlinkSync(path.dirname(record), path.join(directory, "vitest", "project"), "dir");
+      } else {
+        fs.mkdirSync(path.join(directory, "vitest", "project"), { recursive: true });
+        fs.symlinkSync(record, path.join(directory, "vitest", "project", "dependencies.json"));
       }
       return { groupJoined: true };
     });
@@ -202,9 +205,9 @@ it.skipIf(process.platform === "win32").each(["root", "config", "parent", "proje
           () => false,
         ),
       ).toHaveLength(1);
-      expect(visitInAnotherProcess({ ...spec, env })).toBeNull();
       expect(fs.readdirSync(outside)).toEqual(entries);
     }
+    expect(visitInAnotherProcess({ ...spec, env })).toBeNull();
     const result = await createVitestCacheSlots(process.platform, spec.cwd)(
       spec,
       async (assigned) => ({
