@@ -16,7 +16,7 @@ const {
   GatewayContextLifetime,
   canonicalResolverCache,
 } = resolveGlobalSingleton(Symbol.for("openclaw.gatewayContextBindings"), () => {
-  const canonicalResolverCache = {
+  const resolverCache = {
     entries: new WeakMap<object, GatewayContextResolver | null>(),
   };
   class Binding {
@@ -45,9 +45,9 @@ const {
       if (
         typeof binding.#owner === "function" &&
         binding.#resolver !== resolver &&
-        canonicalResolverCache.entries.has(binding.#owner)
+        resolverCache.entries.has(binding.#owner)
       ) {
-        canonicalResolverCache.entries = new WeakMap();
+        resolverCache.entries = new WeakMap();
       }
       binding.#resolver = resolver;
     }
@@ -76,7 +76,7 @@ const {
     gatewayContextLifetimeKey: Symbol("gatewayContextLifetime"),
     GatewayContextBinding: Binding,
     GatewayContextLifetime: Lifetime,
-    canonicalResolverCache,
+    canonicalResolverCache: resolverCache,
   };
 });
 type GatewayContextBinding = InstanceType<typeof GatewayContextBinding>;
