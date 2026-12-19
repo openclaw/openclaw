@@ -96,7 +96,14 @@ export function enqueueBatchedSessionEventForHost(
     agentId,
     route: structuredClone(options.deliveryContext ?? target.deliveryContext),
     execRequestOwners: readExecRequestOwners(options),
-    cancel: () => ref.member && retire(key, ref.member),
+    cancel: () => {
+      const held = ref.member;
+      if (held?.batch) {
+        cancelBatchMember(key, held, held.batch);
+      } else if (held) {
+        retire(key, held);
+      }
+    },
   });
   const member: HeldOccurrence = {
     ...claim,
@@ -125,29 +132,10 @@ export function enqueueBatchedSessionEventForHost(
   }
   return {
     id: claim.occurrenceId,
-    cancel: () => {
-      const batch = member.batch;
-      if (!batch) {
-        return !member.retired && claim.ownership.cancel();
-      }
-      if ((member.retired && !batch.folded) || batch.cancelled.has(member)) {
-        return false;
-      }
-      batch.cancelled.add(member);
-      if (batch.cancelled.size < batch.size) {
-        return false;
-      }
-      if (batch.cancel) {
-        return batch.cancel();
-      }
-      if (batch.folded) {
-        return false;
-      }
-      for (const pending of batch.cancelled) {
-        pending.ownership.cancel();
-      }
-      return true;
-    },
+    cancel: () =>
+      member.batch
+        ? cancelBatchMember(key, member, member.batch)
+        : !member.retired && claim.ownership.cancel(),
     retryFolded: (retry) => {
       const batch = member.batch;
       const folded = batch?.folded;
@@ -163,6 +151,27 @@ export function enqueueBatchedSessionEventForHost(
     settled: member.settled.promise,
     accepted: member.accepted.promise,
   };
+}
+
+function cancelBatchMember(key: string, member: HeldOccurrence, batch: SharedBatch) {
+  if ((member.retired && !batch.folded) || batch.cancelled.has(member)) {
+    return false;
+  }
+  batch.cancelled.add(member);
+  if (batch.cancelled.size < batch.size) {
+    return false;
+  }
+  if (batch.cancel) {
+    return batch.cancel();
+  }
+  if (batch.folded) {
+    return false;
+  }
+  for (const pending of batch.cancelled) {
+    pending.ownership.cancel();
+    retire(key, pending);
+  }
+  return true;
 }
 
 function bindCancellation(batch: SharedBatch, cancel: () => boolean) {
@@ -265,6 +274,7 @@ function startGroup(key: string, held: HeldOccurrence[]) {
         for (const member of group) {
           if (batch.cancelled.has(member)) {
             member.ownership.cancel();
+            retire(key, member);
           } else {
             member.ownership.release();
           }

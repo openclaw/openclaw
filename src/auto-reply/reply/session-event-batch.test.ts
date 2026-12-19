@@ -4,6 +4,7 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
   consumeSelectedSystemEventEntries,
   enqueueRequiredSystemEventEntry,
+  peekSystemEventEntries,
   peekSystemEvents,
   resetSystemEventsForTest,
 } from "../../infra/system-events.js";
@@ -282,9 +283,14 @@ test("keeps both results when a poll acknowledges the first during storage", asy
   expect(peekSystemEvents(sessionKey)).toHaveLength(0);
 });
 
-test.each([false, true])(
-  "keeps the shared retry until both results are acknowledged, pollSecond=%s",
-  async (pollSecond) => {
+test.each([
+  { removeFirst: false, pollSecond: false },
+  { removeFirst: false, pollSecond: true },
+  { removeFirst: true, pollSecond: false },
+  { removeFirst: true, pollSecond: true },
+])(
+  "settles the shared retry after one acknowledgement, removeFirst=$removeFirst pollSecond=$pollSecond",
+  async ({ removeFirst, pollSecond }) => {
     prepareBatch();
     const stored = createDeferredCore();
     using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
@@ -320,8 +326,13 @@ test.each([false, true])(
     await vi.advanceTimersByTimeAsync(1_000);
     expect(fold).toHaveBeenCalledTimes(1);
     stored.resolve(undefined);
-    polled = true;
-    expect(remove.get(item.id)?.()).toBe(false);
+    if (removeFirst) {
+      const first = peekSystemEventEntries(sessionKey).slice(0, 1);
+      expect(consumeSelectedSystemEventEntries(sessionKey, first)).toHaveLength(1);
+    } else {
+      polled = true;
+      expect(remove.get(item.id)?.()).toBe(false);
+    }
     await vi.advanceTimersByTimeAsync(0);
     expect(read).toHaveBeenCalledWith(item);
     expect(peekSystemEvents(sessionKey)).toEqual([combined.text]);
@@ -330,6 +341,7 @@ test.each([false, true])(
     }
     await vi.advanceTimersByTimeAsync(1_000);
     await Promise.all(wakes);
+    expect(remove.size).toBe(0);
     expect(peekSystemEvents(sessionKey)).toHaveLength(0);
     if (pollSecond) {
       expect(mocks.enqueue).toHaveBeenCalledTimes(1);
