@@ -1763,6 +1763,20 @@ describe("retained LaunchAgent policy", () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
+  it("resumes the unloaded job without changing its disabled login policy", async () => {
+    await install();
+    state.printDisabledOutput = 'disabled services = {\n\t"ai.openclaw.gateway" => disabled\n}';
+    state.serviceLoaded = false;
+    state.serviceRunning = false;
+    state.kickstartFailuresRemaining = 1;
+    state.kickstartError = "Could not find service";
+
+    await restartLaunchAgent(control({ preserveDefinition: true, preserveAutoStart: true }));
+
+    expect(state.serviceRunning).toBe(true);
+    expect(await isLaunchAgentEnabled({ env: ENV })).toBe(false);
+  });
+
   it.each(
     ["loaded", "not-loaded", "bootstrap-failure"].flatMap((scenario) =>
       [true, false].map((preserveAutoStart) => ({ scenario, preserveAutoStart })),

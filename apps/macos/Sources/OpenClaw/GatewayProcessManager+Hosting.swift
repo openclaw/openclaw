@@ -416,10 +416,20 @@ extension GatewayProcessManager {
     }
 
     func finishHostingRecoveryActivation(
-        _ failedGeneration: UInt64?, generation: UInt64, healthy: Bool, failure: String?)
+        _ failedGeneration: UInt64?,
+        generation: UInt64,
+        healthy: Bool,
+        failure: String?,
+        recovery: HostingRecovery = .restore)
     {
-        guard let failedGeneration, self.terminalChildFailureGeneration == failedGeneration else { return }
-        self.terminalChildFailureGeneration = nil
+        if let failedGeneration {
+            guard self.terminalChildFailureGeneration == failedGeneration else { return }
+            self.terminalChildFailureGeneration = nil
+        } else if recovery != .resumeService {
+            return
+        }
+        // A retained service has no failed child to rearm. Its own failed recovery
+        // must still disarm the switch's deferred start without touching a newer owner.
         if !healthy, self.gatewayStartGeneration == generation {
             self.desiredActive = false
             if let failure {

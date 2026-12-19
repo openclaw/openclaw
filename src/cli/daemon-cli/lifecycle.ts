@@ -440,6 +440,9 @@ export async function runDaemonStop(opts: DaemonLifecycleOptions = {}) {
 
 export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promise<boolean> {
   let preserveDefinition = Boolean(opts.preserveDefinition);
+  // Invalid config can later force the installed definition on both attempts.
+  // Only explicit macOS recovery also preserves the LaunchAgent's login policy.
+  const preserveAutoStart = process.platform === "darwin" && preserveDefinition;
   if (preserveDefinition) {
     assertGatewayServiceActionAllowed("restart", "restart the gateway");
   }
@@ -488,6 +491,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
     },
     readDriftContext: () => ({ config: callerConfig ?? {}, command: restartContext.command }),
     expectedPort: configuredPort,
+    preserveAutoStart,
     beforeServiceMutation,
     restartOwnedProcess: preserveDefinition
       ? undefined
@@ -683,6 +687,7 @@ export async function runDaemonRestart(opts: DaemonLifecycleOptions = {}): Promi
         if (terminated.length > 0 && (!currentOwner || currentOwner.state === "dead")) {
           const retryRestart = await service.restart({
             preserveDefinition,
+            preserveAutoStart,
             env: process.env,
             stdout,
             warn,

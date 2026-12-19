@@ -336,4 +336,56 @@ struct GatewayHostingChangeTests {
                 profile: profile, requireService: false) != stopped)
         }
     }
+
+    @Test(arguments: [true, false])
+    func `a failed retained service cannot fall through to deferred startup`(superseded: Bool) {
+        let manager = GatewayProcessManager()
+        manager.desiredActive = true
+        let generation = manager.gatewayStartGeneration
+        if superseded { manager.gatewayStartGeneration &+= 1 }
+
+        manager.finishHostingRecoveryActivation(
+            nil, generation: generation, healthy: false, failure: "Resume failed", recovery: .resumeService)
+
+        #expect(manager.desiredActive == superseded)
+        #expect(manager.lastFailureReason == (superseded ? nil : "Resume failed"))
+    }
+
+    @Test func `recovery reloads only a running service left unchanged by removal`() {
+        typealias Service = ManagedNodeGatewayMigration.ServiceCustody
+        let original = Service(
+            definition: .init(plist: Data("service".utf8), environment: nil, wrapper: nil), runtimePin: nil)
+        func recovery(
+            _ before: Service,
+            _ after: Service,
+            previous: GatewayHosting = .service,
+            wasRunning: Bool = true) -> GatewayProcessManager.HostingRecovery
+        {
+            GatewayProcessManager.hostingRecovery(
+                previous: previous, original: before, current: after, wasRunning: wasRunning)
+        }
+
+        #expect(recovery(original, original) == .resumeService)
+        #expect(recovery(original, original, wasRunning: false) == .leaveStopped)
+        #expect(recovery(original, original, previous: .app) == .restore)
+        let removed = original.afterUninstall
+        #expect(recovery(original, removed) == .restore)
+        #expect(recovery(removed, removed) == .restore)
+        let replacement = Service(
+            definition: .init(plist: Data("replacement".utf8), environment: nil, wrapper: nil), runtimePin: nil)
+        #expect(recovery(original, replacement) == .restore)
+        let pinned = Service(
+            definition: original.definition,
+            runtimePin: .init(
+                status: .known, revision: "saved", stored: true, definition: "fixture",
+                pin: .init(runtime: "node", path: "/fixture/node"), nextStep: nil))
+        #expect(recovery(pinned, pinned) == .resumeService)
+        #expect(recovery(pinned, original) == .restore)
+        let migrating = Service(
+            definition: original.definition,
+            runtimePin: .init(
+                status: .migrationPending, revision: "pending", stored: true, definition: "fixture",
+                pin: nil, nextStep: nil))
+        #expect(recovery(migrating, migrating) == .restore)
+    }
 }

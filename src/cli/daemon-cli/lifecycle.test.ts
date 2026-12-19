@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import { CommandProcessCleanupError } from "../../process/exec-result.js";
 import { captureEnv } from "../../test-utils/env.js";
@@ -440,12 +441,34 @@ describe("runDaemonRestart health checks", () => {
   });
 
   it.each([
-    { terminated: true, replaced: false, scheduled: false },
-    { terminated: true, replaced: true, scheduled: false },
-    { terminated: true, replaced: false, scheduled: true },
-  ])(
-    "retries stale cleanup only without a replacement owner (terminated=$terminated replaced=$replaced scheduled=$scheduled)",
-    async ({ terminated, replaced, scheduled }) => {
+    { platform: "darwin", explicit: true, outcome: "completed", preserveAutoStart: true },
+    { platform: "darwin", explicit: false, outcome: "completed", preserveAutoStart: false },
+    { platform: "linux", explicit: true, outcome: "completed", preserveAutoStart: false },
+    { platform: "win32", explicit: false, outcome: "replaced", preserveAutoStart: false },
+    { platform: "win32", explicit: false, outcome: "scheduled", preserveAutoStart: false },
+  ] as const)(
+    "keeps startup policy through stale listener cleanup ($platform explicit=$explicit $outcome)",
+    async ({ platform, explicit, outcome, preserveAutoStart }) => {
+      vi.spyOn(process, "platform", "get").mockReturnValue(platform);
+      const command = gatewayCommand(18789, { OPENCLAW_STATE_DIR: "/tmp/openclaw-retry-state" });
+      service.readCommand.mockResolvedValue(command);
+      const env = mergeGatewayServiceEnv(process.env, command);
+      const replaced = outcome === "replaced";
+      const scheduled = outcome === "scheduled";
+      // Invalid config forces the installed definition even on a plain restart.
+      runServiceRestart.mockImplementationOnce(async (params: RestartParams) => {
+        await params.postRestartCheck?.({
+          activationAccepted: true,
+          preserveDefinition: true,
+          json: true,
+          stdout: process.stdout,
+          warnings: [],
+          fail: (message) => {
+            throw new Error(message);
+          },
+        });
+        return true;
+      });
       const unhealthy: RestartHealthSnapshot = {
         healthy: false,
         staleGatewayPids: [1993],
@@ -454,7 +477,7 @@ describe("runDaemonRestart health checks", () => {
       };
       waitForGatewayHealthyRestart.mockResolvedValueOnce(unhealthy);
       waitForGatewayHealthyRestart.mockResolvedValueOnce(createHealthyRestartSnapshot());
-      terminateStaleGatewayPids.mockResolvedValue(terminated ? [1993] : []);
+      terminateStaleGatewayPids.mockResolvedValue([1993]);
       service.restart.mockResolvedValue({ outcome: scheduled ? "scheduled" : "completed" });
       if (replaced) {
         readGatewayOwnerLease.mockReturnValue({
@@ -470,11 +493,22 @@ describe("runDaemonRestart health checks", () => {
         });
       }
 
-      await expect(runDaemonRestart({ json: true })).resolves.toBe(true);
-      expect(service.restart).toHaveBeenCalledTimes(terminated && !replaced ? 1 : 0);
+      await expect(runDaemonRestart({ json: true, preserveDefinition: explicit })).resolves.toBe(
+        true,
+      );
+      expect(requireMockCallArg(runServiceRestart, "runServiceRestart").preserveAutoStart).toBe(
+        preserveAutoStart,
+      );
+      expect(service.restart).toHaveBeenCalledTimes(replaced ? 0 : 1);
+      if (!replaced) {
+        expect(service.restart).toHaveBeenCalledWith(
+          expect.objectContaining({ preserveAutoStart }),
+        );
+      }
+      expectPartialCall(waitForGatewayHealthyRestart, { env });
       expect(terminateStaleGatewayPids).toHaveBeenCalledWith(
         [1993],
-        expect.objectContaining({ env: process.env, assertCurrent: expect.any(Function) }),
+        expect.objectContaining({ env, assertCurrent: expect.any(Function) }),
       );
       expect(waitForGatewayHealthyRestart).toHaveBeenCalledTimes(scheduled ? 1 : 2);
     },
