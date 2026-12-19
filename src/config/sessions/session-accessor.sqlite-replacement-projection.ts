@@ -1,5 +1,6 @@
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { serialize } from "node:v8";
 import { isMainThread } from "node:worker_threads";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import {
@@ -503,7 +504,11 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
               consumePendingReset: params.consumePendingReset,
               ownerAssignment: params.ownerAssignment,
               labelClaim: params.labelClaim,
-              preparedTranscript: params.preparedTranscript,
+              preparedTranscript: params.preparedTranscript && {
+                sessionKey: params.preparedTranscript.sessionKey,
+                sessionId: params.preparedTranscript.sessionId,
+                encodedEvents: params.preparedTranscript.events.map((event) => serialize(event)),
+              },
               maintenance,
             };
             if (!useWorker) {

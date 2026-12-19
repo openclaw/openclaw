@@ -136,7 +136,7 @@ export type ProjectedLifecycleCommitInput = {
   maintenance: SessionEntryMaintenanceInput | null;
 };
 
-type SessionLifecycleCreation = {
+export type SessionLifecycleCreation = {
   receipt?: { operation: SessionCreationOperation; sessionKey: string; entry: SessionEntry };
   preparedTranscript?: {
     sessionKey: string;
