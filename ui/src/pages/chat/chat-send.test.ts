@@ -4412,48 +4412,57 @@ describe("handleSendChat", () => {
     },
   );
 
-  it("does not confirm an empty Retry against a different empty pane", async () => {
-    const settings = createDeferred<boolean>();
-    let created = false;
-    const host = makeChatHost({
-      chatQueue: [
-        queuedMessage("retry", "First turn", {
-          sessionKey: "agent:main",
-          sendState: "waiting-idle",
-          sendRunId: "first-key",
-          sendAttempts: 0,
-          retryLifecycleRevision: null,
-        }),
-      ],
-      pendingSettingsPatches: { "agent:main": settings.promise },
-      requestHandlers: {
-        "chat.startup": { messages: [] },
-        "chat.history": () => (created ? retryHistory("new", "Next turn") : { messages: [] }),
-        "chat.send": (params: unknown) => sendAck(params, "wrong first turn", "started"),
-      },
-    });
-    admitHostQueueItems(host);
-    onTestFinished(chatOutboxOwner(host).subscribe(host));
-    await loadChatHistory(host, startupOptions);
-    const resume = resumeStoredChatOutboxes(host);
-    try {
-      await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
-      host.sessionKey = "agent:main:other";
-      chatOutboxOwner(host).syncHost(host);
-      created = true;
+  it.each([
+    ["agent:main", "agent:main:other"],
+    ["agent:main:main:thread:$ab", "agent:main:main:thread:$Ab"],
+  ])(
+    "does not confirm an empty Retry against a different empty pane (%s to %s)",
+    async (sessionKey, other) => {
+      const settings = createDeferred<boolean>();
+      let created = false;
+      const host = makeChatHost({
+        sessionKey,
+        chatQueue: [
+          queuedMessage("retry", "First turn", {
+            sessionKey,
+            sendState: "waiting-idle",
+            sendRunId: "first-key",
+            sendAttempts: 0,
+            retryLifecycleRevision: null,
+          }),
+        ],
+        pendingSettingsPatches: { [sessionKey]: settings.promise },
+        requestHandlers: {
+          "chat.startup": { messages: [] },
+          "chat.history": () => (created ? retryHistory("new", "Next turn") : { messages: [] }),
+          "chat.send": (params: unknown) => sendAck(params, "wrong first turn", "started"),
+        },
+      });
+      admitHostQueueItems(host);
+      onTestFinished(chatOutboxOwner(host).subscribe(host));
       await loadChatHistory(host, startupOptions);
-    } finally {
-      settings.resolve(true);
-      await resume;
-    }
-    await resumeStoredChatOutboxes(host);
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-    expectItems(listStoredChatOutboxes(host)[0]?.queue, {
-      sendState: "failed",
-      text: "First turn",
-    });
-    expect(host.chatQueue).toEqual([]);
-  });
+      const resume = resumeStoredChatOutboxes(host);
+      try {
+        await waitForFast(() => expect(host.chatQueue[0]?.sendState).toBe("waiting-model"));
+        host.sessionKey = other;
+        chatOutboxOwner(host).syncHost(host);
+        created = true;
+        await loadChatHistory(host, startupOptions);
+      } finally {
+        settings.resolve(true);
+        await resume;
+      }
+      await resumeStoredChatOutboxes(host);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      expectItems(listStoredChatOutboxes(host)[0]?.queue, {
+        sendState: "failed",
+        text: "First turn",
+      });
+      if (sessionKey === "agent:main") {
+        expect(host.chatQueue).toEqual([]);
+      }
+    },
+  );
 
   it("keeps a held first-turn Retry usable when startup still confirms absence", async () => {
     const first = makeChatHost({

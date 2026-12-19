@@ -535,7 +535,10 @@ async function drainStoredChatOutbox(
     }
     let acceptedItem = item;
     let offlineAdmission: QueuedChatSendOptions["offlineAdmission"];
-    const backgroundRetry = !visible && item.retryLifecycleRevision !== undefined;
+    const reviewedRetry = item.retryLifecycleRevision !== undefined;
+    const backgroundRetry = !visible && reviewedRetry;
+    const retryPane =
+      visible && reviewedRetry ? (pendingOptions?.routingSessionKey ?? host.sessionKey) : undefined;
     const reconcileActiveRun = lane.reconcileActiveRun;
     if (!freshAdmission || !visible) {
       lane.reconcileActiveRun = false;
@@ -609,6 +612,7 @@ async function drainStoredChatOutbox(
       {
         ...pendingOptions,
         ...(offlineAdmission ? { offlineAdmission, routingSessionKey: host.sessionKey } : {}),
+        ...(retryPane ? { routingSessionKey: retryPane } : {}),
         ...(!visible ? { routingSessionKey: undefined, verifyBackgroundRetry } : {}),
         ...(chatOutboxOwner(host).hasVolatile(host, item.id) ? { storageMode: "memory" } : {}),
       },

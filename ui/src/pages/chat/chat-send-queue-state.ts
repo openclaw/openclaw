@@ -73,9 +73,7 @@ export function resolveQueuedChatLeaf(
   if (options?.expectedLeafEntryId !== undefined) {
     return options.expectedLeafEntryId;
   }
-  return (item.retryLifecycleRevision !== undefined ||
-    item.routingSessionKey !== undefined ||
-    options?.routingSessionKey !== undefined) &&
+  return (item.routingSessionKey !== undefined || options?.routingSessionKey !== undefined) &&
     visibleDeliverySessionMatches(
       host,
       { sessionKey: item.sessionKey ?? host.sessionKey, agentId: item.agentId },
