@@ -37,7 +37,7 @@ function resolveCurrentTelegramConversation(
   reaction = false,
 ) {
   if (toolContext?.currentChannelProvider?.trim().toLowerCase() !== "telegram") {
-    return;
+    return undefined;
   }
   const targets = [toolContext.currentChannelId, toolContext.currentMessagingTarget]
     .filter((value): value is string => typeof value === "string" && Boolean(value.trim()))

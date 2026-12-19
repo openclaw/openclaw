@@ -286,6 +286,9 @@ it.each([
     const calls: unknown[] = [];
     const workToken = "987:synthetic-work";
     const expectedBot = singleAccount ? cfg.channels?.telegram?.botToken : workToken;
+    if (typeof expectedBot !== "string") {
+      throw new Error("Expected a synthetic bot token");
+    }
     let outboundMessageId = 154;
     let rejectReaction = false;
     const api = await listenLoopback(
@@ -787,9 +790,6 @@ it.each([
     expect.soft(await invoke("react", { messageId: "152" })).toMatchObject(denied);
     expect(calls).toEqual([]);
     if (chatType === "direct") {
-      if (typeof expectedBot !== "string") {
-        throw new Error("Expected a synthetic DM bot token");
-      }
       const bot = expectedBot;
       const readPrimary = () =>
         conversations.resolveCurrentSessionPrimaryConversation({
@@ -959,9 +959,6 @@ it.each([
         });
       expect(await primary()).toMatchObject({ role: "primary", routeContextObserved: true });
       const pending = await attach(shared.sessionKey);
-      if (typeof expectedBot !== "string") {
-        throw new Error("missing synthetic token");
-      }
       await releaseAccountThrottler(expectedBot);
       let demoted = false;
       getOrCreateAccountThrottler(expectedBot, () => async (prev, method, payload, signal) => {

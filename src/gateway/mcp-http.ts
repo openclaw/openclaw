@@ -354,7 +354,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
           async function prepareAttachedMessage() {
             const origin = sessionDeliveryOrigin(session);
             if (!store || !selected?.entry || origin?.provider !== "telegram" || !origin.from) {
-              return;
+              return undefined;
             }
             const { sessionId } = selected.entry;
             const row = await resolveCurrentSessionPrimaryConversation({
@@ -369,7 +369,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               row?.channel !== "telegram" ||
               !row.routeContextObserved
             ) {
-              return;
+              return undefined;
             }
             const messaging = getLoadedChannelPlugin("telegram")?.messaging;
             const currentThreadTs = origin.threadId?.toString();
@@ -398,9 +398,9 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               (origin.to == null || matchesTarget(origin.to))
             ) {
               const binding = await captureConversationBindingFacts(store, [row.conversationRef]);
-              releaseBinding = binding.release;
+              releaseBinding = () => binding.release();
               if (!isAttachCurrent()) {
-                return;
+                return undefined;
               }
               const assertCurrent = (args?: Record<string, unknown>) => {
                 if (
@@ -416,13 +416,17 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 }
                 const targets = ["target", "to", "channelId", "channel_id", "chatId", "chat_id"];
                 const threads = ["threadId", "thread_id", "messageThreadId", "message_thread_id"];
+                const selector = (value: unknown) => {
+                  if (typeof value !== "string" && typeof value !== "number") {
+                    throw new Error("Expected a Telegram selector to be a string or number");
+                  }
+                  return String(value).trim();
+                };
                 if (
-                  targets.some((k) => args[k] != null && !matchesTarget(String(args[k]))) ||
-                  threads.some(
-                    (k) => args[k] != null && String(args[k]).trim() !== currentThreadTs,
-                  ) ||
+                  targets.some((k) => args[k] != null && !matchesTarget(selector(args[k]))) ||
+                  threads.some((k) => args[k] != null && selector(args[k]) !== currentThreadTs) ||
                   (args.account_id != null &&
-                    normalizeAccountId(String(args.account_id)) !== requesterAccountId)
+                    normalizeAccountId(selector(args.account_id)) !== requesterAccountId)
                 ) {
                   throw new Error(
                     "Message selector does not match the attached Telegram conversation",
