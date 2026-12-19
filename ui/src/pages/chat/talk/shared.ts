@@ -1,4 +1,5 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
+import type { ChatWorkContext } from "../../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { TalkClientToolCallResult } from "../../../../../packages/gateway-protocol/src/schema/channels.js";
 import type { AgentWaitResult as GatewayAgentWaitResult } from "../../../../../src/agents/run-wait.types.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../../../src/talk/agent-consult-tool.js";
@@ -42,7 +43,13 @@ export type RealtimeTalkTranscriptItem =
     }
   | { type: "settled"; itemId: string };
 
+export type RealtimeTalkWorkContext = {
+  take(): ChatWorkContext | undefined;
+  settle(accepted: boolean): void;
+};
+
 export type RealtimeTalkCallbacks = {
+  captureWorkContext?: () => RealtimeTalkWorkContext | undefined;
   onStatus?: (status: RealtimeTalkStatus, detail?: string) => void;
   onConsultRun?: (run: { runId: string; sessionKey: string }) => void;
   onInputNotice?: (detail: string) => void;
@@ -343,12 +350,14 @@ export async function submitRealtimeTalkConsult(params: {
   callId: string;
   relaySessionId?: string;
   submitAbortResult?: boolean;
+  workContext?: RealtimeTalkWorkContext;
   signal?: AbortSignal;
   detachSignal?: AbortSignal;
 }): Promise<void> {
   const { ctx, callId, submit } = params;
   ctx.callbacks.onStatus?.("thinking");
   let run: TalkClientToolCallResult | undefined;
+  let contextTaken = false;
   let aborted = false;
   let submitted = false;
   let submissionCompleted = false;
@@ -396,6 +405,8 @@ export async function submitRealtimeTalkConsult(params: {
     if (params.detachSignal?.aborted) {
       return;
     }
+    const workContext = params.workContext?.take();
+    contextTaken = Boolean(params.workContext);
     run = await ctx.client.request<TalkClientToolCallResult>("talk.client.toolCall", {
       sessionKey: ctx.sessionKey,
       ...(ctx.voiceSessionId ? { voiceSessionId: ctx.voiceSessionId } : {}),
@@ -403,6 +414,7 @@ export async function submitRealtimeTalkConsult(params: {
       name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
       args,
       ...(params.relaySessionId ? { relaySessionId: params.relaySessionId } : {}),
+      ...(workContext ? { workContext } : {}),
     });
     ctx.callbacks.onConsultRun?.({ runId: run.runId, sessionKey: ctx.sessionKey });
     if (params.signal?.aborted) {
@@ -439,6 +451,9 @@ export async function submitRealtimeTalkConsult(params: {
       error: formatUiError(error),
     });
   } finally {
+    if (contextTaken) {
+      params.workContext?.settle(Boolean(run));
+    }
     disposeAbort?.();
     if (
       submissionCompleted &&

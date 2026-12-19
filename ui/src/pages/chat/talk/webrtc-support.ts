@@ -24,6 +24,7 @@ export type RealtimeServerEvent = {
     id?: string;
     status?: string;
     status_details?: unknown;
+    metadata?: Record<string, unknown>;
     output?: unknown[];
   };
   item?: {
@@ -44,6 +45,7 @@ export type RealtimeTalkCompletedToolCall = {
   name: string;
   callId: string;
   args: string;
+  workContext?: import("./shared.ts").RealtimeTalkWorkContext;
 };
 
 export function* realtimeTalkCompletedToolCalls(

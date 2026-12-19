@@ -125,6 +125,211 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
     vi.stubGlobal("RTCPeerConnection", FakePeerConnection as unknown as typeof RTCPeerConnection);
   });
 
+  it.each([false, true])(
+    "omits a delayed continuation reference after newer input=%s",
+    async (newerInput) => {
+      const listeners = new Set<(event: unknown) => void>();
+      const request = vi.fn(
+        async (_method: string, _params: Record<string, unknown>) => consultRun,
+      );
+      const workContext = { page: "example", detail: { itemId: "item-a" } };
+      const captureWorkContext = vi
+        .fn()
+        .mockReturnValueOnce({ take: () => workContext, settle: () => undefined })
+        .mockReturnValue(undefined);
+      const { transport, peer, dispatch, sent } = await startWebRtcTransport(
+        {
+          request,
+          addEventListener: (listener: (event: unknown) => void) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        },
+        { captureWorkContext },
+      );
+      try {
+        dispatch({ type: "input_audio_buffer.speech_started", item_id: "input-a" });
+        dispatch({ type: "input_audio_buffer.committed", item_id: "input-a" });
+        dispatch({ type: "response.created", response: { id: "response-1" } });
+        dispatchConsultToolCall(peer);
+        await waitForFast(() => expect(listeners.size).toBe(1));
+        expect(request.mock.calls[0]?.[1]?.workContext).toEqual(workContext);
+        expect(sent("response.create")).toHaveLength(0);
+        if (newerInput) {
+          dispatch({ type: "input_audio_buffer.speech_started", item_id: "input-b" });
+          dispatch({ type: "input_audio_buffer.committed", item_id: "input-b" });
+          dispatch({ type: "response.created", response: { id: "response-b" } });
+        }
+        for (const listener of listeners) {
+          listener({
+            event: "chat",
+            payload: { runId: "run-1", state: "final", message: { text: "Checked item-a" } },
+          });
+        }
+        await waitForFast(() =>
+          expect(
+            sent("conversation.item.create").some(
+              (event) =>
+                event.item?.type === "function_call_output" && event.item.call_id === "call-1",
+            ),
+          ).toBe(true),
+        );
+        if (newerInput) {
+          expect(sent("response.create")).toHaveLength(0);
+          dispatch({
+            type: "response.done",
+            response: { id: "response-b", status: "completed", output: [] },
+          });
+        }
+        await waitForFast(() => expect(sent("response.create")).toHaveLength(1));
+        const continuation = sent("response.create")[0]?.response;
+        expect(continuation).not.toHaveProperty("input");
+        if (!continuation || typeof continuation !== "object") {
+          throw new Error("Expected continuation request");
+        }
+        dispatch({
+          type: "response.created",
+          response: { ...continuation, id: "late-continuation" },
+        });
+        dispatchCompletedToolCall(peer, {
+          responseId: "late-continuation",
+          itemId: "item-2",
+          callId: "call-2",
+          name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+          arguments: JSON.stringify({
+            question: newerInput ? "Handle the second request" : "Continue the first request",
+          }),
+        });
+        await waitForFast(() => expect(request).toHaveBeenCalledTimes(2));
+        expect(captureWorkContext).toHaveBeenCalledTimes(newerInput ? 2 : 1);
+        if (newerInput) {
+          expect(request.mock.calls[1]?.[1]).not.toHaveProperty("workContext");
+        } else {
+          expect(request.mock.calls[1]?.[1]?.workContext).toEqual(workContext);
+        }
+      } finally {
+        transport.stop();
+      }
+    },
+  );
+
+  it("carries the reference captured for the spoken input to the native consult", async () => {
+    const request = vi.fn(async (_method: string, _params: Record<string, unknown>) => consultRun);
+    let selection = "item-a";
+    const { transport, peer } = await startWebRtcTransport(
+      { request, addEventListener: () => () => undefined },
+      {
+        captureWorkContext: () => {
+          const workContext = { page: "example", detail: { itemId: selection } };
+          return { take: () => workContext, settle: () => undefined };
+        },
+      },
+    );
+    try {
+      dispatchRealtimeEvent(peer, {
+        type: "input_audio_buffer.speech_started",
+        item_id: "input-a",
+      });
+      selection = "item-b";
+      dispatchRealtimeEvent(peer, { type: "input_audio_buffer.committed", item_id: "input-a" });
+      dispatchRealtimeEvent(peer, { type: "response.created", response: { id: "response-1" } });
+      dispatchConsultToolCall(peer);
+      await waitForFast(() => expect(request).toHaveBeenCalledTimes(1));
+      expect(request.mock.calls[0]).toEqual([
+        "talk.client.toolCall",
+        expect.objectContaining({
+          workContext: { page: "example", detail: { itemId: "item-a" } },
+        }),
+      ]);
+    } finally {
+      transport.stop();
+    }
+  });
+
+  it("drops a requested continuation reference when new input precedes its confirmation", async () => {
+    const request = vi.fn(async (_method: string, _params: Record<string, unknown>) => consultRun);
+    let itemId = "item-a";
+    const { transport, peer, dispatch, sent } = await startWebRtcTransport(
+      {
+        request,
+        addEventListener: (listener: (event: unknown) => void) => {
+          queueMicrotask(() =>
+            listener({
+              event: "chat",
+              payload: { runId: "run-1", state: "final", message: { text: "Checked" } },
+            }),
+          );
+          return () => undefined;
+        },
+      },
+      {
+        captureWorkContext: () => {
+          const workContext = { page: "example", detail: { itemId } };
+          return { take: () => workContext, settle: () => undefined };
+        },
+      },
+    );
+    try {
+      dispatch({ type: "input_audio_buffer.speech_started", item_id: "a" });
+      dispatch({ type: "input_audio_buffer.committed", item_id: "a" });
+      dispatch({ type: "response.created", response: { id: "response-1" } });
+      dispatchConsultToolCall(peer);
+      await waitForFast(() => expect(sent("response.create")).toHaveLength(1));
+      itemId = "item-b";
+      dispatch({ type: "input_audio_buffer.speech_started", item_id: "b" });
+      dispatch({ type: "input_audio_buffer.committed", item_id: "b" });
+      const continuation = sent("response.create")[0]?.response;
+      if (!continuation || typeof continuation !== "object") {
+        throw new Error("Expected response metadata");
+      }
+      dispatch({
+        type: "response.created",
+        response: { ...continuation, id: "continued-a" },
+      });
+      dispatchCompletedToolCall(peer, {
+        responseId: "continued-a",
+        callId: "call-2",
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+      });
+      dispatch({ type: "response.created", response: { id: "response-b" } });
+      dispatchCompletedToolCall(peer, {
+        responseId: "response-b",
+        callId: "call-3",
+        name: REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+      });
+      await waitForFast(() => expect(request).toHaveBeenCalledTimes(3));
+      expect(request.mock.calls.map((call) => call[1]?.workContext)).toEqual([
+        { page: "example", detail: { itemId: "item-a" } },
+        undefined,
+        { page: "example", detail: { itemId: "item-b" } },
+      ]);
+    } finally {
+      transport.stop();
+    }
+  });
+
+  it("does not guess a reference when two committed inputs could own an automatic response", async () => {
+    const request = vi.fn(async (_method: string, _params: Record<string, unknown>) => consultRun);
+    const { transport, peer, dispatch } = await startWebRtcTransport(
+      { request, addEventListener: () => () => undefined },
+      {
+        captureWorkContext: () => ({ take: () => ({ page: "example" }), settle: () => undefined }),
+      },
+    );
+    try {
+      for (const id of ["a", "b"]) {
+        dispatch({ type: "input_audio_buffer.speech_started", item_id: id });
+        dispatch({ type: "input_audio_buffer.committed", item_id: id });
+      }
+      dispatch({ type: "response.created", response: { id: "response-1" } });
+      dispatchConsultToolCall(peer);
+      await waitForFast(() => expect(request).toHaveBeenCalledTimes(1));
+      expect(request.mock.calls[0]?.[1]).not.toHaveProperty("workContext");
+    } finally {
+      transport.stop();
+    }
+  });
+
   it("reclaims the input meter when its first level update stops the transport", async () => {
     vi.useFakeTimers();
     const close = vi.fn(async () => undefined);
@@ -498,7 +703,7 @@ describe("WebRtcSdpRealtimeTalkTransport", () => {
         dispatch({ type: "response.done", response: { status: "completed" } });
         expect(sent("response.create")).toHaveLength(1);
       } else {
-        expect(sent()).toContainEqual({ type: "response.create" });
+        expect(sent()).toContainEqual(expect.objectContaining({ type: "response.create" }));
         dispatch({
           type: "conversation.item.input_audio_transcription.failed",
           item_id: "failed-input",
