@@ -56,7 +56,7 @@ function isExistingWorkspaceSkillMountSource(params: {
   return isPathInside(agentRoot, canonicalSource);
 }
 
-function resolveReadOnlyWorkspaceSkillMountCandidates(params: WorkspaceSkillMountParams) {
+export function resolveReadOnlyWorkspaceSkillMountCandidates(params: WorkspaceSkillMountParams) {
   if (params.workspaceAccess === "ro") {
     return [];
   }

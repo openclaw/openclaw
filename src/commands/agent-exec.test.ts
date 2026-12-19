@@ -9,6 +9,8 @@ import { cleanupTempDirs, useAutoCleanupTempDirTracker } from "../../test/helper
 import { AgentRunTerminalOutcomeError } from "../agents/agent-run-terminal-error.js";
 import { wrapToolWithBeforeToolCallHook } from "../agents/agent-tools.before-tool-call.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool-surface-bridge.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
+import type { SandboxIsolationSubject } from "../agents/sandbox/types.js";
 import { createStubTool } from "../agents/test-helpers/agent-tool-stubs.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -135,6 +137,90 @@ describe("agent exec strict result classification", () => {
 });
 
 describe("agent exec command composition", () => {
+  it("keeps reusable sandbox skills outside temporary run state", async () => {
+    const parent = tempDirs.make("openclaw-exec-skills-");
+    const root = path.join(parent, "state");
+    await fs.mkdir(root);
+    const retained = tempDirs.make("openclaw-exec-retained-");
+    const cwd = tempDirs.make("openclaw-exec-workspace-");
+    const skills = (
+      scope: "agent" | "shared" | "session",
+      options: {
+        workspaceDir?: string;
+        isolationSubject?: SandboxIsolationSubject;
+        backend?: string;
+        prefix?: string;
+        workdir?: string;
+        daemonId?: string;
+        binds?: string[];
+        tmpfs?: string[];
+      } = {},
+    ) =>
+      resolveSandboxWorkspaceLayoutPaths({
+        cfg: {
+          scope,
+          workspaceAccess: "rw",
+          workspaceRoot: root,
+          backend: options.backend ?? "docker",
+          docker: {
+            containerPrefix: options.prefix ?? "test-",
+            workdir: options.workdir ?? "/workspace",
+            binds: options.binds,
+            tmpfs: options.tmpfs ?? ["/tmp"],
+          },
+        },
+        dockerDaemonId: options.daemonId ?? "local",
+        rawSessionKey: "agent:main:exec",
+        workspaceDir: options.workspaceDir ?? cwd,
+        isolationSubject: options.isolationSubject,
+      }).skillsWorkspaceDir;
+    await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
+      for (const stateDir of [undefined, retained]) {
+        await runSuccessfulExec({ stateDir, cwd }, async () => {
+          const runState = expectDefined(process.env.OPENCLAW_STATE_DIR, "exec run state");
+          expect(runState).not.toBe(root);
+          const reusable = path.join(stateDir ?? root, "sandbox", "skills-workspaces");
+          expect(skills("agent")).toContain(reusable);
+          expect(skills("shared")).toContain(reusable);
+          const privateRoot = path.join(runState, "sandbox", "skills-workspaces");
+          expect(skills("session")).toContain(privateRoot);
+          const isolationSubject = { kind: "session", sessionKey: "exec" } as const;
+          expect(skills("agent", { isolationSubject })).toContain(privateRoot);
+          if (!stateDir) {
+            const source = skills("agent");
+            expect(skills("agent", { tmpfs: ["/tmp:size=128m"] })).toBe(source);
+            expect(skills("agent", { binds: [`${root}:/data:ro`] })).toBe(source);
+            expect(skills("agent", { binds: [`${root}:/data`] })).toContain(privateRoot);
+            const binds = [`${root}:/data/:rw`, `${cwd}:/data:ro`];
+            expect(skills("agent", { binds })).toBe(source);
+            expect(skills("agent", { binds: binds.toReversed() })).toContain(privateRoot);
+            expect(
+              skills("agent", {
+                workdir: "/job",
+                binds: [`${root}:/job/.openclaw/sandbox-skills/skills:rw`],
+              }),
+            ).toBe(source);
+            const alias = path.join(parent, "alias");
+            await fs.symlink(root, alias, "junction");
+            expect(skills("agent", { binds: [`${alias}:/data:ro,rw`] })).toContain(privateRoot);
+            expect(skills("agent", { daemonId: "other" })).not.toBe(source);
+            expect(skills("agent", { backend: "Docker", workdir: "/workspace/" })).toBe(source);
+            expect(skills("agent", { daemonId: "" })).toContain(privateRoot);
+            expect(skills("agent", { prefix: "other-" })).not.toBe(source);
+            expect(skills("agent", { backend: "podman" })).toContain(privateRoot);
+            expect(skills("agent", { backend: "ssh", workspaceDir: parent })).toContain(
+              privateRoot,
+            );
+            expect(skills("agent", { workspaceDir: parent })).toContain(privateRoot);
+            await fs.mkdir(path.dirname(source), { recursive: true });
+            await fs.symlink(cwd, source, "junction");
+            expect(skills("agent")).toContain(privateRoot);
+          }
+        });
+      }
+    });
+  });
+
   it.each(["ambient", "pinned", "temporary", "isolated"])(
     "selects run storage before agent execution (%s)",
     async (mode) => {

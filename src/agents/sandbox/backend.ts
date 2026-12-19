@@ -19,6 +19,7 @@ import {
   createPodmanSandboxBackend,
   dockerSandboxBackendManager,
   podmanSandboxBackendManager,
+  type PreparedDockerSandbox,
 } from "./docker-backend.js";
 import { SandboxRuntimeRetiredError } from "./provisioning-error.js";
 import {
@@ -156,6 +157,7 @@ export async function createSandboxBackend(
   operatorAuthority?: AdmittedRunOperatorAuthority,
   githubIdentity?: PreparedGitHubToolEnvironment,
   guard?: WorkspaceStateGuard,
+  preparedDocker?: PreparedDockerSandbox,
 ): Promise<SandboxBackendHandle> {
   params.assertRuntimeCurrent?.();
   let factory = requireSandboxBackendFactory(params.cfg.backend);
@@ -189,6 +191,7 @@ export async function createSandboxBackend(
       operatorAuthority,
       githubIdentity,
       guard,
+      preparedDocker,
     );
   }
   if (factory === createPodmanSandboxBackend) {
