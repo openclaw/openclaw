@@ -842,6 +842,71 @@ describe("session pull request snapshot store", () => {
     await flushSync();
   });
 
+  it("flushes immediately on foreground switch, mixed passive refresh, reconnect, and scope loss", async () => {
+    const [fg, sb] = [{}, {}];
+    const signals: Array<AbortSignal | undefined> = [];
+    const hold = () => {
+      const deferred = createDeferred<{ subscribed: boolean }>();
+      harness.request.mockImplementationOnce((_m, _p, o) => {
+        signals.push(o?.signal);
+        return deferred.promise;
+      });
+      return deferred;
+    };
+    const setPassive = async (p: string) => {
+      store.watch(sb, [p], { passive: true });
+      await flushSync();
+    };
+    const setScopes = async (scopes: string[]) => {
+      harness.setSnapshot({ ...harness.gateway.snapshot, hello: createHello(scopes) });
+      await flushSync();
+    };
+    hold();
+    store.watch(fg, ["agent:main:fg-1"], { foreground: true });
+    await setPassive("agent:main:p-1");
+    await setPassive("agent:main:p-2");
+    expect(harness.request).toHaveBeenCalledTimes(1);
+
+    hold();
+    store.watch(fg, ["agent:main:fg-2"], { foreground: true });
+    await flushSync();
+    expect(signals[0]?.aborted).toBe(true);
+    expectSubscription(harness, ["agent:main:fg-2"], undefined, ["agent:main:p-2"]);
+
+    await setPassive("agent:main:p-3");
+    hold();
+    store.refresh("agent:main:fg-2");
+    await flushSync();
+    expect(signals[1]?.aborted).toBe(true);
+    expectSubscription(harness, ["agent:main:fg-2"], ["agent:main:fg-2"], ["agent:main:p-3"]);
+
+    await setPassive("agent:main:p-4");
+    hold();
+    await setScopes(["operator.read"]);
+    expectSubscription(harness, ["agent:main:fg-2"], ["agent:main:fg-2"], ["agent:main:p-4"]);
+    const last = hold();
+    await setScopes(["operator.sessions.read"]);
+    expectSubscription(harness, ["agent:main:fg-2"], ["agent:main:fg-2"]);
+    last.resolve({ subscribed: true });
+    store.unwatch(fg);
+    store.unwatch(sb);
+    await flushSync();
+  });
+
+  it("flushes immediately on passive-only tab hide, restore, and unwatch", async () => {
+    const sb = {};
+    harness.request.mockImplementation(() => new Promise(() => {}));
+    store.watch(sb, ["agent:main:p-5"], { passive: true });
+    await flushSync();
+    await setVisibility("hidden");
+    expectSubscription(harness, []);
+    await setVisibility("visible");
+    expectSubscription(harness, [], undefined, ["agent:main:p-5"]);
+    store.unwatch(sb);
+    await flushSync();
+    expectSubscription(harness, []);
+  });
+
   it("scopes global aliases without changing canonical keys", () => {
     expect(scopedSessionArtifactKey("global", "Work")).toBe("agent:work:global");
     expect(scopedSessionArtifactKey("agent:work:main", "main")).toBe("agent:work:main");

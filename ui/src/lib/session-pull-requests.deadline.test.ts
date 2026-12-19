@@ -105,6 +105,58 @@ describe("pull request subscription acknowledgment lifetime", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("coalesces passive updates behind an unsettled acknowledgment and preserves reverted hydrated snapshots", async () => {
+    const sidebar = {};
+    const watchPassive = async (row: string) => {
+      store.watch(sidebar, [row], { passive: true });
+      await vi.advanceTimersByTimeAsync(1);
+    };
+    const emitPr = (row: string, number: number) =>
+      harness.emit({
+        sessions: {
+          [row]: { pullRequests: [{ number, state: "open" }], rateLimited: false, status: "ready" },
+        },
+      });
+    store.watch(owner, [key], { foreground: true });
+    await watchPassive("agent:main:p-1");
+    emitPr("agent:main:p-1", 1);
+    await watchPassive("agent:main:p-2");
+    await watchPassive("agent:main:p-last");
+    expect(harness.request).toHaveBeenCalledOnce();
+    expect(retired).toEqual([]);
+    expect(store.get("agent:main:p-1")).toBeUndefined();
+    acknowledge(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(params(1)).toEqual({ sessionKeys: [key], passiveSessionKeys: ["agent:main:p-last"] });
+    acknowledge(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(harness.request).toHaveBeenCalledTimes(2);
+
+    const seen: (number | undefined)[] = [];
+    const unsub = store.subscribe(() =>
+      seen.push(store.get("agent:main:p-a")?.pullRequests[0]?.number),
+    );
+    await watchPassive("agent:main:p-a");
+    emitPr("agent:main:p-a", 10);
+    await watchPassive("agent:main:p-b");
+    emitPr("agent:main:p-a", 11);
+    await watchPassive("agent:main:p-a");
+    expect(seen).toEqual([10, undefined, 11]);
+    acknowledge(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(harness.request).toHaveBeenCalledTimes(3);
+
+    await watchPassive("agent:main:p-c");
+    await watchPassive("agent:main:p-d");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    expect(params(4)).toEqual({ sessionKeys: [key], passiveSessionKeys: ["agent:main:p-d"] });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    unsub();
+    store.unwatch(sidebar);
+  });
+
   it("retires a lost refresh acknowledgment and retries retained coalesced intent once", async () => {
     await startRefresh();
     for (let hint = 0; hint < 3; hint += 1) {
