@@ -1,5 +1,9 @@
 /** @vitest-environment node */
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  gatewayErrorFrame,
+  gatewaySuccessFrame,
+} from "../test-helpers/gateway-frames.test-support.ts";
 import { startConnect, useHandshakeHarness } from "./gateway-handshake.test-support.ts";
 import {
   getLatestWebSocket,
@@ -21,18 +25,15 @@ async function connect(
   capabilities?: string[],
 ) {
   const { ws, connectFrame } = await startConnect(client, "heartbeat-challenge");
-  ws.emitMessage({
-    type: "res",
-    id: connectFrame.id,
-    ok: true,
-    payload: {
+  ws.emitMessage(
+    gatewaySuccessFrame(connectFrame.id, {
       type: "hello-ok",
       protocol: 4,
       auth: { role: "operator", scopes: [] },
       features: { methods: ["health"], capabilities },
       policy: { tickIntervalMs },
-    },
-  });
+    }),
+  );
   await vi.advanceTimersByTimeAsync(0);
   return ws;
 }
@@ -171,12 +172,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
         ws.emitMessage({ type: "event", event: i % 2 ? "tick" : "presence", seq: i });
         if (laterReplies) {
           const other = client.request("sessions.list", {});
-          ws.emitMessage({
-            type: "res",
-            id: JSON.parse(ws.sent.at(-1)!).id,
-            ok: true,
-            payload: {},
-          });
+          ws.emitMessage(gatewaySuccessFrame(JSON.parse(ws.sent.at(-1)!).id, {}));
           await other;
         }
       }
@@ -214,12 +210,13 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     await vi.advanceTimersByTimeAsync(8_000);
     expect(probes(ws)).toHaveLength(0);
     expect(ws.lastClose).toBeNull();
-    ws.emitMessage({
-      type: "res",
-      id: connectFrame.id,
-      ok: true,
-      payload: { type: "hello-ok", protocol: 4, auth: { role: "operator", scopes: [] } },
-    });
+    ws.emitMessage(
+      gatewaySuccessFrame(connectFrame.id, {
+        type: "hello-ok",
+        protocol: 4,
+        auth: { role: "operator", scopes: [] },
+      }),
+    );
     await vi.advanceTimersByTimeAsync(51_999);
     expect(ws.lastClose).toBeNull();
     expect(probes(ws)).toHaveLength(0);
@@ -410,12 +407,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     }
     expect(onAccepted).toHaveBeenCalledOnce();
     expect(ws.lastClose).toBeNull();
-    ws.emitMessage({
-      type: "res",
-      id,
-      ok: false,
-      error: { code: "UNAVAILABLE", message: "No answer" },
-    });
+    ws.emitMessage(gatewayErrorFrame(id, { code: "UNAVAILABLE", message: "No answer" }));
     await expect(pending).rejects.toMatchObject({ code: "UNAVAILABLE", message: "No answer" });
   });
 

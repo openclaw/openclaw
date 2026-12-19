@@ -119,3 +119,43 @@ it.each(["usage", "thinking"])(
     expect(overflow).toHaveBeenCalledWith(259 - delivered.length);
   },
 );
+
+it("keeps another session's approval and failure visible during streaming exec updates", async () => {
+  const { observer, subscribers } = createHarness();
+  const other = { sessionKey: "agent:main:other", runId: "other" };
+  subscribers.subscribe("conn-1", other.sessionKey)?.commit();
+  const errors = vi.fn();
+  const overflow = vi.fn();
+  const send = createSessionObserverEventSink(observer, errors, overflow);
+  const tool = { name: "exec", toolCallId: "build" };
+  const item = { ...tool, kind: "tool", itemId: "tool:build", title: "Build", status: "running" };
+  send(event({ stream: "item", data: { ...item, phase: "start" } }));
+  // Each sampled exec update also refreshes its running item before the output delta.
+  for (let i = 0; i < 256; i++) {
+    send(event({ stream: "tool", data: { ...tool, phase: "update" } }));
+    send(event({ stream: "item", data: { ...item, phase: "update" } }));
+    send(
+      event({ stream: "command_output", data: { ...tool, phase: "delta", output: "building" } }),
+    );
+  }
+
+  // The other viewer joined after the start of a tool with the same item id.
+  send(event({ ...other, stream: "item", data: { ...item, phase: "update" } }));
+  send(event({ ...other, stream: "approval", data: { status: "pending", title: "Deploy" } }));
+  send(
+    event({
+      ...other,
+      stream: "command_output",
+      data: { phase: "end", title: "Check", exitCode: 1 },
+    }),
+  );
+  const snapshot = await observer.getCompanionSnapshotAsync(other.sessionKey, "main");
+  expect(snapshot.notes.map((note) => note.text)).toEqual([
+    "Build: running",
+    "Waiting for approval: Deploy",
+    "Check: failed (exit 1)",
+  ]);
+  // One running update for the busy command shares the reserve with the other session.
+  expect(overflow).toHaveBeenCalledExactlyOnceWith(1 + 3 * 256 - (192 + 1));
+  expect(errors).not.toHaveBeenCalled();
+});

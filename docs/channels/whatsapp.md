@@ -131,6 +131,7 @@ A separate WhatsApp number is recommended, but personal-number/self-chat setups 
 ## Runtime model
 
 - The gateway owns the WhatsApp socket and reconnect loop. A quiet but connected session is not restarted; the watchdog reconnects only when transport activity stops or application messages stay silent for an extended window.
+- Queued messages keep their remaining retries while the account has no active listener. After a recovery scan finds no listener, the queue waits 30 seconds before trying again. A reconnect can trigger an earlier retry. If the account stays offline, these messages can remain pending indefinitely. Gateway restart and update notices count offline attempts toward their 45-attempt limit.
 - After startup or reconnect, established sessions can auto-reply to offline messages up to 20 minutes old. Completed message IDs are deduplicated across restarts. Newly linked sessions keep a short stale-message guard until their next connection.
 - Outbound sends require an active listener for the target account. During a reconnect, a send waits up to 10 seconds for the new listener, then fails with a retryable error that says the connection is reconnecting. An account that was never started fails immediately.
 - Group sends add native mentions for `@+<digits>` and `@<digits>` tokens (in text and captions) that match current participants, including LID-backed groups.

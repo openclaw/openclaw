@@ -7,6 +7,7 @@ import type { UserTurnInput } from "../sessions/user-turn-input.types.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import {
   declareAgentWorkspaceAccess,
   getAgentWorkspaceAccess,
@@ -282,10 +283,7 @@ describe("host-owned workspace access", () => {
 
 describe("workspace attachment preparation", () => {
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllEnvs();
-  });
+  afterEach(restoreMocksAndEnvs);
 
   it.each([false, true])("finishes short reads (close failure: %s)", async (closeFailure) => {
     const stateDir = tempDirs.make("openclaw-attachment-prefix-");

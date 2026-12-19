@@ -90,6 +90,31 @@ it("resolves roster owners only when carrying presentation fields", () => {
   expect(row.lastMessagePreview).toBeUndefined();
 });
 
+it("admits clean session rows without building field pairs", () => {
+  const rows = Array.from({ length: 200 }, (_, index) =>
+    sessionRow({ sessionId: String(index), label: "Task", snapshotAt: 1 }),
+  );
+  const incoming = new Set<unknown>(rows);
+  using entries = vi.spyOn(Object, "entries");
+  const reused = rows.every((row) => reconcileSessionRow(row, undefined).admittedRow === row);
+  const paired = entries.mock.calls.filter(([value]) => incoming.has(value)).length;
+
+  expect({ reused, paired }).toEqual({ reused: true, paired: 0 });
+});
+
+it("drops only undefined fields from a copy of a partial session row", () => {
+  const row = sessionRow({ sessionId: "same", updatedAt: null, label: "", totalTokens: 0 });
+  const partial = Object.freeze({
+    ...row,
+    derivedTitle: undefined,
+    hasActiveRun: false,
+    snapshotAt: undefined,
+  });
+  const admitted = reconcileSessionRow(partial, undefined).admittedRow;
+
+  expect(admitted).toStrictEqual({ ...row, hasActiveRun: false });
+});
+
 it("reuses unchanged session rows without filtering snapshot keys", () => {
   const rows = Array.from({ length: 200 }, (_, index) =>
     sessionRow({ sessionId: String(index), label: "Task", snapshotAt: 1 }),
@@ -235,6 +260,70 @@ test("enrichment survives omitted fields but not explicit transcript clearing re
   expect(cleared?.sessions[0]?.derivedTitle).toBeUndefined();
   expect(cleared?.sessions[0]?.lastMessagePreview).toBeUndefined();
   expect(cleared?.sessions[0]?.lastAssistantMessage).toBeUndefined();
+});
+
+it("projects session changes without building field pairs", () => {
+  const current = buildResult(sessionRow({ label: "Old", model: "old", thinkingDefault: "low" }));
+  const event = {
+    sessionKey: key,
+    reason: "patch",
+    label: null,
+    derivedTitle: undefined,
+    modelOverrideSource: null,
+    model: "new",
+    hasActiveRun: false,
+  };
+  const projected: (readonly string[])[] = [];
+  using entries = vi.spyOn(Object, "entries");
+  const next = reconcileSessionChanged(current, event, {}, (row, _previous, fields) => {
+    projected.push(fields);
+    return row;
+  });
+  const paired = entries.mock.calls.some(([value]) => Object.hasOwn(value, "model"));
+
+  expect(paired).toBe(false);
+  expect(projected).toEqual([
+    [
+      "label",
+      "modelOverrideSource",
+      "model",
+      "hasActiveRun",
+      "thinkingLevels",
+      "thinkingOptions",
+      "thinkingDefault",
+    ],
+  ]);
+  expect(next.row).toStrictEqual(
+    sessionRow({ model: "new", modelOverrideSource: null, hasActiveRun: false }),
+  );
+});
+
+it("projects omitted snapshot fields in order without filtering the previous keys", () => {
+  const previous = sessionRow({
+    sessionId: "same",
+    label: "Old",
+    derivedTitle: "Kept",
+    childSessions: ["child"],
+  });
+  const event = { session: sessionRow({ sessionId: "same" }), ancestorSessions: [] };
+  const projected: (readonly string[])[] = [];
+  const apply = (result: SessionsListResult | null) =>
+    reconcileSessionChanged(result, event, {}, (row, _previous, fields) => {
+      projected.push(fields);
+      return row;
+    });
+  using filter = vi.spyOn(Array.prototype, "filter");
+  const first = apply(buildResult(previous));
+  const replay = apply(first.result);
+  const copied = filter.mock.contexts.some(
+    (keys) => Array.isArray(keys) && keys.includes("childSessions"),
+  );
+
+  expect(copied).toBe(false);
+  const supplied = ["kind", "updatedAt", "sessionId", "childSessions"];
+  expect(projected).toEqual([[...supplied, "label", "childSessions"], supplied]);
+  expect(first.row).toEqual({ ...event.session, derivedTitle: "Kept" });
+  expect(replay.result).toBe(first.result);
 });
 
 test("reconciling the same sessions.changed twice keeps result identity on the second pass", () => {

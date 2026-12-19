@@ -58,7 +58,6 @@ async function setup(encoding = "UTF-8") {
   return {
     options,
     storePath,
-    database,
     db: database.db,
     write: <T>(operation: () => T) => runOpenClawAgentWriteTransaction(operation, options),
   };

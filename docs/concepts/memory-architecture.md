@@ -36,11 +36,10 @@ Five rules shape everything below:
    with far heavier designs; what degrades memory systems is unreliable
    write-time curation. Long-horizon evaluations consistently show that what
    was written matters more than how it is indexed (LongMemEval,
-   arXiv:2410.10813). OpenClaw therefore moves curation off the busy reply
-   path and into a dedicated background pass.
+   arXiv:2410.10813).
 3. **Workspace access and session provenance have different jobs.** Workspace
    permissions control who can edit memory files. Session ingestion records
-   provenance and gates promotion structurally. Content-level scanning cannot
+   provenance. Content-level scanning cannot
    reliably detect poisoned facts, and workspace files do not have an additional
    automatic quarantine gate.
 4. **Fixed checks, model judgment inside them.** Scoring, thresholds,
@@ -53,16 +52,16 @@ Five rules shape everything below:
 
 ## The tier model
 
-| Tier         | Surface                                                 | Written by                                          | Injected                                               |
-| ------------ | ------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------ |
-| Instructions | `AGENTS.md` and workspace instruction files             | Human only                                          | Always, at session start                               |
-| Curated core | `MEMORY.md`, `USER.md`                                  | Agent or user edits                                 | At session start when provenance is eligible; budgeted |
-| Episodic     | `memory/YYYY-MM-DD.md` daily notes, session transcripts | Agent during work; memory flush; transcript capture | On recall; not at session start                        |
-| Prospective  | Standing intents (SQLite) and cron jobs                 | `intent` tool; scheduled tasks                      | Only when a trigger fires                              |
+| Tier         | Surface                                                 | Written by                                          | Injected                            |
+| ------------ | ------------------------------------------------------- | --------------------------------------------------- | ----------------------------------- |
+| Instructions | `AGENTS.md` and workspace instruction files             | Human only                                          | Always, at session start            |
+| Curated core | `MEMORY.md`, `USER.md`                                  | Authorized workspace edits                          | At eligible session start; budgeted |
+| Episodic     | `memory/YYYY-MM-DD.md` daily notes, session transcripts | Agent during work; memory flush; transcript capture | On recall; not at session start     |
+| Prospective  | Standing intents (SQLite) and cron jobs                 | `intent` tool; scheduled tasks                      | Only when a trigger fires           |
 
 The boundary that matters most is between the **curated core** and the
-**episodic** tier. Curated files are small, normally in context when their
-provenance is eligible, and updated explicitly. Episodic
+**episodic** tier. Curated files are small, normally in context for eligible
+sessions, and can be edited through ordinary workspace access. Episodic
 files are large, append-friendly, and retrieved through search tools or
 Active Memory rather than loaded at session start. With
 `memory.search.rememberAcrossConversations` enabled and Active Memory on,
@@ -91,27 +90,11 @@ Classification is conservative: content whose provenance cannot be determined
 is treated as `untrusted` if externally derived and `system` if it contains runtime instructions.
 It is never defaulted to `owner`.
 
-Two hygiene rules use this metadata to stop the classic failure modes of
-always-on agents, where production audits have found the overwhelming
-majority of auto-captured memories to be restatements of runtime instructions, heartbeat
-noise, and recall feedback loops:
-
-- **Session-kind gating.** Cron, heartbeat, and sub-agent sessions do not
-  produce durable memory candidates. They can write task artifacts, but
-  nothing they emit is eligible for promotion.
-- **Recall-loop prevention.** Content that was injected into context from
-  memory (bootstrap files, search results, recalled transcript excerpts) is
-  structurally marked and never re-extracted as a new memory. A fact recalled
-  one hundred times stays one fact.
-
 `openclaw memory forget` uses stored origins to remove tracked entries derived from selected sessions. See [Memory provenance and deletion](/concepts/memory-provenance) for retained-data boundaries.
 
 ## Trust boundaries and limits
 
-Workspace memory files are inside the operator trust boundary: any process
-that can edit them already controls the agent workspace, so handwritten notes
-remain promotion-eligible without extra authentication. Session provenance is
-classified from the sender.
+Anyone with workspace write access can edit the files that supply memory. OpenClaw classifies session content by sender.
 
 Content origin also propagates within a turn. A tool result or execution error
 with a network marker taints the rest of the turn. Subsequent assistant messages
@@ -135,13 +118,7 @@ that need it.
 
 Three mechanisms run on eligible turns with no model involvement:
 
-- **Bootstrap injection.** When a memory runtime is selected, `MEMORY.md` and
-  `USER.md` load at session start only when that runtime classifies their
-  provenance as eligible. Ineligible, missing, or unsupported classifications
-  are omitted from automatic context but remain available through explicit
-  memory tools. With no selected memory runtime, bootstrap behavior is unchanged.
-  Eligible files refresh per turn within budgets so long-lived sessions pick up
-  consolidation results without restarting.
+- **Bootstrap injection.** Eligible sessions load `MEMORY.md` and `USER.md` within their context budgets.
 - **Ranked search.** `memory_search` scores hybrid relevance multiplied by
   an exponential recency decay (30-day half-life) and an importance
   multiplier. Importance (1 to 10) is assigned once at write time by
@@ -307,11 +284,7 @@ measure poorly. OpenClaw defends structurally:
 - **Unforgeable provenance.** Origin labels live in SQLite columns written
   by classification code, never parsed out of memory text. Prose claiming
   to be from the owner does not make it owner content.
-- **Quarantine by tier.** Untrusted-origin content can be stored, indexed,
-  and explicitly searched, but it is structurally barred from the curated
-  core and from auto-injection. The only paths into the prompt for
-  untrusted content are explicit tool calls and the escalation lane, both
-  of which wrap results in untrusted-content framing.
+- **Workspace access.** Restrict who can edit files that load at session start. See [Upgrading from memory quarantine](/concepts/memory-provenance#upgrading-from-memory-quarantine).
 
 ## Configuration map
 

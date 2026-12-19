@@ -2,6 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { untimedMessage } from "../chat-thread-fixtures.test-support.ts";
 import { createTestTranscript } from "../chat-view.test-helpers.ts";
 import {
   contact,
@@ -100,16 +101,12 @@ it.each([false, true])(
       content: [{ type: "text", text: "Saved file contents" }],
       __openclaw: { id: "result", seq: 2 },
     };
-    const answer = {
-      role: "assistant",
-      content: "The retained answer",
-      __openclaw: { id: "answer", seq: 3 },
-    };
-    const call = {
-      role: "assistant",
-      content: [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "older.md" } }],
-      __openclaw: { id: sharedSourceKey ? "result" : "call", seq: 1 },
-    };
+    const answer = untimedMessage("assistant", "The retained answer", { id: "answer", seq: 3 });
+    const call = untimedMessage(
+      "assistant",
+      [{ type: "toolCall", id: "read-1", name: "read", arguments: { path: "older.md" } }],
+      { id: sharedSourceKey ? "result" : "call", seq: 1 },
+    );
     const container = document.body.appendChild(document.createElement("div"));
     const view = mountChatThread(container, transcript);
     const props = threadProps("touch-regroup", "agent:main:touch-regroup", [result, answer], {

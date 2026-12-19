@@ -42,6 +42,7 @@ import {
   resolveSessionSharingRole,
   resolveSessionSharingTargetAsync,
 } from "../session-sharing.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { flushPendingSessionsChangedEvents } from "./session-change-event.js";
 import { sessionMutationHandlers } from "./sessions-mutations.js";
 import {
@@ -395,11 +396,7 @@ describe("sessions.patch", () => {
           permissionMode: "read-only",
           label: "Updated session",
         });
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({ message: expect.stringContaining("Permissions were saved") }),
-        );
+        expectRpcError(respond, { message: expect.stringContaining("Permissions were saved") });
         expect(abort).toHaveBeenCalledOnce();
         expect(readEntry(state.env, sessionKey)).toMatchObject({
           permissionMode: "read-only",

@@ -122,6 +122,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Optional Fast mode for OpenClaw approval reviews: true requests priority processing on supported OpenAI Responses and ChatGPT/OAuth routes; false requests standard processing. Omit to preserve provider defaults. Fast mode may cost more and is subject to provider availability. Does not configure native Codex Guardian.",
   "tools.exec.reviewer.timeoutMs":
     "Per-stage exec reviewer timeout in milliseconds for model preparation and completion before falling back to human approval (default: 30000).",
+  "agents.entries.*.tools.exec.allowMachines":
+    "Names of saved SSH machines this agent can use. Match capital letters exactly. Leave unset to inherit all saved machines, or use an empty list to allow none. Command rules still apply.",
+  "gateway.nodes.ssh":
+    "SSH machines available by name for individual exec commands. Save each host, user, and port in Settings → Devices. The computer running OpenClaw must already trust the host key and have SSH access.",
   "tools.exec.node":
     "Node binding configuration for exec tooling when command execution is delegated through connected nodes. Use explicit node binding only when multi-node routing is required.",
   "agents.entries.*.tools.agentToAgent":

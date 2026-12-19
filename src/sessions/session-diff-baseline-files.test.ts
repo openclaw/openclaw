@@ -10,6 +10,7 @@ import {
   readSqliteShmPosixLocks,
 } from "../infra/sqlite-posix-locks.test-support.js";
 import * as execRunner from "../process/exec-runner.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { parseDiffInventoryZ } from "./session-diff-parser.js";
 import { collectCheckoutDiff, collectCheckoutDiffBaseline } from "./session-diff.runtime.js";
 
@@ -19,10 +20,7 @@ vi.mock("../agents/workspace-filesystem.js", () => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function git(root: string, ...args: string[]) {
   execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });

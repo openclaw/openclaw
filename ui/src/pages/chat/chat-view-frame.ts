@@ -11,7 +11,6 @@ import type { ExecApprovalDecision, ExecApprovalRequest } from "../../app/exec-a
 import { openCommandPaletteWithAttachments } from "../../components/command-palette-contract.ts";
 import type { ImageLightboxItem } from "../../components/image-lightbox.types.ts";
 import type {
-  ChatAttachment,
   ChatQueueItem,
   ChatSelectionAnnotation,
   ChatSelectionSource,
@@ -98,7 +97,7 @@ export type ChatProps = Omit<
     onOpenSidebar?: (content: SidebarContent) => SidebarOpenResult;
     onConversationFrameRef?: (element: HTMLElement) => void | (() => void);
     onFooterElementRef?: (element: HTMLElement) => void | (() => void);
-    onCompanionStageAttachment?: (attachment: ChatAttachment, sourceSessionKey: string) => boolean;
+    onSideChatSelection?: (annotation: ChatSelectionAnnotation) => boolean | Promise<boolean>;
     ownsComposer?: boolean;
     transcript: ChatTranscript;
     asyncQuestionStorage?:
@@ -199,9 +198,12 @@ export function createChatViewFrame(
   const openSelectionComment = async (
     selection: ChatSelectionSource,
     anchorRect: DOMRect,
-    stage: (annotation: ChatSelectionAnnotation) => boolean,
-    onCancel?: () => void,
-    widget?: WidgetCommentEditorScope,
+    stage: (annotation: ChatSelectionAnnotation) => boolean | Promise<boolean>,
+    {
+      onCancel,
+      widget,
+      sideChat,
+    }: { onCancel?: () => void; widget?: WidgetCommentEditorScope; sideChat?: boolean } = {},
   ) => {
     const readSignal = props.readSignal;
     const sessionKey = props.sessionKey;
@@ -223,8 +225,9 @@ export function createChatViewFrame(
           selectionAnchor: widget ? undefined : { selection, bubbles: commentSourceBubbles() },
           comment: "",
           readSignal: editorSignal,
+          sideChat,
           onCancel,
-          onSave: (comment): boolean => {
+          onSave: (comment) => {
             if (!current()) {
               return true;
             }
@@ -324,18 +327,14 @@ export function createChatViewFrame(
           }
         : undefined,
     onCompanionSelection:
-      props.canSend && !props.suggestionComposer && props.onCompanionStageAttachment
+      props.canSend && !props.suggestionComposer && props.onSideChatSelection
         ? (selection, anchorRect) =>
-            void openSelectionComment(selection, anchorRect, (annotation) => {
-              const attachment = createChatSelectionAttachment(
-                annotation,
-                { selectionContextOnly: true },
-                0,
-              );
-              return Boolean(
-                attachment && props.onCompanionStageAttachment?.(attachment, props.sessionKey),
-              );
-            })
+            void openSelectionComment(
+              selection,
+              anchorRect,
+              (annotation) => props.onSideChatSelection?.(annotation) ?? false,
+              { sideChat: true },
+            )
         : undefined,
     onNewSessionSelection: (selection) => {
       const attachment = createChatSelectionAttachment(
@@ -362,8 +361,7 @@ export function createChatViewFrame(
                 focusComposer();
                 return true;
               },
-              widget?.onCancel ?? focusComposer,
-              widget,
+              { onCancel: widget?.onCancel ?? focusComposer, widget },
             )
         : undefined,
     onFocusComposer: () => focusComposer(true),

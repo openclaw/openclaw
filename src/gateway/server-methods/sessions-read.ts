@@ -27,6 +27,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import { errorShapeFromError } from "../error-shape.js";
@@ -103,6 +104,15 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       return;
     }
     if (params.scope !== undefined) {
+      const agentId = params.scope.agentId;
+      if (agentId?.trim() && !normalizeAgentIdSelectorStrict(agentId).ok) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, `Unknown agent id "${agentId}"`),
+        );
+        return;
+      }
       try {
         const pins = prepareSessionPinRead(options);
         if (!pins.canFilter && params.scope.pinned !== undefined) {

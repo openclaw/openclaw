@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { SessionsListResult } from "../../api/types.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createSessionCapability } from "./index.ts";
 import { createGatewayHarness, sessionsResult } from "./session-capability.test-support.ts";
 
@@ -73,10 +74,8 @@ it.each(["success", "dynamic"] as const)(
       );
       if (outcome === "dynamic") {
         state.selectedId = "writer";
-        harness.emitEvent({
-          type: "event",
-          event: "session.message",
-          payload: {
+        harness.emitEvent(
+          gatewayEventFrame("session.message", {
             key,
             sessionKey: key,
             kind: "direct",
@@ -86,8 +85,8 @@ it.each(["success", "dynamic"] as const)(
             archived: false,
             hasActiveRun: true,
             status: "running",
-          },
-        });
+          }),
+        );
       }
       blocker.resolve(initial);
       await vi.waitFor(() => expect(queries).toHaveLength(3));

@@ -26,6 +26,7 @@ import {
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
@@ -55,6 +56,7 @@ import {
   emitGatewayEvent,
   renderedTranscript,
 } from "./chat-state.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 import { scheduleControlUiAfterPaint } from "./performance.ts";
@@ -362,27 +364,23 @@ describe("canonical session message recovery", () => {
       });
       state.chatRunId = steerRunId;
 
-      const steerEvent = {
-        type: "event",
-        event: "session.message",
-        payload: {
-          sessionKey: state.sessionKey,
-          clientRunId: activeRunId,
-          hasActiveRun: true,
-          messageId: "persisted-steer-user",
-          messageSeq: laterCommentary ? 3 : 2,
-          message: {
-            ...textMessage("Steer prompt", "user"),
-            timestamp: 50,
-            __openclaw: {
-              id: "persisted-steer-user",
-              idempotencyKey: `${steerRunId}:user`,
-              seq: laterCommentary ? 3 : 2,
-              steerTargetRunId: activeRunId,
-            },
+      const steerEvent = gatewayEventFrame("session.message", {
+        sessionKey: state.sessionKey,
+        clientRunId: activeRunId,
+        hasActiveRun: true,
+        messageId: "persisted-steer-user",
+        messageSeq: laterCommentary ? 3 : 2,
+        message: {
+          ...textMessage("Steer prompt", "user"),
+          timestamp: 50,
+          __openclaw: {
+            id: "persisted-steer-user",
+            idempotencyKey: `${steerRunId}:user`,
+            seq: laterCommentary ? 3 : 2,
+            steerTargetRunId: activeRunId,
           },
         },
-      } satisfies Parameters<typeof handlePageGatewayEvent>[1];
+      }) satisfies Parameters<typeof handlePageGatewayEvent>[1];
       handlePageGatewayEvent(state, steerEvent);
       expect(state.chatRunId).toBe(activeRunId);
       const segmentsAfterRequestBoundary = state.chatStreamSegments;
@@ -591,16 +589,12 @@ describe("canonical session message recovery", () => {
       state,
       "steer-b",
       1,
-      {
-        role: "user",
-        content: "Steer A",
-        __openclaw: {
-          id: "steer-b",
-          idempotencyKey: "run-b:user",
-          seq: 1,
-          steerTargetRunId: "run-a",
-        },
-      },
+      untimedMessage("user", "Steer A", {
+        id: "steer-b",
+        idempotencyKey: "run-b:user",
+        seq: 1,
+        steerTargetRunId: "run-a",
+      }),
       { clientRunId: "run-b", hasActiveRun: true },
     );
 
@@ -655,7 +649,6 @@ describe("canonical session message recovery", () => {
   });
 
   it("drops pre-reset live and pending messages before accepting a new session turn", () => {
-    const retireSessionCompanion = vi.fn();
     const pendingUser = {
       ...textMessage("Pending before reset", "user"),
       __openclaw: { idempotencyKey: "pre-reset-pending:user" },
@@ -664,9 +657,6 @@ describe("canonical session message recovery", () => {
       connected: false,
       chatMessages: [pendingUser],
     });
-    (
-      state as ChatPageHost & { retireSessionCompanion: typeof retireSessionCompanion }
-    ).retireSessionCompanion = retireSessionCompanion;
     const deliverUser = (id: string, text: string) =>
       emitGatewayEvent(state, "session.message", {
         sessionKey: state.sessionKey,
@@ -685,7 +675,6 @@ describe("canonical session message recovery", () => {
       reason: "reset",
     });
     expect(state.chatMessages).toEqual([]);
-    expect(retireSessionCompanion).toHaveBeenCalledExactlyOnceWith(state.sessionKey, "main");
 
     deliverUser("post-reset-live", "Live after reset");
     expect(state.chatMessages).toHaveLength(1);
@@ -695,7 +684,6 @@ describe("canonical session message recovery", () => {
   });
 
   it("does not clear the selected transcript when another agent resets", () => {
-    const retireSessionCompanion = vi.fn();
     const selectedUser = {
       ...textMessage("Keep this agent's conversation", "user"),
       __openclaw: { id: "selected-user", seq: 1 },
@@ -704,9 +692,6 @@ describe("canonical session message recovery", () => {
       connected: false,
       chatMessages: [selectedUser],
     });
-    (
-      state as ChatPageHost & { retireSessionCompanion: typeof retireSessionCompanion }
-    ).retireSessionCompanion = retireSessionCompanion;
 
     emitGatewayEvent(state, "sessions.changed", {
       sessionKey: "agent:other:main",
@@ -715,7 +700,6 @@ describe("canonical session message recovery", () => {
     });
 
     expect(state.chatMessages).toEqual([selectedUser]);
-    expect(retireSessionCompanion).toHaveBeenCalledExactlyOnceWith("agent:other:main", "other");
   });
 
   it.each([
@@ -799,11 +783,12 @@ describe("canonical session message recovery", () => {
     try {
       await sessions.refresh({ agentId: "main", force: true });
       expect(sessions.state.result?.sessions).toHaveLength(1);
-      const event = {
-        type: "event" as const,
-        event: "sessions.changed",
-        payload: { key: archivedKey, sessionKey: archivedKey, archived: true, reason: "update" },
-      };
+      const event = gatewayEventFrame("sessions.changed", {
+        key: archivedKey,
+        sessionKey: archivedKey,
+        archived: true,
+        reason: "update",
+      });
       emitEvent(event);
 
       expect(delivered).toHaveBeenCalledExactlyOnceWith(event, { applied: false });
@@ -897,17 +882,13 @@ describe("canonical session message recovery", () => {
 
     handlePageGatewayEvent(
       state,
-      {
-        type: "event",
-        event: "session.message",
-        payload: {
-          sessionKey: state.sessionKey,
-          runId: "run-1",
-          messageId: "terminal-message",
-          messageSeq: 2,
-          message: { ...textMessage("Finished"), __openclaw: { id: "terminal-message", seq: 2 } },
-        },
-      },
+      gatewayEventFrame("session.message", {
+        sessionKey: state.sessionKey,
+        runId: "run-1",
+        messageId: "terminal-message",
+        messageSeq: 2,
+        message: { ...textMessage("Finished"), __openclaw: { id: "terminal-message", seq: 2 } },
+      }),
       () => presented,
       { applied: false },
     );
@@ -921,6 +902,29 @@ describe("canonical session message recovery", () => {
 });
 
 describe("chat state render lifecycle", () => {
+  it.each([
+    [
+      { name: "  Buns  ", avatar: "🦞" },
+      { userName: "Buns", userAvatar: "🦞" },
+    ],
+    [
+      { name: "  ", avatar: "https://example.com/avatar.png" },
+      { userName: null, userAvatar: null },
+    ],
+  ])("loads normalized local identity when opening chat with %j", (stored, expected) => {
+    const storage = createStorageMock();
+    storage.setItem("openclaw.control.user.v1", JSON.stringify(stored));
+    vi.stubGlobal("localStorage", storage);
+
+    const state = createPageState(
+      createChatPageStateContext(),
+      { afterCommit: () => () => {} },
+      { dispatchEvent: () => true },
+    );
+
+    expect(state).toMatchObject(expected);
+  });
+
   it("publishes queued-edit retention without rendering and preserves the edit token", () => {
     const changed = vi.fn();
     const awaitDomCommit = vi.fn(async () => true);
@@ -1247,17 +1251,13 @@ describe("chat state render lifecycle", () => {
         publication,
       });
       const observerEvent = (runId?: string) =>
-        ({
-          type: "event" as const,
-          event: "session.observer",
-          payload: {
-            sessionKey: projectedDigest.sessionKey,
-            ...(runId ? { runId } : {}),
-            revision: 2,
-            updatedAt: 2_000,
-            headline: `Live status ${runId ?? "without run"}`,
-            health: "grinding",
-          },
+        gatewayEventFrame("session.observer", {
+          sessionKey: projectedDigest.sessionKey,
+          ...(runId ? { runId } : {}),
+          revision: 2,
+          updatedAt: 2_000,
+          headline: `Live status ${runId ?? "without run"}`,
+          health: "grinding",
         }) satisfies Parameters<typeof handlePageGatewayEvent>[1];
       handlePageGatewayEvent(state, observerEvent());
       handlePageGatewayEvent(state, observerEvent("r2"));
@@ -1436,18 +1436,14 @@ describe("chat state render lifecycle", () => {
       sessionKey: string,
       approvalId = "approval-1",
     ) =>
-      ({
-        type: "event" as const,
-        event: "agent",
-        payload: {
-          runId: "engine-run-1",
-          seq: 1,
-          stream: "lifecycle",
-          ts: Date.now(),
-          sessionKey,
-          agentId: "main",
-          data: { phase, approvalId, toolCallId: `tool-${approvalId}` },
-        },
+      gatewayEventFrame("agent", {
+        runId: "engine-run-1",
+        seq: 1,
+        stream: "lifecycle",
+        ts: Date.now(),
+        sessionKey,
+        agentId: "main",
+        data: { phase, approvalId, toolCallId: `tool-${approvalId}` },
       }) satisfies Parameters<typeof handlePageGatewayEvent>[1];
 
     handlePageGatewayEvent(state, lifecycleEvent("waiting-approval", "agent:main:other"));

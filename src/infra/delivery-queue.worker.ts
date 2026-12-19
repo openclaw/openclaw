@@ -162,6 +162,7 @@ function mutateOutbound(database: OpenClawStateDatabase, input: OutboundDelivery
         return {
           ...entry,
           retryCount: entry.retryCount + 1,
+          connectionRetryAt: undefined,
           lastAttemptAt: now,
           lastError: input.error,
           ambiguousTransportError: input.ambiguousTransportError,
