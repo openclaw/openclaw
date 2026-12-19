@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { normalizeSortedUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { NodePairingPendingRequest, PairedDeviceNode } from "../infra/device-pairing-node.js";
 import { projectNodePairing } from "../infra/device-pairing-node.records.js";
 import type { DevicePairingNodeSnapshot } from "../infra/device-pairing-read.types.js";
@@ -16,6 +17,8 @@ import {
 } from "../infra/node-pairing-surface.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import type { NodeListNode } from "../shared/node-list-types.js";
+import { sshNodeId } from "../shared/ssh-nodes.js";
+import { resolveSshNodeCommands } from "./node-command-policy.js";
 import {
   collectNodeCatalogRuntimeState,
   readNodeCatalogRevision,
@@ -292,4 +295,27 @@ export async function readKnownNodeCatalog(
     prepared.views.set(view, result);
   }
   return result;
+}
+
+export function withSshNodes(
+  nodes: readonly NodeListNode[],
+  config: OpenClawConfig,
+  ssh = config.gateway?.nodes?.ssh,
+) {
+  if (!ssh) {
+    return nodes;
+  }
+  const commands = resolveSshNodeCommands(config);
+  return [
+    ...nodes,
+    ...Object.keys(ssh).map((name): NodeListNode => ({
+      nodeId: sshNodeId(name),
+      displayName: name,
+      platform: "ssh",
+      caps: ["ssh"],
+      commands,
+      connected: false,
+      sessionHost: false,
+    })),
+  ];
 }
