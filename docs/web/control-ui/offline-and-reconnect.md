@@ -180,6 +180,9 @@ history.
 | **Needs review**          | Its conversation is unknown, or an earlier send could not be verified; **Retry** to decide |
 | **Not sent**              | The Gateway rejected it; use **Retry** or **Discard**                                      |
 
+- If the chat resets while **Retry** is waiting, or the browser can't confirm
+  it's still the same conversation, the message stays **Not sent**. Your draft
+  stays in the composer. Check the current chat before choosing **Retry** again.
 - **Retry** on a message with an unknown conversation binds it to the
   conversation you are viewing. If an older Gateway could not verify an earlier
   send, **Retry** keeps the original ID.

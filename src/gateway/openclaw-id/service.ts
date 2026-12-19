@@ -332,6 +332,27 @@ export function createOpenClawIdService(params: {
     return removal ? { ...result, removal } : result;
   };
 
+  const stopRetiredWork = async (trust: NonNullable<StoredClaw["client_trust"]>) => {
+    const { clawId, generation } = trust.binding;
+    const lineage = trust.pendingReset?.lineage ?? { v: 2 as const, clawId, generation };
+    const cancelRemoteRuns = async () => {
+      const effects = await getEffects();
+      if (effects?.cancelRuns) {
+        const peers = trust.subjects.flatMap((subject) =>
+          subject.devices.map((device) => device.peerKey),
+        );
+        await effects.cancelRuns(effects.captureConnections(peers));
+      }
+    };
+    const results = await Promise.allSettled([
+      cancelRemoteRuns(),
+      params.resetScheduler?.()?.stopOpenClawIdRuns?.(lineage),
+    ]);
+    if (results.some((result) => result.status === "rejected")) {
+      params.log.warn("openclaw-id: stopping work after unlink was not confirmed");
+    }
+  };
+
   const reconcile = async () => {
     const config = params.getConfig();
     await memberRolePresets.reconcile(!closed && isOpenClawIdEnabled(config));
@@ -342,6 +363,25 @@ export function createOpenClawIdService(params: {
       return;
     }
     const owner = await getAuthority();
+    const registration = live?.registration.status();
+    if (live && registration?.state === "unlinked") {
+      const trust = owner.current()?.client_trust;
+      const stopping =
+        trust?.binding.clawId === registration.clawId ? stopRetiredWork(trust) : undefined;
+      await stopRuntime();
+      status = { state: "standby", reason: "checking" };
+      try {
+        await live.retire(registration.clawId);
+      } catch {
+        const reason = owner.current()
+          ? "Could not finish unlinking this claw. Check local storage; the Gateway will retry automatically."
+          : "Could not verify local storage after unlinking this claw. Check storage and restart the Gateway.";
+        status = { state: "failed", reason };
+        params.log.warn(`openclaw-id: ${reason}`);
+      }
+      await stopping;
+      return;
+    }
     await owner.initializeMemberProfileRoles();
     localPrincipals.publish();
     await armOwnerExpiry(owner);
@@ -642,6 +682,12 @@ export function createOpenClawIdService(params: {
       if (!enabled() || !params.v2) {
         return undefined;
       }
+      if (!authority) {
+        return null;
+      }
+      if (!authority.current()?.client_trust) {
+        return undefined;
+      }
       if (!current?.isCurrent()) {
         return null;
       }
@@ -764,6 +810,16 @@ export function createOpenClawIdService(params: {
     return await check({ channel, request, config, signal, gatewayKey });
   };
 
+  const accountUnlinkUrl = (channel: Channel | undefined, clawId: string) => {
+    const domain = params.getConfig()?.loaderDomain;
+    if (channel !== "local_operator" || !domain) {
+      return undefined;
+    }
+    const url = new URL(`https://claws.${domain}/`);
+    url.searchParams.set("unlink", clawId);
+    return url.href;
+  };
+
   const ownerLinkStatus = async (options?: { includeRoleReadiness?: true }) => {
     const { readOwnerLinkStatus } = await import("./owner-link-view.js");
     return readOwnerLinkStatus({
@@ -831,11 +887,24 @@ export function createOpenClawIdService(params: {
     observeConfigApplication: memberRolePresets.observeConfigApplication,
     status: () => memberRolePresets.status(status),
 
-    async linkSummary() {
+    async linkSummary(channel?: Channel) {
       if (!isOpenClawIdEnabled(params.getConfig())) {
         return { linked: false as const };
       }
-      return linkSummaryOf(await (await getAuthority()).load());
+      const record = await (await getAuthority()).load();
+      if (params.v2) {
+        const binding = record?.client_trust?.publicBinding;
+        return binding
+          ? {
+              version: 2 as const,
+              linked: true as const,
+              clawId: binding.clawId,
+              hostname: binding.hostname,
+              accountUnlinkUrl: accountUnlinkUrl(channel, binding.clawId),
+            }
+          : { version: 2 as const, linked: false as const };
+      }
+      return linkSummaryOf(record);
     },
 
     linkStatus: ownerLinkStatus,
@@ -915,6 +984,19 @@ export function createOpenClawIdService(params: {
     unlink: params.v2
       ? {
           ...unlinkSteps,
+          async preview(channel: Channel | undefined) {
+            if (channel !== "local_operator") {
+              return refusal(
+                "not_local_operator",
+                "Unlink only works on the computer that runs this claw",
+              );
+            }
+            const binding = (await getAuthority()).current()?.client_trust?.publicBinding;
+            const url = binding && accountUnlinkUrl(channel, binding.clawId);
+            return url
+              ? { accountUnlinkUrl: url }
+              : refusal("not_available", "Unlink this claw from your OpenClaw ID account");
+          },
           run: async () =>
             refusal("not_available", "Legacy unlink is unavailable in OpenClaw ID v2"),
         }

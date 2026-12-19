@@ -25,6 +25,7 @@ import {
   mutateChatPendingInput,
   requestPendingInputPage,
 } from "./chat-pending-inputs.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { renderChatQueueSolid } from "./components/chat-composer-queue.tsx";
 
 type QueueProps = Parameters<typeof renderChatQueueSolid>[0];
@@ -100,11 +101,9 @@ describe("chat composer steering queue", () => {
         state: "queued",
         queued: true,
         runId: "server-run",
-        message: {
-          role: "user",
-          content: "  Ask @Alex about the plan",
-          __openclaw: { humanMentions: [{ profileId: "alex", start: 6, end: 11 }] },
-        },
+        message: untimedMessage("user", "  Ask @Alex about the plan", {
+          humanMentions: [{ profileId: "alex", start: 6, end: 11 }],
+        }),
       },
     ]);
     const { container } = renderQueue({

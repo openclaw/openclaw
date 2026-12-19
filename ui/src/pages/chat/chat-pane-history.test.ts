@@ -30,6 +30,7 @@ import {
   stagedPagesRequest,
 } from "./chat-pane-history.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ChatComposer, resetChatComposerState } from "./components/chat-composer.tsx";
 import { reduceChatSessionProjection } from "./history-merge.ts";
@@ -302,11 +303,7 @@ it("preserves terminal ownership when custody retires during an older-page load"
   reduceChatSessionProjection(state, {
     type: "sendPending",
     runId,
-    message: {
-      role: "user",
-      content: "Accepted input",
-      __openclaw: { idempotencyKey: `${runId}:user` },
-    },
+    message: untimedMessage("user", "Accepted input", { idempotencyKey: `${runId}:user` }),
   });
   const loading = pane.loadOlderMessages();
   handleChatGatewayEvent(state, {
