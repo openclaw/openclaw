@@ -9,6 +9,7 @@ import {
 import type { VitestCacheAssignment } from "../test-projects.test-support.mts";
 import { VITEST_OBSERVATION_CACHE_SUBDIR } from "./ci-test-observation-paths.mts";
 import { findRepoRoot } from "./repo-root.mjs";
+import { isCiLikeEnv } from "./vitest-local-scheduling.mts";
 
 type CacheSpec = {
   config: string;
@@ -50,6 +51,7 @@ async function withObservationCache<T extends CacheSpec, R extends { groupJoined
 ): Promise<R> {
   const configName = path.basename(spec.config);
   if (
+    !isCiLikeEnv(spec.env) ||
     (configName !== "vitest.unit-fast.config.ts" && configName !== "vitest.markdown.config.ts") ||
     (spec.recordDependencies && !spec.env.OPENCLAW_VITEST_OBSERVATION_DIR) ||
     !(spec.fsModuleCache ?? loadVitestPerformanceConfig(spec.env).fsModuleCache)

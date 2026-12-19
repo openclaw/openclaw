@@ -37,7 +37,10 @@ function workspace(prefix: string) {
 
 function fixture() {
   const root = workspace("vitest-observation-cache-");
-  const env: NodeJS.ProcessEnv = { OPENCLAW_VITEST_OBSERVATION_DIR: path.join(root, "capture") };
+  const env: NodeJS.ProcessEnv = {
+    CI: "1",
+    OPENCLAW_VITEST_OBSERVATION_DIR: path.join(root, "capture"),
+  };
   return {
     config: "test/vitest/vitest.unit-fast.config.ts",
     cwd: root,
@@ -124,7 +127,7 @@ fs.symlinkSync(path.resolve("storage"), ".artifacts", "dir");
 let directory;
 await createVitestCacheSlots()({
   config: "test/vitest/vitest.unit-fast.config.ts", watchMode: false,
-  env: { OPENCLAW_VITEST_OBSERVATION_DIR: path.resolve("capture") },
+  env: { CI: "1", OPENCLAW_VITEST_OBSERVATION_DIR: path.resolve("capture") },
   cacheAssignment: { kind: "scheduler", root: path.resolve(".artifacts/transforms") },
 }, async ({ env }) => {
   directory = env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR;
@@ -158,7 +161,7 @@ it.skipIf(process.platform === "win32").each(["parent", "project"])(
     const record = path.join(outside, "project", "dependencies.json");
     fs.mkdirSync(path.dirname(record));
     fs.writeFileSync(record, "unowned record");
-    const env: NodeJS.ProcessEnv = {};
+    const env: NodeJS.ProcessEnv = { CI: "1" };
     await createVitestCacheSlots(process.platform, spec.cwd)({ ...spec, env }, async (assigned) => {
       const directory = assigned.env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR!;
       fs.mkdirSync(directory, { recursive: true });
@@ -182,7 +185,7 @@ it.skipIf(process.platform === "win32").each(["parent", "project"])(
   },
 );
 
-it.each(["windows", "watch", "caller", "disabled", "native-records"])(
+it.each(["windows", "watch", "caller", "disabled", "native-records", "local"])(
   "discards inherited capture ownership when using %s isolation",
   async (mode) => {
     const spec = fixture();
@@ -192,6 +195,9 @@ it.each(["windows", "watch", "caller", "disabled", "native-records"])(
     };
     if (mode === "native-records") {
       delete env.OPENCLAW_VITEST_OBSERVATION_DIR;
+    }
+    if (mode === "local") {
+      delete env.CI;
     }
     const result = await createVitestCacheSlots(
       mode === "windows" ? "win32" : process.platform,
@@ -250,7 +256,7 @@ import { createVitest } from ${JSON.stringify(vitest)};
 import { createVitestCacheSlots } from ${JSON.stringify(owner)};
 let cacheDirectory;
 for (const name of ["seed", "first", "second"]) {
-  await createVitestCacheSlots()({ ...${JSON.stringify(spec)}, env: name === "seed" ? {} : ${JSON.stringify(spec.env)} }, async ({ env }) => {
+  await createVitestCacheSlots()({ ...${JSON.stringify(spec)}, env: name === "seed" ? { CI: "1" } : ${JSON.stringify(spec.env)} }, async ({ env }) => {
     assert.ok(env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR, "capture must retain its owned directory");
     cacheDirectory ??= env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR;
     assert.equal(env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR, cacheDirectory);

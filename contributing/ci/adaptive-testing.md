@@ -81,13 +81,13 @@ not record dependencies or contribute prior snapshots, graph decisions, or model
 scores. An audit capture alone does not establish a full-versus-selected failure
 recall denominator.
 
-Scheduler-owned `unit-fast` and Markdown runs share a stable Vite cache directory
+Scheduler-owned CI `unit-fast` and Markdown runs share a stable Vite cache directory
 per configuration with ordinary cache warming. Cloned transform slots retain
 that identity. Captures lease and clear native dependency records while keeping
 optimizer and result caches. Windows, watch mode, caller-owned or disabled caches,
 and unavailable leases retain per-capture isolation. Native dependency recording
 requested without OpenClaw export retains the caller's output location. Native
-non-run commands retain their native cache directory selection.
+non-run commands and ordinary local runs retain their native cache directory selection.
 
 Compare complete paired job times, including cold misses, recording, and artifact
 upload. `capturePreparationMs` excludes final serialization and file writing as
