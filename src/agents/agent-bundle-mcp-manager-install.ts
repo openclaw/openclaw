@@ -119,6 +119,7 @@ export function createSessionMcpRuntimeManagerInstall(
     const runtimeParams = {
       ...input,
       serverCatalogs: store.serverCatalogs,
+      currentConfigPublication: () => store.configReload,
     };
     const catalogBinding = {
       sessionId: params.sessionId,

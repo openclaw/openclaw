@@ -1,4 +1,5 @@
 import { createCombinedSessionMcpRuntime } from "./agent-bundle-mcp-combined.js";
+import { listOAuthServers } from "./agent-bundle-mcp-requester-connect.js";
 import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
 import { sessionMcpRuntimeOwners } from "./agent-bundle-mcp-runtime-owner.js";
 import type { CreateSessionMcpRuntime } from "./agent-bundle-mcp-runtime-shared.js";
@@ -93,6 +94,48 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
     ]),
   );
   let invalidated = false;
+  const retiredConnectReasons = new Map<string, "removed" | "no-longer-requester">();
+  /**
+   * Reason for a refused requester sign-in action, resolved against the latest
+   * published config when the runtime no longer observes config reloads.
+   *
+   * A runtime can leave the manager store while it still owns a refused
+   * sign-in action (the requester connect catalog becomes empty once the
+   * fingerprint is dropped). Later config changes then never reach this
+   * closure, so a reason captured at reload time can promise a fresh sign-in
+   * that the next message can no longer offer.
+   */
+  const resolveRetiredConnectReason = (
+    serverName: string,
+  ): "removed" | "no-longer-requester" | undefined => {
+    const captured = retiredConnectReasons.get(serverName);
+    if (captured) {
+      return captured;
+    }
+    const publication = params.currentConfigPublication?.();
+    if (!publication) {
+      return undefined;
+    }
+    const liveConfig = loadSessionMcpConfig({
+      ...params,
+      cfg: publication.cfg,
+      manifestRegistry: publication.manifestRegistry ?? params.manifestRegistry,
+      loaded: undefined,
+      includeServerNames: undefined,
+      excludeServerNames: undefined,
+      safeServerNamesByServer: undefined,
+      logDiagnostics: false,
+    });
+    if (!Object.hasOwn(liveConfig.loaded.mcpServers, serverName)) {
+      return "removed";
+    }
+    const requesterServerNames = new Set(
+      listOAuthServers(Object.keys(liveConfig.loaded.mcpServers), liveConfig.loaded.mcpServers).map(
+        (entry) => entry.serverName,
+      ),
+    );
+    return requesterServerNames.has(serverName) ? undefined : "no-longer-requester";
+  };
   let pendingDisposal = Promise.resolve();
   let cleanupFailure: PromiseRejectedResult | undefined;
   const disposeParts = (parts: SessionMcpRuntime[]) => {
@@ -135,7 +178,14 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
         execute &&
         (async (...args) => {
           if (!connectFingerprints.has(serverName)) {
-            throw new Error(`bundle-mcp runtime disposed for session ${params.sessionId}`);
+            const retiredReason = resolveRetiredConnectReason(serverName);
+            throw new Error(
+              retiredReason === "removed"
+                ? `bundle-mcp runtime disposed for session ${params.sessionId}; MCP sign-in action for server "${serverName}" is no longer valid; this server was removed from the configuration`
+                : retiredReason === "no-longer-requester"
+                  ? `bundle-mcp runtime disposed for session ${params.sessionId}; MCP sign-in action for server "${serverName}" is no longer valid; this server no longer offers per-requester sign-in`
+                  : `bundle-mcp runtime disposed for session ${params.sessionId}; MCP sign-in action for server "${serverName}" is no longer valid after a configuration change; request a fresh sign-in action on the next message`,
+            );
           }
           return await execute(...args);
         })
@@ -205,6 +255,12 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
       const { requesterScopedServerNames } = partitionMcpServersByConnectionScope(
         nextConfig.loaded.mcpServers,
       );
+      const oauthRequesterServerNames = new Set(
+        listOAuthServers(
+          Object.keys(nextConfig.loaded.mcpServers),
+          nextConfig.loaded.mcpServers,
+        ).map((entry) => entry.serverName),
+      );
       for (const [name, fingerprint] of connectFingerprints) {
         if (
           (reloadPlugins && !Object.hasOwn(params.cfg?.mcp?.servers ?? {}, name)) ||
@@ -214,6 +270,13 @@ export function createSessionMcpRuntimeParts<T extends RuntimePart>(
         ) {
           invalidated = true;
           connectFingerprints.delete(name);
+          if (!Object.hasOwn(nextConfig.loaded.mcpServers, name)) {
+            retiredConnectReasons.set(name, "removed");
+          } else if (!oauthRequesterServerNames.has(name)) {
+            retiredConnectReasons.set(name, "no-longer-requester");
+          } else {
+            retiredConnectReasons.delete(name);
+          }
         }
       }
       const retired: SessionMcpRuntime[] = [];
