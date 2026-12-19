@@ -3,7 +3,11 @@ import {
   validateCronAddParams,
   validateCronUpdateParams,
 } from "../../packages/gateway-protocol/src/index.js";
-import { normalizeCronJobCreate, normalizeCronJobPatch } from "./normalize.js";
+import {
+  normalizeCronJobCreate,
+  normalizeCronJobInput,
+  normalizeCronJobPatch,
+} from "./normalize.js";
 import { mergeCronPayload } from "./service/payload-merge.js";
 import type { CronPayload } from "./types.js";
 
@@ -223,6 +227,13 @@ it("rejects invalid explicit cron stagger before create or patch defaults", () =
   const schedule = { kind: "cron", expr: "0 * * * *", staggerMs: "abc" };
   expect(() => createMain({ schedule })).toThrow(/staggerMs/);
   expect(() => normalizePatch({ schedule })).toThrow(/staggerMs/);
+});
+
+it("keeps legacy trigger normalization permissive outside authored requests", () => {
+  expect(normalizeCronJobInput({ trigger: false })).not.toHaveProperty("trigger");
+  expect(normalizeCronJobInput({ trigger: { script: "x", once: "invalid" } })?.trigger).toEqual({
+    script: "x",
+  });
 });
 
 it("normalizes trigger scripts and preserves patch clears", () => {

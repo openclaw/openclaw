@@ -1541,6 +1541,11 @@ describe("cron method validation", () => {
     { declarationKey: "x".repeat(201) },
     { displayName: "   " },
     { declarationKey: "daily", enabled: null },
+    { trigger: "return {fire:false}" },
+    { trigger: 123 },
+    { trigger: false },
+    { trigger: [] },
+    { trigger: { script: "return {fire:false}", once: "invalid" } },
   ])("rejects invalid authored cron.add fields %j", async (fields) => {
     const { context, respond } = await invokeCronAdd(agentTurnCronParams(fields));
     expect(context.cron.add).not.toHaveBeenCalled();
@@ -1818,6 +1823,16 @@ describe("cron method validation", () => {
     } finally {
       cron.stop();
     }
+  });
+
+  it("rejects the entire cron.update when the trigger is malformed", async () => {
+    const script = "return {fire:false}";
+    const { context, respond } = await invokeCronUpdate(
+      { id: "cron-1", patch: { name: "renamed", trigger: script } },
+      createCronJob({ trigger: { script } }),
+    );
+    expectResponseError(respond, { code: "INVALID_REQUEST", messageIncludes: "/patch/trigger" });
+    expect(context.cron.updateWithPrecondition).not.toHaveBeenCalled();
   });
 
   it("rejects a blank cron.update display name", async () => {

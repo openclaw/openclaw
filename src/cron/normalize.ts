@@ -156,10 +156,10 @@ function coerceSchedule(schedule: UnknownRecord) {
   return { ...next };
 }
 
-function coerceTrigger(trigger: UnknownRecord): UnknownRecord {
+function coerceTrigger(trigger: UnknownRecord, authored = false): UnknownRecord {
   const input = snapshotOwnCronRecord(trigger);
   const script = typeof input.script === "string" ? input.script.trim() : "";
-  const once = parseBoolean(input.once);
+  const once = parseBoolean(input.once) ?? (authored ? input.once : undefined);
   return {
     script,
     ...(once !== undefined ? { once } : {}),
@@ -276,7 +276,7 @@ function normalizeWakeMode(raw: unknown) {
 
 export function normalizeCronJobInput(
   raw: unknown,
-  options: NormalizeOptions = { applyDefaults: false },
+  options: NormalizeOptions & { authored?: boolean } = { applyDefaults: false },
 ): UnknownRecord | null {
   if (!isRecord(raw)) {
     return null;
@@ -383,8 +383,8 @@ export function normalizeCronJobInput(
 
   if ("trigger" in base && base.trigger !== null) {
     if (isRecord(base.trigger)) {
-      next.trigger = coerceTrigger(base.trigger);
-    } else {
+      next.trigger = coerceTrigger(base.trigger, options.authored);
+    } else if (!options.authored || base.trigger === undefined) {
       delete next.trigger;
     }
   }
@@ -484,6 +484,7 @@ export function normalizeCronJobCreate(
   return normalizeCronJobInput(raw, {
     applyDefaults: true,
     ...options,
+    authored: true,
   }) as CronJobCreate | null;
 }
 
@@ -494,5 +495,6 @@ export function normalizeCronJobPatch(
   return normalizeCronJobInput(raw, {
     applyDefaults: false,
     ...options,
+    authored: true,
   }) as CronJobPatch | null;
 }
