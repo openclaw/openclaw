@@ -1107,10 +1107,10 @@ describe("agent harness host capability", () => {
 });
 
 it.each([
-  { policy: "admitted own backup", fallbacks: ["fixture/own"], expected: "fixture/own" },
-  { policy: "explicit empty", fallbacks: [], expected: undefined },
-  { policy: "inherited", fallbacks: undefined, expected: "fixture/global, fixture/default" },
-])("shows the active native model with $policy fallback policy", async ({ fallbacks, expected }) => {
+  { policy: "admitted own backup", fallbacks: ["fixture/own"], activeModel: "own", expected: "fixture/own" },
+  { policy: "explicit empty", fallbacks: [], activeModel: "selected", expected: undefined },
+  { policy: "inherited", fallbacks: undefined, activeModel: "default", expected: "fixture/global, fixture/default" },
+])("shows the active native model with $policy fallback policy", async ({ fallbacks, activeModel, expected }) => {
   const { withOpenClawTestState } = await import("../../test-utils/openclaw-test-state.js");
   const { upsertSessionEntryCore, loadSessionEntry } =
     await import("../../config/sessions/session-accessor.js");
@@ -1161,7 +1161,7 @@ it.each([
       modelRoutingProvenance: {
         requestedProvider: "fixture",
         requestedModel: "selected",
-        stage: "fallback",
+        stage: activeModel === "selected" ? "initial" : "fallback",
       },
       modelFallbackAvailability: resolveModelFallbackAvailability({
         cfg: config,
@@ -1180,7 +1180,7 @@ it.each([
         runSessionKey: target.sessionKey,
         workspaceDir: state.workspaceDir,
         modelProvider: "fixture",
-        modelId: "default",
+        modelId: activeModel,
         runtimeToolAllowlist: ["session_status"],
         toolConstructionPlan: createOpenClawOnlyToolConstructionPlan(),
       });
@@ -1189,7 +1189,7 @@ it.each([
       const text = result.content
         .flatMap((part) => (part.type === "text" ? [part.text] : []))
         .join("\n");
-      expect(text).toContain("Model: fixture/default");
+      expect(text).toContain(`Model: fixture/${activeModel}`);
       expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe(expected);
       expect(loadSessionEntry(target)).toEqual(before);
     } finally {

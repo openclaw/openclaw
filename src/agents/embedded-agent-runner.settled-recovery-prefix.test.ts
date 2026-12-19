@@ -233,13 +233,13 @@ it.each([
 it("forwards admitted fallback policy through embedded dispatch to the actual status tool", async () => {
   await withOpenClawTestState({ label: "embedded-status-policy" }, async (state) => {
     const provider = "status-fixture";
-    const model = "active";
+    const model = "own";
     const config: OpenClawConfig = {
       agents: {
         entries: { main: { workspace: state.workspaceDir } },
         defaults: {
           skipBootstrap: true,
-          model: { primary: `${provider}/${model}`, fallbacks: [`${provider}/global`] },
+          model: { primary: `${provider}/default`, fallbacks: [`${provider}/global`] },
           sandbox: { mode: "off" },
         },
       },
@@ -251,7 +251,7 @@ it("forwards admitted fallback policy through embedded dispatch to the actual st
             auth: "api-key",
             baseUrl: "https://status.example.test/v1",
             agentRuntime: { id: "openclaw" },
-            models: [model, "selected", "own", "global"].map((id) =>
+            models: ["default", "selected", model, "global"].map((id) =>
               modelDefinition(id, { reasoning: false, contextWindow: 64_000, maxTokens: 1024 }),
             ),
           },
@@ -335,7 +335,7 @@ it("forwards admitted fallback policy through embedded dispatch to the actual st
         timeoutMs: 120_000,
         prompt: "Report the current session status.",
       });
-      expect(statusText).toEqual(expect.stringContaining("Model: status-fixture/active"));
+      expect(statusText).toEqual(expect.stringContaining("Model: status-fixture/own"));
       expect(
         typeof statusText === "string" ? statusText.match(/Fallback chain: ([^\n]+)/)?.[1] : undefined,
       ).toBe("status-fixture/own");
