@@ -1,6 +1,6 @@
 import { basename, isAbsolute, resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-import { hasErrnoCode } from "../../../infra/errors.js";
+import { isNotFoundPathError } from "@openclaw/fs-safe/path";
 import { expandHomePrefix, resolveOsHomeDir } from "../../../infra/home-dir.js";
 import { preserveAtPrefixedRelativePath } from "../../path-policy.js";
 import { normalizeFileReferencePrefix } from "../../sandbox-paths.js";
@@ -98,28 +98,37 @@ export async function selectReadPath(
     await access(absolutePath, signal);
     return { kind: "exact", absolutePath };
   } catch (error) {
-    if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
+    if (!isNotFoundPathError(error)) {
       throw error;
     }
-    const matches: string[] = [];
-    for (const candidate of getReadPathVariants(absolutePath)) {
-      try {
-        await access(candidate, signal);
-        matches.push(candidate);
-      } catch (candidateError) {
-        if (!hasErrnoCode(candidateError, "ENOENT") && !hasErrnoCode(candidateError, "ENOTDIR")) {
-          throw candidateError;
-        }
+    return selectReadPathVariant(absolutePath, error, (candidate) => access(candidate, signal));
+  }
+}
+
+export async function selectReadPathVariant(
+  absolutePath: string,
+  error: unknown,
+  access: (candidate: string) => Promise<unknown>,
+  isMissing = isNotFoundPathError,
+): Promise<Exclude<ReadPathSelection, { kind: "exact" }>> {
+  const matches: string[] = [];
+  for (const candidate of getReadPathVariants(absolutePath)) {
+    try {
+      await access(candidate);
+      matches.push(candidate);
+    } catch (candidateError) {
+      if (!isMissing(candidateError)) {
+        throw candidateError;
       }
     }
-    if (matches.length > 1) {
-      return { kind: "ambiguous", matches, error };
-    }
-    const match = matches[0];
-    return match === undefined
-      ? { kind: "missing", error }
-      : { kind: "variant", absolutePath: match };
   }
+  if (matches.length > 1) {
+    return { kind: "ambiguous", matches, error };
+  }
+  const match = matches[0];
+  return match === undefined
+    ? { kind: "missing", error }
+    : { kind: "variant", absolutePath: match };
 }
 
 export function getReadQueuePaths(filePath: string): string[] {
