@@ -42,6 +42,19 @@ export function inspectSessionStorePath(pathname: string): "missing" | "present"
   return "present";
 }
 
+export function unreadableStoreError(
+  action: "inspect" | "read",
+  agentId: string,
+  storePath: string,
+  error: unknown,
+): Error {
+  const reason = String(error).replaceAll(storePath, "[redacted-path]");
+  return new Error(
+    `cannot ${action} legacy session store for agent ${agentId}: ${reason}; store ${storePath}`,
+    { cause: error },
+  );
+}
+
 export function resolveMissingPhysicalPath(pathname: string): string {
   const prefix = resolvePathPrefixSync(path.resolve(pathname));
   return path.join(prefix.existingPath, ...prefix.unresolvedSegments);
