@@ -168,6 +168,6 @@ read_when:
   </Accordion>
 
   <Accordion title="How do I use Brave for browser control?">
-    Set `browser.executablePath` to your Brave binary (or any Chromium-based browser) and restart the Gateway. See [Browser](/tools/browser/configuration#use-brave-or-another-chromium-based-browser).
+    Set `browser.executablePath` to your Brave binary (or any Chromium-based browser) and restart the Gateway. See [Browser](/tools/browser/chromium-browsers#use-brave-or-another-chromium-based-browser).
   </Accordion>
 </AccordionGroup>

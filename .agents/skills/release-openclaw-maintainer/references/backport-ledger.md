@@ -120,6 +120,15 @@ only one earlier release, use P1's recorded cutoff. If neither cutoff is known,
 record an evidence-backed window start. With no earlier release, use the branch
 point on main as both the baseline and window start.
 
+Report pagination and ingestion separately in the intake evidence. A final page
+only proves the list was exhausted. For the ingestion watermark, cite the last
+main SHA processed without gaps and its checkpoint time (UTC). Verify that K is
+that SHA or its ancestor. If the checkpoint trails K, identify the uncovered
+range through K. If the checkpoint is missing or divergent, report freshness as
+unknown. Neither row counts nor the newest candidate date prove coverage.
+Use the pinned inventory to reconcile gaps without changing the review window
+or selection criteria.
+
 Review these fixes:
 
 - **Previous releases:** every fix assessed on P1 or P2 that is not in B. Their

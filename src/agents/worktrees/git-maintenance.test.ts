@@ -72,6 +72,71 @@ it.skipIf(process.platform !== "linux")("inherits Linux resource limits for Git"
   ).toEqual(inheritedLimits);
 });
 
+it.each(["held", "acquired during the pass", "held with graph updates disabled"])(
+  "keeps loose-object maintenance running with the commit-graph lock %s",
+  async (scenario) => {
+    const raced = scenario === "acquired during the pass";
+    const prefix = raced && process.platform !== "win32" ? "worktree-graph-\n" : "worktree-graph-";
+    const repo = await initRepo(tempDirs.make(prefix));
+    await insertRegistryWorktree(env, makeWorktreeRecord(repo, "graph-lock"));
+    const disabled = scenario === "held with graph updates disabled";
+    await git(repo, "config", "maintenance.commit-graph.auto", disabled ? "0" : "1");
+    await git(repo, "config", "maintenance.loose-objects.auto", "1");
+    const directory = path.join(repo, ".git/objects/info/commit-graphs");
+    await fs.mkdir(directory, { recursive: true });
+    const lock = path.join(directory, "commit-graph-chain.lock");
+    const holdLock = () => fs.writeFile(lock, "writer", { flag: "wx" });
+    const maintain = createWorktreeGitMaintenance(env);
+    const progress = new WorktreeGcProgress();
+    {
+      const execute = gitExec.executeGitCommand;
+      using commands = vi.spyOn(gitExec, "executeGitCommand");
+      if (raced) {
+        commands.mockImplementation(async (cwd, args, options) => {
+          if (args[0] === "maintenance") {
+            await holdLock();
+            return await execute(cwd, args, {
+              ...options,
+              env: { ...options?.env, GIT_TRACE: "1" },
+            });
+          }
+          return await execute(cwd, args, options);
+        });
+      } else {
+        await holdLock();
+      }
+      const now = Date.now;
+      using clock = vi.spyOn(Date, "now");
+      clock.mockImplementation(() => now() - 61 * 60_000);
+      await maintain({ automatic: true, progress });
+    }
+    expect(progress.result).toMatchObject({ deferredCount: raced ? 1 : 0, failedCount: 0 });
+    expect(await fs.readFile(lock, "utf8")).toBe("writer");
+    const packs = await fs.readdir(path.join(repo, ".git/objects/pack"));
+    expect(packs.some((name) => name.endsWith(".pack"))).toBe(true);
+
+    await fs.unlink(lock);
+    const next = new WorktreeGcProgress();
+    await maintain({ automatic: true, progress: next });
+    expect(next.result.issues).toEqual([]);
+    expect(next.result.gitMaintenance?.stage).toBe("completed");
+    const graphs = await fs.readdir(directory);
+    expect(graphs.includes("commit-graph-chain")).toBe(!disabled);
+  },
+);
+
+it("keeps a directory blocking the commit-graph lock visible as a failure", async () => {
+  const repo = await initRepo(tempDirs.make("worktree-invalid-graph-lock-"));
+  await insertRegistryWorktree(env, makeWorktreeRecord(repo, "invalid-graph-lock"));
+  await git(repo, "config", "maintenance.commit-graph.auto", "1");
+  const lock = path.join(repo, ".git/objects/info/commit-graphs/commit-graph-chain.lock");
+  await fs.mkdir(lock, { recursive: true });
+  const progress = new WorktreeGcProgress();
+  await createWorktreeGitMaintenance(env)({ progress });
+  expect(progress.result).toMatchObject({ failedCount: 1, deferredCount: 0 });
+  expect((await fs.stat(lock)).isDirectory()).toBe(true);
+});
+
 it("folds the small promisor tail before large history packs", async () => {
   const repo = await initRepo(tempDirs.make("worktree-small-tail-"));
   await insertRegistryWorktree(env, makeWorktreeRecord(repo, "small-tail"));
