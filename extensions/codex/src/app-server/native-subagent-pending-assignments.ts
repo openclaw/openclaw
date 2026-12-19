@@ -16,11 +16,11 @@ import {
 
 type AssignmentKey = Pick<NativeSubagentAssignment, "childThreadId" | "runId">;
 
-function hasCanonicalRunId(entry: AssignmentKey, turnId: string | undefined): boolean {
+export function hasCanonicalRunId(entry: AssignmentKey, turnId: string | undefined): boolean {
   return entry.runId === codexNativeSubagentRunId(entry.childThreadId, turnId);
 }
 
-function hasGenericRunId(entry: AssignmentKey): boolean {
+export function hasGenericRunId(entry: AssignmentKey): boolean {
   return hasCanonicalRunId(entry, undefined);
 }
 
