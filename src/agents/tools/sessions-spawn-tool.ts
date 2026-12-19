@@ -86,6 +86,8 @@ const UNSUPPORTED_SESSIONS_SPAWN_PARAM_KEYS = [
   "replyTo",
   "reply_to",
 ] as const;
+const ONE_SHOT_UNCOLLECTABLE_SPAWN_ERROR =
+  'sessions_spawn: this run ends when it answers, so it can only start runtime="subagent" children in mode="run" that report back to it. Thread, visible, session-mode, ACP and expectsCompletionMessage=false children need a later turn: start that work from a Gateway session (openclaw agent without --local) or a cron job.';
 const loadAcpSpawnModule = createLazyPromise(() => import("../subagents/spawn/acp-spawn.js"));
 const loadSubagentSpawnModule = createLazyPromise(
   () => import("../subagents/spawn/subagent-spawn.js"),
@@ -225,6 +227,16 @@ export function createSessionsSpawnTool(
         }
         const hasCollectParam = Object.hasOwn(params, "collect");
         const collect = params.collect === true;
+        if (
+          opts?.oneShotCliRun &&
+          (params.thread === true ||
+            (params.visible === true && params.task !== undefined) ||
+            params.mode === "session" ||
+            params.runtime === "acp" ||
+            (!collect && params.expectsCompletionMessage === false))
+        ) {
+          return jsonResult({ status: "forbidden", error: ONE_SHOT_UNCOLLECTABLE_SPAWN_ERROR });
+        }
         const assertActive = collect
           ? captureCollectorSpawnGuard(tool, _toolCallId, assertSourceActive)
           : assertSourceActive;
