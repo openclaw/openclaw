@@ -561,9 +561,9 @@ export function migrateBoundedStateSchema(
     return undefined;
   }
   const tables = new Set(pending.flatMap((migration) => migration.tables));
-  const indexes = getCanonicalSqliteNamedIndexContracts(OPENCLAW_STATE_SCHEMA_SQL).filter((index) =>
-    tables.has(index.tableName),
-  );
+  const indexes = getCanonicalSqliteNamedIndexContracts(
+    resolveOpenClawStateCanonicalSchema(db),
+  ).filter((index) => tables.has(index.tableName));
   const sourceSchema = getOpenClawStatePredecessorSchema(previousVersion);
   if (
     !options.versionMigrationOnly &&
