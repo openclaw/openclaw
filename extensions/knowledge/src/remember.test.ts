@@ -512,8 +512,10 @@ it("retains paid history lessons through an excerpt write failure and replays no
   const copiedReader = new KnowledgeStorage(copied);
   const accepted = pending && copiedReader.mutation(f.access, pending).receipt;
   {
-    using inventory = vi.spyOn(f.sourceReader, "listSources").mockResolvedValue([]);
-    using open = vi.spyOn(f.sourceReader, "open").mockRejectedValue(new Error("source unavailable"));
+    using _ = vi.spyOn(f.sourceReader, "listSources").mockResolvedValue([]);
+    using open = vi
+      .spyOn(f.sourceReader, "open")
+      .mockRejectedValue(new Error("source unavailable"));
     await f.run();
     expect(open).not.toHaveBeenCalled();
   }

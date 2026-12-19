@@ -73,10 +73,7 @@ export async function openMemoryHistoryReader(
     const config = resolveMemorySearchSourceConfig(cfg, agentId);
     return config.enabled && config.sources.includes("sessions");
   };
-  const selected = async (
-    sourcePath?: string,
-    onExcluded?: (entry: Source) => void,
-  ) => {
+  const selected = async (sourcePath?: string, onExcluded?: (entry: Source) => void) => {
     await readCurrent();
     if (!historyEnabled()) {
       return [];

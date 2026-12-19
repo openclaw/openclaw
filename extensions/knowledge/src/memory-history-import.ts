@@ -10,12 +10,12 @@ import type {
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
-import type { ConversationSourceWindow } from "./storage-conversations.js";
 import {
   FinishConversationInput,
   RememberItem,
   REMEMBER_EXCERPT_MAX_BYTES,
 } from "./remember-contract.js";
+import type { ConversationSourceWindow } from "./storage-conversations.js";
 import { canonical } from "./storage-types.js";
 import type { StoreRuntime } from "./store-runtime.js";
 

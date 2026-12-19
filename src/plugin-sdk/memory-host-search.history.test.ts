@@ -174,7 +174,8 @@ it("keeps failed and disappeared partial history pending through the scribe bind
       f.complete.mockClear();
       await fs.writeFile(
         archive,
-        content.replace("Synthetic harbor fact 0.", "Rewritten excluded fact.") + "\n" +
+        content.replace("Synthetic harbor fact 0.", "Rewritten excluded fact.") +
+          "\n" +
           JSON.stringify({
             type: "custom",
             customType: "openclaw:bootstrap-context:full",
@@ -478,7 +479,9 @@ it("lets a bound history callback validate and outlive the read budget, then can
       });
       using _ = { [Symbol.dispose]: nextReader.close };
       const nextSource = await nextReader.open(sourcePath);
-      await expect(nextSource!.read(async () => {})).resolves.toMatchObject({ lineCount: expect.any(Number) });
+      await expect(nextSource!.read(async () => {})).resolves.toMatchObject({
+        lineCount: expect.any(Number),
+      });
     } finally {
       reader.close();
       controller.abort();
@@ -581,10 +584,19 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
     await fs.mkdir(path.dirname(archive), { recursive: true });
     for (const [name, rows] of [
       ["empty", []],
-      ["system", [{ type: "message", message: {
-        role: "user", content: "Internal maintenance only.",
-        provenance: { kind: "internal_system", sourceTool: "maintenance" },
-      } }]],
+      [
+        "system",
+        [
+          {
+            type: "message",
+            message: {
+              role: "user",
+              content: "Internal maintenance only.",
+              provenance: { kind: "internal_system", sourceTool: "maintenance" },
+            },
+          },
+        ],
+      ],
     ] as const) {
       await fs.writeFile(
         path.join(path.dirname(archive), `${name}.jsonl.deleted.2026-10-01T12-00-00.000Z`),
