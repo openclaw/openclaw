@@ -819,6 +819,50 @@ describe("Slack interaction lifecycle", () => {
 
   const unavailable = new WebAPIHTTPError(503, "Service Unavailable", {}, "outage");
   const platformError = (error: string) => new WebAPIPlatformError({ ok: false, error });
+  it.each([false, true])(
+    "warns operators once for missing profile access and never retries the denial (initial outage %s)",
+    async (initialOutage) => {
+      const monitor = createMonitorTestContext();
+      using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+      const info = vi.fn().mockRejectedValue(platformError("missing_scope"));
+      if (initialOutage) {
+        info.mockRejectedValueOnce(unavailable);
+      }
+      Object.assign(monitor.app.client, { users: { info } });
+      const { getHandler, app } = setupInteractions({
+        allowFrom: ["U123"],
+        resolveUserName: async (userId, scope, mode) =>
+          mode === "fresh" ? monitor.resolveUserName(userId, scope, mode) : { name: "Ada" },
+      });
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        const settled = createDeferred<Awaited<SessionEvent["settled"]>>();
+        enqueueSessionEventMock.mockReturnValueOnce({
+          id: "refused",
+          cancel: () => false,
+          accepted: Promise.resolve({ ok: false, error: "Access ended" }),
+          settled: settled.promise,
+        });
+        await getHandler()({ ...interaction(), respond });
+        expect(captureInteraction).toHaveBeenCalledTimes(attempt);
+        const source = captureInteraction.mock.lastCall?.[2];
+        await expect(source?.reauthorize()).resolves.toBe(false);
+        settled.resolve({
+          status: "failed",
+          executionStarted: false,
+          delivered: false,
+          error: "Access ended",
+        });
+        await nextTurn();
+        expect.soft(info).toHaveBeenCalledTimes(attempt + Number(initialOutage));
+      }
+      expect(app.client.chat.update).not.toHaveBeenCalled();
+      expect(respond).not.toHaveBeenCalled();
+      expect(warning).toHaveBeenCalledExactlyOnceWith(
+        "OpenClaw can't verify the Slack interaction sender. Add the users:read scope to the Slack app and reauthorize it in your workspace.",
+      );
+    },
+  );
+
   it.each([
     { failure: "token_revoked", error: platformError("token_revoked") },
     { failure: "team_access_not_granted", error: platformError("team_access_not_granted") },
@@ -831,11 +875,12 @@ describe("Slack interaction lifecycle", () => {
     { failure: "retry then missing", error: platformError("user_not_found"), retry: true },
     { failure: "missing user", result: { ok: true } },
     { failure: "wrong user", result: { ok: true, user: { id: "U999" } } },
-    { failure: "unknown failure", error: new Error("Lookup failed") },
+    { failure: "unconfirmed scope error", error: new Error("missing_scope") },
   ])(
     "distinguishes revoked Slack access from an unavailable sender profile ($failure)",
     async ({ error, result, retry, recoverable }) => {
       const monitor = createMonitorTestContext();
+      using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
       const info = vi.fn();
       if (retry) {
         info.mockRejectedValueOnce(unavailable);
@@ -857,8 +902,22 @@ describe("Slack interaction lifecycle", () => {
         recoverable ? { unavailableProfile: { conversationSenderKeys: [] } } : false,
       );
       expect(info).toHaveBeenCalledTimes(retry ? 2 : 1);
+      expect(warning).not.toHaveBeenCalled();
     },
   );
+
+  it("accepts a confirmed sender without warning about profile access", async () => {
+    const monitor = createMonitorTestContext();
+    using warning = vi.spyOn(monitor.logger, "warn").mockImplementation(() => {});
+    const info = vi.fn().mockResolvedValue({ ok: true, user: { id: "U123", name: "Ada" } });
+    Object.assign(monitor.app.client, { users: { info } });
+    const { getHandler } = setupInteractions({ resolveUserName: monitor.resolveUserName });
+    await getHandler()(interaction());
+    await expect(captureInteraction.mock.lastCall?.[2].reauthorize()).resolves.toEqual({
+      senderName: "Ada",
+    });
+    expect(warning).not.toHaveBeenCalled();
+  });
 
   it("refuses a deactivated sender even when the fresh Slack profile still has a name", async () => {
     const monitor = createMonitorTestContext();

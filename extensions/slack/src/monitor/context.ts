@@ -435,6 +435,7 @@ function createSlackMonitorContextFields(
     }
   };
 
+  let warnedMissingProfileScope = false;
   const resolveUserName = async (
     userId: string,
     eventScope?: SlackEventScope,
@@ -464,6 +465,17 @@ function createSlackMonitorContextFields(
       const name = profile.displayName || profile.realName || profile.handle;
       return { name, imageUrl: profile.imageUrl };
     } catch (error) {
+      if (
+        mode === "fresh" &&
+        !warnedMissingProfileScope &&
+        error instanceof WebAPIPlatformError &&
+        error.data.error === "missing_scope"
+      ) {
+        warnedMissingProfileScope = true;
+        logger.warn(
+          "OpenClaw can't verify the Slack interaction sender. Add the users:read scope to the Slack app and reauthorize it in your workspace.",
+        );
+      }
       return { error };
     }
   };

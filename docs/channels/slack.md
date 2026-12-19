@@ -44,9 +44,13 @@ they can give a sender more or fewer tools than the fallback policy.
 Reply buttons created by the agent follow the same checks as a Slack
 message from you. For other buttons, shortcuts, and modals that queue an
 agent turn, OpenClaw rechecks access and refreshes your Slack profile
-before the turn starts. OpenClaw stops the request if Slack reports that your
-account is deactivated or if the conversation moves to another agent or
-session. It never redirects a queued interaction to the new destination.
+before the turn starts. OpenClaw stops the request if Slack reports that
+your account is inactive or if the destination agent or session key changes.
+
+Resetting the same chat can give it a new session ID. If the agent and
+session key stay the same, the queued request can still run in the new
+session after OpenClaw rechecks access.
+
 On workspace installations, OpenClaw checks the current thread, room and
 configured bindings when it selects the agent and again before execution.
 If the conversation uses [ACP](/tools/acp-agents/bindings), send your
@@ -59,8 +63,8 @@ still uses that room's access rules. Replies to a threaded modal stay in
 the thread. If a modal identifies the room only by its session, the reply
 stays in that session.
 
-If Slack can't load your profile, rules that match
-your user ID can still apply. If OpenClaw can't confirm your tool permissions,
+During a temporary Slack profile outage, rules that match your user ID
+can still apply. If OpenClaw can't confirm your tool permissions,
 including [elevated access](/tools/elevated), it stops the request.
 Try again when Slack can load your profile.
 

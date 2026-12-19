@@ -293,7 +293,11 @@ async function captureSlackInteractionEventRoute(
   const ingressChannelType = channelType ?? "channel";
   const chatType = resolveSlackChatType(ingressChannelType);
   const conversationId = channelId ?? senderId;
+  let profileRefused = false;
   const reauthorize: Interaction["reauthorize"] = async () => {
+    if (profileRefused) {
+      return false;
+    }
     const current = await readCurrent(installationIdentity);
     if (!current) {
       return false;
@@ -308,8 +312,11 @@ async function captureSlackInteractionEventRoute(
       interactiveEvent: true,
       refreshSender: true,
     });
+    if (!auth.allowed) {
+      profileRefused = auth.reason === "sender-lookup-failed" || auth.reason === "inactive-sender";
+      return false;
+    }
     if (
-      !auth.allowed ||
       auth.channelType !== channelType ||
       (current.allowNameMatching && auth.channelName !== channelName)
     ) {
