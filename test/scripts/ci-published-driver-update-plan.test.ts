@@ -160,6 +160,15 @@ it
     "one",
     "replacement",
     "unexplained",
+    "missing-reason",
+    "chunks-unavailable",
+    "wrong-disk-build",
+    "missing-middle",
+    "unfinished-middle",
+    "forced-middle",
+    "overlap",
+    "wrong-original-pid",
+    "closed-current",
     "missing-invocation",
     "duplicate-invocation",
     "wrong-pid",
@@ -236,6 +245,38 @@ it
     echo 'Warning: Replaced stale Gateway PID 41 through its service manager; verified 2026.11.34 build candidate after Doctor maintenance.'
     ${scenario.endsWith("fallback") ? "echo 'Gateway daemon detected; restarting'" : ":"}`,
   );
+  const reasonPrefix =
+    "gateway.installation_replaced: Installation replaced: running 2026.11.33 build published; on-disk ";
+  const reasons: Record<string, string | null> = {
+    unexplained: "unrelated-private-shutdown-text",
+    "missing-reason": null,
+    "chunks-unavailable": `${reasonPrefix}runtime chunks unavailable.`,
+    "wrong-disk-build": `${reasonPrefix}2026.11.34 build other-private-build.`,
+  };
+  const reason = Object.hasOwn(reasons, scenario)
+    ? reasons[scenario]
+    : `${reasonPrefix}2026.11.34 build candidate.`;
+  const boots = [
+    [
+      scenario === "wrong-original-pid" ? 99 : 41,
+      1,
+      scenario === "overlap" ? 4 : 2,
+      "planned_restart",
+      reason,
+    ],
+    ...(scenario === "missing-middle"
+      ? []
+      : [
+          [
+            42,
+            3,
+            scenario === "unfinished-middle" ? null : 4,
+            scenario === "forced-middle" ? "forced_stop" : "clean_stop",
+            "stop (SIGTERM)",
+          ],
+        ]),
+    [43, 5, scenario === "closed-current" ? 6 : null, null, null],
+  ];
   const result = f.run(
     `
     mkdir -p .local/bin .local/lib/node_modules/openclaw/dist
@@ -254,8 +295,7 @@ case "$*" in
     node -e 'const db = new (require("node:sqlite").DatabaseSync)(".openclaw/state/openclaw.sqlite");
       db.exec("CREATE TABLE gateway_boot_lifecycle(pid,started_at_ms,completed_at_ms,outcome,reason)");
       const row = db.prepare("INSERT INTO gateway_boot_lifecycle VALUES (?,?,?,?,?)");
-      row.run(41,1,2,"planned_restart","${scenario === "unexplained" ? "restart" : "gateway.installation_replaced: Installation replaced: running 2026.11.33 build published; on-disk 2026.11.34 build candidate."}");
-      row.run(42,3,4,"clean_stop","stop (SIGTERM)"); row.run(43,5,null,null,null);' ;;
+      for (const boot of ${JSON.stringify(boots)}) row.run(...boot);' ;;
   --version) echo 'OpenClaw 2026.11.34' ;;
 esac
 SH
@@ -264,15 +304,26 @@ SH
     { HOME: f.file(".") },
   );
   expect(result.status, result.stderr + result.stdout).toBe(scenario === "one" ? 0 : 1);
-  if (
-    [
-      "unexplained",
-      "missing-invocation",
-      "duplicate-invocation",
-      "wrong-pid",
-      "missing-doctor",
-    ].includes(scenario)
+  const failures: Record<string, string> = {
+    unexplained: "reason:unexpected",
+    "missing-reason": "reason:missing",
+    "chunks-unavailable": "disk:chunks-unavailable",
+    "wrong-disk-build": "disk:mismatch",
+    "missing-middle": "rows:missing",
+    "unfinished-middle": "middle-end:missing",
+    "forced-middle": "middle-outcome:forced_stop",
+    overlap: "old-to-middle:overlap",
+    "wrong-original-pid": "old-pid:mismatch",
+    "closed-current": "current-end:present",
+  };
+  if (Object.hasOwn(failures, scenario)) {
+    expect(result.stderr).toContain(`lifecycle-failures=${failures[scenario]}`);
+    expect(result.stderr).not.toContain("private-");
+    expect(result.stderr).toContain("replacement-correlated=false");
+  } else if (
+    ["missing-invocation", "duplicate-invocation", "wrong-pid", "missing-doctor"].includes(scenario)
   ) {
+    expect(result.stderr).toContain("lifecycle-failures=none");
     expect(result.stderr).toContain("replacement-correlated=false");
   }
   expect(result.stderr.includes("replacement-correlated=true"), result.stderr).toBe(
