@@ -6,6 +6,9 @@ import {
 } from "openclaw/plugin-sdk/plugin-command-runtime";
 import * as sessionStore from "openclaw/plugin-sdk/session-store-runtime";
 import { beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { getSlackRuntime } from "../runtime.js";
+import type { SlackMonitorContext } from "./context.js";
+import { registerSlackBlockActionHandler } from "./events/interactions.block-actions.js";
 import type { deliverSlackSlashReplies } from "./replies.js";
 import {
   buildPreparedModelsProviderDataMock,
@@ -71,6 +74,30 @@ describe("Slack native command argument menus", () => {
   const click = (options: Partial<Parameters<typeof runArgMenuAction>[1]> = {}) =>
     runArgMenuAction(argMenuHandler, { action: { value: menuValue() }, ...options });
   const recordedText = () => recordDeliveredCommandExchangeMock.mock.calls.at(-1)?.[0].replyText;
+  function registerBlockActions(testHarness: typeof harness) {
+    const ctx = Object.assign(testHarness.ctx, {
+      resolveSlackSystemEventRoute: async () => ({ agentId: "main", sessionKey: "session:1" }),
+    }) as unknown as SlackMonitorContext;
+    registerSlackBlockActionHandler({ ctx, handleSlackMessage: vi.fn() });
+  }
+
+  async function clickRegisteredMenu(testHarness: typeof harness, action: Record<string, unknown>) {
+    using enqueue = vi.spyOn(getSlackRuntime().system, "enqueueSessionEvent");
+    const ack = vi.fn().mockResolvedValue(undefined);
+    const actionId = String(action.action_id);
+    const listeners = [...testHarness.actions].filter(([matcher]) =>
+      matcher instanceof RegExp ? matcher.test(actionId) : matcher === actionId,
+    );
+    await runArgMenuAction(
+      async (args) => {
+        await Promise.all(listeners.map(([, handler]) => handler({ ...(args as object), ack })));
+      },
+      { action, message: { ts: "171.222" } },
+    );
+    expect.soft(ack).toHaveBeenCalledOnce();
+    expect.soft(enqueue).not.toHaveBeenCalled();
+  }
+
   async function menu(name: string, testHarness = harness) {
     const { respond } = await runCommandHandler(command(name, testHarness));
     expect(respond).toHaveBeenCalledTimes(1);
@@ -123,6 +150,7 @@ describe("Slack native command argument menus", () => {
 
   beforeAll(async () => {
     harness = createArgMenusHarness();
+    registerBlockActions(harness);
     expect(await registerCommands(harness.ctx, harness.account, trackEvent)).toEqual({
       mode: "native",
     });
@@ -347,6 +375,7 @@ describe("Slack native command argument menus", () => {
       commands: { native: true, nativeSkills: false },
       agents: { defaults: { model: "fixture/model-001", models } },
     });
+    registerBlockActions(testHarness);
     await registerCommands(testHarness.ctx, testHarness.account);
     const { payload, blockId } = await runCommandAndResolveActionsBlock(
       command("model", testHarness),
@@ -390,13 +419,10 @@ describe("Slack native command argument menus", () => {
     expect(longOption.options).toHaveLength(1);
     expect(longOption.options[0]?.value.length).toBeLessThanOrEqual(150);
 
-    const actionHandler = requireHandler(
-      testHarness.actions,
-      /^openclaw_cmdarg/,
-      "model arg-menu action",
-    );
-    await runArgMenuAction(actionHandler, {
-      action: { selected_option: { value: longOption.options[0]?.value } },
+    await clickRegisteredMenu(testHarness, {
+      action_id: "openclaw_cmdarg",
+      type: "external_select",
+      selected_option: longOption.options[0],
     });
     expectSingleDispatchedSlashBody(`/model fixture/${longModel}`);
   });
@@ -429,7 +455,7 @@ describe("Slack native command argument menus", () => {
     expect(text).toContain(firstCallPayload(respond, "menu").text);
     expect(text).not.toContain("openclaw_cmdarg");
     if (type === "button") {
-      await click({ action: { value: menuValue(name, "compact") } });
+      await clickRegisteredMenu(harness, { ...element, type });
       expectSingleDispatchedSlashBody("/tools compact");
     } else {
       expect(text).toContain("tokens");
