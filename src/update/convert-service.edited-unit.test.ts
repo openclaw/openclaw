@@ -105,7 +105,9 @@ it.skipIf(!process.geteuid)(
         readCommand: native.command,
         readDefinitionMutationCapability: ({ env }) =>
           readSystemdDefinitionMutationCapability(env ?? f.env),
-        stage: stageSystemdService,
+        stage: async (args) => {
+          await stageSystemdService(args);
+        },
       }),
     );
     const warn = vi.fn();
