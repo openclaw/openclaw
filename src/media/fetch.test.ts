@@ -57,7 +57,7 @@ async function listFiles(dir: string) {
   });
 }
 
-function mediaRequest(overrides: Partial<Parameters<typeof saveRemoteMedia>[0]> = {}) {
+function mediaRequest(overrides: Partial<Parameters<typeof saveRemoteMedia>[0]>) {
   return {
     url: "https://example.com/file.bin",
     lookupFn: makeLookupFn(),
