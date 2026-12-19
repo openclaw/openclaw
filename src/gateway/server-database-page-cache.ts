@@ -145,7 +145,6 @@ export async function warmGatewayDatabasePageCache(params: {
         { signal, deadlineOwnedByCaller: true },
       );
     } catch (error) {
-      // The startup list can outlive an agent. Once warming starts, a failure may have spent the budget.
       if (
         !workerStarted &&
         target.kind === "agent" &&
