@@ -415,7 +415,7 @@ describe("scripts/test-projects changed-target routing", () => {
       const absolute = path.join(cwd, target);
       expectRun(planRuns([absolute], cwd), "unit", { forwardedArgs: [absolute] });
       expectRun(planRuns(["--watch", target], cwd), "unit", {
-        forwardedArgs: [target],
+        forwardedArgs: ["--watch", target],
         watchMode: true,
       });
     });
@@ -1322,6 +1322,7 @@ export const single = {
             includePatterns: args.some((arg) => arg.endsWith(".config.ts"))
               ? null
               : args.filter((arg) => arg !== "--watch"),
+            forwardedArgs: watchMode ? ["--watch"] : [],
             watchMode,
           },
         );
@@ -1397,7 +1398,7 @@ export const single = {
         databaseWorkerWatchTests: databaseWorkerCoreTestFiles.filter((file) =>
           file.startsWith(`${target.split("/**")[0]}/`),
         ),
-        forwardedArgs: [],
+        forwardedArgs: ["--watch"],
         includePatterns: [target.endsWith(".test.ts") ? target : `${target}/**/*.test.ts`],
         watchMode: true,
       },
@@ -1741,7 +1742,10 @@ export const single = {
   });
 
   it("keeps the top-level extensions watch target on its aggregate owner", () => {
-    expectRun(planRuns(["--watch", "extensions"]), "full-extensions", { watchMode: true });
+    expectRun(planRuns(["--watch", "extensions"]), "full-extensions", {
+      forwardedArgs: ["--watch"],
+      watchMode: true,
+    });
   });
 
   it.each(["extension-telegram", "extension-matrix"])(
@@ -1839,7 +1843,7 @@ export const single = {
         databaseWorkerWatchTests: databaseWorkerExtensionTestFiles.filter((file) =>
           file.startsWith("extensions/matrix/"),
         ),
-        forwardedArgs: [],
+        forwardedArgs: ["--watch"],
         includePatterns: expect.arrayContaining(["extensions/matrix/**/*.test.ts"]),
         watchMode: true,
       },
