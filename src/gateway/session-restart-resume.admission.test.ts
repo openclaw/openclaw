@@ -20,7 +20,10 @@ import {
   readLatestSessionTranscriptReport,
   replaceSessionEntry,
 } from "../config/sessions/session-accessor.js";
-import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import {
+  applySessionEntryOperation,
+  replaceSessionEntrySync,
+} from "../config/sessions/session-accessor.sqlite-entry.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
@@ -31,6 +34,8 @@ import {
   completeGatewayBootLifecycle,
 } from "../infra/gateway-boot-lifecycle.js";
 import { WorkerTaskError } from "../infra/worker-task-pool.js";
+import { resetLogger, setLoggerOverride } from "../logging/logger.js";
+import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import {
   captureActivePluginRegistrySnapshot,
@@ -65,6 +70,7 @@ import {
   resumeMarkedSessions,
   persistRunningSessionsForRestart,
 } from "./session-restart-resume.js";
+import { spyOnResumeSources } from "./session-restart-resume.lifecycle.test-support.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
 const recordedRestartSource = {
@@ -75,6 +81,71 @@ const restartConfig = () => ({
   agents: { entries: { main: {} } },
   commands: { ownerAllowFrom: ["discord:111"] },
 });
+
+it("logs pendingShellCalls in startup restart-resume outcome and summary only when unresolved shell calls remain", ({
+  signal,
+}) =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = restartConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const shellTarget = { agentId: "main", sessionKey: "agent:main:shell-interrupted" };
+    const cleanTarget = { agentId: "main", sessionKey: "agent:main:clean-resumed" };
+    const runId = "interrupted";
+    replaceSessionEntrySync(shellTarget, {
+      sessionId: "shell",
+      updatedAt: 1,
+      activeWriterRunId: runId,
+    });
+    await applySessionEntryOperation(shellTarget, {
+      kind: "fields",
+      patch: { resumeAfterRestart: { sourceRunId: runId, operatorSource: recordedRestartSource } },
+    });
+    for (const callId of ["private-one", "private-two"]) {
+      await applySessionEntryOperation(shellTarget, {
+        kind: "shell-call",
+        runId,
+        call: { callId, key: callId },
+      });
+    }
+    replaceSessionEntrySync(cleanTarget, {
+      sessionId: "clean",
+      updatedAt: 1,
+      activeWriterRunId: "clean-run",
+    });
+    await applySessionEntryOperation(cleanTarget, {
+      kind: "fields",
+      patch: {
+        resumeAfterRestart: { sourceRunId: "clean-run", operatorSource: recordedRestartSource },
+      },
+    });
+    const { resume } = spyOnResumeSources("resume-shell");
+    const logs = createDiagnosticLogRecordCapture();
+    setLoggerOverride({ level: "info", consoleLevel: "silent" });
+    try {
+      await resumeMarkedSessions({
+        context: createContext([], () => cfg),
+        signal,
+        log: { warn: vi.fn() },
+      });
+      await logs.flush();
+      const messages = logs.records
+        .map((r) => r.message)
+        .filter((m) => m.startsWith("startup restart resume"));
+      expect(messages).toContainEqual(
+        expect.stringMatching(/outcome: .*"outcome":"resumed","pendingShellCalls":2/),
+      );
+      expect(messages).toContainEqual(expect.stringMatching(/outcome: .*"outcome":"resumed"}$/));
+      expect(messages).toContainEqual(
+        expect.stringMatching(/resume: .*"resumed":2.*"pendingShellCalls":2/),
+      );
+      expect(messages.join("\n")).not.toContain("private-");
+    } finally {
+      resume.mockRestore();
+      logs.cleanup();
+      setLoggerOverride(null);
+      resetLogger();
+    }
+  }));
 
 it("recovers an interrupted run after one transient discovery worker exit", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
