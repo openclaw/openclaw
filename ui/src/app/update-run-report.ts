@@ -258,6 +258,12 @@ function failureGuidance(run: UpdateRunRecord, cause: UpdateRunCause) {
   if (refusal) {
     return refusal;
   }
+  if (run.reason === "update-running") {
+    return t("updates.run.waitForUpdate");
+  }
+  if (run.reason === "database-schema-preflight") {
+    return t("updates.run.reviewRequirements");
+  }
   const { rollbackOutcome, serviceRunning } = run.verification;
   const checkService =
     rollbackOutcome?.status === "failed" || serviceRunning === false || recoveryUnverified(run)
@@ -324,7 +330,15 @@ export function describeUpdateFailure(run: UpdateRunRecord) {
   );
   const facts = failed.flatMap((step) => step.failureFacts ?? []);
   const shared = formatSharedInstallGatewayFailure({ reason: run.reason, steps: failed });
-  const cause = primaryFailureCause(run, failed, facts);
+  const prerequisite =
+    run.reason === "database-schema-preflight"
+      ? t("updates.run.checkDatabase")
+      : run.reason === "service-pins-release"
+        ? t("updates.run.pinnedRelease")
+        : run.reason === "update-running"
+          ? t("updates.run.pendingUpdate")
+          : undefined;
+  const cause: UpdateRunCause = prerequisite ? "refused" : primaryFailureCause(run, failed, facts);
   const plugin = facts.find((fact) => fact.check === "plugins" && fact.pluginId)?.pluginId;
   const stopped =
     UPDATE_RUN_PHASES.some((name) => name === phase) && phase !== "finished"
@@ -332,6 +346,7 @@ export function describeUpdateFailure(run: UpdateRunRecord) {
       : "";
   const explanation =
     shared ||
+    prerequisite ||
     (cause === "plugin-failed" && plugin
       ? t("updates.history.cause.pluginNamed", { plugin })
       : cause === "unknown" || cause === "none"

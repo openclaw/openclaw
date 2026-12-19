@@ -1092,3 +1092,20 @@ it("keeps a superseded plugin retry only in the recorded output", () => {
   expect(view.report.advisories).toEqual([]);
   expect(view.details).toContain(message);
 });
+
+it.each([
+  ["database-schema-preflight", "database compatibility check"],
+  ["service-pins-release", "systemd service starts a specific release"],
+  ["update-running", "Wait for the earlier update"],
+])("reports %s as a prerequisite without implying activation or migration", (reason, guidance) => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason,
+    steps: [makeStep("requested", "failed", "recorded details")],
+  });
+  const report = view.report.lines.join(" ");
+  expect(report).toContain(guidance);
+  expect(report).not.toMatch(/move your saved data|Gateway service check failed/);
+  expect(view.details).toContain("recorded details");
+});

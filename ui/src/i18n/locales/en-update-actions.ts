@@ -51,6 +51,12 @@ const enUpdateActions = {
       restoreFailed: "OpenClaw couldn’t restore the previous version.",
       unverified: "OpenClaw couldn’t confirm that the Gateway was healthy after the update.",
       serviceDown: "The Gateway wasn’t running after this attempt.",
+      checkDatabase: "The database compatibility check didn’t pass.",
+      reviewRequirements: "Review the database requirements in the update details before retrying.",
+      pendingUpdate: "An earlier update hasn’t finished.",
+      waitForUpdate:
+        "Wait for the earlier update to finish before retrying. If the Gateway is stopped with an update pending, start it to finish the update.",
+      pinnedRelease: "The systemd service starts a specific release directly.",
       maintenanceFailed: "Plugin maintenance also failed.",
       runningAfterRollback: "OpenClaw v{version} was running after rollback.",
       recordedServing: "OpenClaw v{version} was running after this attempt.",

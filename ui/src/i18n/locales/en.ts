@@ -624,7 +624,7 @@ const startupEnglish = {
       confirmDowngrade:
         "This update may install an older version. Rerun the original command in a terminal with the same target and profile to review and confirm the downgrade.",
       pinnedService:
-        "The systemd service starts a specific release directly. Restore the absolute path to openclaw-launcher.mjs in the service command, keeping the runtime and Gateway arguments. Reload the systemd manager and retry.",
+        "Restore the absolute path to openclaw-launcher.mjs in the service command, keeping the runtime and Gateway arguments. Reload the systemd manager and retry.",
       packageOwner: "Run the update as the user who owns the installation.",
       alreadyCurrent: "The requested version is already installed.",
       managedServiceHandoffAlreadyRunning:
