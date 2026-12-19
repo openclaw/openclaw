@@ -202,7 +202,7 @@ overrides:
   qs: 6.17.1
   node-domexception: npm:@nolyfill/domexception@1.0.28
   typebox: 1.4.5
-  tar: 8.0.5
+  tar: 8.1.2
   tough-cookie: 6.0.2
   tsdown>rolldown-plugin-dts: 0.28.8
   web-component-analyzer@2.0.0>typescript: 6.0.3
@@ -616,8 +616,8 @@ importers:
         specifier: 18.0.0
         version: 18.0.0(stylelint@17.16.0(supports-color@10.2.2)(typescript@7.1.0-dev.20261028.1))
       tar:
-        specifier: 8.0.5
-        version: 8.0.5
+        specifier: 8.1.2
+        version: 8.1.2
       tinyglobby:
         specifier: 0.2.17
         version: 0.2.17(patch_hash=80f03d093d02b02b01bb368d96c6f8fc70b768c4c2a226f8bb1c1cd1a1cd63d7)
@@ -10458,8 +10458,8 @@ packages:
   tar-stream@3.2.2:
     resolution: {integrity: sha512-+8NeqHRjQWH9nYlwo2gamAMImZCVzI4UoEgDpWorBt9OEfppiZn+uSkskzQKPWIZyji/C8fpWO7u69G0DX0tbg==}
 
-  tar@8.0.5:
-    resolution: {integrity: sha512-iYroSHv/iVs5Bfy7uXCZVTye64oecqEETP3jvxksDcJlf8E3hreHYyhT+Qu7b+JgniditLaQbk4ZujNAnPEX9w==}
+  tar@8.1.2:
+    resolution: {integrity: sha512-yzdgDKPqRFlEYBtTJVP91hT2zyTwadRzAALlGccmGhNYucV2iJyShQLTdSAh/YY9efLmjNjkktsvAwhVg6Sifw==}
     engines: {node: '>=22'}
 
   teex@1.0.1:
@@ -18764,7 +18764,7 @@ snapshots:
       - bare-buffer
       - react-native-b4a
 
-  tar@8.0.5: {}
+  tar@8.1.2: {}
 
   teex@1.0.1:
     dependencies:
