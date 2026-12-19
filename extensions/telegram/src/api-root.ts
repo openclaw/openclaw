@@ -1,3 +1,6 @@
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
+import type { TelegramThreadSpec } from "./thread-spec.js";
+
 const DEFAULT_TELEGRAM_API_ROOT = "https://api.telegram.org";
 
 const TELEGRAM_BOT_ENDPOINT_SEGMENT_RE = /^bot\d+:[^/]+$/u;
@@ -22,6 +25,33 @@ export function normalizeTelegramApiRoot(apiRoot?: string): string {
     );
   }
   return trimmed.replace(/\/+$/u, "");
+}
+
+export function isTelegramApiEndpointId(value: unknown): value is string {
+  return value === "telegram" || (typeof value === "string" && /^[a-f0-9]{32}$/u.test(value));
+}
+
+// grammY appends /bot… to this prefix. Keep proxy paths distinct, but treat
+// equivalent hosts and default ports alike. Never expose a private URL in a command.
+export function telegramApiEndpointId(apiRoot?: string): string {
+  const prefix = new URL(`${normalizeTelegramApiRoot(apiRoot)}/`).href;
+  return prefix === DEFAULT_TELEGRAM_API_ROOT + "/" ? "telegram" : sha256Hex(prefix).slice(0, 32);
+}
+
+// Forum topics belong to the endpoint across bots. Preserve existing public
+// Telegram forum references. Private topics also belong to one particular bot.
+export function telegramTopicOwnerId(
+  scope: TelegramThreadSpec["scope"],
+  endpoint: string,
+  botUserId?: number,
+) {
+  if (scope === "forum") {
+    return endpoint === "telegram" ? undefined : endpoint;
+  }
+  if (scope !== "dm" || !botUserId) {
+    return undefined;
+  }
+  return endpoint === "telegram" ? String(botUserId) : `${botUserId}.${endpoint}`;
 }
 
 export function isTelegramCloudApiRoot(apiRoot?: string): boolean {
