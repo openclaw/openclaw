@@ -952,32 +952,37 @@ it.each([
   expect(listStoredChatOutboxes(host)).toEqual([]);
 });
 
-it("waits for the visible reply subscription before replaying a send with a lost acknowledgment", async () => {
-  const { sent } = await loseGuardedAck();
-  const subscribed = createDeferred<{ key: string }>();
-  const host = makeChatHost({
-    currentSessionId: "original",
-    reconnectResumeSessionId: "original",
-    requestHandlers: {
-      "sessions.messages.subscribe": () => subscribed.promise,
-      "chat.send": ack("in_flight"),
-    },
-  });
-  onTestFinished(chatOutboxOwner(host).subscribe(host));
-  const ready = syncSelectedSessionMessageSubscription(host);
-  const replay = resumeStoredChatOutboxes(host);
-  try {
-    await vi.dynamicImportSettled();
-    expect(requestCalls(host.request, "sessions.messages.subscribe")).toHaveLength(1);
-    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
-  } finally {
-    subscribed.resolve({ key: host.sessionKey });
-    await Promise.all([ready, replay]);
-  }
-  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toEqual([
-    { ...requireRecord(sent, "original"), __controlUiReconnectResume: true },
-  ]);
-});
+it.each(["original", "another"])(
+  "waits for the visible reply subscription after disconnecting in %s",
+  async (disconnected) => {
+    const { sent } = await loseGuardedAck();
+    const subscribed = createDeferred<{ key: string }>();
+    const host = makeChatHost({
+      currentSessionId: "original",
+      reconnectResumeSessionId: disconnected,
+      requestHandlers: {
+        "sessions.messages.subscribe": () => subscribed.promise,
+        "chat.send": ack("in_flight"),
+      },
+    });
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const ready = syncSelectedSessionMessageSubscription(host);
+    const replay = resumeStoredChatOutboxes(host);
+    try {
+      await vi.dynamicImportSettled();
+      expect(requestCalls(host.request, "sessions.messages.subscribe")).toHaveLength(1);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    } finally {
+      subscribed.resolve({ key: host.sessionKey });
+      await Promise.all([ready, replay]);
+    }
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toEqual([
+      disconnected === "original"
+        ? { ...requireRecord(sent, "original"), __controlUiReconnectResume: true }
+        : sent,
+    ]);
+  },
+);
 
 it.each(["failed", "superseded"] as const)(
   "keeps a lost-ack replay queued for a new observer after a %s subscription",
@@ -1021,11 +1026,8 @@ it.each(["failed", "superseded"] as const)(
     }
     expect(await initial).toBe(false);
     expect(await replacement).toBe(true);
-    if (outcome === "failed") {
-      await resumeStoredChatOutboxes(host);
-    }
+    await waitForFast(() => expect(host.chatRunId).toBe(input.sendRunId));
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
-    expect(host.chatRunId).toBe(input.sendRunId);
   },
 );
 

@@ -80,8 +80,6 @@ export async function sendQueuedChatMessage(
   if (
     queued.sendAttempts &&
     queued.sendState === "waiting-reconnect" &&
-    queued.sessionId &&
-    queued.sessionId === host.reconnectResumeSessionId &&
     visibleDeliverySessionMatches(
       host,
       { sessionKey: retrySessionKey, agentId: retryAgentId },
@@ -95,8 +93,16 @@ export async function sendQueuedChatMessage(
     do {
       subscription = requests.subscriptionReady;
       ready = await subscription;
-    } while (connectionIsCurrent() && subscription !== requests.subscriptionReady);
-    if (!ready) {
+      if (!connectionIsCurrent()) {
+        return "pending";
+      }
+    } while (subscription !== requests.subscriptionReady);
+    if (ready === false) {
+      requests.resumeOutboxOnSubscription = () => {
+        if (connectionIsCurrent()) {
+          void flushStoredChatOutbox(host, chatOutboxDrainDependencies);
+        }
+      };
       return "pending";
     }
   }
