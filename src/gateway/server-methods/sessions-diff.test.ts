@@ -643,6 +643,69 @@ describe("loadSessionDiff", () => {
     },
   );
 
+  it("keeps later index and replacement removals separate from saved files", async () => {
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+    seedRepo({ "old.txt": "prior\n" });
+    repoGit("branch", "original");
+    repoGit("checkout", "-qb", "task");
+    repoGit("mv", "old.txt", "new.txt");
+    write("source.txt", "identical\n");
+    write("copy.txt", "identical\n");
+    repoGit("add", "copy.txt");
+    const prior = await baseline();
+    expect(filePaths(prior)).toEqual(["copy.txt", "new.txt", "source.txt"]);
+    repoGit("restore", "--source=HEAD", "--staged", "old.txt");
+    write("old.txt", "replacement\nsecond line\n");
+    repoGit("add", "source.txt", "old.txt");
+    repoGit("commit", "-qm", "commit sources only", "--", "source.txt", "old.txt");
+    repoGit("rm", "-q", "--cached", "source.txt");
+    repoGit("rm", "-q", "old.txt");
+    expect(await singleComparison("original")).toEqual(prior);
+    const earlier = await baseline();
+    expect(filePaths(earlier)).toEqual([
+      "copy.txt",
+      "copy.txt",
+      "new.txt",
+      "new.txt",
+      "old.txt",
+      "source.txt",
+    ]);
+    const check = async (sessionDiffBaseline: typeof prior, edited = false) => {
+      mockSession(repoRoot, { sessionDiffBaseline });
+      const later = sessionDiffBaseline === prior;
+      const untracked = edited
+        ? [{ ...changedFile("source.txt", "added", 2), untracked: true }]
+        : [];
+      for (const summaryOnly of [false, true]) {
+        expect.soft(await readDiff({ scope: "all", summaryOnly })).toMatchObject({
+          files: untracked,
+          additions: edited ? 2 : 0,
+          deletions: 0,
+        });
+        expect.soft(await readDiff({ scope: "uncommitted", summaryOnly })).toMatchObject({
+          files: later
+            ? [
+                { ...changedFile("copy.txt", "renamed", 0), oldPath: "source.txt" },
+                changedFile("old.txt", "deleted", 0, 2),
+                ...untracked,
+              ]
+            : untracked,
+          additions: edited ? 2 : 0,
+          deletions: later ? 2 : 0,
+        });
+      }
+    };
+    await check(prior);
+    await check(earlier);
+    append("source.txt", "later\n");
+    await check(prior, true);
+    await check(earlier, true);
+    write("source.txt", "identical\n");
+    await check(prior);
+    await check(earlier);
+  });
+
   it("matches a saved chained rename and both records of a file removed from the index", async () => {
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
     vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
@@ -652,8 +715,14 @@ describe("loadSessionDiff", () => {
     try {
       openOpenClawStateDatabase();
       seedRepo({ "first.txt": "original source\n", "notes.txt": "earlier\n" });
+      repoGit("branch", "original");
       repoGit("checkout", "-qb", "task");
-      repoGit("mv", "first.txt", "middle.txt");
+      repoGit("mv", "first.txt", "last.txt");
+      repoGit("rm", "-q", "--cached", "notes.txt");
+      write("middle.txt", "original source\n");
+      const prior = await baseline();
+      repoGit("mv", "last.txt", "first.txt");
+      repoGit("rm", "-q", "first.txt");
       commitFiles("rename on branch");
       const baseCommit = revision();
       repoGit("rm", "-q", "--cached", "notes.txt");
@@ -707,13 +776,12 @@ describe("loadSessionDiff", () => {
       write("middle.txt", "original source\n");
       const original = await baseline();
       const retained = [original, await capture()];
-      const legacy = original && {
-        ...original,
-        files: original.files.filter((file, i) => file.path !== "last.txt" || i === 0),
-      };
+      const legacy = await singleComparison("original");
+      expect(legacy).toEqual(prior);
       const untracked = { path: "middle.txt", status: "added", untracked: true };
       await check(copies, [rename, untracked], 1);
-      await check([...retained, legacy], [], 0);
+      await check(retained, [], 0);
+      await check([legacy], [rename], 0);
       append("middle.txt", "y\n");
       await check([legacy], [rename, untracked], 2);
       await check(retained, [untracked], 2);
@@ -811,6 +879,14 @@ describe("loadSessionDiff", () => {
           }
         }
       }
+      write("b.txt", lines(10));
+      mockSession(repoRoot, {
+        worktree: managed,
+        sessionDiffBaseline: await singleComparison("original"),
+      });
+      await check("all");
+      await check("uncommitted");
+      fs.unlinkSync(path.join(repoRoot, "b.txt"));
       append("c.txt", "x\n");
       for (const sessionDiffBaseline of [moves.original, moves.fresh]) {
         mockSession(repoRoot, { worktree: managed, sessionDiffBaseline });
@@ -911,6 +987,28 @@ describe("loadSessionDiff", () => {
           await check(captured, false);
         }
         if (!reversed && retainFirst) {
+          const checkedRename = { ...changedFile("c.txt", "renamed", 0), oldPath: "b.txt" };
+          for (const replacement of [true, false]) {
+            repoGit("restore", "--source=HEAD", "--staged", "a.txt");
+            write("a.txt", replacement ? "replacement\n" : original);
+            repoGit("commit", "-qm", "change only a", "--", "a.txt");
+            repoGit("rm", "-q", "a.txt");
+            mockSession(repoRoot, { worktree, sessionDiffBaseline: prior });
+            for (const summaryOnly of [false, true]) {
+              expect.soft(await readDiff({ scope: "all", summaryOnly })).toMatchObject({
+                files: [checkedRename],
+                additions: 0,
+                deletions: 0,
+              });
+              expect.soft(await readDiff({ scope: "uncommitted", summaryOnly })).toMatchObject({
+                files: replacement
+                  ? [changedFile("a.txt", "deleted", 0, 1), checkedRename]
+                  : [checkedRename],
+                additions: 0,
+                deletions: Number(replacement),
+              });
+            }
+          }
           const checkDefault = async (sessionDiffBaseline: typeof prior, additions: number) => {
             mockSession(repoRoot, { sessionDiffBaseline });
             for (const summaryOnly of [false, true]) {
