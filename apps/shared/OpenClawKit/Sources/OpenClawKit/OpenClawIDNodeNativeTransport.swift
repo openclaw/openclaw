@@ -232,10 +232,10 @@ public final class OpenClawIDNodeNativeEndpoint: OpenClawIDNodeEndpoint, Sendabl
     public func shutdown() async {}
 }
 
-public enum OpenClawIDNodeNativePackagingError: Error, LocalizedError {
+enum OpenClawIDNodeNativePackagingError: Error, LocalizedError {
     case notPackaged
 
-    public var errorDescription: String? {
+    var errorDescription: String? {
         "Native transport not packaged. Build the Apple XCFramework and rebuild with OPENCLAW_IROH_NATIVE=1."
     }
 }
