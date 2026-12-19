@@ -44,6 +44,10 @@ vi.mock("./update-check.js", async (original) => ({
   resolveNpmChannelTag: vi.fn(),
 }));
 vi.mock("./telemetry.js", () => ({ checkTelemetryUpdate: vi.fn() }));
+vi.mock("../version.js", async (original) => ({
+  ...(await original<typeof import("../version.js")>()),
+  VERSION: "2026.9.7",
+}));
 vi.mock("../process/exec.js", () => ({ runCommandWithTimeout: vi.fn() }));
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);

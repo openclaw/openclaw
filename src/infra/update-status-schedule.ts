@@ -59,9 +59,6 @@ export function getGatewayUpdateSchedule(
 export function refreshGatewayUpdateStatus(getConfig: () => OpenClawConfig): Promise<void> {
   const cfg = getConfig();
   const lifecycle = currentUpdateCheckLifecycle();
-  if (resolveHostUpdateSchedule(null, lifecycle.installStatus?.status)) {
-    return Promise.resolve();
-  }
   const pending = lifecycle.refreshes.get(cfg);
   if (pending) {
     return pending;

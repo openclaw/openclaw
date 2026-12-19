@@ -402,7 +402,7 @@ it("keeps the optional schedule unknown when local identity cannot resolve its c
   expect(install).toHaveBeenCalledExactlyOnceWith(false, expect.any(AbortSignal));
 });
 
-it("serves a cached host install only to capable clients without cold discovery", async () => {
+it("serves a cached host install to capable clients and rediscovers it on refresh", async () => {
   const host = { kind: "host", owner: createMacosAppInstallOwner() } as const;
   cache({ channel: "stable", autoEnabled: false, install: host });
   const config = makeConfig(null, true, false);
@@ -412,16 +412,19 @@ it("serves a cached host install only to capable clients without cold discovery"
     const respond = await requestStatus(() => cfg, {}, undefined, ["update-host-install"]);
     expectPartialReply(respond, { schedule: { channel, autoEnabled: false, install: host } });
   }
-  const refreshed = await requestStatus(
+  expect(install).not.toHaveBeenCalled();
+  install.mockResolvedValue(immutableInstall(baseImmutable));
+  const adopted = await requestStatus(
     () => makeConfig("dev", true),
     { refreshCheckout: true },
     undefined,
     ["update-host-install"],
   );
-  expectPartialReply(refreshed, {
-    schedule: { channel: "dev", autoEnabled: false, install: host },
+  expect(adopted.mock.calls[0]?.[1].schedule.install).toEqual({
+    kind: "immutable",
+    immutable: baseImmutable,
   });
-  expect(install).not.toHaveBeenCalled();
+  expect(install).toHaveBeenCalledWith(true, expect.any(AbortSignal));
   expect(registry).not.toHaveBeenCalled();
 });
 
