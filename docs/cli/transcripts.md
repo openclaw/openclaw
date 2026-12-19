@@ -156,17 +156,13 @@ The selector is the safest value to pass back to `show` or `path`.
 
 The `transcripts` tool rejects unknown parameters. Only `action` is required.
 
-| Parameter                                                       | Actions                                        | Notes                                                                                                            |
-| --------------------------------------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `action`                                                        | all                                            | `start`, `stop`, `status`, `import`, `summarize`, `list`, or `show`.                                             |
-| `title`                                                         | `start`, `import`                              | Label for the capture.                                                                                           |
-| `providerId`, `accountId`, `guildId`, `channelId`, `meetingUrl` | `start`, `import`                              | Source of the transcript. `providerId` defaults to `manual-transcript`; `meetingUrl` keeps only origin and path. |
-| `transcript`                                                    | `import`                                       | Required. Transcript text to store.                                                                              |
-| `speakerLabel`                                                  | `import`                                       | Speaker label for the imported text.                                                                             |
-| `selector`                                                      | `stop`, `summarize`, `show`                    | Exact dated capture selector. Cannot be combined with `sessionId`.                                               |
-| `sessionId`                                                     | `start`, `import`; `stop`, `summarize`, `show` | Raw session ID. For `stop`, `summarize`, and `show`, prefer `selector`.                                          |
-| `limit`                                                         | `list`                                         | 1–50, default 20.                                                                                                |
-| `offset`                                                        | `list`                                         | Continue from `details.nextOffset`.                                                                              |
+| Parameter                                                                | Used by                     | Notes                                        |
+| ------------------------------------------------------------------------ | --------------------------- | -------------------------------------------- |
+| `title`, `providerId`, `accountId`, `guildId`, `channelId`, `meetingUrl` | `start`, `import`           | `providerId` defaults to `manual-transcript` |
+| `sessionId`                                                              | `start`, `import`           | Optional fixed ID                            |
+| `transcript`, `speakerLabel`                                             | `import`                    | `transcript` is required                     |
+| `selector` or `sessionId`                                                | `stop`, `summarize`, `show` | Never both; prefer `selector`                |
+| `limit`, `offset`                                                        | `list`                      | `limit` 1-50, default 20                     |
 
 ## Tool selectors
 
