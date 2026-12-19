@@ -84,3 +84,52 @@ it("keeps the active plugin registry when provider sign-in is declined", async (
   expect(getActivePluginRegistry() === registry).toBe(true);
   expect(isPluginRegistryRetired(registry)).toBe(false);
 });
+
+it("names the allowlist blocker instead of saying no provider plugins are installed", async () => {
+  const root = fs.realpathSync(tempDirs.makeTempDir());
+  const pluginDir = path.join(root, "provider");
+  fs.mkdirSync(pluginDir);
+  writeFixtureJsonSync(path.join(pluginDir, "openclaw.plugin.json"), {
+    id: "allowlist-fixture",
+    providers: ["fixture-provider"],
+    configSchema: { type: "object" },
+  });
+  fs.writeFileSync(
+    path.join(pluginDir, "index.cjs"),
+    `module.exports = {
+      id: "allowlist-fixture",
+      register(api) {
+        api.registerProvider({
+          id: "fixture-provider",
+          label: "Fixture provider",
+          auth: [{
+            id: "synthetic", label: "Synthetic", kind: "custom",
+            async run() { throw new Error("Auth must not start"); }
+          }]
+        });
+      }
+    };`,
+  );
+  vi.stubEnv("OPENCLAW_STATE_DIR", root);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(root, "openclaw.json"));
+  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
+  const registry = createEmptyPluginRegistry();
+  setActivePluginRegistry(registry);
+
+  await expect(
+    runModelsAuthLoginFlowCore({
+      provider: "fixture-provider",
+      method: "synthetic",
+      agent: "main",
+      config: {
+        agents: { entries: { main: { workspace: root } } },
+        plugins: {
+          allow: ["some-other-plugin"],
+          load: { paths: [pluginDir] },
+        },
+      },
+      runtime: { log: vi.fn(), error: vi.fn(), exit: vi.fn() },
+      prompter: createWizardPrompter({}),
+    }),
+  ).rejects.toThrow(/installed but blocked by `plugins\.allow`.*"allowlist-fixture"/);
+});

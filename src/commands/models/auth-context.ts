@@ -3,6 +3,10 @@ import { resolveSharedMainAuthLoginTarget } from "../../agents/auth-profiles/sha
 import { normalizeProviderId } from "../../agents/model-ref-shared.js";
 import { formatCliCommand } from "../../cli/command-format.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/config.js";
+import { normalizePluginsConfig } from "../../plugins/config-state.js";
+import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
+import { resolveManifestOwnerBasePolicyBlock } from "../../plugins/manifest-owner-policy.js";
+import { normalizePluginPolicyId } from "../../plugins/plugin-policy-id.js";
 import { resolveProviderMatch } from "../../plugins/provider-auth-choice-helpers.js";
 import { resolvePluginProvidersCore } from "../../plugins/providers.runtime.js";
 import {
@@ -107,4 +111,47 @@ export async function resolveModelsAuthContext(params?: {
     workspaceDir,
     providers: authProviders,
   };
+}
+
+// uses the full manifest snapshot (not allowlist-filtered) to tell an installed-but-excluded
+// provider from a missing one; only not-in-allowlist is diagnosed so other policy blocks keep
+// the caller's generic message. Diagnostic only: any lookup failure falls back to that message.
+export function resolveAllowlistBlockedProviderHint(params: {
+  provider: string;
+  config: OpenClawConfig;
+  workspaceDir: string;
+}): string | undefined {
+  try {
+    const normalized = normalizeProviderId(params.provider);
+    const snapshot = loadManifestMetadataSnapshot({
+      config: params.config,
+      workspaceDir: params.workspaceDir,
+    });
+    const ownerIds = snapshot.declaredProviderOwners.get(normalized);
+    if (!ownerIds || ownerIds.size === 0) {
+      return undefined;
+    }
+    const normalizedConfig = normalizePluginsConfig(params.config.plugins);
+    const blockedOwners = [...ownerIds].filter((id) => {
+      const plugin = snapshot.byPluginId.get(id);
+      if (!plugin) {
+        return false;
+      }
+      return (
+        resolveManifestOwnerBasePolicyBlock({ plugin, normalizedConfig }) === "not-in-allowlist"
+      );
+    });
+    if (blockedOwners.length === 0) {
+      return undefined;
+    }
+    const entries = blockedOwners
+      .map((id) => normalizePluginPolicyId(id))
+      .filter(Boolean)
+      .toSorted((a, b) => a.localeCompare(b))
+      .map((id) => `"${id}"`)
+      .join(", ");
+    return `Provider "${params.provider}" is installed but blocked by \`plugins.allow\`. Add ${entries} to \`plugins.allow\` to enable sign-in.`;
+  } catch {
+    return undefined;
+  }
 }
