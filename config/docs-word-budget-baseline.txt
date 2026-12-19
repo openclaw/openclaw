@@ -73,7 +73,7 @@ docs/concepts/managed-worktrees.md	251
 docs/concepts/mantis.md	39
 docs/concepts/memory-builtin.md	42
 docs/concepts/messages.md	35
-docs/concepts/model-failover.md	107
+docs/concepts/model-failover.md	69
 docs/concepts/models.md	81
 docs/concepts/multi-agent.md	40
 docs/concepts/multi-user.md	72

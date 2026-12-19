@@ -101,7 +101,9 @@ it.each(["missing", "expired-token", "failed-refresh"] as const)(
     expect(prepare().isFinalAttempt(candidates, 0, new Set())).toBe(true);
     if (failure === "missing") {
       expect(prepare(null).isFinalAttempt(candidates, 0, new Set())).toBe(false);
-      expect(prepare(store, "external-harness").isFinalAttempt(candidates, 0, new Set())).toBe(false);
+      expect(prepare(store, "external-harness").isFinalAttempt(candidates, 0, new Set())).toBe(
+        false,
+      );
     }
     store.profiles[profileId] = { type: "token", provider, token: "synthetic-reconnected-token" };
     expect(prepare().isFinalAttempt(candidates, 0, new Set())).toBe(false);
