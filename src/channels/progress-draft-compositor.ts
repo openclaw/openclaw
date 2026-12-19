@@ -11,7 +11,6 @@ import {
 import {
   createChannelProgressDraftEventHandlers,
   routePreparedProgressItem,
-  type ItemProgressPayload,
 } from "./progress-draft-events.js";
 import { createChannelProgressDraftGate } from "./progress-draft-gate.js";
 import { removeChannelProgressDraftLine } from "./progress-draft-lines.js";
@@ -126,52 +125,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       maxLines: resolveChannelProgressDraftMaxLines(params.entry),
     });
   const toolRuns = createProgressDraftToolRuns(params, quietProgress, mergeUncompactedLine);
-  const replacedItemChildren = new Map<string, Set<string>>();
-  const activeReplacementItems = new Map<string, ItemProgressPayload>();
-
-  const resolveSoleActiveReplacementChild = (
-    parentItemId: string,
-  ): ItemProgressPayload | undefined => {
-    const hasActiveDescendant = (rootId: string): boolean => {
-      const descendants = [...(replacedItemChildren.get(rootId) ?? [])];
-      const seen = new Set<string>([rootId]);
-      while (descendants.length > 0) {
-        const descId = descendants.shift()!;
-        if (seen.has(descId)) {
-          continue;
-        }
-        seen.add(descId);
-        if (activeReplacementItems.has(descId)) {
-          return true;
-        }
-        for (const nextId of replacedItemChildren.get(descId) ?? []) {
-          descendants.push(nextId);
-        }
-      }
-      return false;
-    };
-    const queue = [...(replacedItemChildren.get(parentItemId) ?? [])];
-    const visited = new Set<string>([parentItemId]);
-    const matches: ItemProgressPayload[] = [];
-    while (queue.length > 0) {
-      const id = queue.shift()!;
-      if (visited.has(id)) {
-        continue;
-      }
-      visited.add(id);
-      const activePayload = activeReplacementItems.get(id);
-      if (activePayload && !hasActiveDescendant(id)) {
-        matches.push(activePayload);
-        if (matches.length > 1) {
-          return undefined;
-        }
-      }
-      for (const nextId of replacedItemChildren.get(id) ?? []) {
-        queue.push(nextId);
-      }
-    }
-    return matches.length === 1 ? matches[0] : undefined;
-  };
 
   const clearPreambleExpiryTimer = () => {
     if (preambleExpiryTimer !== undefined) {
@@ -245,8 +198,6 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     transferredDiffStat = undefined;
     lines = [];
     toolRuns?.reset();
-    replacedItemChildren.clear();
-    activeReplacementItems.clear();
     lastRenderedText = "";
     lastRenderedStatusFormat = undefined;
     lastRenderedLines = lines;
@@ -408,38 +359,8 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
     return await renderAfterRetraction();
   };
 
-  const mergeLine = (line: ChannelProgressDraftCompositorLine, replacesItemId?: string) => {
-    const replaceId =
-      params.replaceRunningParentItems === true ? replacesItemId?.trim() : undefined;
-    if (!replaceId || (typeof line === "object" && line.id?.trim() === replaceId)) {
-      return toolRuns ? toolRuns.merge(lines, line) : mergeUncompactedLine(lines, line);
-    }
-    if (toolRuns) {
-      const base =
-        toolRuns.remove(lines, replaceId) ?? removeChannelProgressDraftLine(lines, replaceId);
-      return toolRuns.merge(base, line);
-    }
-    const replaceIndex = lines.findIndex(
-      (entry) => typeof entry === "object" && entry.id?.trim() === replaceId,
-    );
-    if (replaceIndex < 0) {
-      return mergeUncompactedLine(lines, line);
-    }
-    const lineId = typeof line === "object" ? line.id?.trim() : undefined;
-    if (
-      lineId &&
-      lines.some(
-        (entry, index) =>
-          index !== replaceIndex && typeof entry === "object" && entry.id?.trim() === lineId,
-      )
-    ) {
-      const without = removeChannelProgressDraftLine(lines, replaceId);
-      return mergeUncompactedLine(without, line);
-    }
-    const next = [...lines];
-    next[replaceIndex] = line;
-    return next;
-  };
+  const mergeLine = (line: ChannelProgressDraftCompositorLine) =>
+    toolRuns ? toolRuns.merge(lines, line) : mergeUncompactedLine(lines, line);
 
   const noteProgress = async (
     line?: ChannelProgressDraftCompositorLine,
@@ -475,7 +396,7 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
       (isChannelProgressPriorityLine(progressLine) ||
         (typeof progressLine === "object" && progressLine.status?.toLowerCase() === "failed"));
     const shouldStartImmediately = shouldStoreLine && isChannelProgressAttentionLine(progressLine);
-    const nextLines = shouldStoreLine ? mergeLine(progressLine, options?.replacesItemId) : lines;
+    const nextLines = shouldStoreLine ? mergeLine(progressLine) : lines;
     const lineChanged = nextLines !== lines;
     const hasUnconfirmedRender = params.update && formatDraftText(nextLines) !== lastRenderedText;
     const diffStatChanged =
@@ -631,82 +552,15 @@ export function createChannelProgressDraftCompositor(params: ChannelProgressDraf
           return await noteProgress(status);
         }
       }
-      const routeItem = (itemPayload: ItemProgressPayload) =>
-        routePreparedProgressItem({
-          payload: itemPayload,
-          progressMode: params.mode === "progress",
-          commentary: commentaryProgressEnabled,
-          handlers: progressEventHandlers,
-          clearLine,
-          pushCommentary: (text, options) => compositor.pushCommentaryProgress(text, options),
-          pushHeadline: (text, options) => compositor.pushPreambleHeadline(text, options),
-        });
-      if (params.replaceRunningParentItems === true && payload.kind !== "preamble") {
-        const itemId =
-          payload.itemId?.trim() ||
-          (payload.toolCallId?.trim() ? `tool:${payload.toolCallId.trim()}` : undefined);
-        const phase = payload.phase?.trim().toLowerCase();
-        const status = payload.status?.trim().toLowerCase();
-        const isTerminal =
-          phase === "end" ||
-          phase === "result" ||
-          status === "completed" ||
-          status === "failed" ||
-          status === "error" ||
-          status === "cancelled";
-        if (isTerminal) {
-          if (itemId) {
-            activeReplacementItems.delete(itemId);
-            replacedItemChildren.delete(itemId);
-          }
-        } else if (phase === "update") {
-          if (itemId && replacedItemChildren.has(itemId)) {
-            const target = resolveSoleActiveReplacementChild(itemId);
-            if (
-              target &&
-              payload.progressText?.trim() &&
-              !payload.hideFromChannelProgress &&
-              !payload.suppressChannelProgress
-            ) {
-              return await routeItem({
-                ...target,
-                phase: "update",
-                status: payload.status ?? "running",
-                progressText: payload.progressText,
-                meta: undefined,
-                summary: undefined,
-                replacesItemId: undefined,
-              });
-            }
-            diffStatTracker.commitItemEvent(payload);
-            return false;
-          }
-          if (itemId && activeReplacementItems.has(itemId)) {
-            activeReplacementItems.set(itemId, {
-              ...activeReplacementItems.get(itemId),
-              ...payload,
-            });
-          }
-        } else {
-          const replacesItemId = payload.replacesItemId?.trim() || undefined;
-          if (
-            replacesItemId &&
-            itemId &&
-            replacesItemId !== itemId &&
-            !payload.hideFromChannelProgress &&
-            !payload.suppressChannelProgress
-          ) {
-            let children = replacedItemChildren.get(replacesItemId);
-            if (!children) {
-              children = new Set();
-              replacedItemChildren.set(replacesItemId, children);
-            }
-            children.add(itemId);
-            activeReplacementItems.set(itemId, payload);
-          }
-        }
-      }
-      return await routeItem(payload);
+      return await routePreparedProgressItem({
+        payload,
+        progressMode: params.mode === "progress",
+        commentary: commentaryProgressEnabled,
+        handlers: progressEventHandlers,
+        clearLine,
+        pushCommentary: (text, options) => compositor.pushCommentaryProgress(text, options),
+        pushHeadline: (text, options) => compositor.pushPreambleHeadline(text, options),
+      });
     },
     async pushApprovalEvent(
       payload: Parameters<typeof progressEventHandlers.pushApprovalEvent>[0],

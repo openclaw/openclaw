@@ -32,7 +32,7 @@ export function createChannelProgressDraftEventHandlers(params: {
   onItem?: (payload: ItemProgressPayload) => void;
   pushLine: (
     line: ChannelProgressDraftEventLine | undefined,
-    options?: { toolName?: string; startImmediately?: boolean; replacesItemId?: string },
+    options?: { toolName?: string; startImmediately?: boolean },
   ) => Promise<boolean>;
 }) {
   const pushEvent = (
@@ -43,12 +43,7 @@ export function createChannelProgressDraftEventHandlers(params: {
     const line = params.buildLine
       ? params.buildLine(input, options)
       : buildChannelProgressDraftLineForEntry(params.entry, input, options);
-    const replacesItemId =
-      input.event === "item" ? input.replacesItemId?.trim() || undefined : undefined;
-    return params.pushLine(line, {
-      ...(input.event === "tool" ? { toolName: input.name?.trim() } : {}),
-      ...(replacesItemId ? { replacesItemId } : {}),
-    });
+    return params.pushLine(line, input.event === "tool" ? { toolName: input.name?.trim() } : {});
   };
 
   return {
