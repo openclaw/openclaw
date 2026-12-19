@@ -1,6 +1,7 @@
 import { createMessageInjectionAuthority } from "../../auto-reply/reply/message-injection-authority.js";
 import { logMessageQueuedWithBacklogPolicy } from "../../logging/diagnostic-runtime.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import { noteSteeringHandoff } from "../../sessions/session-controller.original-reply.js";
 import {
   getAttachedBackendAttachment,
   isCurrentSessionControllerOperation,
@@ -46,6 +47,7 @@ export async function claimPendingEmbeddedAgentQuestionAnswer(
     registration?.toolAuthority?.assertActive();
     return isCurrent();
   });
+  noteSteeringHandoff(operation);
   const claimed = await guarded.claimPendingUserInputAnswer(
     text,
     { isInboundUserMessage: true },

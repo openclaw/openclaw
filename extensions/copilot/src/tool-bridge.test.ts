@@ -17,6 +17,12 @@ import {
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createAdmittedHostCapabilityTestFixture } from "../../../src/agents/harness/host-capability.test-support.js";
+import * as pluginTools from "../../../src/agents/openclaw-plugin-tools.js";
+import { createVerifiedDiscordSourceScope } from "../../../src/channels/inbound-event/verified-requester-source.js";
+import { withSessionControllerOwner } from "../../../src/sessions/session-controller.context.js";
+import { createReplyOperation } from "../../../src/sessions/session-controller.operation.js";
+import { noteSteeringHandoff } from "../../../src/sessions/session-controller.original-reply.js";
 import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
 import {
   convertOpenClawToolToSdkToolForTest as toSdk,
@@ -113,6 +119,67 @@ function memoryTool() {
 afterEach(() => vi.restoreAllMocks());
 
 describe("createCopilotToolBridge", () => {
+  it("reads verified Discord source facts inside a Copilot tool invocation", async () => {
+    const source = {
+      version: 1,
+      provider: "discord",
+      accountId: "test-account",
+      senderId: "test-owner",
+      channelId: "test-channel",
+      guildId: "test-guild",
+      channelType: 0,
+    } as const;
+    const scope = createVerifiedDiscordSourceScope(source);
+    const observe = vi.fn();
+    const sessionId = "session-1";
+    const sessionKey = searchAttempt.sessionKey;
+    const operation = createReplyOperation({ sessionId, sessionKey, resetTriggered: false });
+    const attempt = {
+      ...searchAttempt,
+      agentId: "agent-1",
+      sessionId,
+      config: directConfig,
+      workspaceDir: "/workspace",
+      toolsAllow: [],
+      exactToolGrant: { mode: "exact", allow: ["tool-a"] } as const,
+    };
+    vi.spyOn(pluginTools, "resolveOpenClawPluginToolsForOptionsAsync").mockImplementation(
+      async ({ options }) => [
+        makeTool({
+          execute: vi.fn(async () => {
+            observe(options?.readVerifiedDiscordSource?.());
+            return textToolResult("probe ran");
+          }),
+        }),
+      ],
+    );
+    let host: Awaited<ReturnType<typeof createAdmittedHostCapabilityTestFixture>> | undefined;
+    let bridge: Bridge | undefined;
+    try {
+      host = await withSessionControllerOwner(operation, () =>
+        createAdmittedHostCapabilityTestFixture({ ...attempt, verifiedDiscordSourceScope: scope }),
+      );
+      bridge = await createBridge({
+        attemptParams: { ...attempt, hostCapabilities: host.hostCapabilities },
+      });
+      const tool = sdkToolNamed(bridge, "tool-a");
+      await expect(invoke(tool, {})).resolves.toMatchObject({ resultType: "success" });
+      expect(observe).toHaveBeenCalledExactlyOnceWith(source);
+      noteSteeringHandoff(operation);
+      await expect(invoke(tool, {}, makeInvocation({ toolCallId: "call-2" }))).resolves.toMatchObject({
+        resultType: "success",
+      });
+      expect(observe.mock.calls).toEqual([[source], [undefined]]);
+    } finally {
+      await bridge?.cleanup?.();
+      host?.closeHost();
+      host?.closeAdmission();
+      scope.close();
+      operation.complete();
+      await operation.ownerSettlement;
+    }
+  });
+
   it("returns empty arrays for unsupported providers without calling the seam", async () => {
     const createOpenClawCodingTools = vi.fn(() => [makeTool()]);
 

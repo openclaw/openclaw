@@ -20,6 +20,9 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { getCurrentSessionControllerOwner } from "../../sessions/session-controller.context.js";
+import { retainsOriginalReplySource } from "../../sessions/session-controller.original-reply.js";
+import { assertSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
@@ -173,6 +176,26 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       !boundGatewayContext || callerIdentity?.gatewayContextResolver?.() !== undefined,
     inactiveError,
   });
+  const sourceScope = attempt.verifiedDiscordSourceScope;
+  const sourceOperation = sourceScope ? getCurrentSessionControllerOwner() : undefined;
+  if (
+    sourceOperation &&
+    sourceOperation.key === sessionKey &&
+    sourceOperation.sessionId === attempt.sessionId
+  ) {
+    sourceScope?.attach(() => {
+      if (attemptSignal?.aborted || !retainsOriginalReplySource(sourceOperation)) {
+        return false;
+      }
+      try {
+        assertActive();
+        assertSessionControllerOperation(sourceOperation);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+  }
   const userTurnEntryId = () =>
     !loopbackAttempt.suppressNextUserMessagePersistence && loopbackAttempt.trigger !== "memory"
       ? loopbackAttempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
@@ -532,6 +555,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         pluginExecutionAuthority: callerIdentity?.operatorAuthority,
         pluginExecutionSkillsSnapshot: skillsSnapshot,
         assertInvocationCurrent: assertCurrent,
+        readVerifiedDiscordSource: sourceScope?.read,
         prepareHostFileMutation: assertActive.prepareSessionSourceStorageEffect,
         nativeHarnessExecution: !denyToolCalls ? nativeLocalExecution : undefined,
         unverifiedExecutionPolicy: true as const,
