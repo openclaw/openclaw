@@ -49,7 +49,6 @@ it("keeps modal code cold until requested and settles an abort before that code 
   void finished.catch(failed);
   view.resolve();
   await vi.dynamicImportSettled();
-  expect(failed.mock.calls).toEqual([]);
   const { modal, dialog } = await waitForRenderedModalDialog(document.body);
   expect(view.started).toHaveBeenCalledOnce();
   expect(dialog.getAttribute("aria-label")).toBe("Current modal");

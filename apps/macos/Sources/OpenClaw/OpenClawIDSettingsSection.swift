@@ -4,6 +4,7 @@ import SwiftUI
 /// What Settings shows about this Mac's OpenClaw ID access. Display data only.
 enum OpenClawIDSettingsPresentation: Equatable {
     case signIn(removal: MacOpenClawIDRemoval?)
+    case remoteOwner(claw: String, needsSignIn: Bool)
     /// Connected through another route (Tailscale, token, SSH); offer to switch.
     case migrate(claw: String, route: String, address: String)
     /// `needsSignIn`: without a node, the route re-reads the claw with the person's Discovery
@@ -54,23 +55,9 @@ final class OpenClawIDSettingsModel {
 
     func presentation(state: AppState) -> OpenClawIDSettingsPresentation? {
         _ = self.revision
-        let device = InstanceIdentity.displayName
-        if let enrolled = self.store.load(), enrolled.memberRole != nil {
-            return .member(
-                claw: enrolled.hostname,
-                device: device,
-                approvedWith: enrolled.approvedWith == .invite
-                    ? "Added with an invite" : "Approved from your other device",
-                needsSignIn: self.store.needsSignIn(enrolled))
-        }
         if let enrolled = self.store.load() {
-            return .owner(
-                claw: enrolled.hostname,
-                device: device,
-                runsTools: enrolled.nodeEnrollmentID != nil,
-                approvedWith: enrolled.approvedWith == .recoveryKit
-                    ? "Approved with your recovery kit" : "Approved from your other device",
-                needsSignIn: self.store.needsSignIn(enrolled))
+            return Self.enrolledPresentation(
+                enrolled, device: InstanceIdentity.displayName, needsSignIn: self.store.needsSignIn(enrolled))
         }
         if let join = self.store.pendingJoin() {
             return .pendingJoin(claw: join.hostname)
@@ -82,6 +69,31 @@ final class OpenClawIDSettingsModel {
             target: state.remoteTarget,
             url: state.remoteUrl,
             removal: self.store.lastRemoval())
+    }
+
+    static func enrolledPresentation(
+        _ enrolled: MacOpenClawIDDevice,
+        device: String,
+        needsSignIn: @autoclosure () -> Bool) -> OpenClawIDSettingsPresentation
+    {
+        if enrolled.approvedWith == .recoveryV2 {
+            return .remoteOwner(claw: enrolled.hostname, needsSignIn: needsSignIn())
+        }
+        if enrolled.memberRole != nil {
+            return .member(
+                claw: enrolled.hostname,
+                device: device,
+                approvedWith: enrolled.approvedWith == .invite
+                    ? "Added with an invite" : "Approved from your other device",
+                needsSignIn: needsSignIn())
+        }
+        return .owner(
+            claw: enrolled.hostname,
+            device: device,
+            runsTools: enrolled.nodeEnrollmentID != nil,
+            approvedWith: enrolled.approvedWith == .recoveryKit
+                ? "Approved with your recovery kit" : "Approved from your other device",
+            needsSignIn: needsSignIn())
     }
 
     static func unenrolledPresentation(
@@ -162,7 +174,8 @@ final class OpenClawIDSettingsModel {
     }
 
     private func startTools() async throws {
-        guard var device = self.store.load(), device.nodeEnrollmentID == nil else { return }
+        guard var device = self.store.load(), device.approvedWith != .recoveryV2,
+              device.nodeEnrollmentID == nil else { return }
         let nodeID = UUID()
         let node = try await OpenClawIDNodeIdentity.loadOrCreate(
             store: OpenClawIDNodeIdentityKeychainStore(enrollmentID: nodeID, purpose: .node))
@@ -224,6 +237,10 @@ final class OpenClawIDSettingsModel {
             return "The claw changed while this was saved. Try again."
         case is OpenClawIDOwnerDeviceActionError:
             return "The claw refused the change. Check that this Mac is still your device."
+        case OpenClawIDNodeEnrollmentError.rollback:
+            return "This route does not follow your saved route. Import any missing signed routes in order."
+        case OpenClawIDNodeEnrollmentError.badSignature, OpenClawIDNodeEnrollmentError.rootMismatch:
+            return "This route could not be verified against your saved Gateway."
         case MacOpenClawIDSignInError.cancelled, MacOpenClawIDSignInAgainError.differentAccount:
             return MacOpenClawIDConnectionIssue.signInFailure(error)
         default:
@@ -268,6 +285,13 @@ struct OpenClawIDSettingsSection: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+            case let .remoteOwner(claw, needsSignIn):
+                self.header(
+                    "Your device on \(claw)",
+                    detail: "Chat and dashboard access only. This Mac doesn’t run tools.",
+                    icon: "checkmark.seal.fill")
+                Button("Open Dashboard") { self.model.retryPrimarySelection() }.disabled(self.model.busy)
+                if needsSignIn { self.signInAgain(claw) }
             case let .owner(claw, device, runsTools, approvedWith, needsSignIn):
                 self.header(
                     "\(device) · Your device on \(claw)",

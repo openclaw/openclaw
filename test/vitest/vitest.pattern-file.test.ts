@@ -18,6 +18,47 @@ const narrow = (include: string[], ...args: string[]) =>
   cli.narrowIncludePatternsForCli(include, ["node", "vitest", "run", ...args]);
 const matches = (file: string, include: string[], ...args: string[]) =>
   cli.matchesVitestCliSelection(file, include, ["run", ...args], "", {});
+
+it("excludes literal non-E2E owners from an E2E CLI filter", () => {
+  expect(narrow(["src/infra/boundary-path.test.ts"], "src/**/*.e2e.test.ts")).toEqual([]);
+});
+
+it("normalizes absolute include entries inside their project root", () => {
+  const root = tempDirs.make("absolute-project-scope-");
+  const file = "src/commands/models.set.e2e.test.ts";
+  expect(
+    cliPatterns.intersectIncludePatterns(
+      ["src/**/*.e2e.test.ts"],
+      [path.join(root, file)],
+      cli.matchesVitestGlob,
+      root,
+    ),
+  ).toEqual([file]);
+  expect(
+    cliPatterns.intersectIncludePatterns(
+      [path.join(root, file)],
+      [file],
+      cli.matchesVitestGlob,
+      root,
+    ),
+  ).toEqual([file]);
+  expect(intersect([`./${file}`], [file])).toEqual([file]);
+  expect(intersect([`.//${file}`], [file])).toEqual([file]);
+});
+
+it("narrows the terminal filename without rewriting directory globs", () => {
+  const patterns = intersect(
+    ["src/**/*.e2e.test.ts"],
+    ["src/{agents/spec.*.test.data,commands}/models*.test.ts"],
+  );
+  expect(patterns).not.toBeNull();
+  expect(filterFiles(["src/commands/models.set.e2e.test.ts"], patterns!)).toEqual([
+    "src/commands/models.set.e2e.test.ts",
+  ]);
+  expect(filterFiles(["src/commands/models.auth.provider-resolution.test.ts"], patterns!)).toEqual(
+    [],
+  );
+});
 function fixturePath(root: string, file: string) {
   const target = path.join(root, file);
   mkdirSync(path.dirname(target), { recursive: true });
@@ -79,6 +120,25 @@ const infraFile = "src/infra/example.test.ts";
 const absoluteInfra = path.resolve(import.meta.dirname, "../..", infraFile);
 const helperFile = "ui/src/helper.ts";
 const uiOwner = ["ui/src/**/" + cliPatterns.nonBrowserTestBasenamePattern];
+
+it.each([["src/infra/boundary-path.test.ts", "git-root"], ["src/infra/boundary-pa"]])(
+  "leaves native listing filename filters to Vitest: %j",
+  (...filters) => {
+    expect(
+      cli.narrowIncludePatternsForCli(
+        ["src/infra/boundary-path.test.ts", "src/infra/git-root.test.ts"],
+        ["node", "vitest", "list", ...filters],
+      ),
+    ).toBeNull();
+  },
+);
+
+it("retains the UI owner when CLI narrowing cannot express an E2E intersection", () => {
+  expect(
+    cliPatterns.narrowIncludePatterns(uiOwner, ["ui/src/**/*.e2e.test.ts"], cli.matchesVitestGlob),
+  ).toEqual(uiOwner);
+});
+
 it.each([
   [infraFile, ["src/infra/**/*.test.ts"], absoluteInfra, true],
   [infraFile, [absoluteInfra], infraFile, true],
@@ -207,11 +267,11 @@ it("preserves native non-browser discovery and shallow extension bounds", () => 
   expect(filterFiles(files, narrow(owner, "ui/src")!).toSorted()).toEqual(withTsx(uiTs).toSorted());
 });
 
-it.each([
-  ["ui/src/**/*.e2e.test.ts", "ui/src/e2e/*.e2e.test.ts"],
-  ["ui/src/**/prefix" + cliPatterns.nonBrowserTestBasenamePattern, "ui/src/**/*.test.ts"],
-])("retains the ambiguity guard for glob-owned inventory %s", (owner, requested) => {
-  expect(() => intersect([owner], [requested])).toThrow(
-    "cannot safely intersect non-literal include path",
-  );
-});
+it.each([["ui/src/**/prefix" + cliPatterns.nonBrowserTestBasenamePattern, "ui/src/**/*.test.ts"]])(
+  "retains the ambiguity guard for glob-owned inventory %s",
+  (owner, requested) => {
+    expect(() => intersect([owner], [requested])).toThrow(
+      "cannot safely intersect non-literal include path",
+    );
+  },
+);
