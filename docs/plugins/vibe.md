@@ -60,6 +60,7 @@ OpenClaw runtime.
   tools without asking. Vibe can't enforce an exec allowlist or
   `ask: "always"`; turns with those settings are refused.
 - **Steering.** A message sent while Vibe is replying joins the running turn.
+- **Images.** Vibe receives images attached to a new turn alongside your message.
 - **Sessions.** Each chat keeps its Vibe session. After two idle minutes,
   the process stops. The next message starts a new process and resumes the session.
 - **Thinking.** OpenClaw applies the selected level to this session only. If Vibe
@@ -80,7 +81,6 @@ OpenClaw runtime.
 
 - Signing in through Vibe itself (`vibe` login) isn't used yet: OpenClaw needs a
   Mistral API key.
-- Images in the message aren't sent to Vibe.
 - Plugin tool-result middleware doesn't run on Vibe turns.
 
 ## Vibe over ACP

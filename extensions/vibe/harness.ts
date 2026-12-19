@@ -793,7 +793,20 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         lifecycle.emitExecutionPhaseOnce("context", { phase: "context_assembled" });
         const started = await open.server.channel.request(
           "turn/start",
-          { sessionId: open.vibeSessionId, message: [{ type: "text", text }] },
+          {
+            sessionId: open.vibeSessionId,
+            message: [
+              { type: "text", text },
+              ...(params.images ?? []).map((image, index) => ({
+                type: "image",
+                attachment: {
+                  alias: `image-${index + 1}`,
+                  mimeType: image.mimeType,
+                  source: { kind: "inline", data: image.data },
+                },
+              })),
+            ],
+          },
           signal,
         );
         const startedTurn = isRecord(started.turn) ? started.turn : {};

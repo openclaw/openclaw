@@ -164,6 +164,38 @@ function terminal(result: AgentHarnessAttemptResult) {
 }
 
 describe("Vibe app-server harness", () => {
+  it("sends prepared images in order with the current prompt", async () => {
+    const { run, requests } = setup();
+    await run({
+      prompt: "Compare",
+      images: [
+        { type: "image", mimeType: "image/png", data: "AQ==" },
+        { type: "image", mimeType: "image/jpeg", data: "Ag==" },
+      ],
+    });
+    expect(
+      (await requests()).find((request) => request.method === "turn/start")?.params.message,
+    ).toEqual([
+      { type: "text", text: "Compare" },
+      {
+        type: "image",
+        attachment: {
+          alias: "image-1",
+          mimeType: "image/png",
+          source: { kind: "inline", data: "AQ==" },
+        },
+      },
+      {
+        type: "image",
+        attachment: {
+          alias: "image-2",
+          mimeType: "image/jpeg",
+          source: { kind: "inline", data: "Ag==" },
+        },
+      },
+    ]);
+  });
+
   it("only claims explicit vibe routes on Mistral's official endpoint", () => {
     const { harness } = setup();
     const supported = (modelProvider: Record<string, unknown>, requestedRuntime = "vibe") =>
