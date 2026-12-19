@@ -19,7 +19,7 @@ setupDesktopDiagnostics(cleanup, "sandbox-observer-relay-", true);
 const KEY = Buffer.from([4, 1, 0, 0, 0, 0, 0, 65]);
 const UPDATE = Buffer.from([3, 1, 0, 0, 0, 0, 0, 64, 0, 64]);
 
-it("authenticates single-use observations on the current noVNC port and closes control after reset", async () => {
+it("authenticates single-use observations on the current noVNC port and closes the viewer when the browser restarts and control after reset", async () => {
   const received: Buffer[][] = [];
   const backendA = http.createServer();
   const backendB = http.createServer();
@@ -143,8 +143,10 @@ it("authenticates single-use observations on the current noVNC port and closes c
       reset(databaseIdentity);
       expect((await closed)[0]).toBe(4006);
     } else {
-      viewer.ws.close();
-      await closed;
+      for (const peer of websockify.clients) {
+        peer.terminate();
+      }
+      expect((await closed)[0]).toBe(1000);
     }
   }
 });
