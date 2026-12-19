@@ -208,8 +208,8 @@ vi.mock("@opentelemetry/sdk-metrics", () => ({
   },
 }));
 
-vi.mock("@opentelemetry/sdk-trace-base", () => ({
-  BasicTracerProvider: class {
+vi.mock("@opentelemetry/sdk-trace", () => ({
+  TracerProvider: class {
     constructor(options?: unknown) {
       traceProviderCtor(options);
     }
@@ -217,9 +217,11 @@ vi.mock("@opentelemetry/sdk-trace-base", () => ({
     getTracer = traceProviderGetTracer;
     shutdown = traceProviderShutdown;
   },
-  BatchSpanProcessor: function BatchSpanProcessor(exporter?: unknown, options?: unknown) {
-    spanProcessorCtor(exporter, options);
+  BatchSpanProcessor: function BatchSpanProcessor(options?: unknown) {
+    spanProcessorCtor(options);
   },
+  AlwaysOnSampler: function AlwaysOnSampler() {},
+  AlwaysOffSampler: function AlwaysOffSampler() {},
   ParentBasedSampler: function ParentBasedSampler() {},
   TraceIdRatioBasedSampler: function TraceIdRatioBasedSampler() {},
 }));

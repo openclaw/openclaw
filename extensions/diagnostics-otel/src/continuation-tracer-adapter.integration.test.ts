@@ -1,10 +1,10 @@
 import { context, metrics, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
-  BasicTracerProvider,
+  TracerProvider,
   InMemorySpanExporter,
   SimpleSpanProcessor,
-} from "@opentelemetry/sdk-trace-base";
+} from "@opentelemetry/sdk-trace";
 import { runAgentLoop, type AgentMessage, type StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { wrapToolWithBeforeToolCallHook } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
@@ -63,6 +63,7 @@ import { createModelRecorders } from "./service-recorders-model.js";
 import { createOperationsRecorders } from "./service-recorders-operations.js";
 import { createToolAndSystemRecorders } from "./service-recorders-tools.js";
 import { createUsageRecorders } from "./service-recorders-usage.js";
+import { createRpcDispatchSpans } from "./service-rpc-dispatch-spans.js";
 import { createDiagnosticsTraceRuntime } from "./service-traces.js";
 
 const OTEL_GLOBAL_API_KEY = Symbol.for("opentelemetry.js.api.1");
@@ -86,8 +87,8 @@ test("parents owned-provider spans from active and carried trace context", async
   expect(context.setGlobalContextManager(contextManager)).toBe(true);
 
   const exporter = new InMemorySpanExporter();
-  const provider = new BasicTracerProvider({
-    spanProcessors: [new SimpleSpanProcessor(exporter)],
+  const provider = new TracerProvider({
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
   });
   try {
     const parent = provider.getTracer("test.parent").startSpan("parent");
@@ -137,8 +138,8 @@ test("keeps one trace across a continue_delegate out-and-back hop", async () => 
   expect(context.setGlobalContextManager(contextManager)).toBe(true);
 
   const exporter = new InMemorySpanExporter();
-  const provider = new BasicTracerProvider({
-    spanProcessors: [new SimpleSpanProcessor(exporter)],
+  const provider = new TracerProvider({
+    spanProcessors: [new SimpleSpanProcessor({ exporter })],
   });
   try {
     const continuationTracer = createContinuationOtelTracerAdapter({
@@ -229,7 +230,7 @@ const CONTINUATION_RETRY_POLICY = {
   mainCommandLane: "main",
 } as const;
 
-function installProductionDiagnostics(provider: BasicTracerProvider) {
+function installProductionDiagnostics(provider: TracerProvider) {
   const traces = createDiagnosticsTraceRuntime(provider.getTracer("openclaw"));
   const recorderRuntime: DiagnosticsRecorderRuntime = {
     ...createDiagnosticsMetrics(metrics.getMeter("openclaw")),
@@ -238,12 +239,13 @@ function installProductionDiagnostics(provider: BasicTracerProvider) {
     captureContent: false,
     tracesEnabled: true,
   };
+  const dispatchSpans = createRpcDispatchSpans();
   const recorders = {
     ...createUsageRecorders(recorderRuntime),
-    ...createOperationsRecorders(recorderRuntime),
+    ...createOperationsRecorders(recorderRuntime, dispatchSpans),
     ...createHarnessRecorders(recorderRuntime),
     ...createModelRecorders(recorderRuntime),
-    ...createToolAndSystemRecorders(recorderRuntime),
+    ...createToolAndSystemRecorders(recorderRuntime, dispatchSpans),
   };
   const handler = createDiagnosticsEventHandler({
     logger: {
@@ -486,8 +488,8 @@ test("exports the typed-tool origin through delayed continuation custody restart
       expect(context.setGlobalContextManager(contextManager)).toBe(true);
 
       const exporter = new InMemorySpanExporter();
-      const provider = new BasicTracerProvider({
-        spanProcessors: [new SimpleSpanProcessor(exporter)],
+      const provider = new TracerProvider({
+        spanProcessors: [new SimpleSpanProcessor({ exporter })],
       });
       resetDiagnosticEventsForTest();
       const diagnostics = installProductionDiagnostics(provider);
