@@ -200,6 +200,12 @@ it.each([
   ],
   ["an explicit command in onchar mode", onchar, commanded, { ...explicit, activation: "/reset" }],
   [
+    "an explicit Bash request after a mention",
+    onchar,
+    { commandText: "/bash help", BodyForAgent: "/bash help", CommandAuthorized: true },
+    { ...explicit, activation: "@bot /bash help" },
+  ],
+  [
     "an explicit command that also matches a chat prefix",
     { ...onchar, oncharPrefixes: ["/"] },
     { commandText: "/reset", CommandAuthorized: true, CommandSource: "text" },
