@@ -504,7 +504,7 @@ export async function runTestProjects(
       const execution = parseVitestExecutionArgs(cliArgs, parseCLI);
       spec.fsModuleCache = execution?.options.fsModuleCache;
       spec.recordDependencies = execution?.options.experimental?.recordDependencies;
-      if (execution?.options.fsModuleCachePath !== undefined) {
+      if (!execution || execution.options.fsModuleCachePath !== undefined) {
         spec.cacheAssignment = { kind: "caller" };
       }
       if (!execution) {

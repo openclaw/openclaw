@@ -86,7 +86,8 @@ per configuration with ordinary cache warming. Cloned transform slots retain
 that identity. Captures lease and clear native dependency records while keeping
 optimizer and result caches. Windows, watch mode, caller-owned or disabled caches,
 and unavailable leases retain per-capture isolation. Native dependency recording
-requested without OpenClaw export retains the caller's output location.
+requested without OpenClaw export retains the caller's output location. Native
+non-run commands retain their native cache directory selection.
 
 Compare complete paired job times, including cold misses, recording, and artifact
 upload. `capturePreparationMs` excludes final serialization and file writing as

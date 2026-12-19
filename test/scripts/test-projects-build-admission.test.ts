@@ -1550,6 +1550,22 @@ describe("test-projects build admission", () => {
     },
   );
 
+  it.each([[], ["--experimental.recordDependencies=true"]])(
+    "keeps native cache clearing outside scheduler capture state: %j",
+    async (recordingArgs) => {
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE", "1");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", "");
+      vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_ROOT", tempDirs.make("native-cache-control-"));
+      vi.stubEnv("OPENCLAW_VITEST_OBSERVATION_DIR", "");
+      await start([configPath("unit-fast"), "--", "--clearCache", ...recordingArgs]);
+      await terminal.promise;
+      expect(commands.reader).toHaveBeenCalledOnce();
+      expect(
+        commands.reader.mock.calls[0]![0].env.OPENCLAW_VITEST_OBSERVATION_CACHE_DIR,
+      ).toBeUndefined();
+    },
+  );
+
   it.each([
     { args: ["--help=true"], prepare: false },
     { args: ["--help", "false"], prepare: true },

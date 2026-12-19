@@ -26,6 +26,16 @@ if (not args.isolated_workspace or sys.platform != "linux"
 source = Path(__file__).resolve().parents[2]
 output = args.output.resolve()
 output.mkdir(parents=True)
+cache_reporter = output / "cache-directory-reporter.mjs"
+cache_reporter.write_text("""
+import { writeFileSync } from 'node:fs';
+export default class {
+  onInit(context) { this.context = context; }
+  onTestRunEnd() {
+    writeFileSync(process.env.OPENCLAW_BENCHMARK_CACHE_RECEIPT, this.context.vite.config.cacheDir);
+  }
+}
+""")
 config = "test/vitest/vitest.unit-fast.config.ts"
 files = [
     "src/channels/progress-draft-lines.test.ts",
@@ -109,6 +119,7 @@ def measure(mode, sample, phase):
         env.pop(name, None)
     env.update(CI="1", FORCE_COLOR="0", OPENCLAW_VITEST_RUNTIME="node",
                OPENCLAW_VITEST_MAX_WORKERS="1", OPENCLAW_VITEST_FS_MODULE_CACHE="1")
+    env["OPENCLAW_BENCHMARK_CACHE_RECEIPT"] = str(directory / "cache-directory.txt")
     env[f"OPENCLAW_VITEST_FS_MODULE_CACHE_{'PATH' if mode == 'isolated' else 'ROOT'}"] = str(cache)
     if capture:
         env["OPENCLAW_VITEST_OBSERVATION_DIR"] = str(directory)
@@ -116,6 +127,7 @@ def measure(mode, sample, phase):
     command = ["/usr/bin/time", "-f", "%U\t%S\t%M", "-o", str(metrics), args.node,
                "scripts/run-vitest.mjs", "--config", config, "--maxWorkers=1",
                "--reporter=verbose", "--reporter=./scripts/lib/vitest-resource-reporter.mts",
+               f"--reporter={cache_reporter}",
                "--reporter=json", f"--outputFile={directory / 'results.json'}",
                *( ["--experimental.recordDependencies=true"] if capture
                   else ["--testNamePattern=(?!)"] ), *files]
@@ -127,6 +139,12 @@ def measure(mode, sample, phase):
                        stderr=subprocess.STDOUT, check=True)
     elapsed = time.perf_counter() - started
     user, system, rss = map(float, metrics.read_text().split())
+    actual_cache = Path((directory / "cache-directory.txt").read_text()).resolve()
+    expected_cache = (vite_directory if mode == "scheduled" else
+                      directory / "vite" if capture else source / "node_modules/.vite")
+    if actual_cache != expected_cache and not (
+            actual_cache.parent.name == "vitest" and actual_cache.parent.parent == expected_cache):
+        raise RuntimeError(f"{mode} {phase} {sample}: unexpected Vite cache or isolated fallback")
     result = json.loads((directory / "results.json").read_text())
     identities = sorted((str(Path(test["name"]).relative_to(source)),
                          sorted((case["fullName"], case["status"])
