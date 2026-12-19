@@ -442,6 +442,7 @@ export async function runTestProjects(
   );
 
   if (runSpecs.length === 0) {
+    printNoChangedTestTargets(changedTargetPlan?.skippedBroadFallbackPaths ?? []);
     const listingCode = await writeEmptyVitestListing(forwardedArgs, process.cwd());
     if (listingCode !== null) {
       process.exitCode = listingCode;
@@ -452,7 +453,6 @@ export async function runTestProjects(
       );
       return;
     }
-    printNoChangedTestTargets(changedTargetPlan?.skippedBroadFallbackPaths ?? []);
     printTestSummary("skipped", 0, performance.now() - suiteStartedAt);
     return;
   }

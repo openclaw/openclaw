@@ -268,7 +268,39 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
       });
       expect(result.code, result.stderr).toBe(0);
       expect(JSON.parse(stdout ? result.stdout : text(output))).toEqual([]);
+      expect(result.stderr).toContain("no changed test targets; skipping Vitest");
       expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest(
+    "lists inherited extension files in one JSON invocation",
+    async ({ expect, reports }) => {
+      const result = await reports.run("chunks", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", "--json"],
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const files: { file: string }[] = JSON.parse(result.stdout);
+      expect(files.map(({ file }) => path.relative(reports.root, file)).toSorted()).toEqual(
+        reportChunkTestFiles.map((file) => path.normalize(file)).toSorted(),
+      );
+    },
+  );
+
+  reportTest(
+    "rejects invalid list arguments before a valid sibling writes",
+    async ({ expect, reports }) => {
+      const output = path.join(reports.root, "reports/retained-list.json");
+      fs.writeFileSync(output, "retained inventory");
+      const result = await reports.run("invalid-list", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["list", "--filesOnly", `--json=${output}`],
+      });
+      expect(result.code, result.stderr).toBe(1);
+      expect(text(output)).toBe("retained inventory");
     },
   );
 

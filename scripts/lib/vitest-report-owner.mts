@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { CliOptions, JsonTestResults } from "vitest/node";
 import { getVitestSubcommand, vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
 import { nativeHelpRequested, parseVitestExecutionArgs } from "./vitest-cli.mts";
-import { vitestInfrastructureExitCode } from "./vitest-outcome.mts";
+import { VitestUsageError, vitestInfrastructureExitCode } from "./vitest-outcome.mts";
 import type { VitestReportCapture } from "./vitest-report-capture.mts";
 
 export type VitestReportOutcome = {
@@ -108,10 +108,14 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
     invocations.some(({ args }) => getVitestSubcommand(args) === "list")
   ) {
     const { parseCLI } = await import("vitest/node");
+    let argumentError: VitestUsageError | undefined;
     const parsedListings = invocations.map(({ args }) => {
       try {
         return nativeHelpRequested(args, parseCLI) ? null : parseCLI(["vitest", ...args]);
-      } catch {
+      } catch (error) {
+        argumentError ??= new VitestUsageError(
+          error instanceof Error ? error.message : String(error),
+        );
         return null;
       }
     });
@@ -136,6 +140,9 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
       destinations.length,
       "Native lists across multiple projects require distinct report destinations. Run each project separately.",
     );
+    if (argumentError) {
+      throw argumentError;
+    }
     return null;
   }
 

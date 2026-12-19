@@ -1303,7 +1303,7 @@ function createBoundedExtensionPlans(
 ) {
   const { config, forwardedArgs, watchMode } = plan;
   const roots = EXTENSION_TEST_PROCESS_ROOTS.get(config);
-  if (watchMode || !roots) {
+  if (watchMode || nativeCommand === "list" || !roots) {
     return [plan];
   }
   const includeFilePath = ownsIncludeSelection(plan.includePatterns, ownedTargets)

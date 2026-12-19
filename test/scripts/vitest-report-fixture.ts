@@ -27,6 +27,7 @@ export type ReportFixtureMode =
   | "serial"
   | "file-list"
   | "mixed-list"
+  | "invalid-list"
   | "bench-filter"
   | "parallel"
   | "automatic"
@@ -311,7 +312,7 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
         fs.readFileSync(path.join(root, configs[0]!), "utf8"),
       );
     }
-    if (mode === "mixed-list") {
+    if (mode === "mixed-list" || mode === "invalid-list") {
       write(
         path.join(root, "test/vitest/vitest.ui-e2e.config.ts"),
         fs.readFileSync(path.join(root, configs[0]!), "utf8"),
@@ -327,6 +328,9 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
             : [...configs];
     if (mode === "mixed-list") {
       targets.push("test/vitest/vitest.ui-e2e.config.ts");
+    }
+    if (mode === "invalid-list") {
+      targets = [configs[0]!, "test/vitest/vitest.ui-e2e.config.ts"];
     }
     if (mode === "empty-selection") {
       targets = [];
