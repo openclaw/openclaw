@@ -31,6 +31,7 @@ async function generateGeminiInlineDataText(params: {
   request?: ProviderRequestTransportOverrides;
   model?: string;
   prompt?: string;
+  language?: string;
   timeoutMs: number;
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
@@ -54,9 +55,17 @@ async function generateGeminiInlineDataText(params: {
     });
   const url = `${baseUrl}/models/${model}:generateContent`;
 
-  const prompt = params.prompt?.trim() || params.defaultPrompt;
+  const language = params.language?.trim();
+  // Only the dedicated model accepts structured language hints. General models use the prompt.
+  const transcribe = model === "gemini-transcribe-1";
+  const instruction = params.prompt?.trim() || params.defaultPrompt;
+  const prompt =
+    language && !transcribe ? `${instruction}\nTranscription language: ${language}.` : instruction;
 
   const body = {
+    ...(transcribe && language && language !== "auto"
+      ? { generationConfig: { audioTranscriptionConfig: { languageCodes: [language] } } }
+      : {}),
     contents: [
       {
         role: "user",
@@ -93,8 +102,9 @@ async function generateGeminiInlineDataText(params: {
       { requestHeaders: headers },
     );
     const parts = payload.candidates?.[0]?.content?.parts ?? [];
+    // Transcription models answer in `audioTranscription` instead of `text`.
     const text = parts
-      .map((part) => part?.text?.trim())
+      .map((part) => (part?.audioTranscription?.text ?? part?.text)?.trim())
       .filter(Boolean)
       .join("\n");
     if (!text) {
