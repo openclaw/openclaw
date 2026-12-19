@@ -23,30 +23,6 @@ it("shared search/get/health roundtrip uses native publication, provenance and r
     pagination: true,
     candidates: ["trigger", "project"],
     projectFilter: false,
-    store: true,
-    storeFields: [
-      {
-        field: "excerpt",
-        required: true,
-        description: "Verbatim quote from the user's message or source supporting this memory.",
-      },
-      {
-        field: "kind",
-        required: true,
-        description: "Knowledge claim kind.",
-        values: ["fact", "preference", "decision", "commitment", "event", "belief"],
-      },
-      {
-        field: "subject",
-        required: false,
-        description: "Existing page title, alias, or ID this memory belongs to.",
-      },
-      {
-        field: "attribution",
-        required: false,
-        description: "Who stated or observed this memory.",
-      },
-    ],
   });
   const literal = await provider.search({ query: "Orchid" });
   const result = await provider.search({ query: "Orchid fertilizer" });
@@ -597,9 +573,21 @@ it("retirement drains the shared lane, rollback resumes, close-all fences retain
   expect((await (await f.open()).provider.health()).status).toBe("ready");
 });
 
-it("advertises storeFields and stores excerpt-backed claims through providerRuntime.store", async () => {
+it("advertises storeFields and enforces host excerpt verification and contradiction checks", async () => {
   const f = await memoryFixture(tempDirs);
-  const { provider } = await f.open();
+  const allowedQuotes = new Set(["I prefer concise replies.", "The pump is not running."]);
+  const verifiedContext = {
+    authority: {
+      kind: "session" as const,
+      sessionKey: "agent:main:owner",
+      sessionId: "owner-1",
+      sandboxed: false,
+      audience: { kind: "owner-private" as const, agentId: "main" },
+      resolveUserMessageExcerpt: (quote: string) => (allowedQuotes.has(quote) ? quote : undefined),
+    },
+    assertCurrent() {},
+  };
+  const { provider } = await f.open(verifiedContext);
   expect(provider.capabilities.store).toBe(true);
   expect(provider.capabilities.storeFields).toEqual(
     expect.arrayContaining([
@@ -624,13 +612,32 @@ it("advertises storeFields and stores excerpt-backed claims through providerRunt
     status: "rejected",
     reason: expect.stringContaining("kind"),
   });
+  await expect(
+    provider.store!({
+      text: "Fabricated preference",
+      excerpt: "User never said this.",
+      kind: "preference",
+    }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("Nothing was saved."),
+  });
+  await expect(
+    provider.store!({
+      text: "The pump is running.",
+      excerpt: "The pump is not running.",
+      kind: "fact",
+    }),
+  ).resolves.toEqual({
+    status: "rejected",
+    reason: expect.stringContaining("Nothing was saved."),
+  });
 
   const stored = await provider.store!({
     text: "Prefer concise replies",
     excerpt: "I prefer concise replies.",
     kind: "preference",
     attribution: "user in session",
-    tags: ["style"],
   });
   expect(stored).toMatchObject({
     status: "stored",
@@ -642,10 +649,76 @@ it("advertises storeFields and stores excerpt-backed claims through providerRunt
   ).toBe(true);
 });
 
-it("omits store capability when writesEnabled is false", async () => {
-  const f = await memoryFixture(tempDirs, { writesEnabled: false });
-  const { provider } = await f.open();
-  expect(provider.capabilities.store).toBeUndefined();
-  expect(provider.capabilities.storeFields).toBeUndefined();
-  expect(provider.store).toBeUndefined();
+it("blocks subsequent private writes when a conversation grant is downgraded to read-only", async () => {
+  const f = await memoryFixture(tempDirs);
+  const adminAction = {
+    source: "session-action" as const,
+    api: f.api,
+    action: {
+      pluginId: "knowledge",
+      actionId: "stores_grant",
+      client: {
+        connId: "admin-conn",
+        scopes: ["operator.read", "operator.write", "operator.admin"],
+        assertCurrent() {},
+      },
+    },
+  };
+  const sessionKey = f.conversation.sessionKey;
+  const quote = "Keep the deploy window at 2am.";
+  const snap1 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
+  await f.service.stores_grant(
+    { sessionKey, access: "read-write", expectedRevision: snap1.grants.revision },
+    adminAction,
+  );
+  const ctx = {
+    authority: {
+      kind: "session" as const,
+      sessionKey,
+      sessionId: f.conversation.sessionId,
+      sandboxed: false,
+      audience: f.conversation,
+      resolveUserMessageExcerpt: (text: string) => (text === quote ? quote : undefined),
+    },
+    assertCurrent() {},
+  };
+  const { provider } = await f.open(ctx);
+  expect(provider.capabilities.store).toBe(true);
+  const snap2 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
+  await f.service.stores_grant(
+    { sessionKey, access: "read", expectedRevision: snap2.grants.revision },
+    adminAction,
+  );
+  await expect(
+    provider.store!({
+      text: "Deploy window is 2am.",
+      excerpt: quote,
+      kind: "decision",
+    }),
+  ).rejects.toThrow(/read-only|permission to save/i);
+  expect((await provider.search({ query: "Deploy window" })).hits).toHaveLength(0);
+});
+
+it("omits store capability when writesEnabled is false or no excerpt verifier is supplied", async () => {
+  const readOnly = await memoryFixture(tempDirs, {}, { writesEnabled: false });
+  const { provider: ro } = await readOnly.open({
+    authority: {
+      kind: "session",
+      sessionKey: "agent:main:owner",
+      sessionId: "owner-1",
+      sandboxed: false,
+      audience: { kind: "owner-private", agentId: "main" },
+      resolveUserMessageExcerpt: (q: string) => q,
+    },
+    assertCurrent() {},
+  });
+  expect(ro.capabilities.store).toBeUndefined();
+  expect(ro.capabilities.storeFields).toBeUndefined();
+  expect(ro.store).toBeUndefined();
+
+  const noVerifier = await memoryFixture(tempDirs);
+  const { provider: nv } = await noVerifier.open();
+  expect(nv.capabilities.store).toBeUndefined();
+  expect(nv.capabilities.storeFields).toBeUndefined();
+  expect(nv.store).toBeUndefined();
 });

@@ -53,7 +53,7 @@ function assertMemoryStoreRequest(request: MemoryStoreRequest) {
   if (request.tags !== undefined && !request.tags.every((tag) => typeof tag === "string")) {
     throw new Error("memory store tags must be strings");
   }
-  assertOptionalStoreString(request.title, "title", MAX_MEMORY_STORE_FIELD);
+  assertOptionalStoreString(request.title, "title", MAX_MEMORY_STORE_TEXT);
   assertOptionalStoreString(request.excerpt, "excerpt", MAX_MEMORY_STORE_EXCERPT);
   assertOptionalStoreString(request.kind, "kind", MAX_MEMORY_STORE_FIELD);
   assertOptionalStoreString(request.subject, "subject", MAX_MEMORY_STORE_FIELD);

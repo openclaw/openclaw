@@ -118,19 +118,37 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           throw new Error("Knowledge memory lease is closed or retiring.");
         }
       };
+      const resolveWritePrincipal = memoryPrincipal(
+        context,
+        agentId,
+        stores.policy.operatorRead,
+        purpose,
+        stores.grantFor,
+        true,
+      );
+      const writePrincipal = () => {
+        if (!stores.policy.writesEnabled) {
+          throw new Error("Knowledge writes are disabled.");
+        }
+        const resolved = resolveWritePrincipal();
+        pinned.assertSame();
+        return resolved;
+      };
       const run = async <T>(
         provision: boolean,
         operation: (runtime: StoreRuntime, access: VaultAccess) => Promise<T>,
         whenEmpty?: () => NoInfer<T>,
         content = true,
         useLane = true,
+        write = false,
       ): Promise<T> => {
         lease();
         if (content) {
           assertContentAccess();
         }
+        const resolveActive = write ? writePrincipal : principal;
         const opened = await stores.open(
-          principal,
+          resolveActive,
           { provision: provision && context.authority.kind === "session" },
           incarnation,
         );
@@ -145,10 +163,14 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           signal: context.signal,
           assertCurrent: () => {
             lease();
+            if (write) {
+              writePrincipal();
+            }
             opened.access.assertCurrent();
           },
         };
         const execute = async () => {
+          guarded.assertCurrent();
           const result = await operation(opened.runtime, guarded);
           guarded.assertCurrent();
           return result;
@@ -157,83 +179,112 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
           ? opened.runtime.enqueue(guarded.assertCurrent, execute, { signal: guarded.signal })
           : execute();
       };
-      const canStore =
+      const excerptResolver =
+        context.authority.kind === "session"
+          ? context.authority.resolveUserMessageExcerpt
+          : undefined;
+      let canStore = false;
+      if (
         stores.policy.writesEnabled &&
         !pinned.principal.healthOnly &&
-        context.authority.kind === "session" &&
-        stores.grantFor(context.authority.sessionKey) !== "read";
+        typeof excerptResolver === "function"
+      ) {
+        try {
+          writePrincipal();
+          canStore = true;
+        } catch {
+          canStore = false;
+        }
+      }
       const storeClaim = (request: MemoryStoreRequest): Promise<MemoryStoreResult> =>
-        run(true, async ({ client: storage, vaultId }, guarded) => {
-          const text = request.text.trim();
-          if (text.length > 500) {
-            return {
-              status: "rejected" as const,
-              reason: "Knowledge claims must be at most 500 characters.",
-            };
-          }
-          const excerpt = request.excerpt?.trim() ?? "";
-          if (!excerpt) {
-            return {
-              status: "rejected" as const,
-              reason: "Knowledge requires a verbatim source quote in excerpt to store a memory.",
-            };
-          }
-          if (Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES) {
-            return {
-              status: "rejected" as const,
-              reason: "Knowledge excerpt exceeds 16 KiB.",
-            };
-          }
-          const rawKind = request.kind?.trim().toLowerCase() ?? "";
-          if (!KNOWLEDGE_CLAIM_KIND_SET.has(rawKind)) {
-            return {
-              status: "rejected" as const,
-              reason: `Knowledge requires kind to be one of: ${KNOWLEDGE_CLAIM_KINDS.join(", ")}.`,
-            };
-          }
-          const kind = rawKind as KnowledgeClaimKind;
-          const subject = request.subject?.trim();
-          if (subject && subject.length > 200) {
-            return {
-              status: "rejected" as const,
-              reason: "Knowledge subject must be at most 200 characters.",
-            };
-          }
-          const who = request.attribution?.trim() || "user in session";
-          const outcome = await storage.call("remember", guarded, {
-            value: {
-              requestId: randomUUID(),
-              attribution: who,
-              excerpt,
-              expectedVaultId: vaultId,
-              items: [
-                {
-                  text,
-                  kind,
-                  ...(subject ? { subject } : {}),
+        run(
+          true,
+          async ({ client: storage, vaultId }, guarded) => {
+            const text = request.text.trim();
+            if (text.length > 500) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge claims must be at most 500 characters.",
+              };
+            }
+            const excerpt = request.excerpt?.trim() ?? "";
+            if (!excerpt) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge requires a verbatim source quote in excerpt to store a memory.",
+              };
+            }
+            if (Buffer.byteLength(excerpt) > REMEMBER_EXCERPT_MAX_BYTES) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge excerpt exceeds 16 KiB.",
+              };
+            }
+            const rawKind = request.kind?.trim().toLowerCase() ?? "";
+            if (!KNOWLEDGE_CLAIM_KIND_SET.has(rawKind)) {
+              return {
+                status: "rejected" as const,
+                reason: `Knowledge requires kind to be one of: ${KNOWLEDGE_CLAIM_KINDS.join(", ")}.`,
+              };
+            }
+            const kind = rawKind as KnowledgeClaimKind;
+            const subject = request.subject?.trim();
+            if (subject && subject.length > 200) {
+              return {
+                status: "rejected" as const,
+                reason: "Knowledge subject must be at most 200 characters.",
+              };
+            }
+            const authoredExcerpt = excerptResolver?.(excerpt) ?? null;
+            const who = request.attribution?.trim() || "user in session";
+            let outcome;
+            try {
+              outcome = await storage.call("remember", guarded, {
+                value: {
+                  requestId: randomUUID(),
+                  attribution: who,
+                  excerpt,
+                  expectedVaultId: vaultId,
+                  items: [
+                    {
+                      text,
+                      kind,
+                      ...(subject ? { subject } : {}),
+                    },
+                  ],
                 },
-              ],
-            },
-          });
-          const item = outcome.items[0];
-          if ((item?.status === "inserted" || item?.status === "duplicate") && item.id) {
-            const receiptItem = outcome.receipt?.items?.find((entry) => entry.id === item.id);
+                authoredExcerpt,
+              });
+            } catch (error) {
+              if (error instanceof Error && error.message.startsWith("Nothing was saved.")) {
+                return { status: "rejected" as const, reason: error.message };
+              }
+              throw error;
+            }
+            const item = outcome.items[0];
+            if ((item?.status === "inserted" || item?.status === "duplicate") && item.id) {
+              const receiptItem = outcome.receipt?.items?.find((entry) => entry.id === item.id);
+              return {
+                status: "stored" as const,
+                reference:
+                  receiptItem?.hash !== undefined
+                    ? reference(
+                        { id: item.id, revision: receiptItem.revision, hash: receiptItem.hash },
+                        vaultId,
+                      )
+                    : { providerId: "knowledge", id: item.id },
+              };
+            }
             return {
-              status: "stored" as const,
-              reference:
-                receiptItem?.hash !== undefined
-                  ? reference(
-                      { id: item.id, revision: receiptItem.revision, hash: receiptItem.hash },
-                      vaultId,
-                    )
-                  : { providerId: "knowledge", id: item.id },
+              status: "rejected" as const,
+              reason: outcome.message || "Knowledge did not store the claim.",
             };
-          }
-          return {
-            status: "rejected" as const,
-            reason: outcome.message || "Knowledge did not store the claim.",
-          };
-        });
+          },
+          undefined,
+          true,
+          true,
+          true,
+        );
       return {
         provider: {
           capabilities: {
