@@ -187,6 +187,23 @@ describe("Codex Code Mode transcript projection", () => {
     });
     const overheadHeader =
       "\nWall time 1.250 seconds (code-mode 0.750 seconds; overhead 0.500 seconds)\nOutput:\n";
+    const signedHeader =
+      "\nWall time 1.250 seconds (code-mode 1.251 seconds; overhead -0.001 seconds)\nOutput:\n";
+    for (const id of ["signed-empty", "signed-failed"]) {
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: { type: "custom_tool_call", call_id: id, name: "exec", input: "text(0)" },
+      });
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: {
+          type: "custom_tool_call_output",
+          call_id: id,
+          output:
+            (id === "signed-failed" ? "Script failed" : "Script completed") +
+            signedHeader +
+            (id === "signed-failed" ? "signed overhead failure" : ""),
+        },
+      });
+    }
     for (const [id, text] of [
       ["empty", "Script completed" + overheadHeader],
       ["detail", "Script completed" + overheadHeader + "overhead diagnostic"],
@@ -204,7 +221,9 @@ describe("Codex Code Mode transcript projection", () => {
     expect(texts.some((text) => text.includes("overhead diagnostic"))).toBe(true);
     expect(texts.some((text) => text.includes("overhead failure"))).toBe(true);
     expect(texts.filter((text) => text.includes("Script completed"))).toHaveLength(1);
+    expect(texts.some((text) => text.includes("signed overhead failure"))).toBe(true);
     expect(outputs.find((p) => p.text.includes("overhead failure"))?.isError).toBe(true);
+    expect(outputs.find((p) => p.text.includes("signed overhead failure"))?.isError).toBe(true);
   });
 
   it("keeps the canonical apply_patch item when it fails", async () => {
