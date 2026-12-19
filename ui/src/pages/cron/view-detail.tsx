@@ -191,9 +191,11 @@ function DetailHeader(
           {(pending) => (
             <div class="cron-detail-description" data-test-id="cron-transfer-pending">
               {t(
-                pending() === GATEWAY_OWNER_PROFILE_ID
-                  ? "cron.form.sharedTransferOffered"
-                  : "cron.form.transferOffered",
+                pending() !== GATEWAY_OWNER_PROFILE_ID
+                  ? "cron.form.transferOffered"
+                  : props.sharedOwnerVerificationUnavailable
+                    ? "cron.form.sharedTransferUnavailable"
+                    : "cron.form.sharedTransferOffered",
                 {
                   name: props.ownerOptions?.find((p) => p.value === pending())?.label ?? pending(),
                 },

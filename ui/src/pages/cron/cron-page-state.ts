@@ -828,6 +828,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     canManageCron,
     canManageJob,
     canCreateCron,
+    get sharedOwnerVerificationUnavailable() {
+      return sharedOwner === "unavailable";
+    },
     cronModelCatalog: presentation.modelCatalog,
     resolveModelAgentId,
     activityOpen,

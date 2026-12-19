@@ -210,7 +210,7 @@ it.each(["off-page", "denied", "missing", "viewer changed"])(
   },
 );
 
-it.each(["local", "owner", "member", "unavailable", "sender"])(
+it.each(["local", "owner", "member", "unavailable", "sender", "linked"])(
   "offers the correct pending Shared owner action to the %s viewer",
   async (kind) => {
     const job = scheduledJob("weekly", {
@@ -234,11 +234,19 @@ it.each(["local", "owner", "member", "unavailable", "sender"])(
       "cron.update": () => ({ ...job, pendingOwnerProfileId: undefined }),
     });
     const sender = kind === "sender";
-    const id = sender ? "alex" : "gateway-owner";
+    const id = sender ? "alex" : kind === "linked" ? "sam" : "gateway-owner";
     const { page } = mountOwner(request, id, [sender ? "operator.write" : "operator.admin"]);
     await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
     page.selectJob(job);
     await page.settle();
+    const banner = page.querySelector('[data-test-id="cron-transfer-pending"]')?.textContent;
+    if (kind === "unavailable") {
+      expect(banner).toContain("Couldn’t verify your OpenClaw ID");
+      expect(banner).not.toContain("connect as the OpenClaw ID owner");
+    } else if (kind !== "owner") {
+      expect(banner).toContain("connect as the OpenClaw ID owner");
+      expect(banner).not.toContain("Reopen this automation");
+    }
     const button = () =>
       page.querySelector<HTMLButtonElement>('[data-test-id="cron-accept-transfer"]');
     if (sender || kind === "owner") {
@@ -430,6 +438,8 @@ it.each(["refresh", "selection"])(
     await page.settle();
     const accept = () => page.querySelector('[data-test-id="cron-accept-transfer"]');
     expect(accept()).toBeNull();
+    expect(page.textContent).toContain("Reopen this automation to try again");
+    expect(request.mock.calls.some(([method]) => method === "cron.update")).toBe(false);
     expect(status).toHaveBeenCalledOnce();
     if (action === "refresh") {
       emitEvent(gateway);
@@ -437,40 +447,50 @@ it.each(["refresh", "selection"])(
       page.selectJob(second);
     }
     await waitForCronPage(() => expect(accept()).not.toBeNull());
+    expect(page.textContent).not.toContain("Reopen this automation");
     expect(status).toHaveBeenCalledTimes(2);
   },
 );
 
-it("discards late owner verification after reconnecting as a local administrator", async () => {
-  const job = scheduledJob("weekly", {
-    ownerProfileId: "alex",
-    pendingOwnerProfileId: "gateway-owner",
-    configRevision: "current",
-  });
-  const pending = Promise.withResolvers<unknown>();
-  let first = true;
-  const status = vi.fn(() =>
-    first
-      ? pending.promise
-      : { channel: "local_operator", owner: true, connection: { kind: "local" } },
-  );
-  const request = cronRpc({
-    "cron.list": () => cronListResponse([job]),
-    "cron.get": () => job,
-    "openclawId.status": status,
-  });
-  const { gateway, page } = mountOwner(request, "gateway-owner", ["operator.admin"]);
-  await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
-  page.selectJob(job);
-  await waitForCronPage(() => expect(status).toHaveBeenCalledOnce());
-  first = false;
-  gateway.emitSnapshot({ phase: "stopped", hello: null });
-  gateway.emitSnapshot({ phase: "connected", hello: operatorHello(["operator.admin"]) });
-  pending.resolve({ channel: "tunnel", owner: true, connection: { kind: "owner" } });
-  await waitForCronPage(() => expect(status).toHaveBeenCalledTimes(2));
-  await page.settle();
-  expect(page.querySelector('[data-test-id="cron-accept-transfer"]')).toBeNull();
-});
+it.each(["verified", "unavailable"])(
+  "discards late %s owner verification after reconnecting as a local administrator",
+  async (result) => {
+    const job = scheduledJob("weekly", {
+      ownerProfileId: "alex",
+      pendingOwnerProfileId: "gateway-owner",
+      configRevision: "current",
+    });
+    const pending = Promise.withResolvers<unknown>();
+    let first = true;
+    const status = vi.fn(() =>
+      first
+        ? pending.promise
+        : { channel: "local_operator", owner: true, connection: { kind: "local" } },
+    );
+    const request = cronRpc({
+      "cron.list": () => cronListResponse([job]),
+      "cron.get": () => job,
+      "openclawId.status": status,
+    });
+    const { gateway, page } = mountOwner(request, "gateway-owner", ["operator.admin"]);
+    await waitForCronPage(() => expect(page.cron.cronJobs).toHaveLength(1));
+    page.selectJob(job);
+    await waitForCronPage(() => expect(status).toHaveBeenCalledOnce());
+    first = false;
+    gateway.emitSnapshot({ phase: "stopped", hello: null });
+    gateway.emitSnapshot({ phase: "connected", hello: operatorHello(["operator.admin"]) });
+    if (result === "verified") {
+      pending.resolve({ channel: "tunnel", owner: true, connection: { kind: "owner" } });
+    } else {
+      pending.reject(new Error("Unavailable"));
+    }
+    await waitForCronPage(() => expect(status).toHaveBeenCalledTimes(2));
+    await page.settle();
+    expect(page.textContent).toContain("connect as the OpenClaw ID owner");
+    expect(page.textContent).not.toContain("Reopen this automation");
+    expect(page.querySelector('[data-test-id="cron-accept-transfer"]')).toBeNull();
+  },
+);
 
 it.each(["on-exit", "stream", "system-event"] as const)(
   "renames an active %s job without requesting activation",

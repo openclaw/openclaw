@@ -61,63 +61,46 @@ with `raw` and `parsed` set to `null`.
 
 ### Automations
 
-`operator.cron` lets a fresh authenticated conversation turn create automations
-and manage jobs owned by that conversation and account. To edit, pause, resume,
-run, or remove your own automations, or change their scratch data, you need
-`operator.write` in both your role and your paired device grant. The Gateway
-must verify that you own the job. A shared Gateway profile alone does not
-establish ownership.
+`operator.cron` lets a fresh authenticated turn create automations and manage
+that conversation's jobs for the same account. Add `operator.sessions.write`
+to start conversations. Neither read nor session access grants `operator.cron`.
 
-Creating jobs directly or managing someone else's jobs requires `operator.admin`.
-For command jobs, on-exit jobs, and Gateway-hosted streams, you also need
-`operator.admin` to change what runs, enable the job, or run it manually.
-With `operator.write`, you can still rename, pause, or delete your own jobs
-and transfer eligible jobs.
+Verified owners need `operator.write` in their role and paired device grant
+to edit, pause, resume, run, or remove jobs and change scratch data.
+A shared Gateway profile alone doesn't prove ownership. Admins can reassign jobs.
 
-Combine `operator.cron` with `operator.sessions.write` to also start
-conversations. Read-only and session-only scopes do not imply `operator.cron`.
+Command jobs, on-exit jobs, and Gateway-hosted streams require `operator.admin`
+for executable changes, enabling, and manual runs. Owners can still rename,
+pause, delete, or transfer eligible jobs with `operator.write`.
 
-| Action                                  | Requirement                                                                        |
-| --------------------------------------- | ---------------------------------------------------------------------------------- |
-| Global scheduler status                 | `operator.read`                                                                    |
-| Global creation and administration      | `operator.admin`                                                                   |
-| Manage automations across conversations | Fresh admin chat turn from the Control UI or a native app UI with `operator.admin` |
-| Deployment-wide caller-only restriction | `tools.gatewayPolicy.automations.scope: "caller"`; overrides admin management      |
+| Action                                               | Requirement                                                     |
+| ---------------------------------------------------- | --------------------------------------------------------------- |
+| Scheduler status                                     | `operator.read`                                                 |
+| Direct creation or managing others' jobs             | `operator.admin`                                                |
+| Cross-conversation management                        | Fresh Control UI or native app admin turn with `operator.admin` |
+| Restrict everyone, including admins, to caller scope | `tools.gatewayPolicy.automations.scope: "caller"`               |
 
-The **Owner** field under **Agent** shows the human responsible for an
-automation. The current owner or an administrator can select another existing
-profile. Paused jobs transfer paused. For an active automation, an administrator
-can take ownership immediately by selecting their own personal profile. An
-owner-only change to a personal profile also takes effect immediately when
-the automation can keep using that recipient's existing authorization.
+Owners and admins can change **Agent** > **Owner**. Paused jobs stay paused.
+Active jobs transfer immediately to an admin selecting their personal profile
+or when changing only the owner to a personal profile preserves the recipient's
+existing authorization.
+Otherwise, ownership and schedule stay unchanged pending acceptance.
+Save or discard edits first. Owners can cancel. **Accept and use my account**
+preserves the next run without starting one.
 
-While a transfer offer is pending, the current owner and schedule stay in
-effect. Save or discard any edits before accepting or canceling the offer.
-The current owner can cancel it. When the recipient selects **Accept and use
-my account**, the automation keeps its next scheduled run and does not run
-immediately.
+**Shared owner** requires OpenClaw ID. Only the OpenClaw ID owner connected
+as Shared owner with admin access can accept. Tokens and passwords alone
+don't qualify. If OpenClaw ID is disabled or the system event is paused,
+choose a personal profile. For a linked profile, cancel any offer and select
+that profile instead.
 
-To transfer an automation to **Shared owner**, the Gateway must have OpenClaw ID
-enabled. If it's disabled, select an available personal profile.
-To accept an offer, the recipient must connect as the OpenClaw ID owner
-with administrator access and the Shared owner profile. A Gateway token or
-password alone cannot accept the offer. If the owner signs in with a linked
-personal profile, select that profile instead. For an existing offer, cancel
-it first.
+Without an offer, a verified Shared owner admin can take a paused agent turn by
+selecting **Shared owner** and saving its full settings.
 
-To take ownership of a paused agent-turn job without an offer, the verified
-Shared owner administrator can select **Shared owner** and save the full
-settings. For a paused system event, select a personal profile instead.
-
-Model execution uses the owning agent's credentials or the automation's explicit
-`model@profile` pin. Jobs without trusted creator provenance remain
-administrator-managed.
-
-Human ownership does not grant host command execution, arbitrary session
-routing, or bypass tool and approval policies. Scheduled continuations keep the
-creator's actual scopes and do not become admin runs. Browser and native UI
-(macOS, Linux, iOS, Android) administrator turns use the same automation
-delegation policy; timing-only edits cannot upgrade a job's delegation.
+Only admins manage jobs without trusted creator provenance. Models use the owning
+agent's credentials or the job's `model@profile` pin. Ownership preserves host command,
+routing, tool and approval restrictions. Scheduled runs retain creator scopes.
+Browser and native apps delegate identically. Timing edits never expand access.
 
 ### Self-service exceptions
 
