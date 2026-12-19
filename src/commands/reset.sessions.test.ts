@@ -155,6 +155,26 @@ function archiveRow(kind: "published" | "pending") {
   };
 }
 
+it("keeps workspace files and sessions when config-only reset points at the state directory", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const note = await state.writeText("workspace/handoff.md", "keep this");
+    const scope = sessionScope(state);
+    const entry = { sessionId: "work", updatedAt: Date.now() };
+    await replaceSessionEntry(scope, entry);
+    await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
+    await withEnvAsync({ OPENCLAW_CONFIG_PATH: state.stateDir }, async () => {
+      for (const dryRun of [true, false]) {
+        const { runtime, error } = silentRuntime();
+        await expect(
+          resetCommand(runtime, { scope: "config", yes: true, nonInteractive: true, dryRun }),
+        ).rejects.toMatchObject({ name: "ExitError", code: 1 });
+        expect(error).toHaveBeenCalledWith(expect.stringContaining("OPENCLAW_CONFIG_PATH"));
+      }
+    });
+    await expectFileText(note, "keep this");
+    expect(loadSessionEntry(scope)).toMatchObject(entry);
+  }));
+
 describe("reset canonical sessions", () => {
   it.each(["sessions", "newer-state"] as const)(
     "previews the config-selected state for %s without publishing its environment",
@@ -400,13 +420,14 @@ describe("reset canonical sessions", () => {
         const credentials = await state.writeText("credentials/fixture", "synthetic");
         const paths = { config: state.configPath, credentials: path.dirname(credentials) };
         const removed = failedRemoval === "config" ? paths.credentials : paths.config;
-        const rm = fs.rm;
+        const method = failedRemoval === "config" ? "unlink" : "rm";
+        const remove = fs[method];
         const failure = vi
-          .spyOn(fs, "rm")
-          .mockImplementation((target, options) =>
+          .spyOn(fs, method)
+          .mockImplementation((...[target, options]: Parameters<typeof fs.rm>) =>
             target === paths[failedRemoval]
               ? Promise.reject(new Error("fixture removal failure"))
-              : rm(target, options),
+              : remove(target, options),
           );
         const { runtime, log, error } = silentRuntime();
 
