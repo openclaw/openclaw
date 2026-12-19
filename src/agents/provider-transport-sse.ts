@@ -6,7 +6,7 @@ const SSE_NONOK_BODY_MAX_BYTES = 64 * 1024;
 
 const SSE_SANITIZE_BUFFER_MAX_CHARS = 16 * 1024 * 1024;
 const SSE_SANITIZE_BATCH_MAX_CHARS = 32 * 1024;
-const SSE_EVENT_DELIMITER = /\r\n\r\n|\n\n|\r\r/g;
+const SSE_EVENT_DELIMITER = /\r\n\r\n|\n\n|\r\r|\n\r\n|\n\r|\r\n\r/g;
 const SSE_READABLE_DATA_FIELD = /(?:^|[\r\n])data:[^\S\r\n]*\S/u;
 
 export function hasReadableSseData(block: string): boolean {
@@ -92,10 +92,18 @@ export function prepareOpenAISdkSseResponse(
   let totalBytes = 0;
   let commentLine: boolean | undefined;
   let bomBytes = 0;
+  let pendingLineFeed: boolean | undefined;
 
   const enqueueSanitized = (controller: ReadableStreamDefaultController<Uint8Array>): boolean => {
     let consumed = 0;
     let batch = "";
+    if (pendingLineFeed !== undefined && buffer) {
+      if (buffer[0] === "\n") {
+        batch = pendingLineFeed ? "\n" : "";
+        scanOffset = consumed = 1;
+      }
+      pendingLineFeed = undefined;
+    }
     while (!batch || consumed < SSE_SANITIZE_BATCH_MAX_CHARS) {
       const end = findSseEventEnd(buffer, scanOffset);
       if (end === -1) {
@@ -106,8 +114,12 @@ export function prepareOpenAISdkSseResponse(
       }
       const block = buffer.slice(consumed, end);
       scanOffset = consumed = end;
-      if (hasReadableSseData(block)) {
+      const readable = hasReadableSseData(block);
+      if (readable) {
         batch += block;
+      }
+      if (end === buffer.length && block.endsWith("\n\r")) {
+        pendingLineFeed = readable;
       }
     }
     buffer = buffer.slice(consumed);

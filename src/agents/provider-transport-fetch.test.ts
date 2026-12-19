@@ -736,6 +736,64 @@ describe("buildGuardedModelFetch SSE readability", () => {
     },
   );
 
+  it("filters empty events when mixed line endings arrive one byte at a time", async () => {
+    const bytes = new TextEncoder().encode(
+      'data: {\r\ndata: "ok": true}\n\r\nevent: ping\n\ndata: {"next": true}\r\n\r',
+    );
+    mockStream(
+      Array.from(bytes, (_, index) => bytes.subarray(index, index + 1)),
+      "text/event-stream",
+    );
+    await expect(parseSse(await request(streaming, completionModel))).resolves.toEqual([
+      { ok: true },
+      { next: true },
+    ]);
+  });
+
+  it.for(["\n\r", "\r\n\r"])(
+    "delivers a mixed-ending event %j before the next chunk",
+    async (ending, { signal }) => {
+      const source = mockStream([`data: {"ok": true}${ending}`], "text/event-stream", {
+        open: true,
+      });
+      const abort = new AbortController();
+      const events = Stream.fromSSEResponse(await request(streaming, completionModel), abort)[
+        Symbol.asyncIterator
+      ]();
+      try {
+        await expect(withinTest(events.next(), signal)).resolves.toEqual({
+          done: false,
+          value: { ok: true },
+        });
+      } finally {
+        source.close();
+        abort.abort();
+        await events.return?.();
+      }
+    },
+  );
+
+  it.each([
+    {
+      name: "keeps a split LF with its retained or filtered event",
+      chunks: ['data: {"ok": true}\n\r', "\nevent: ping\r\n\r", '\ndata: {"next": true}\n\r', "\n"],
+      expected: 'data: {"ok": true}\n\r\ndata: {"next": true}\n\r\n',
+    },
+    {
+      name: "leaves a later LF alone after a mid-chunk boundary",
+      chunks: ['data: {"ok": true}\n\rdata: {"next": true}\r\r', "\nevent: ping\n\n"],
+      expected: 'data: {"ok": true}\n\rdata: {"next": true}\r\r',
+    },
+    {
+      name: "leaves a later LF alone after a non-LF continuation",
+      chunks: ['data: {"ok": true}\n\r', 'data: {"next": true}\r\r', "\nevent: ping\n\n"],
+      expected: 'data: {"ok": true}\n\rdata: {"next": true}\r\r',
+    },
+  ])("preserves mixed-ending CRLF ownership: $name", async ({ chunks, expected }) => {
+    mockStream(chunks, "text/event-stream");
+    await expect((await request(streaming, completionModel)).text()).resolves.toBe(expected);
+  });
+
   it.each([
     {
       name: "mixed chunked framing and multiline data, excluding blank keepalives",
