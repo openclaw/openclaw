@@ -305,7 +305,7 @@ export function applySessionEntryMaintenance(
 
 type SessionMaintenanceBatch = ReturnType<typeof buildSessionMaintenanceBatches>[number];
 
-function deferCompetingSessionBatchWork(
+export function deferCompetingSessionBatchWork(
   batch: SessionMaintenanceBatch,
   error: CompetingSessionWorkError,
 ) {
@@ -359,36 +359,34 @@ function deferCompetingSessionBatchWork(
   // muesste der Rest neu gruppiert werden und koennte eine Gruppe
   // halbieren (Codex: "Reuse the batch owner's groups when deferring a
   // session").
-  const groups = batch.groups ?? [];
-  const hasGroups = groups.length > 0;
+  // `groups` ist ein Pflichtfeld des Batch-Typs und wird von
+  // buildSessionMaintenanceBatches immer befuellt - der flache Listen-Fallback
+  // waere toter Code und haette genau die Formel, die die Gruppenzaehlung
+  // ersetzt. Die Deferral arbeitet deshalb direkt auf den Gruppen.
+  const groups = batch.groups;
   const groupIsDeferred = (group: SessionMaintenanceGroup) =>
     group.entryRemovals.some(isDeferredRemoval) || group.stateDeletePlans.some(isDeferredPlan);
-  const deferredGroups = hasGroups ? groups.filter(groupIsDeferred) : [];
-  const remainingGroups = hasGroups ? groups.filter((group) => !groupIsDeferred(group)) : [];
-  const deferredRemovals = hasGroups
-    ? deferredGroups.flatMap((group) => group.entryRemovals)
-    : batch.entryRemovals.filter(isDeferredRemoval);
-  const deferredPlans = hasGroups
-    ? deferredGroups.flatMap((group) => group.stateDeletePlans)
-    : batch.stateDeletePlans.filter(isDeferredPlan);
-  const remainingRemovals = hasGroups
-    ? remainingGroups.flatMap((group) => group.entryRemovals)
-    : batch.entryRemovals.filter((removal) => !isDeferredRemoval(removal));
-  const remainingPlans = hasGroups
-    ? remainingGroups.flatMap((group) => group.stateDeletePlans)
-    : batch.stateDeletePlans.filter((plan) => !isDeferredPlan(plan));
-  const workItems = Math.max(
-    remainingRemovals.length,
-    new Set(remainingPlans.map((plan) => plan.sessionId)).size,
-  );
+  const deferredGroups = groups.filter(groupIsDeferred);
+  const remainingGroups = groups.filter((group) => !groupIsDeferred(group));
+  const deferredRemovals = deferredGroups.flatMap((group) => group.entryRemovals);
+  const deferredPlans = deferredGroups.flatMap((group) => group.stateDeletePlans);
+  const remainingRemovals = remainingGroups.flatMap((group) => group.entryRemovals);
+  const remainingPlans = remainingGroups.flatMap((group) => group.stateDeletePlans);
+  // Die WorkItems muessen aus den GRUPPEN abgeleitet werden, nicht aus den
+  // flachen Listen: buildSessionMaintenanceBatches summiert die
+  // group.workItems, und die beiden Formeln unterscheiden sich. Eine Gruppe
+  // mit zwei Entrags-Entfernungen und einer State-ID zaehlt 2 Einheiten, eine
+  // Gruppe mit einer Entfernung und zwei State-IDs ebenfalls 2 - zusammen 4.
+  // Das flache Maximum liefert 3 und unterzaehlt. Der Unterzaehler erreicht
+  // deletedEntries und kann den Planner-Statistik-Refresh an seiner
+  // 64-Einheiten-Schwelle unterdruecken.
+  const workItems = remainingGroups.reduce((sum, group) => sum + group.workItems, 0);
   return {
     deferredCount: deferredRemovals.length + deferredPlans.length,
     deferredEntryCount: deferredRemovals.length,
     deferredStateDeletePlanCount: deferredPlans.length,
     remaining: {
-      archiveBytes: hasGroups
-        ? remainingGroups.reduce((sum, group) => sum + group.archiveBytes, 0)
-        : batch.archiveBytes,
+      archiveBytes: remainingGroups.reduce((sum, group) => sum + group.archiveBytes, 0),
       entryRemovals: remainingRemovals,
       stateDeletePlans: remainingPlans,
       workItems,
