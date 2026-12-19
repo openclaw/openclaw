@@ -4,7 +4,7 @@ import {
   type GatewayProtocolRequestOptions,
 } from "@openclaw/gateway-client/browser";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { sleepWithAbort } from "@openclaw/retry";
+import { sleepWithAbort } from "@openclaw/retry/core";
 
 export async function requestTalkCatalog<T>(
   request: (options: GatewayProtocolRequestOptions) => Promise<T>,

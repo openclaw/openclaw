@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
+import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
+import { build } from "esbuild";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import * as retry from "./index.js";
@@ -26,6 +29,32 @@ function expectTimers(signal?: AbortSignal, count = 0) {
   expect(vi.getTimerCount()).toBe(count);
   expect(signal && getEventListeners(signal, "abort").length).toBe(signal && count);
 }
+
+it.each(["index", "core"])(
+  "omits the default retry runner from %s sleep-only browser bundles",
+  async (entry) => {
+    vi.useRealTimers();
+    const result = await build({
+      stdin: {
+        contents: `export { sleepWithAbort } from "./${entry}.ts";`,
+        resolveDir: fileURLToPath(new URL(".", import.meta.url)),
+      },
+      bundle: true,
+      format: "cjs",
+      platform: "browser",
+      treeShaking: true,
+      write: false,
+    });
+    const output = result.outputFiles[0];
+    assert(output);
+    const code = output.text;
+    expect(code).not.toContain("createRetryRunner");
+    const module: { exports: { sleepWithAbort?: typeof retry.sleepWithAbort } } = { exports: {} };
+    runInNewContext(code, { module, setTimeout, clearTimeout });
+    assert(module.exports.sleepWithAbort);
+    await expect(module.exports.sleepWithAbort(0)).resolves.toBeUndefined();
+  },
+);
 
 it.each([
   ["operation", "done"],

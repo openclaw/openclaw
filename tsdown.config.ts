@@ -563,6 +563,7 @@ function shouldAlwaysBundleDependency(id: string): boolean {
     id === "@openclaw/normalization-core" ||
     id.startsWith("@openclaw/normalization-core/") ||
     id === "@openclaw/retry" ||
+    id.startsWith("@openclaw/retry/") ||
     id === "@openclaw/worker-runtime" ||
     id.startsWith("@openclaw/worker-runtime/") ||
     id === "@openclaw/media-core" ||

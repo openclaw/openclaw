@@ -7,7 +7,7 @@ import {
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { toStringifiedError } from "@openclaw/normalization-core/stringified-error";
-import { resolveSleepDelayMs, RetrySupervisor, sleepWithAbort } from "@openclaw/retry";
+import { resolveSleepDelayMs, RetrySupervisor, sleepWithAbort } from "@openclaw/retry/core";
 import { GatewayEventListeners } from "./event-listeners.js";
 import {
   GatewayPendingRequests,

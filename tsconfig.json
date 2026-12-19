@@ -258,6 +258,7 @@
       ],
       "@openclaw/normalization-core/*": ["./packages/normalization-core/src/*"],
       "@openclaw/retry": ["./packages/retry/src/index.ts"],
+      "@openclaw/retry/core": ["./packages/retry/src/core.ts"],
       "@openclaw/worker-runtime": ["./packages/worker-runtime/src/index.ts"],
       "@openclaw/worker-runtime/worker": ["./packages/worker-runtime/src/worker.ts"],
       "@openclaw/worker-runtime/lifecycle": ["./packages/worker-runtime/src/lifecycle.ts"],

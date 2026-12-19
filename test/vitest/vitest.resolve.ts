@@ -361,6 +361,7 @@ export function createVitestResolveConfig(repoRoot: string) {
       sourcePackageAlias("media-core", "mime"),
       sourcePackageAlias("media-core", "read-byte-stream-with-limit"),
       sourcePackageAlias("media-core"),
+      sourcePackageAlias("retry", "core"),
       sourcePackageAlias("retry"),
       sourcePackageAlias("worker-runtime", "worker"),
       sourcePackageAlias("worker-runtime", "lifecycle"),
