@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  endsWithSilentReplyLine,
   filterAgentRunTerminalPayloadsForPresentation,
+  prepareAgentRunReplyText,
   prepareAgentRunTerminalReply,
 } from "./agent-run-terminal-reply.js";
 
@@ -70,6 +72,34 @@ describe("prepareAgentRunTerminalReply", () => {
   });
 
   it.each([
+    "**NO_REPLY**",
+    "**no_reply**",
+    "> NO_REPLY",
+    '"NO_REPLY"',
+    "**NO_REPLY**.",
+    "<b>NO_REPLY</b>",
+    "\n\n NO_REPLY \n\n",
+  ])("keeps a wrapped whole-reply %j silent", (rawText) => {
+    expect(prepareAgentRunTerminalReply({ rawText })).toEqual({
+      text: "",
+      terminalReply: { disposition: "silent" },
+    });
+  });
+
+  it("keeps prose that mentions the token visible", () => {
+    const rawText = "**NO_REPLY** is the silent token.";
+    expect(prepareAgentRunReplyText(rawText)).toBe(rawText);
+    expect(prepareAgentRunTerminalReply({ rawText }).terminalReply).toEqual({
+      disposition: "visible",
+      text: rawText,
+    });
+  });
+
+  it("keeps a wrapped token after visible prose visible", () => {
+    expect(prepareAgentRunReplyText("answer\n**NO_REPLY**")).toBe("answer\n**NO_REPLY**");
+  });
+
+  it.each([
     ["Nothing to report, so NO_REPLY.\n</think>\n\nNO_REPLY", undefined],
     ["<think>quiet</think>\nno_reply", undefined],
     ["<think>quiet</think>\n<final>no_reply</final>", undefined],
@@ -99,4 +129,20 @@ describe("prepareAgentRunTerminalReply", () => {
       terminalReply: { disposition: "visible", text: `${"A".repeat(4_095)}…` },
     });
   });
+});
+
+describe("endsWithSilentReplyLine", () => {
+  it.each(["NO_REPLY", "**NO_REPLY**", "> NO_REPLY", "answer\nNO_REPLY"])(
+    "flags %j as ending on a silent reply",
+    (rawText) => {
+      expect(endsWithSilentReplyLine(rawText)).toBe(true);
+    },
+  );
+
+  it.each(["NO_REPLY in text", "**NO_REPLY** extra", "answer\n**NO_REPLY**", "", undefined])(
+    "does not flag %j",
+    (rawText) => {
+      expect(endsWithSilentReplyLine(rawText)).toBe(false);
+    },
+  );
 });

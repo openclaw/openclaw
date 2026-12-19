@@ -9,7 +9,7 @@ import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 import { stripInternalMetadataForDisplay } from "../auto-reply/reply/display-text-sanitize.js";
 import { stripMixedSilentReplyTokens } from "../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
-import { isSilentReplyText } from "../auto-reply/tokens.js";
+import { isSilentReplyText, isWrappedSilentReplyText } from "../auto-reply/tokens.js";
 import { normalizeAgentRunRouteChange } from "./agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "./agent-run-terminal-reply.types.js";
 
@@ -61,7 +61,7 @@ export function filterAgentRunTerminalPayloadsForPresentation(params: {
 const TRAILING_SILENT_REPLY_LINE = /[\r\n]\s*NO_REPLY\s*$/iu;
 
 export function prepareAgentRunReplyText(rawText: string): string | undefined {
-  if (isSilentReplyText(rawText)) {
+  if (isSilentReplyText(rawText) || isWrappedSilentReplyText(rawText)) {
     return undefined;
   }
   return stripMixedSilentReplyTokens(rawText) ?? rawText.replace(TRAILING_SILENT_REPLY_LINE, "");
@@ -70,7 +70,9 @@ export function prepareAgentRunReplyText(rawText: string): string | undefined {
 export function endsWithSilentReplyLine(rawText: string | undefined): boolean {
   return (
     rawText !== undefined &&
-    (isSilentReplyText(rawText) || TRAILING_SILENT_REPLY_LINE.test(rawText))
+    (isSilentReplyText(rawText) ||
+      isWrappedSilentReplyText(rawText) ||
+      TRAILING_SILENT_REPLY_LINE.test(rawText))
   );
 }
 
