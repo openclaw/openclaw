@@ -93,11 +93,11 @@ A checkpoint is marked `qualityDegraded` when:
 
 - the rewritten checkpoint fits and has every heading but still cites an unknown message;
 - the summary request had to omit older messages to fit, even if the checkpoint passed validation; or
-- older history was already outside the active context with no earlier checkpoint to cover it.
+- older history remains missing after reload and no checkpoint covers it.
 
 You see it in three places:
 
-- The chat gets a warning even when compaction notices are off. If older history was already outside the loaded view, it says: "⚠️ Older conversation history was not in view before this summary. Saved history has not been deleted. Resend any important details that are missing." Other degraded summaries warn that older details, exact identifiers, or pending requests may be missing.
+- The chat gets a warning even when compaction notices are off. For missing history, it says: "⚠️ Older conversation history was not in view before this summary. Saved history has not been deleted. Resend any important details that are missing." Other degraded summaries warn that older details, exact identifiers, or pending requests may be missing.
 - The reply to `/compact` and `openclaw sessions compact` includes a degraded-summary warning.
 - `/status` shows `🧹 Compactions: <count> · degraded history (details may be lost)` until you start a new session.
 

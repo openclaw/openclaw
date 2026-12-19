@@ -35,15 +35,18 @@ struct ChatFullMessageReader: View {
     }
 
     let request: ChatFullMessageReaderRequest
+    let viewModel: OpenClawChatViewModel
     let markdownVariant: ChatMarkdownVariant
 
     @Environment(\.dismiss) private var dismiss
+    @State private var loadedRevision: UUID?
     @State private var phase: Phase = .loading
 
     var body: some View {
+        let revision = self.viewModel.fullMessageRevision(for: self.request.messageID)
         NavigationStack {
             Group {
-                switch self.phase {
+                switch self.loadedRevision == revision ? self.phase : .loading {
                 case .loading:
                     VStack(spacing: 10) {
                         ProgressView()
@@ -87,15 +90,19 @@ struct ChatFullMessageReader: View {
         #elseif os(macOS)
             .frame(minWidth: 560, minHeight: 420)
         #endif
-        .task(id: self.request.id) {
-            await self.loadMessage()
+        .task(id: revision) {
+            await self.loadMessage(revision: revision)
         }
     }
 
-    private func loadMessage() async {
+    private func loadMessage(revision: UUID) async {
+        guard self.request.target == self.viewModel.currentSessionTarget else { return }
         self.phase = .loading
         do {
-            guard let message = try await self.request.load() else {
+            let message = try await self.request.load()
+            guard self.isCurrent(revision) else { return }
+            self.loadedRevision = revision
+            guard let message else {
                 self.phase = .failed(String(localized: "The full message is no longer available."))
                 return
             }
@@ -108,8 +115,16 @@ struct ChatFullMessageReader: View {
         } catch is CancellationError {
             return
         } catch {
+            guard self.isCurrent(revision) else { return }
+            self.loadedRevision = revision
             self.phase = .failed(String(localized: "The full message could not be loaded."))
         }
+    }
+
+    private func isCurrent(_ revision: UUID) -> Bool {
+        !Task.isCancelled &&
+            revision == self.viewModel.fullMessageRevision(for: self.request.messageID) &&
+            self.request.target == self.viewModel.currentSessionTarget
     }
 }
 

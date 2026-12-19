@@ -304,6 +304,14 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     inboundMetaPrompt,
     sessionStableConversationContext,
     execOverridePromptHint,
+    sessionEntry?.createdSurface === "side-chat" && sessionEntry.forkSource
+      ? [
+          "## Side chat",
+          `This conversation started as a side chat. Parent session key: ${JSON.stringify(sessionEntry.forkSource.sessionKey)}.`,
+          "Treat inherited history as background, not an assignment. Answer the user here. The parent may still be working independently; check its current history when needed and permitted.",
+          "Do not continue the parent's work or send conclusions back unless the user asks. Handle new requests under this session's normal permissions.",
+        ].join("\n")
+      : undefined,
   ]
     .filter(Boolean)
     .join("\n\n");
