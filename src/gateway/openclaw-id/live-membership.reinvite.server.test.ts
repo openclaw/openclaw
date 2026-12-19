@@ -1,4 +1,4 @@
-import { expect, onTestFinished, vi } from "vitest";
+import { expect, onTestFinished, test, vi } from "vitest";
 import {
   MAX_MEMBER_PEER_KEYS,
   bytesToBase64url,
@@ -21,10 +21,20 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import {
+  addSessionMember,
+  readSessionMembersInWorker,
+} from "../../config/sessions/session-sharing-store.js";
 import { stateTest } from "../../plugin-state/plugin-state-fixtures.test-support.js";
 import { prepareUserProfileRoleAuthority } from "../../state/user-channel-identity-operations.js";
 import { readOpenClawIdLinkedProfile } from "../../state/user-profile-openclaw-id.js";
-import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
+import {
+  ensureCanonicalUserProfileForEmail,
+  ensureCanonicalUserProfileForOpenClawIdIdentity,
+} from "../../state/user-profile-writes.js";
+import { mentionRoles, SESSION_KEY, withMentionInbox } from "../mention-inbox.test-support.js";
+import { identifiedClient } from "../server-methods/sessions-sharing.test-support.js";
+import { projectSessionMemberProfiles } from "../session-member-profile.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import { emptyRecord, readStoredClaw, writeStoredClaw } from "./claw-store.js";
 import { advance, type ClientRecoveryTrustSource } from "./client-recovery-operations.js";
@@ -38,7 +48,7 @@ const accountId = "repeat-member";
 const owner = { kind: "owner" } as const;
 const guard = () => {};
 
-async function setup() {
+async function setup(config?: ReturnType<typeof mentionRoles>) {
   const previous = getRuntimeConfigSnapshot();
   onTestFinished(() =>
     previous ? setRuntimeConfigSnapshot(previous) : clearRuntimeConfigSnapshot(),
@@ -48,17 +58,19 @@ async function setup() {
     agents: "*" as const,
     sessions: { others: "none" as const },
   });
-  setRuntimeConfigSnapshot({
-    gateway: {
-      roles: {
-        default: "reader",
-        definitions: {
-          writer: policy(["operator.read", "operator.write"]),
-          reader: policy(["operator.read"]),
+  setRuntimeConfigSnapshot(
+    config ?? {
+      gateway: {
+        roles: {
+          default: "reader",
+          definitions: {
+            writer: policy(["operator.read", "operator.write"]),
+            reader: policy(["operator.read"]),
+          },
         },
       },
     },
-  });
+  );
   const gatewayKey = bytesToBase64url((await nativeMlDsa87.generate()).publicKey);
   const { context, kit, publicKey } = await issueOwnerKit(
     { accountId: "owner", clawId: "claw", generation: "g1" },
@@ -140,11 +152,19 @@ async function setup() {
     const { revision, digest } = (await authority.load())!.client_trust!;
     return api.mutate(actor, { ...op, revision, digest }, guard);
   };
-  const invite = async (role: string, profileId?: string, peerKey = peer()) => {
+  const invite = async (
+    role: string,
+    {
+      profileId,
+      peerKey = peer(),
+      email,
+    }: { profileId?: string; peerKey?: ReturnType<typeof peer>; email?: string } = {},
+  ) => {
     const created = await change({
       action: "inviteMember",
       role,
-      audience: { kind: "account_id", value: accountId },
+      audience: email ? { kind: "email", value: email } : { kind: "account_id", value: accountId },
+      placeholder: email ? true : undefined,
       expiresAtMs: Date.now() + 60_000,
       profileId,
     });
@@ -166,15 +186,58 @@ async function setup() {
     const join = await proveJoin(request, secret, signer.sign.bind(signer));
     expect(
       await api.receive(
-        { requestId: crypto.randomUUID(), join, email: null, expiresAtMs: Date.now() + 300_000 },
+        {
+          requestId: crypto.randomUUID(),
+          join,
+          email: email ?? null,
+          expiresAtMs: Date.now() + 300_000,
+        },
         guard,
       ),
     ).toBeNull();
     const code = await joinCode(request);
-    return { inviteId, peerKey, approve: () => change({ action: "approve", inviteId, code }) };
+    return {
+      inviteId,
+      peerKey,
+      profileId: created.profileId,
+      approve: () => change({ action: "approve", inviteId, code }),
+    };
   };
   const subject = () => authority.current()!.client_trust!.subjects.find((s) => s.member)!;
   return { api, list, invite, subject, change, open, reduced };
+}
+
+for (const existing of [false, true]) {
+  test(`preserves session access and the Inbox mention when a v2 invitation ${existing ? "merges into an existing profile" : "is claimed by a new account"}`, async () => {
+    const config = mentionRoles({
+      writer: {
+        agents: "*",
+        scopes: ["operator.read", "operator.write"],
+        sessions: { others: "invited", maxInvitedAccess: "send" },
+      },
+    });
+    await withMentionInbox(async (f) => {
+      const { invite } = await setup(config);
+      const holder = existing
+        ? await ensureCanonicalUserProfileForOpenClawIdIdentity({ accountId })
+        : undefined;
+      const invitation = await invite("writer", { email: "invited@example.test" });
+      const identityId = invitation.profileId!;
+      const scope = { agentId: "main", sessionKey: SESSION_KEY };
+      await addSessionMember(scope, { identityId, addedBy: f.alice.id, access: "send" });
+      await f.post("invitation", { recipientProfileIds: [identityId] });
+      await invitation.approve();
+      const linked = (await readOpenClawIdLinkedProfile(accountId))!;
+      expect.soft(linked.profileId).toBe(holder?.id ?? identityId);
+      const { members } = await readSessionMembersInWorker(scope);
+      expect
+        .soft(projectSessionMemberProfiles(members))
+        .toMatchObject([{ identityId: linked.profileId, access: "send" }]);
+      expect(await f.items(identifiedClient(linked.profileId))).toMatchObject([
+        { messageId: "message-invitation" },
+      ]);
+    }, config);
+  });
 }
 
 it("shows the selected profile only to the owner and keeps it when a re-invite reduces access", async ({
@@ -183,7 +246,7 @@ it("shows the selected profile only to the owner and keeps it when a re-invite r
   state.applyEnv();
   const { invite, subject, change, api, list, open, reduced } = await setup();
   const profile = await ensureCanonicalUserProfileForEmail("chosen@example.test");
-  const first = await invite("writer", profile.id);
+  const first = await invite("writer", { profileId: profile.id });
   expect((await list()).invites).toMatchObject([
     { inviteId: first.inviteId, profileId: profile.id },
   ]);
@@ -194,7 +257,7 @@ it("shows the selected profile only to the owner and keeps it when a re-invite r
   await change({ action: "setRecoveryKey", recoveryKey }, member);
   const before = subject();
   const other = await ensureCanonicalUserProfileForEmail("other@example.test");
-  const second = await invite("reader", other.id);
+  const second = await invite("reader", { profileId: other.id });
   expect((await list()).invites[0]).not.toHaveProperty("secret");
   expect(await api.list(member, guard)).toMatchObject({ invites: [], existingProfiles: [] });
   expect((await prepareUserProfileRoleAuthority(profile.id))?.role).toBe("writer");
@@ -230,7 +293,7 @@ it("preserves same-scope peers and refuses a duplicate endpoint or eleventh devi
   const first = await invite("writer");
   await first.approve();
   const original = subject().devices[0];
-  const duplicate = await invite("reader", undefined, first.peerKey);
+  const duplicate = await invite("reader", { peerKey: first.peerKey });
   await expect(duplicate.approve()).rejects.toThrow(/already enrolled/);
   for (let i = 1; i < MAX_MEMBER_PEER_KEYS; i++) {
     await (await invite("writer")).approve();
