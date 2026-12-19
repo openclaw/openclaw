@@ -1,4 +1,5 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { isTranscriptArtifactProvider } from "../../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { ToolCard } from "../../lib/chat/chat-types.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
@@ -17,6 +18,7 @@ export function promptTokens(message: Record<string, unknown>): number | undefin
       ? context.promptTokens
       : undefined;
   }
+  // Estimate for replies saved without contextUsage; goes with follow-up f-reply-context-usage.
   const count = (key: string) => (typeof usage?.[key] === "number" ? usage[key] : 0);
   return count("input") + count("cacheRead") + count("cacheWrite") || undefined;
 }
@@ -37,7 +39,8 @@ export function contextGrowthSteps(messages: readonly unknown[]): ContextGrowthS
       for (const step of steps) {
         step.latest = false;
       }
-    } else if (record?.role === "assistant") {
+    } else if (record?.role === "assistant" && !isTranscriptArtifactProvider(record.provider)) {
+      // A transcript notice made no model call, so growth spans it.
       const prompt = promptTokens(record);
       if (prompt === undefined) {
         open = undefined;
