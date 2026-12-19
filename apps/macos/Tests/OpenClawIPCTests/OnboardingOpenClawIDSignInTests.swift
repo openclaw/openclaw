@@ -137,6 +137,18 @@ struct OnboardingOpenClawIDSignInTests {
         #expect(presentation == .remoteOwner(claw: device.hostname, needsSignIn: !active))
     }
 
+    @Test func `only a v1 owner running tools skips sign in again`() {
+        let store = Self.environment(http: Discovery()).store
+        let device = { (approvedWith: MacOpenClawIDDevice.Approval) in
+            MacOpenClawIDDevice(
+                hostname: "studio.example.test", clawID: Discovery.studio,
+                discoveryOrigin: Self.configuration.discoveryOrigin, deviceEnrollmentID: UUID(),
+                nodeEnrollmentID: UUID(), approvedWith: approvedWith)
+        }
+        #expect(store.needsSignIn(device(.recoveryV2)))
+        #expect(!store.needsSignIn(device(.recoveryKit)))
+    }
+
     @Test func `saved v2 claw never supplies a v1 node target or device key`() async throws {
         let store = Self.environment(http: Discovery()).store
         let device = MacOpenClawIDDevice(

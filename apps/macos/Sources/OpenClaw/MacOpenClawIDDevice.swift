@@ -396,10 +396,10 @@ final class MacOpenClawIDDeviceStore {
         return nil
     }
 
-    /// Whether only a new sign-in lets `device` re-read its claw. An owner device with a node key
-    /// reads the claw without a session.
+    /// Whether only a new sign-in lets `device` re-read its claw. A v1 owner device with a node key
+    /// reads the claw without a session; a v2 device always reads it with a session.
     func needsSignIn(_ device: MacOpenClawIDDevice) -> Bool {
-        device.nodeEnrollmentID == nil && self.signInEnded(for: device)
+        (device.approvedWith == .recoveryV2 || device.nodeEnrollmentID == nil) && self.signInEnded(for: device)
     }
 
     private func signInEnded(for device: MacOpenClawIDDevice) -> Bool {
