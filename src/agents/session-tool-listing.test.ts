@@ -293,7 +293,8 @@ it("keeps the continuation tools in a series a cron-runner turn started", async 
     ...buildInventoryContinuationToolOpts(continuation),
   });
   using chat = retainEmbeddedSessionPromptState(sessionId);
-  const cron = send(chat.state, turn(turns.cron!));
+  // A detached cron runner passes no continuation callbacks; one that does services the turn.
+  const cron = send(chat.state, { ...turns.cron!, config: continuation });
   const user = send(chat.state, turn(turns.user!));
   expect(definitions(cron.built)).toEqual(definitions(user.built));
   const work = (tools: AnyAgentTool[]) => tools.find((tool) => tool.name === "continue_work")!;
@@ -329,7 +330,8 @@ it("refuses every continuation effect on a cron-runner turn in a series a user t
   });
   using chat = retainEmbeddedSessionPromptState(sessionId);
   const user = send(chat.state, turn(turns.user!));
-  const cron = send(chat.state, turn(turns.cron!));
+  // The detached cron runner passes no continuation callbacks; one that does services the turn.
+  const cron = send(chat.state, { ...turns.cron!, config: continuation });
   const find = (tools: AnyAgentTool[], name: string) => tools.find((tool) => tool.name === name)!;
   const text = (result: { content: unknown }) => JSON.stringify(result.content);
   const refusal = (name: string) => `${name} is not available in this turn. Do not retry ${name}.`;
