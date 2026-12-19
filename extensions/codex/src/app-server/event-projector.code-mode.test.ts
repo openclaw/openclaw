@@ -176,6 +176,37 @@ describe("Codex Code Mode transcript projection", () => {
     ).toEqual([["tool:detail", expect.stringContaining("separate cell diagnostic")]]);
   });
 
+  it("recognizes the supported cell-overhead timing suffix in wrapper envelopes", async () => {
+    const onToolResult = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      messageChannel: "matrix",
+      verboseLevel: "full",
+      groupedToolProgress: true,
+      onToolResult,
+    });
+    const overheadHeader =
+      "\nWall time 1.250 seconds (code-mode 0.750 seconds; overhead 0.500 seconds)\nOutput:\n";
+    for (const [id, text] of [
+      ["empty", "Script completed" + overheadHeader],
+      ["detail", "Script completed" + overheadHeader + "overhead diagnostic"],
+      ["failed", "Script failed" + overheadHeader + "overhead failure"],
+    ]) {
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: { type: "custom_tool_call", call_id: id, name: "exec", input: "text(0)" },
+      });
+      await fixture.notify(projector, "rawResponseItem/completed", {
+        item: { type: "custom_tool_call_output", call_id: id, output: text },
+      });
+    }
+    const outputs = onToolResult.mock.calls.map(([p]) => p);
+    const texts = outputs.map((p) => p.text);
+    expect(texts.some((text) => text.includes("overhead diagnostic"))).toBe(true);
+    expect(texts.some((text) => text.includes("overhead failure"))).toBe(true);
+    expect(texts.filter((text) => text.includes("Script completed"))).toHaveLength(1);
+    expect(outputs.find((p) => p.text.includes("overhead failure"))?.isError).toBe(true);
+  });
+
   it("keeps the canonical apply_patch item when it fails", async () => {
     const projector = await createProjector();
     const outerCallId = "code-mode-patch-exec";

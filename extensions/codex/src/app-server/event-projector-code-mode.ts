@@ -121,9 +121,9 @@ export function codeModeCommandFailed(output: string): boolean {
 }
 
 const CODE_MODE_RESULT_RE =
-  /^\s*Script (completed|failed)\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
+  /^\s*Script (completed|failed)\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds(?:\s+\(code-mode\s+\d+(?:\.\d+)?\s+seconds;\s+overhead\s+\d+(?:\.\d+)?\s+seconds\))?\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
 const CODE_MODE_PENDING_RE =
-  /^\s*Script running with cell ID [^\r\n]+\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
+  /^\s*Script running with cell ID [^\r\n]+\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds(?:\s+\(code-mode\s+\d+(?:\.\d+)?\s+seconds;\s+overhead\s+\d+(?:\.\d+)?\s+seconds\))?\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
 
 export function readCodeModeResult(name: string | undefined, output: string) {
   return name === "exec" || name === "wait" ? CODE_MODE_RESULT_RE.exec(output) : null;
