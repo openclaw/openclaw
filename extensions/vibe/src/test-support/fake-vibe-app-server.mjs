@@ -152,6 +152,7 @@ async function runTurn(state, sessionId, turnId, text) {
   }
   if (text.includes("hang")) {
     state.hung = true;
+    state.ignoreStop = text.includes("hang-stop");
     return;
   }
   if (text.includes("call-tool")) {
@@ -353,6 +354,9 @@ async function handle(state, message) {
       }
       return;
     case "session/stop": {
+      if (state.ignoreStop) {
+        return;
+      }
       markLeft(params.sessionId, false);
       reply({});
       send(state, null);

@@ -78,9 +78,11 @@ OpenClaw runtime.
   for replies, tools and approvals. After two idle minutes the channel closes.
   The process exits when the last channel closes. The next message resumes
   the saved session.
-- **Stop.** Stopping a reply interrupts only that chat. If Vibe cannot confirm
-  session shutdown in time, OpenClaw terminates the shared process. Other
-  replies on that process can be interrupted too.
+- **Stop.** Stopping a reply normally affects only that chat. If Vibe cannot
+  confirm session shutdown, OpenClaw routes new chats to a fresh process. Other
+  active replies have up to five more seconds to finish before OpenClaw
+  terminates the old process. Check for changes from interrupted commands
+  before retrying.
 - **Recovery.** If an update is missing, OpenClaw asks the running Vibe process
   for the missing events without repeating tool calls. If the events are no
   longer available, the turn fails. Check for changes the interrupted command

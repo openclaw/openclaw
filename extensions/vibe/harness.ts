@@ -223,7 +223,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     }
   }
 
-  const acquire = createVibeServerPool(interruptGraceMs);
+  const acquire = createVibeServerPool(interruptGraceMs, options.logger?.warn);
   function startServer(builtinRoot: string, cwd: string, scope: string, apiKey?: string) {
     return acquire(
       {
@@ -309,6 +309,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
 
   function scheduleRelease(sessionId: string, open: OpenSession) {
     clearTimeout(open.idle);
+    open.server.setIdle(true);
     const idle = setTimeout(() => {
       void queue
         .enqueue(sessionId, async () => {
@@ -339,6 +340,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     if (existing && existing.key === input.key && existing.server.channel.isOpen()) {
       clearTimeout(existing.idle);
       existing.idle = undefined;
+      existing.server.setIdle(false);
       return { open: existing, fresh: false };
     }
     await release(input.sessionId);
@@ -1168,6 +1170,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           })
         ).open;
       clearTimeout(open.idle);
+      open.server.setIdle(false);
       try {
         hostCapabilities.assertActive();
         await runAgentHarnessBeforeCompactionHook({ sessionFile: params.sessionFile, ctx });

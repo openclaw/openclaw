@@ -97,7 +97,9 @@ function setup(
   const log = join(workspace, `${crypto.randomUUID()}.jsonl`);
   vi.stubEnv("VIBE_FAKE_LOG", log);
   const bindings = new Map<string, VibeSessionBinding>();
+  const warn = vi.fn();
   const harness = createHarnessImpl({
+    logger: { warn },
     binaryPath: fixture,
     idleReleaseMs: options.idleReleaseMs,
     interruptGraceMs: options.interruptGraceMs,
@@ -171,7 +173,7 @@ function setup(
         (line) =>
           JSON.parse(line) as { pid: number; method: string; params: Record<string, unknown> },
       );
-  return { harness, params, run, requests, events, bindings, requestApproval };
+  return { harness, params, run, requests, events, bindings, requestApproval, warn };
 }
 
 async function correctionRecorder(text: string) {
@@ -386,6 +388,44 @@ describe("Vibe app-server harness", () => {
     expect(b.assistantTexts).toEqual(["approval approve"]);
     expect(new Set((await requests()).map((r) => r.pid)).size).toBe(1);
   });
+
+  it("drains a healthy sibling while routing new turns away from an unresponsive channel", async () => {
+    const { run, requests, requestApproval, warn } = setup({ interruptGraceMs: 800 });
+    const approval = Promise.withResolvers<{ decision: "allow-once" }>();
+    requestApproval.mockReturnValueOnce(approval.promise);
+    const warm = chat("warm");
+    await run(warm);
+    const healthy = run({ ...chat("healthy"), prompt: "needs-approval" });
+    await vi.waitFor(() => expect(requestApproval).toHaveBeenCalledOnce());
+    const stuck = run({ prompt: "hang-stop", timeoutMs: 500 });
+    try {
+      await vi.waitFor(() => expect(warn).toHaveBeenCalled(), { timeout: 3500 });
+      expect((await run(warm)).assistantTexts).toEqual(["echo: hello"]);
+    } finally {
+      approval.resolve({ decision: "allow-once" });
+    }
+    expect((await healthy).assistantTexts).toEqual(["approval approve"]);
+    expect(terminal(await stuck).kind).toBe("timeout");
+    const log = await requests();
+    const original = log[0].pid;
+    expect(log.find((r) => r.method === "callback/result")?.pid).toBe(original);
+    const resumes = log.filter((r) => r.method === "session/resume");
+    expect(resumes).toHaveLength(1);
+    expect(resumes[0].pid).not.toBe(original);
+    expect(isPidDefinitelyDead(original)).toBe(true);
+  });
+
+  it("bounds retirement even if a sibling cannot finish", async () => {
+    const { run, requests } = setup({ interruptGraceMs: 80 });
+    const pending = run({ ...chat("blocked"), prompt: "slow" });
+    await vi.waitFor(async () =>
+      expect((await requests()).some((r) => r.method === "turn/start")).toBe(true),
+    );
+    const stuck = await run({ prompt: "freeze-process", timeoutMs: 500 });
+    expect(terminal(stuck).kind).toBe("timeout");
+    expect(terminal(await pending).kind).not.toBe("ok");
+    expect(isPidDefinitelyDead((await requests())[0].pid)).toBe(true);
+  }, 4000);
 
   it("retires a frozen process when session shutdown is not acknowledged and resumes on a fresh process", async () => {
     const { run, requests } = setup({ interruptGraceMs: 80 });

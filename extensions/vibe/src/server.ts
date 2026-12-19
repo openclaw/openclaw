@@ -249,11 +249,12 @@ function lines(receive: (line: string) => void) {
 
 export type VibeConnection = {
   channel: Channel;
+  setIdle: (idle: boolean) => void;
   released: Promise<void>;
   close: () => Promise<void>;
 };
 
-export function createVibeServerPool(graceMs: number) {
+export function createVibeServerPool(graceMs: number, warn?: (message: string) => void) {
   const processes = new Map<string, Promise<VibeProcess>>();
   return async (options: VibeServerOptions, scope: string): Promise<VibeConnection> => {
     const key = createHash("sha256")
@@ -266,7 +267,7 @@ export function createVibeServerPool(graceMs: number) {
           processes.delete(key);
         }
       };
-      starting = VibeProcess.start(options, graceMs, retire);
+      starting = VibeProcess.start(options, graceMs, retire, warn);
       processes.set(key, starting);
       void starting.catch(retire);
     }
@@ -276,10 +277,19 @@ export function createVibeServerPool(graceMs: number) {
 
 class VibeProcess {
   private nextId = 1;
-  private readonly channels = new Map<string, { channel: Channel; acknowledge: () => void }>();
+  private readonly channels = new Map<
+    string,
+    { channel: Channel; acknowledge: () => void; idle: boolean }
+  >();
+  private drainTimer?: ReturnType<typeof setTimeout>;
   private closing?: Promise<unknown>;
 
-  static async start(options: VibeServerOptions, graceMs: number, retire: () => void) {
+  static async start(
+    options: VibeServerOptions,
+    graceMs: number,
+    retire: () => void,
+    warn?: (message: string) => void,
+  ) {
     const child = await createOwnedStdioProcess({
       argv: [
         options.binaryPath,
@@ -292,13 +302,14 @@ class VibeProcess {
       exactEnv: true,
       terminateOnHostLoss: true,
     });
-    return new VibeProcess(child, graceMs, retire);
+    return new VibeProcess(child, graceMs, retire, warn);
   }
 
   private constructor(
     private readonly child: OwnedStdioProcess,
     private readonly graceMs: number,
     private readonly retire: () => void,
+    private readonly warn?: (message: string) => void,
   ) {
     child.onStdout(lines((line) => this.receive(line)));
     child.onStderr(() => {});
@@ -311,26 +322,20 @@ class VibeProcess {
   }
 
   connect(): VibeConnection {
-    if (this.closing) {
+    if (this.closing || this.drainTimer) {
       throw new VibeChannelClosedError();
     }
     const channelId = String(this.nextId++);
     const channel = new Channel((message) => this.write(channelId, message));
     const { promise, resolve } = Promise.withResolvers<void>();
-    this.channels.set(channelId, { channel, acknowledge: resolve });
+    const entry = { channel, acknowledge: resolve, idle: false };
+    this.channels.set(channelId, entry);
     const released = channel.closed.then(async () => {
+      this.stopIfDrained();
       if (this.channels.size === 1 && this.channels.has(channelId)) {
         this.stop();
       } else if (this.channels.has(channelId) && !this.closing) {
-        const timer = setTimeout(
-          () =>
-            this.stop(
-              new VibeChannelClosedError(
-                "Vibe failed to close a session. Restarting the shared server.",
-              ),
-            ),
-          this.graceMs,
-        );
+        const timer = setTimeout(() => this.drain(), this.graceMs);
         timer.unref();
         this.write(
           channelId,
@@ -350,12 +355,47 @@ class VibeProcess {
     });
     return {
       channel,
+      setIdle: (idle) => {
+        entry.idle = idle;
+        if (idle && this.drainTimer) {
+          channel.shutdown();
+        }
+      },
       released,
       close() {
         channel.shutdown();
         return released;
       },
     };
+  }
+
+  private drain() {
+    if (this.closing || this.drainTimer) {
+      return;
+    }
+    this.retire();
+    this.drainTimer = setTimeout(() => {
+      this.stop(new VibeChannelClosedError("Vibe did not finish draining before shutdown."));
+    }, this.graceMs);
+    this.drainTimer.unref();
+    for (const { channel, idle } of this.channels.values()) {
+      if (idle) {
+        channel.shutdown();
+      }
+    }
+    this.stopIfDrained();
+    if (!this.closing) {
+      this.warn?.("Vibe session shutdown unconfirmed; draining active chats before termination.");
+    }
+  }
+
+  private stopIfDrained() {
+    if (
+      this.drainTimer &&
+      !Array.from(this.channels.values()).some(({ channel }) => channel.isOpen())
+    ) {
+      this.stop(new VibeChannelClosedError("Vibe session shutdown was not confirmed."));
+    }
   }
 
   private write(channelId: string, message: unknown) {
@@ -370,6 +410,7 @@ class VibeProcess {
     if (this.closing) {
       return;
     }
+    clearTimeout(this.drainTimer);
     this.retire();
     this.closing = closeOwnedStdioProcess(
       this.child,
