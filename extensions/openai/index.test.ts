@@ -1,4 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { buildAgentRuntimePlan } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type {
   ProviderRuntimeModel,
   ProviderResolveTransportTurnStateContext,
@@ -317,6 +318,61 @@ describe("openai plugin", () => {
       },
     );
   });
+  it.each([
+    ["off", undefined, undefined, true],
+    ["friendly", "off", undefined, false],
+    ["friendly", "off", "friendly", true],
+    ["off", "friendly", undefined, true],
+    ["off", "off", "empty", true],
+    ["friendly", "friendly", "off", false],
+  ] as const)(
+    "uses the current or planned personality for a prepared prompt (%s/%s/%s)",
+    (registration, outer, current, keepStyle) => {
+      const { provider } = registerOpenAIPluginWithHook({ personality: registration });
+      const configFor = (personality: "friendly" | "off" | "empty" | undefined) =>
+        personality === undefined
+          ? undefined
+          : personality === "empty"
+            ? {}
+            : {
+                plugins: { entries: { openai: { config: { personality } } } },
+              };
+      const providerRuntimeHandle = {
+        provider: "openai",
+        modelId: "gpt-5.4",
+        prepared: true,
+        plugin: provider,
+      } satisfies NonNullable<
+        Parameters<typeof buildAgentRuntimePlan>[0]["providerRuntimeHandle"]
+      > & { plugin: ProviderPlugin };
+      const plan = buildAgentRuntimePlan({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        config: configFor(outer),
+        preparedAuthPlan: { providerForAuth: "openai", authProfileProviderForAuth: "openai" },
+        providerRuntimeHandle,
+      });
+      const contribution = plan.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+        config: configFor(current),
+      });
+      expect(contribution?.stablePrefix).toBe(OPENAI_GPT5_BEHAVIOR_CONTRACT);
+      expect(contribution?.sectionOverrides).toEqual(
+        keepStyle ? { interaction_style: OPENAI_FRIENDLY_PROMPT_OVERLAY } : {},
+      );
+      const repeated = plan.prompt.resolveSystemPromptContribution({
+        provider: "openai",
+        modelId: "gpt-5.4",
+        promptMode: "full",
+      });
+      expect(repeated?.stablePrefix).toBe(OPENAI_GPT5_BEHAVIOR_CONTRACT);
+      expect(repeated?.sectionOverrides).toEqual(
+        outer === "off" ? {} : { interaction_style: OPENAI_FRIENDLY_PROMPT_OVERLAY },
+      );
+    },
+  );
   const nativeModel = {
     id: "gpt-5.4",
     name: "GPT-5.4",

@@ -238,7 +238,11 @@ export function buildAgentRuntimePlan(params: BuildAgentRuntimePlanParams): Agen
       modelId: params.modelId,
       textTransforms: providerTextTransforms,
       resolveSystemPromptContribution(context) {
-        return resolveProviderSystemPromptContribution(systemPromptParams(context));
+        // A turn may omit config. Keep the provider hook on the same planned
+        // settings as the built-in overlay, without retaining prior turn overrides.
+        return resolveProviderSystemPromptContribution(
+          systemPromptParams({ ...context, config: context.config ?? config }),
+        );
       },
       transformSystemPrompt(context) {
         return transformProviderSystemPrompt(systemPromptParams(context));
