@@ -9,7 +9,7 @@ import { SettingsPage } from "../../components/solid/settings-ui.tsx";
 import { registerPreferencesEnglish } from "../../i18n/locales/en-preferences.ts";
 import { isCronJobRunning, resolveCronJobAttention } from "../../lib/cron-status.ts";
 import { jobToForm } from "../../lib/cron/form.ts";
-import { canAcceptCronTransfer, canExecuteCronJob } from "../../lib/cron/human-owner.ts";
+import { canExecuteCronJob } from "../../lib/cron/human-owner.ts";
 import { formatCronCadence } from "../../lib/presenter.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { createMediaQuery } from "../../lib/reactive/platform.ts";
@@ -198,14 +198,7 @@ function DetailHeader(
                   name: props.ownerOptions?.find((p) => p.value === pending())?.label ?? pending(),
                 },
               )}
-              <Show
-                when={
-                  props.gateway &&
-                  props.selectedJob &&
-                  canAcceptCronTransfer(props.gateway, props.selectedJob) &&
-                  props.onAcceptTransfer
-                }
-              >
+              <Show when={props.gateway && props.selectedJob && props.onAcceptTransfer}>
                 <button
                   type="button"
                   class="btn btn--sm"

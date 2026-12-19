@@ -74,11 +74,6 @@ For command jobs, on-exit jobs, and Gateway-hosted streams, you also need
 With `operator.write`, you can still rename, pause, or delete your own jobs
 and transfer eligible jobs.
 
-To transfer an active automation to **Shared owner**, offer it in **Automations**.
-The current owner and schedule remain in effect until the OpenClaw ID owner
-signs in with administrator access and accepts the offer. Accepting a transfer
-does not start a run. A paused job stays paused.
-
 Combine `operator.cron` with `operator.sessions.write` to also start
 conversations. Read-only and session-only scopes do not imply `operator.cron`.
 
@@ -91,9 +86,18 @@ conversations. Read-only and session-only scopes do not imply `operator.cron`.
 
 The **Owner** field under **Agent** shows the human responsible for an
 automation. The current owner or an administrator can select another existing
-profile. Transferring ownership pauses the automation, cancels any active
-occurrence, and retires captured operator authority; the recipient must
-recapture runtime authority when required before resuming model execution.
+profile. For an active automation, the current owner and schedule stay in
+effect until the recipient selects **Accept and use my account**. Acceptance
+keeps the next run and does not start a run. The current owner can cancel a
+pending transfer. Paused jobs transfer paused.
+
+For **Shared owner**, the recipient must connect as the OpenClaw ID owner
+with administrator access and the Shared owner profile. A Gateway token or
+password alone cannot accept the offer. If the owner signs in with a linked
+personal profile, select that profile instead. For an existing offer, cancel
+it first. To assign a paused agent-turn job without an offer, the verified
+Shared owner administrator can select **Shared owner** and save the settings.
+
 Model execution uses the owning agent's credentials or the automation's explicit
 `model@profile` pin. Jobs without trusted creator provenance remain
 administrator-managed.

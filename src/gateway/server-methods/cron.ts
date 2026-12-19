@@ -252,7 +252,8 @@ export const cronHandlers: GatewayRequestHandlers = {
       changingOwner && !callerScope && client?.authenticatedUserProfile?.profileId === transferTo;
     const assigningSharedOwner = assigningSelf && transferTo === GATEWAY_OWNER_PROFILE_ID;
     const takingOwnership = Boolean(
-      acceptingOwner || (assigningSelf && (currentJob.enabled || assigningSharedOwner)),
+      acceptingOwner ||
+      (assigningSelf && (assigningSharedOwner ? !currentJob.enabled : currentJob.enabled)),
     );
     if (transferTo) {
       definitionPatch.ownerProfileId = transferTo;
@@ -350,12 +351,13 @@ export const cronHandlers: GatewayRequestHandlers = {
     let deliveryPreview: CronDeliveryPreview | undefined;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
-      if (
-        changingOwner &&
-        !acceptingOwner &&
-        definitionPatch.ownerProfileId === GATEWAY_OWNER_PROFILE_ID
-      ) {
-        assertSharedOwnerAssignment(client, jobToUpdate, patch);
+      if (changingOwner && !acceptingOwner && transferTo === GATEWAY_OWNER_PROFILE_ID) {
+        if (assigningSharedOwner && singleField && candidate.expectedConfigRevision) {
+          throw new TypeError(
+            "Refresh the automation and accept the current transfer offer. To assign without an offer, save its full settings.",
+          );
+        }
+        await assertSharedOwnerAssignment(client, jobToUpdate, patch);
       }
       assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
       assertOwnerSelectionCurrent?.();
@@ -495,6 +497,14 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
       }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
+      if (
+        offerOwnerProfileId === GATEWAY_OWNER_PROFILE_ID &&
+        operatorSourceExecutionRevision !== resolveCronOperatorExecutionRevision(currentJob)
+      ) {
+        throw new TypeError(
+          "Save execution changes separately before offering this automation to Shared owner.",
+        );
+      }
       const sealed = currentJob.operatorSource;
       const ownerDevice = !changingOwner && cronOwnerDeviceSource(currentJob);
       if (ownerDevice && !agentTurnRenamed && !scriptExecutionChanged()) {
@@ -576,6 +586,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         requiresStreamExec && !currentJob.streamSandbox && !streamExecPolicy?.sandboxContext;
       if (
         captureSource &&
+        offerOwnerProfileId !== GATEWAY_OWNER_PROFILE_ID &&
         !transferredCreator &&
         (!keepExecutionSource || captureNativeStreamSource)
       ) {

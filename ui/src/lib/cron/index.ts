@@ -29,6 +29,7 @@ import {
   normalizeCronFormState,
   validateCronForm,
 } from "./form.ts";
+import { canExecuteCronJob } from "./human-owner.ts";
 import { patchCronJobDefinition } from "./job-definition.ts";
 import { loadCronJobsPage } from "./jobs-full.ts";
 import { retireCronJobsRequest } from "./jobs.ts";
@@ -329,12 +330,15 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     const agentId = form.clearAgent ? null : form.agentId.trim();
     const sessionKeyRaw = form.sessionKey.trim();
     const sessionKey = sessionKeyRaw || (editingJob?.sessionKey ? null : undefined);
+    const hostCommand = editingJob && !canExecuteCronJob(null, editingJob);
     const job: Record<string, unknown> = {
       name: form.name.trim() || undefined,
       description: form.description.trim(),
       agentId: agentId === null ? null : agentId || undefined,
       sessionKey,
-      ...(!editingJob || editingJob.enabled || form.enabled ? { enabled: form.enabled } : {}),
+      ...(!editingJob || editingJob.enabled !== form.enabled || (form.enabled && !hostCommand)
+        ? { enabled: form.enabled }
+        : {}),
       ...(state.cronCloningJob?.payload.kind === "script" ? { activationPending: true } : {}),
       ...(form.scheduleKind === "at" || form.scheduleKind === "on-exit"
         ? { deleteAfterRun: form.deleteAfterRun }
@@ -372,7 +376,16 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
         job.pacing = null;
       }
     }
-    if (payload) {
+    if (
+      payload &&
+      !(
+        hostCommand &&
+        sourcePayload &&
+        Object.entries(payload).every(
+          ([key, value]) => value === undefined || value === Reflect.get(sourcePayload, key),
+        )
+      )
+    ) {
       job.payload = payload;
     }
     if (editingJob) {

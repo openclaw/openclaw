@@ -76,6 +76,8 @@ export async function loadCronStatus(
             selectedJob.state = fresh.state;
             if (fresh.configRevision !== selectedJob.configRevision) {
               opts?.onDefinitionChanged?.(fresh);
+            } else if (fresh.configRevision && fresh.canManage !== selectedJob.canManage) {
+              state.cronEditingJob = { ...selectedJob, canManage: fresh.canManage };
             }
           }
         },

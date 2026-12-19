@@ -1,4 +1,5 @@
 import { createSignal, onSettled } from "solid-js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { cronRunEntryMatchesLink } from "../../../../src/cron/run-link.js";
 import type { CronJob, CronRunLogEntry } from "../../api/types.ts";
@@ -14,6 +15,7 @@ import { hasCronFormErrors, validateCronForm } from "../../lib/cron/form.ts";
 import {
   canManageCronJob,
   canAcceptCronTransfer,
+  isSharedCronOwnerConnection,
   canExecuteCronJob,
 } from "../../lib/cron/human-owner.ts";
 import {
@@ -94,14 +96,34 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   const runRows = new Map<HTMLElement, () => CronRunLogEntry>();
   const canCreateCron = () => readGatewayOperatorAccess(context().gateway.snapshot).canAdmin;
   const canManageJob = (job: CronJob): boolean => {
-    const refreshed =
-      job === cron.cronEditingJob && job.configRevision
-        ? cron.cronJobs.find(
-            (entry) => entry.id === job.id && entry.configRevision === job.configRevision,
-          )
-        : undefined;
-    return canManageCronJob(context().gateway, refreshed ?? job);
+    const selected = cron.cronEditingJob;
+    return canManageCronJob(
+      context().gateway,
+      selected?.id === job.id && selected.configRevision === job.configRevision ? selected : job,
+    );
   };
+  let checkedConnection: number | undefined;
+  let verifiedSharedOwner = false;
+  function checkTransferRecipient(job: CronJob | null) {
+    const scope = gateway.capture();
+    if (
+      !scope ||
+      checkedConnection === scope.epoch ||
+      job?.pendingOwnerProfileId !== GATEWAY_OWNER_PROFILE_ID ||
+      !canCreateCron() ||
+      context().gateway.snapshot.selfUser?.identity?.id !== GATEWAY_OWNER_PROFILE_ID
+    ) {
+      return;
+    }
+    checkedConnection = scope.epoch;
+    verifiedSharedOwner = false;
+    void isSharedCronOwnerConnection(scope.client).then((verified) => {
+      if (gateway.isCurrent(scope)) {
+        verifiedSharedOwner = verified;
+        publish();
+      }
+    });
+  }
   const canManageCron = (): boolean =>
     cron.cronEditingJob ? canManageJob(cron.cronEditingJob) : canCreateCron();
   const deliveryDirectory = createDeliveryConversations({
@@ -160,7 +182,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     if (sourceChanged) {
       gateway.invalidate();
     }
-    let selfUserId = currentContext.gateway.snapshot.selfUser?.id;
+    let viewer = currentContext.gateway.snapshot;
     const applySnapshot = () => {
       if (!active || context() !== currentContext) {
         return;
@@ -168,8 +190,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       const snapshot = currentContext.gateway.snapshot;
       const previousConnected = gateway.capture() !== null;
       const presentationChanged = routeSelection.bind(currentContext.gateway);
-      const identityChanged = selfUserId !== snapshot.selfUser?.id;
-      selfUserId = snapshot.selfUser?.id;
+      const identityChanged =
+        viewer.selfUser?.id !== snapshot.selfUser?.id ||
+        viewer.selfUser?.identity?.type !== snapshot.selfUser?.identity?.type ||
+        viewer.selfUser?.identity?.id !== snapshot.selfUser?.identity?.id ||
+        viewer.hello !== snapshot.hello;
+      viewer = snapshot;
       const changed = gateway.transition(snapshot) || presentationChanged || identityChanged;
       if (presentationChanged || identityChanged) {
         gateway.invalidate();
@@ -177,6 +203,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       const nextAvailable = isGatewayAvailable(snapshot);
       if (changed) {
         invalidateCronMutation(cron);
+        verifiedSharedOwner = false;
+        cron.cronJobs = cron.cronJobs.map((job) => ({ ...job, canManage: undefined }));
+        if (cron.cronEditingJob) {
+          cron.cronEditingJob = { ...cron.cronEditingJob, canManage: undefined };
+        }
       }
       if (first || presentationChanged || cron.client !== snapshot.client) {
         resetGatewayState(snapshot);
@@ -255,6 +286,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     preparePanel();
     eventSource.sync();
     const opened = cron.cronEditingJob;
+    checkTransferRecipient(opened);
     const resultAtMs = opened?.state.lastMeaningfulResult?.atMs;
     if (opened && resultAtMs !== undefined) {
       context().sidebarAttention.markAutomationResultRead(opened.id, resultAtMs);
@@ -733,15 +765,25 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       return refreshCron({ refresh: true });
     },
     onSubmit: submitForm,
-    onAcceptTransfer: (job: CronJob): void => {
-      const identity = context().gateway.snapshot.selfUser?.identity;
-      if (identity?.type !== "profile" || !canAcceptCronTransfer(context().gateway, job)) {
-        return;
+    get onAcceptTransfer() {
+      const selected = cron.cronEditingJob;
+      if (!selected || !canAcceptCronTransfer(context().gateway, selected, verifiedSharedOwner)) {
+        return undefined;
       }
-      const view = presentation.capture();
-      void presentation
-        .runTask((c) => acceptCronHandoff(c, job, identity.id))
-        .catch((err: unknown) => presentation.reportError(view, err));
+      return (job: CronJob) => {
+        const identity = context().gateway.snapshot.selfUser?.identity;
+        if (
+          job !== cron.cronEditingJob ||
+          identity?.type !== "profile" ||
+          !canAcceptCronTransfer(context().gateway, job, verifiedSharedOwner)
+        ) {
+          return;
+        }
+        const view = presentation.capture();
+        void presentation
+          .runTask((c) => acceptCronHandoff(c, job, identity.id))
+          .catch((err: unknown) => presentation.reportError(view, err));
+      };
     },
     onOpenCreate: openCreate,
     onClosePanel: closePanel,

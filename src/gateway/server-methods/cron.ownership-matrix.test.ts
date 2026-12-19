@@ -202,6 +202,42 @@ describe("cron ownership access matrix", () => {
   });
   afterEach(() => resetPluginRuntimeStateForTest());
 
+  it.each(["guard", "locked update"])(
+    "rejects activation when a host stream replaces an ordinary job at the %s",
+    async (boundary) => {
+      await withOpenClawTestState(
+        { scenario: "minimal", prepareProfileCatalog: true },
+        async () => {
+          const profileId = ensureProfileForEmail("owner@example.test").id;
+          const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
+          const job = createCronJob({ ownerProfileId: profileId, enabled: true });
+          const context = createCronTestContext(
+            {
+              ...job,
+              schedule: { kind: "stream", command: ["fixture"] },
+              state: { streamRestartExhausted: true },
+            },
+            getRuntimeConfig,
+          );
+          context.cron.readJob.mockResolvedValue(job);
+          if (boundary === "locked update") {
+            context.cron.getJob.mockReturnValue(job);
+          }
+          const { respond } = await invokeCron(
+            "cron.update",
+            { id: job.id, patch: { enabled: true } },
+            { context, client },
+          );
+          expect(respond.mock.calls[0]?.[2]?.message).toContain("operator.admin");
+          expect(context.cron.updateWithPrecondition).toHaveBeenCalledTimes(
+            boundary === "guard" ? 0 : 1,
+          );
+          expect(context.committedUpdates).toEqual([]);
+        },
+      );
+    },
+  );
+
   it("checks the owner and host execution again when committing a manual run", async () => {
     await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const profileId = ensureProfileForEmail("owner@example.test").id;

@@ -1,8 +1,10 @@
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { operatorScopeSatisfied } from "../../../../src/shared/operator-scope-compat.js";
+import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import type { OpenClawIdStatusResult } from "../openclaw-id/types.ts";
 import { profileDirectory } from "../profile-directory.ts";
 
 export function canManageCronJob(
@@ -31,9 +33,19 @@ export function canManageCronJob(
   );
 }
 
+export async function isSharedCronOwnerConnection(client: GatewayBrowserClient) {
+  const status = await client
+    .request<OpenClawIdStatusResult>("openclawId.status", {})
+    .catch(() => null);
+  return (
+    status?.channel === "tunnel" && status.owner === true && status.connection?.kind === "owner"
+  );
+}
+
 export function canAcceptCronTransfer(
   gateway: ApplicationContext["gateway"],
   job: CronJob,
+  verifiedSharedOwner: boolean,
 ): boolean {
   const identity = gateway.snapshot.selfUser?.identity;
   const pending = job.pendingOwnerProfileId;
@@ -46,7 +58,7 @@ export function canAcceptCronTransfer(
   return (
     identity.id === pending &&
     (pending === GATEWAY_OWNER_PROFILE_ID
-      ? readGatewayOperatorAccess(gateway.snapshot).canAdmin
+      ? verifiedSharedOwner && readGatewayOperatorAccess(gateway.snapshot).canAdmin
       : operatorScopeSatisfied("operator.write", gateway.snapshot.hello?.auth?.scopes ?? []))
   );
 }

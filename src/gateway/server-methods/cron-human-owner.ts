@@ -4,12 +4,17 @@ import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.j
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
 import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js";
+import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
 import { readResidentUserProfileId } from "../../state/user-profile-list.js";
-import { currentOwnerDevicePrincipal } from "../openclaw-id/tunnel-principal.js";
+import { resolveOpenClawIdOwnerProfile } from "../openclaw-id/owner-account.js";
+import {
+  currentOwnerDevicePrincipal,
+  type OpenClawIdTunnelPrincipal,
+} from "../openclaw-id/tunnel-principal.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
 import {
@@ -54,6 +59,22 @@ export function isDirectCronOwnerClient(client: GatewayClient | null | undefined
   );
 }
 
+export function matchesSharedCronOwner(
+  job: CronStoredJob,
+  authority: OpenClawIdTunnelPrincipal["authority"],
+): boolean {
+  const source = job.operatorSource?.source.snapshot;
+  const saved = source?.openclawIdPrincipal;
+  return Boolean(
+    authority &&
+    job.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
+    source?.profileId === GATEWAY_OWNER_PROFILE_ID &&
+    saved?.kind === "owner" &&
+    saved.authority?.clawId === authority.clawId &&
+    saved.authority.rootPub === authority.rootPub,
+  );
+}
+
 export function isHumanCronJobOwner(
   client: GatewayClient | null | undefined,
   job: CronStoredJob,
@@ -64,15 +85,7 @@ export function isHumanCronJobOwner(
   }
   const { profileId, authority } = owner;
   if (authority) {
-    const source = job.operatorSource?.source.snapshot;
-    const saved = source?.openclawIdPrincipal;
-    return (
-      job.ownerProfileId === profileId &&
-      source?.profileId === profileId &&
-      saved?.kind === "owner" &&
-      saved.authority?.clawId === authority.clawId &&
-      saved.authority.rootPub === authority.rootPub
-    );
+    return matchesSharedCronOwner(job, authority);
   }
   const ownerId = readResidentUserProfileId(job.ownerProfileId);
   return Boolean(
@@ -128,13 +141,21 @@ export function assertHumanCronJobAccess(
   }
 }
 
-export function assertSharedOwnerAssignment(
+export async function assertSharedOwnerAssignment(
   client: GatewayClient | null,
   job: CronStoredJob,
   patch: CronJobPatch,
-): void {
+): Promise<void> {
   if (job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID) {
     throw new TypeError("Use the current transfer offer to accept this automation.");
+  }
+  if (job.enabled) {
+    if (await resolveOpenClawIdOwnerProfile()) {
+      throw new TypeError(
+        "The OpenClaw ID owner signs in with a linked profile. Select that profile instead of Shared owner.",
+      );
+    }
+    return;
   }
   if (client?.authenticatedUserProfile?.profileId !== GATEWAY_OWNER_PROFILE_ID) {
     return;
@@ -146,7 +167,6 @@ export function assertSharedOwnerAssignment(
   }
   if (
     job.pendingOwnerProfileId ||
-    job.enabled ||
     job.payload.kind !== "agentTurn" ||
     patch.payload?.kind !== "agentTurn" ||
     patch.payload.message === undefined
@@ -206,9 +226,15 @@ export function assertHumanCronExecutionAccess(
   const currentFields = new Map(Object.entries(job));
   const passivePatch =
     patch &&
+    patch.enabled !== true &&
+    !cronUpdateRequiresStreamExecAuthority(patch, job) &&
     Object.entries(patch).every(
       ([key, value]) =>
         isDeepStrictEqual(value, currentFields.get(key)) ||
+        (key === "deleteAfterRun" &&
+          job.schedule.kind === "on-exit" &&
+          job.deleteAfterRun === undefined &&
+          value === false) ||
         key === "name" ||
         key === "ownerProfileId" ||
         key === "displayName" ||
