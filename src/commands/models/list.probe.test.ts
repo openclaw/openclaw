@@ -400,6 +400,7 @@ it("keeps a model-specific private route out of public catalog authentication", 
   });
   const baseUrl = "https://api.groq.com/openai/v1";
   const cfg = privateAudioConfig();
+  cfg.plugins = { allow: ["groq"], entries: { groq: { enabled: true } } };
   cfg.tools!.media!.models = [
     { provider: "groq", profile: "groq:transcription", baseUrl: audioBaseUrl },
   ];
@@ -425,22 +426,46 @@ it("keeps a model-specific private route out of public catalog authentication", 
     });
     return Response.json({ data: [{ id: "synthetic-cold-public-chat", object: "model" }] });
   });
-  const input = probeInput(cfg, { provider: "groq" });
-  input.providers = ["groq"];
-  input.modelCandidates = [];
-  const report = await probe.runAuthProbes(input);
-  expect(requests).toContainEqual({
-    url: `${baseUrl}/models`,
-    authorization: "Bearer test-public-check-key",
+  const [
+    { acquirePluginRegistryForInspection },
+    { resolvePluginMetadataSnapshot },
+    { withPluginRuntimeGenerationScope },
+  ] = await Promise.all([
+    import("../../plugins/loader.js"),
+    import("../../plugins/plugin-metadata-snapshot.js"),
+    import("../../plugins/runtime/generation-scope.js"),
+  ]);
+  const context = { config: cfg, workspaceDir: state.workspaceDir, env: process.env };
+  const metadataSnapshot = resolvePluginMetadataSnapshot(context);
+  const owner = await acquirePluginRegistryForInspection({
+    ...context,
+    metadataSnapshot,
+    onlyPluginIds: ["groq"],
+    throwOnLoadError: true,
   });
-  expect(requests.map((request) => request.authorization)).not.toContain(
-    "Bearer test-audio-only-key",
-  );
-  expect(report.results.find((result) => result.profileId === "groq:normal-account")).toMatchObject(
-    {
+  try {
+    const input = probeInput(cfg, { provider: "groq" });
+    input.providers = ["groq"];
+    input.modelCandidates = [];
+    const report = await withPluginRuntimeGenerationScope(
+      { metadataSnapshot, pluginRegistry: owner.registry },
+      () => probe.runAuthProbes(input),
+    );
+    expect(requests).toContainEqual({
+      url: `${baseUrl}/models`,
+      authorization: "Bearer test-public-check-key",
+    });
+    expect(requests.map((request) => request.authorization)).not.toContain(
+      "Bearer test-audio-only-key",
+    );
+    expect(
+      report.results.find((result) => result.profileId === "groq:normal-account"),
+    ).toMatchObject({
       status: "ok",
-    },
-  );
+    });
+  } finally {
+    await owner.release();
+  }
 });
 
 it.each([
