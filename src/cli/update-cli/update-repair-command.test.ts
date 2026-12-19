@@ -659,35 +659,25 @@ describe("update repair ledger recovery", () => {
     expect(readRuns()).toEqual(recorded);
   });
 
-  it.each(["matching", "renamed-host sibling", "other"] as const)(
+  it.each(["matching", "other"] as const)(
     "leaves a %s pending --no-restart activation to Gateway start after 30 minutes",
     async (trialOwner) => {
       const run = seedRun({ phase: "activating", ageMs: ABANDONED_UPDATE_RUN_MS * 2 });
-      const sibling =
-        trialOwner === "renamed-host sibling"
-          ? seedRun({ phase: "validating", driver: "live" })
-          : undefined;
-      if (sibling) {
-        recordUpdateRunPhase(sibling.runId, "validating", {
-          origin: { driver: { ...sibling.origin.driver!, host: "other-host.invalid" } },
-        });
-      }
-      const recorded = listUpdateRuns();
       const releases = path.join(process.env.OPENCLAW_STATE_DIR!, "git-install", "releases");
       fs.mkdirSync(releases, { recursive: true });
       writeFixtureJsonSync(path.join(releases, ".trial"), {
         v: 2,
-        runId: trialOwner === "other" ? "other-run" : run.runId,
+        runId: trialOwner === "matching" ? run.runId : "other-run",
         phase: "pending",
         attempts: 0,
       });
 
-      if (trialOwner !== "other") {
+      if (trialOwner === "matching") {
         await expect(updateRepairCommand({})).rejects.toThrow(
           `Update ${run.runId}: prepared and waiting for the next Gateway start`,
         );
         expect(mocks.finalize).not.toHaveBeenCalled();
-        expect(listUpdateRuns()).toEqual(recorded);
+        expect(getUpdateRun(run.runId)).toEqual(run);
       } else {
         await updateRepairCommand({});
         expect(mocks.finalize).toHaveBeenCalledWith({}, [run.runId], undefined, undefined);

@@ -33,7 +33,6 @@ import {
   isPendingUpdateRunActivation,
   needsPostCoreRepair,
   isFreshUnacknowledgedAbandonedUpdateRun,
-  isPendingUpdateRunActivation,
   recordedUpdateRunDrivers,
 } from "../../infra/update-run-activity.js";
 import { listUnverifiedDataAtRisk } from "../../infra/update-run-data-at-risk.js";
@@ -108,10 +107,6 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     recoverOrphanedSidecars: false,
   });
   let activeRuns = listUpdateRuns({ active: true, limit: 100 }, options);
-  const pendingActivation = activeRuns.find(isPendingUpdateRunActivation);
-  if (pendingActivation) {
-    throw new Error(formatUpdateRunOwnership(pendingActivation));
-  }
   const inheritedRunId = env[UPDATE_RUN_ID_ENV];
   let admission = inspectUpdateRepairDriverAdmission(activeRuns, inheritedRunId);
   const reconcileUnderRepairOwnership = async (repairOwnership: UpdateRecoveryFence) => {
@@ -154,6 +149,10 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
         });
       await reconcileUnderRepairOwnership(repairOwnership);
     });
+  }
+  const pendingActivation = activeRuns.find(isPendingUpdateRunActivation);
+  if (pendingActivation) {
+    throw new Error(formatUpdateRunOwnership(pendingActivation));
   }
   if (admission.kind === "conflict") {
     throw new Error(admission.message);
