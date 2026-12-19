@@ -1,5 +1,5 @@
 /* @vitest-environment jsdom */
-import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { JSDOM } from "jsdom";
@@ -19,7 +19,6 @@ import {
   createThemeDefinitionFixture,
   createThemePaletteFixture,
 } from "../../../test/helpers/theme-fixture.js";
-import { inlineControlUiDocumentTheme } from "../../config/control-ui-document-theme.ts";
 import { stubImageDecodeFailure } from "../test-helpers/stub-image-decode.ts";
 import { createApplicationTheme } from "./bootstrap-theme.ts";
 import { initializeControlUiDocumentHead } from "./control-ui-document-head.ts";
@@ -292,8 +291,21 @@ it("applies routed profile updates and plugin hot reloads, restoring an unavaila
       entries.push([key, value]);
     }
   }
-  const html = await inlineControlUiDocumentTheme(
-    await readFile(path.basename(process.cwd()) === "ui" ? "index.html" : "ui/index.html", "utf8"),
+  const html = execFileSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "--eval",
+      [
+        'import { readFile } from "node:fs/promises";',
+        'import { inlineControlUiDocumentTheme } from "./ui/config/control-ui-document-theme.ts";',
+        'process.stdout.write(await inlineControlUiDocumentTheme(await readFile("ui/index.html", "utf8")));',
+      ].join("\n"),
+    ],
+    {
+      cwd: path.basename(process.cwd()) === "ui" ? path.resolve("..") : process.cwd(),
+      encoding: "utf8",
+    },
   );
   const reload = new JSDOM(html, {
     url: location.href,
