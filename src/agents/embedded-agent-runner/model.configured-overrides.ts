@@ -22,12 +22,13 @@ import {
   resolveProviderModelRoutes,
 } from "../../plugins/provider-model-routes.js";
 import type { ProviderRuntimeModel } from "../../plugins/provider-runtime-model.types.js";
+import { configuredModelKey } from "../configured-provider-model.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../defaults.js";
 import {
   modelTransportRoutesMatch,
   resolveCatalogOwnedModelCompat,
 } from "../model-compat-catalog.js";
-import { modelKey, normalizeStaticProviderModelId } from "../model-ref-shared.js";
+import { normalizeStaticProviderModelId } from "../model-ref-shared.js";
 import {
   resolveBuiltInModelSuppressionFromManifest,
   shouldUnconditionallySuppress,
@@ -301,7 +302,7 @@ export function applyConfiguredProviderOverrides(params: {
       return undefined;
     }
     const directKeys = [
-      modelKey(params.provider, params.modelId),
+      configuredModelKey(params.cfg, params.provider, params.modelId),
       `${params.provider}/${params.modelId}`,
     ];
     for (const key of directKeys) {

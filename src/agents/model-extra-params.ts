@@ -5,8 +5,8 @@ import type { CyberAccessProgram } from "../../packages/gateway-protocol/src/sch
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
-import { modelKey } from "../shared/model-key.js";
 import { resolveAgentEntry } from "./agent-scope-config.js";
+import { configuredModelKey } from "./configured-provider-model.js";
 
 const FAST_MODE_CUTOFF_MODEL_PARAM_KEYS = new Set([
   "fastAutoOnSeconds",
@@ -37,12 +37,6 @@ export function isAgentRuntimeModelParam(key: string, value: unknown): boolean {
   );
 }
 
-function legacyModelKey(provider: string, modelId: string): string | undefined {
-  const rawKey = `${provider.trim()}/${modelId.trim()}`;
-  const canonicalKey = modelKey(provider, modelId);
-  return rawKey === canonicalKey ? undefined : rawKey;
-}
-
 /** Resolves the config records merged into one model request. */
 export function resolveModelExtraParamSources(params: {
   config?: OpenClawConfig;
@@ -52,11 +46,14 @@ export function resolveModelExtraParamSources(params: {
 }) {
   const defaultParams = params.config?.agents?.defaults?.params;
   const configuredModels = params.config?.agents?.defaults?.models;
-  const canonicalKey = params.modelId ? modelKey(params.provider, params.modelId) : undefined;
-  const legacyKey = params.modelId ? legacyModelKey(params.provider, params.modelId) : undefined;
+  const canonicalKey = params.modelId
+    ? configuredModelKey(params.config, params.provider, params.modelId)
+    : undefined;
+  const rawKey = params.modelId ? `${params.provider.trim()}/${params.modelId.trim()}` : undefined;
   const paramsForModel = (models: typeof configuredModels) =>
     canonicalKey
-      ? (models?.[canonicalKey]?.params ?? (legacyKey ? models?.[legacyKey]?.params : undefined))
+      ? (models?.[canonicalKey]?.params ??
+        (rawKey && rawKey !== canonicalKey ? models?.[rawKey]?.params : undefined))
       : undefined;
   const modelParams = paramsForModel(configuredModels);
   const agent =

@@ -28,6 +28,7 @@ import {
   resolveNativeModelPrimary,
   resolveSessionAgentIds,
 } from "./agent-scope-config.js";
+import { hasExactConfiguredProviderModel } from "./configured-provider-model.js";
 import { resolveProviderModelAuthPolicy } from "./model-auth-policy.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 
@@ -211,7 +212,7 @@ function resolveAgentModelEntryRuntimePolicy(params: {
   agentId?: string;
   matchKind: Exclude<ModelEntryMatchKind, "none">;
 }): AgentModelRuntimePolicyResolution {
-  const modelId = normalizeModelIdForProvider(params.provider, params.modelId);
+  const modelId = params.modelId;
   if (!params.config || (!modelId && params.matchKind !== "provider-wildcard")) {
     return {};
   }
@@ -256,21 +257,23 @@ function resolveModelConfig(params: {
   provider?: string;
   modelId?: string;
 }): ModelDefinitionConfig | undefined {
-  const modelId = normalizeModelIdForProvider(params.provider, params.modelId);
+  const modelId = params.modelId;
   const models = params.providerConfig?.models;
   if (!modelId || !models) {
     return undefined;
   }
   // Catalog projection resolves every row against its provider's authored rows, so this scan
   // runs rows² times. An exact match ends with the model id; skip parsing rows that cannot match.
-  return models.find((entry) => {
-    const entryId = entry.id.trim();
-    return (
-      entryId === modelId ||
-      (entryId.endsWith(modelId) &&
-        modelEntryMatchKind({ entryId, provider: params.provider, modelId }) === "exact")
-    );
-  });
+  // Prefer the literal row regardless of config order before accepting
+  // a qualified spelling of the same ID.
+  return (
+    models.find((entry) => entry.id.trim() === modelId) ??
+    models.find(
+      (entry) =>
+        entry.id.trim().endsWith(modelId) &&
+        modelEntryMatchKind({ entryId: entry.id, provider: params.provider, modelId }) === "exact",
+    )
+  );
 }
 
 /** Resolves the effective runtime policy for an agent/model/provider selection. */
@@ -297,10 +300,20 @@ export function resolveModelRuntimePolicy(
   const agentId = hasAgentScope
     ? resolveAgentRuntimePolicyAgentId(params)
     : params.config && tryResolveLegacyCompatibilityAgentId(params.config);
+  const rawId = params.modelId?.trim();
+  const normalizedId = normalizeModelIdForProvider(effectiveProvider, rawId);
+  const modelId =
+    callerProvider &&
+    rawId &&
+    normalizedId !== rawId &&
+    hasExactConfiguredProviderModel({ cfg: params.config, provider: callerProvider, model: rawId })
+      ? rawId
+      : normalizedId;
   const agentModelPolicy = resolveAgentModelEntryRuntimePolicy({
     ...params,
     agentId,
     provider: effectiveProvider,
+    modelId,
     matchKind: "exact",
   });
   if (agentModelPolicy.ambiguous) {
@@ -315,7 +328,7 @@ export function resolveModelRuntimePolicy(
   const modelConfig = resolveModelConfig({
     providerConfig,
     provider: effectiveProvider,
-    modelId: params.modelId,
+    modelId,
   });
   if (hasRuntimePolicy(modelConfig?.agentRuntime)) {
     return {
@@ -328,6 +341,7 @@ export function resolveModelRuntimePolicy(
     ...params,
     agentId,
     provider: effectiveProvider,
+    modelId,
     matchKind: "provider-wildcard",
   });
   if (agentWildcardModelPolicy.policy) {

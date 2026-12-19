@@ -3,6 +3,7 @@ import type { AgentDefaultsConfig, AgentModelEntryConfig } from "../config/types
 import type { AgentEntryConfig } from "../config/types.agents.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  resolveModelExtraParamSources,
   hasAuthoredProviderRequestParams,
   resolveConfiguredCyberAccessProgram,
 } from "./model-extra-params.js";
@@ -112,4 +113,21 @@ it("resolves inherited access configuration without merging objects or inventing
     expect(read()).toBeUndefined();
     expect(read("standard")).toBeUndefined();
   }
+});
+
+it("keeps canonical request params ahead of an undeclared doubled spelling", () => {
+  const config = {
+    agents: {
+      defaults: {
+        models: {
+          "openrouter/auto": { params: { streaming: false } },
+          "openrouter/openrouter/auto": { params: { streaming: true, temperature: 0.8 } },
+        },
+      },
+    },
+  };
+  expect(
+    resolveModelExtraParamSources({ config, provider: "openrouter", modelId: "openrouter/auto" })
+      .modelParams,
+  ).toEqual({ streaming: false });
 });
