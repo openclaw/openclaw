@@ -32,7 +32,6 @@ import type {
 const skillsLogger = createSubsystemLogger("skills");
 
 type LoadedSkillRecord = Pick<LoadedLocalSkill, "skill" | "frontmatter"> & {
-  syncSourceDir?: string;
   syncDirName?: string;
 };
 
@@ -46,10 +45,14 @@ type DeferredSkill = {
 };
 
 type SkillSourceRead = {
-  entries: (SourceEntry & { publishedTarget?: string })[];
+  entries: SourceEntry[];
   remaining?: DeferredSkill[];
   confirmedLinks?: ReadonlyMap<string, number>;
 };
+
+function isWorktreeSkillRoot(dir: string, config?: OpenClawConfig): boolean {
+  return isPathInside(config?.worktreeRoot ?? path.join(resolveStateDir(), "worktrees"), dir);
+}
 
 function deferSkill(dir: string, load: DeferredSkill["read"], sourceOrder?: number): DeferredSkill {
   let record: DeferredRecord | null | undefined;
@@ -109,7 +112,10 @@ export function warnInvalidSkill(source: string, diagnostic: LocalSkillLoadDiagn
 }
 
 function loadContainedSkillRecord(
-  params: Parameters<typeof loadSingleSkillDirectory>[0] & { canonicalSkillDir?: string },
+  params: Parameters<typeof loadSingleSkillDirectory>[0] & {
+    canonicalSkillDir?: string;
+    discoveryRoot: NonNullable<LoadedLocalSkill["skill"]["discoveryRoot"]>;
+  },
 ): LoadedSkillRecord | null {
   const loaded = loadSingleSkillDirectory({
     ...params,
@@ -119,6 +125,7 @@ function loadContainedSkillRecord(
   if (!loaded) {
     return null;
   }
+  loaded.skill.discoveryRoot = params.discoveryRoot;
   const record: LoadedSkillRecord = { skill: loaded.skill, frontmatter: loaded.frontmatter };
   if (!params.canonicalSkillDir) {
     return record;
@@ -132,10 +139,10 @@ function loadContainedSkillRecord(
     canonicalBaseDir,
     path.relative(originalBaseDir, record.skill.filePath),
   );
+  const syncDirName = path.basename(originalBaseDir);
   return {
     ...record,
-    syncSourceDir: canonicalBaseDir,
-    syncDirName: path.basename(originalBaseDir),
+    ...(syncDirName !== path.basename(canonicalBaseDir) ? { syncDirName } : {}),
     skill: {
       ...record.skill,
       filePath,
@@ -164,12 +171,7 @@ export function loadSkillRootRecords(
 ): LoadedSkillRecord[] {
   const discoveryRoot = {
     path: path.resolve(params.dir),
-    worktree:
-      params.worktree ??
-      isPathInside(
-        params.config?.worktreeRoot ?? path.join(resolveStateDir(), "worktrees"),
-        params.dir,
-      ),
+    worktree: params.worktree ?? isWorktreeSkillRoot(params.dir, params.config),
   };
   const limits = resolveSkillDiscoveryLimits(params.config);
   if (params.mode === "audit") {
@@ -218,20 +220,19 @@ export function loadSkillRootRecords(
         params.mode === "audit"
           ? candidate.skillDirRealPath
           : canonicalSkillDirForSource(params.source, candidate.skillDirRealPath),
+      discoveryRoot,
       rejectHardlinks,
       onDiagnostic: params.onDiagnostic,
     });
-    if (record) {
-      if (
-        candidate.fileName &&
-        loadedSkills.some(
-          ({ skill }) =>
-            skill.name === record.skill.name || isPathInside(candidate.skillDir, skill.baseDir),
-        )
-      ) {
-        return null;
-      }
-      record.skill.discoveryRoot = discoveryRoot;
+    if (
+      record &&
+      candidate.fileName &&
+      loadedSkills.some(
+        ({ skill }) =>
+          skill.name === record.skill.name || isPathInside(candidate.skillDir, skill.baseDir),
+      )
+    ) {
+      return null;
     }
     return record;
   };
@@ -277,16 +278,18 @@ export function loadSkillRootRecords(
   return additionalSkills.length ? additionalSkills.concat(loadedSkills) : loadedSkills;
 }
 
+type PublishedPluginRoot = ResolvedPluginSkillRoot & { sourceOrder: number; worktree?: boolean };
+
 function loadPublishedPluginSkills(
   input: Omit<Parameters<typeof discoverPluginSkills>[0], "pluginSkillRoots"> & {
-    pluginSkillRoots: readonly (ResolvedPluginSkillRoot & { sourceOrder: number })[];
+    pluginSkillRoots: readonly PublishedPluginRoot[];
     uncoveredTargets: string[];
   },
 ): SkillSourceRead {
-  const publishers = new Map<string, { target: string; order: number }>();
+  const publishers = new Map<string, { target: string; root: PublishedPluginRoot }>();
   for (const root of input.pluginSkillRoots) {
     for (const target of root.linkTargets ?? []) {
-      publishers.set(path.basename(target), { target, order: root.sourceOrder });
+      publishers.set(path.basename(target), { target, root });
     }
   }
   const entries: SkillSourceRead["entries"] = [];
@@ -301,49 +304,46 @@ function loadPublishedPluginSkills(
     if ("coveredTarget" in candidate) {
       const publisher = publishers.get(path.basename(candidate.coveredTarget));
       if (publisher) {
-        confirmedLinks.set(candidate.coveredTarget, publisher.order);
+        confirmedLinks.set(candidate.coveredTarget, publisher.root.sourceOrder);
       }
       continue;
     }
-    const dirName = path.basename(candidate.skillDir);
-    const publisher = publishers.get(dirName);
+    const publisher = publishers.get(path.basename(candidate.skillDir));
     const published =
       publisher &&
       (publisher.target === candidate.skillDirRealPath ||
         tryRealpath(publisher.target) === candidate.skillDirRealPath)
         ? publisher
         : undefined;
-    const sourceOrder = published?.order ?? -1;
+    const sourceOrder = published?.root.sourceOrder ?? -1;
     if (published && (!candidate.rejectHardlinks || candidate.skillFileStat.nlink === 1)) {
       confirmedLinks.set(published.target, sourceOrder);
     }
     if (candidate.rankOnly) {
       continue;
     }
-    const read = (accept?: NameFilter): LoadedSkillRecord | null => {
-      const record = loadContainedSkillRecord({
+    const canonicalSkillDir = published?.target ?? candidate.skillDirRealPath;
+    const discoveryRoot = {
+      path: path.resolve(published?.root.dir ?? input.pluginSkillsDir),
+      worktree: published?.root.worktree ?? false,
+    };
+    const read = (accept?: NameFilter) =>
+      loadContainedSkillRecord({
         skillDir: candidate.skillDir,
         rootRealPath: candidate.skillDirRealPath,
         nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
         source: input.source,
         maxBytes: input.limits.maxSkillFileBytes,
+        canonicalSkillDir,
+        discoveryRoot,
         rejectHardlinks: candidate.rejectHardlinks,
       });
-      if (!record) {
-        return null;
-      }
-      record.skill.discoveryRoot = { path: path.resolve(input.pluginSkillsDir), worktree: false };
-      return { ...record, syncSourceDir: candidate.skillDirRealPath, syncDirName: dirName };
-    };
     if (entries.length >= input.limits.maxSkillsLoadedPerSource) {
-      remaining.push(deferSkill(published?.target ?? candidate.skillDir, read, sourceOrder));
+      remaining.push(deferSkill(canonicalSkillDir, read, sourceOrder));
     } else {
       const record = read();
       if (record) {
-        entries.push({
-          ...createSkillEntry({ ...record, sourceOrder }),
-          publishedTarget: published?.target,
-        });
+        entries.push({ ...createSkillEntry(record), sourceOrder });
       }
     }
   }
@@ -414,7 +414,7 @@ export function loadWorkspaceSkillSourceEntries(
 ): WorkspaceSkillSources["entries"] {
   const grouped = new Map<string, WorkspaceSkillSources["entries"]>();
   const roots: readonly ResolvedPluginSkillRoot[] = plan.pluginSkillRoots;
-  const pluginOrders = new Map(roots.map((root) => [root.dir, -1]));
+  const pluginRoots = new Map(roots.map((root) => [root.dir, { order: -1, worktree: false }]));
   const pluginFiles: RankedPluginFile[] = [];
   const agentRoots = plan.roots.flatMap((root) =>
     root.tier === "workshop"
@@ -451,12 +451,11 @@ export function loadWorkspaceSkillSourceEntries(
       published: directOrder === undefined,
       discoveryIndex: pluginFiles.length,
     });
-    for (const { publishedTarget, ...entry } of result.entries) {
+    for (const entry of result.entries) {
       const sourceOrder = directOrder ?? entry.sourceOrder ?? -1;
-      entry.sourceOrder = sourceOrder;
       pluginFiles.push({
-        ...position(publishedTarget ?? entry.skill.baseDir, sourceOrder),
-        entry,
+        ...position(entry.skill.baseDir, sourceOrder),
+        entry: { ...entry, sourceOrder },
       });
     }
     for (const candidate of result.remaining ?? []) {
@@ -475,7 +474,7 @@ export function loadWorkspaceSkillSourceEntries(
       config,
       ...(identity === undefined ? {} : { pluginId: agentOwners.get(identity) }),
     };
-    const plugin = tier === "extra" && pluginOrders.has(root.dir);
+    const plugin = tier === "extra" && pluginRoots.has(root.dir);
     const sourceOrder = order ?? index;
     const result = readSource(batch, [plugin ? "plugin" : "root", input], () => {
       const remaining: DeferredSkill[] | undefined = plugin ? [] : undefined;
@@ -483,7 +482,10 @@ export function loadWorkspaceSkillSourceEntries(
       return { entries, remaining };
     });
     if (plugin) {
-      pluginOrders.set(root.dir, sourceOrder);
+      pluginRoots.set(root.dir, {
+        order: sourceOrder,
+        worktree: policy.worktree ?? isWorktreeSkillRoot(root.dir, config),
+      });
       addPluginRead(result, sourceOrder);
     } else {
       const records = grouped.get(tier) ?? [];
@@ -495,16 +497,17 @@ export function loadWorkspaceSkillSourceEntries(
     }
   }
   let confirmedLinks: ReadonlyMap<string, number> | undefined;
-  if (plan.pluginSkillsDir && pluginOrders.size) {
+  if (plan.pluginSkillsDir && pluginRoots.size) {
     const directTargets = new Map(pluginFiles.map((file) => [file.dir, file.sourceOrder]));
     const sameHardlinkPolicy = roots.every(
       (root) => root.rejectHardlinks === roots[0]?.rejectHardlinks,
     );
     const directLinkNames: string[] = [];
     const uncoveredTargets: string[] = [];
-    const pluginSkillRoots: (ResolvedPluginSkillRoot & { sourceOrder: number })[] = [];
+    const pluginSkillRoots: PublishedPluginRoot[] = [];
     for (const root of roots) {
-      const sourceOrder = pluginOrders.get(root.dir) ?? -1;
+      const pluginRoot = pluginRoots.get(root.dir);
+      const sourceOrder = pluginRoot?.order ?? -1;
       for (const target of root.linkTargets ?? []) {
         if (directTargets.has(target)) {
           directLinkNames.push(path.basename(target));
@@ -513,7 +516,7 @@ export function loadWorkspaceSkillSourceEntries(
           uncoveredTargets.push(path.basename(target));
         }
       }
-      pluginSkillRoots.push({ ...root, sourceOrder });
+      pluginSkillRoots.push({ ...root, sourceOrder, worktree: pluginRoot?.worktree });
     }
     const input = {
       pluginSkillsDir: plan.pluginSkillsDir,
