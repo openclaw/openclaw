@@ -15,6 +15,7 @@ import {
   storageTargetForComposer,
   storageTargetForGateway,
 } from "../../lib/chat/outbox-store.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -238,10 +239,7 @@ it("retries a volatile recorded target using its live owner hint", async () => {
     requestHandlers: {
       "chat.send": (params: unknown) => {
         if (++attempts === 1) {
-          throw new GatewayRequestError({
-            code: "INVALID_REQUEST",
-            message: "First attempt rejected",
-          });
+          throw gatewayRequestError("INVALID_REQUEST", "First attempt rejected");
         }
         return {
           status: "ok",
