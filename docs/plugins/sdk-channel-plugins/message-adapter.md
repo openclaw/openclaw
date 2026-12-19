@@ -127,8 +127,11 @@ When the provider implements a thread as a native message reply, declare
 does not advertise threading. Keep the
 quoted message in `replyTo` separate unless the endpoint uses it as the
 thread anchor. Reject conflicting IDs and incomplete
-addresses before dispatch. The existing `resolveCliActionRequest` hook still
-handles plugin options and channels without a reply declaration. For
+addresses before dispatch. For a typed reply, the plugin still receives
+the original command once through `resolveCliActionRequest`. Use the hook
+to validate or translate options like media. The declared action and
+the destination from `resolveTarget` take precedence. Without a reply
+declaration the hook also selects the action. For
 creation, `operations.create` selects the advertised action after the hook
 has translated the options.
 
@@ -163,6 +166,12 @@ selection still takes precedence.
 ### Known threads
 
 Use `directory.prepareThreadListing` when the channel can identify threads from an address but the platform cannot return a complete directory. The adapter takes one account and parent. Return candidate directory entries and a synchronous `resolve` function that rejects addresses outside that parent and maps valid conversations to an explicit delivery target and thread ID. Check the saved `peerId` and delivery `target` when a `threadId` could also identify a reply chain. Return the current thread name from `resolve`. The Gateway stores the address separately so a stale directory name cannot overwrite a session label.
+
+With a configured Gateway, operators can preview a scoped listing with
+`message thread list --target <parent> --dry-run`. The preview checks the
+selected account without reading the directory. A plugin can supply this
+directory without a native listing action. Guild and delegated requests
+still require native support.
 
 The Gateway resolves each route and inserts authorized missing addresses into the conversation registry without creating sessions. It checks access before pagination. An operator can request a scoped page with `conversations.list` and `threads: { accountId, parent, pageToken? }` alongside `agentId` and `channel`. A partial result may have no more pages.
 

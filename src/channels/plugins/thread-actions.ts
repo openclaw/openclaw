@@ -37,8 +37,10 @@ export function resolveCliThreadAction(
   args: Record<string, unknown>,
 ): { action: ChannelMessageActionName; args: Record<string, unknown> } {
   const operations = plugin?.threading?.operations;
+  const adapt = () =>
+    plugin?.actions?.resolveCliActionRequest?.({ action, args }) ?? { action, args };
   if (action === "thread-reply") {
-    const { target, threadId, ...rest } = args;
+    const { target, threadId } = args;
     if (operations?.reply) {
       if (
         typeof target !== "string" ||
@@ -60,13 +62,27 @@ export function resolveCliThreadAction(
       ) {
         throw new Error("The channel could not resolve a thread destination.");
       }
-      return { action: operations.reply.action, args: { ...rest, ...resolved } };
+      // The hook validates and translates plugin options. A copied alias must
+      // never restore a second destination after the adapter resolved it.
+      const options = { ...adapt().args };
+      for (const key of [
+        "to",
+        "channelId",
+        "channel_id",
+        "threadId",
+        "thread_id",
+        "messageId",
+        "message_id",
+      ]) {
+        delete options[key];
+      }
+      return { action: operations.reply.action, args: { ...options, ...resolved } };
     }
     if (threadId !== undefined) {
       throw new Error("This channel does not accept a separate --thread-id for thread replies.");
     }
   }
-  const request = plugin?.actions?.resolveCliActionRequest?.({ action, args }) ?? { action, args };
+  const request = adapt();
   return action === "thread-create" && operations?.create
     ? { action: operations.create, args: request.args }
     : request;

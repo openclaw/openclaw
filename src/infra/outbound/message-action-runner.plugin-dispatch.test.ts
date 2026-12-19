@@ -162,6 +162,8 @@ describe("runMessageAction plugin dispatch", () => {
       if (mode === "directory only") {
         delete plugin.actions.handleAction;
       }
+      let configured = true;
+      plugin.config.isConfigured = () => configured;
       const prepareThreadListing = vi.fn(async () => {
         throw new Error("Only the Gateway prepares the directory");
       });
@@ -179,6 +181,13 @@ describe("runMessageAction plugin dispatch", () => {
         gateway: { clientName: "cli", mode: "cli" },
         params: { channel, target: "chat" },
       };
+      await expect(runMessageAction({ ...input, dryRun: true })).resolves.toMatchObject({
+        action: "thread-list",
+        accountId: "default",
+        dryRun: true,
+        handledBy: "dry-run",
+      });
+      expectUncalled(mocks.callGatewayLeastPrivilege, prepareThreadListing, handleAction);
       const result = await runMessageAction(input);
       expect(result).toMatchObject({ payload: { parent: "chat", threads: [], partial: true } });
       expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledWith(
@@ -191,6 +200,15 @@ describe("runMessageAction plugin dispatch", () => {
         await expect(
           runMessageAction({ ...input, params: { channel, guildId: "guild" } }),
         ).rejects.toThrow(/thread-list not supported/);
+        for (const preview of [
+          { conversationReadOrigin: "delegated" as const },
+          { params: { channel, guildId: "guild" } },
+          { gateway: undefined },
+        ]) {
+          await expect(runMessageAction({ ...input, ...preview, dryRun: true })).rejects.toThrow(
+            /thread-list not supported/,
+          );
+        }
         expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
       }
       for (const apply of [false, true]) {
@@ -212,6 +230,9 @@ describe("runMessageAction plugin dispatch", () => {
           }),
         );
       }
+      configured = false;
+      await expect(runMessageAction({ ...input, dryRun: true })).rejects.toThrow(/unavailable/);
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(3);
       expectUncalled(prepareThreadListing, handleAction);
     },
   );

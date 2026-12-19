@@ -127,6 +127,55 @@ describe("channel thread operations", () => {
     });
   });
 
+  it("adapts typed reply options once without replacing the resolved address", () => {
+    const args = { target: "room", threadId: "001", media: "note", replyTo: "quote" };
+    const resolveCliActionRequest = vi.fn(() => ({
+      action: "thread-create" as const,
+      args: {
+        ...args,
+        target: "wrong",
+        channel_id: "other",
+        to: "other",
+        thread_id: "002",
+        messageId: "stale",
+        media: "note.txt",
+      },
+    }));
+    const reply = { action: "send" as const, resolveTarget: () => ({ target: "room/001" }) };
+    const result = resolveCliThreadAction(
+      {
+        threading: { operations: { reply } },
+        actions: { describeMessageTool: () => ({ actions: [] }), resolveCliActionRequest },
+      },
+      "thread-reply",
+      args,
+    );
+    expect(resolveCliActionRequest).toHaveBeenCalledExactlyOnceWith({
+      action: "thread-reply",
+      args,
+    });
+    expect(result).toEqual({
+      action: "send",
+      args: { target: "room/001", replyTo: "quote", media: "note.txt" },
+    });
+  });
+
+  it("propagates plugin option validation on typed replies", () => {
+    const actions = {
+      describeMessageTool: () => ({ actions: [] }),
+      resolveCliActionRequest: () => {
+        throw new Error("Unsupported quote");
+      },
+    };
+    expect(() =>
+      resolveCliThreadAction({ threading, actions }, "thread-reply", {
+        target: "room",
+        threadId: "001",
+        replyTo: "002",
+      }),
+    ).toThrow("Unsupported quote");
+  });
+
   it("still calls the shipped CLI hook for adapters without an operation declaration", () => {
     const resolveCliActionRequest = vi.fn(() => ({
       action: "send" as const,

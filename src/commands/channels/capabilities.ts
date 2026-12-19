@@ -249,7 +249,11 @@ export async function channelsCapabilitiesCommand(
         configured,
         enabled,
         actions: available,
-      } = await resolveAccountMessageActions(plugin, { cfg, accountId }, true);
+      } = await resolveAccountMessageActions(
+        plugin,
+        { cfg, accountId },
+        { includeThreadDirectory: true },
+      );
       let probe: unknown;
       const status = configured && enabled ? plugin.status : undefined;
       const probeAccount = status?.probeAccount;
