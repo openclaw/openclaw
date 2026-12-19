@@ -158,6 +158,28 @@ it
   .runIf(process.platform === "linux")
   .each([
     "one",
+    "supervisor-handoff",
+    "chunks-only",
+    "wrong-trigger",
+    "extra-suffix",
+    "wrong-predecessor",
+    "unknown-predecessor",
+    "wrong-record-build",
+    "wrong-old-owner",
+    "wrong-new-owner",
+    "missing-old-endpoint",
+    "missing-new-endpoint",
+    "foreign-manager",
+    "reversed-journal",
+    "late-start",
+    "missing-timestamp",
+    "conflicting-link",
+    "changed-final-pid",
+    "not-planned",
+    "extra-boot",
+    "duplicate-restore",
+    "other-stop",
+    "wrong-install",
     "replacement",
     "unexplained",
     "missing-reason",
@@ -191,7 +213,13 @@ it
   const start = (id: string, pid: string) => [
     {
       _COMM: "systemd",
-      _UID: "1002",
+      _UID: scenario === "foreign-manager" ? "1003" : "1002",
+      __REALTIME_TIMESTAMP:
+        scenario === "missing-timestamp"
+          ? undefined
+          : pid === "42" && scenario !== "late-start"
+            ? "2500"
+            : "4500",
       USER_UNIT: unit,
       USER_INVOCATION_ID: id,
       MESSAGE_ID: "39f53479d3a045ac8e11786248231fbf",
@@ -207,6 +235,17 @@ it
     ...(scenario === "extra-start" ? start("d".repeat(32), "44") : []),
     ...start(after, "43"),
   ];
+  if (scenario === "conflicting-link") {
+    journal.push({
+      _UID: "1002",
+      _SYSTEMD_USER_UNIT: unit,
+      _PID: "42",
+      _SYSTEMD_INVOCATION_ID: after,
+    });
+  }
+  if (scenario === "reversed-journal") {
+    journal.reverse();
+  }
   f.file("journal", journal.map((row) => JSON.stringify(row)).join("\n") + "\n");
   f.file("package/dist/build-info.json", JSON.stringify({ version, buildId: "candidate" }));
   f.file("native.sh", readFileSync("scripts/e2e/install-cli-stopped-systemd.sh", "utf8"));
@@ -227,7 +266,7 @@ it
     case "$4" in
       --property=LoadState) echo not-found ;;
       --property=InvocationID) if [[ -f installed ]]; then echo ${after}; else echo ${before}; fi ;;
-      --property=MainPID) if [[ -f installed ]]; then echo 43; else echo 41; fi ;;
+      --property=MainPID) if [[ -f switched ]]; then echo 55; elif [[ -f installed ]]; then echo 43; else echo 41; fi ;;
       --property=FragmentPath) echo "$HOME/.config/systemd/user/${scenario === "wrong-unit" ? "other.service" : unit}" ;;
       --property=ExecStart) echo "$HOME/.local/lib/node_modules/openclaw/dist/index.js gateway --port ${scenario === "wrong-port" ? 1234 : 28789}" ;;
       --property=ActiveState) echo active ;;
@@ -241,27 +280,33 @@ it
     echo 'WARNING: The running Gateway restarted itself for the replaced installation during this stop; its service was inspected again and the restarted process is drained and stopped instead.'
     echo 'Stopped the managed Gateway for Doctor repair.'
     echo 'Restarted systemd service: openclaw-gateway.service'
+    ${scenario === "duplicate-restore" ? "echo 'Restarted systemd service: openclaw-gateway.service'" : ":"}
     ${scenario === "missing-doctor" ? "" : "echo 'Gateway restarted and verified after Doctor maintenance.'"}
     echo 'Warning: Replaced stale Gateway PID 41 through its service manager; verified 2026.11.34 build candidate after Doctor maintenance.'
     ${scenario.endsWith("fallback") ? "echo 'Gateway daemon detected; restarting'" : ":"}`,
   );
   const reasonPrefix =
     "gateway.installation_replaced: Installation replaced: running 2026.11.33 build published; on-disk ";
+  const chunks = `${reasonPrefix}runtime chunks unavailable.`;
+  const handoff = `${chunks}; restart (SIGUSR2: ${chunks})`;
   const reasons: Record<string, string | null> = {
+    replacement: `${reasonPrefix}2026.11.34 build candidate.`,
+    "chunks-only": "runtime chunks unavailable.",
+    "wrong-trigger": `${chunks}; restart (SIGUSR2: other)`,
+    "extra-suffix": `${handoff}; other`,
+    "wrong-record-build": handoff.replaceAll("build published;", "build other;"),
     unexplained: "unrelated-private-shutdown-text",
     "missing-reason": null,
-    "chunks-unavailable": `${reasonPrefix}runtime chunks unavailable.`,
+    "chunks-unavailable": chunks,
     "wrong-disk-build": `${reasonPrefix}2026.11.34 build other-private-build.`,
   };
-  const reason = Object.hasOwn(reasons, scenario)
-    ? reasons[scenario]
-    : `${reasonPrefix}2026.11.34 build candidate.`;
+  const reason = Object.hasOwn(reasons, scenario) ? reasons[scenario] : handoff;
   const boots = [
     [
       scenario === "wrong-original-pid" ? 99 : 41,
       1,
       scenario === "overlap" ? 4 : 2,
-      "planned_restart",
+      scenario === "not-planned" ? "clean_stop" : "planned_restart",
       reason,
     ],
     ...(scenario === "missing-middle"
@@ -272,23 +317,61 @@ it
             3,
             scenario === "unfinished-middle" ? null : 4,
             scenario === "forced-middle" ? "forced_stop" : "clean_stop",
-            "stop (SIGTERM)",
+            scenario === "other-stop" ? "stop (SIGINT)" : "stop (SIGTERM)",
           ],
         ]),
+    ...(scenario === "extra-boot" ? [[44, 4, 5, "clean_stop", "stop (SIGTERM)"]] : []),
     [43, 5, scenario === "closed-current" ? 6 : null, null, null],
   ];
+  const endpoint = (phase: "old" | "new") => {
+    const pid = phase === "old" ? 41 : 43;
+    const rpcVersion =
+      phase === "old" || scenario === "wrong-rpc-version" ? "2026.11.33" : "2026.11.34";
+    const buildId =
+      phase === "old"
+        ? scenario === "wrong-predecessor"
+          ? "other"
+          : scenario === "unknown-predecessor"
+            ? "unknown"
+            : "published"
+        : scenario === "wrong-candidate"
+          ? "other"
+          : "candidate";
+    return JSON.stringify({
+      service: {
+        loaded: true,
+        runtime: { state: "active", status: "running", pid, systemd: { scope: "user", unit } },
+        layout: {
+          packageRootReal:
+            scenario === "wrong-install" ? "/other" : f.file(".local/lib/node_modules/openclaw"),
+        },
+      },
+      gateway: { port: 28789, portSource: "service args" },
+      port:
+        scenario === `missing-${phase}-endpoint`
+          ? undefined
+          : {
+              port: 28789,
+              status: "busy",
+              listeners: [{ pid: scenario === `wrong-${phase}-owner` ? 99 : pid }],
+            },
+      rpc: { ok: true, server: { version: rpcVersion, buildId } },
+    });
+  };
   const result = f.run(
     `
     mkdir -p .local/bin .local/lib/node_modules/openclaw/dist
+    echo '{"version":"2026.11.33","buildId":"published"}' > .local/lib/node_modules/openclaw/dist/build-info.json
     tar -czf candidate.tgz package
     cat > .local/bin/openclaw <<'SH'
 #!/bin/bash
 case "$*" in
   'gateway status '*)
     if [[ -f installed ]]; then
-      echo '{"rpc":{"ok":true,"server":{"version":"${scenario === "wrong-rpc-version" ? "2026.11.33" : "2026.11.34"}","buildId":"${scenario === "wrong-candidate" ? "other" : "candidate"}"}}}'
+      ${scenario === "changed-final-pid" ? "touch switched" : ":"}
+      echo '${endpoint("new")}'
     else
-      echo '{"rpc":{"ok":true,"server":{"version":"2026.11.33","buildId":"published"}}}'
+      echo '${endpoint("old")}'
     fi ;;
   'gateway install '*)
     mkdir -p .openclaw/state
@@ -303,11 +386,16 @@ SH
     bash native.sh candidate.tgz install.sh published-running`,
     { HOME: f.file(".") },
   );
-  expect(result.status, result.stderr + result.stdout).toBe(scenario === "one" ? 0 : 1);
+  expect(result.status, result.stderr + result.stdout).toBe(
+    scenario === "one" || scenario === "supervisor-handoff" ? 0 : 1,
+  );
+  expect(result.stderr.includes("supervisor-handoff=true")).toBe(scenario === "supervisor-handoff");
+  expect(result.stderr).not.toContain(before.slice(0, 8));
   const failures: Record<string, string> = {
     unexplained: "reason:unexpected",
     "missing-reason": "reason:missing",
     "chunks-unavailable": "disk:chunks-unavailable",
+    "extra-boot": "rows:extra",
     "wrong-disk-build": "disk:mismatch",
     "missing-middle": "rows:missing",
     "unfinished-middle": "middle-end:missing",
@@ -317,13 +405,15 @@ SH
     "closed-current": "current-end:present",
   };
   if (Object.hasOwn(failures, scenario)) {
-    expect(result.stderr).toContain(`lifecycle-failures=${failures[scenario]}`);
+    expect(result.stderr.match(/lifecycle-failures=([^ ]+)/)?.[1]?.split(",")).toContain(
+      failures[scenario],
+    );
     expect(result.stderr).not.toContain("private-");
     expect(result.stderr).toContain("replacement-correlated=false");
   } else if (
     ["missing-invocation", "duplicate-invocation", "wrong-pid", "missing-doctor"].includes(scenario)
   ) {
-    expect(result.stderr).toContain("lifecycle-failures=none");
+    expect(result.stderr).toContain("lifecycle-failures=disk:chunks-unavailable");
     expect(result.stderr).toContain("replacement-correlated=false");
   }
   expect(result.stderr.includes("replacement-correlated=true"), result.stderr).toBe(
