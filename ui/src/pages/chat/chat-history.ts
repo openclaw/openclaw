@@ -139,6 +139,7 @@ export async function loadChatHistory(
           sessionKey,
           requestAgentId,
           sessionInfo: result.sessionInfo,
+          deltaCursor: result.deltaCursor,
           sessionId: historySessionId(result) ?? (creationPending ? undefined : null),
         });
       } else if (targetIsCurrent() && !connectionIsCurrent()) {

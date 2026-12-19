@@ -84,6 +84,12 @@ const historicalFixtureInputs = [
 export const vitestDeclaredInputs = [
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
+  ["src/agents/cli-output-jsonl.test.ts", "test/fixtures/cli/claude-2.1-thinking-progress.jsonl"],
+  ["src/agents/cli-output-jsonl.test.ts", "test/fixtures/cli/claude-2.1-subagent-forwarding.jsonl"],
+  [
+    "src/agents/cli-output-reasoning.test.ts",
+    "test/fixtures/cli/claude-2.1-thinking-progress.jsonl",
+  ],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime-modules.ts"],
   ["test/scripts/check-deadcode-exports.test.ts", "src/agents/agent-bundle-mcp-runtime.ts"],
   ["test/scripts/ci-git-owner-auth.test.ts", "test/scripts/fixtures/ci-checkout-auth.py"],
@@ -92,7 +98,8 @@ export const vitestDeclaredInputs = [
     "test/scripts/ci-published-driver-update-plan.test.ts",
     "scripts/e2e/published-driver-update-docker.sh",
   ],
-  ["test/scripts/ci-check-base.test.ts", ".github/workflows/ci.yml"],
+  ["test/scripts/ci-ratchet-base.test.ts", "scripts/ci-collect-checks.sh"],
+  ["test/scripts/ci-ratchet-base.test.ts", "scripts/lib/shrink-ratchet.mts"],
   ["test/scripts/ci-security-fast-workflow.test.ts", "scripts/detect-private-keys.mts"],
   ["test/scripts/docker-e2e-observability.test.ts", "scripts/e2e/codex-npm-plugin-live-docker.sh"],
   ["test/scripts/docker-stats-resource-ceiling.test.ts", "scripts/e2e/kitchen-sink-rpc-docker.sh"],

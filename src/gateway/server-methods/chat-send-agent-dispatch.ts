@@ -139,10 +139,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
   let replyDispatchRun: ReplyDispatchRun | undefined;
   const isRunCurrent = () =>
     !activeRunAbort.controller.signal.aborted && isRpcSourceRegistered(activeRunAbort.entry);
+  const mediaRequester = client?.internal?.agentToolCaller?.workerMessageOwner
+    ? { ...ctx, workerPermissions: { permissionMode: entry?.permissionMode } }
+    : ctx;
   const replyDispatch = createChatSendReplyDispatch({
     getRuntimeConfig: context.getRuntimeConfig,
     assertWorkCurrent: admission.assertWorkAdmissionCurrent,
-    requesterContext: ctx,
+    requesterContext: mediaRequester,
     accountId,
     prepareAssistantTranscriptMessage: params.prepareAssistantTranscriptMessage,
     isAgentRunStarted: () => agentRunStarted,
@@ -173,7 +176,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
     userTurnRecorder,
   });
   const queuedFollowup = createChatSendTurnAdoptionLifecycle({
-    requesterContext: ctx,
+    requesterContext: mediaRequester,
     accountId,
     sourceRef: admission.sourceRef,
     context,
@@ -302,7 +305,17 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           beginCapturedMessageInjection,
         );
         injectionPhase?.mark("detail.run_admission.steer_settlement");
+        using settlementWait = messageInjectionAttempt
+          ? diagnostics.scope("detail.run_admission.steer_settlement.active_run_accept")
+          : undefined;
+        void messageInjectionAttempt?.acceptance.then(
+          (accepted) =>
+            accepted &&
+            settlementWait?.mark("detail.run_admission.steer_settlement.active_run_commit"),
+          () => {},
+        );
         acceptedMessageInjection = await settleChatSendMessageInjection(messageInjectionAttempt);
+        settlementWait?.finish();
         messageInjectionAttempt = await injectionDisposition.observe(messageInjectionAttempt);
         injectionPhase?.finish();
         try {
@@ -681,7 +694,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           }
           const replyFinalization = {
             terminalEntry: admission.sourceRef,
-            requesterContext: ctx,
+            requesterContext: mediaRequester,
             abortSignal: activeRunAbort.controller.signal,
             accountId,
             context,

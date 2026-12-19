@@ -43,7 +43,6 @@ function projectDemand(
         scope !== resolveSessionStorePathForScope(placement, config) ||
         placement.sessionId === excludeSessionId ||
         placement.state !== "active" ||
-        placement.executionMode !== "worker-turn" ||
         countedEnvironments.has(placement.environmentId) ||
         !admissions.isActive({
           scope,

@@ -11,10 +11,12 @@ import {
   normalizeAgentId,
   parseAgentSessionKey,
   hasUiSessionDefaults,
+  resolveStoredUiConversationIdentity,
   resolveUiConversationIdentity,
 } from "../sessions/session-key.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
 import {
+  hasValidQueuedRoutingSessionKey,
   MAX_STORED_SESSIONS,
   normalizeStoredSession,
   type StoredComposerRecovery,
@@ -221,50 +223,116 @@ export function resolvePendingComposerSessions(
   store: StoredComposerState,
   state: ChatComposerScope,
 ): boolean {
+  const next = planPendingComposerSessions(store, state);
+  if (!next) {
+    return false;
+  }
+  if (Object.keys(next.recovery).length > MAX_RECOVERY_ROWS) {
+    throw new Error("Chat outbox recovery limit reached; source retained");
+  }
+  store.sessions = next.sessions;
+  store.recovery = next.recovery;
+  return true;
+}
+
+export function planPendingComposerSessions(
+  store: StoredComposerState,
+  state: ChatComposerScope,
+): StoredComposerState | undefined {
+  const pendingKeys = Object.keys(store.sessions).filter(
+    (key) => store.sessions[key]?.awaitingDefaults,
+  );
+  if (!pendingKeys.length || !hasUiSessionDefaults(state)) {
+    return undefined;
+  }
   let migrated = false;
-  for (const [key, pending] of Object.entries(store.sessions)) {
-    if (!pending.awaitingDefaults || !hasUiSessionDefaults(state)) {
+  // Planning leaves the original maps intact until the caller validates and commits the result.
+  const next = { ...store, sessions: { ...store.sessions }, recovery: { ...store.recovery } };
+  const holdPending = (key: string, session: StoredComposerSession) => {
+    const receipt = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(session))));
+    holdComposerRecovery(next, `pending:${key}:${receipt}`, 4, key, session);
+  };
+  for (const key of pendingKeys) {
+    // A prior merge may have updated or resolved this destination already.
+    const pending = next.sessions[key];
+    if (!pending?.awaitingDefaults) {
       continue;
     }
     const source = parseStoredChatOutboxScope(key);
     if (!source) {
       continue;
     }
-    const resolved = resolveUiConversationIdentity(state, source.sessionKey, source.agentId);
+    const resolved = resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId);
     const nextKey = storedChatOutboxScopeKey(resolved);
     const { awaitingDefaults: _, ...session } = pending;
-    const destination = store.sessions[nextKey];
+    const rejected: ChatQueueItem[] = [];
+    const originalQueue: ChatQueueItem[] = [];
+    const queue: ChatQueueItem[] = [];
+    for (const item of session.queue ?? []) {
+      // Check the old address and newly known agent before either can overwrite provenance.
+      if (
+        !hasValidQueuedRoutingSessionKey(item, {
+          sessionKey: source.sessionKey,
+          agentId: resolved.agentId ?? source.agentId,
+        })
+      ) {
+        if (nextKey === key) {
+          originalQueue.push(item);
+          queue.push(item);
+        } else {
+          rejected.push(item);
+        }
+        continue;
+      }
+      originalQueue.push(item);
+      queue.push(
+        applyStoredChatOutboxScope(
+          {
+            ...item,
+            ...(item.routingSessionKey !== undefined
+              ? {
+                  routingSessionKey: resolveUiConversationIdentity(
+                    state,
+                    item.routingSessionKey,
+                    resolved.agentId,
+                  ).sessionKey,
+                }
+              : {}),
+          },
+          resolved,
+        ),
+      );
+    }
+    const accepted = { ...session, ...(session.queue ? { queue: originalQueue } : {}) };
+    const rebound = { ...session, ...(session.queue ? { queue } : {}) };
+    if (rejected.length) {
+      // Recovery retains the rejecting scope; moving these rows can make them appear valid.
+      holdPending(key, { updatedAt: session.updatedAt, queue: rejected });
+    }
+    const destination = next.sessions[nextKey];
     if (nextKey !== key && destination) {
       const existingIds = new Set(destination.queue?.map((item) => item.id));
-      const conflict = session.queue?.some((item) => existingIds.has(item.id));
-      const sourceNewer = (session.draftRevision ?? 0) > (destination.draftRevision ?? 0);
-      if (conflict || (hasStoredComposerDraftInput(session) && !sourceNewer)) {
-        holdComposerRecovery(store, `pending:${key}`, 4, key, session);
+      const conflict = accepted.queue?.some((item) => existingIds.has(item.id));
+      const sourceNewer = (accepted.draftRevision ?? 0) > (destination.draftRevision ?? 0);
+      if (conflict || (hasStoredComposerDraftInput(accepted) && !sourceNewer)) {
+        holdPending(key, accepted);
       } else {
-        const draftOwner = sourceNewer ? session : destination;
-        store.sessions[nextKey] = {
+        const draftOwner = sourceNewer ? rebound : destination;
+        next.sessions[nextKey] = {
           ...draftOwner,
-          queue: [
-            ...(destination.queue ?? []),
-            ...(session.queue ?? []).map((item) => applyStoredChatOutboxScope(item, resolved)),
-          ],
-          updatedAt: Math.max(session.updatedAt, destination.updatedAt),
+          queue: [...(destination.queue ?? []), ...(rebound.queue ?? [])],
+          updatedAt: Math.max(accepted.updatedAt, destination.updatedAt),
         };
       }
     } else {
-      store.sessions[nextKey] = {
-        ...session,
-        ...(session.queue
-          ? { queue: session.queue.map((item) => applyStoredChatOutboxScope(item, resolved)) }
-          : {}),
-      };
+      next.sessions[nextKey] = rebound;
     }
     if (nextKey !== key) {
-      delete store.sessions[key];
+      delete next.sessions[key];
     }
     migrated = true;
   }
-  return migrated;
+  return migrated ? next : undefined;
 }
 
 export function captureChatOutboxAdmission(
@@ -277,7 +345,7 @@ export function captureChatOutboxAdmission(
     inlineFailureRunIds,
     owner: readOfflineStorageScope(state),
     gatewayOwner: storageTargetForGateway(state.settings?.gatewayUrl).gatewayOwner,
-    scope: resolveUiConversationIdentity(state, sessionKey, agentId),
+    scope: resolveStoredUiConversationIdentity(state, sessionKey, agentId),
     awaitingDefaults: !hasUiSessionDefaults(state),
   };
 }
@@ -389,7 +457,7 @@ export function readStoredOutboxStore(
       throw new Error("Chat outbox owner or version mismatch");
     }
     for (const [key, value] of Object.entries(store.sessions)) {
-      const session = normalizeStoredSession(value);
+      const session = normalizeStoredSession(value, parseStoredChatOutboxScope(key) ?? undefined);
       if (!session) {
         throw new Error("Invalid chat outbox record");
       }
@@ -445,7 +513,10 @@ export function readStoredOutboxStore(
     const previousRecovery = { ...store.recovery };
     let retiredLegacyDrafts = false;
     for (const [sourceScopeKey, value] of Object.entries(legacy.sessions)) {
-      const session = normalizeStoredSession(value);
+      const session = normalizeStoredSession(
+        value,
+        parseStoredChatOutboxScope(sourceScopeKey) ?? undefined,
+      );
       const removed =
         isRecord(value) && Array.isArray(value.removedQueueItemIds)
           ? value.removedQueueItemIds
@@ -622,15 +693,20 @@ export function writeStoredOutboxStore(
   storage: Storage,
   target: ComposerStorageTarget,
   store: StoredComposerState,
-  options: { requiredSessionKey?: string; beforeCommit?: () => void } = {},
+  options: {
+    requiredSessionKey?: string;
+    beforeCommit?: () => void;
+    afterCommit?: () => void;
+  } = {},
 ): void {
   if (target.unavailable) {
     throw new Error("Offline account recovery is unavailable");
   }
+  // Invalidate before fallible reads or retirement so a failed commit cannot cache a move.
+  projectedStoreByStorage.get(storage)?.delete(target.key);
   retireStoredIncognitoDrafts(store);
   retireEmptyComposerRecovery(store);
   const previous = storage.getItem(target.key);
-  projectedStoreByStorage.get(storage)?.delete(target.key);
   if (Object.keys(store.recovery).length > MAX_RECOVERY_ROWS) {
     throw new Error("Chat outbox recovery limit reached; legacy source retained");
   }
@@ -694,6 +770,7 @@ export function writeStoredOutboxStore(
   ) {
     options.beforeCommit?.();
     storage.removeItem(target.key);
+    options.afterCommit?.();
     retireRemovedOutboxPayloads(storage, target, previous, null);
     return;
   }
@@ -711,6 +788,7 @@ export function writeStoredOutboxStore(
   const payload = JSON.stringify(retainedStore);
   options.beforeCommit?.();
   storage.setItem(target.key, payload);
+  options.afterCommit?.();
   for (const source of pendingLegacyTransfers.get(store) ?? []) {
     if (storage.getItem(source.key) === source.raw) {
       try {

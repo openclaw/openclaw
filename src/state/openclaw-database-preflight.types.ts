@@ -12,7 +12,6 @@ export type AgentDatabasePreflightStats = {
   schemaSnapshotCount: number;
   statePreflightMs?: number;
   agentPreflightMs?: number;
-  stateSealCount?: number;
 };
 
 export type IncompatibleOpenClawDatabase = {
@@ -22,6 +21,7 @@ export type IncompatibleOpenClawDatabase = {
   foundVersion: number;
   supportedVersion: number;
   writerAppVersion?: string;
+  readerFloor?: number;
 };
 
 export type IndeterminateOpenClawDatabase = {

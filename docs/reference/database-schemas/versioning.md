@@ -46,7 +46,9 @@ PostgreSQL steps retain the greater of the stored floor and the step's floor.
 A build admits a store when its supported schema version is at least the floor.
 It retains the actual writer version without downgrading metadata or repairing
 newer DDL. A higher floor causes an actionable schema refusal. Never lower a floor
-manually. A tolerable step must remain safe for every reader at or above its floor,
+manually. Linux systemd activation repairs only older stores and leaves a newer
+store to this startup admission, so a service still starts after a rolled-back
+update trial. A tolerable step must remain safe for every reader at or above its floor,
 including after an interrupted boot.
 
 Schema changes are additive by default. The `schema-reader-floor` CI check
@@ -95,8 +97,10 @@ floor, without scratch DDL or resealing; an unsealed newer store is refused.
 OpenClaw applies forward-only migrations to older supported stores. Gateway
 startup checks registered stores before serving. Explicit
 [`openclaw update`](/cli/update) target checks still compare writer versions;
-launcher rollback uses admission instead. Known releases without schema metadata
-retain their shipped schema-1 contract. The 2026.9.2 updater can defer publication;
+launcher rollback uses admission instead. Doctor maintenance still refuses a newer
+schema. When the database's reader floor is one this build can read, as after a
+launcher rollback, Doctor's refusal says so and does not advise restoring a backup. Known
+releases without schema metadata retain their shipped schema-1 contract. The 2026.9.2 updater can defer publication;
 see [Schema bumps and older updaters](#schema-bumps-and-older-updaters).
 
 ### Local client credentials

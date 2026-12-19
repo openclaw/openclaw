@@ -204,7 +204,9 @@ export async function executeUsageCostWorker(
           !Number.isSafeInteger(checkpoint.size) ||
           checkpoint.size < 0 ||
           (source &&
-            (source.appliedSeq !== checkpoint.maxSeq ||
+            (source.appliedSeq === null ||
+              !Number.isSafeInteger(source.appliedSeq) ||
+              source.appliedSeq < checkpoint.maxSeq ||
               source.checkpointMtimeMs === null ||
               !matchesUsageCostSqliteMutation(checkpoint, {
                 mtimeMs: source.checkpointMtimeMs,
@@ -214,8 +216,18 @@ export async function executeUsageCostWorker(
           checkpoints.push(undefined);
           continue;
         }
-        const { eventCount, maxSeq, size, mtimeMs, generation } = checkpoint;
-        checkpoints.push({ eventCount, maxSeq, size, mtimeMs, generation });
+        // Write-through may advance the usage rows beyond the statistics checkpoint.
+        // Only the statistics reader can reuse that prefix. Rollup replay still needs equality.
+        const { eventCount, maxSeq, size, mtimeMs, generation, rewriteUpdatedAtMs } = checkpoint;
+        checkpoints.push({
+          eventCount,
+          maxSeq,
+          size,
+          mtimeMs,
+          generation,
+          rewriteUpdatedAtMs,
+          appliedSeq: source?.appliedSeq ?? maxSeq,
+        });
       }
       return checkpoints;
     },
@@ -453,21 +465,19 @@ export async function executeUsageCostWorker(
         storePath: location.storePath,
         sessionsDir: operation.sessionsDir,
       });
-  const sourcesByPath = new Map(
-    sources.map((source) => [resolveUsageCostTranscriptSourcePath(source), source]),
-  );
+  type Source = (typeof sources)[number];
+  const sourcesByPath = new Map<string, Source>();
+  for (const source of sources) {
+    sourcesByPath.set(resolveUsageCostTranscriptSourcePath(source), source);
+  }
   const gapIds = operation.sessionFiles ? requestedFiles.map((file) => file.filePath) : undefined;
-  const [quarterGaps, sourceUpdates, sqliteCheckpoints] = await readCacheOrEmpty(
+  const [quarterGaps, legacyUpdates, sqliteCheckpoints] = await readCacheOrEmpty(
     (db) => {
       const checkpoints = readSessionUsageSourceCheckpointsInDatabase(db, gapIds, {
         includeFacts: gapIds !== undefined,
       });
       if (checkpoints !== undefined) {
-        const updates = new Map<string, number>();
-        for (const [key, cp] of checkpoints) {
-          updates.set(key, cp.updatedAt);
-        }
-        return [new Set<string>(), updates, checkpoints] as const;
+        return [new Set<string>(), undefined, checkpoints] as const;
       }
       return [
         listUsageCostQuarterGapsInDatabase(db, gapIds),
@@ -477,6 +487,7 @@ export async function executeUsageCostWorker(
     },
     () => [new Set<string>(), undefined, undefined] as const,
   );
+  const knownSources = sqliteCheckpoints ?? legacyUpdates;
   const behindRebuild = new Set<string>();
   if (!operation.sessionFiles) {
     let after: number | undefined = 0;
@@ -521,12 +532,14 @@ export async function executeUsageCostWorker(
               readSessionUsageArchiveUpdatesInDatabase(db, supersededArchiveKey, checkProgress),
             () => new Map<string, number>(),
           )
-        : sourceUpdates
+        : sqliteCheckpoints
       : undefined;
+  const archiveUpdatedAt = (entry: number | { updatedAt: number }) =>
+    typeof entry === "number" ? entry : entry.updatedAt;
   if (archiveUpdates) {
-    for (const [key, updatedAt] of archiveUpdates) {
+    for (const [key, entry] of archiveUpdates) {
       if (!key.startsWith("sqlite:")) {
-        archiveIndex?.remember(key, updatedAt);
+        archiveIndex?.remember(key, archiveUpdatedAt(entry));
       }
     }
   }
@@ -560,7 +573,7 @@ export async function executeUsageCostWorker(
         include: ({ key, updatedAt }) => {
           archiveIndex?.remember(key, updatedAt);
           const source = sourcesByPath.get(key);
-          if (source && sourceUpdates && sourceUpdates.get(key) !== updatedAt) {
+          if (source && legacyUpdates && legacyUpdates.get(key) !== updatedAt) {
             quarterGaps.add(key);
           }
           return (
@@ -617,22 +630,22 @@ export async function executeUsageCostWorker(
     const live = await readLiveForks(markers, true);
     return new Set(keys.filter((_key, index) => live[index]));
   }
-  const lagging = new Set(
-    [...sourcesByPath].flatMap(([key, source]) =>
-      behindRebuild.has(key) ||
-      (source.kind === "sqlite" && sourceUpdates !== undefined && !sourceUpdates.has(key))
-        ? [key]
-        : [],
-    ),
-  );
-  const oldFiles = [...sourcesByPath].flatMap(([key, source]) =>
-    minMtimeMs !== undefined &&
-    source.kind === "jsonl" &&
-    source.mtimeMs < minMtimeMs &&
-    sourceUpdates?.has(key)
-      ? [key]
-      : [],
-  );
+  const lagging = new Set<string>();
+  const oldFiles: string[] = [];
+  for (const [key, source] of sourcesByPath) {
+    const known = knownSources?.has(key);
+    if (behindRebuild.has(key) || (source.kind === "sqlite" && known === false)) {
+      lagging.add(key);
+    }
+    if (
+      minMtimeMs !== undefined &&
+      source.kind === "jsonl" &&
+      source.mtimeMs < minMtimeMs &&
+      known
+    ) {
+      oldFiles.push(key);
+    }
+  }
   const overlapping =
     oldFiles.length && minMtimeMs !== undefined
       ? await readCacheOrEmpty(
@@ -641,19 +654,23 @@ export async function executeUsageCostWorker(
         )
       : undefined;
   const needsArchiveCheck = (key: string) => archiveIndex?.hasPrior(key) || overlapping?.has(key);
-  const selectedSources = [...sourcesByPath]
-    .filter(
-      ([key, source]) =>
-        forkRecount?.has(key) ||
-        needsArchiveCheck(key) ||
-        quarterGaps.has(key) ||
-        (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
-    )
-    .toSorted(
-      ([left], [right]) =>
-        Number(forkRecount?.has(right) ?? false) - Number(forkRecount?.has(left) ?? false) ||
-        Number(lagging.has(right)) - Number(lagging.has(left)),
-    );
+  const selectedSources: Array<[string, Source]> = [];
+  for (const entry of sourcesByPath) {
+    const [key, source] = entry;
+    if (
+      forkRecount?.has(key) ||
+      needsArchiveCheck(key) ||
+      quarterGaps.has(key) ||
+      (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs))
+    ) {
+      selectedSources.push(entry);
+    }
+  }
+  selectedSources.sort(
+    ([left], [right]) =>
+      Number(forkRecount?.has(right) ?? false) - Number(forkRecount?.has(left) ?? false) ||
+      Number(lagging.has(right)) - Number(lagging.has(left)),
+  );
   const deferredSources = maxFiles ? selectedSources.splice(maxFiles) : [];
   if (forkRecount && operation.forkRecount) {
     const batch = operation.sessionFiles
@@ -812,8 +829,8 @@ export async function executeUsageCostWorker(
     if (
       operation.sessionFiles &&
       row &&
-      sourceUpdates &&
-      sourceUpdates.get(filePath) !== row.updatedAt
+      legacyUpdates &&
+      legacyUpdates.get(filePath) !== row.updatedAt
     ) {
       quarterGaps.add(filePath);
     }
@@ -1178,9 +1195,9 @@ export async function executeUsageCostWorker(
       return current !== undefined && canPruneArchive(current);
     };
     if (archiveUpdates) {
-      for (const [key, updatedAt] of archiveUpdates) {
+      for (const [key, entry] of archiveUpdates) {
         if (canPrune(key)) {
-          await pruner.prune({ key, valueJson: "", updatedAt });
+          await pruner.prune({ key, valueJson: "", updatedAt: archiveUpdatedAt(entry) });
           changed = true;
         }
       }

@@ -18,6 +18,7 @@ import {
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { gitNullConfigPath } from "../../infra/git-exec.js";
 import { openCommandStdinFile } from "../../process/command-stdin-file.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
@@ -157,32 +158,10 @@ export async function prepareLocalWorkspaceCheckout(
   await prepare();
   current();
   const temporary = await fs.mkdtemp(path.join(params.temporaryRoot, "git-"));
+  let staged: string | undefined;
   try {
-    const pack = await withWorktreeGitConfig(
-      params.source,
-      true,
-      {
-        idleIoPriority: params.idleIoPriority,
-        signal,
-        beforeRun: current,
-        stateOwnerPath: params.workerAuthority?.stateOwnerPath,
-      },
-      (git) =>
-        git.withContentEnvironment((baseEnv) =>
-          prepareWorkerWorkspaceGitPack({
-            root: params.source,
-            baseCommit: params.baseCommit,
-            retainedCommit: params.retainedCommit,
-            temporaryRoot: temporary,
-            signal,
-            baseEnv,
-            idleIoPriority: params.idleIoPriority,
-          }),
-        ),
-    );
     await prepare();
     current();
-    phases.mark(`${RECONCILE_PHASE}.checkout.index`);
     await fs.mkdir(repo, { recursive: true, mode: 0o700 });
     const cleanEnv = checkoutGitEnvironment(temporary);
     const git = (args: string[], input?: Uint8Array) =>
@@ -195,7 +174,21 @@ export async function prepareLocalWorkspaceCheckout(
         beforeRun: current,
         stateOwnerPath: params.workerAuthority?.stateOwnerPath,
       });
+    const gitDirectory = path.join(repo, ".git");
+    const packDirectory = path.join(gitDirectory, "objects", "pack");
     if (!params.retainedCommit) {
+      if (process.platform !== "win32") {
+        await prepare();
+        current();
+        try {
+          await fs.mkdir(gitDirectory);
+          staged = path.join(packDirectory, `tmp_${path.basename(temporary)}`);
+        } catch (error) {
+          if (!hasErrnoCode(error, "EEXIST")) {
+            throw error;
+          }
+        }
+      }
       await git([
         "init",
         "--quiet",
@@ -203,8 +196,35 @@ export async function prepareLocalWorkspaceCheckout(
         "--object-format=" + (params.baseCommit.length === 40 ? "sha1" : "sha256"),
       ]);
     }
+    const pack = await withWorktreeGitConfig(
+      params.source,
+      true,
+      {
+        idleIoPriority: params.idleIoPriority,
+        signal,
+        beforeRun: current,
+        stateOwnerPath: params.workerAuthority?.stateOwnerPath,
+      },
+      (sourceGit) =>
+        sourceGit.withContentEnvironment(async (baseEnv) => {
+          await prepare();
+          current();
+          return prepareWorkerWorkspaceGitPack({
+            root: params.source,
+            baseCommit: params.baseCommit,
+            retainedCommit: params.retainedCommit,
+            temporaryRoot: temporary,
+            outputPackPath: staged && `${staged}.pack`,
+            signal,
+            baseEnv,
+            idleIoPriority: params.idleIoPriority,
+          });
+        }),
+    );
+    phases.mark(`${RECONCILE_PHASE}.checkout.index`);
     {
-      await using input = await openCommandStdinFile(pack);
+      await using input = staged ? undefined : await openCommandStdinFile(pack);
+      const indexArgs = staged ? [pack] : ["--stdin", "--fix-thin"];
       await prepare();
       current();
       const result = await withGitProcessOperation(
@@ -212,11 +232,11 @@ export async function prepareLocalWorkspaceCheckout(
         () =>
           runCommandWithTimeout(
             idleIoPriorityArgv(
-              ["git", "-C", repo, "index-pack", "--stdin", "--fix-thin"],
+              ["git", "-C", repo, "index-pack", ...indexArgs],
               params.idleIoPriority,
             ),
             {
-              stdinFile: input.stdinFile,
+              stdinFile: input?.stdinFile,
               baseEnv: gitEnvironment(cleanEnv),
               signal,
               timeoutMs: 300_000,
@@ -230,6 +250,49 @@ export async function prepareLocalWorkspaceCheckout(
       );
       if (result.code !== 0 || result.termination !== "exit") {
         throw commandError("git index-pack", result);
+      }
+      if (staged) {
+        const packId = result.stdout.trim();
+        if (packId.length !== params.baseCommit.length || !/^[a-f0-9]+$/u.test(packId)) {
+          throw new Error("Git returned an invalid workspace pack identity");
+        }
+        const installed = path.join(packDirectory, `pack-${packId}`);
+        await prepare();
+        current();
+        {
+          await using packFile = await fs.open(pack, "r");
+          await prepare();
+          current();
+          await packFile.sync();
+        }
+        await prepare();
+        current();
+        const modePath = `${staged}.mode`;
+        let mode: number;
+        {
+          await using probe = await fs.open(modePath, "wx", 0o444);
+          mode = (await probe.stat()).mode & 0o777;
+        }
+        await prepare();
+        current();
+        await fs.unlink(modePath);
+        for (const extension of [".pack", ".rev", ".idx"]) {
+          const file = `${staged}${extension}`;
+          await prepare();
+          current();
+          try {
+            await fs.chmod(file, mode);
+          } catch (error) {
+            if (extension !== ".rev" || !hasErrnoCode(error, "ENOENT")) {
+              throw error;
+            }
+            continue;
+          }
+          await prepare();
+          current();
+          await fs.rename(file, `${installed}${extension}`);
+        }
+        staged = undefined;
       }
     }
     await prepare();
@@ -257,6 +320,11 @@ export async function prepareLocalWorkspaceCheckout(
     await configureProjectionFetch({ ...params, assertCurrent: current }, cleanEnv);
   } finally {
     phases.mark(`${RECONCILE_PHASE}.checkout.cleanup`);
+    if (staged) {
+      for (const extension of [".mode", ".idx", ".rev", ".pack"]) {
+        await fs.rm(`${staged}${extension}`, { force: true });
+      }
+    }
     await nativeWorktreeFilesystem.remove(temporary, { commitGuard: () => {} });
   }
 }

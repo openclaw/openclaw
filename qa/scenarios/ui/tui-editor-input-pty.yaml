@@ -25,7 +25,7 @@ scenario:
     - src/tui/tui-submit.ts
   execution:
     kind: script
-    parallelSafe: true
+    parallelSafe: false
     path: test/e2e/qa-lab/tui/tui-pty-evidence-producer.ts
     summary: Runs independently matched real-PTY editor assertions and authenticates their fresh Vitest results.
     timeoutMs: 180000
@@ -38,7 +38,7 @@ scenario:
       tuiPtyCases:
         - coverageId: tui.message-composition
           testFile: src/tui/tui-pty-harness.e2e.test.ts
-          testNamePattern: ^TUI PTY harness > drives the real TUI terminal loop through typed and fragmented Unicode input$
+          testNamePattern: ^TUI PTY harness > drives the real TUI terminal loop through fragmented Unicode input$
         - coverageId: tui.input-history
           testFile: src/tui/tui-pty-harness.e2e.test.ts
           testNamePattern: ^TUI PTY harness > recalls submitted input history through literal terminal navigation$
