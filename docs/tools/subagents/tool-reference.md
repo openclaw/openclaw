@@ -301,7 +301,7 @@ In either mode, delegated work is work the user asked to delegate, that can run 
   Optional custom sidebar group for a visible session; a new name creates the group. Omitted, empty, and whitespace-only values mean ungrouped and are also accepted for hidden or ACP runs. A nonempty group requires `visible: true`.
 </ParamField>
 <ParamField path="worktree" type="boolean" default="false">
-  Provision a managed git worktree for a hidden or visible native sub-agent. Acceptance returns before checkout and setup finish; the first turn waits for the managed workspace. ACP does not support this option.
+  Provision a managed git worktree for a hidden or visible native sub-agent. The spawn returns before checkout finishes. The first turn waits for the workspace. Both modes skip [repository setup](/concepts/managed-worktrees#run-repository-setup). ACP does not support this option.
 </ParamField>
 For a same-agent repository-only parent, a cloud-profile child inherits an independent
 repository workspace instead of creating a Gateway checkout. It keeps the parent
