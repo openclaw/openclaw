@@ -584,6 +584,15 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
             "Research ended before the blocked native request",
           );
           const childAliveAtSettlement = settlement.then(() => isProcessAlive(pid));
+          const settingsClient = createOperatorClient({
+            profileId: client.authenticatedUserProfile.profileId,
+            scopes: ["operator.admin"],
+          });
+          settingsClient.connId = "research-settings";
+          settingsClient.authPolicy = captureGatewayAuthPolicy(cfg, {
+            role: "operator",
+            authMethod: "token",
+          });
           const respond = vi.fn();
           await handleGatewayRequest({
             req: {
@@ -592,7 +601,7 @@ it.each(["policy", "router-refusal", "host-abort", "native-default"] as const)(
               method: "sessions.patch",
               params: { key: sessionKey, toolOverrides: { webSearch: false } },
             },
-            client,
+            client: settingsClient,
             context,
             respond,
             methodRegistry: context.getGatewayMethodRegistry!(),
