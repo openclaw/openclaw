@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
+import { formatAudioTranscriptForAgent } from "../../shared/audio-transcript.js";
 import { stripUserEnvelopeForDisplay } from "./user-envelope-display.js";
 
 const context =
@@ -6,6 +8,42 @@ const context =
 const persistent =
   "[Subagent Context] This subagent session is persistent and remains available for thread follow-up messages.";
 const suffix = "Begin. Execute the assigned task to completion.";
+
+describe("audio transcript display", () => {
+  it("shows spoken words without agent guidance in standalone and mixed-media messages", () => {
+    const spoken = 'Keep "orange" in the notes.\nUse <draft> and **literal text**.';
+    const machine = formatAudioTranscriptForAgent(spoken);
+    const mixed = formatMediaUnderstandingBody({
+      body: machine,
+      outputs: [
+        {
+          kind: "image.description",
+          text: "An orange lighthouse.",
+          attachmentIndex: 1,
+          provider: "fixture",
+          model: "image",
+        },
+      ],
+    });
+    const display = [
+      "**[Transcription]**",
+      String.raw`> Keep \"orange\" in the notes\.`,
+      String.raw`> Use \<draft\> and \*\*literal text\*\*\.`,
+    ].join("\n");
+    const wrapped = [context, "[Subagent Task]", machine, suffix].join("\n\n");
+    for (const source of [machine, mixed, wrapped]) {
+      const projected = stripUserEnvelopeForDisplay(source);
+      expect(projected).toContain(display);
+      expect(projected).not.toContain("act on the intent");
+      expect(stripUserEnvelopeForDisplay(projected)).toBe(projected);
+    }
+    expect(stripUserEnvelopeForDisplay(mixed)).toContain("Description:\nAn orange lighthouse.");
+    expect(stripUserEnvelopeForDisplay(`\`\`\`text\n${machine}\n\`\`\``)).toBe(
+      `\`\`\`text\n${machine}\n\`\`\``,
+    );
+    expect(stripUserEnvelopeForDisplay(machine.slice(0, -1))).toBe(machine.slice(0, -1));
+  });
+});
 
 describe("stored subagent task display", () => {
   it.each([false, true])("hides only the generated envelope (persistent=%s)", (session) => {
