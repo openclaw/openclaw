@@ -1,5 +1,6 @@
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isExecCompletionInputProvenance } from "../../packages/agent-core/src/operator-messages.js";
 import type { AgentMessage } from "../../packages/agent-core/src/types.js";
 import type { RuntimeContextFragment } from "../agents/internal-runtime-context.js";
 import { isStringOption } from "../utils/string-readers.js";
@@ -48,9 +49,7 @@ export function isCronExecutionInputProvenance(provenance: InputProvenance | und
   );
 }
 
-export function isExecCompletionInputProvenance(provenance: InputProvenance | undefined): boolean {
-  return provenance?.kind === "internal_system" && provenance.sourceTool === "exec";
-}
+export { isExecCompletionInputProvenance };
 
 export function isProgressCardRefreshInputProvenance(
   provenance: InputProvenance | undefined,
@@ -108,6 +107,33 @@ const INTER_SESSION_PROMPT_EXPLANATIONS = [
   LEGACY_PARENT_SESSION_PROMPT_EXPLANATION,
 ];
 
+export type ExecResultOccurrence = { id: string; length: number; unsteered?: true };
+
+export function readExecResults(value: unknown): readonly ExecResultOccurrence[] | undefined {
+  const entries = asOptionalObjectRecord(value)?.execResults;
+  if (!Array.isArray(entries)) {
+    return undefined;
+  }
+  const results: ExecResultOccurrence[] = [];
+  const ids = new Set<string>();
+  for (const entry of entries) {
+    const { id, length, unsteered } = asOptionalObjectRecord(entry) ?? {};
+    if (
+      typeof id !== "string" ||
+      !id.startsWith("exec:") ||
+      ids.has(id) ||
+      typeof length !== "number" ||
+      !Number.isSafeInteger(length) ||
+      length <= 0
+    ) {
+      return undefined;
+    }
+    ids.add(id);
+    results.push(unsteered === true ? { id, length, unsteered } : { id, length });
+  }
+  return results;
+}
+
 export function normalizeInputProvenance(value: unknown): InputProvenance | undefined {
   if (!value || typeof value !== "object") {
     return undefined;
@@ -136,6 +162,12 @@ export function normalizeInputProvenance(value: unknown): InputProvenance | unde
     const normalized = normalizeOptionalString(record[key]);
     if (normalized) {
       provenance[key] = normalized;
+    }
+  }
+  if (isExecCompletionInputProvenance(provenance)) {
+    const execResults = readExecResults(record);
+    if (execResults) {
+      Object.assign(provenance, { execResults });
     }
   }
   if (provenance.kind === "internal_system" && provenance.sourceTool === "plugin") {

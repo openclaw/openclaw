@@ -22,7 +22,10 @@ import {
   type CodexSteeringPreparation,
 } from "./attempt-steering.js";
 import type { EmbeddedRunAttemptResult } from "./attempt-terminal.js";
-import { CODEX_TURN_START_TEXT_INPUT_MAX_CHARS } from "./context-engine-projection.js";
+import {
+  CODEX_TURN_START_TEXT_INPUT_MAX_CHARS,
+  formatExecSteer,
+} from "./context-engine-projection.js";
 import type { CodexAppServerEventProjectorOptions } from "./event-projector-options.js";
 import { CodexAppServerEventProjector } from "./event-projector.js";
 import {
@@ -172,6 +175,7 @@ export function activateCodexAttemptTurn(
       codexRuntime: readCodexRuntimeUpdateFacts(resourceState.client),
       onResponseObserved: (response) => {
         stepInputs = undefined;
+        steeringQueueRef.current?.confirmInference();
         onResponseObserved?.(response);
       },
       hasDeliveredFinalSourceReply: () => toolBridge.telemetry.finalSourceReplyDelivered === true,
@@ -351,6 +355,21 @@ export function activateCodexAttemptTurn(
     withCurrent: connection.withCurrent,
     withPreparedCurrent: connection.authority.withPreparedCurrent,
     prepareMessage: async (text, options, assertMessageCurrent) => {
+      const source = await buildResolvedCodexUserPromptMessage({
+        ...params,
+        prompt: text,
+        transcriptPrompt: text,
+        userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
+      });
+      if (options.onExecResultConsumed) {
+        return {
+          buildInput: () =>
+            buildCodexUserInput(
+              formatExecSteer(text, options.userTurnTranscriptRecorder?.message?.idempotencyKey),
+            ),
+          message: source,
+        };
+      }
       const maxNoteUtf16Units = 2 * CODEX_TURN_START_TEXT_INPUT_MAX_CHARS;
       const attachment = await connection.prepareInputAttachments({
         maxChars: maxNoteUtf16Units,
@@ -374,12 +393,6 @@ export function activateCodexAttemptTurn(
           `failed to hydrate ${result.failedMediaCount} structured image attachment(s) for Codex steering`,
         );
       }
-      const source = await buildResolvedCodexUserPromptMessage({
-        ...params,
-        prompt: text,
-        transcriptPrompt: text,
-        userTurnTranscriptRecorder: options.userTurnTranscriptRecorder,
-      });
       return {
         attachmentNote: attachment?.required ? undefined : attachment?.text,
         buildInput: () => {
@@ -559,6 +572,7 @@ export function activateCodexAttemptTurn(
           queueMessage(text, options, preparation.assertCurrent, kind, preparation)
       : undefined,
   } satisfies NonNullable<Parameters<typeof setActiveEmbeddedRun>[1]["messageInjectionV2"]>;
+  params.execResults?.registerReceipts(messageInjection);
   const handle = {
     kind: "embedded" as const,
     runId: params.runId,

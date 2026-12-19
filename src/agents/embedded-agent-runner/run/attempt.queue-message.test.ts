@@ -10,6 +10,10 @@ import { createDeferredCore as deferred } from "../../../shared/deferred.js";
 import type { AgentHarnessQuestionGatewayCall } from "../../harness/gateway-question-dispatch.js";
 import { runAgentHarnessGatewayQuestion } from "../../harness/gateway-question.js";
 import {
+  captureAgentPluginRuntimeRefresh,
+  createAgentPluginRuntimeRefresh,
+} from "../../plugin-runtime-refresh.js";
+import {
   createAssistant,
   createAssistantResultStream,
   createTestSession,
@@ -19,10 +23,12 @@ import {
 import type { AgentSessionEvent } from "../../sessions/agent-session-types.js";
 import { registerQueuedUserMessageRetirement } from "../../sessions/queued-user-message-retirement.js";
 import {
+  getSteeringMessageIdentity,
   reportSteeringMessagePersistenceFailure,
   setSteeringMessageIdentity,
 } from "../../sessions/steering-message-identity.js";
 import { createStubTool } from "../../test-helpers/agent-tool-stubs.js";
+import { installAttemptPermissionPrompt } from "./attempt-permission-prompt.js";
 import {
   claimEmbeddedPendingUserInputAnswer,
   steerActiveSessionWithOptionalDeliveryWait,
@@ -131,64 +137,129 @@ async function admittedFixture(
   return { ...f, realSession: session };
 }
 
-it("keeps a steer through a long tool and delivers it at the next model boundary", async () => {
-  const started = deferred();
-  const release = deferred();
-  const requests: string[] = [];
-  streamMocks.streamSimple.mockImplementation((model, context) => {
-    requests.push(JSON.stringify(context.messages));
-    return createAssistantResultStream(
-      createAssistant(
-        model,
-        requests.length === 1
-          ? [{ type: "toolCall", id: "held", name: "hold", arguments: {} }]
-          : "Done",
-        requests.length === 1 ? "toolUse" : "stop",
-      ),
-    );
-  });
-  const { session } = await createTestSession({
-    customTools: [
-      {
-        ...createStubTool("hold"),
-        interruptible: true,
-        execute: async (_id, _params, signal) => {
-          signal?.addEventListener("abort", () => release.resolve(), { once: true });
-          started.resolve();
-          await release.promise;
-          return { content: [{ type: "text", text: "Tool complete" }], details: {} };
+it.each(["correction", "exit", "refresh", "filtered"] as const)(
+  "tracks delivery across a long tool (%s)",
+  async (mode) => {
+    const refresh = createAgentPluginRuntimeRefresh();
+    await refresh.run(async () => {
+      const owner = captureAgentPluginRuntimeRefresh();
+      const consumed = vi.fn();
+      const settled = vi.fn();
+      const text = mode === "correction" ? "Pending correction" : "Exec completed (code 7)";
+
+      const started = deferred();
+      const release = deferred();
+      const requests: string[] = [];
+      streamMocks.streamSimple.mockImplementation((model, context) => {
+        requests.push(JSON.stringify(context.messages));
+        return createAssistantResultStream(
+          createAssistant(
+            model,
+            requests.length === 1
+              ? [{ type: "toolCall", id: "held", name: "hold", arguments: {} }]
+              : "Done",
+            requests.length === 1 ? "toolUse" : "stop",
+          ),
+        );
+      });
+      const { session } = await createTestSession({
+        customTools: [
+          {
+            ...createStubTool("hold"),
+            interruptible: true,
+            execute: async (_id, _params, signal) => {
+              signal?.addEventListener("abort", () => release.resolve(), { once: true });
+              started.resolve();
+              await release.promise;
+              return { content: [{ type: "text", text: "Tool complete" }], details: {} };
+            },
+          },
+        ],
+      });
+      const committed = vi.fn();
+      session.subscribe((event) => {
+        if (
+          event.type === "message_end" &&
+          getSteeringMessageIdentity(event.message) === "held-input"
+        ) {
+          committed();
+        }
+      });
+      if (mode === "exit") {
+        session.agent.transformContext = async (messages) =>
+          messages.map((entry) => ({ ...entry }));
+      }
+      if (mode === "filtered") {
+        session.agent.transformContext = async (messages) =>
+          messages.filter((entry) => getSteeringMessageIdentity(entry) !== "held-input");
+      }
+      installAttemptPermissionPrompt({
+        activeSession: session,
+        attempt: {
+          pluginRuntimeRefreshPending: owner.stopAtStep,
+          registerPluginRuntimeRefreshConsumer: owner.bindConsumer,
         },
-      },
-    ],
-  });
-  const active = session.prompt("Start the tool");
-  await started.promise;
-  vi.useFakeTimers();
-  const accepted = vi.fn();
-  const waiting = observe(
-    steerActiveSessionWithOptionalDeliveryWait(session, "Pending correction", {
-      steeringTiming: "after-tool",
-      waitForTranscriptCommit: true,
-      onQueueAccepted: accepted,
-    }),
-  );
-  try {
-    await vi.advanceTimersByTimeAsync(0);
-    expect(accepted).toHaveBeenCalledExactlyOnceWith(true);
-    await vi.advanceTimersByTimeAsync(120_001);
-    expect(waiting.isSettled()).toBe(false);
-    expect(session.getSteeringMessages()).toEqual(["Pending correction"]);
-  } finally {
-    vi.useRealTimers();
-    release.resolve();
-    await active;
-    await waiting.done;
-  }
-  expect(waiting.result.error).toBeUndefined();
-  expect(requests).toHaveLength(2);
-  expect(requests[1]).toContain("Pending correction");
-  expect(session.getSteeringMessages()).toEqual([]);
-});
+        runAbortSignal: new AbortController().signal,
+        setActiveSessionSystemPrompt: (prompt) => prompt,
+      });
+      const active = session.prompt("Start the tool");
+      await started.promise;
+      vi.useFakeTimers();
+      const accepted = vi.fn();
+      const waiting = observe(
+        steerActiveSessionWithOptionalDeliveryWait(session, text, {
+          ...(mode === "correction"
+            ? { steeringTiming: "after-tool" as const }
+            : {
+                onExecResultConsumed: consumed,
+                userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+                  input: {
+                    text,
+                    idempotencyKey: "exec-exit",
+                    provenance: { kind: "internal_system", sourceTool: "exec" },
+                  },
+                  target: createTestUserTurnTranscriptTarget({ sessionKey: "agent:main:test" }),
+                }),
+              }),
+          queueIdentity: "held-input",
+          onQueueSettled: settled,
+          waitForTranscriptCommit: true,
+          onQueueAccepted: accepted,
+        }),
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(accepted).toHaveBeenCalledExactlyOnceWith(true);
+        await vi.advanceTimersByTimeAsync(120_001);
+        expect(waiting.isSettled()).toBe(false);
+        expect(session.getSteeringMessages()).toEqual([text]);
+        if (mode === "refresh") {
+          expect(owner.request()).toBe(true);
+        }
+      } finally {
+        vi.useRealTimers();
+        release.resolve();
+        await active;
+        await waiting.done;
+      }
+      expect(waiting.result.error).toBeUndefined();
+      expect(requests).toHaveLength(mode === "refresh" ? 1 : 2);
+      expect(committed).toHaveBeenCalledOnce();
+      if (mode === "filtered") {
+        expect(requests[1]).not.toContain(text);
+      } else if (mode !== "refresh") {
+        expect(requests[1]).toContain(text);
+      }
+      expect(session.getSteeringMessages()).toEqual([]);
+      expect(settled).toHaveBeenCalledOnce();
+      expect(consumed).toHaveBeenCalledTimes(mode === "exit" ? 1 : 0);
+      if (mode === "exit") {
+        expect(consumed).toHaveBeenCalledBefore(settled);
+      }
+    });
+    refresh.close();
+  },
+);
 
 it.each([
   "transcript_commit_timeout",

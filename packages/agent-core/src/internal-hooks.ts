@@ -59,6 +59,40 @@ export function getInternalToolRepeatPolicy(agent: object): InternalToolRepeatPo
   return toolRepeatPolicyByAgent.get(agent);
 }
 
+const pendingDeliveries = new Map<AgentMessage, () => void>();
+
+export function observeInternalInputDelivery(message: AgentMessage, delivered: () => void) {
+  pendingDeliveries.set(message, delivered);
+  return () => {
+    pendingDeliveries.delete(message);
+  };
+}
+
+export function confirmInternalInputDelivery(
+  source: readonly AgentMessage[],
+  projected: readonly AgentMessage[],
+) {
+  if (pendingDeliveries.size === 0) {
+    return;
+  }
+  for (const message of source) {
+    const delivered = pendingDeliveries.get(message);
+    if (!delivered) {
+      continue;
+    }
+    const key = Reflect.get(message, "idempotencyKey");
+    if (
+      projected.some(
+        (input) =>
+          input === message ||
+          (key && input.role === "user" && Reflect.get(input, "idempotencyKey") === key),
+      )
+    ) {
+      delivered();
+    }
+  }
+}
+
 export type InternalBeforeRequestHook = (
   signal?: AbortSignal,
 ) => Promise<AgentMessage[] | undefined>;
@@ -142,6 +176,7 @@ const syncSteeringGetterByCallback = new WeakMap<
 
 export type InternalSteeringQueueObserver = {
   peek: () => readonly AgentMessage[];
+  hasInterruptingInput?: () => boolean;
   hasPendingInput?: () => boolean;
   drainContext?: () => AgentMessage[];
   reserve: (messages: readonly AgentMessage[]) => () => void;

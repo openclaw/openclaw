@@ -7,6 +7,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import type {
+  ReplyBackendMessageInjectionV2,
   ReplyToolAuthorityOverlay,
   ReplyToolAuthorityRequester,
   ReplyToolAuthorityPreparation,
@@ -23,6 +24,8 @@ import type { AnyAgentTool } from "../tools/common.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 
 export type ReplyQueueInputAdapter = "human-and-question-permission" | "legacy-question-category";
+
+export const execResultReceiptInjections = new WeakSet<ReplyBackendMessageInjectionV2>();
 
 const replyQueueInputAdapters = new WeakMap<object, ReplyQueueInputAdapter>();
 

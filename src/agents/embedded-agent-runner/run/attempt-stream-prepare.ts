@@ -21,7 +21,10 @@ import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { countActiveToolExecutions } from "../../embedded-agent-subscribe.handlers.tools.start.js";
 import { subscribeEmbeddedAgentSession } from "../../embedded-agent-subscribe.js";
 import { cancelPendingAgentQuestionForSession } from "../../harness/gateway-question.js";
-import type { QuestionInputAuthority as InputAuthority } from "../../harness/host-private-capabilities.js";
+import {
+  execResultReceiptInjections,
+  type QuestionInputAuthority as InputAuthority,
+} from "../../harness/host-private-capabilities.js";
 import { runAgentHarnessBeforeAgentFinalizeHook } from "../../harness/lifecycle-hook-helpers.js";
 import { bindAgentHarnessHookMessages } from "../../harness/lifecycle-hook-messages.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
@@ -630,6 +633,7 @@ function prepareStream(
     cancelPendingUserInputAsync: (resolvedBy, preparation, kind) =>
       cancelPendingUserInput(resolvedBy, preparation.assertCurrent, kind, preparation),
   } satisfies NonNullable<AttemptStreamQueueHandle["messageInjectionV2"]>;
+  execResultReceiptInjections.add(messageInjection);
   const canApplyPermissionMode = () =>
     admission.accepting && !input.runAbortController.signal.aborted && isCurrentRegistration();
   const queueHandle: AttemptStreamQueueHandle = {

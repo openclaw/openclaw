@@ -72,7 +72,7 @@ import {
 } from "./lifecycle.js";
 import { offerNativeRuntimeConsent } from "./native-consent-offer.js";
 import { preparePluginHarnessParams } from "./plugin-attempt-params.js";
-import { resolveAgentHarnessQueueInputAdapter } from "./registry.js";
+import { resolveAgentHarnessInputPolicy } from "./registry.js";
 import {
   buildAgentHarnessSelectionDecision,
   resolveAgentHarnessSelectionDecision,
@@ -297,9 +297,8 @@ export async function runAgentHarnessAttempt(
       "Thinking omission requires the captured native V3 harness.",
     );
   }
-  const queueInputAdapter = selection.builtIn
-    ? "human-and-question-permission"
-    : resolveAgentHarnessQueueInputAdapter(harness);
+  const inputPolicy = selection.builtIn ? undefined : resolveAgentHarnessInputPolicy(harness);
+  const queueInputAdapter = inputPolicy?.queueInputAdapter ?? "human-and-question-permission";
   const nativeOwnsModel = nativeSessionRuntime?.auth === "native";
   const nativeModelPolicySupported = harness.nativeModelPolicySupport === "exact";
   assertHarnessModelPolicySupport(harness, params);
@@ -456,6 +455,7 @@ export async function runAgentHarnessAttempt(
     harness,
     selection.builtIn,
     selection.ownerPluginId,
+    inputPolicy?.execResultReceipts,
   );
   let result: EmbeddedRunAttemptResult;
   let assembly: ContextEngineAssemblySnapshot | undefined;
@@ -744,6 +744,7 @@ async function withoutInternalHarnessAuthority(
   harness: AgentHarnessImplementation,
   builtIn: boolean,
   ownerPluginId: string | undefined,
+  execResultReceipts: boolean | undefined,
 ): Promise<{
   params: import("./types.js").AgentHarnessAttemptParamsV3;
   closeHostCapabilities: () => void;
@@ -769,6 +770,7 @@ async function withoutInternalHarnessAuthority(
   resolveAdmittedRunActiveAssertion(params.admittedRunContext, params.abortSignal)?.();
   const pluginParams = withoutPluginHarnessPrivateState(params);
   const host = createAgentHarnessHostCapabilities({
+    execResultReceipts,
     attempt: params,
     requiredNodeCommands: harness.cloudPlacement?.devicePlacement?.requiredNodeCommands,
     nativeModelPolicySupport: harness.nativeModelPolicySupport,
@@ -786,6 +788,7 @@ async function withoutInternalHarnessAuthority(
     params: {
       ...pluginParams,
       hostCapabilities: host.capabilities,
+      ...(host.execResults ? { execResults: host.execResults } : {}),
       onSettledTurn: bindHarnessSettledTurnCallback(
         params.onSettledTurn,
         host.capabilities.assertActive,

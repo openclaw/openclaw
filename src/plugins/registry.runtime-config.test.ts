@@ -9,6 +9,7 @@ import {
   listRegisteredAgentHarnesses,
   registerAgentHarness,
   resolveAgentHarnessQueueInputAdapter,
+  resolveAgentHarnessInputPolicy,
 } from "../agents/harness/registry.js";
 import { createChannelIngressQueue } from "../channels/message/ingress-queue.js";
 import { withCliCommandCleanup, withCliProcessScope } from "../cli/runtime-cleanup-scope.js";
@@ -826,6 +827,9 @@ it.each(["bundled", "global", "config", "workspace"] as const)(
         listRegisteredAgentHarnesses()[0]?.harness,
         "harness",
       );
+      expect(resolveAgentHarnessInputPolicy(registeredHarness).execResultReceipts).toBe(
+        origin === "bundled",
+      );
       expect(resolveAgentHarnessQueueInputAdapter(registeredHarness)).toBe(
         origin === "bundled" ? "human-and-question-permission" : "legacy-question-category",
       );
@@ -841,6 +845,7 @@ it("keeps direct facade registrations legacy even beside a bundled same-ID recor
   await withPluginRuntimeRegistryScope(builder.registry, async () => {
     registerAgentHarness(createHarness("codex"), { ownerPluginId: "codex" });
     const harness = expectDefined(listRegisteredAgentHarnesses()[0]?.harness, "direct harness");
+    expect(resolveAgentHarnessInputPolicy(harness).execResultReceipts).toBe(false);
     expect(resolveAgentHarnessQueueInputAdapter(harness)).toBe("legacy-question-category");
   });
 });

@@ -14,12 +14,13 @@ import {
   scope,
   terminalYieldResult,
 } from "./run-attempt-lifecycle-controller.test-harness.js";
+import { createSteeringRecorder } from "./run-attempt.steering.test-support.js";
 
 describe("Codex steering terminal delivery", () => {
   registerCodexEventProjectorTestLifecycle();
 
-  it.each(["before", "after"] as const)(
-    "projects the steered answer when consumption is %s final release checking",
+  it.each(["before", "after", "exec", "exec-before", "mixed", "unconfirmed"] as const)(
+    "projects only new answers across final release (receipt: %s)",
     async (receipt) => {
       const telemetry = buildEmptyToolTelemetry();
       telemetry.didSendViaMessagingTool = true;
@@ -30,13 +31,43 @@ describe("Codex steering terminal delivery", () => {
       const onPartialReply = vi.fn();
       const projector = await createProjector(
         { ...(await createParams()), onPartialReply },
-        { hasDeliveredFinalSourceReply: () => telemetry.finalSourceReplyDelivered === true },
+        {
+          hasDeliveredFinalSourceReply: () => telemetry.finalSourceReplyDelivered === true,
+          onResponseObserved: () => h.steeringQueue.confirmInference(),
+        },
       );
       await using h = createTerminalReleaseHarness({ projector, telemetry });
-      const outcome = h.steeringQueue.queue("Second question", { debounceMs: 0 }).then(
-        () => "consumed",
-        () => "cancelled",
-      );
+      const passive = receipt === "exec" || receipt === "exec-before" || receipt === "unconfirmed";
+      const text = passive || receipt === "mixed" ? "Exec completed" : "Second question";
+      const consumed = vi.fn();
+      const settled = vi.fn();
+      const outcome = h.steeringQueue
+        .queue(text, {
+          onExecResultConsumed: passive || receipt === "mixed" ? consumed : undefined,
+          onQueueSettled: settled,
+          debounceMs: receipt === "mixed" ? 500 : 0,
+          userTurnTranscriptRecorder:
+            passive || receipt === "mixed"
+              ? createSteeringRecorder(
+                  {
+                    role: "user",
+                    content: text,
+                    timestamp: 1,
+                    provenance: { kind: "internal_system", sourceTool: "exec" },
+                  },
+                  async () => undefined,
+                  () => true,
+                )
+              : undefined,
+        })
+        .then(
+          () => "consumed",
+          () => "cancelled",
+        );
+      const question =
+        receipt === "mixed"
+          ? h.steeringQueue.queue("Second question", { debounceMs: 0 })
+          : undefined;
       await yieldImmediate();
       const coda = {
         type: "agentMessage",
@@ -46,21 +77,26 @@ describe("Codex steering terminal delivery", () => {
       };
       await h.notify({ method: "item/started", params: { ...scope, item: coda } });
       await h.notify({ method: "item/completed", params: { ...scope, item: coda } });
-      const consume = () =>
+      const consume = (seq = 1, content = text) =>
         h.notify({
           method: "item/completed",
           params: {
             ...scope,
             item: {
               type: "userMessage",
-              id: "input-b",
-              clientId: "openclaw:turn-1:steer:1",
-              content: [{ type: "text", text: "Second question" }],
+              id: `input-${seq}`,
+              clientId: `openclaw:turn-1:steer:${seq}`,
+              content: [{ type: "text", text: content }],
             },
           },
         });
-      if (receipt === "before") {
+      const early = receipt === "before" || receipt === "exec-before";
+      if (early) {
         await consume();
+        if (receipt === "exec-before") {
+          expect(consumed).not.toHaveBeenCalled();
+          await h.observeResponse(["first-answer"]);
+        }
       }
       h.controller.recordDynamicToolResult(
         dynamicToolResult("first-answer", {
@@ -70,10 +106,40 @@ describe("Codex steering terminal delivery", () => {
         }),
       );
       await yieldImmediate();
-      if (receipt === "after") {
+      if (!early) {
+        expect(h.state.completed).toBe(false);
+        if (passive) {
+          expect(h.sealAdmission).toHaveBeenCalled();
+          expect(h.steeringQueue.confirmConsumed("wrong-id")).toBe(false);
+        }
+        if (receipt === "unconfirmed") {
+          await expect(outcome).resolves.toBe("cancelled");
+          await vi.waitFor(() => expect(h.state.completed).toBe(true));
+          expect(h.request.mock.calls.some(([method]) => method === "turn/interrupt")).toBe(true);
+          return;
+        }
         await consume();
       }
-      await expect(outcome).resolves.toBe("consumed");
+      if (receipt === "mixed") {
+        await consume(2, "Second question");
+        await h.finishResponse();
+      }
+      if (receipt === "exec") {
+        await expect(outcome).resolves.toBe("cancelled");
+        expect(consumed).not.toHaveBeenCalled();
+        expect(settled).toHaveBeenCalledOnce();
+      } else {
+        await expect(outcome).resolves.toBe("consumed");
+        if (passive || receipt === "mixed") {
+          expect(consumed).toHaveBeenCalledOnce();
+          expect(consumed).toHaveBeenCalledBefore(settled);
+        }
+      }
+      await question;
+      if (passive) {
+        await vi.waitFor(() => expect(h.state.completed).toBe(true));
+      }
+      expect(h.request.mock.calls.some(([method]) => method === "turn/interrupt")).toBe(passive);
       const answer = {
         type: "agentMessage",
         id: "answer-b",
@@ -99,12 +165,16 @@ describe("Codex steering terminal delivery", () => {
       const result = projector.buildResult(telemetry, {
         steeringMessages: h.steeringQueue.getAcceptedMessages(),
       });
-      expect(onPartialReply).toHaveBeenCalledWith(expect.objectContaining({ text: "ANSWER_A" }));
-      expect(result.assistantTexts).toEqual(["ANSWER_A"]);
+      if (passive) {
+        expect(onPartialReply).not.toHaveBeenCalled();
+        expect(result.assistantTexts).toEqual([]);
+      } else {
+        expect(onPartialReply).toHaveBeenCalledWith(expect.objectContaining({ text: "ANSWER_A" }));
+        expect(result.assistantTexts).toEqual(["ANSWER_A"]);
+      }
       expect(JSON.stringify(result.messagesSnapshot)).not.toContain("REDUNDANT_A");
       expect(result.sourceReplyDelivered).toBe(true);
       expect(result.messagingToolSentTexts).toEqual(["ANSWER_A"]);
-      expect(h.request.mock.calls.some(([method]) => method === "turn/interrupt")).toBe(false);
     },
   );
 

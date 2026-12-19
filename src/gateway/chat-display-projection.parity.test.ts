@@ -116,3 +116,32 @@ it("refreshes the chat when a silent ending retires earlier activity from its ru
   expect(page.messages).toMatchObject([{ content: [text("Release chart"), { type: "image" }] }]);
   expect(page.messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity");
 });
+
+it.each(["message", "metadata"])(
+  "keeps a passive exec in the same display turn with the key on the %s",
+  (location) => {
+    const progress = assistant(1, [text("Checking now.")]);
+    const exit = user(2, "Exec completed (job, code 0)", {
+      kind: "internal_system",
+      sourceTool: "exec",
+      runId: "launch",
+    });
+    const key = { idempotencyKey: "exec:job:starting-run" };
+    const passive =
+      location === "message" ? { ...exit, ...key } : { ...exit, [META]: { ...exit[META], ...key } };
+    const answer = assistant(3, [text("Done.")]);
+    const project = (messages: unknown[]) =>
+      projectChatDisplayMessagesWithState(messages, { activity: false });
+    expect(project([progress, passive, answer]).messages).toEqual([progress, answer]);
+    expect(project([progress, passive]).turnBoundaryPending).toBe(false);
+
+    const wake = { ...exit, idempotencyKey: "exec:job" };
+    expect(project([progress, wake, answer]).messages).toEqual([
+      progress,
+      {
+        ...answer,
+        [META]: { ...answer[META], turnBoundary: true, continuation: { source: "exec" } },
+      },
+    ]);
+  },
+);

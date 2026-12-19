@@ -18,6 +18,7 @@ import { projectCodexModelHistory } from "./codex-model-history.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import {
   CodexContextAttachmentError,
+  codexCurrentInput,
   isCodexDurableCustomMessage,
   projectContextEngineAssemblyForCodex,
 } from "./context-engine-projection.js";
@@ -100,13 +101,10 @@ export async function prepareCodexContextEngineHistory(params: {
 }) {
   const { assembled, projectionParams, startupBinding, assertCurrent } = params;
   const prepareSeed = params.runtimeParams.hostCapabilities.prepareBoundedSeed;
+  const current = codexCurrentInput(projectionParams);
   const includeMessage = (message: AgentMessage) =>
     (message.role !== "custom" || isCodexDurableCustomMessage(message)) &&
-    !(
-      message.role === "user" &&
-      projectionParams.currentUserTurnIdempotencyKey &&
-      Reflect.get(message, "idempotencyKey") === projectionParams.currentUserTurnIdempotencyKey
-    );
+    !current.includes(message);
   const transcript = [...assembled.messages, ...(params.continuationMessages ?? [])];
   const messages = projectCodexModelHistory(transcript, projectionParams.currentUserMessage).filter(
     includeMessage,

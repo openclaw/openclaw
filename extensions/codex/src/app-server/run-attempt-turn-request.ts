@@ -32,6 +32,7 @@ import { recordCodexTurnForkSettings } from "./client-fork-settings.js";
 import { prepareCodexWorkspaceReferences } from "./client-runtime.js";
 import { isCodexAppServerIndeterminateRequestCancellationError } from "./client.js";
 import { codexNetworkProxyFileSystemMode } from "./config-security.js";
+import { projectResumedExecPrompt } from "./context-engine-projection.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import { resolveCodexExplicitSkillInputs } from "./explicit-skill-input.js";
 import { CODEX_INFERENCE_GENERATION_KEY } from "./inference-context.js";
@@ -39,10 +40,19 @@ import { getCodexInferenceThread } from "./inference-routing.js";
 import { readCodexRuntimeModelId } from "./model-runtime.js";
 import { listAllCodexAppServerModels } from "./models.js";
 import { assertCodexTurnStartResponse } from "./protocol-validators.js";
-import type { CodexGetAccountResponse, CodexTurnStartResponse } from "./protocol.js";
+import type {
+  CodexGetAccountResponse,
+  CodexThreadItem,
+  CodexThreadTurnsListResponse,
+  CodexTurnStartResponse,
+} from "./protocol.js";
 import { prepareCodexProviderReviewContinuation } from "./provider-review-continuation.js";
 import { readCodexRateLimitsRevision } from "./rate-limit-cache.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
+import {
+  CodexAppServerScopedRequestRejectedError,
+  CodexAppServerLocalRequestCancellationError,
+} from "./rpc-error.js";
 import {
   emitCodexAppServerEvent,
   withCodexAppServerFastModeServiceTier,
@@ -75,6 +85,44 @@ export type CodexStartedTurn = {
   turn: CodexTurnStartResponse;
   upstreamUserText: string;
 };
+
+async function findRecordedExecInputs(
+  ids: Iterable<string>,
+  readPage: (cursor?: string) => Promise<CodexThreadTurnsListResponse | undefined>,
+) {
+  const pending = new Set(ids);
+  const matches: CodexThreadItem[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (;;) {
+    const page = await readPage(cursor);
+    if (!page) {
+      return undefined;
+    }
+    for (const turn of page.data) {
+      for (const item of turn.items.toReversed()) {
+        if (item.type === "contextCompaction") {
+          return matches;
+        }
+        if (
+          item.type === "userMessage" &&
+          typeof item.clientId === "string" &&
+          pending.delete(item.clientId)
+        ) {
+          matches.push(item);
+        }
+      }
+    }
+    if (!pending.size || !page.nextCursor) {
+      return matches;
+    }
+    if (seen.has(page.nextCursor)) {
+      return undefined;
+    }
+    cursor = page.nextCursor;
+    seen.add(cursor);
+  }
+}
 
 export async function prepareCodexAttemptTurnRequest(
   resources: StartedCodexAttemptResources,
@@ -204,11 +252,57 @@ export async function prepareCodexAttemptTurnRequest(
     if (!inferenceRoute) {
       assertCodexNativeContextFallbackAllowed(turnClient, threadId, turnContext);
     }
+    let promptText = turnState.codexTurnPromptText;
+    const execSteerIds = prompt.execSteers.flatMap(({ clientId }) => (clientId ? [clientId] : []));
+    if (execSteerIds.length && selectedThread.lifecycle.action === "resumed") {
+      const deadline = performance.now() + appServer.requestTimeoutMs;
+      const recorded = await findRecordedExecInputs(execSteerIds, async (cursor) => {
+        runAbortController.signal.throwIfAborted();
+        assertTurnCurrent();
+        const timeoutMs = deadline - performance.now();
+        if (timeoutMs <= 0) {
+          return undefined;
+        }
+        return turnClient
+          .request(
+            "thread/turns/list",
+            {
+              threadId,
+              ...(cursor ? { cursor } : {}),
+              limit: 8,
+              sortDirection: "desc",
+              itemsView: "full",
+            },
+            { signal: runAbortController.signal, assertCurrent: assertTurnCurrent, timeoutMs },
+          )
+          .catch((error: unknown) => {
+            if (
+              error instanceof CodexAppServerScopedRequestRejectedError ||
+              (error instanceof CodexAppServerLocalRequestCancellationError &&
+                error.reason === "aborted") ||
+              (error instanceof Error && error.name === "AbortError")
+            ) {
+              throw error;
+            }
+            return undefined;
+          });
+      });
+      runAbortController.signal.throwIfAborted();
+      assertTurnCurrent();
+      if (recorded) {
+        promptText = projectResumedExecPrompt(
+          promptText,
+          params.prompt,
+          prompt.execSteers,
+          recorded,
+        );
+      }
+    }
     const turnStartParams = await buildTurnStartParams(runtimeParams, {
       threadId: resourceState.thread.threadId,
       cwd: resourceState.codexExecutionCwd,
       appServer: turnAppServer,
-      promptText: turnState.codexTurnPromptText,
+      promptText,
       historyProvenancePrefix: nativeHistoryProvenancePrefix,
       contextImageGroups: prompt.contextImageGroups,
       explicitSkillInputs,

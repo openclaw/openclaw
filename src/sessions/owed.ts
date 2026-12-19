@@ -5,10 +5,15 @@ import type { SessionPendingInputEndCause } from "../config/sessions/session-pen
 import { readSessionQueuedInputPage } from "../config/sessions/session-pending-input-history.js";
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
 import { preparePendingInputStore } from "../config/sessions/session-pending-input-store.js";
-import { readOwedKind, type OwedKind } from "../config/sessions/session-pending-input-value.js";
+import {
+  parseSessionPendingInputMessage,
+  readOwedKind,
+  type OwedKind,
+} from "../config/sessions/session-pending-input-value.js";
 import type { QueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.codec.js";
 import { getAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import type { ChatRef } from "./chat-ref.js";
+import { readExecResults, type ExecResultOccurrence } from "./input-provenance.js";
 
 type OwedOriginFacts = Readonly<{
   operatorSource?: QueuedOperatorRecoverySource;
@@ -21,6 +26,7 @@ export type Owed = {
   kind: OwedKind;
   text: string;
   originFacts?: OwedOriginFacts;
+  execResults?: readonly ExecResultOccurrence[];
 };
 
 async function openOwed(item: Owed) {
@@ -56,7 +62,7 @@ const owedMessage = (item: Owed) => ({
   content: item.text,
   timestamp: Date.now(),
   idempotencyKey: item.id,
-  provenance: { kind: "internal_system", sourceTool: item.kind },
+  provenance: { kind: "internal_system", sourceTool: item.kind, execResults: item.execResults },
   kind: item.kind,
   ...(item.originFacts ? { originFacts: item.originFacts } : {}),
 });
@@ -122,8 +128,10 @@ export async function fold(first: Owed, others: readonly Owed[]): Promise<void> 
 export async function readPendingOwed(item: Owed): Promise<Owed | undefined> {
   const opened = await openOwed(item);
   await opened?.store.release();
-  const content = opened?.pending && JSON.parse(opened.pending.message_json).content;
-  return typeof content === "string" ? { ...item, text: content } : undefined;
+  const message = opened?.pending && parseSessionPendingInputMessage(opened.pending.message_json);
+  return typeof message?.content === "string"
+    ? { ...item, text: message.content, execResults: readExecResults(message.provenance) }
+    : undefined;
 }
 
 export async function retireOwedOutput(

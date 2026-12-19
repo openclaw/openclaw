@@ -1,16 +1,19 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { randomUUID } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { prepareAdoptedDurableProcessNotification } from "../agents/bash-process-durable-notify.js";
-import { addSession } from "../agents/bash-process-registry.js";
+import { addSession, processSessionInstanceId } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import * as execNotify from "../agents/bash-tools.exec-notify.js";
+import { execResultReceiptInjections } from "../agents/harness/host-private-capabilities.js";
 import type { ParticipationCeiling } from "../agents/participation-ceiling.js";
 import { seedSubagentRunForReadTest } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
 import { admitReplyTurn } from "../auto-reply/reply/reply-turn-admission.js";
 import * as sessionEventBatch from "../auto-reply/reply/session-event-batch.js";
 import { buildSessionEventContext } from "../auto-reply/reply/session-event-context.js";
+import * as handoff from "../auto-reply/reply/session-event-handoff.js";
 import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
@@ -28,7 +31,10 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { chatRef } from "../sessions/chat-ref.js";
-import { owe } from "../sessions/owed.js";
+import { owe, readPendingOwed } from "../sessions/owed.js";
+import type { ReplyMessageInjectionOptions } from "../sessions/session-controller.backend-contracts.js";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
+import { captureSessionTarget } from "../sessions/session-controller.target.js";
 import { ensureCanonicalGatewayOwnerProfile } from "../state/user-profile-writes.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
@@ -425,8 +431,121 @@ describe("configured channel owner's saved work after a restart", () => {
       });
       return wake.mock.calls.map(([owed, options]) => [owed.id, woken(options?.expectedTarget)]);
     };
-    return { exec, source, oweExec, replay };
+    return { exec, source, oweExec, replay, authority };
   }
+
+  it("keeps rejected and uncertain exits distinct in the live FIFO wake and restart queue", async () =>
+    withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+      const { exec, authority } = await ownerFixture(stateDir);
+      const target = exec.target;
+      const destination = await handoff.captureSessionEventTargetForHost(
+        target.agentId,
+        target.sessionKey,
+        { operatorAuthority: authority },
+      );
+      const operation = createReplyOperation({
+        ...target,
+        resetTriggered: false,
+        target: captureSessionTarget({ ...target, storeScope: target.storePath }),
+      });
+      operation.setPhase("running");
+      const unconfirmed = { transcriptCommit: "unconfirmed" as const, errorMessage: "unconfirmed" };
+      const queue = vi
+        .fn<(text: string, options?: ReplyMessageInjectionOptions) => Promise<typeof unconfirmed>>()
+        .mockResolvedValueOnce(unconfirmed)
+        .mockRejectedValueOnce(new Error("refused before enqueue"))
+        .mockResolvedValue(unconfirmed);
+      const injection = { version: 2 as const, isAvailable: () => true, queueMessage: queue };
+      execResultReceiptInjections.add(injection);
+      operation.attachBackend({
+        kind: "embedded",
+        runId: "starting-run",
+        cancel() {},
+        isCompacting: () => false,
+        messageInjectionV2: injection,
+      });
+      try {
+        using fallback = vi.spyOn(handoff, "enqueueSessionEventForHost").mockImplementation(() => ({
+          id: "wake",
+          cancel: () => true,
+          accepted: Promise.resolve({ ok: true }),
+          settled: new Promise<never>(() => {}),
+        }));
+        let yieldedId: string | undefined;
+        for (const id of ["first", "yielded", "second", "third"]) {
+          const session = createProcessSessionFixture({ id, backgrounded: true });
+          Object.assign(session, {
+            agentId: "main",
+            sessionKey: target.sessionKey,
+            notifyOnExit: true,
+            exitCode: 1,
+            startedByRunId: "starting-run",
+            notifySessionTarget: destination,
+          });
+          addSession(session);
+          if (id === "yielded") {
+            session.resumesYieldedRun = true;
+            yieldedId = "exec:" + processSessionInstanceId(session);
+          }
+          await execNotify.maybeNotifyOnExit(session, "failed", false);
+        }
+        await vi.waitFor(() => expect(queue).toHaveBeenCalledTimes(3));
+        const steers = queue.mock.calls.map(([text, options]) => ({ text, options }));
+
+        const ids = steers
+          .slice(1)
+          .map(({ options }) =>
+            options?.userTurnTranscriptRecorder?.message?.idempotencyKey?.replace(
+              /:starting-run$/u,
+              "",
+            ),
+          );
+        const refusedId = ids[0]!;
+        await vi.waitFor(
+          async () => {
+            const pending = await readPendingOwed({
+              id: refusedId,
+              kind: "exec",
+              text: steers[1]!.text,
+              to: chatRef(target),
+            });
+            expect(pending?.execResults).toEqual([
+              { id: refusedId, length: steers[1]!.text.length, unsteered: true },
+            ]);
+          },
+          { timeout: 3000 },
+        );
+        await sleep(1_250);
+        steers[0]?.options?.onExecResultConsumed?.();
+        for (const steer of steers) {
+          steer.options?.onQueueSettled?.();
+        }
+        await vi.waitFor(() => expect(fallback).toHaveBeenCalledOnce(), { timeout: 3000 });
+        const yieldedText = fallback.mock.calls[0]![0].split("\n")[0]!;
+        expect(yieldedText).toContain("yielded");
+        const expected = [yieldedText, ...steers.slice(1).map(({ text }) => text)].join("\n");
+
+        const occurrences = [
+          { id: yieldedId, length: yieldedText.length, unsteered: true },
+          { id: refusedId, length: steers[1]!.text.length, unsteered: true },
+          { id: ids[1], length: steers[2]!.text.length },
+        ];
+        expect(fallback.mock.calls[0]?.[0]).toBe(expected);
+        expect(fallback.mock.calls[0]?.[1]).toMatchObject({
+          sourceTurnId: yieldedId,
+          execResults: occurrences,
+        });
+        using replay = vi.spyOn(execNotify, "wakeOwedExec").mockResolvedValue();
+        await continueSessionQueuedInputs(exec.context, target, {
+          signal: new AbortController().signal,
+          assertCurrent: () => {},
+        });
+        expect(replay.mock.calls.map(([owed]) => owed.text)).toEqual([expected]);
+        expect(replay.mock.calls[0]?.[0].execResults).toEqual(occurrences);
+      } finally {
+        operation.complete();
+      }
+    }));
 
   it("wakes the owner's result as the owner and saves missing-custody output without a turn", () =>
     withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {

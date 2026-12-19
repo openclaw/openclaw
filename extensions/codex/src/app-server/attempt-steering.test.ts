@@ -366,8 +366,9 @@ describe("Codex app-server steering queue", () => {
       signal: controller.signal,
       withCurrent: async (write) => write(),
     });
+    const consumed = vi.fn();
     const result = queue
-      .queue("not enqueued", { debounceMs: 0 })
+      .queue("not enqueued", { debounceMs: 0, onExecResultConsumed: consumed })
       .then(() => "accepted", captureError);
     try {
       await vi.advanceTimersByTimeAsync(0);
@@ -378,6 +379,8 @@ describe("Codex app-server steering queue", () => {
       expect(await result).toBeInstanceOf(Error);
       expect(await result).not.toBeInstanceOf(CodexSteeringAcceptedUnconfirmedError);
       expect(queue.getAcceptedMessages()).toEqual([]);
+      queue.confirmInference();
+      expect(consumed).not.toHaveBeenCalled();
       expect(harness.writes).toHaveLength(1);
     } finally {
       queue.cancel();
@@ -466,29 +469,167 @@ describe("Codex app-server steering queue", () => {
     );
   });
 
-  it("rejects later steering behind a failed batch", async () => {
-    const firstSteer = createDeferred<{ turnId: string }>();
-    const request = vi.fn(() => firstSteer.promise);
-    const queue = createQueue({ request });
+  it.each(["accepted", "rejected"])(
+    "serializes a correction behind exhausted exec retries and reports its own %s outcome",
+    async (outcome) => {
+      const consumed = vi.fn();
+      const accepted = vi.fn();
+      const harness = createClientHarness({
+        onWrite: (line, send) => {
+          const { id, params } = JSON.parse(line);
+          if (params.input[0].text === "exit") {
+            send({ id, error: { code: -32001, message: "overloaded" } });
+          } else if (outcome === "accepted") {
+            send({ id, result: turn });
+          } else {
+            send({ id, error: { code: -32602, message: "correction rejected" } });
+          }
+        },
+      });
+      const queue = createQueue(harness.client);
+      const exit = queue
+        .queue("exit", {
+          onExecResultConsumed: consumed,
+          onQueueAccepted: accepted,
+          waitForTranscriptCommit: true,
+        })
+        .catch(captureError);
+      const correction = queue.queue("correction", { debounceMs: 0 }).catch(captureError);
+      try {
+        await tick();
+        expect(harness.writes).toHaveLength(1);
+        await tick(1000);
+        expect(await exit).toMatchObject({ code: -32001 });
+        expect(accepted).toHaveBeenCalledExactlyOnceWith(false);
+        expect(
+          queue.confirmConsumed(JSON.parse(harness.writes[0]!).params.clientUserMessageId),
+        ).toBe(false);
+        expect(harness.writes.map((line) => JSON.parse(line).params.input[0].text)).toEqual([
+          "exit",
+          "exit",
+          "exit",
+          "exit",
+          "correction",
+        ]);
+        if (outcome === "accepted") {
+          confirm(queue, harness.writes.at(-1)!, "correction");
+          expect(await correction).toBeUndefined();
+        } else {
+          expect(await correction).toMatchObject({ code: -32602 });
+        }
+        expect(consumed).not.toHaveBeenCalled();
+      } finally {
+        queue.cancel();
+        harness.client.close();
+      }
+    },
+  );
 
-    const settled: string[] = [];
-    const first = queue.queue("first", { debounceMs: 0 }).catch(() => {
-      settled.push("first");
+  it.each(["accepted", "rejected"])(
+    "lets a correction steer after a passive exit times out once written (%s)",
+    async (outcome) => {
+      const consumed = vi.fn();
+      const harness = createClientHarness({
+        onWrite: (line, send) => {
+          const { id, params } = JSON.parse(line);
+          if (params.input[0].text === "exit") {
+            return;
+          }
+          if (outcome === "accepted") {
+            send({ id, result: turn });
+          } else {
+            send({ id, error: { code: -32602, message: "correction rejected" } });
+          }
+        },
+      });
+      const queue = createQueue(harness.client);
+      const exit = queue
+        .queue("exit", { onExecResultConsumed: consumed, waitForTranscriptCommit: true })
+        .catch(captureError);
+      await tick();
+      const correction = queue.queue("correction", { debounceMs: 0 }).catch(captureError);
+      try {
+        await tick();
+        expect(harness.writes).toHaveLength(1);
+        await tick(60_000);
+        expect(await exit).toBeInstanceOf(CodexSteeringAcceptedUnconfirmedError);
+        expect(harness.writes.map((line) => JSON.parse(line).params.input[0].text)).toEqual([
+          "exit",
+          "correction",
+        ]);
+        if (outcome === "accepted") {
+          confirm(queue, harness.writes.at(-1)!, "correction");
+          expect(await correction).toBeUndefined();
+        } else {
+          expect(await correction).toMatchObject({ code: -32602 });
+        }
+        expect(
+          queue.confirmConsumed(JSON.parse(harness.writes[0]!).params.clientUserMessageId),
+        ).toBe(false);
+        expect(consumed).not.toHaveBeenCalled();
+      } finally {
+        queue.cancel();
+        harness.client.close();
+      }
+    },
+  );
+
+  it("lets a correction steer after a passive exit fails before its write", async () => {
+    const consumed = vi.fn();
+    const harness = createReplyHarness();
+    const queue = createQueue(harness.client, {
+      prepareMessage: async (text, options, assertCurrent) => {
+        if (text === "exit") {
+          throw new Error("exit transcript unavailable");
+        }
+        return await prepareMessage(text, options, assertCurrent);
+      },
     });
-    await vi.advanceTimersByTimeAsync(0);
-    const second = queue.queue("second", { debounceMs: 0 }).catch(() => {
-      settled.push("second");
-    });
-    await vi.advanceTimersByTimeAsync(0);
-
-    expect(request).toHaveBeenCalledOnce();
-    firstSteer.reject(new Error("cannot steer this turn"));
-    await vi.advanceTimersByTimeAsync(0);
-    await Promise.all([first, second]);
-
-    expect(request).toHaveBeenCalledOnce();
-    expect(settled).toEqual(["first", "second"]);
+    const exit = queue.queue("exit", { onExecResultConsumed: consumed }).catch(captureError);
+    const correction = queue.queue("correction", { debounceMs: 0 }).catch(captureError);
+    try {
+      await tick();
+      expect(await exit).toMatchObject({ message: "exit transcript unavailable" });
+      expect(harness.writes.map((line) => JSON.parse(line).params.input[0].text)).toEqual([
+        "correction",
+      ]);
+      confirm(queue, harness.writes[0]!, "correction");
+      expect(await correction).toBeUndefined();
+      expect(consumed).not.toHaveBeenCalled();
+    } finally {
+      queue.cancel();
+      harness.client.close();
+    }
   });
+
+  it.each([false, true])(
+    "rejects later steering after terminal failure (passive=%s)",
+    async (passive) => {
+      const firstSteer = createDeferred<{ turnId: string }>();
+      const request = vi.fn(() => firstSteer.promise);
+      const queue = createQueue({ request });
+
+      const settled: string[] = [];
+      const first = queue
+        .queue("first", { debounceMs: 0, onExecResultConsumed: passive ? noop : undefined })
+        .catch(() => {
+          settled.push("first");
+        });
+      await vi.advanceTimersByTimeAsync(0);
+      const second = queue.queue("second", { debounceMs: 0 }).catch(() => {
+        settled.push("second");
+      });
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(request).toHaveBeenCalledOnce();
+      firstSteer.reject(new Error("cannot steer this turn"));
+      await vi.advanceTimersByTimeAsync(0);
+      await Promise.all([first, second]);
+
+      expect(request).toHaveBeenCalledOnce();
+      expect(settled).toEqual(["first", "second"]);
+    },
+  );
 
   it.each([
     { closure: "terminal", reason: "steering queue admission sealed" },

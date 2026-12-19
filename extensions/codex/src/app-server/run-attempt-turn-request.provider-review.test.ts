@@ -1,6 +1,7 @@
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { codexCurrentInput, formatExecSteer } from "./context-engine-projection.js";
 import type { CodexTurn, CodexUserInput } from "./protocol.js";
 import { prepareCodexAttemptTurnRequest } from "./run-attempt-turn-request.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
@@ -158,6 +159,7 @@ async function prepare(native = createNativeThread(), usesSupervisionConnection 
     releaseCurrentRoute: vi.fn(),
     nativeProcessAuthority,
     prompt: {
+      execSteers: [],
       turnState,
       contextImageGroups: [],
       buildRenderedCodexInstructions: () => "developer instructions",
@@ -269,6 +271,141 @@ function expectOnlyReviewRead(attempt: Attempt) {
 }
 
 describe("native acknowledged turn requests", () => {
+  const historyCases = [
+    "match",
+    "unrelated",
+    "error",
+    "repeated cursor",
+    "compacted before",
+    "compacted after",
+  ];
+  it.each(historyCases)(
+    "checks older native turns for the exact exec occurrence (%s)",
+    async (outcome) => {
+      const attempt = await prepare(undefined, false);
+      Object.assign(attempt.resources.state.thread.lifecycle, { action: "resumed" });
+      Object.assign(attempt.resources.prompt.context.runtime.connection.params, {
+        prompt: "user input",
+      });
+      const id = "exec:a:starting-run";
+      Object.assign(attempt.resources.prompt, {
+        execSteers: codexCurrentInput({
+          currentUserTurnIdempotencyKey: "exec:a",
+          execResultOccurrences: [{ id: "exec:a", length: 10 }],
+        }).steers,
+      });
+      const page = (clientId: string, nextCursor?: string) => ({
+        data: [
+          {
+            ...attempt.native.latest,
+            items: [
+              {
+                type: "userMessage",
+                aggregatedOutput: null,
+                changes: [],
+                command: null,
+                cwd: null,
+                name: null,
+                query: null,
+                server: null,
+                status: null,
+                text: "",
+                title: null,
+                tool: null,
+                id: clientId,
+                clientId,
+                content: [{ type: "text", text: formatExecSteer("user input", clientId) }],
+              },
+            ],
+          },
+        ],
+        nextCursor,
+      });
+      attempt.request.mockResolvedValueOnce(page("chat", "older"));
+      if (outcome === "error") {
+        attempt.request.mockRejectedValueOnce(new Error("older history unavailable"));
+      } else if (outcome.startsWith("compacted")) {
+        const older = page(id);
+        const items = older.data[0]!.items;
+        const compact = { ...items[0]!, type: "contextCompaction", id: "compact" };
+        if (outcome === "compacted before") {
+          items.unshift(compact);
+        } else {
+          items.push(compact);
+        }
+        attempt.request.mockResolvedValueOnce(older);
+      } else {
+        attempt.request.mockResolvedValueOnce(
+          page(outcome === "match" ? id : "other", outcome === "unrelated" ? undefined : "older"),
+        );
+      }
+      await attempt.start();
+      const reads = attempt.request.mock.calls.filter(([method]) => method === "thread/turns/list");
+      expect(reads).toHaveLength(2);
+      expect(reads[1]?.[1]).toMatchObject({
+        threadId: "same-thread",
+        cursor: "older",
+        sortDirection: "desc",
+      });
+      const expected =
+        outcome === "match" || outcome === "compacted before"
+          ? "Use background command result exec:a:starting-run."
+          : "user input";
+      expect(
+        attempt.request.mock.calls.find(([method]) => method === "turn/start")?.[1].input,
+      ).toEqual([expect.objectContaining({ text: "workspace reference\n" + expected })]);
+    },
+  );
+
+  it("starts an unsteered wake exactly once without reading native history", async () => {
+    const attempt = await prepare(undefined, false);
+    Object.assign(attempt.resources.state.thread.lifecycle, { action: "resumed" });
+    Object.assign(attempt.resources.prompt, {
+      execSteers: codexCurrentInput({
+        currentUserTurnIdempotencyKey: "exec:a",
+        execResultOccurrences: [{ id: "exec:a", length: 10, unsteered: true }],
+      }).steers,
+    });
+    await attempt.start();
+    expect(attempt.request.mock.calls.map(([method]) => method)).toEqual(["turn/start"]);
+    expect(
+      attempt.request.mock.calls.find(([method]) => method === "turn/start")?.[1].input,
+    ).toEqual([expect.objectContaining({ text: "workspace reference\nuser input" })]);
+  });
+
+  it("starts the original wake when the native turn read fails", async () => {
+    const attempt = await prepare(undefined, false);
+    Object.assign(attempt.resources.state.thread.lifecycle, { action: "resumed" });
+    Object.assign(attempt.resources.prompt, {
+      execSteers: [{ clientId: "exec:a:starting-run", length: 10 }],
+    });
+    attempt.request.mockRejectedValueOnce(new Error("history unavailable"));
+    await attempt.start();
+    expect(
+      attempt.request.mock.calls.find(([method]) => method === "turn/start")?.[1].input,
+    ).toEqual([expect.objectContaining({ text: "workspace reference\nuser input" })]);
+  });
+
+  it.each(["thread", "released owner", "abort"] as const)(
+    "stops the wake on %s during a failed history read",
+    async (kind) => {
+      const attempt = await prepare(undefined, false);
+      Object.assign(attempt.resources.state.thread.lifecycle, { action: "resumed" });
+      Object.assign(attempt.resources.prompt, {
+        execSteers: [{ clientId: "exec:a:starting-run", length: 10 }],
+      });
+      attempt.request.mockImplementationOnce(async () => {
+        if (kind === "abort") {
+          attempt.resources.prompt.context.runtime.connection.runAbortController.abort();
+        } else {
+          changeSelection(attempt, kind);
+        }
+        throw new Error("history unavailable");
+      });
+      await expect(attempt.start()).rejects.toThrow(/ownership changed|abort/i);
+      expect(attempt.request.mock.calls.map(([method]) => method)).toEqual(["thread/turns/list"]);
+    },
+  );
   it.each<SelectionChange>(["thread", "thread ID", "owner", "released owner", "model", "provider"])(
     "rejects a changed %s after reading the native provider review",
     async (kind) => {

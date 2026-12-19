@@ -25,8 +25,10 @@ current model response still finish normally. The next model request
 includes the correction after the tool results.
 
 Other clients and channels can also end the wait for a foreground
-command. The command continues in the background. The following rules
-govern tool batches.
+command. The command continues in the background. A background
+command's result handed to the run that started it ends no wait; it
+reaches the model at the next request. The following rules govern tool
+batches.
 
 1. The assistant asks for tool calls.
 2. In sequential mode, OpenClaw launches the first executable call without checking steering. After a call from that assistant message has started, OpenClaw checks before each later call, including after asynchronous resolution, validation, and pre-execution hooks.

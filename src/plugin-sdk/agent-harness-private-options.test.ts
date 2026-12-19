@@ -50,6 +50,12 @@ async function surface(mode: "sync" | "async", config: SurfaceParams["config"]) 
 }
 
 it("keeps host-owned controls out of public attempt and tool inputs", () => {
+  type Attempt = Harness.EmbeddedRunAttemptParamsV3;
+  expectTypeOf<Attempt>().not.toHaveProperty("execResults");
+  expectTypeOf<Attempt["hostCapabilities"]>().not.toHaveProperty("registerExecResultReceipts");
+  expectTypeOf<NonNullable<Attempt["userTurnTranscriptRecorder"]>>().not.toHaveProperty(
+    "execResultOccurrences",
+  );
   type HookContext = NonNullable<Parameters<typeof Harness.runBeforeToolCallHook>[0]["ctx"]>;
   expectTypeOf<HookContext>().not.toHaveProperty("operationalRunInstance");
   type ToolFacts =

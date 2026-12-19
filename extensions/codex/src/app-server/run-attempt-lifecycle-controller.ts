@@ -59,7 +59,7 @@ export function createCodexAttemptLifecycleController(
     );
     const value =
       results.some(({ response }) => response.finalSourceReplyDelivered) &&
-      turnRuntime.steeringQueueRef.current?.hasSubmittedMessages()
+      turnRuntime.steeringQueueRef.current?.hasSubmittedInputRequiringAnswer()
         ? independentTerminalRelease
         : results[0];
     return value && payloads.length > 0 ? { value, payloads } : undefined;
@@ -87,7 +87,7 @@ export function createCodexAttemptLifecycleController(
       }
       if (
         state.pendingTerminalDynamicToolRelease?.response.finalSourceReplyDelivered === true &&
-        turnRuntime.steeringQueueRef.current?.hasSubmittedMessages()
+        turnRuntime.steeringQueueRef.current?.hasSubmittedInputRequiringAnswer()
       ) {
         state.pendingTerminalDynamicToolRelease = [...(modelResponse?.calls.values() ?? [])].some(
           (call) => call.result?.response.toolAuthoredSourceReply,

@@ -362,7 +362,13 @@ export function projectedHistoryTurnBoundary(message: unknown): PendingTurnBound
     return false;
   }
   const { kind, sourceTool } = normalizeInputProvenance(record.provenance) ?? {};
-  if (kind === "internal_system" && (sourceTool === "exec" || sourceTool === "restart")) {
+  if (kind === "internal_system" && sourceTool === "exec") {
+    const key = record.idempotencyKey ?? readRecord(record["__openclaw"])?.idempotencyKey;
+    return typeof key === "string" && key.startsWith("exec:") && key.endsWith(":starting-run")
+      ? false
+      : "exec";
+  }
+  if (kind === "internal_system" && sourceTool === "restart") {
     return sourceTool;
   }
   return kind === "inter_session" && sourceTool === "subagent_settle" ? "subagent" : false;

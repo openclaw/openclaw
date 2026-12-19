@@ -523,11 +523,17 @@ test.for([
     await withinTest(waitForExecScope(sessionKey), signal);
     await completion(signal);
     const [params] = expectDefined(model.mock.calls[0], "completion turn");
-    expect(params.prompt).toContain("WAKE_PROVENANCE_DONE");
+    const result = expectDefined(
+      params.prompt.match(/Exec completed .*?\nWAKE_PROVENANCE_DONE/)?.[0],
+      "completion result",
+    );
     expect(params.senderIsOwner).not.toBe(true);
     expect(params.inputProvenance).toStrictEqual({
       kind: "internal_system",
       sourceTool: "exec",
+      execResults: [
+        { id: expect.stringMatching(/^exec:.+$/), length: result.length, unsteered: true },
+      ],
       ...expected,
     });
   },

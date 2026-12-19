@@ -2,6 +2,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import {
   bindReplyQueueInputAdapter,
   bindWorkerToolPreparation,
+  execResultReceiptInjections,
   readReplyQueueInputAdapter,
 } from "../agents/harness/host-private-capabilities.js";
 import { bindPreparedToolAuthority } from "../agents/harness/tool-authority-preparation.js";
@@ -19,6 +20,7 @@ import {
 import { hasPromptImageInput } from "../media/prompt-image-input.js";
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { isExecCompletionInputProvenance } from "./input-provenance.js";
 import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
 import { noteReplyOperationSteeredUserInput } from "./reply-operation-steered-input.js";
 import type { ReplyToolAuthorityRoute } from "./session-controller.backend-contracts.js";
@@ -390,6 +392,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     assertCurrent,
     allowPendingUserInputAnswer: requestedPendingUserInputAnswer,
     inboundAudio,
+    onExecResultConsumed,
     ...backendOptions
   } = options ?? {};
   const incomingRequester = incomingOverlay
@@ -490,7 +493,7 @@ async function beginPreparedReplyMessageInjectionTarget(
           : {}),
       }
     : undefined;
-  const resolved: ReplyMessageInjectionResolution =
+  let resolved: ReplyMessageInjectionResolution =
     canAdmit?.() === false
       ? { reason: "injection_unavailable" }
       : owner.resolve({
@@ -533,6 +536,14 @@ async function beginPreparedReplyMessageInjectionTarget(
                 )
               : toolAuthorityPreparation,
         });
+  if (
+    onExecResultConsumed &&
+    "injection" in resolved &&
+    (!resolved.backend.messageInjectionV2 ||
+      !execResultReceiptInjections.has(resolved.backend.messageInjectionV2))
+  ) {
+    resolved = { reason: "injection_unavailable" };
+  }
   if (!("injection" in resolved)) {
     const immediateRejection = {
       status: "rejected" as const,
@@ -593,7 +604,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     });
     void acceptance.catch(() => {});
     void outcome.catch(() => {});
-    return { targetRunId: existing.targetRunId, acceptance, outcome };
+    return { ...existing, acceptance, outcome };
   }
   const acceptance = createDeferredCore<boolean>();
   let acceptanceSettled = false;
@@ -642,6 +653,7 @@ async function beginPreparedReplyMessageInjectionTarget(
   let nativeInputIdentity: NativeSteerInputIdentity | undefined;
   const runtimeQueueOptions: ReplyBackendQueueMessageOptions = {
     ...queueOptions,
+    ...(onExecResultConsumed ? { onExecResultConsumed } : {}),
     isInboundUserReply: queueOptions?.isInboundUserMessage === true,
     ...(allowPendingUserInputAnswer === false
       ? {
@@ -708,7 +720,13 @@ async function beginPreparedReplyMessageInjectionTarget(
   } catch (error) {
     outcome = Promise.resolve().then(() => failed(error));
   }
-  const attempt = { targetRunId, acceptance: acceptance.promise, outcome };
+  const provenance = userTurnTranscriptRecorder?.message?.provenance;
+  const attempt = {
+    targetRunId,
+    acceptance: acceptance.promise,
+    outcome,
+    passiveExec: isExecCompletionInputProvenance(provenance),
+  };
   if (idempotencyKey && admissions) {
     const receipts = admissions;
     receipts.set(idempotencyKey, attempt);
@@ -742,7 +760,9 @@ export async function finalizeReplyMessageInjectionAttempt(params: {
   params.onOutcome?.(outcome.status);
   const accepted = outcome.status === "accepted";
   const owner = accepted ? params.target[replyMessageInjectionTargetOwner] : undefined;
-  owner?.recordAccepted({ inboundAudio: params.inboundAudio });
+  if (!params.attempt.passiveExec) {
+    owner?.recordAccepted({ inboundAudio: params.inboundAudio });
+  }
   let aborted = false;
   let adoptionError: unknown;
   try {

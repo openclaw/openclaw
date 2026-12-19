@@ -7,7 +7,7 @@ import {
   hasInternalSteeringPreparation,
   prepareInternalSteeringMessage,
 } from "./internal-hooks.js";
-import { isOpenClawSystemUpdateMessage, orderSystemUpdateMessages } from "./operator-messages.js";
+import { isInterruptingInput, orderSystemUpdateMessages } from "./operator-messages.js";
 import type { AgentContext, AgentLoopConfig, AgentMessage } from "./types.js";
 
 export async function commitInputMessages(
@@ -18,8 +18,8 @@ export async function commitInputMessages(
   newMessages: AgentMessage[],
   signal: AbortSignal | undefined,
   onUserMessage: () => void,
-): Promise<boolean> {
-  let injectedMessage = false;
+): Promise<"passive" | "interrupting" | undefined> {
+  let injectedMessage: "passive" | "interrupting" | undefined;
   let batchStartedAt: number | undefined;
   for (const message of orderSystemUpdateMessages(messages)) {
     if (config.consumeQueuedMessageCancellation?.(message)) {
@@ -41,16 +41,17 @@ export async function commitInputMessages(
     if (config.consumeQueuedMessageCancellation?.(message)) {
       continue;
     }
-    if (message.role === "user") {
-      onUserMessage();
+    if (isInterruptingInput(message)) {
+      injectedMessage = "interrupting";
+      if (message.role === "user") {
+        onUserMessage();
+      }
+      commitInternalToolTurnInput(config.completesToolTurn);
     }
     context.messages.push(message);
     newMessages.push(message);
-    if (!isOpenClawSystemUpdateMessage(message)) {
-      commitInternalToolTurnInput(config.completesToolTurn);
-    }
     await emit({ type: "message_end", message });
-    injectedMessage = true;
+    injectedMessage ??= "passive";
   }
   return injectedMessage;
 }

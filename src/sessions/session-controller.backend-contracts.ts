@@ -71,6 +71,7 @@ type GuardedQueueMessageOptions = ReplyBackendQueueMessageOptions & {
 };
 
 export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
+  onExecResultConsumed?: () => void;
   requesterToolAuthority?: ReplyToolAuthorityRequester;
   canAdmit?: () => boolean;
   toolAuthorityPreparation?: ReplyToolAuthorityPreparation & {

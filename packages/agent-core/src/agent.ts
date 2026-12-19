@@ -18,7 +18,7 @@ import {
   getInternalToolTurnCompletion,
   setInternalBeforeRequest,
 } from "./internal-hooks.js";
-import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
+import { isInterruptingInput } from "./operator-messages.js";
 import { PendingMessageQueue } from "./pending-message-queue.js";
 import { resolveAgentReasoningOption } from "./reasoning.js";
 import { type AgentCoreStreamRuntimeDeps, resolveAgentCoreStreamFn } from "./runtime-deps.js";
@@ -187,7 +187,7 @@ export class Agent {
     this.followUpQueue = new PendingMessageQueue(options.followUpMode ?? "one-at-a-time");
     this.steeringQueue.subscribe((message, timing) => {
       if (
-        !isOpenClawSystemUpdateMessage(message) &&
+        isInterruptingInput(message) &&
         this.steeringQueue.hasPending((pending) => pending === message)
       ) {
         this.toolInterruptions.interrupt(timing);
@@ -340,7 +340,9 @@ export class Agent {
     if (lastMessage.role === "assistant" || lastMessage.role === "toolResult") {
       const queuedSteering = this.steeringQueue.drain();
       if (queuedSteering.length > 0) {
-        await this.runPromptMessages(queuedSteering, { skipInitialSteeringPoll: true });
+        await this.runPromptMessages(queuedSteering, {
+          skipInitialSteeringPoll: queuedSteering.some(isInterruptingInput),
+        });
         return;
       }
 
@@ -426,6 +428,10 @@ export class Agent {
     }
   }
 
+  private hasInterruptingInput() {
+    return this.steeringQueue.hasPending(isInterruptingInput);
+  }
+
   private createLoopConfig(options: { skipInitialSteeringPoll?: boolean } = {}): AgentLoopConfig {
     const steeringQueue = this.steeringQueue;
     let skipInitialSteeringPoll = options.skipInitialSteeringPoll === true;
@@ -441,6 +447,7 @@ export class Agent {
       drainSteeringMessages,
       {
         peek: () => this.steeringQueue.peek(),
+        hasInterruptingInput: () => this.hasInterruptingInput(),
         hasPendingInput: () => this.steeringQueue.hasUndeliveredInput(),
         subscribe: (listener) => this.steeringQueue.subscribe(listener),
         drainContext: () => [

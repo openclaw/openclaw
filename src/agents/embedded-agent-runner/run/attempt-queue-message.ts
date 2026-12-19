@@ -2,6 +2,7 @@ import {
   collectErrorGraphCandidates,
   readErrorCauses,
 } from "@openclaw/normalization-core/error-coercion";
+import { observeInternalInputDelivery } from "../../../../packages/agent-core/src/internal-hooks.js";
 import {
   MessageInjectionAcceptedUnconfirmedError,
   MessageInjectionWithdrawnError,
@@ -124,7 +125,7 @@ async function cancelQueuedSteeringMessage(
 async function steerWithTranscriptLifecycle(
   activeSession: EmbeddedAgentActiveSessionSteerTarget,
   text: string,
-  options: EmbeddedAgentQueueMessageOptions,
+  options: EmbeddedAgentQueueMessageOptions & { onExecResultConsumed?: () => void },
   canInject?: () => boolean,
   prepareInjection?: () => Promise<void>,
   onAccepted?: () => void,
@@ -145,6 +146,7 @@ async function steerWithTranscriptLifecycle(
   const closedSignal = admission?.closedSignal;
   const timeoutMs = options.deliveryTimeoutMs;
   await new Promise<void>((resolve, reject) => {
+    let stopObserving: (() => void) | undefined;
     let settled = false;
     let accepted = false;
     let abortRequested = abortSignal?.aborted === true;
@@ -168,6 +170,7 @@ async function steerWithTranscriptLifecycle(
         return;
       }
       settled = true;
+      stopObserving?.();
       clearTimeout(timer);
       notifyQueueObserver(unsubscribe);
       notifyQueueObserver(unsubscribePersistenceFailure);
@@ -184,6 +187,10 @@ async function steerWithTranscriptLifecycle(
       message: string,
       runtimeReason: MessageInjectionRuntimeReason,
     ) => {
+      if (stopObserving) {
+        finish();
+        return;
+      }
       acceptanceOpen = false;
       const yieldMail =
         runtimeReason === "steering_closed" &&
@@ -253,7 +260,15 @@ async function steerWithTranscriptLifecycle(
         getSteeringMessageIdentity(event.message) === queueIdentity
       ) {
         accepted = true;
-        finish();
+        if (options.onExecResultConsumed) {
+          clearTimeout(timer);
+          stopObserving = observeInternalInputDelivery(event.message, () => {
+            notifyQueueObserver(options.onExecResultConsumed);
+            finish();
+          });
+        } else {
+          finish();
+        }
         return;
       }
       const type = event.type;

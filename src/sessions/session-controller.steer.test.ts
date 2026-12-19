@@ -9,6 +9,7 @@ import { isAgentRunRestartAbortReason } from "../agents/run-termination.js";
 import { MessageInjectionWithdrawnError } from "../auto-reply/reply/message-injection-authority.js";
 import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
 import { enqueueFollowupRun } from "../auto-reply/reply/queue/enqueue.js";
+import { isReplyOperationStalledBeforeOutput } from "../auto-reply/reply/stalled-turn-recovery.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import type { AgentHarnessAttemptParams } from "../plugin-sdk/agent-harness-runtime.js";
@@ -745,6 +746,49 @@ describe("submitSessionControllerSteer", () => {
 });
 
 describe("steerSessionControllerOperation", () => {
+  it.each([
+    { delivered: true, exec: true, recover: false },
+    { delivered: false, exec: true, recover: true },
+    { delivered: true, exec: false, recover: true },
+  ])(
+    "checks stall recovery after steering (delivered=$delivered, exec=$exec)",
+    async ({ delivered, exec, recover }) => {
+      const { operation } = startTurn({
+        direct: true,
+        replyContract: exec
+          ? undefined
+          : { toolAuthorityFingerprint: "human", terminalReplyExpectation: "required" },
+      });
+      if (delivered) {
+        operation.markSourceReplyDelivered();
+      }
+      const text = exec ? "Exec completed" : "Please check again";
+      const result = await directSteer(
+        operation,
+        {
+          isInboundUserMessage: !exec,
+          ...(!exec
+            ? { toolAuthorityFingerprint: "human", terminalReplyExpectation: "required" as const }
+            : {}),
+          userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+            input: {
+              text,
+              provenance: exec
+                ? { kind: "internal_system", sourceTool: "exec", runId: "steer-run" }
+                : { kind: "external_user" },
+            },
+            target: () => undefined,
+          }),
+        },
+        text,
+      );
+      expect(result).toMatchObject(acceptedSteer);
+      expect(operation.abortForStall()).toBe(true);
+      expect(isReplyOperationStalledBeforeOutput(operation)).toBe(recover);
+      expect(operation.sourceReplyDelivered).toBe(!recover);
+    },
+  );
+
   it("steers only the captured physical owner when logical session keys collide", async () => {
     const sessionKey = "agent:main:controller-steer-physical";
     const physicalTurn = (id: string) =>
@@ -961,3 +1005,36 @@ it("returns a proven withdrawn accepted steer to runnable followup custody", asy
   releaseSessionControllerClaim(claim);
   await claim.settlement.promise;
 });
+
+it.each(["v2", "legacy"] as const)(
+  "leaves exec on FIFO but accepts human steering for an external %s queue",
+  async (injection) => {
+    const consumed = vi.fn();
+    const { operation, injected } = startTurn({
+      direct: true,
+      injection,
+      queueMessage: acceptQueue,
+      replyContract: { toolAuthorityFingerprint: "tools", terminalReplyExpectation: "required" },
+    });
+    const result = await directSteer(
+      operation,
+      { onExecResultConsumed: consumed, waitForTranscriptCommit: true },
+      "Exec completed",
+    );
+    expect(injected).toEqual([]);
+    expect(result).toMatchObject({ status: "rejected", reason: "injection_unavailable" });
+    expect(consumed).not.toHaveBeenCalled();
+    expect(
+      await directSteer(
+        operation,
+        {
+          isInboundUserMessage: true,
+          toolAuthorityFingerprint: "tools",
+          terminalReplyExpectation: "required",
+        },
+        "human",
+      ),
+    ).toMatchObject(acceptedSteer);
+    expect(injected).toEqual(["human"]);
+  },
+);

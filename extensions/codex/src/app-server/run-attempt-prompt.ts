@@ -28,6 +28,7 @@ import {
   fitCodexProjectedContextForTurnStart,
   CodexContextAttachmentError,
   projectContextEngineAssemblyForCodex,
+  codexCurrentInput,
   resolveProjectionPromptBudgetTokens,
   type CodexProjectedImageGroup,
 } from "./context-engine-projection.js";
@@ -161,6 +162,9 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   const currentUserTurnIdempotencyKey = params.pluginRuntimeRefreshMessages
     ? undefined
     : admittedMessage?.idempotencyKey;
+  const execResultOccurrences = currentUserTurnIdempotencyKey?.startsWith("exec:")
+    ? params.execResults?.readOccurrences(admittedMessage?.provenance)
+    : undefined;
   const currentMedia =
     isTelegram && currentUserTurnIdempotencyKey && admittedMessage && !params.images?.length
       ? await params.hostCapabilities.prepareContextMedia?.({
@@ -236,6 +240,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       toolPayloadMode: preserveToolPayloads ? "preserve" : "elide",
       prepareFileContext,
       currentUserTurnIdempotencyKey,
+      execResultOccurrences,
       currentUserMessage: admittedMessage,
       imageHistory,
     });
@@ -319,6 +324,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
           maxRenderedContextChars: codexContextProjectionMaxChars,
           prepareFileContext,
           currentUserTurnIdempotencyKey,
+          execResultOccurrences,
           currentUserMessage: admittedMessage,
           imageHistory,
         },
@@ -734,6 +740,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   let workspaceReferencesIncluded = true;
   return {
     context,
+    execSteers: codexCurrentInput({
+      currentUserTurnIdempotencyKey,
+      execResultOccurrences,
+    }).steers,
     get contextImageGroups() {
       return turnContextImageGroups;
     },
