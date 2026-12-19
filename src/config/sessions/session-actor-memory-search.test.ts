@@ -364,7 +364,7 @@ describe("Memory export from the session actor", () => {
           },
         );
         expect(entries).toMatchObject([{ agentId: "other", sessionId: "other-window" }]);
-        const scope = {
+        const inventoryScope = {
           cfg: {},
           env,
           normalizedAgentId: other.agentId,
@@ -375,7 +375,7 @@ describe("Memory export from the session actor", () => {
         for (const sessionId of ["other-window", "missing"]) {
           expect(
             await readSessionTranscriptCorpusInWorker(
-              scope,
+              inventoryScope,
               { target: { sessionId } },
               async () => {
                 throw new Error("Memory inventory tried to read archive files");

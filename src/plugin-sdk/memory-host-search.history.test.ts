@@ -261,7 +261,7 @@ async function historyImport(audience: Parameters<typeof childMemoryContext>[0])
   const f = await memoryFixture(tempDirs);
   const api: OpenClawPluginApi = f.api;
   const tool: OpenClawPluginToolContext = f.tool.tool;
-  const current = api.runtime.config.current();
+  const current = api.runtime.config.current({ clone: true });
   api.runtime.config.current = () => ({ ...current, ...cfg });
   tool.sessionKey = AUDIENCE_CHILD_KEY;
   tool.memoryAudience = audience;
@@ -363,6 +363,7 @@ it("imports a canonical multi-source corpus from one inventory without growing a
       resolveSessionTranscriptsDirForAgent("main"),
       "synthetic-history.jsonl.deleted.2026-10-01T12-00-00.000Z",
     );
+    await fs.mkdir(path.dirname(archive), { recursive: true });
     await fs.writeFile(
       archive,
       JSON.stringify({
@@ -448,8 +449,11 @@ it("imports a canonical multi-source corpus from one inventory without growing a
     }
     const windows = publishedHistoryWindows(f.root);
     expect(windows).toHaveLength(sourceCount + 1);
-    expect([...new Set(windows.map((window) => window.sourcePath))].sort()).toEqual(
-      sourcePaths.sort(),
+    const completedPaths = [...new Set(windows.map((window) => window.sourcePath))].toSorted(
+      (left, right) => String(left).localeCompare(String(right)),
+    );
+    expect(completedPaths).toEqual(
+      sourcePaths.toSorted((left, right) => left.localeCompare(right)),
     );
     for (const window of windows) {
       expect(window.start).toBe(window.end);
@@ -490,6 +494,7 @@ it("settles a trailing Dreaming exclusion without lessons or checkpoint before c
       expect(f.complete).not.toHaveBeenCalled();
       expect((await f.claims()).total).toBe(0);
       expect(await f.checkpoint()).toBeUndefined();
+      await fs.mkdir(path.dirname(archive), { recursive: true });
       await fs.writeFile(
         archive,
         JSON.stringify({

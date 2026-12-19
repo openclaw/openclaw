@@ -425,7 +425,9 @@ describe("listSessionTranscriptCorpusEntriesForAgent", () => {
       expect(selected).toEqual(all.filter((entry) => entry.sessionId === "child"));
       expect(selected[0]).toMatchObject({ generatedByCronRun: true, sessionKind: "cron" });
       expect(
-        revisions.mock.calls.flatMap(([scopes]) => scopes.map((scope) => scope.sessionId)),
+        revisions.mock.calls.flatMap(([scopes]) =>
+          scopes.map((entryScope) => entryScope.sessionId),
+        ),
       ).toEqual(["child"]);
       expect(
         metadata.mock.results.flatMap((result) =>
