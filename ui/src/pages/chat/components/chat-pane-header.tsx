@@ -20,7 +20,7 @@ import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { HoverMarquee } from "../../../lib/solid/hover-marquee.tsx";
 import { projectSessionPeople } from "../chat-mobile-people.ts";
 import { PaneHeaderPresence, PaneSubagentStop } from "../chat-pane-header-view.tsx";
-import { hasOfflineChatDevice } from "../chat-pane-placement.ts";
+import { hasOfflineChatDevice, showsChatMachineMenu } from "../chat-pane-placement.ts";
 import { ChatDetails } from "./chat-details.tsx";
 import {
   ChatPanelHeaderActions,
@@ -32,7 +32,6 @@ import { AgentCrumb, IdentityCrumbs } from "./chat-pane-header-identity.tsx";
 import type { ChatPaneHeaderPresentation, ChatPaneHeaderProps } from "./chat-pane-header.types.ts";
 import type { MobileHeaderSlots } from "./chat-pane-mobile-chrome.runtime.tsx";
 import { ChatPaneMobileComposition } from "./chat-pane-mobile-composition.tsx";
-import { ChatPanePlacement } from "./chat-pane-placement.tsx";
 import { ChatSessionPublicIndicator } from "./chat-session-sharing-shared.tsx";
 import {
   ChatSessionSharing,
@@ -41,6 +40,9 @@ import {
 
 registerEnglishCatalog(registerChatSessionEnglish);
 
+const ChatPanePlacement = lazy(() => import("./chat-pane-placement.tsx"), {
+  export: "ChatPanePlacement",
+});
 const ContinueInTerminalDialog = lazy(() => import("./continue-in-terminal-dialog.tsx"), {
   export: "ContinueInTerminalDialog",
 });
@@ -312,12 +314,18 @@ function ChatPaneHeaderChrome(
         ) : undefined}
         <Show
           when={
-            !mobile() && props.detailsControl?.nativePresentation !== "desktop"
+            !mobile() &&
+            props.detailsControl?.nativePresentation !== "desktop" &&
+            showsChatMachineMenu(props.placementControl?.session)
               ? props.placementControl
               : undefined
           }
         >
-          {(placement) => <ChatPanePlacement {...placement()} />}
+          {(placement) => (
+            <ChatLazyBoundary>
+              <ChatPanePlacement {...placement()} />
+            </ChatLazyBoundary>
+          )}
         </Show>
       </div>
       <Show when={!mobile() && props.mergedChrome ? props.agent : undefined}>
