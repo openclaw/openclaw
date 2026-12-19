@@ -8,6 +8,7 @@ import {
 } from "../infra/net/ssrf.js";
 import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-options.js";
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
+import { withMcpRegistrationResponseCompatibility } from "./mcp-oauth-registration-response.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 
@@ -185,13 +186,15 @@ export function buildMcpOAuthAuthorizationFetch(
   config: ResolvedHttpMcpTransportConfig,
   beforeRequest?: () => void,
 ): FetchLike {
-  return buildMcpOAuthHttpFetch({
-    sslVerify: config.sslVerify,
-    clientCert: config.clientCert,
-    clientKey: config.clientKey,
-    resourceUrl: config.url,
-    timeoutMs: config.requestTimeoutMs,
-    beforeRequest,
-    headers: config.headers,
-  });
+  return withMcpRegistrationResponseCompatibility(
+    buildMcpOAuthHttpFetch({
+      sslVerify: config.sslVerify,
+      clientCert: config.clientCert,
+      clientKey: config.clientKey,
+      resourceUrl: config.url,
+      timeoutMs: config.requestTimeoutMs,
+      beforeRequest,
+      headers: config.headers,
+    }),
+  );
 }
