@@ -300,7 +300,7 @@ export async function materializeRepositoryWorktree(
   if (added.code !== 0) {
     throw commandError("git worktree add", added);
   }
-  if (added.recipe && !params.baseRef && !params.checkoutCommit) {
+  if (added.recipe && (base.fetchSucceeded || base.noOrigin)) {
     added.recipe.targetCommit = registeredCommit;
   }
   return {

@@ -113,8 +113,9 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       owner.assertRegistryAdmission();
       const recipes = owner.recentTemplates();
       const key = worktreeTemplateMutationKey(request.template.cacheKey);
+      const previous = recipes.get(key);
       const publish = () => {
-        const { repoRoot } = request.template;
+        const { repoRoot, sourceCommit } = request.template;
         // A live recipe can outlast the cache entry if other repositories keep failing.
         const discovery = discoveryByRepo.peek(repoRoot) ??
           [...recipes.values()].find((recipe) => recipe.request.template.repoRoot === repoRoot)
@@ -125,8 +126,8 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
           request,
           usedAt: Date.now(),
           discovery,
-          targetCommit: request.targetCommit ?? request.template.sourceCommit,
-          preparedCommit: request.initialBuild ? undefined : request.template.sourceCommit,
+          targetCommit: request.targetCommit ?? previous?.targetCommit ?? sourceCommit,
+          preparedCommit: request.initialBuild ? undefined : sourceCommit,
         });
         if (recipes.size > MAX_RECENT_TEMPLATES) {
           recipes.delete(recipes.keys().next().value!);
@@ -138,7 +139,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         publish();
         return;
       }
-      const previous = recipes.get(key);
       onRelease((reason) => {
         if (reason === "settled" && !retired && recipes.get(key) === previous) {
           publish();

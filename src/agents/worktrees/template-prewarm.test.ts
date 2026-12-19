@@ -315,7 +315,8 @@ it("does not start a default create at a template built from another branch", as
 
 it("starts an explicit default-branch request at its tip, not a stale template", async () => {
   const f = await fixture();
-  await f.create("first");
+  const first = await f.create("first");
+  const pinned = await git(first.path, "rev-parse", "HEAD");
   const tip = await f.advance("ahead\n");
 
   const next = await f.service.create({
@@ -325,6 +326,9 @@ it("starts an explicit default-branch request at its tip, not a stale template",
   });
 
   expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
+  await f.service.create({ repoRoot: f.repo, name: "pinned", baseRef: pinned });
+  await f.pass();
+  expect((await sourceTemplates()).map((row) => row.sourceCommit)).toEqual([tip]);
 });
 
 it("estimates the full checkout before admitting it when the template clone fails", async () => {
