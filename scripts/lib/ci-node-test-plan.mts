@@ -662,7 +662,6 @@ const STORAGE_MODULE_WORK_SECONDS = new Map<string, number>([
   ["src/infra/state-migrations.media-persistence.canonical-archives.test.ts", 9.166],
   ["src/infra/state-migrations.retained-deleted-agent.test.ts", 36.507],
   ["src/tui/tui-last-session.test.ts", 5.299],
-  ["src/worker/worker.chat-abort.test.ts", 15.867],
   ["src/agents/bash-tools.exec-background-followup.test.ts", 2.969],
   ["src/agents/subagents/registry/subagent-registry.persistence.test.ts", 23.639],
   ["src/auto-reply/reply/session.acp-reset-routing.test.ts", 8.938],

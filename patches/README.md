@@ -256,7 +256,7 @@ real werift DTLS handshake and encrypted application-data exchange over an
 in-memory datagram transport, with string compilation disabled throughout.
 
 The owning plugin manifests bundle these patched runtime dependencies. Selected-plugin distributions carry those bundle declarations and their installed dependency closures into Docker and node artifacts; the default core package does not gain optional media or QA dependencies.
-`playwright-core@1.64.1` has an approved syntax-only normalizer patch. Acorn
+`playwright-core@1.66.0` has an approved syntax-only normalizer patch. Acorn
 parses serialized callbacks in the same function-body grammar instead of
 constructing a host Function. Execution remains in the target browser; ordinary
 functions, method shorthand, and async methods retain Playwright's normalization.

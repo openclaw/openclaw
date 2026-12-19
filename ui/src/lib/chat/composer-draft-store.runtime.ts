@@ -310,16 +310,27 @@ export async function prepareDurableComposerRecovery(
   { status: "ready"; entries: DurableComposerRecoveryEntry[] } | { status: "storage-failed" }
 > {
   return withDraftStore(async (store) => {
-    const values: unknown[] = await requestResult(store.index(OWNER_INDEX).getAll(ownerKey(owner)));
-    const records = values.map(parseStoredDraft).filter((record) => record !== null);
+    const sources: string[] = [];
+    let activeCount = 0;
+    // Legacy keys can sort before active destinations. Count the whole owner
+    // before migrating anything so recovery cannot exceed the active draft limit.
+    await visitStoredDrafts(
+      store.index(OWNER_INDEX).openCursor(ownerKey(owner)),
+      store.transaction,
+      (record) => {
+        if (isLegacyChatDraft(record)) {
+          sources.push(record.key);
+        } else if (isActiveDraft(record)) {
+          activeCount++;
+        }
+      },
+    );
     const entries: DurableComposerRecoveryEntry[] = [];
     let changed = false;
-    let activeCount = records.filter(
-      (record) => isActiveDraft(record) && !isLegacyChatDraft(record),
-    ).length;
-    for (const record of records) {
-      if (!isLegacyChatDraft(record)) {
-        continue;
+    for (const key of sources) {
+      const record = parseStoredDraft(await requestResult(store.get(key)));
+      if (!record) {
+        throw new Error("Recovery draft disappeared during migration");
       }
       if (
         record.gatewayOwner !== owner.gatewayOwner ||
@@ -344,6 +355,7 @@ export async function prepareDurableComposerRecovery(
         retired.revision > record.revision
       ) {
         store.put(tombstone(record, Date.now()));
+        changed = true;
       } else if (
         identifiable &&
         activeCount < MAX_ACTIVE_DRAFTS_PER_OWNER &&

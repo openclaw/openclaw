@@ -253,7 +253,7 @@ it.each([
     refuseUpdate: () => Promise.reject(new Error("preview attempted mutation")),
   });
   const blank = mode === "blank";
-  expect(preview?.gitPin).toBe(name === "local pin" ? pinned : undefined);
+  expect(preview?.gitPin).toBe(name === "explicit dev" || blank ? undefined : pinned);
   expect(preview?.preflightNotes.join("\n")).toContain(
     blank ? "Git target metadata is unavailable" : ">=999.0.0",
   );
