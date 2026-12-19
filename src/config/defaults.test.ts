@@ -1,6 +1,6 @@
 import { normalizeModelCostConfig } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { listAgentIds } from "../agents/agent-roster.js";
 import { modelDefinition } from "../agents/model-auth.fixtures.test-support.js";
 import type { ProviderResolveModelRoutesContext } from "../plugin-sdk/provider-model-types.js";
@@ -30,6 +30,7 @@ import {
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "./runtime-snapshot.js";
 import type { ModelProviderConfig } from "./types.models.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
+import { validateConfigObjectRaw } from "./validation-core.js";
 
 const mocks = vi.hoisted(() => ({
   applyProviderConfigDefaultsForConfig: vi.fn(),
@@ -283,6 +284,7 @@ describe("config defaults", () => {
 });
 
 describe("applyModelDefaults catalog seeding", () => {
+  const customUrl = "https://gateway.example.test/v1";
   const catalogRegistry = catalog({
     " OpenAI ": {
       api: "openai-responses",
@@ -358,6 +360,22 @@ describe("applyModelDefaults catalog seeding", () => {
       reasoning: false,
     });
     expect(model.compat).toBeUndefined();
+  });
+
+  it.each([
+    ["gpt-5.6-sol", {}, 4096],
+    ["openai/gpt-5.6-sol", {}, 4096],
+    ["gpt-5.6-sol", { maxTokens: 8192 }, 8192],
+    ["gpt-5.6-sol", { contextWindow: 2048 }, 2048],
+  ] as const)("applies the provider output default to %s with %j", (id, overrides, expected) => {
+    const openai = {
+      baseUrl: customUrl,
+      maxTokens: 4096,
+      models: [{ id, name: id, ...overrides }],
+    };
+    const parsed = validateConfigObjectRaw({ models: { providers: { openai } } });
+    assert(parsed.ok);
+    expect(materializedModel(parsed.config, catalogRegistry).maxTokens).toBe(expected);
   });
 
   it("keeps authored metadata authoritative over the catalog row", () => {
