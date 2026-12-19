@@ -17,7 +17,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MemoryFlushRunParams } from "./agent-runner-memory.types.js";
 import type { FollowupRun } from "./queue.js";
 
-/** Copied chat history is searchable storage, not an estimate of the next runnable prompt. */
 export function shouldEstimatePreflightTranscript(
   entry: SessionEntry,
   key: string | undefined,
@@ -51,7 +50,6 @@ type FollowupRuntimeParams = {
   agentHarnessId?: string;
 };
 
-/** One source classification supplies both workspace and persistence-tool eligibility. */
 export async function resolveMemoryFlushSandbox(
   params: Pick<
     MemoryFlushRunParams,
@@ -110,7 +108,6 @@ export function resolveFollowupAgentRuntimeId(params: FollowupRuntimeParams): st
     provider: params.followupRun.run.provider,
     modelId: params.followupRun.run.model,
     agentId: params.followupRun.run.agentId ?? resolveDefaultAgentId(params.cfg),
-    // Model/runtime selection belongs to execution; sandbox policy has its own classification key.
     sessionKey: params.sessionKey ?? params.followupRun.run.sessionKey,
     sessionEntry: matchingSessionEntry,
   });
@@ -120,8 +117,6 @@ export function followupOwnsNativeCompaction(
   params: FollowupRuntimeParams,
   runtimeId: string,
 ): boolean {
-  // Backends that persist resumable native transcripts must remain the sole
-  // compaction owner; OpenClaw maintenance would corrupt that runtime state.
   return (
     resolveCliBackendConfig(runtimeId, params.cfg, {
       agentId: params.followupRun.run.agentId,
@@ -168,7 +163,6 @@ export function resolveFollowupContextTokens(
     modelContextTokens: catalogModel?.contextTokens,
     fallbackContextTokens: catalogModel?.contextWindow,
     allowAsyncLoad: false,
-    // Maintenance consumes this run's admitted catalog, never another route's cache.
     allowCacheLookup: false,
   });
   const projected =

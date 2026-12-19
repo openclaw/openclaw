@@ -12,15 +12,14 @@ export async function getMatrixMemberInfo(
       throw new Error(`User ${userId} is not a member of room ${roomId}`);
     }
     const profile = await client.getUserProfile(userId);
-    // Membership and power levels are not included in profile calls; fetch state separately if needed.
     return {
       userId,
       profile: {
         displayName: profile?.displayname ?? null,
         avatarUrl: profile?.avatar_url ?? null,
       },
-      membership: null, // Would need separate room state query
-      powerLevel: null, // Would need separate power levels state query
+      membership: null,
+      powerLevel: null,
       displayName: profile?.displayname ?? null,
       roomId,
     };

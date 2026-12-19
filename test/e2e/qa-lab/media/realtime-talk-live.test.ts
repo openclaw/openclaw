@@ -95,13 +95,16 @@ describe("realtime Talk live QA producer", () => {
 
   it("keeps an observed smoke failure terminal when the harness is also blocked", async () => {
     const { result, log } = await runSmoke(async ({ onStderr, onStdout }) => {
-      onStdout("openai-backend-bridge: failed { error: 'private provider error' }");
+      onStdout(
+        "openai-backend-bridge: failed\nopenai-backend-audio-roundtrip: failed audioFailure=response private provider error\n",
+      );
       onStderr("Executable doesn't exist. Run npx playwright install chromium.");
       return { exitCode: 1, signal: null };
     });
 
     expect(result?.status).toBe("fail");
     expect(result?.failure?.reason).toContain("openai-backend-bridge=failed");
+    expect(log).toContain("audioFailure=response");
     expect(log).not.toContain("private provider error");
   });
 });

@@ -7,6 +7,7 @@ import type {
   ApplyTranscriptCommitResult,
   CommittedAgentMessage,
   TranscriptCommitInput,
+  WorkerTranscriptCustody,
 } from "../../gateway/worker-environments/transcript-commit.types.js";
 import type {
   SessionTranscriptContextVersion,
@@ -21,6 +22,7 @@ import type {
   SessionTranscriptManualTrimResult,
   SessionTranscriptWriteLockAccessorContext,
 } from "./session-accessor.types.js";
+import type { SessionPendingInputWorkerReceipt } from "./session-pending-input.types.js";
 import type { SessionSourcePredicate } from "./session-source-authority.js";
 import type {
   SessionMessageRewriteSelection,
@@ -102,11 +104,14 @@ export type SessionActorMemoryReportsWrites = {
       receipt: WorkerTranscriptCommitInput;
       batch: Omit<TranscriptCommitInput, "scope">;
       preparedMessages: readonly CommittedAgentMessage[];
+      /** Pending inputs these rows consume in the same mutation, by idempotency key. */
+      custody?: readonly WorkerTranscriptCustody[];
     };
     output: {
       result: ApplyTranscriptCommitResult;
       outcome: WorkerTranscriptCommitOutcome;
       replayed: boolean;
+      custody?: { idempotencyKey: string; receipt: SessionPendingInputWorkerReceipt }[];
     };
   };
 };

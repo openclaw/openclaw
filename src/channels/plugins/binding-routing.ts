@@ -37,7 +37,6 @@ export type ConfiguredBindingRouteResult = {
 };
 
 export type RuntimeConversationBindingRouteResult = {
-  /** False only when the authoritative channel-owned binding store is temporarily unavailable. */
   bindingOwnerAvailable?: boolean;
   bindingRecord: SessionBindingRecord | null;
   route: ResolvedAgentRoute;
@@ -103,8 +102,6 @@ export function resolveConfiguredBindingRoute(
     boundSessionKey,
     bindingResolution.statefulTarget.agentId,
   );
-  // Configured bindings own the session key, so recompute last-route policy against that target
-  // before downstream delivery records the route.
   return {
     bindingResolution,
     boundSessionKey,
@@ -147,7 +144,6 @@ function selectRuntimeConversationBindingRoute(
   return { selection, routeSelection };
 }
 
-/** Projects prepared ownership facts without reading or changing binding storage. */
 export function inspectRuntimeConversationBindingRoute(
   params: RuntimeConversationBindingRouteInput & {
     inspection: ReturnType<typeof inspectSessionBindingByConversation>;
@@ -222,11 +218,6 @@ export function inspectRuntimeConversationBindingRoute(
   };
 }
 
-/**
- * Resolves runtime routing after the binding owner settles its activity mutation.
- * Route callbacks may await a parent conversation before selecting a fallback.
- * Legacy adapters may still perform synchronous persistence during migration.
- */
 export async function resolveRuntimeConversationBindingRouteAsync(
   params: RuntimeConversationBindingRouteInput<ResolvedAgentRoute | Promise<ResolvedAgentRoute>> & {
     touchBinding?: boolean;
@@ -251,7 +242,6 @@ export async function resolveRuntimeConversationBindingRouteAsync(
       result.bindingRecord.conversation,
     );
   }
-  // A concurrent rebind may leave one activity stamp on its successor; delivery checks live ownership.
   return result;
 }
 

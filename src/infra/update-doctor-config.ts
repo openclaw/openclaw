@@ -19,7 +19,6 @@ export type DoctorConfigCapture = {
   warnings?: string[];
 };
 
-/** The only authority fields held by a config write capture. */
 export type DoctorConfigWriteAuthority = { inputHash: string; assertCurrent: () => void };
 
 export function formatUpdateDoctorConfigWriteRefusal(

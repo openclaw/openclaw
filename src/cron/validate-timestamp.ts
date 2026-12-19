@@ -1,4 +1,3 @@
-/** Validates user-supplied one-shot cron timestamps before scheduling. */
 import {
   asDateTimestampMs,
   resolveTimestampMsToIsoString,
@@ -22,9 +21,6 @@ type TimestampValidationSuccess = {
 
 type TimestampValidationResult = TimestampValidationSuccess | TimestampValidationError;
 
-/**
- * Validates one-shot cron timestamps with a small past grace window and far-future cap.
- */
 export function validateScheduleTimestamp(
   schedule: CronSchedule,
   nowMs: number = Date.now(),
@@ -47,8 +43,6 @@ export function validateScheduleTimestamp(
 
   const diffMs = atMs - referenceNowMs;
 
-  // Allow a one-minute grace window so creation and validation races do not
-  // reject freshly submitted one-shot jobs.
   if (diffMs < -ONE_MINUTE_MS) {
     const nowDate = resolveTimestampMsToIsoString(referenceNowMs);
     const atDate = resolveTimestampMsToIsoString(atMs);
@@ -58,7 +52,6 @@ export function validateScheduleTimestamp(
     };
   }
 
-  // Bound far-future one-shot jobs so mistyped years do not persist forever.
   if (diffMs > TEN_YEARS_MS) {
     const atDate = resolveTimestampMsToIsoString(atMs);
     return {

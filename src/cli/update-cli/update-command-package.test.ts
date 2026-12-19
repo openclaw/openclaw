@@ -191,7 +191,7 @@ async function packageFixture(
 it.each([
   [undefined, "global-install-failed"],
   ["EACCES", "global-install-permission-denied"],
-] as const)("classifies a package-update catch (%s) as %s", async (code, reason) => {
+] as const)("classifies a candidate validation exception (%s) as %s", async (code, reason) => {
   const { params, expectOriginal } = await packageFixture(base, "2.0.0");
   const result = await runPackageInstallUpdate({
     ...params,
@@ -203,7 +203,7 @@ it.each([
     status: "error",
     reason,
     failedStep: {
-      name: "package-update",
+      name: "package-verify",
       exitCode: 1,
       failureFacts: expect.arrayContaining([
         expect.objectContaining({
@@ -347,7 +347,6 @@ it.each(["guidance", "staging"])(
 it.each(["https://example.invalid/candidate.tgz", "openclaw@file:../candidate"])(
   "honors artifact %s without skipping candidate validation",
   async (tag) => {
-    // Swap bounds tests own deadline progression; artifact selection keeps real filesystem work.
     vi.spyOn(Date, "now").mockReturnValue(Date.now());
     const { params, root, launcher, expectOriginal } = await packageFixture(base, "1.0.0");
     const gate = activationGate(async (candidate) => {
@@ -614,7 +613,6 @@ it.each([
     for (const [argv, options] of commands.mock.calls) {
       if (argv[2] === "doctor" && expectedTimeout !== undefined) {
         assert(typeof options !== "number");
-        // Preparation spends the same allowance before the Doctor command is admitted.
         expect(options.timeoutMs).toBeGreaterThan(0);
         expect(options.timeoutMs).toBeLessThanOrEqual(expectedTimeout);
       } else {
@@ -641,8 +639,6 @@ it.each(["settlement", "database writes", "reporting failure"] as const)(
       exitCode: 0,
       advisory: { kind: "recoverable-maintenance", message: warning },
     };
-    // Native settlement has process-boundary coverage; this test owns the package
-    // verifier's auxiliary-step transport and its public warning consumer.
     vi.spyOn(doctorChild, "withUpdateDoctorChild").mockImplementation(
       async ({ context }, operation) => {
         const value = await operation(async (_argv, options) => {

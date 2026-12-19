@@ -4,8 +4,10 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GatewayPendingRequests } from "../../../../packages/gateway-client/src/pending-request.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient, GatewayRequestError } from "../../api/gateway.ts";
+import { gatewaySuccessFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import {
   composerFixture,
+  mention,
   people,
   resetMentionComposerFixture,
 } from "./chat-composer-mentions.test-support.ts";
@@ -57,7 +59,7 @@ describe("mention query cache", () => {
     [profileError(), "OpenClaw couldn’t verify your profile. Reconnect or ask an admin for help."],
     [
       new GatewayRequestError({ code: "INVALID_REQUEST", message: "Session was not found." }),
-      "Mention search rejected.",
+      "People search rejected. Remove the @.",
     ],
   ] as const)("handles a background refresh failure: %s", async (error, message) => {
     const view = await staleFixture();
@@ -81,6 +83,34 @@ describe("mention query cache", () => {
       expect(view.request).toHaveBeenCalledTimes(3);
     }
   });
+
+  it.each([
+    { kind: "chat", initial: "Ask @alex and ", mentions: [] },
+    { kind: "new-session", initial: "Ask @alex and ", mentions: [] },
+    { kind: "chat", initial: "Ask @Alex and ", mentions: [mention("profile-alex-online", 4, 9)] },
+    {
+      kind: "new-session",
+      initial: "Ask @Alex and ",
+      mentions: [mention("profile-alex-online", 4, 9)],
+    },
+  ] as const)(
+    "dismisses a rejected trigger without searching earlier text in $kind",
+    async ({ kind, initial, mentions }) => {
+      const view = composerFixture(kind, initial, mentions);
+      view.request.mockRejectedValueOnce(
+        new GatewayRequestError({ code: "INVALID_REQUEST", message: "Session was not found." }),
+      );
+      await view.search(initial + "@", { data: "@" });
+      expect(view.query('[role="status"]')?.textContent).toContain(
+        "People search rejected. Remove the @.",
+      );
+      await view.search(initial, { inputType: "deleteContentBackward", data: null });
+      expect.soft(view.query('[role="listbox"]')).toBeNull();
+      expect.soft(view.request).toHaveBeenCalledTimes(1);
+      view.expectValue(initial, mentions);
+      expect(view.send).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["close", "replace owner"])(
     "does not publish an old refresh after %s",
@@ -170,12 +200,7 @@ describe("mention query cache", () => {
     view.key("Escape");
     await view.search("Again @Al");
     expect(sent).toHaveLength(2);
-    protocol.handleResponse({
-      type: "res",
-      id: sent[0]!.id,
-      ok: true,
-      payload: { users: [], truncated: false },
-    });
+    protocol.handleResponse(gatewaySuccessFrame(sent[0]!.id, { users: [], truncated: false }));
     protocol.handleResponse({ type: "res", id: sent[1]!.id, ok: true, payload: people });
     await vi.advanceTimersByTimeAsync(0);
     expect(view.options()).toHaveLength(2);

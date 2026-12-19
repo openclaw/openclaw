@@ -6,7 +6,6 @@ export class UnresponsiveCdpTargetError extends Error {
   }
 }
 
-/** Test transport that preserves the existing Playwright connection spies. */
 export function connectOverCdpTransport(
   connectionUrl: string,
   opts: { timeout: number; headers: Record<string, string> },

@@ -15,7 +15,7 @@ the actual runner and bottleneck before applying provider-specific limits.
   A green push is not evidence that the full suite passed. Ordinary PRs defer
   Windows, macOS Node/Swift, iOS build/simulator, real-Gateway UI, published-driver
   update, Knip, and most architecture proof. Import-cycle and Kysely guards
-  remain blocking. Use `docs/ci/scope-and-routing/selection.md` and the current
+  remain blocking. Use `contributing/ci/scope-and-routing/selection.md` and the current
   manifest for exact event, owner, and release-fallback selection; do not restore
   deferred lanes while tuning capacity. Android screenshots remain release-only.
 - Verify the live `openclaw` organization-wide `actions_runner_registration` bucket separately from core REST quota. Apply the [registration budget](references/investigation.md#registration-budget-math) before editing.
@@ -34,7 +34,7 @@ the actual runner and bottleneck before applying provider-specific limits.
 - Routine OpenClaw Testboxes use the 4-class with a 60-minute total-job
   default, including hydration. Shorter deadlines are optional for known short jobs; never request four hours automatically or upsize for time. Select
   `.github/workflows/ci-check-high-memory-testbox.yml` explicitly only for a
-  named memory-heavy command; see `docs/reference/test/remote-proof.md`.
+  named memory-heavy command; see `contributing/reference/test/remote-proof.md`.
   That workflow has at most four concurrent leases inside the shared 32-slot
   Testbox pool. The high-memory profile uses 8 vCPUs; both profiles preserve
   their pre-November 3 physical CPU and RAM. All Testbox profiles cap idle time at 15 minutes.
@@ -87,7 +87,7 @@ Read [Safe Levers](references/investigation.md#safe-levers).
 
 ## Current OpenClaw Knobs
 
-Update `docs/ci.md` and the relevant `test/scripts/` guard (`ci-workflow-guards`, `ci-workflow-planning`, or `ci-workflow-evidence`) in the same PR.
+Update `contributing/ci.md` and the relevant `test/scripts/` guard (`ci-workflow-guards`, `ci-workflow-planning`, or `ci-workflow-evidence`) in the same PR.
 
 ## Provider Outage Circuit Breaker
 

@@ -47,7 +47,6 @@ export function recordMirrorEntry(entries: Map<string, string>, path: string, st
   if (mirrorArtifact(path)) {
     return;
   }
-  // Native sync may refresh its index; selection/candidate indexes stay sealed.
   if (path === ".git/index") {
     if (!stat.isFile() || stat.nlink !== 1) {
       throw new Error("source mirror index is not a private regular file");
@@ -70,7 +69,6 @@ function payloadInventory(directory: string) {
   function walk(parent: string) {
     for (const name of readdirSync(join(directory, parent))) {
       const path = parent ? `${parent}/${name}` : name;
-      // Run outputs belong to staging's preservation owner.
       if (mirrorArtifact(path)) {
         continue;
       }
@@ -87,7 +85,6 @@ function payloadInventory(directory: string) {
   return { entries, objectBytes };
 }
 
-/** A derived cache, opened only while the staging owner holds the mirror lock. */
 export function openSourceMirror(
   root: string,
   directory: string,
@@ -107,8 +104,6 @@ export function openSourceMirror(
   let metadata: Metadata | undefined;
   try {
     if (reused) {
-      // Receipt custody verifies the closed database bytes before opening it.
-      // Every payload path must still match before any Git command can run here.
       const rows = executeSqliteQuerySync(db, query.selectFrom("metadata").selectAll()).rows;
       if (rows.length !== 1 || rows[0]?.id !== 1) {
         throw new Error("source mirror metadata is incomplete");
@@ -166,8 +161,6 @@ export function openSourceMirror(
     tracked: metadata?.tracked,
     close,
     save(next: Map<string, MirrorFile>, tracked: string, inventory: Map<string, string>) {
-      // Staging's final payload walk supplies these fresh observations. No payload
-      // writes may follow it; both seals describe the same frozen filesystem.
       for (const [path, file] of next) {
         if (inventory.get(path) !== file.stamp) {
           throw new Error(
@@ -191,7 +184,6 @@ export function openSourceMirror(
         const changed = [...next.values()].filter(
           (file) => JSON.stringify(file) !== JSON.stringify(files.get(file.path)),
         );
-        // Bound SQLite parameters while cold population remains one transaction.
         for (let start = 0; start < changed.length; start += 256) {
           executeSqliteQuerySync(
             db,

@@ -1,4 +1,3 @@
-// Install synthetic OAuth and subprocess transport before RPC modules load.
 // oxfmt-ignore
 import { createGitHubTestClient, network, resetPersonalGitHubNetwork, tokens } from "./users-github.test-support.js";
 import fs from "node:fs/promises";
@@ -65,7 +64,7 @@ import {
 import { GitHubCliUnavailableError } from "../github-cli-preflight.js";
 import { createGitHubOAuthLifecycle } from "../github-oauth-lifecycle.js";
 import { bindPersonalGitHubPublicationSelection } from "../github-personal-publication.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 import {
   blockPersonalGitHubProfile,
@@ -92,16 +91,8 @@ function user(email: string, scopes = ["operator.read"]): GatewayClient {
 const owner = (client = alice): string => client.authenticatedUserProfile!.profileId;
 const resolveOwner = (profile: string, db = openOpenClawStateDatabase().db) =>
   resolvePersonalGitHubOwnerInDatabase(profile, db);
-async function rpc(client: GatewayClient, method: string, params: Record<string, unknown> = {}) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: { type: "req", id: `rpc-${method}`, method, params },
-    client,
-    context,
-    respond,
-    isWebchatConnect: () => false,
-  });
-  return respond;
+function rpc(client: GatewayClient, method: string, params: Record<string, unknown> = {}) {
+  return dispatchAuthorizationRequest(method, params, { client, context }, `rpc-${method}`);
 }
 async function start(client = alice): Promise<UsersGitHubAuthorizeStartResult> {
   const respond = await rpc(client, "users.github.authorize.start");
@@ -193,7 +184,6 @@ describe("personal GitHub through authenticated Gateway RPC", () => {
       expect(await rpc(alice, "users.github.disconnect")).toHaveBeenCalledWith(true, {
         disconnected: true,
       });
-      // Disconnect also retires profile files under a native SQLite lease.
       reads.queries.length = 0;
       expect(() => bound.assertCurrent()).toThrow();
       expect(reads.queries).toEqual([]);
@@ -576,7 +566,6 @@ describe("personal GitHub through authenticated Gateway RPC", () => {
       JSON.stringify({ ...connected, selection: { ...connected.selection, refreshToken: null } }),
       owner(),
     );
-    // Out-of-owner corruption is observed when the physical database is reopened.
     closeOpenClawStateDatabaseByPath(db.location()!);
     await expect(readConnection(owner())).rejects.toThrow("Personal GitHub state is invalid");
     await expect(lifecycle.personal.refresh(owner())).rejects.toThrow(

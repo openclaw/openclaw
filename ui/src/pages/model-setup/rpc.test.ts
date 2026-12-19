@@ -78,7 +78,6 @@ it.each([
           socket.emitMessage({ type: "event", event: "tick", seq: ++tick, payload: {} });
         }
       };
-      // A healthy model may still be executing inside the Gateway's 90-second probe.
       await advanceHealthy(45_000);
       expect(client.connected).toBe(true);
       expect(settled).not.toHaveBeenCalled();

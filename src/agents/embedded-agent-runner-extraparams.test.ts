@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
-// Covers extra-params stream wrapper composition across provider families.
+import {
+  createBoundaryAwareStreamFnForModel,
+  resolveWrappedOutputReservation,
+} from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Context, Model, SimpleStreamOptions } from "openclaw/plugin-sdk/llm";
 import { createAssistantMessageEventStream } from "openclaw/plugin-sdk/llm";
@@ -54,10 +57,9 @@ import {
   resolvePreparedExtraParams,
 } from "./embedded-agent-runner/extra-params.js";
 import { log } from "./embedded-agent-runner/logger.js";
+import { createOpenAICompletionsPayloadPolicyWrapper } from "./openai-completions-payload-policy.js";
 
 function installFullProviderRuntimeDepsForTest() {
-  // Install a test-only provider runtime that composes the same wrapper families
-  // the production provider hook layer owns.
   extraParamsTesting.setProviderRuntimeDepsForTest({
     prepareProviderExtraParams: (params) => {
       if (params.provider !== "openai") {
@@ -179,13 +181,13 @@ describe("applyExtraParamsToAgent", () => {
     return capturedOptions?.replayResponsesItemIds;
   };
 
-  it("passes agentDir and workspaceDir to provider stream wrappers", () => {
+  it("passes the agent context to a replacement wrapper and drops the base reply guarantee", async () => {
     let capturedContext: WrapProviderStreamFnParams["context"] | undefined;
     extraParamsTesting.setProviderRuntimeDepsForTest({
       prepareProviderExtraParams: () => undefined,
       wrapProviderStreamFn: (params) => {
         capturedContext = params.context;
-        return params.context.streamFn;
+        return () => createAssistantMessageEventStream();
       },
     });
 
@@ -196,7 +198,7 @@ describe("applyExtraParamsToAgent", () => {
       id: "gpt-5.4",
     } as Model<"openai-chatgpt-responses">;
 
-    applyExtraParamsToAgent(
+    const applied = applyExtraParamsToAgent(
       agent,
       undefined,
       "openai",
@@ -209,6 +211,7 @@ describe("applyExtraParamsToAgent", () => {
       "/tmp/openclaw-agent",
       undefined,
       {
+        resolveOutputTokens: () => 2_048,
         nativeWebSearchPolicyContext: {
           sessionKey: "agent:cass:main",
           sandboxToolPolicy: { deny: ["group:web"] },
@@ -226,10 +229,41 @@ describe("applyExtraParamsToAgent", () => {
       },
     );
 
+    expect(await applied.resolveOutputTokens?.(model, {})).toBeUndefined();
     expect(capturedContext?.agentDir).toBe("/tmp/openclaw-agent");
     expect(capturedContext?.workspaceDir).toBe("/tmp/openclaw-workspace");
     expect(capturedContext?.nativeWebSearchAllowedByToolPolicy).toBe(false);
     expect("nativeWebSearchPolicyContext" in (capturedContext ?? {})).toBe(false);
+  });
+
+  it("withholds the fixed-cost exception when a prebuilt cache replaces the local prefix", () => {
+    const { agent, calls } = createOptionsCaptureAgent();
+    const model = makeProviderModelFixture<"google-generative-ai">({
+      api: "google-generative-ai",
+      provider: "google",
+      id: "gemini-2.5-pro",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    });
+    const cachedContent = "cachedContents/remote-prefix";
+    const applied = withMinimalProviderRuntimeDepsForTest(() =>
+      applyExtraParamsToAgent(
+        agent,
+        undefined,
+        model.provider,
+        model.id,
+        { cachedContent },
+        undefined,
+        undefined,
+        undefined,
+        model,
+        undefined,
+        undefined,
+        { resolveOutputTokens: () => 1_200 },
+      ),
+    );
+    void agent.streamFn(model, { messages: [] });
+    expect(calls[0]).toMatchObject({ cachedContent });
+    expect(applied.resolveOutputTokens).toBeUndefined();
   });
 
   function runResponsesPayloadMutationCase(params: {
@@ -246,8 +280,6 @@ describe("applyExtraParamsToAgent", () => {
     payload?: Record<string, unknown>;
     thinkingLevel?: Parameters<typeof applyExtraParamsToAgent>[5];
   }) {
-    // Mutates a caller-owned payload through onPayload, matching how the runtime
-    // finalizes provider request bodies.
     const payload = params.payload ?? { store: false };
     let calls = 0;
     const baseStreamFn: StreamFn = (model, _context, options) => {
@@ -449,6 +481,44 @@ describe("applyExtraParamsToAgent", () => {
     expect(payload.parallel_tool_calls).toBe(expected);
   });
 
+  it("isolates request params for two declared sibling IDs", () => {
+    const baseUrl = "https://lab.invalid/v1";
+    const api = "openai-completions";
+    const models = ["vision", "lab/vision"].map((id) =>
+      makeProviderModelFixture<"openai-completions">({
+        id,
+        provider: "lab",
+        api,
+        baseUrl,
+      }),
+    );
+    const cfg = {
+      models: { providers: { lab: { api, baseUrl, models } } },
+      agents: {
+        defaults: {
+          models: {
+            "lab/vision": { params: { parallel_tool_calls: true } },
+            "lab/lab/vision": { params: { parallel_tool_calls: false } },
+          },
+        },
+      },
+    };
+    const read = (config: Parameters<typeof runParallelToolCallsPayloadMutationCase>[0]["cfg"]) =>
+      models.map(
+        (model) =>
+          runParallelToolCallsPayloadMutationCase({ cfg: config, model }).parallel_tool_calls,
+      );
+    expect(read(cfg)).toEqual([true, false]);
+    expect(
+      read({
+        ...cfg,
+        agents: {
+          defaults: { models: { "lab/vision": cfg.agents.defaults.models["lab/vision"] } },
+        },
+      }),
+    ).toEqual([true, undefined]);
+  });
+
   function createGoogleCompletionsModel(): Model<"openai-completions"> {
     return {
       api: "openai-completions",
@@ -473,6 +543,181 @@ describe("applyExtraParamsToAgent", () => {
     });
 
     expect(payload.store).toBe(false);
+  });
+
+  it.each([
+    ["max_tokens", 1200, 3000],
+    ["max_completion_tokens", 3000, 1200],
+  ] as const)("reserves the final extra_body.%s override", async (field, before, after) => {
+    const model = {
+      ...createGoogleCompletionsModel(),
+      provider: "openai",
+      id: "gpt-4.1",
+      baseUrl: "https://api.openai.com/v1",
+      maxTokens: before,
+      compat: { maxTokensField: field },
+    };
+    const payload = { [field]: before };
+    const wrapped = createOpenAICompletionsPayloadPolicyWrapper(
+      (selected, _context, options) => {
+        void options?.onPayload?.(payload, selected);
+        return createAssistantMessageEventStream();
+      },
+      [{ extra_body: { [field]: after } }],
+      resolveWrappedOutputReservation(
+        createBoundaryAwareStreamFnForModel(model)?.resolveOutputTokens,
+        (_model, _options, limit) => limit,
+      ),
+    );
+    await wrapped(model, { messages: [] });
+    expect(payload[field]).toBe(after);
+    expect(await wrapped.resolveOutputTokens?.(model, {})).toBe(payload[field]);
+    if (after < before) {
+      const proxy = {
+        ...model,
+        provider: "fixture",
+        baseUrl: "https://fixture.invalid/v1",
+        contextWindow: 8_000,
+      };
+      expect(await wrapped.resolveOutputTokens?.(proxy, {})).toEqual({
+        maxTokens: before,
+        contextWindow: 7_999,
+      });
+    }
+  });
+
+  it("does not price replaced messages or trust a limit without a verified stream", async () => {
+    const model = createGoogleCompletionsModel();
+    const wrap = (extraBody: Record<string, unknown>, limit?: () => number) =>
+      createOpenAICompletionsPayloadPolicyWrapper(
+        () => createAssistantMessageEventStream(),
+        [{ extraBody }],
+        limit,
+      ).resolveOutputTokens?.(model, {});
+    const response_format = {
+      type: "json_schema",
+      json_schema: { name: "reply", schema: { type: "object" } },
+    };
+    const local = {
+      ...model,
+      provider: "ollama",
+      id: "local",
+      baseUrl: "http://127.0.0.1:11434/v1",
+      contextWindow: 32_000,
+      maxTokens: 1_200,
+    };
+    const formatBudget = async (
+      hasTools: boolean,
+      extraBody?: Record<string, unknown>,
+      selected: typeof model = local,
+      format: Record<string, unknown> = response_format,
+    ) => {
+      const limit = await createOpenAICompletionsPayloadPolicyWrapper(
+        () => createAssistantMessageEventStream(),
+        [{ response_format: format, extraBody }],
+        createBoundaryAwareStreamFnForModel(selected)?.resolveOutputTokens,
+      ).resolveOutputTokens?.(selected, { hasTools, maxTokens: 1200 });
+      return limit && typeof limit === "object" ? limit.maxTokens : limit;
+    };
+    expect(await formatBudget(true)).toBe(1_200);
+    expect(await formatBudget(false)).toBeNull();
+    expect(await formatBudget(true, { response_format })).toBeNull();
+    const unsupported = { ...model, compat: { supportsJsonSchemaResponseFormat: false } };
+    expect(
+      await formatBudget(true, undefined, unsupported, response_format.json_schema.schema),
+    ).toBe(1200);
+    expect(await formatBudget(true, undefined, unsupported)).toBeNull();
+    expect(await wrap({ messages: [] }, () => 1_200)).toBeNull();
+    const options = { num_ctx: 28_000 };
+    const resolveLimit = vi.fn(() => 1_200);
+    expect(await wrap({ options }, resolveLimit)).toBe(1_200);
+    expect(resolveLimit).toHaveBeenCalledWith(model, { extraBody: { options } });
+    expect(await wrap({ max_tokens: 3_000 })).toBeNull();
+    expect(await wrap({ max_completion_tokens: 128 }, () => 3_000)).toBe(3_000);
+  });
+
+  it.each([false, true, undefined])(
+    "keeps configured tool fields consistent with supportsTools=%s",
+    (supportsTools) => {
+      const controls = {
+        tools: [{ type: "function", function: { name: "read" } }],
+        tool_choice: "required",
+        tool_stream: true,
+        functions: [{ name: "read" }],
+        function_call: "auto",
+      };
+      const payload = runResponsesPayloadMutationCase({
+        cfg: buildModelConfig("google/gemini-2.5-pro", {
+          extraBody: { ...controls, temperature: 0.2 },
+          parallelToolCalls: true,
+        }),
+        model: { ...createGoogleCompletionsModel(), compat: { supportsTools } },
+        payload: { messages: [] },
+      });
+      expect(payload.temperature).toBe(0.2);
+      if (supportsTools === false) {
+        for (const key of [...Object.keys(controls), "parallel_tool_calls"]) {
+          expect(payload).not.toHaveProperty(key);
+        }
+      } else {
+        expect(payload).toMatchObject({ ...controls, parallel_tool_calls: true });
+      }
+    },
+  );
+
+  it.each([
+    ["chat_template_kwargs", "chatTemplateKwargs", "extra_body", "extraBody"],
+    ["chatTemplateKwargs", "chat_template_kwargs", "extraBody", "extra_body"],
+  ] as const)(
+    "uses the narrower setting when %s precedes %s",
+    (outerTemplate, innerTemplate, outerBody, innerBody) => {
+      const model = createGoogleCompletionsModel();
+      const cfg = {
+        agents: {
+          defaults: {
+            params: { [outerTemplate]: { enable_thinking: true }, [outerBody]: { temperature: 1 } },
+            models: {
+              [`${model.provider}/${model.id}`]: {
+                params: {
+                  [innerTemplate]: { enable_thinking: false },
+                  [innerBody]: { temperature: 0 },
+                },
+              },
+            },
+          },
+        },
+      };
+      const payload = runResponsesPayloadMutationCase({
+        cfg,
+        model,
+        payload: { chat_template_kwargs: { preserve_thinking: true } },
+      });
+      expect(payload.chat_template_kwargs).toEqual({
+        preserve_thinking: true,
+        enable_thinking: false,
+      });
+      expect(payload.temperature).toBe(0);
+    },
+  );
+
+  it("resolves request body aliases before provider preparation", () => {
+    const model = createGoogleCompletionsModel();
+    const prepared = resolvePreparedExtraParams({
+      cfg: buildModelConfig(`${model.provider}/${model.id}`, {
+        chat_template_kwargs: { enable_thinking: true },
+        extra_body: { temperature: 1 },
+      }),
+      provider: model.provider,
+      modelId: model.id,
+      extraParamsOverride: {
+        chatTemplateKwargs: { enable_thinking: false },
+        extraBody: { temperature: 0 },
+      },
+    });
+    expect(prepared.chat_template_kwargs).toEqual({ enable_thinking: false });
+    expect(prepared.extra_body).toEqual({ temperature: 0 });
+    expect(prepared).not.toHaveProperty("extraBody");
+    expect(prepared).not.toHaveProperty("chatTemplateKwargs");
   });
 
   it("merges extra_body into openai-completions payloads before proxy store stripping", () => {
@@ -739,6 +984,41 @@ describe("applyExtraParamsToAgent", () => {
       data: "ZmFrZQ==",
     });
   });
+
+  it.each([
+    {
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      thinkingLevel: "xhigh",
+      expected: "XHIGH",
+    },
+    {
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      thinkingLevel: undefined,
+      expected: "XHIGH",
+    },
+    { thinkingLevelMap: { minimal: null }, thinkingLevel: "xhigh", expected: "HIGH" },
+    { thinkingLevelMap: { minimal: null, xhigh: null }, thinkingLevel: "xhigh", expected: "HIGH" },
+  ] as const)(
+    "keeps Gemini thinkingLevelMap $thinkingLevelMap at $thinkingLevel as $expected",
+    ({ thinkingLevelMap, thinkingLevel, expected }) => {
+      const payload = runResponsesPayloadMutationCase({
+        ...(thinkingLevel ? { thinkingLevel } : {}),
+        model: {
+          api: "google-generative-ai",
+          provider: "google",
+          id: "gemini-4-hydrogen",
+          reasoning: true,
+          thinkingLevelMap,
+        } as Model<"google-generative-ai">,
+        payload: {
+          config: { thinkingConfig: { includeThoughts: true, thinkingLevel: "XHIGH" } },
+        },
+      });
+      expect(payload.config).toStrictEqual({
+        thinkingConfig: { includeThoughts: true, thinkingLevel: expected },
+      });
+    },
+  );
 
   it("preserves Gemma 4 thinking off instead of rewriting thinkingBudget=0 to MINIMAL", () => {
     const payload = runResponsesPayloadMutationCase({
@@ -1143,6 +1423,36 @@ describe("applyExtraParamsToAgent", () => {
     });
     expect(payload.text).toEqual({ verbosity: "high" });
   });
+
+  it.each([
+    [{ text_verbosity: null }, []],
+    [{ textVerbosity: null }, []],
+    [{ text_verbosity: "noisy" }, ["ignoring invalid OpenAI text verbosity param: noisy"]],
+  ] as const)(
+    "preserves formatting and reports only invalid verbosity values for %o",
+    (params, warnings) => {
+      const warn = vi.spyOn(log, "warn").mockImplementation(() => undefined);
+      try {
+        const payload = runResponsesPayloadMutationCase({
+          cfg: buildModelConfig("openai/gpt-5.4", params),
+          model: buildResponsesWrapperModel({
+            provider: "openai",
+            id: "gpt-5.4",
+            baseUrl: "https://api.openai.com/v1",
+          }),
+          payload: { text: { format: { type: "text" } } },
+        });
+        expect(payload.text).toEqual({ format: { type: "text" } });
+        expect(
+          warn.mock.calls
+            .map(([message]) => message)
+            .filter((message) => message.includes("invalid OpenAI text verbosity")),
+        ).toEqual(warnings);
+      } finally {
+        warn.mockRestore();
+      }
+    },
+  );
 
   it("lets null runtime override suppress inherited text verbosity injection", () => {
     const payload = runResponsesPayloadMutationCase({

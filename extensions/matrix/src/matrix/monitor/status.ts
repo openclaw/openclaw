@@ -45,8 +45,6 @@ export function createMatrixMonitorStatusController(params: {
     params.statusSink?.({ ...status });
   };
 
-  // Ready waits for markStartupComplete: hard-restart consumers act on ready, and startup
-  // maintenance plus crypto ownership must settle before they may interrupt the monitor.
   let startupComplete = false;
   let pendingReadyAt: number | null = null;
   let pendingTransportActivity = false;
@@ -85,8 +83,6 @@ export function createMatrixMonitorStatusController(params: {
     pendingTransportActivity = false;
     const tokenInvalidated = isMatrixAccessTokenInvalidatedError(paramsLocal.error);
     if (status.lifecycle === "blocked" && status.terminalDisconnect === true && !tokenInvalidated) {
-      // The invalidated-token diagnosis is authoritative until a ready sync proves recovery.
-      // Late startup timeouts must not re-enable supervisor restarts or hide the auth failure.
       status.connected = false;
       status.lastEventAt = at;
       emit();
@@ -125,9 +121,6 @@ export function createMatrixMonitorStatusController(params: {
     },
     noteSyncState(state: MatrixSyncState, error?: unknown, at = Date.now()) {
       if (isMatrixReadySyncState(state)) {
-        // matrix-js-sdk emits SYNCING after each successful /sync response.
-        // PREPARED can be cache-backed and CATCHUP is a lifecycle bridge, so
-        // neither should refresh transport liveness.
         noteConnected(at, { transportActivity: state === "SYNCING" });
         return;
       }
@@ -135,8 +128,6 @@ export function createMatrixMonitorStatusController(params: {
         noteDisconnected({ state, at, error });
         return;
       }
-      // Unknown future SDK states inherit the current connectivity bit until the
-      // SDK classifies them as ready or disconnected. Avoid guessing here.
       status.lastEventAt = at;
       status.healthState = state.toLowerCase();
       emit();

@@ -10,8 +10,6 @@ import {
   joinJsonlFrames,
 } from "./cli-output.test-helpers.js";
 
-// Record shapes follow Claude Code 2.1.333 stream-json output for a Stop hook
-// that warns (exit 1), blocks with exit 2, or blocks with JSON decision "block".
 const textBlock = (id: string, text: string, uuid: string, index: number) => [
   claudeBlockStart({ type: "text", text: "" }, index),
   claudeTextDelta(text, index),
@@ -69,7 +67,6 @@ describe("Claude CLI Stop hook outcomes", () => {
   it.each(["end_turn", "pause_turn"])(
     "retracts a blocked %s reply as soon as the hook feedback arrives",
     (reason) => {
-      // A second, slower Stop hook can hold the notification back; the run may stop first.
       const { replies, deltas, output } = run(
         ...message("draft", "Fixture draft.", reason),
         blockFeedback,

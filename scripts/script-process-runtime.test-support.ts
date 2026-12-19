@@ -1,4 +1,3 @@
-// Prepare standalone script graphs before native process guards begin.
 export const scriptProcessEntrypoints = {
   packageDistInventory: {
     currentModuleUrl: import.meta.url,

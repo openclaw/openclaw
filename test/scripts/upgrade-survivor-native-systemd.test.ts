@@ -47,7 +47,6 @@ describe("native upgrade survivor", () => {
       version: "2026.9.36",
       updateArgs: ["--channel", "stable"],
     });
-    expect(() => planNativeUpgradeSurvivor({ flow: "manual" })).toThrow("Unknown native");
     expect(() => planNativeUpgradeSurvivor({ baselines: ["latest"] })).toThrow("exact published");
   });
 
@@ -119,6 +118,7 @@ describe("native upgrade survivor", () => {
     };
     const evidence = {
       result,
+      live: undefined,
       before: { ...unit, MainPID: "100" },
       after: unit,
       rpc: { rpc: { ok: true, server: candidate } },
@@ -145,5 +145,60 @@ describe("native upgrade survivor", () => {
     expect(() =>
       assertNativeUpdate({ ...evidence, candidate: { ...candidate, buildId: "other-build" } }),
     ).toThrow("Serving build");
+
+    const modern = {
+      runId: "native-update",
+      phase: "finished",
+      status: "succeeded",
+      verification: {
+        serviceRunning: true,
+        versionMatch: true,
+        coreReady: true,
+        booted: true,
+        runningVersion: candidate.version,
+        runningBuildId: candidate.buildId,
+      },
+      steps: [{ step: "restarting", status: "completed" }],
+    };
+    const live = {
+      beforePid: 201,
+      afterPid: 202,
+      readyz: { status: 200, body: { ready: true, coreReady: true, failing: [] } },
+      health: { ok: true, coreReady: true, channels: {} },
+    };
+    const modernEvidence = { ...evidence, result: modern, live };
+    expect(() => assertNativeUpdate(modernEvidence)).not.toThrow();
+    for (const receipt of [
+      { ...modern, status: "failed" },
+      { ...modern, phase: "prepared" },
+      { ...modern, steps: [] },
+      { ...modern, verification: { ...modern.verification, booted: false } },
+      {
+        ...modern,
+        verification: { ...modern.verification, rollbackOutcome: { status: "succeeded" } },
+      },
+      { ...modern, verification: { ...modern.verification, runningBuildId: "old-build" } },
+    ]) {
+      expect(() => assertNativeUpdate({ ...modernEvidence, result: receipt })).toThrow();
+    }
+    for (const observation of [
+      undefined,
+      { ...live, afterPid: live.beforePid },
+      {
+        ...live,
+        readyz: { status: 503, body: { ready: false, coreReady: true, failing: ["chat"] } },
+      },
+      { ...live, health: { ...live.health, coreReady: false } },
+      {
+        ...live,
+        health: { ...live.health, plugins: { errors: ["plugin failed"], unavailable: [] } },
+      },
+      {
+        ...live,
+        health: { ...live.health, plugins: { errors: [], unavailable: ["missing plugin"] } },
+      },
+    ]) {
+      expect(() => assertNativeUpdate({ ...modernEvidence, live: observation })).toThrow();
+    }
   });
 });

@@ -49,8 +49,8 @@ vi.mock("../version.js", async (original) => ({
   resolveRuntimeServiceBuildId: () => installed.buildId,
 }));
 
-vi.mock("../update/run.js", async (original) => ({
-  ...(await original<typeof import("../update/run.js")>()),
+vi.mock("../update/release-commands.js", async (original) => ({
+  ...(await original<typeof import("../update/release-commands.js")>()),
   runPluginMaintenance: async () => ({ step: { step: "plugins", status: "completed" as const } }),
 }));
 

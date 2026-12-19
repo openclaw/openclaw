@@ -16,6 +16,7 @@ let { UpdateCampaignController } = await import("./update-campaign.js");
 let { createGatewayUpdateLifecycle } = await import("./update-check-lifecycle.js");
 let { checkUpdateStatus, resolveNpmChannelTag } = await import("./update-check.js");
 let { resolveDevGitCommits } = await import("./update-git-metadata.js");
+let { readConfigMachineStateAsync } = await import("../state/config-machine-state-async.js");
 let { runCampaignUpdate } = await import("./update-startup-auto-run.js");
 let { createDevGitStatus } = await import("./update-startup-git.test-support.js");
 let { runGatewayUpdateCheck: runGatewayUpdateCheckOwner } = await import("./update-startup.js");
@@ -31,6 +32,7 @@ async function importUpdateFixtureModules() {
   ({ createGatewayUpdateLifecycle } = await import("./update-check-lifecycle.js"));
   ({ checkUpdateStatus, resolveNpmChannelTag } = await import("./update-check.js"));
   ({ resolveDevGitCommits } = await import("./update-git-metadata.js"));
+  ({ readConfigMachineStateAsync } = await import("../state/config-machine-state-async.js"));
   ({ runCampaignUpdate } = await import("./update-startup-auto-run.js"));
   ({ createDevGitStatus } = await import("./update-startup-git.test-support.js"));
   ({ runGatewayUpdateCheck: runGatewayUpdateCheckOwner } = await import("./update-startup.js"));
@@ -170,6 +172,7 @@ describe("interactive Dev update discovery", () => {
     vi.stubEnv("OPENCLAW_NO_AUTO_UPDATE", undefined);
     vi.mocked(checkUpdateStatus).mockReset().mockResolvedValue(createDevGitStatus());
     vi.mocked(checkTelemetryUpdate).mockReset().mockResolvedValue(null);
+    vi.mocked(readConfigMachineStateAsync).mockReset().mockResolvedValue(null);
     vi.mocked(resolveNpmChannelTag).mockReset();
     vi.mocked(compareSemverStrings).mockReset();
     vi.mocked(resolveDevGitCommits).mockReset().mockResolvedValue([]);
@@ -365,11 +368,11 @@ describe("interactive Dev update discovery", () => {
     },
   );
 
-  it("does not supersede an active stable package check with an availability-preserving manual refresh", async () => {
+  it("does not let an older background package check overwrite a fresh manual result", async () => {
     const cfg: OpenClawConfig = { update: { channel: "stable" } };
     vi.mocked(checkUpdateStatus).mockResolvedValue(packageStatus);
     vi.mocked(compareSemverStrings).mockReturnValue(-1);
-    vi.mocked(resolveNpmChannelTag).mockResolvedValue({ tag: "stable", version: "9.0.0" });
+    vi.mocked(resolveNpmChannelTag).mockResolvedValue({ tag: "latest", version: "9.0.0" });
     const telemetry = paused<Awaited<ReturnType<typeof checkTelemetryUpdate>>>({
       version: "9.0.0",
     });
@@ -377,12 +380,49 @@ describe("interactive Dev update discovery", () => {
     const background = runGatewayUpdateCheck({ cfg });
     await telemetry.during(background, async (resume) => {
       await refreshGatewayUpdateStatus(() => cfg);
-      resume({ version: "9.0.0" });
+      resume({ version: "8.0.0" });
       await background;
       expect(getUpdateAvailable()?.latestVersion).toBe("9.0.0");
       expect(getUpdateSchedule()?.target).toEqual({ kind: "package", version: "9.0.0" });
     });
   });
+
+  it.each([
+    { channel: "stable", checkOnStart: false, ageHours: 0 },
+    { channel: "stable", checkOnStart: true, ageHours: 25 },
+    { channel: "beta", checkOnStart: true, ageHours: 0 },
+  ] as const)(
+    "retains a fresh manual $channel result across later housekeeping (checkOnStart=$checkOnStart)",
+    async ({ channel, checkOnStart, ageHours }) => {
+      const cfg = { update: { channel, checkOnStart } };
+      vi.mocked(checkUpdateStatus).mockResolvedValue(packageStatus);
+      vi.mocked(compareSemverStrings).mockImplementation((current, next) =>
+        !next ? null : current === next ? 0 : current === "9.0.0" ? 1 : -1,
+      );
+      vi.mocked(checkTelemetryUpdate).mockResolvedValue({ version: "8.0.0" });
+      vi.mocked(readConfigMachineStateAsync).mockResolvedValue({
+        lastAvailableVersion: "8.0.0",
+        lastAvailableTag: "latest",
+        lastCheckedChannel: channel,
+        lastCheckedAt: new Date(Date.now() - ageHours * 3_600_000).toISOString(),
+      });
+      vi.mocked(resolveNpmChannelTag).mockResolvedValueOnce({ tag: "latest", version: "9.0.0" });
+      await refreshGatewayUpdateStatus(() => cfg);
+      await runGatewayUpdateCheck({ cfg });
+      expect(getUpdateAvailable()?.latestVersion).toBe("9.0.0");
+      expect(getUpdateSchedule()?.target).toEqual({ kind: "package", version: "9.0.0" });
+      expect(resolveNpmChannelTag).toHaveBeenCalledOnce();
+      expectNoCalls(runCampaignUpdate);
+
+      if (channel === "beta") {
+        vi.setSystemTime(new Date(Date.now() + 25 * 3_600_000));
+        vi.mocked(resolveNpmChannelTag).mockResolvedValueOnce({ tag: "beta", version: "1.0.0" });
+        await runGatewayUpdateCheck({ cfg });
+        expect(getUpdateAvailable()).toBeNull();
+        expect(getUpdateSchedule()?.target).toBeUndefined();
+      }
+    },
+  );
 
   it.each([
     { channel: "stable", stage: "initialization" },

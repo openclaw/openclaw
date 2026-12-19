@@ -7,7 +7,6 @@ import {
 } from "./request.js";
 import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
 
-/** Validate an explicit Ultrafast selection against this turn's native model and client. */
 export async function resolveCodexUltrafastServiceTier(params: {
   enabled: boolean;
   serviceTier?: CodexServiceTier | null;
@@ -29,8 +28,6 @@ export async function resolveCodexUltrafastServiceTier(params: {
   }
   params.signal.throwIfAborted();
   params.assertCurrent();
-  // Use the monotonic clock so NTP adjustments or sleep resumes cannot stretch
-  // or shrink the budget while request timers (also monotonic) are in flight.
   const deadline = performance.now() + params.timeoutMs;
   try {
     const catalog = await listAllCodexAppServerModels({
@@ -52,7 +49,6 @@ export async function resolveCodexUltrafastServiceTier(params: {
     });
     params.signal.throwIfAborted();
     params.assertCurrent();
-    // Match the request's model slug, not a catalog alias for another native model.
     const model = catalog.models.find((entry) => entry.model === params.model);
     return model?.serviceTiers?.includes("ultrafast") ? "ultrafast" : params.serviceTier;
   } catch (error) {
@@ -61,7 +57,6 @@ export async function resolveCodexUltrafastServiceTier(params: {
     if (error instanceof CodexAppServerScopedRequestRejectedError) {
       throw error;
     }
-    // An unavailable or malformed optional catalog must not erase the baseline tier.
     return params.serviceTier;
   }
 }

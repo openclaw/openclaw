@@ -166,7 +166,6 @@ it("bounds content/removal through cancellation while metadata stays responsive"
       active--;
     }
   };
-  // Exercise host batch admission without starting a worker or child process.
   vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementation(async (request, options) => {
     const command = typeof request === "function" ? await request() : request;
     const input = asOptionalRecord(asOptionalRecord(command)?.input);
@@ -249,7 +248,6 @@ it("bounds content/removal through cancellation while metadata stays responsive"
               stderr: "",
             }),
           },
-          // Keep this slot/cancellation test independent of checkout filesystem setup.
           true,
           "bounded",
           undefined,

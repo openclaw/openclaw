@@ -68,8 +68,6 @@ export async function isCurrentSessionModelSelectionLocked(
   if (!sessionKey) {
     return false;
   }
-  // SessionEntry is the durable authority even when a native binding is absent or stale.
-  // Never infer this lock from binding model metadata such as preserveNativeModel.
   const { agentId } = resolveCodexConversationControlScope(ctx);
   const storePath =
     ctx.sessionTarget?.storePath ?? resolveStorePath(ctx.config.session?.store, { agentId });
@@ -137,8 +135,6 @@ export async function bindConversation(
         }
       : undefined;
   const authProfileId = existingBinding?.authProfileId;
-  // The intent generation lets inbound routing materialize one canonical
-  // thread after approval without any command/message startup race.
   const data = createCodexConversationBindingData({
     bindingId,
     workspaceDir,
@@ -218,12 +214,8 @@ export async function detachConversation(
         expectedThreadId,
         assertCurrent: () => assertCodexHostOwnerCurrent(ctx),
         ...(expectedStartId ? { expectedStartId } : {}),
-        // The source session owns ephemeral tracking; destination channel
-        // session keys do not describe how this subscription was created.
         ...(isIncognitoSessionKey(sourceSessionKey) ? { allowUntracked: true } : {}),
         afterClear: async () => {
-          // The owner restores the exact native row if public detach fails;
-          // an attached conversation then resumes its original thread.
           detachedPublicConversation = await detachPublicConversation();
         },
       });
@@ -372,8 +364,6 @@ export async function resumeThread(
     threadId: normalizedThreadId,
     run: async () =>
       await deps.bindingStore.withLease(identity, async () => {
-        // The host can rotate while its binding remains one generation behind.
-        // Keep both fences after native queue and binding lease waits.
         const generation = await deps.bindingStore.prepareSessionGenerationReclaim(identity);
         assertHostGeneration();
         if (generation.kind !== "resolved" || !generation.result) {
@@ -447,8 +437,6 @@ export async function resumeThread(
               throw new Error("Codex resumed thread lost its native subscription owner.");
             }
             if (bindingBeforeCommit && !sameOwner) {
-              // The old row must remain authoritative until its subscription
-              // is gone; otherwise another session can claim and lose it.
               await releaseCodexAppServerBindingSubscription(bindingBeforeCommit, {
                 assertCurrent,
                 withCurrent: async (write) => {
@@ -484,7 +472,6 @@ export async function resumeThread(
             }
           } catch (error) {
             if (sameOwner && knownOwnership && !retained) {
-              // Deadline expiry after consuming an idle owner must restore its exact claim.
               if (
                 !(await retainCodexAppServerBindingSubscription(
                   client,

@@ -5,13 +5,13 @@ openclaw-sidebar-agent-roster {
 }
 
 .sidebar-agent-roster__header {
+  --roster-action-width: 32px;
   position: relative;
   display: grid;
   grid-template-columns: var(--roster-avatar-size) minmax(0, 1fr);
   grid-template-rows: 46px;
   align-items: center;
   column-gap: 8px;
-  /* Reclaim the section inset so the fill runs flush with the session rows. */
   margin-inline: -8px;
   padding-inline: 8px 15px;
   border-radius: var(--radius-md);
@@ -19,6 +19,10 @@ openclaw-sidebar-agent-roster {
   color: var(--muted);
   font-size: 12px;
   font-weight: 600;
+}
+
+.sidebar-agent-roster__header--sessions {
+  --roster-action-width: 64px;
 }
 
 .sidebar-agent-roster__header:is(:hover, :focus-within),
@@ -38,12 +42,10 @@ openclaw-sidebar-agent-roster {
   font-size: 15px;
 }
 
-/* An emoji agent sits on the same disc as a photo avatar. */
 .sidebar-agent-roster__avatar .identity-avatar--agent.is-fallback {
   font-size: 17px;
 }
 
-/* Session rows in the roster keep the list's grid and stay on one line. */
 .sidebar-recent-session.sidebar-recent-session--team {
   gap: 0;
 }
@@ -86,7 +88,6 @@ openclaw-sidebar-agent-roster {
 .sidebar-recent-session--team:is(:hover, :focus-within) .sidebar-recent-session__title-row {
   padding-right: var(--session-row-actions-reserve);
 }
-/* The drawer menu is visible without hover, including with a mouse. */
 .shell--mobile-nav .sidebar-recent-session--team .sidebar-recent-session__title-row {
   padding-right: var(--session-row-actions-reserve);
 }
@@ -221,8 +222,9 @@ openclaw-sidebar-agent-roster {
   padding: 0;
 }
 
-.sidebar-agent-roster__header:is(:hover, :focus-within) .sidebar-agent-roster__row {
-  padding-inline-end: 32px;
+.sidebar-agent-roster__header:is(:hover, :focus-within) .sidebar-agent-roster__row,
+.sidebar-agent-roster__header--sessions .sidebar-agent-roster__row {
+  padding-inline-end: var(--roster-action-width);
 }
 
 .sidebar-agent-roster__action {
@@ -258,8 +260,6 @@ openclaw-sidebar-agent-roster {
 .sidebar-agent-roster__group {
   margin-bottom: 2px;
 }
-/* Status sits inline after the name, centered on the row. The header only grows
-   a third track when there is a status, so plain rows keep their full width. */
 .sidebar-agent-roster__header:has(> .sidebar-agent-roster__signals .sidebar-session-team-state) {
   grid-template-columns: var(--roster-avatar-size) minmax(0, 1fr) auto;
 }
@@ -271,8 +271,6 @@ openclaw-sidebar-agent-roster {
 .sidebar-agent-roster__signals:not(:has(.sidebar-session-team-state)) {
   display: none;
 }
-/* Revealed actions overlay the row end; step the status left of them instead of
-   reserving the same space again inside the link. */
 .sidebar-agent-roster__header:is(:hover, :focus-within):has(
     > .sidebar-agent-roster__signals .sidebar-session-team-state
   ) {
@@ -280,8 +278,11 @@ openclaw-sidebar-agent-roster {
     padding-inline-end: 0;
   }
   & > .sidebar-agent-roster__signals {
-    margin-inline-end: 32px;
+    margin-inline-end: var(--roster-action-width);
   }
+}
+.sidebar-agent-roster__header--sessions .sidebar-agent-roster__signals {
+  margin-inline-end: var(--roster-action-width);
 }
 .sidebar-agent-roster__actions {
   position: absolute;
@@ -294,6 +295,7 @@ openclaw-sidebar-agent-roster {
   pointer-events: none;
   transform: translateY(-50%);
 }
+.sidebar-agent-roster__header--sessions .sidebar-agent-roster__actions,
 .sidebar-agent-roster__header:hover .sidebar-agent-roster__actions,
 .sidebar-agent-roster__header:focus-within .sidebar-agent-roster__actions,
 .sidebar-agent-roster__header:has(.sidebar-agent-roster__menu [aria-expanded="true"])
@@ -338,14 +340,14 @@ openclaw-sidebar-agent-roster {
     pointer-events: auto;
   }
   .sidebar-agent-roster__row {
-    padding-inline-end: 32px;
+    padding-inline-end: var(--roster-action-width);
   }
   .sidebar-agent-roster__header:has(> .sidebar-agent-roster__signals .sidebar-session-team-state) {
     & > .sidebar-agent-roster__row {
       padding-inline-end: 0;
     }
     & > .sidebar-agent-roster__signals {
-      margin-inline-end: 32px;
+      margin-inline-end: var(--roster-action-width);
     }
   }
   .sidebar-agent-roster__actions .sidebar-agent-roster__action {

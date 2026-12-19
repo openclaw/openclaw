@@ -59,7 +59,6 @@ it(
               gateway: { mode: "local", reload: { mode: "hybrid" } },
             },
             env: {
-              // Self-hosted discovery intentionally skips HTTP in test mode.
               VITEST: undefined,
               NODE_ENV: undefined,
               OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,

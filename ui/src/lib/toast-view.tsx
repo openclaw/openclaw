@@ -36,8 +36,6 @@ export function ToastView(props: {
   );
 }
 
-/** Newest in front; the next two peek behind it. Hover, focus or a tap opens the
- * stack into a list, and leaving closes it. */
 function ToastStack(props: {
   lane: ToastPlacement;
   entries: readonly ToastEntry[];

@@ -82,7 +82,6 @@ describe("runtime fixture failure identity", () => {
       },
     };
 
-    // Exercise the shipped scenario and real fixture/formatter, not a synthetic result.
     const result = await runQaSuiteScenarioDefinition({
       env: { ...env, lab: undefined, webSessionIds: new Set() },
       scenario: readQaScenarioById("runtime-tool-fs-list"),
@@ -97,7 +96,6 @@ describe("runtime fixture failure identity", () => {
     expect(result.details).not.toContain(secret);
     expect(result.steps[0]?.details).not.toContain(secret);
 
-    // Evidence occurrences are JSON-backed; identity must survive that boundary.
     const cell = await captureRuntimeParityCell({
       runtime: "codex",
       gateway: env.gateway,

@@ -4,8 +4,9 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
-import { buildAgentGitShimInstallCommand } from "../../infra/agent-git-shim-install.js";
+import { installAgentGitShim } from "../../infra/agent-git-shim-install.js";
 import { resolveGatewayServiceCgroupDirectory } from "../../process/linux-exec-cgroup.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { managedGitHubIdentityEnvironment } from "../github-tool-identity-env.js";
 import type { CreateSandboxBackendParams, SandboxBackendHandle } from "./backend.types.js";
@@ -14,10 +15,7 @@ import type { SandboxContainerEngineTarget } from "./container-engine.js";
 import { writeFakeSystemdScope } from "./container-engine.scope.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 vi.mock("../../process/linux-exec-cgroup.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../process/linux-exec-cgroup.js")>()),
@@ -42,8 +40,6 @@ vi.mock("./container-engine.js", async (importOriginal) => ({
   execContainer: mocks.execContainer,
 }));
 
-// These fixtures exercise ordinary engine execution; persistent transport ownership
-// has its own protocol and real-container boundary proof.
 // mock-isolation: Ordinary-engine fixtures must not discover or bind a real persistent Docker transport.
 vi.mock("./docker-persistent-target.js", () => ({
   captureDockerPersistentTarget: async () => undefined,
@@ -438,7 +434,6 @@ it("binds Podman provisioning and later execs to the resolved target", async () 
       cfg: resolveSandboxConfigForAgent(createConfig("podman", false)),
     }),
   );
-  // Discovery can become unavailable after admission; the prepared target still works.
   mocks.validateSandboxContainerEngineTarget.mockRejectedValue(new Error("discovery unavailable"));
   mocks.execContainerRaw.mockResolvedValueOnce(rawResult());
   await expect(backend.runShellCommand({ script: "true" })).resolves.toMatchObject({ code: 0 });
@@ -536,10 +531,7 @@ it.skipIf(process.platform === "win32").each([
     const hostBin = tempDirs.make("sandbox-host-git-");
     const preparedBin = tempDirs.make("sandbox-prepared-git-");
     const temporaryDir = tempDirs.make("sandbox-noexec-tmp-");
-    const installed = spawnSync("/bin/sh", ["-c", buildAgentGitShimInstallCommand(hostBin)], {
-      encoding: "utf8",
-    });
-    expect(installed.status, installed.stderr).toBe(0);
+    await installAgentGitShim(hostBin, process.env.PATH ?? "");
     expect(fs.statSync(hostBin).mode & 0o777).toBe(0o755);
     const translate = (script: string) =>
       script
@@ -548,12 +540,10 @@ it.skipIf(process.platform === "win32").each([
     const launcher = path.join(hostBin, "container/git");
     fs.writeFileSync(launcher, translate(fs.readFileSync(launcher, "utf8")));
     mocks.execContainerRaw.mockImplementationOnce(async (_engine, args) => {
-      // Translate the read-only resource mount into this transport fixture's host path.
       const resolved = spawnSync("/bin/sh", ["-c", translate(args[5])], {
         encoding: "buffer",
         env: { ...process.env, PATH: requestedPath ?? process.env.PATH },
       });
-      // The prepared script need not be executable (Docker's /tmp is noexec).
       fs.chmodSync(path.join(preparedBin, "git"), 0o644);
       return { code: resolved.status, stdout: resolved.stdout, stderr: resolved.stderr };
     });

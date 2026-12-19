@@ -20,7 +20,6 @@ const modelCount = 96;
 const query = "Data usage 11999";
 const dayMs = 86_400_000;
 
-/** The Gateway owns population filtering and paging; the browser receives at most 50 rows. */
 function createDataUsagePopulation(now = Date.now()): SessionUsageEntry[] {
   const end = Date.parse(new Date(now).toISOString().slice(0, 10));
   return Array.from({ length: sessionCount }, (_, index) => {
@@ -146,7 +145,6 @@ async function ready(page: Page) {
 
 async function openFilters(page: Page) {
   const menu = await page.locator(".usage-filter-menu__trigger").isVisible();
-  // Comparison runs can still exercise a baseline with its query directly in the toolbar.
   const inline = !menu && (await page.locator(".usage-query-input").isVisible());
   const trigger = page.locator(
     menu ? ".usage-filter-menu__trigger" : '[aria-controls="usage-filter-sheet"]',
@@ -190,7 +188,6 @@ async function months(page: Page) {
   const end = new Date(now).toISOString().slice(0, 10);
   const startInput = page.locator(".usage-date-input").nth(0);
   const endInput = page.locator(".usage-date-input").nth(1);
-  // The fixture uses UTC days; the page's default end date uses the browser's local day.
   await endInput.fill(end);
   await endInput.press("Tab");
   await startInput.fill(start);
@@ -206,7 +203,6 @@ async function months(page: Page) {
 const fixture = {
   dataPage: "usage",
   fixtureOverrides: createDataUsageFixture,
-  // Per scenario state is installed by the runner, keeping all query work outside Chromium.
   createRequestHandlers: () => ({ "sessions.usage": createDataUsageHandler() }),
 };
 
@@ -286,7 +282,6 @@ const usageScenarios: readonly InteractionScenario[] = [
     run: async (page, gateway) => {
       const firstTitle = await page.locator(".session-bar-title").first().textContent();
       const after = (await gateway.getRequests("sessions.usage", { sort: "recent" })).length;
-      // Native type-ahead emits a trusted input boundary for application timing.
       await page.locator(".sessions-sort select").press("r");
       await gateway.waitForRequest("sessions.usage", { after, match: { sort: "recent" } });
       await page.waitForFunction(
@@ -345,7 +340,6 @@ function usageRoundTripScenario(
       return {
         "sessions.usage": roundTripMs
           ? async (params: unknown) => {
-              // Delay this RPC response, not assets, status reads, or browser timers.
               await new Promise<void>((resolve) => {
                 setTimeout(resolve, roundTripMs);
               });

@@ -16,7 +16,6 @@ import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { confirmGatewayReachable } from "../daemon-cli/restart-health-probe.js";
 
-/** Read-only projection of resident and legacy package-release facts for update status. */
 export async function inspectUpdateReleaseStatus({
   root,
   config,
@@ -47,7 +46,6 @@ export async function inspectUpdateReleaseStatus({
     ? await inspect("package releases", () => listPackageReleases(root), [])
     : [];
 
-  // The selected state slot is independent of the package that invoked this command.
   const selectedRelease = await inspect(
     "resident release",
     () =>
@@ -135,6 +133,7 @@ export async function inspectUpdateReleaseStatus({
         undefined,
       )
     : undefined;
+  const selectedReleaseLabel = releaseStatus ? "Release directory" : "Active release";
   const releaseRows = [
     ...(releaseStatus
       ? [
@@ -178,7 +177,7 @@ export async function inspectUpdateReleaseStatus({
       ? [{ Item: "Package recovery", Value: packageActivationError }]
       : []),
     ...packageReleases.map((release) => ({
-      Item: release.selected ? "Active release" : "Retained release",
+      Item: release.selected ? selectedReleaseLabel : "Retained release",
       Value: `${release.id} · version ${release.version ?? "unknown"} · build ${release.build ?? "unknown"}${release.leased ? " · in use" : ""}`,
     })),
   ];

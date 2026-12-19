@@ -104,7 +104,6 @@ function resolveFeishuBaseCredentials(
   return {
     appId,
     appSecret,
-    // SDK and streaming clients must receive the same scheme-normalized destination.
     domain: cfg?.domain?.replace(/^https:/i, "https:") ?? "feishu",
   };
 }
@@ -190,9 +189,6 @@ function buildResolvedFeishuAccount(params: {
       : resolveDefaultFeishuAccountId(params.cfg);
   const feishuCfg = params.cfg.channels?.feishu as FeishuConfig | undefined;
 
-  // Merge with the exact authored key: an explicit or default alias that matches
-  // a configured key by normalization must resolve that account's own
-  // configuration and credentials, never silently inherit the root account.
   const merged = mergeFeishuAccountConfig(
     params.cfg,
     resolveListedFeishuAccountKey(params.cfg, explicitAccountKey ?? accountId),
@@ -214,9 +210,6 @@ function buildResolvedFeishuAccount(params: {
   };
 }
 
-/** Match an explicitly supplied account id to its exact configured key.
- * Punctuation-bearing keys normalize differently from their raw spelling, so a
- * normalized alias must map back to the configured key it matches. */
 function resolveListedFeishuAccountKey(cfg: ClawdbotConfig, accountId: string): string {
   const trimmed = accountId.trim();
   const listedIds = listFeishuAccountIds(cfg);
@@ -232,10 +225,6 @@ function resolveListedFeishuAccountKey(cfg: ClawdbotConfig, accountId: string): 
   );
 }
 
-/**
- * Resolve a read-only Feishu account snapshot for CLI/config surfaces.
- * Unresolved SecretRefs are treated as unavailable instead of throwing.
- */
 export function resolveFeishuAccount(params: {
   cfg: ClawdbotConfig;
   accountId?: string | null;
@@ -247,10 +236,6 @@ export function resolveFeishuAccount(params: {
   });
 }
 
-/**
- * Resolve a runtime Feishu account.
- * Required app credentials stay strict; event-only secrets can be required by callers.
- */
 export function resolveFeishuRuntimeAccount(
   params: {
     cfg: ClawdbotConfig;

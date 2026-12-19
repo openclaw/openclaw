@@ -13,11 +13,9 @@ async function runRecoveryFlow(
     initiallyRecovered?: boolean;
     duplicate?: boolean;
     duplicateFallback?: boolean;
-    /** Live Telegram sends the no-partial failure fallback without a reply target. */
     threadedFallback?: boolean;
     replacement?: boolean;
     delayTerminal?: boolean;
-    /** Crabline-style drivers expose bus outbound messages without a native reader. */
     busOnly?: boolean;
   } = {},
 ) {
@@ -27,7 +25,6 @@ async function runRecoveryFlow(
   let currentId = "";
   let nextId = 10;
   const chatId = -100123;
-  // The real native ledger owns current-inbound correlation for the live reader.
   const ledger = createTelegramNativeMessageLedger();
   const messages = new Map<string, Array<{ update: TelegramUserbotUpdate; busId: string }>>();
   const polls = new Map<string, number>();
@@ -125,7 +122,6 @@ async function runRecoveryFlow(
         ),
     },
   });
-  // Poll sleeps and the deadline run on the fake clock, so worker pauses cannot exhaust it.
   const settled = pending.then(
     () => undefined,
     () => undefined,

@@ -2,16 +2,12 @@ import { EventEmitter } from "node:events";
 import { createServer, request as requestHttp } from "node:http";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as httpFixtures from "../../test/helpers/gateway-integration-fixtures.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import {
   getSessionMcpRequestSignal,
   runWithSessionMcpRequestSignal,
 } from "../agents/agent-bundle-mcp-request-context.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   executeMcpAppOperation,
   handleMcpAppStandaloneHttpRequest,
@@ -32,14 +28,12 @@ describe("MCP App standalone request cancellation", () => {
   it.for([false, true])(
     "owns the HTTP request lifetime (disconnect=%s)",
     async (disconnect, { signal: testSignal }) => {
-      const started = createDeferred();
-      const finish = createDeferred();
+      const gate = createEnteredGate();
       const handled = createDeferred();
       let signal: AbortSignal | undefined;
       runtime.callTool.mockImplementationOnce(async () => {
         signal = getSessionMcpRequestSignal();
-        started.resolve();
-        await finish.promise;
+        await gate.hold();
         return { content: [{ type: "text", text: "completed once" }] };
       });
       const ticket = issueTicket({ sessionKey: "agent:main:main", view, nowMs }).ticket;
@@ -62,14 +56,7 @@ describe("MCP App standalone request cancellation", () => {
         (error: unknown) => ({ error }),
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            started.promise,
-            response,
-            "standalone HTTP tool did not start",
-          ),
-          testSignal,
-        );
+        await gate.waitForEntry(response, "standalone HTTP tool did not start", testSignal);
         expect(signal?.aborted ?? false).toBe(false);
         expect(view.activeRequests).toBe(1);
         if (disconnect) {
@@ -77,7 +64,7 @@ describe("MCP App standalone request cancellation", () => {
           await vi.waitFor(() => expect(signal?.aborted).toBe(true));
           expect(view.activeRequests).toBe(1);
         }
-        finish.resolve();
+        gate.release();
         const result = await response;
         if (!disconnect) {
           expect(result).toMatchObject({
@@ -88,7 +75,7 @@ describe("MCP App standalone request cancellation", () => {
         expect(view.activeRequests).toBe(0);
         expect(runtime.callTool).toHaveBeenCalledTimes(1);
       } finally {
-        finish.resolve();
+        gate.release();
         controller.abort();
         server.closeAllConnections();
         await Promise.all([
@@ -242,7 +229,6 @@ describe("MCP App standalone request cancellation", () => {
     let listCalls = 0;
     const requestRuntime = {
       ...runtime,
-      // vi.fn observes returned promises for settledResults, masking orphaned rejections.
       async listTools() {
         listCalls += 1;
         getSessionMcpRequestSignal()?.throwIfAborted();
@@ -279,7 +265,6 @@ describe("MCP App standalone request cancellation", () => {
       expect(signal?.reason.name).toBe("ClientDisconnectError");
       authorize.resolve(true);
       await pending;
-      // Let Node report orphaned rejections; keep Vitest's own listener installed.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });

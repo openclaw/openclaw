@@ -1,10 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
+import { createEnteredGate, waitForGate } from "../../agents/entered-gate.test-support.js";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { mutateSubagentRuns } from "../../agents/subagents/registry/subagent-registry-persistence.js";
@@ -135,8 +132,7 @@ it.for([
       expect(resetEntry.lifecycleRevision).not.toBe(entry.lifecycleRevision);
     }
     const { entered, release } = holdExecution(signal, "Retained result verified.");
-    const dispatchEntered = createDeferred();
-    const dispatchReleased = createDeferred();
+    const dispatchGate = createEnteredGate();
     const dispatchFinished = createDeferred();
     const published = createDeferred();
     const unsubscribe = subscribeSubagentRunChanges("projection", () => {
@@ -146,8 +142,7 @@ it.for([
     });
     const dispatch = await loadRealChatDispatch();
     dispatchInboundMessageMock.mockImplementation(async (params) => {
-      dispatchEntered.resolve();
-      await withinTest(dispatchReleased.promise, signal);
+      await withinTest(dispatchGate.hold(), signal);
       try {
         return await dispatch(params);
       } finally {
@@ -182,15 +177,13 @@ it.for([
         undefined,
         expect.anything(),
       );
-      await withinTest(dispatchEntered.promise, signal);
+      await withinTest(dispatchGate.entered, signal);
       expect(subagentRuns.has(runId)).toBe(false);
-      dispatchReleased.resolve();
-      await withinTest(
-        awaitGateBeforeSettlement(
-          published.promise,
-          dispatchFinished.promise,
-          "Reply settled before acquiring child custody",
-        ),
+      dispatchGate.release();
+      await waitForGate(
+        published.promise,
+        dispatchFinished.promise,
+        "Reply settled before acquiring child custody",
         signal,
       );
       const admittedEntry = loadSessionEntry({
@@ -218,17 +211,15 @@ it.for([
           execution: { status: "terminal", outcome: { status: "ok" } },
         },
       ]);
-      await withinTest(
-        awaitGateBeforeSettlement(
-          entered.promise,
-          dispatchFinished.promise,
-          "Reply settled before model execution",
-        ),
+      await waitForGate(
+        entered.promise,
+        dispatchFinished.promise,
+        "Reply settled before model execution",
         signal,
       );
     } finally {
       unsubscribe();
-      dispatchReleased.resolve();
+      dispatchGate.release();
       release.resolve();
     }
   },

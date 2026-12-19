@@ -19,7 +19,6 @@ import { resolveSessionSelectedModelRef } from "./session-utils-model-selection.
 import type { GatewaySessionStoreDiscoveryCache } from "./session-utils-store-candidates.js";
 import { resolveGatewaySessionStoreTargetWithStoreAsync } from "./session-utils-store-lookup.js";
 
-/** Prepare ordinary stored lineage through the existing Gateway worker owner. */
 export function createGatewaySessionLineageReaderAsync(cfg: OpenClawConfig) {
   const targetDiscoveryCache: GatewaySessionStoreDiscoveryCache = new Map();
   const read = async (agentId: string, key: string, preserveQualifiedAddress: boolean) => {
@@ -42,7 +41,6 @@ export function createGatewaySessionLineageReaderAsync(cfg: OpenClawConfig) {
   };
 }
 
-/** A model selection consumes its one prepared parent without synchronous fallback reads. */
 export async function prepareGatewaySessionEntryReader(params: {
   cfg: OpenClawConfig;
   agentId: string;
@@ -116,10 +114,6 @@ export async function prepareGatewaySessionEntryReader(params: {
   return (key) => params.store[key] ?? prepared.get(key);
 }
 
-/**
- * The model a turn admitted for this session starts on: the session's own pick, else its
- * parent's, else the configured default. Native harness ownership is applied by the run.
- */
 export async function resolveGatewaySessionTurnModelRef(params: {
   cfg: OpenClawConfig;
   agentId: string;

@@ -1,21 +1,13 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { cancelLayout, scheduleLayout } from "../../lib/layout-frame.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { getComposerTextarea, renderChatView } from "./chat-view.test-helpers.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-
-afterEach(() => {
-  resetChatViewState();
-  resetTranscriptTestDom();
-});
+useTranscriptDom(resetChatViewState);
 
 const workingStatus = (container: HTMLElement) =>
   container.querySelector(".chat-working-indicator__status")?.textContent;
@@ -42,7 +34,7 @@ it("keeps a contention check separate from sending and the composer draft", asyn
 });
 
 it.each([
-  ["waiting_for_state", "Temporarily busy—retrying"],
+  ["waiting_for_state", "Temporarily busy—waiting"],
   ["preparing_context", "Preparing reply"],
   ["answer", null],
   ["finishing", null],
@@ -50,7 +42,6 @@ it.each([
   const onAbort = vi.fn();
   const onSend = vi.fn();
   if (!status) {
-    // A mount must not synchronously drain another owner's pending layout frame.
     const queuedLayout = {};
     scheduleLayout(queuedLayout, () => {});
     onTestFinished(() => cancelLayout(queuedLayout));
@@ -82,8 +73,31 @@ it.each([
   expect(onSend).not.toHaveBeenCalled();
 });
 
+it("stops the waiting run without submitting or replacing a nonempty draft", () => {
+  const onAbort = vi.fn();
+  const onSend = vi.fn();
+  const onDraftChange = vi.fn();
+  const container = renderChatView({
+    draft: "Keep this unsent draft",
+    canAbort: true,
+    runActive: true,
+    runId: "waiting-run",
+    stream: "",
+    startupStatus: { state: "status", runId: "waiting-run", phase: "waiting_for_state" },
+    onAbort,
+    onSend,
+    onDraftChange,
+  });
+  const stop = container.querySelector<HTMLButtonElement>('button[aria-label="Stop"]');
+  expect(stop?.disabled).toBe(false);
+  stop!.click();
+  expect(onAbort).toHaveBeenCalledOnce();
+  expect(onSend).not.toHaveBeenCalled();
+  expect(onDraftChange).not.toHaveBeenCalled();
+  expect(getComposerTextarea(container).value).toBe("Keep this unsent draft");
+});
+
 it("waits for startup progress rather than claiming preparation before the first status", async () => {
-  // A pending shared frame keeps this mount's transcript admission asynchronous.
   const queuedLayout = {};
   scheduleLayout(queuedLayout, () => {});
   onTestFinished(() => cancelLayout(queuedLayout));

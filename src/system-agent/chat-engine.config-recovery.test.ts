@@ -12,6 +12,26 @@ import {
 import * as inferenceGuard from "./inference-guard.js";
 import * as operations from "./operations.js";
 
+it("treats required-worker answers as text and keeps exact config changes on the host", async () => {
+  useTempStateDir();
+  const disposeWorkerSession = vi.fn(async () => {});
+  const engine = new RuntimeSystemAgentChatEngine({ disposeWorkerSession });
+  const askWorker = vi.fn(async () => "config set gateway.port 19001");
+  const options = { askWorker, uiContext: { page: "gateway" } };
+  const answer = await engine.handle("How do I change the Gateway port?", options);
+  expect(answer.text).toBe("config set gateway.port 19001");
+  expect(engine.getPendingOperatorProposal()).toBeNull();
+  await engine.handle("config set gateway.port 19001", options);
+  expect(engine.getPendingOperatorProposal()?.operation.kind).toBe("config-set");
+  await engine.handle("no", options);
+  expect(engine.getPendingOperatorProposal()).toBeNull();
+  expect(askWorker).toHaveBeenCalledTimes(1);
+  expect(askWorker).toHaveBeenCalledWith(expect.stringContaining('viewing the "gateway" page'));
+  expect(operationMocks.runConfigSet).not.toHaveBeenCalled();
+  await engine.dispose();
+  expect(disposeWorkerSession).toHaveBeenCalledOnce();
+});
+
 it("stages and applies an exact config command without preparing helper inference", async () => {
   useTempStateDir();
   const prepareInference = vi.fn(async () => {
@@ -41,6 +61,33 @@ it("stages and applies an exact config command without preparing helper inferenc
     "helper inference is unavailable",
   );
   expect(prepareInference).toHaveBeenCalledOnce();
+  await engine.dispose();
+});
+
+it("stages a key-only env.vars unset for host approval and applies it only after approval", async () => {
+  useTempStateDir();
+  const prepareInference = vi.fn(async () => {
+    throw new Error("helper inference is unavailable");
+  });
+  const engine = new RuntimeSystemAgentChatEngine({
+    prepareInference,
+    operatorApprovalOnly: true,
+  });
+  await engine.handle("config unset env.vars.EXAMPLE_NAME");
+  const proposal = expectDefined(engine.getPendingOperatorProposal(), "env.vars unset proposal");
+  expect(proposal.operation).toEqual({
+    kind: "config-unset",
+    path: "env.vars.EXAMPLE_NAME",
+  });
+  expect(operationMocks.runConfigUnset).not.toHaveBeenCalled();
+  expect(await engine.resolveOperatorApproval("allow-once", proposal.hash)).toMatchObject({
+    applied: true,
+  });
+  expect(operationMocks.runConfigUnset).toHaveBeenCalledOnce();
+  expect(operationMocks.runConfigUnset.mock.calls[0]?.[0]).toMatchObject({
+    path: "env.vars.EXAMPLE_NAME",
+  });
+  expect(prepareInference).not.toHaveBeenCalled();
   await engine.dispose();
 });
 
@@ -91,7 +138,6 @@ it("does not transfer exact-command provenance to a replacement model proposal",
   const operation = { kind: "config-set" as const, path: "gateway.port", value: "19002" };
   const engine = createChatEngine(
     {
-      classifyApproval: async () => "other",
       runAgentTurn: async ({ session }) => {
         session.proposalRef.operation = operation;
         session.proposalRef.current = hashSystemAgentOperation(operation);

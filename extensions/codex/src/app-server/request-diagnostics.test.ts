@@ -143,7 +143,6 @@ describe("scoped Codex timeout diagnostics", () => {
           return await Promise.all(calls);
         },
         {
-          // These identifiers test redaction; no session owner participates in this scope.
           config: { agents: { entries: {} } },
           sessionId: privateText,
           sessionKey: privateText,

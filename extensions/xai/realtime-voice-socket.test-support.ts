@@ -25,7 +25,6 @@ export class FakeWebSocket extends EventEmitter {
   }
 
   override emit(event: string, ...args: unknown[]): boolean {
-    // Preserve the fixture's ignored unobserved errors while sharing listener/once semantics.
     if (event === "error" && this.listenerCount(event) === 0) {
       return false;
     }
