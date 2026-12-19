@@ -62,7 +62,7 @@ import {
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
 import { readOperatorRefusalCause, refuseMissingCronPinnedAccount } from "../operator-refusal.js";
-import { recoveryFixture } from "../operator-run-recovery.test-support.js";
+import { pairedOperator, recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -995,6 +995,7 @@ const principal: OpenClawIdTunnelPrincipal = {
 async function withSharedOwner(
   run: (
     fixture: ReturnType<typeof createPolicyFixture> & {
+      stateDir: string;
       admin: GatewayClient;
       tokenAdmin: GatewayClient;
       writer: GatewayClient;
@@ -1005,6 +1006,7 @@ async function withSharedOwner(
     },
   ) => Promise<void>,
   expectedEnqueues = 0,
+  ownerPrincipal: OpenClawIdTunnelPrincipal = principal,
 ) {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
@@ -1014,14 +1016,14 @@ async function withSharedOwner(
       const fixture = createPolicyFixture(state.path("cron", "jobs.json"));
       const { context, cron, scheduler } = fixture;
       setOpenClawIdTunnelPrincipalLookup((key) =>
-        key === principal.peerKey ? principal : undefined,
+        key === ownerPrincipal.peerKey ? ownerPrincipal : undefined,
       );
       const device = captureGatewayDeviceRevocation(context, { role: "operator" }, () => true);
       try {
         const { client: admin, snapshot } = await recoveryFixture(state.stateDir, owner.id, {
           context,
           config: { gateway: { openclawId: { enabled: true } } },
-          openclawIdPrincipal: principal,
+          openclawIdPrincipal: ownerPrincipal,
         });
         admin.internal = {
           ...admin.internal,
@@ -1046,6 +1048,7 @@ async function withSharedOwner(
           .mockRejectedValue(new Error("unexpected enqueue"));
         await run({
           ...fixture,
+          stateDir: state.stateDir,
           admin,
           tokenAdmin: {
             ...admin,
@@ -1079,6 +1082,101 @@ async function withSharedOwner(
     },
   );
 }
+
+it("checks the Shared owner generation and host approval on each reset review item", async () => {
+  const previous = { v: 2 as const, clawId: "schedule", generation: "previous" };
+  const current = {
+    ...principal,
+    authority: { ...previous, generation: "current", grantId: "active" },
+  };
+  await withSharedOwner(
+    async ({ cron, writer, admin, source, invoke, readJobs, stateDir, context }) => {
+      const actor = (id: string) => ({ type: "human", source: "profile", id }) as const;
+      const call = (client: GatewayClient, method: string, params: Record<string, unknown>) =>
+        invoke(method, params, undefined, undefined, client);
+      const alex = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
+      const profileId = expectDefined(alex.authenticatedUserProfile, "profile").profileId;
+      const addPrevious = (id: string, input: CronJobCreate) =>
+        cron.add(input, {
+          createdActor: actor(id),
+          operatorSource: {
+            ...source,
+            snapshot: {
+              ...source.snapshot,
+              profileId: id,
+              openclawIdPrincipal: { ...current, authority: { ...previous, grantId: "retired" } },
+            },
+          },
+        });
+      const old = await addPrevious("gateway-owner", jobInput);
+      const ordinary = await addPrevious(profileId, jobInput);
+      const host = await addPrevious(profileId, commandJob);
+      const active = await cron.add(jobInput, {
+        createdActor: actor("gateway-owner"),
+        operatorSource: source,
+      });
+      const initial = await readJobs();
+      expect((await call(writer, "cron.get", { id: active.id }))[1]).toMatchObject({
+        canManage: true,
+      });
+      const edit = { id: old.id, patch: { name: "Changed" } };
+      expect((await call(writer, "cron.update", edit))[0]).toBe(false);
+      expect(await readJobs()).toEqual(initial);
+      await cron.suspendOpenClawIdJobs(previous, () => {});
+      const before = await readJobs();
+      const jobs = before.jobs
+        .filter((job) => job.openClawIdSuspension)
+        .map((job) => ({ id: job.id, revision: resolveCronJobConfigRevision(job) }));
+      expect((await call(admin, "cron.listSuspended", {}))[1]).toMatchObject({
+        jobs: [{ id: old.id }],
+      });
+      expect((await call(writer, "cron.listSuspended", {}))[1]).toEqual({ jobs: [] });
+      expectDenied(await call(admin, "cron.update", edit), "Reauthorize");
+      expect(await readJobs()).toEqual(before);
+      const { client } = await recoveryFixture(stateDir, profileId, {
+        context,
+        localOperator: true,
+        device: pairedOperator(),
+        scopes: ["operator.write"],
+      });
+      client.internal = { ...client.internal, operatorAccessAuthority: null };
+      expect((await call(client, "cron.reauthorize", { jobs }))[1]).toMatchObject({ restored: [] });
+      expect(await readJobs()).toEqual(before);
+      const result = await dispatchGatewayRequestInProcess(
+        "cron.reauthorize",
+        { jobs },
+        {
+          client,
+          context,
+          hasCurrentClientAuthority: () => true,
+        },
+      );
+      expect(result).toEqual({
+        restored: [{ id: ordinary.id, enabled: false }],
+        skipped: expect.arrayContaining([
+          { id: old.id, reason: "unavailable" },
+          { id: host.id, reason: "approval-required" },
+        ]),
+      });
+      const after = await readJobs();
+      expect(after.jobs.filter((job) => job.id !== ordinary.id)).toEqual(
+        before.jobs.filter((job) => job.id !== ordinary.id),
+      );
+      const restored = expectDefined(
+        after.jobs.find((job) => job.id === ordinary.id),
+        "restored",
+      );
+      expect(restored).not.toHaveProperty("openClawIdSuspension");
+      expect(restored.operatorSource?.source.snapshot).toMatchObject({
+        profileId,
+        scopes: ["operator.write"],
+      });
+      expect(restored.operatorSource?.source.snapshot.openclawIdPrincipal).toBeUndefined();
+    },
+    0,
+    current,
+  );
+});
 
 it("distinguishes exhausted host stream activation from a passive edit", async () => {
   await withSharedOwner(async ({ cron, rpc, writer, admin, source, readJobs }) => {
@@ -1569,6 +1667,18 @@ it("projects management for each viewer after sharing the full automation list",
         client,
       );
     expect((await edit(shared))[0]).toBe(false);
+    const before = await readJobs();
+    for (const authority of [
+      undefined,
+      { clawId: "schedule", rootPub: "other", listedSeq: 1 },
+      { v: 2, clawId: "schedule", generation: "current", grantId: "active" },
+    ] as const) {
+      const device = { ...principal, authority };
+      setOpenClawIdTunnelPrincipalLookup((key) => (key === device.peerKey ? device : undefined));
+      const client = { ...writer, internal: { ...writer.internal, openclawIdPrincipal: device } };
+      expect((await edit(client))[0]).toBe(false);
+    }
+    expect(await readJobs()).toEqual(before);
     const replacement = { ...principal, peerKey: `iroh:${"ac".repeat(32)}` };
     const replacementClient = {
       ...writer,

@@ -16,6 +16,7 @@ import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
 import { readResidentUserProfileId } from "../../state/user-profile-list.js";
 import { resolveOpenClawIdOwnerProfile } from "../openclaw-id/owner-account.js";
+import { sameScheduleLineage } from "../openclaw-id/schedule-lineage.js";
 import {
   currentOwnerDevicePrincipal,
   type OpenClawIdTunnelPrincipal,
@@ -73,8 +74,8 @@ export function matchesSharedCronOwner(
     job.ownerProfileId === GATEWAY_OWNER_PROFILE_ID &&
     source?.profileId === GATEWAY_OWNER_PROFILE_ID &&
     saved?.kind === "owner" &&
-    saved.authority?.clawId === authority.clawId &&
-    saved.authority.rootPub === authority.rootPub,
+    saved.authority &&
+    sameScheduleLineage(saved.authority, authority),
   );
 }
 
