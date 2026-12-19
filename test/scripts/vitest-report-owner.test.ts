@@ -255,6 +255,23 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
+  reportTest.for([false, true])(
+    "publishes an empty changed JSON inventory (stdout=%s)",
+    async (stdout, { expect, reports }) => {
+      const output = path.join(reports.root, "reports/empty-inventory.json");
+      fs.writeFileSync(output, '[{"file":"stale.test.ts"}]');
+      const result = await reports.run("empty-selection", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["--changed", "HEAD"],
+        nativeArgs: ["list", "--filesOnly", stdout ? "--json" : `--json=${output}`],
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(JSON.parse(stdout ? result.stdout : text(output))).toEqual([]);
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
   reportTest.for(["single", "serial"] as const)(
     "preserves native usage-error status for malformed listing (%s)",
     async (mode, { expect, reports }) => {

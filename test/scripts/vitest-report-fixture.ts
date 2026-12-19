@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -45,6 +46,7 @@ export type ReportFixtureMode =
   | "unhandled"
   | "ignored-unhandled"
   | "empty"
+  | "empty-selection"
   | "retry"
   | "watchdog"
   | "cancel"
@@ -325,6 +327,34 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
             : [...configs];
     if (mode === "mixed-list") {
       targets.push("test/vitest/vitest.ui-e2e.config.ts");
+    }
+    if (mode === "empty-selection") {
+      targets = [];
+      for (const gitArgs of [
+        ["init", "--quiet"],
+        [
+          "-c",
+          "user.name=Fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "--quiet",
+          "--allow-empty",
+          "-m",
+          "fixture",
+        ],
+      ]) {
+        const result = spawnSync("git", gitArgs, {
+          cwd: root,
+          env: { ...env, GIT_CONFIG_NOSYSTEM: "1" },
+          encoding: "utf8",
+        });
+        if (result.status !== 0) {
+          throw new Error(result.stderr || String(result.error));
+        }
+      }
     }
     const originalSource =
       mode === "file-list" ? fs.readFileSync(path.join(root, testFiles[0]!)) : undefined;

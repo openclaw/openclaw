@@ -28,6 +28,26 @@ const consoleReporters = new Set([
   "hanging-process",
 ]);
 
+export async function writeEmptyVitestListing(args: string[], cwd: string): Promise<boolean> {
+  if (getVitestSubcommand(args) !== "list") {
+    return false;
+  }
+  const { parseCLI } = await import("vitest/node");
+  if (nativeHelpRequested(args, parseCLI)) {
+    return false;
+  }
+  const { options } = parseCLI(["vitest", ...args]);
+  assert(!options.listTags, "Tag discovery requires a selected project.");
+  if (typeof options.json === "string") {
+    const destination = path.resolve(cwd, options.root ?? ".", options.json);
+    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.writeFileSync(destination, "[]");
+  } else if (typeof options.json === "boolean") {
+    process.stdout.write("[]\n");
+  }
+  return true;
+}
+
 export function canParallelizeVitestOutput(
   options: Pick<CliOptions, "coverage" | "outputFile" | "reporter" | "reporters">,
   reportOwner: boolean,

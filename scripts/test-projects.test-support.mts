@@ -4402,9 +4402,7 @@ export function createVitestArgs(
     "node",
     ...resolveVitestNodeArgs(params.env),
     resolveVitestCliEntry(),
-    ...(params.watchMode || params.nativeCommand === "run" || params.nativeCommand === "list"
-      ? []
-      : ["run"]),
+    ...(params.nativeCommand === "run" || params.nativeCommand === "list" ? [] : ["run"]),
     "--config",
     params.config,
     ...(params.config === UI_E2E_VITEST_CONFIG ? ["--configLoader", "runner"] : []),
@@ -4467,24 +4465,7 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
       watchMode = watch.value;
     }
     const next = args[index + 1];
-    if (
-      !passthrough &&
-      nativeCommand !== "run" &&
-      arg === "--watch" &&
-      next !== "true" &&
-      next !== "false"
-    ) {
-      continue;
-    }
-    if (
-      arg === "--changed" &&
-      !passthrough &&
-      ((next === "--" && index + 1 !== nativeSeparator) ||
-        (nativeCommand !== "run" &&
-          next === "--watch" &&
-          args[index + 2] !== "true" &&
-          args[index + 2] !== "false"))
-    ) {
+    if (arg === "--changed" && !passthrough && next === "--" && index + 1 !== nativeSeparator) {
       forwardedArgs.push("--changed=HEAD");
       nonTargetArgs.push("--changed=HEAD");
       listGroups.push({ args: ["--changed=HEAD"], operand: false, target: false });

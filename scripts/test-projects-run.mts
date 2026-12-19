@@ -34,6 +34,7 @@ import type { exitVitestBySignal } from "./lib/vitest-process.mts";
 import {
   createVitestReportOwner,
   canParallelizeVitestOutput,
+  writeEmptyVitestListing,
   type VitestReportOwner,
 } from "./lib/vitest-report-owner.mts";
 import {
@@ -441,6 +442,10 @@ export async function runTestProjects(
   );
 
   if (runSpecs.length === 0) {
+    if (await writeEmptyVitestListing(forwardedArgs, process.cwd())) {
+      printTestSummary("passed", 0, performance.now() - suiteStartedAt);
+      return;
+    }
     printNoChangedTestTargets(changedTargetPlan?.skippedBroadFallbackPaths ?? []);
     printTestSummary("skipped", 0, performance.now() - suiteStartedAt);
     return;

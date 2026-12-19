@@ -233,9 +233,10 @@ describe("test-projects args", () => {
         "--js-base-64",
         "--expose-gc",
         resolveVitestCliEntry(),
-        ...(watch ? [] : ["run"]),
+        "run",
         "--config",
         "test/vitest/vitest.unit.config.ts",
+        ...(watch ? ["--watch"] : []),
         "src/foo.test.ts",
       ]);
     },

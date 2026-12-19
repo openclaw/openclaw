@@ -9,7 +9,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCLI, parseCLI } from "vitest/node";
 import { renderVitestCliOptions } from "../../scripts/generate-vitest-cli-options.mts";
 import { resolveVitestCliEntry } from "../../scripts/lib/vitest-build-prerequisites.mts";
-import { resolveExplicitVitestMode } from "../../scripts/lib/vitest-cli-mode.mts";
 import {
   DEFAULT_LONG_RUNNING_VITEST_NO_OUTPUT_TIMEOUT_MS,
   resolveDefaultVitestNoOutputTimeoutMs,
@@ -36,7 +35,10 @@ import {
   spawnWatchedVitestProcess,
   shouldSuppressVitestStderrLine,
 } from "../../scripts/run-vitest.mts";
-import { parseTestProjectsArgs } from "../../scripts/test-projects.test-support.mts";
+import {
+  createVitestRunSpecs,
+  parseTestProjectsArgs,
+} from "../../scripts/test-projects.test-support.mts";
 import { forceKillVitestProcessGroup } from "../../scripts/vitest-process-group.mts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { isProcessAlive } from "../helpers/process-wait.js";
@@ -619,6 +621,18 @@ registerHooks({resolve(specifier, context, nextResolve) {
       const { forwardedArgs } = parseTestProjectsArgs(delegated!);
       expect(parse(forwardedArgs)).toEqual(parse(argv));
     }
+  });
+
+  it("preserves a delegated file-first watch in a non-watching environment", () => {
+    const target = "src/commands/models.set.e2e.test.ts";
+    const args = [target, "--watch"];
+    expect(resolveTestProjectsDelegationArgs(args)).toEqual(args);
+    const [spec] = createVitestRunSpecs(args, { baseEnv: { CI: "1" } });
+    const parsed = nativeCLI(
+      spec!.pnpmArgs.slice(spec!.pnpmArgs.indexOf(resolveVitestCliEntry()) + 1),
+    );
+    expect(parsed.options).toMatchObject({ config: e2eConfig, watch: true });
+    expect(parsed.filter).toContain(target);
   });
 
   it.each<[string[], string[] | null]>([

@@ -27,6 +27,7 @@ lists that project's files without running its tests. The wrapper consumes the
 separator after the selected targets; a further `--` is preserved as Vitest's
 end-of-options marker.
 These positional `list` commands do not update the execution durations used for shard scheduling.
+An empty changed selection produces `[]` for a JSON file or test inventory.
 
 Plain-text `list --filesOnly` supports multiple projects. For JSON output, run
 one command per project with distinct filenames: the wrapper forwards the same
