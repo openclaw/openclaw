@@ -64,11 +64,18 @@ flow:
             senderId: alice
             senderName: Alice
             text:
-              expr: '`@openclaw ${config.progressSnippet}. Send progress "${config.progressText}", then reply exactly \`${config.finalReply}\`.`'
+              expr: '`@openclaw ${config.progressSnippet}. Use message(action=send, final=false) exactly once to post "${config.progressText}". That post is progress only; it does not answer my request. After the tool succeeds, return zero characters (no text, no NO_REPLY token, no more tools). I still need a separate final answer. When asked to finalize without tools, reply exactly \`${config.finalReply}\`.`'
           saveAs: progressInbound
         - call: waitForQaInboundCompletion
           args:
             [{ ref: state }, { ref: progressInbound }, { expr: "liveTurnTimeoutMs(env, 180000)" }]
+        - call: waitForCondition
+          args:
+            - lambda:
+                async: true
+                expr: "env.gateway.call('sessions.list', {}, { timeoutMs: 30000 }).then((result) => result.sessions?.find((session) => session.key === sessionKey && session.hasActiveRun === false))"
+            - expr: liveTurnTimeoutMs(env, 180000)
+            - 100
         - set: progressRequests
           value:
             expr: "env.mock ? (await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${requestCursorBefore}`)).filter((request) => String(request.allInputText ?? '').includes(config.progressSnippet)) : []"
@@ -84,7 +91,8 @@ flow:
               expr: "`expected one progress post then one final answer, saw ${JSON.stringify(progressPosts.map((message) => message.text))}; transcript final=${JSON.stringify(transcript.finalText)}`"
         - assert:
             expr: "transcript.assistantToolCallCounts.message === 1 && transcript.successfulToolCallCounts.message === 1"
-            message: expected exactly one message-tool call and one successful send
+            message:
+              expr: "`expected exactly one message-tool call and one successful send, saw ${transcript.assistantToolCallCounts.message ?? 0} calls and ${transcript.successfulToolCallCounts.message ?? 0} successes`"
         - set: finalizations
           value:
             expr: "progressRequests.filter((request) => request.prompt.includes(config.finalizationNeedle))"

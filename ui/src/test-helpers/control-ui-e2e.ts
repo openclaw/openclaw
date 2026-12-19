@@ -159,9 +159,9 @@ export async function waitForControlUiRoute(page: Page, target: ControlUiRouteTa
 
 export async function waitForControlUiSettingsTakeover(
   page: Page,
-  pathname = "/settings/appearance",
+  routeId: "appearance" | "profile" = "appearance",
 ): Promise<{ search: Locator; sidebar: Locator }> {
-  await waitForControlUiRoute(page, { pathname, routeId: "appearance" });
+  await waitForControlUiRoute(page, { pathname: `/settings/${routeId}`, routeId });
   const sidebar = page.locator(".settings-sidebar");
   const search = sidebar.getByRole("searchbox", { name: "Search settings" });
   await page.locator(".sidebar-shell").waitFor({ state: "hidden" });

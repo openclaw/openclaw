@@ -1,5 +1,6 @@
 import { SESSIONS_LIST_TRANSCRIPT_LIMIT } from "../../../../src/shared/session-list-limits.ts";
 import type { SessionsListResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
@@ -31,6 +32,7 @@ type RosterBinding = {
   observation?: ReturnType<SessionCapability["observeList"]>;
   snapshot: SessionListSnapshot;
   requested: boolean;
+  waitingForReply?: boolean;
   metadataLoading: boolean;
   metadataError: string | null;
   request?: Promise<void>;
@@ -213,8 +215,19 @@ class RosterActivityStore {
         }
       });
     }
-    if (!this.binding.requested && this.visible()) {
-      void this.refreshBinding(this.binding);
+    const binding = this.binding;
+    if (!binding.requested && this.visible()) {
+      const reply = pendingReconnectReply(connection.client);
+      if (!reply) {
+        void this.refreshBinding(binding);
+      } else if (!binding.waitingForReply) {
+        binding.waitingForReply = true;
+        void reply.then((resume) => {
+          if (resume && this.isCurrent(binding) && !binding.requested && this.visible()) {
+            void this.refreshBinding(binding);
+          }
+        });
+      }
     }
   }
 
@@ -223,7 +236,7 @@ class RosterActivityStore {
       this.involvingMe = involvingMe;
       this.retire();
       this.publish({ ...emptySnapshot, involvingMe });
-      this.synchronize();
+      void this.refresh();
     }
   }
 

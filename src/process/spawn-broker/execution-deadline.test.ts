@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
+import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
 import { runCommandWithTimeout, runExec } from "../exec.js";
 import { runWithSpawnBroker } from "./context.js";
 import { createSpawnBrokerHost, type SpawnBrokerHost } from "./host.js";
@@ -16,10 +17,7 @@ describe.skipIf(!supportsSpawnBrokerCommandTransport())(
     afterAll(async () => {
       await host.close();
     });
-    afterEach(() => {
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-    });
+    afterEach(restoreTimersAndMocks);
 
     it.each(["exec", "runner"] as const)(
       "stops %s execution without processing the Gateway watchdog",

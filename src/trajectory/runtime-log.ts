@@ -18,7 +18,7 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../infra/sqlite-jsonl-budget-error.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
-import { fileLogTransport } from "../logging/logger-file-transport.js";
+import { fileLogRevision, fileLogTransport } from "../logging/logger-file-transport.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
@@ -160,7 +160,7 @@ export async function visitTrajectoryLog(
   try {
     await using handle = await open(file, "r");
     const info = await handle.stat({ bigint: true });
-    const revision = [info.dev, info.ino, info.size, info.mtimeNs].join(":");
+    const revision = fileLogRevision(info);
     const range = listed?.revision === revision ? listed : undefined;
     let position = range?.start ?? 0;
     let end = range?.end ?? Number(info.size);
@@ -218,9 +218,21 @@ export async function visitTrajectoryLog(
   }
 }
 
-export async function readTrajectoryLog(file: string): Promise<TrajectoryLog | undefined> {
+export type TrajectoryLogPrefix = {
+  records: number;
+  bytes: number;
+  revision: string;
+};
+
+export async function readTrajectoryLog(
+  file: string,
+  onRecord?: (row: LogRecord, range: TrajectoryLogRange, index: number) => void,
+): Promise<TrajectoryLog | undefined> {
   const records: LogRecord[] = [];
-  const header = await visitTrajectoryLog(file, (_, row) => records.push(row));
+  const header = await visitTrajectoryLog(file, (_, row, range) => {
+    onRecord?.(row, range, records.length);
+    records.push(row);
+  });
   return header && { ...header, records };
 }
 
@@ -337,16 +349,17 @@ export async function appendLogBatch(
   }
 }
 
-function* encodeLog({ records, ...header }: TrajectoryLog) {
-  const start = JSON.stringify(header);
+function* encodeLog({ records, ...header }: TrajectoryLog, first = 0) {
+  const start = first === 0 ? JSON.stringify(header) : "";
   if (!records.length) {
     yield Buffer.from(start + "\n");
     return;
   }
-  for (let offset = 0; offset < records.length; offset += 32) {
+  const prefix = first === 0 ? start + "\x1e" : "";
+  for (let offset = first; offset < records.length; offset += 32) {
     yield encodeRecords(
       records.slice(offset, offset + 32),
-      offset === 0 ? start + "\x1e" : "\x1e",
+      offset === first ? prefix : "\x1e",
       offset + 32 >= records.length ? "\n" : "",
     );
   }
@@ -356,10 +369,19 @@ export function publishTrajectoryLog(
   file: string,
   log: TrajectoryLog,
   assertCurrent: () => void,
-  retained?: Awaited<ReturnType<typeof readRollingSuffix>>,
+  retained?: Awaited<ReturnType<typeof readRollingSuffix>> | TrajectoryLogPrefix,
 ) {
-  if (!retained) {
-    return fileLogTransport.writeBatch({ file, replace: encodeLog(log), assertCurrent });
+  if (!retained || "records" in retained) {
+    return fileLogTransport.writeBatch({
+      file,
+      replace: encodeLog(log),
+      assertCurrent,
+      prefix: retained && {
+        bytes: retained.bytes,
+        revision: retained.revision,
+        suffix: encodeLog(log, retained.records),
+      },
+    });
   }
   const { header, suffix } = retained;
   const next = encodeRecords(log.records, "", "\n");

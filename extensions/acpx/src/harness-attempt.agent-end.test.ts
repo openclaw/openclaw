@@ -2204,6 +2204,20 @@ describe("runAcpHarnessAttempt contained turns", () => {
     expect(promptText).toContain("Antigravity built-in tools are disabled in this turn");
     expect(promptText).toContain("no other tools are available. Answer without calling tools.");
   });
+
+  it("passes served exec/process tool names to the prompt build helper", async () => {
+    const spy = vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-runtime"),
+      "resolveAgentHarnessBeforePromptBuildResult",
+    );
+    toolsMock.open.mockResolvedValueOnce({ ...loopback(), toolNames: ["exec", "process"] });
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    await runContained(
+      makeInput({ pluginHarnessToolPolicyRestricted: true }),
+      containedRuntime(["default"]),
+    );
+    expect(spy.mock.calls.at(-1)?.[0]?.execContext?.toolNames()).toEqual(["exec", "process"]);
+  });
 });
 
 describe("runAcpHarnessAttempt thinking level", () => {

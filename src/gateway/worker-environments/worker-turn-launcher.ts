@@ -6,17 +6,21 @@ import type {
   SessionPlacementAdmissionProvider,
   SessionPlacementSandboxParams,
 } from "../../agents/session-placement-admission.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import {
   composeSessionSourceAssertion,
   createDynamicSessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { markDiagnosticRunProgress } from "../../logging/diagnostic-run-activity.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { createLazyRuntimeModule } from "../../shared/lazy-runtime.js";
 import { WORKER_ADMISSION_DEADLINE_MS } from "../../worker/worker-connection-contract.js";
 import { StaleWorkerBuildError } from "./admission.js";
+import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
+import { requiredSandboxDevicePlacementError } from "./placement-destination.js";
 import { assertMigratedPlacement } from "./placement-migration-guard.js";
 import { isCurrentPlacementTurnClaim } from "./placement-record.js";
 import type { WorkerSessionPlacementRecord, WorkerSessionTurnClaim } from "./placement-store.js";
@@ -143,6 +147,18 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
             readRunOperatorAuthority(inputTurn)?.participationCeiling,
           );
           let identity = resolvePlacementIdentity(claim, current);
+          const reader = getReplyOperationSessionReader(inputTurn.replyOperation);
+          const placementEntry = await readSessionEntryReadOnlyInWorker(
+            {
+              ...identity,
+              storePath: reader?.database.path ?? resolveSessionStorePathForScope(identity),
+            },
+            assertCurrent,
+            reader,
+          );
+          if (placementEntry?.sessionId !== identity.sessionId) {
+            throw new Error("Worker turn session source is unavailable; retry.");
+          }
           const reportProvisioning = () =>
             emitAgentRunStatusEvent({
               runId: claim.runId,
@@ -209,6 +225,19 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               const previousSetup = initialSetup;
               initialSetup = ready;
               await previousSetup?.release();
+            }
+            const sandboxError = requiredSandboxDevicePlacementError(
+              placementEntry.sandbox,
+              Boolean(
+                placementEntry.sandbox === "required" &&
+                routablePlacement.environmentId &&
+                options.environments.get(routablePlacement.environmentId)?.providerId ===
+                  DEVICE_WORKER_PROVIDER_ID,
+              ),
+              inputTurn.config?.cloudWorkers?.requiredProfile,
+            );
+            if (sandboxError) {
+              throw new Error(sandboxError);
             }
             if (
               routablePlacement.state === "reclaimed" ||

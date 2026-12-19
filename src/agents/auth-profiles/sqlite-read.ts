@@ -9,6 +9,7 @@ import {
 } from "../../infra/database-engine/context.js";
 import { captureSqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema.js";
 import { runSqliteReadOnlyWorker } from "../../infra/sqlite-readonly-worker.js";
+import { lendReusableSqliteSnapshot } from "../../infra/sqlite-snapshot-reuse.js";
 import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
 import {
   inspectDatabasePathIdentity,
@@ -467,12 +468,20 @@ export async function readAuthProfileSources(
     context.maintenanceScope?.assertAdmission();
     options.assertCurrent?.();
   };
+  const lent =
+    options.artifactPreserving && sources.some((source) => source.kind === "shared-state")
+      ? lendReusableSqliteSnapshot(context.admission.databasePath)
+      : undefined;
   const result = await runOpenClawStateWorkerOperation(
     context,
     async (scope) => {
       await scope.execute({
         type: "authProfiles.readSources",
-        input: { artifactPreserving: options.artifactPreserving ?? false, sources },
+        input: {
+          artifactPreserving: options.artifactPreserving ?? false,
+          sources,
+          snapshot: lent?.image,
+        },
       });
       return true;
     },
@@ -516,7 +525,7 @@ export async function readAuthProfileSources(
         }),
       }),
     },
-  );
+  ).finally(() => lent?.release());
   assertCurrent();
   if (result && !rows) {
     throw new Error("Auth profile read completed without its rows");

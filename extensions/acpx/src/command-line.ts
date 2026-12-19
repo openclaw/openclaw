@@ -142,6 +142,13 @@ function isAcpCommand(
   if (matchesExecutableName(commandName, params.executableName)) {
     return true;
   }
+  // The generated Claude wrapper launches with process.execPath, including under Bun.
+  if (matchesExecutableName(commandName, "bun")) {
+    return (
+      params.executableName === "claude-agent-acp" &&
+      basename(parts[1] ?? "") === "claude-agent-acp-wrapper.mjs"
+    );
+  }
   if (!matchesExecutableName(commandName, "node")) {
     return false;
   }

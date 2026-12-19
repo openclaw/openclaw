@@ -1,3 +1,4 @@
+import { DEFAULT_SETTINGS_ROUTE } from "../app-navigation.ts";
 import { routeIdFromPath, isSessionRouteId, type RouteId } from "../app-route-paths.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { ShellOwner } from "./app-host.tsx";
@@ -287,14 +288,14 @@ export function connectShellIdle(
           : event.target.closest(".sidebar-identity-card, [data-sidebar-session-menu]")
             ? "sidebar-menus"
             : event.target.closest('[data-value="command:settings"]')
-              ? "appearance"
+              ? DEFAULT_SETTINGS_ROUTE
               : event.target.closest('[data-value="command:debug-overlay"]')
                 ? "debug"
                 : undefined;
     if (key) {
       prioritize(key);
-      if (key === "appearance" && ready()) {
-        void warmRoute("appearance").catch(() => undefined);
+      if (key === DEFAULT_SETTINGS_ROUTE && ready()) {
+        void warmRoute(key).catch(() => undefined);
       }
     }
   };

@@ -89,6 +89,7 @@ export function resolveCronJobRunRevision(job: CronStoredJob): string {
 
 export function resolveCronRequesterExecutionRevision(job: CronStoredJob): string {
   const {
+    openClawIdSuspension: _openClawIdSuspension,
     streamOperatorSource: _streamOperatorSource,
     createdActor: _createdActor,
     ownerProfileId: _ownerProfileId,

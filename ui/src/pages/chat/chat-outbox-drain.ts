@@ -51,7 +51,7 @@ import {
   chatProviderReviewRow,
   holdProviderReviewQueuedInputs,
 } from "./chat-provider-review.ts";
-import { parkedChatQueueRows } from "./chat-queue-pause.ts";
+import { chatOutboxHead, chatOutboxRequiresIdle } from "./chat-queue-pause.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import type { PendingComposerSnapshot } from "./chat-send-composer.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -183,7 +183,7 @@ async function reconcileStoredChatOutboxHead(
   ) {
     return "blocked";
   }
-  if (item.sendAttempts || item.sendRequestStartedAtMs !== undefined || item.queueMode) {
+  if (!chatOutboxRequiresIdle(item)) {
     return { status: "send", item };
   }
   if (!reconcileActiveRun) {
@@ -285,28 +285,21 @@ async function drainStoredChatOutbox(
     if (!outbox) {
       return;
     }
-    const isRouteBlocked = (entry: ChatQueueItem) => {
+    const eligible = (entry: ChatQueueItem) => {
+      if (skippedItemIds.has(entry.id)) {
+        return false;
+      }
       const key = chatOutboxConversationKey(host, outbox, entry);
-      return key !== undefined && blockedRoutes.has(key);
+      return key === undefined || !blockedRoutes.has(key);
     };
     const priorityItem = outbox.queue.find(
       (entry) =>
-        !skippedItemIds.has(entry.id) &&
-        !isRouteBlocked(entry) &&
         lane.freshAdmissions.has(entry.id) &&
-        (entry.queueMode === "steer" || entry.queueMode === "interrupt"),
+        (entry.queueMode === "steer" || entry.queueMode === "interrupt") &&
+        eligible(entry),
     );
-    const parked = parkedChatQueueRows(host, scope);
     const storedItem =
-      priorityItem ??
-      outbox.queue.find(
-        (entry) =>
-          !skippedItemIds.has(entry.id) &&
-          !isRouteBlocked(entry) &&
-          (lane.freshAdmissions.has(entry.id) ||
-            (!parked?.has(entry.id) &&
-              (entry.sendState !== "failed" || entry.localCommandName || entry.offlineTarget))),
-      );
+      priorityItem ?? chatOutboxHead(host, outbox.queue, eligible, scope, lane.freshAdmissions);
     if (!storedItem) {
       return;
     }

@@ -304,17 +304,14 @@ export function isEmptyLengthStop(
   );
 }
 
-/**
- * Settled tool results let the run owner continue the same transcript unless the
- * batch ended the turn, started async work, or sent an approval prompt.
- */
 export function settledToolsAllowContinuation(
   attempt: Pick<EmbeddedRunAttemptResult, "toolMetas" | "didSendDeterministicApprovalPrompt">,
   settledEvidence: { intentionalTermination: boolean },
+  allowSettledAsync = false,
 ): boolean {
   return (
     !settledEvidence.intentionalTermination &&
-    !hasAsyncActivity(attempt.toolMetas) &&
+    (allowSettledAsync || !hasAsyncActivity(attempt.toolMetas)) &&
     !attempt.didSendDeterministicApprovalPrompt
   );
 }
@@ -330,11 +327,12 @@ export function canContinueSettledTranscript(
     | "currentAttemptReplayMetadata"
   >,
   settledEvidence: { intentionalTermination: boolean; allToolsProvenSettled: boolean },
+  allowSettledAsync = false,
 ): boolean {
   return (
     (isCurrentAttemptReplaySafe(attempt) || settledEvidence.allToolsProvenSettled) &&
     attempt.itemLifecycle.activeCount === 0 &&
-    settledToolsAllowContinuation(attempt, settledEvidence)
+    settledToolsAllowContinuation(attempt, settledEvidence, allowSettledAsync)
   );
 }
 
