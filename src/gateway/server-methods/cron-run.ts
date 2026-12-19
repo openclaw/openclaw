@@ -1,4 +1,8 @@
-import { validateCronRunParams } from "../../../packages/gateway-protocol/src/index.js";
+import {
+  ErrorCodes,
+  errorShape,
+  validateCronRunParams,
+} from "../../../packages/gateway-protocol/src/index.js";
 import { isInvalidCronSessionTargetIdError } from "../../cron/session-target.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isRecord } from "../../utils.js";
@@ -6,7 +10,7 @@ import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
 import { assertCronModelJobAllowed, resolveCronMutationCommitGuard } from "./cron-caller-scope.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
-import { assertHumanCronExecutionAccess } from "./cron-human-owner.js";
+import { assertHumanCronExecutionAccess, CronHostCommandRefusal } from "./cron-human-owner.js";
 import { cronRunQueuesBehindCaller } from "./cron-input-validation.js";
 import {
   assertCronReadCurrent,
@@ -41,6 +45,10 @@ export const cronRunHandler = scopedCronJobHandler(
       );
       result = await context.cron.enqueueRun(jobId, p.mode ?? "force", { commitGuard });
     } catch (error) {
+      if (error instanceof CronHostCommandRefusal) {
+        respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, error.message));
+        return;
+      }
       if (error instanceof TypeError) {
         respondInvalidCronParams(respond, "cron.run", formatErrorMessage(error));
         return;

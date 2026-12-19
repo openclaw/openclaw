@@ -124,6 +124,10 @@ const refusalCauses = {
     why: "Changing command or on-exit automations needs a Control UI administrator or the configured channel owner.",
     nextStep: "Ask one of them in chat, or use the Automations page.",
   },
+  "automation-host-command-admin-only": {
+    why: "Running, enabling, or changing a host command requires administrator access.",
+    nextStep: "Ask an administrator with operator.admin to perform this action.",
+  },
   "automation-agent-admin-only": {
     why: "Only a Control UI administrator or the configured channel owner can assign an automation to another agent.",
     nextStep: "Ask one of them in chat, or use the Automations page.",

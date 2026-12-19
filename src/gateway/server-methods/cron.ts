@@ -67,6 +67,7 @@ import { cronHistoryHandler } from "./cron-history.js";
 import {
   assertHumanCronJobAccess,
   assertSharedOwnerAssignment,
+  CronHostCommandRefusal,
   assertHumanCronExecutionAccess,
   assertHumanCronTargetAccess,
   canHumanManageCronJob,
@@ -144,6 +145,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       readGatewayRequestMutationAuthority(request);
     sessionMutationCommitGuard();
     const respondUpdateError = (error: unknown) => {
+      if (error instanceof CronHostCommandRefusal) {
+        respond(false, undefined, errorShape(ErrorCodes.FORBIDDEN, error.message));
+        return;
+      }
       if (error instanceof AutomationEditError) {
         respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, error.message));
         return;
@@ -353,12 +358,17 @@ export const cronHandlers: GatewayRequestHandlers = {
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
       if (changingOwner && !acceptingOwner && transferTo === GATEWAY_OWNER_PROFILE_ID) {
-        if (assigningSharedOwner && singleField && candidate.expectedConfigRevision) {
+        if (
+          jobToUpdate.enabled &&
+          assigningSharedOwner &&
+          singleField &&
+          candidate.expectedConfigRevision
+        ) {
           throw new TypeError(
             "Refresh the automation and accept the current transfer offer. To assign without an offer, save its full settings.",
           );
         }
-        await assertSharedOwnerAssignment(client, jobToUpdate, patch);
+        await assertSharedOwnerAssignment(client, jobToUpdate, patch, context.getRuntimeConfig());
       }
       assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
       assertOwnerSelectionCurrent?.();
@@ -828,6 +838,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       if (
         !(err instanceof TypeError) &&
+        !(err instanceof CronHostCommandRefusal) &&
         !(err instanceof RangeError) &&
         !isCronInvalidRequestError(err)
       ) {

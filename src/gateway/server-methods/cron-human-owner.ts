@@ -7,6 +7,7 @@ import { resolveCronSessionTargetSessionKey } from "../../cron/session-target.js
 import { cronUpdateRequiresStreamExecAuthority } from "../../cron/stream-exec-authority.js";
 import type { CronJob, CronJobPatch, CronStoredJob } from "../../cron/types.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
 import { readResidentUserProfileId } from "../../state/user-profile-list.js";
@@ -15,6 +16,7 @@ import {
   currentOwnerDevicePrincipal,
   type OpenClawIdTunnelPrincipal,
 } from "../openclaw-id/tunnel-principal.js";
+import { OperatorRefusalError } from "../operator-refusal.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
 import {
@@ -145,11 +147,17 @@ export async function assertSharedOwnerAssignment(
   client: GatewayClient | null,
   job: CronStoredJob,
   patch: CronJobPatch,
+  cfg: OpenClawConfig,
 ): Promise<void> {
   if (job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID) {
     throw new TypeError("Use the current transfer offer to accept this automation.");
   }
   if (job.enabled) {
+    if (!isOpenClawIdEnabled(cfg.gateway?.openclawId)) {
+      throw new TypeError(
+        "OpenClaw ID is disabled. Select an available personal profile instead of Shared owner.",
+      );
+    }
     if (await resolveOpenClawIdOwnerProfile()) {
       throw new TypeError(
         "The OpenClaw ID owner signs in with a linked profile. Select that profile instead of Shared owner.",
@@ -165,14 +173,17 @@ export async function assertSharedOwnerAssignment(
       "Sign in as the OpenClaw ID owner with administrator access to accept this transfer.",
     );
   }
-  if (
-    job.pendingOwnerProfileId ||
-    job.payload.kind !== "agentTurn" ||
-    patch.payload?.kind !== "agentTurn" ||
-    patch.payload.message === undefined
-  ) {
+  if (job.pendingOwnerProfileId) {
+    throw new TypeError("Ask the current owner to cancel the pending transfer offer first.");
+  }
+  if (job.payload.kind !== "agentTurn") {
     throw new TypeError(
-      "Refresh the automation and accept the current transfer offer. To assign a paused automation without an offer, save its full settings.",
+      "Only paused agent turns can be assigned to Shared owner this way. Select an available personal profile.",
+    );
+  }
+  if (patch.payload?.kind !== "agentTurn" || patch.payload.message === undefined) {
+    throw new TypeError(
+      "To assign a paused agent turn without a transfer offer, save its full settings.",
     );
   }
 }
@@ -200,6 +211,12 @@ export async function prepareCronOwnerChange(
       throw new TypeError("The selected human owner changed. Select the owner again.");
     }
   };
+}
+
+export class CronHostCommandRefusal extends OperatorRefusalError {
+  constructor(action: string) {
+    super("automation-host-command-admin-only", { action });
+  }
 }
 
 export function assertHumanCronExecutionAccess(
@@ -242,9 +259,7 @@ export function assertHumanCronExecutionAccess(
         (key === "enabled" && patch.enabled === false),
     );
   if (!passivePatch) {
-    throw new TypeError(
-      "You need operator.admin to run, enable, or change a host command. Ask an administrator to make this change.",
-    );
+    throw new CronHostCommandRefusal(patch ? "update this automation" : "run this automation");
   }
 }
 

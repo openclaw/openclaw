@@ -228,7 +228,10 @@ describe("cron ownership access matrix", () => {
             { id: job.id, patch: { enabled: true } },
             { context, client },
           );
-          expect(respond.mock.calls[0]?.[2]?.message).toContain("operator.admin");
+          expect(respond.mock.calls[0]?.[2]).toMatchObject({
+            code: "FORBIDDEN",
+            message: expect.stringContaining("Ask an administrator with operator.admin"),
+          });
           expect(context.cron.updateWithPrecondition).toHaveBeenCalledTimes(
             boundary === "guard" ? 0 : 1,
           );
@@ -253,7 +256,14 @@ describe("cron ownership access matrix", () => {
         { schedule: { kind: "stream", command: ["fixture"] } },
       ] satisfies Partial<CronJob>[]) {
         context.cron.getJob.mockReturnValueOnce({ ...job, ...changed });
-        expect((await run()).respond.mock.calls[0]?.[0]).toBe(false);
+        const reply = (await run()).respond.mock.calls[0];
+        expect(reply?.[0]).toBe(false);
+        if (!("ownerProfileId" in changed)) {
+          expect(reply?.[2]).toMatchObject({
+            code: "FORBIDDEN",
+            message: expect.stringContaining("Ask an administrator with operator.admin"),
+          });
+        }
       }
       const stream: CronStoredJob = {
         ...job,

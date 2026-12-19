@@ -97,13 +97,17 @@ The current owner can cancel it. When the recipient selects **Accept and use
 my account**, the automation keeps its next scheduled run and does not run
 immediately.
 
-Transferring an active automation to **Shared owner** always requires
-acceptance. The recipient must connect as the OpenClaw ID owner
+To offer an active automation to **Shared owner**, the Gateway must have
+OpenClaw ID enabled. If it's disabled, select an available personal profile.
+To accept, the recipient must connect as the OpenClaw ID owner
 with administrator access and the Shared owner profile. A Gateway token or
 password alone cannot accept the offer. If the owner signs in with a linked
 personal profile, select that profile instead. For an existing offer, cancel
-it first. To assign a paused agent-turn job without an offer, the verified
-Shared owner administrator can select **Shared owner** and save the settings.
+it first.
+
+To take ownership of a paused agent-turn job without an offer, the verified
+Shared owner administrator can select **Shared owner** and save the full
+settings. For a paused system event, select a personal profile instead.
 
 Model execution uses the owning agent's credentials or the automation's explicit
 `model@profile` pin. Jobs without trusted creator provenance remain
