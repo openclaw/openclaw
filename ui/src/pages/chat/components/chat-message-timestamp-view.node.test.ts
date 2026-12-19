@@ -38,10 +38,6 @@ it("names the model that answered, not a transcript notice saved after it", () =
   });
 });
 
-it("shows the latest reply's context after the prompt shrank within the group", () => {
-  expect(extractGroupMeta(group(reply(900), reply(400)), 1000)?.contextPercent).toBe(40);
-});
-
 it("reports unavailable usage for an interrupted partial saved after a reply", () => {
   const partial = {
     provider: "openclaw",

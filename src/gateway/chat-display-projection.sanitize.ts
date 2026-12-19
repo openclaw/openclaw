@@ -9,7 +9,7 @@ import {
 } from "@openclaw/normalization-core/record-coerce";
 import { prepareAgentRunReplyText } from "../agents/agent-run-terminal-reply.js";
 import { decodeRequesterOrigin } from "../agents/requester-origin.js";
-import { derivePromptTokens, normalizeContextUsage, normalizeUsage } from "../agents/usage.js";
+import { normalizeContextUsage, normalizeUsage } from "../agents/usage.js";
 import { readTaggedReplyControl } from "../auto-reply/reply/tagged-reply-control.js";
 import { buildInboundMediaUriFromPath } from "../media/inbound-media-path.js";
 import { parseInboundMediaUri } from "../media/inbound-media-uri.js";
@@ -526,24 +526,12 @@ export function sanitizeChatHistoryMessage(
       entry.role === "assistant"
         ? sanitizeNumericMetadata(entry[field], field === "usage" ? USAGE_FIELDS : COST_FIELDS)
         : undefined;
-    const raw = readObjectRecord(entry[field]);
-    const normalized = field === "usage" && sanitized ? normalizeUsage(raw) : undefined;
-    if (sanitized && normalized) {
-      // Clients read canonical counters only, whatever names the provider saved.
-      for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
-        if (normalized[key] !== undefined) {
-          sanitized[key] = normalized[key];
-        }
-      }
-      // Replies saved without a context marker still report their prompt size. Legacy CLI usage
-      // without a marker is cumulative, so it has none.
-      const promptTokens = derivePromptTokens(normalized);
-      if (promptTokens !== undefined && raw?.contextUsage === undefined && entry.api !== "cli") {
-        sanitized.contextUsage = {
-          state: "available",
-          promptTokens,
-          totalTokens: promptTokens + (normalized.output ?? 0),
-        };
+    const normalized =
+      field === "usage" && sanitized ? normalizeUsage(readObjectRecord(entry[field])) : undefined;
+    // Clients read canonical counters only, whatever names the provider saved.
+    for (const key of ["input", "output", "cacheRead", "cacheWrite"] as const) {
+      if (sanitized && normalized?.[key] !== undefined) {
+        sanitized[key] = normalized[key];
       }
     }
     if (sanitized) {

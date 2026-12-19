@@ -319,18 +319,6 @@ it("normalizes context markers independently from assistant billing", () => {
   ]);
 });
 
-it("sends the prompt size of replies saved without a context marker", () => {
-  const usage = { input: 1_000, output: 40, cacheRead: 500 };
-  const projected = sanitizeChatHistoryMessages([
-    assistant("done", { usage }),
-    assistant("done", { api: "cli", usage }),
-  ]) as Array<{ usage?: unknown }>;
-  expect(projected.map((entry) => entry.usage)).toEqual([
-    { ...usage, contextUsage: { state: "available", promptTokens: 1_500, totalTokens: 1_540 } },
-    usage,
-  ]);
-});
-
 it("sends canonical counters for replies saved with provider usage names", () => {
   const usage = {
     inputTokens: 1_200,
