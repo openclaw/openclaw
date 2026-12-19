@@ -321,6 +321,7 @@ describe("test-projects args", () => {
 
   it.each([
     ["--r", "."],
+    ["-ut", "smoke"],
     ["--api", "51204"],
     ["--api=51204"],
     ["--sequence.sequencer", "./sequencer.mjs"],
@@ -335,6 +336,14 @@ describe("test-projects args", () => {
       ...option,
       "--filesOnly",
     ]);
+  });
+
+  it("keeps a grouped short-option value after list", () => {
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const [spec] = runSpecs([config, "--", "list", "-ut", "smoke", "--filesOnly"]);
+    const parsed = parseCLI(["vitest", ...spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)]);
+    expect(parsed.options.testNamePattern).toBe("smoke");
+    expect(parsed.filter).not.toContain("smoke");
   });
 
   it("retains forwarded E2E files in mixed package listings", () => {

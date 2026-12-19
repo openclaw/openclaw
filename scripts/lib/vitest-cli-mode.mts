@@ -202,16 +202,16 @@ export function vitestOptionConsumesNextArg(arg: string, nextArg?: string): bool
   ) {
     return false;
   }
-  const option = token.replace(
+  const name =
+    token.startsWith("--") && !token.startsWith("---") ? token.slice(2) : token.slice(-1);
+  const option = `${name.length === 1 ? "-" : "--"}${name}`.replace(
     /([a-z])-([a-z])/gu,
     (_, a: string, b: string) => a + b.toUpperCase(),
   );
   if (nextArg === "true" || nextArg === "false") {
     return true;
   }
-  const takesValue = VITEST_OPTION_TAKES_VALUE.get(
-    option.startsWith("--") && option.length === 3 ? option.slice(1) : option,
-  );
+  const takesValue = VITEST_OPTION_TAKES_VALUE.get(option);
   if (takesValue !== undefined) {
     return takesValue;
   }
