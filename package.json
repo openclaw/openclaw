@@ -2204,6 +2204,8 @@
     "test:changed": "node scripts/test-projects.mts --changed origin/main",
     "test:changed:max": "node scripts/test-projects-max.mts --changed origin/main",
     "test:channels": "node scripts/run-vitest.mjs run --config test/vitest/vitest.channels.config.ts",
+    "test:cli-options:check": "node scripts/generate-vitest-cli-options.mts --check",
+    "test:cli-options:gen": "node scripts/generate-vitest-cli-options.mts",
     "test:contracts": "pnpm test:contracts:channels && pnpm test:contracts:plugins",
     "test:contracts:channels": "node scripts/test-projects.mts --maxWorkers=1 test/vitest/vitest.contracts-channel-surface.config.ts test/vitest/vitest.contracts-channel-config.config.ts test/vitest/vitest.contracts-channel-registry.config.ts test/vitest/vitest.contracts-channel-session.config.ts",
     "test:contracts:plugins": "node scripts/test-projects.mts --maxWorkers=1 src/plugins/contracts",

@@ -35,8 +35,13 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const region =
     /\/\/ BEGIN GENERATED VITEST CLI OPTIONS\n[\s\S]*?\/\/ END GENERATED VITEST CLI OPTIONS\n/u;
   assert.match(source, region, "The native option metadata region is missing");
-  fs.writeFileSync(
-    output,
-    source.replace(region, () => renderVitestCliOptions(createCLI())),
-  );
+  const expected = source.replace(region, () => renderVitestCliOptions(createCLI()));
+  if (process.argv.includes("--check")) {
+    if (source !== expected) {
+      console.error("Vitest CLI option metadata is stale. Run pnpm test:cli-options:gen.");
+      process.exitCode = 1;
+    }
+  } else {
+    fs.writeFileSync(output, expected);
+  }
 }

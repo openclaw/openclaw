@@ -52,6 +52,38 @@ it("keeps pre-bootstrap option metadata aligned with native Vitest", () => {
   ).toContain(renderVitestCliOptions(createCLI()));
 });
 
+it("checks generated option metadata without writing", () => {
+  const root = tempDirs.make("vitest-options-check-");
+  fs.mkdirSync(nodePath.join(root, "scripts/lib"), { recursive: true });
+  const generator = nodePath.join(root, "scripts/generate-vitest-cli-options.mts");
+  const output = nodePath.join(root, "scripts/lib/vitest-cli-mode.mts");
+  fs.copyFileSync(nodePath.resolve("scripts/generate-vitest-cli-options.mts"), generator);
+  fs.copyFileSync(nodePath.resolve("scripts/lib/vitest-cli-mode.mts"), output);
+  fs.symlinkSync(
+    nodePath.resolve("node_modules"),
+    nodePath.join(root, "node_modules"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  for (const stale of [false, true]) {
+    if (stale) {
+      fs.writeFileSync(
+        output,
+        fs.readFileSync(output, "utf8").replace('["--allowOnly", false]', '["--allowOnly", true]'),
+      );
+    }
+    const before = fs.readFileSync(output);
+    const mtime = fs.statSync(output, { bigint: true }).mtimeNs;
+    const result = spawnSync(resolveTestNodeExecPath(), [generator, "--check"], {
+      cwd: root,
+      encoding: "utf8",
+      env: testRunnerFixtureEnv(),
+    });
+    expect(result.status, result.stderr).toBe(stale ? 1 : 0);
+    expect(fs.readFileSync(output)).toEqual(before);
+    expect(fs.statSync(output, { bigint: true }).mtimeNs).toBe(mtime);
+  }
+});
+
 const posixIt = process.platform === "win32" ? it.skip : it;
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const file = "test/scripts/run-vitest.test.ts";

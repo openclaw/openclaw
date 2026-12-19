@@ -4433,11 +4433,18 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
 
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
-    if (nativeCommand === "list" && index === commandIndex) {
-      continue;
+    if (index === commandIndex) {
+      if (nativeCommand === "list") {
+        continue;
+      }
+      if (nativeCommand === "run") {
+        forwardedArgs.push(arg);
+        nonTargetArgs.push(arg);
+        continue;
+      }
     }
     if (arg === "--") {
-      if (nativeCommand === "list" || nativeCommand === "run" || wrapperSeparatorSeen) {
+      if (nativeCommand === "list" || wrapperSeparatorSeen) {
         nativeTail = args.slice(index);
         forwardedArgs.push(...nativeTail);
         nonTargetArgs.push(...nativeTail);
@@ -4445,7 +4452,11 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
       }
       wrapperSeparatorSeen = true;
       const forwardedCommandIndex = getVitestSubcommandIndex(args.slice(index + 1));
-      if (forwardedCommandIndex >= 0 && args[index + 1 + forwardedCommandIndex] === "list") {
+      if (
+        !nativeCommand &&
+        forwardedCommandIndex >= 0 &&
+        args[index + 1 + forwardedCommandIndex] === "list"
+      ) {
         nativeCommand = "list";
         commandIndex = index + 1 + forwardedCommandIndex;
       }

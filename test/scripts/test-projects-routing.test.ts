@@ -389,6 +389,25 @@ describe("test-projects args", () => {
     },
   );
 
+  it("forwards native options after an explicit run target", () => {
+    const file = "src/commands/models.set.e2e.test.ts";
+    const [spec] = runSpecs(["run", file, "--", "--maxWorkers=1", "-t", "smoke"]);
+    const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+    const parsed = parseCLI(["vitest", ...args]);
+    expect(parsed.options).toMatchObject({ maxWorkers: 1, testNamePattern: "smoke" });
+    expect(args).not.toContain("--");
+  });
+
+  it("keeps the recognized run command out of path lookup", () => {
+    const cwd = tempDirs.make("vitest-run-path-");
+    fs.mkdirSync(path.join(cwd, "run"));
+    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+    const parsed = parseArgs(["run", config], cwd);
+    expect(parsed.targetArgs).toEqual([config]);
+    expect(parsed.nonTargetArgs).toEqual(["run"]);
+    expect(parseArgs([config, "run"], cwd).targetArgs).toEqual([config, "run"]);
+  });
+
   it("keeps a literal list after the native separator in execution mode", () => {
     const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
     const [spec] = runSpecs([config, "--", "--", "list"]);
