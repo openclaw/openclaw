@@ -237,8 +237,8 @@ final class VoiceWakeManager {
         self.recognitionTask?.cancel()
         self.recognitionTask = nil
 
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
+        let request = Self.makeRecognitionRequest(
+            supportsOnDeviceRecognition: self.speechRecognizer?.supportsOnDeviceRecognition == true)
         self.recognitionRequest = request
 
         let inputNode = audioEngine.inputNode
@@ -412,6 +412,13 @@ final class VoiceWakeManager {
             // Retain ownership so a later teardown retries instead of claiming
             // the shared session was released when AVAudioSession rejected it.
         }
+    }
+
+    static func makeRecognitionRequest(supportsOnDeviceRecognition: Bool) -> SFSpeechAudioBufferRecognitionRequest {
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.requiresOnDeviceRecognition = supportsOnDeviceRecognition
+        return request
     }
 
     private nonisolated static func microphonePermissionMessage(kind: String) -> String {
