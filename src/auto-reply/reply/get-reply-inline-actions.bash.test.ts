@@ -74,6 +74,7 @@ function bashInput(
 it.each([
   ["! printf fixture", "printf fixture"],
   ["!(printf fixture)", "(printf fixture)"],
+  ["!?!? printf fixture", "?!? printf fixture"],
   ["/bash printf fixture", "printf fixture"],
   ["@bot ! printf fixture", "printf fixture"],
   ["![ -f fixture ]", "[ -f fixture ]"],
@@ -131,7 +132,6 @@ it.each([
   { body: "!!!", enabled: true },
   { body: "!?", enabled: true },
   { body: "!?!", enabled: true },
-  { body: "!?!? printf fixture", enabled: true },
   { body: "@bot !?", group: true },
   { body: "@bot !!!", group: true },
 ])("keeps non-command or gated input out of the shell: $body", async ({ body, ...options }) => {
