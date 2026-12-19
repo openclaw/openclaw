@@ -17,15 +17,23 @@ function skillSignatures(registry: PluginRegistry, metadata?: PluginMetadataSnap
     }
     const m = metadata?.byPluginId.get(r.id);
     const dir = r.agentSkillsDir ?? m?.agentSkillsDir ?? "";
-    const skills = (m?.skills ?? []).join(",");
-    if (!dir && !skills) {
+    const skills = m?.skills ?? [];
+    if (!dir && !skills.length) {
       continue;
     }
     const owner = m ? resolvePluginManifestInstallOwner(m) : undefined;
     const install = owner ? metadata?.index.installRecords[owner] : undefined;
     const art = artifactKey(install) ?? "";
     out.set(r.id, {
-      sig: `${dir}:${skills}:${r.version ?? m?.version ?? ""}:${art}`,
+      sig: JSON.stringify([
+        m?.rootDir ?? r.rootDir ?? "",
+        m?.origin ?? r.origin,
+        m?.bundleFormat ?? r.bundleFormat ?? "",
+        dir,
+        skills,
+        r.version ?? m?.version ?? "",
+        art,
+      ]),
       local: !art || install?.source === "path",
     });
   }

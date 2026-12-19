@@ -572,9 +572,15 @@ it.each([
   let firstReloads = 0;
   let firstSkills = mode === "overlap-command-add" ? [] : ["first-skill"];
   let firstVersion = "1.0.0";
+  let firstRootDir = "/tmp/first-a";
   const isNpm = mode === "skill-explicit-npm";
   const makeSnapshot = () => {
-    const first = { id: "first", skills: firstSkills, version: firstVersion };
+    const first = {
+      id: "first",
+      rootDir: firstRootDir,
+      skills: firstSkills,
+      version: firstVersion,
+    };
     const snap = createPluginMetadataSnapshotFixture({
       plugins: [
         isNpm ? recordPluginManifestInstallOwner(first, "first") : first,
@@ -645,12 +651,15 @@ it.each([
           : ["plain", "native"];
     expect(starts).toEqual(afterFirst);
     if (mode === "skill-config-reload") {
+      firstRootDir = "/tmp/first-b";
+      await fixture.reload(undefined, ["first"], ["plugins.load.paths"]);
+      expect(starts).toEqual(["plain", "native", "native"]);
       firstVersion = "1.0.1";
       await fixture.reload(undefined, ["first"], changedPaths);
-      expect(starts).toEqual(["plain", "native", "native"]);
+      expect(starts).toEqual(["plain", "native", "native", "native"]);
       firstSkills = [];
       await fixture.reload(undefined, ["first"], changedPaths);
-      expect(starts).toEqual(["plain", "native", "native", "native"]);
+      expect(starts).toEqual(["plain", "native", "native", "native", "native"]);
     }
   } finally {
     await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
