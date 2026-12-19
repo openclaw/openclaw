@@ -385,6 +385,7 @@ export async function resolveGatewayScopedTools(
     gatewayManagementActionsAllowed,
     requesterIsSubagent: subagentPolicy !== undefined,
     agentSessionKey: params.sessionKey,
+    ...(params.agentHarnessId ? { agentHarnessId: params.agentHarnessId } : {}),
     loopbackTurnCapability:
       surface === "loopback" && params.messageActionTurnCapability
         ? { token: params.messageActionTurnCapability, sessionKey: runtimePolicySessionKey }

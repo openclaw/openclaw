@@ -457,4 +457,91 @@ describe("goal tools", () => {
       "session not found",
     );
   });
+
+  it.each(["acp-claude", "acpx", "copilot"] as const)(
+    "refuses create_goal on unsupported active runtime %s before storing a goal",
+    async (agentHarnessId) => {
+      const { options, readGoal } = await createStoreConfig("agent:ops:main");
+      const tool = createCreateGoalTool({ ...options, agentHarnessId });
+
+      await expect(
+        tool.execute("call-unsupported-active-runtime", { objective: "Never pursued" }),
+      ).rejects.toThrow(`Goals are not supported on runtime "${agentHarnessId}".`);
+      expect(readGoal()).toBeUndefined();
+    },
+  );
+
+  it.each([
+    {
+      name: "persisted acpx harness",
+      entry: { agentHarnessId: "acp-antigravity" },
+      runtime: "acp-antigravity",
+    },
+    {
+      name: "runtime override",
+      entry: { agentRuntimeOverride: "acp-opencode" },
+      runtime: "acp-opencode",
+    },
+  ])(
+    "refuses create_goal when the session entry targets an unsupported runtime ($name)",
+    async ({ entry, runtime }) => {
+      const { options, readGoal } = await createStoreConfig("agent:ops:main", entry);
+      const tool = createCreateGoalTool(options);
+
+      await expect(
+        tool.execute("call-unsupported-entry-runtime", { objective: "Never pursued" }),
+      ).rejects.toThrow(`Goals are not supported on runtime "${runtime}".`);
+      expect(readGoal()).toBeUndefined();
+    },
+  );
+
+  it.each([
+    { name: "acp session key", sessionKey: "agent:ops:acp:thread-1", entry: {} },
+    { name: "agent harness session key", sessionKey: "agent:ops:harness:acpx:sess-1", entry: {} },
+    {
+      name: "acp session metadata",
+      sessionKey: "agent:ops:main",
+      entry: {
+        acp: {
+          backend: "acpx",
+          agent: "claude",
+          runtimeSessionName: "acp-claude-1",
+          mode: "persistent" as const,
+          state: "idle" as const,
+          lastActivityAt: 1,
+        },
+      },
+    },
+  ])("refuses create_goal in non-direct ACP sessions ($name)", async ({ sessionKey, entry }) => {
+    const { options, readGoal } = await createStoreConfig(sessionKey, entry);
+    const tool = createCreateGoalTool(options);
+
+    await expect(tool.execute("call-acp-session", { objective: "Never pursued" })).rejects.toThrow(
+      "Goals start only in a direct chat session.",
+    );
+    expect(readGoal()).toBeUndefined();
+  });
+
+  it.each([undefined, "openclaw", "codex"] as const)(
+    "allows create_goal on supported runtime %s",
+    async (agentHarnessId) => {
+      const { options, readGoal } = await createStoreConfig(
+        "agent:ops:main",
+        agentHarnessId ? { agentHarnessId } : {},
+      );
+      const result = await createCreateGoalTool({ ...options, agentHarnessId }).execute(
+        "call-supported-runtime",
+        { objective: "Finish the supported goal" },
+      );
+
+      expect(result.details).toMatchObject({
+        status: "created",
+        goal: { objective: "Finish the supported goal", status: "active" },
+      });
+      expect(readGoal()).toMatchObject({
+        objective: "Finish the supported goal",
+        status: "active",
+      });
+    },
+  );
 });

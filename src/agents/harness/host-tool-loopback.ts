@@ -129,6 +129,7 @@ export type HarnessToolLoopback = Readonly<{
 
 export async function openHarnessToolLoopback(params: {
   attempt: AgentHarnessHostAttempt & Partial<Pick<RunCliAgentParams, "sessionEntry" | "storePath">>;
+  agentHarnessId?: string;
   config: OpenClawConfig | undefined;
   selection?: HarnessToolLoopbackSelection;
   assertActive: () => void;
@@ -202,6 +203,7 @@ export async function openHarnessToolLoopback(params: {
     requireExplicitMessageTarget:
       attempt.requireExplicitMessageTarget ?? isSubagentSessionKey(attempt.sessionKey),
     agentId,
+    agentHarnessId: params.agentHarnessId ?? attempt.agentHarnessId,
     runtimePolicyAgentId:
       attempt.sandboxAgentId ?? (run.runtimePolicySessionKey ? policyAgentId : undefined),
     explicitToolsAllow: runtimeToolsAllowPolicy,

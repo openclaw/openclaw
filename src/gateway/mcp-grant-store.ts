@@ -65,6 +65,7 @@ export type McpLoopbackRequestContext = {
   runtimePolicySessionKey?: string;
   runtimePolicyAgentId?: string;
   agentId?: string;
+  agentHarnessId?: string;
   sessionId?: string;
   runId?: string;
   workspaceDir?: string;

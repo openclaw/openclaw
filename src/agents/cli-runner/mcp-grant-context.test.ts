@@ -146,4 +146,21 @@ describe("buildCliMcpGrantContext", () => {
     expect(buildGrant({ chatId: " D01234567 " }).nativeChannelId).toBe("D01234567");
     expect(buildGrant({}, "full")).not.toHaveProperty("delegationCapability");
   });
+
+  it("propagates trimmed agentHarnessId into the loopback grant context", () => {
+    const grant = buildCliMcpGrantContext({
+      run: {
+        sessionKey: "agent:main:main",
+        workspaceDir: "/workspace",
+      } as RunCliAgentParams,
+      config: {},
+      requireExplicitMessageTarget: false,
+      agentId: "main",
+      agentHarnessId: " acp-claude ",
+      modelProvider: "anthropic",
+      modelId: "claude-sonnet-4-6",
+    });
+    expect(grant.agentHarnessId).toBe("acp-claude");
+    expect(buildGrant()).not.toHaveProperty("agentHarnessId");
+  });
 });
