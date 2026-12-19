@@ -3259,24 +3259,41 @@ resolve_openclaw_version() {
 }
 
 gateway_service_refresh_mode() {
-    local claw="$1" report_port="${2:-}" status_runtime=node
+    local claw="$1" plan="${2:-}" status_runtime=node
     if [[ "$INSTALL_RUNTIME" == "bun" ]]; then
         status_runtime="$BUN_PATH"
     fi
     { bounded_probe_output "openclaw daemon status --json" "$claw" daemon status --json || true; } | "$status_runtime" -e '
 try {
-  const { service, gateway } = JSON.parse(require("fs").readFileSync(0, "utf8"));
-  const state = service?.runtime?.state;
-  if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
-  else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart");
-  else console.log(state === "inactive" ? "stage" : "unknown");
+  const { service, gateway, cli, rpc, port: usage } = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  const { state, pid, systemd } = service?.runtime ?? {};
   const port = gateway?.port;
-  if (process.argv[1] === "port" && gateway?.portSource === "service args" &&
-      Number.isInteger(port) && port > 0 && port <= 65535) console.log(port);
+  const validPort = Number.isInteger(port) && port > 0 && port <= 65535;
+  const managed = process.platform === "linux" && service?.loaded === true && state === "active" &&
+    systemd?.scope === "user" && systemd.unit && !service.command?.foreignServiceAccount &&
+    Number.isSafeInteger(pid) && pid > 0 && validPort;
+  if (managed && process.argv[1] === "upgrade") {
+    console.log("stage-running");
+    console.log(gateway.portSource === "service args" ? port : "");
+    console.log(JSON.stringify({ unit: systemd.unit, pid, port }));
+  } else if (managed && process.argv[1] === "final" && process.argv[2]) {
+    // Doctor can succeed without restoring anything. Require a replacement serving this CLI version.
+    const before = JSON.parse(process.argv[2]);
+    const restored = before.unit === systemd.unit && before.port === port && before.pid !== pid &&
+      rpc?.ok === true && cli?.version && rpc.server?.version === cli.version &&
+      usage?.port === port && Array.isArray(usage.listeners) && usage.listeners.length > 0 &&
+      usage.listeners.every(listener => listener?.pid === pid || listener?.ppid === pid);
+    console.log(restored ? "restored" : "restart");
+  } else {
+    if (service?.loaded !== true) console.log(service?.loaded === false ? "unloaded" : "unknown");
+    else if (process.platform !== "linux" || state === "active" || state === "failed") console.log("restart");
+    else console.log(state === "inactive" ? "stage" : "unknown");
+    if (["port", "upgrade"].includes(process.argv[1]) && validPort && gateway.portSource === "service args") console.log(port);
+  }
 } catch {
   console.log("unknown");
 }
-' "$report_port"
+' "$plan" "${3:-}"
 }
 
 refresh_gateway_service_if_loaded() {
@@ -3288,15 +3305,20 @@ refresh_gateway_service_if_loaded() {
         return 0
     fi
 
-    local status mode port
+    local status mode port running_service=""
     local -a install_args=(gateway install --force)
-    status="$(gateway_service_refresh_mode "$claw" port)"
+    status="$(gateway_service_refresh_mode "$claw" "${1:-port}")"
     mode="${status%%$'\n'*}"
     port=""
     if [[ "$status" == *$'\n'* ]]; then
         port="${status#*$'\n'}"
     fi
     case "$mode" in
+        stage-running)
+            # Stage without activating: Doctor restores the service it stops for repair.
+            running_service="${port#*$'\n'}"
+            port="${port%%$'\n'*}"
+            install_args+=(--stage-only) ;;
         stage) install_args+=(--stage-only) ;;
         restart) ;;
         unknown) ui_warn "Could not check whether the Gateway was running; leaving it unchanged"; return 0 ;;
@@ -3321,6 +3343,11 @@ refresh_gateway_service_if_loaded() {
         ui_success "Gateway service Node runtime replaced"
     fi
     ui_success "Gateway service metadata refreshed"
+
+    if [[ "$mode" == stage-running ]]; then
+        upgrade_service="$running_service"
+        return 0
+    fi
 
     # A non-staged install activates the replacement service. Keep the
     # explicit lifecycle restart in the finalization phase so doctor/plugin
@@ -3953,10 +3980,13 @@ main() {
     OPENCLAW_BIN="$(resolve_installed_openclaw_bin || true)"
     warn_duplicate_openclaw_global_installs || true
 
-    local config_present=false defer_success=false
+    local config_present=false defer_success=false upgrade_service="" refresh_plan=port
     if has_openclaw_config; then
         config_present=true
-        refresh_gateway_service_if_loaded
+        if [[ "$is_upgrade" == true && "$INSTALL_METHOD" == npm && "$INSTALL_RUNTIME" == node && "$OS" == linux ]]; then
+            refresh_plan=upgrade
+        fi
+        refresh_gateway_service_if_loaded "$refresh_plan"
     fi
 
     if [[ "$is_upgrade" == "true" || "$config_present" == "true" || "$VERIFY_INSTALL" == "1" ]]; then
@@ -4014,7 +4044,7 @@ main() {
         if [[ -z "$claw" ]]; then
             claw="$(resolve_installed_openclaw_bin || true)"
         fi
-        if [[ -n "$claw" && "$(gateway_service_refresh_mode "$claw")" == restart ]]; then
+        if [[ -n "$claw" && "$(gateway_service_refresh_mode "$claw" final "$upgrade_service")" == restart ]]; then
             local user_claw
             user_claw="$(openclaw_command_for_user "$claw")"
             ui_info "Gateway daemon detected; restarting"

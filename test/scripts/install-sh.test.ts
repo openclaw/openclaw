@@ -1523,7 +1523,14 @@ EOF
     },
   );
 
-  it("fails a configured upgrade without printing success when doctor fails", () => {
+  it.runIf(process.platform === "linux").each([
+    { outcome: "restored", fallback: false },
+    { outcome: "unchanged", fallback: true },
+    { outcome: "unhealthy", fallback: true },
+    { outcome: "old-version", fallback: true },
+    { outcome: "foreign-listener", fallback: true },
+    { outcome: "failed", fallback: false },
+  ])("finalizes an active Linux upgrade after Doctor: $outcome", ({ outcome, fallback }) => {
     const commandLog = join(tempDirs.make("openclaw-install-order-"), "commands.log");
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"
@@ -1536,27 +1543,60 @@ EOF
       prepare_git_wrapper_backup_for_npm() { :; }
       install_openclaw() { :; }
       resolve_installed_openclaw_bin() { echo fixture_claw; }
-      fixture_claw() {
-        [[ "$1" != --version ]] || return 0
-        echo "$*" >> "${commandLog}"
-        if [[ "$1" == doctor ]]; then return 9; fi
+      VERIFY_INSTALL=1
+      echo 41 > "$HOME/pid"
+      start_service() { echo 52 > "$HOME/pid"; echo start >> "$HOME/starts"; }
+      bounded_probe_output() {
+        local pid version=2026.11.34 ok=true listener
+        pid=$(cat "$HOME/pid"); listener=$pid
+        if [[ $pid == 41 && ${outcome} != unchanged || ${outcome} == old-version ]]; then version=2026.11.33; fi
+        if [[ $pid == 52 && ${outcome} == unhealthy ]]; then ok=false; fi
+        if [[ $pid == 52 && ${outcome} == foreign-listener ]]; then listener=99; fi
+        echo '{"cli":{"version":"2026.11.34"},"service":{"loaded":true,"runtime":{"state":"active","status":"running","pid":'$pid',"systemd":{"scope":"user","unit":"openclaw-gateway.service"}}},"gateway":{"portSource":"service args","port":28789},"port":{"port":28789,"listeners":[{"pid":'$listener'}]},"rpc":{"ok":'$ok',"server":{"version":"'$version'"}}}'
       }
-      gateway_service_refresh_mode() { printf 'restart\\n28789\\n'; }
+      fixture_claw() {
+        echo "$*" >> "${commandLog}"
+        case "$*" in
+          'gateway install --force --port 28789') start_service ;;
+          'daemon restart')
+            if [[ ${outcome} == foreign-listener ]]; then return 1; fi
+            start_service ;;
+          'doctor --fix --non-interactive')
+            if [[ ${outcome} == failed ]]; then return 9; fi
+            if [[ ${outcome} != unchanged ]]; then start_service; fi ;;
+          'plugins update --all'|'dashboard --help') return 1 ;;
+        esac
+      }
+      maybe_open_dashboard() { :; }
       warn_duplicate_openclaw_global_installs() { :; }; npm_global_bin_dir() { :; }; warn_shell_path_missing_dir() { :; }
       has_openclaw_config() { return 0; }
       resolve_openclaw_version() { printf 'test-version\n'; }
       retire_git_wrapper_after_npm_install() { :; }; show_footer_links() { :; }; npm() { [[ "$1" == view ]] || return 1; printf '>=24.16.0 <25 || >=26.1.0\\n'; }
       main
+      if [[ ${outcome} == restored || ${outcome} == unchanged ]]; then echo "starts=$(wc -l < "$HOME/starts")"; fi
     `);
 
-    expect(result.status, result.stderr).toBe(9);
+    if (outcome === "restored" || outcome === "unchanged") {
+      expect(result.stdout.trim().split("\n").at(-1)).toBe("starts=1");
+    }
+    const failed = outcome === "failed";
+    expect(result.status, result.stderr + result.stdout).toBe(failed ? 9 : 0);
     expect(readFileSync(commandLog, "utf8").trim().split("\n")).toEqual([
-      "gateway install --force --port 28789",
-      "gateway start",
+      "--version",
+      "gateway install --force --stage-only --port 28789",
       "doctor --fix --non-interactive",
+      ...(failed
+        ? []
+        : [
+            "plugins update --all",
+            ...(fallback ? ["daemon restart"] : []),
+            "--version",
+            "gateway status --deep",
+          ]),
     ]);
-    expect(result.stdout).not.toContain("installed successfully");
-    expect(result.stdout).not.toContain("Upgrade complete");
+    expect(result.stdout.includes("installed successfully")).toBe(!failed);
+    expect(result.stdout.includes("Upgrade complete")).toBe(!failed);
+    expect(result.stdout.includes("Gateway restart failed")).toBe(outcome === "foreign-listener");
   });
 
   it.each([
