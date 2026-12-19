@@ -152,7 +152,39 @@ export function maintenanceFixture(state: OpenClawTestState) {
         storePath,
       },
     }) satisfies SqliteSessionReclamationPlan;
-  return { state, storePath, scope, seed, databaseOptions, plan };
+  // Plan mit nichtleeren Archive-Bytes: deckt den Worker-Transport ab, bei
+  // dem `postMessage` die transferierten Buffer detacht.
+  const planWithArchives = (
+    activeSessionKey: string,
+    archives: Array<{ sessionId: string; bytes: number[] }>,
+    maintenance = maintenancePolicy("1d"),
+  ) =>
+    ({
+      kind: "maintenance-finalize",
+      databaseOptions: resolveSessionReclamationDatabaseOptions(databaseOptions),
+      materializedPlans: archives.map((archive) => ({
+        sessionId: archive.sessionId,
+        archivedTranscript: {
+          sessionId: archive.sessionId,
+          events: [{ type: "message", role: "user", content: "archive payload" }],
+        },
+        archive: {
+          archiveName: `${archive.sessionId}.jsonl`,
+          bytes: new Uint8Array(archive.bytes),
+          createdAt: 1,
+          encoding: "identity",
+          sha256: "deadbeef",
+        },
+      })),
+      input: {
+        activeSessionKey,
+        archiveDirectory: state.sessionsDir(),
+        maintenance,
+        preservation: { providerKeys: [], workIdentities: [], lifecycleIdentities: [] },
+        storePath,
+      },
+    }) as unknown as SqliteSessionReclamationPlan;
+  return { state, storePath, scope, seed, databaseOptions, plan, planWithArchives };
 }
 
 export function maintenancePreparationFixture(state: OpenClawTestState) {
