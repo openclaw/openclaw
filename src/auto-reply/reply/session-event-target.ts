@@ -343,11 +343,10 @@ export async function captureSessionEventTargetForHost(
         (binding) => binding.status === "active",
       );
     assertCaptureCurrent();
+    const inheritCallerRequester =
+      callerAgentMatches && !interaction && !options.scheduledRequester;
     const requesterAuthority =
-      !operatorAuthority &&
-      !options.operatorSource &&
-      !options.scheduledRequester &&
-      callerAgentMatches
+      inheritCallerRequester && !operatorAuthority && !options.operatorSource
         ? resolveGatewayToolOperatorSelection().operatorAuthority
         : undefined;
     const queuedRequester = requesterAuthority
@@ -392,12 +391,11 @@ export async function captureSessionEventTargetForHost(
       ? parseAgentSessionKey(originSessionKey)?.agentId
       : undefined;
     const requesterOrigin =
-      callerAgentMatches &&
+      inheritCallerRequester &&
       origin &&
       originSessionKey &&
       target.deliver !== false &&
       !scheduledCaller &&
-      !options.scheduledRequester &&
       (!originAgentId || originAgentId === agentId) &&
       resolveSessionEventKey(agentId, caller.sessionKey) === sessionKey &&
       resolveSessionEventKey(agentId, originSessionKey) === sessionKey

@@ -1,8 +1,10 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import { prepareConversationCapabilityProfile } from "../../agents/conversation-capability-profile.js";
 import { projectConversationToolNames } from "../../agents/conversation-tool-policy-pipeline.js";
 import { prepareOperatorModelPolicy } from "../../agents/operator-model-policy.js";
+import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { resolveEffectiveCurrentChannelContextForRequest } from "../../agents/tools/message-tool-discovery.js";
 import {
   createHostIngressFixture,
@@ -388,6 +390,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         .spyOn(dispatch, "dispatchInboundMessageWithRoutedChannelDispatcher")
         .mockImplementation(async ({ ctx, cfg, replyOptions, dispatcherOptions }) => {
           const execution = replyOptions?.internalEventExecution;
+          expect(execution?.requesterOrigin).toBeUndefined();
           const sessionCtx = { ...ctx };
           const elevated = resolveElevatedPermissions({
             cfg: cfg ?? config,
@@ -503,7 +506,25 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
         });
       await expect(capture(main, "U1", "asserted")).rejects.toThrow("verified channel interaction");
-      const send = await capture(main, "U1");
+      const send = await withGatewayToolCallerIdentity(
+        {
+          agentId: "main",
+          sessionKey: main,
+          operatorAuthority: createTestOperatorAuthority({
+            profileId: "other",
+            scopes: ["operator.admin"],
+          }),
+          requesterOrigin: {
+            sessionKey: main,
+            messageProvider: channel,
+            accountId,
+            conversationId: "channel:C1",
+            senderId: "U2",
+          },
+          gatewayContextResolver: resolveChannelGateway,
+        },
+        () => capture(main, "U1"),
+      );
       const guest = send();
       const accepted = await guest.accepted;
       if (!accepted.ok) {
