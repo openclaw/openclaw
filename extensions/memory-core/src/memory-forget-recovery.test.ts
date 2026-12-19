@@ -16,12 +16,13 @@ import {
   openOpenClawStateDatabase,
 } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { describe, expect, it, vi } from "vitest";
+import type { ShortTermRecallEntry } from "./legacy-memory-types.js";
 import {
   DREAMING_MEMORY_BACKUP_NAMESPACE,
   SHORT_TERM_RECALL_NAMESPACE,
   SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
   memoryCoreWorkspaceStateKey,
-} from "./dreaming-state.js";
+} from "./memory-core-state.js";
 import { observeMemoryForgetWorker } from "./memory-forget-fault.test-support.js";
 import {
   memoryForgetHarness,
@@ -32,7 +33,6 @@ import {
 import { seedMemoryForgetSession } from "./memory-forget.test-helpers.js";
 import { memoryCpuProcessEntrypoints } from "./memory/manager-cpu-entrypoints.js";
 import { readSessionIngestionState, writeSessionIngestionState } from "./session-backfill-state.js";
-import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
 
 const h = memoryForgetHarness();
 const readPhases = async () =>

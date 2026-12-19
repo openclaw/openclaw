@@ -139,6 +139,16 @@ export async function runWithGatewayRequestEnvelope<T>(
     if (!options.methodRegistry.isControlPlaneWrite(method)) {
       return undefined;
     }
+    const params = options.requestParams;
+    if (
+      method === "openclawId.reset" &&
+      params &&
+      typeof params === "object" &&
+      "action" in params &&
+      (params.action === "status" || params.action === "preview")
+    ) {
+      return undefined;
+    }
     const budget = consumeControlPlaneWriteBudget({ client, method });
     if (budget.allowed) {
       return undefined;

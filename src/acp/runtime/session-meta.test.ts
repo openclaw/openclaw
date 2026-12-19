@@ -389,7 +389,7 @@ async function seedCanonicalSession(state: OpenClawTestState, sessionKey = SESSI
       runs: db.prepare("SELECT * FROM migration_runs ORDER BY id").all(),
     };
   };
-  return { scope, entry, canonicalKey, snapshot };
+  return { scope, snapshot };
 }
 
 async function seedAliases(state: OpenClawTestState) {

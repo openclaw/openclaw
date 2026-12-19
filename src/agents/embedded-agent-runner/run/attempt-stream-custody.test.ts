@@ -56,6 +56,7 @@ import {
   registerAgentSessionLoopTestLifecycle,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { checkpointSummaryRequest } from "../provider-prompt-state.js";
 import { detachActiveEmbeddedRun } from "../runs.js";
 import { testing as embeddedRecoveryTesting } from "../runs.test-support.js";
 import { abortable } from "./abortable.js";
@@ -102,6 +103,32 @@ function createFixture(
 }
 
 describe("installed replay repair ownership", () => {
+  it("reports the dispatch wait once a boundary checkpoint has finished summarizing", async () => {
+    const source = createAssistantMessageEventStream();
+    const fixture = await createFixture(() => source);
+    const waits: string[] = [];
+    fixture.input.setup.recordPrepWait = (name) => waits.push(name);
+    const summaryStarted = createDeferred();
+    const compacting = fixture.streamGuards.measureRequestBoundaryCompaction(async () => {
+      const stream = await checkpointSummaryRequest.run(true, fixture.open);
+      summaryStarted.resolve();
+      await stream.result();
+    });
+    try {
+      await Promise.race([summaryStarted.promise, compacting]);
+      expect(fixture.input.setup.emitPrepStageSummary).not.toHaveBeenCalled();
+      source.end(createAssistant(testModel, [{ type: "text", text: "Synthetic checkpoint" }]));
+      await compacting;
+      expect(waits).toEqual(["model-dispatch.compaction-summary"]);
+      expect(fixture.input.setup.emitPrepStageSummary).toHaveBeenCalledExactlyOnceWith(
+        "model-dispatch",
+      );
+    } finally {
+      source.end();
+      await compacting;
+    }
+  });
+
   it("does not join absent replay repairs for streamed deltas", async () => {
     const originalWrap = streamWrappers.wrapStreamObjectSettlement;
     const join = vi.fn<() => Promise<unknown>>();

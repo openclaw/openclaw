@@ -7,7 +7,8 @@ import {
   readMemoryCoreWorkspaceEntries,
   SESSION_BACKFILL_REWIND_NAMESPACE,
   writeMemoryCoreWorkspaceEntry,
-} from "./dreaming-state.js";
+} from "./memory-core-state.js";
+import { commitMemoryContent, hashMemoryContent, readMemoryContent } from "./memory-file-write.js";
 import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import {
   inspectWorkspaceFile,
@@ -27,11 +28,6 @@ import {
   SESSION_CORPUS_RELATIVE_DIR,
   type SessionIngestionCandidate,
 } from "./session-ingestion.js";
-import {
-  commitMemoryContent,
-  hashMemoryContent,
-  readMemoryContent,
-} from "./short-term-promotion-memory-write.js";
 
 type SessionBackfillRewindCandidate = {
   contentIndex: number;

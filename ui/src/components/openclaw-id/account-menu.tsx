@@ -1,7 +1,9 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ApplicationGateway } from "../../app/gateway.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
+import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import {
   openClawIdAccount,
   signInWithOpenClawId,
@@ -28,11 +30,13 @@ const VALUE_PREFIX = "openclaw-id:";
 const SIGN_IN = `${VALUE_PREFIX}sign-in`;
 const MAKE_REACHABLE = `${VALUE_PREFIX}make-reachable`;
 const APPROVE_DEVICE = `${VALUE_PREFIX}approve-device`;
+const ENROLL = `${VALUE_PREFIX}enroll`;
 const DEVICES = `${VALUE_PREFIX}devices`;
 const SIGN_OUT = `${VALUE_PREFIX}sign-out`;
 const COPY_LINK = `${VALUE_PREFIX}copy-link`;
 const MOVE_KEYS = `${VALUE_PREFIX}move-keys`;
 const PUBLISH_KEYS = `${VALUE_PREFIX}publish-keys`;
+const RESET = `${VALUE_PREFIX}reset`;
 const UNLINK = `${VALUE_PREFIX}unlink`;
 
 export function openClawIdMenuIdentity(status: OpenClawIdStatusResult) {
@@ -176,7 +180,36 @@ function keyAttentionEntries(
   return entries;
 }
 
+function standbyRow(status: OpenClawIdStatusResult): MenuEntry | null {
+  if (status.status.state !== "standby" || (status.link.version === 2 && !status.link.linked)) {
+    return null;
+  }
+  const reason = status.status.reason;
+  const label =
+    reason === "held_elsewhere"
+      ? "standbyHeldElsewhere"
+      : reason === "stale"
+        ? "standbyStale"
+        : reason === "unreachable"
+          ? "standbyUnreachable"
+          : undefined;
+  const quiet = !label;
+  return statusRow(
+    "standby",
+    t(`openclawId.${label ?? "standbyChecking"}`),
+    quiet ? "radio" : "alertTriangle",
+    t(`openclawId.${label ?? "standbyChecking"}Detail`, {
+      hostname: status.status.hostname ?? status.link.hostname ?? t("openclawId.thisClaw"),
+    }),
+    undefined,
+    !quiet,
+  );
+}
+
 function unlinkEntries(status: OpenClawIdStatusResult): MenuEntry[] {
+  if (status.link.version === 2 && !status.link.accountUnlinkUrl) {
+    return [];
+  }
   const gatewayKeyRefused =
     status.status.state === "keys_refused" && status.status.key !== "endpoint";
   return status.channel === "local_operator" && status.link.linked && !gatewayKeyRefused
@@ -192,10 +225,20 @@ export function openClawIdMenuEntries(
   status: OpenClawIdStatusResult | null,
   publication?: OpenClawIdPublication | null,
   copied: () => boolean = () => false,
+  canManageDevices = false,
 ): MenuEntry[] {
   if (!status || status.status.state === "off") {
     return [];
   }
+  const reset =
+    canManageDevices && status.channel === "local_operator"
+      ? renderSidebarMenuAction(RESET, t("openclawId.resetRemoteAccess"), "key")
+      : null;
+  const enrollment =
+    canManageDevices && status.channel
+      ? [renderSidebarMenuAction(ENROLL, t("openclawId.approveAnotherDevice"), "plus")]
+      : [];
+  const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
   if (status.channel !== "tunnel" && !openClawIdAccount()) {
     const blocker = !status.accountSignIn
       ? t("openclawId.signInLocalOnly")
@@ -203,6 +246,16 @@ export function openClawIdMenuEntries(
         ? t("openclawId.signInUnconfigured")
         : undefined;
     return [
+      ...(standbyWarning
+        ? [
+            {
+              kind: "group" as const,
+              id: "openclaw-id-standby",
+              class: "sidebar-openclaw-id__card",
+              items: [standbyWarning],
+            },
+          ]
+        : []),
       {
         id: SIGN_IN,
         label: t("openclawId.signIn"),
@@ -240,11 +293,18 @@ export function openClawIdMenuEntries(
           </button>
         ),
       },
+      ...enrollment,
+      ...(reset ? [reset] : []),
       ...unlinkEntries(status),
     ];
   }
+  if (reset && !status.link.linked && !standbyWarning) {
+    return [...enrollment, reset];
+  }
   const card: MenuEntry[] = [];
-  if (status.channel === "tunnel") {
+  if (standbyWarning) {
+    card.push(standbyWarning);
+  } else if (status.channel === "tunnel") {
     const connection = status.connection;
     const detail =
       connection?.kind === "owner"
@@ -337,13 +397,20 @@ export function openClawIdMenuEntries(
       class:
         status.channel === "local_operator" &&
         status.link.linked &&
-        status.status.state !== "keys_refused"
+        status.status.state !== "keys_refused" &&
+        status.status.state !== "standby"
           ? undefined
           : "sidebar-openclaw-id__card",
       items: card,
     },
+    ...enrollment,
   ];
-  if (status.channel === "local_operator" && status.link.linked && openClawIdAccount()) {
+  if (reset || status.link.version === 2) {
+    if (reset) {
+      entries.push(reset);
+    }
+    entries.push(...unlinkEntries(status));
+  } else if (status.channel === "local_operator" && status.link.linked && openClawIdAccount()) {
     entries.push(...keyAttentionEntries(status, publication));
     entries.push(renderSidebarMenuAction(MOVE_KEYS, t("openclawId.moveToNewKeys"), "key"));
     entries.push(...unlinkEntries(status));
@@ -361,6 +428,7 @@ export function openClawIdMenuEntries(
     );
   } else if (
     status.owner &&
+    status.link.version !== 2 &&
     status.link.linked &&
     (status.channel === "tunnel" || openClawIdAccount())
   ) {
@@ -456,6 +524,7 @@ export function selectOpenClawIdMenuValue(
     status: OpenClawIdStatusResult | null;
     client: GatewayBrowserClient | null | undefined;
     basePath: string;
+    deviceGateway?: ApplicationGateway;
     onKeysChanged?: () => void;
     onLinkCopied?: () => void;
   },
@@ -464,11 +533,20 @@ export function selectOpenClawIdMenuValue(
     return false;
   }
   const { client, status } = context;
-  if ((value === APPROVE_DEVICE || value === DEVICES) && isTunnelMember(status)) {
+  if (value === ENROLL && client && context.deviceGateway) {
+    const gateway = context.deviceGateway;
+    const revision = gateway.connectionRevision;
+    openDialog(async () => {
+      const { showEnrollmentDialog } = await retryControlUiImport(
+        () => import("./enrollment-dialog.tsx"),
+      );
+      await showEnrollmentDialog({ client, gateway, revision });
+    });
+  } else if ((value === APPROVE_DEVICE || value === DEVICES) && isTunnelMember(status)) {
     window.location.assign(
       `/_loader/?stay=1&view=${value === APPROVE_DEVICE ? "approve" : "devices"}`,
     );
-  } else if (value === DEVICES && client && status?.owner) {
+  } else if (value === DEVICES && client && status.owner && status.link.version !== 2) {
     openDialog(async () =>
       (
         await retryControlUiImport(() => import("./owner-devices-dialog.tsx"))
@@ -523,6 +601,20 @@ export function selectOpenClawIdMenuValue(
     );
   } else if (value === MAKE_REACHABLE && client && status?.services.loaderDomain) {
     startMakeReachable(client, status.services.loaderDomain, status);
+  } else if (
+    value === RESET &&
+    client &&
+    status.channel === "local_operator" &&
+    context.deviceGateway
+  ) {
+    const gateway = context.deviceGateway;
+    const revision = gateway.connectionRevision;
+    openDialog(async () => {
+      const { showResetDialog } = await retryControlUiImport(() => import("./reset-dialog.tsx"));
+      if (await showResetDialog({ client, gateway, revision })) {
+        context.onKeysChanged?.();
+      }
+    });
   } else if (value === MOVE_KEYS && client && status.link.hostname) {
     const signedIn = localSignedIn(status);
     const hostname = status.link.hostname;
@@ -544,6 +636,12 @@ export function selectOpenClawIdMenuValue(
     status.link.linked &&
     status.link.hostname
   ) {
+    if (status.link.version === 2) {
+      if (status.link.accountUnlinkUrl) {
+        openExternalUrlSafe(status.link.accountUnlinkUrl);
+      }
+      return true;
+    }
     const hostname = status.link.hostname;
     openDialog(async () => {
       if (
