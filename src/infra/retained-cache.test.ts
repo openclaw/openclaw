@@ -39,6 +39,28 @@ describe("retained cache", () => {
     expect(cache.get("shared")).toBeUndefined();
   });
 
+  it.each([false, true])("preserves a replacement after a stale delete (watched=%s)", (watched) => {
+    const cache = createRetainedCache<Promise<string>>();
+    const watcher = new AbortController();
+    const previous = Promise.resolve("cached");
+    const replacement = Promise.resolve("cached");
+    try {
+      cache.set("shared", previous, watched ? watcher.signal : undefined);
+      cache.set("shared", replacement);
+      cache.delete("shared", previous);
+      if (watched) {
+        for (let index = 0; index < 101; index++) {
+          cache.set(String(index), previous);
+        }
+      }
+      expect(cache.get("shared")).toBe(replacement);
+      cache.delete("shared", replacement);
+      expect(cache.get("shared")).toBeUndefined();
+    } finally {
+      watcher.abort();
+    }
+  });
+
   it("releases replaced keys and cannot repin after abort or accumulate listeners", () => {
     const cache = createRetainedCache<number>();
     const watcher = new AbortController();
