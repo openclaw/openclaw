@@ -310,7 +310,7 @@ export async function buildProbeTargets(params: {
       return false;
     }
     const profiles = profilesForProvider(providerKey);
-    return Boolean(options.includeDirectKeys || profiles.some((id) => !excluded.has(id)));
+    return options.includeDirectKeys || profiles.some((id) => !excluded.has(id));
   });
   const catalog = await loadProbeModelCatalog(
     { config: cfg, agentId: params.agentId, agentDir, workspaceDir },
