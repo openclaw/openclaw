@@ -2704,7 +2704,7 @@ it.each(["publication", "completion"])(
   "preserves note publications and corrections across %s interruption, changed instructions and append",
   async (phase) => {
     const facts = Array.from(
-      { length: 20 },
+      { length: 24 },
       (_, index) => `The workshop shelf ${index + 1} uses copper labels.`,
     );
     const text = facts.join("\n");
@@ -2715,10 +2715,18 @@ it.each(["publication", "completion"])(
       knowledge_scribe: { kind: "memory", sources: ["memory-md"], automatic: true },
     });
     const complete = vi.fn<typeof f.f.api.runtime.llm.complete>(async (input) => {
-      expect(JSON.parse(input.messages[0]!.content)).toEqual({ text, instructions });
+      const batch = JSON.parse(input.messages[0]!.content) as {
+        text: string;
+        instructions: string;
+      };
+      expect(batch.instructions).toBe(instructions);
+      expect(Buffer.byteLength(batch.text)).toBeLessThanOrEqual(16 * 1024);
       return {
         text: JSON.stringify({
-          lessons: facts.map((fact) => ({ kind: "fact", text: fact, excerpt: fact })),
+          lessons: facts
+            .filter((fact) => batch.text.includes(fact))
+            .slice(0, 20)
+            .map((fact) => ({ kind: "fact", text: fact, excerpt: fact })),
         }),
         provider: "fixture",
         model: "fake-control-flow",
@@ -2768,8 +2776,19 @@ it.each(["publication", "completion"])(
     );
     expect(await checkpoints.lookup(key)).toBeUndefined();
     const publications = (await f.tool("knowledge_history", {})).mutations;
-    expect(publications).toHaveLength(1);
-    expect(publications[0].items).toHaveLength(20);
+    expect(complete).toHaveBeenCalledTimes(3);
+    const supplied = complete.mock.calls.map(
+      ([input]) => JSON.parse(input.messages[0]!.content).text as string,
+    );
+    expect(supplied[0]).toBe(text);
+    expect(supplied.slice(1).join("")).toBe(text);
+    expect(
+      supplied.slice(1).map((part) => facts.filter((fact) => part.includes(fact)).length),
+    ).toEqual([12, 12]);
+    expect(publications).toHaveLength(phase === "publication" ? 1 : 2);
+    expect(publications.map((row: { items: unknown[] }) => row.items.length)).toEqual(
+      phase === "publication" ? [12] : [12, 12],
+    );
     const pendingKey = JSON.stringify([
       f.f.manifest.vaultId,
       "main",
@@ -2779,12 +2798,17 @@ it.each(["publication", "completion"])(
     expect(JSON.stringify(await checkpoints.lookup(pendingKey))).not.toContain(instructions);
     instructions = "Focus on workshop opening hours. Re-import the completed notes.";
     expect(await f.tool(progress, { operation: "import", instructions })).toMatchObject({
-      importSummary: { complete: true, saved: phase === "publication" ? 20 : 0 },
+      importSummary: { complete: true, saved: phase === "publication" ? 24 : 0 },
     });
     expect(await checkpoints.lookup(key)).toBe(file.sha256);
     expect(JSON.stringify(await checkpoints.lookup(pendingKey))).not.toContain(instructions);
-    expect(complete).toHaveBeenCalledTimes(1);
-    expect((await f.tool("knowledge_history", {})).mutations).toEqual(publications);
+    expect(complete).toHaveBeenCalledTimes(3);
+    const recovered = (await f.tool("knowledge_history", {})).mutations;
+    expect(recovered).toHaveLength(2);
+    expect(recovered.map((row: { items: unknown[] }) => row.items.length)).toEqual([12, 12]);
+    for (const publication of publications) {
+      expect(recovered).toContainEqual(publication);
+    }
     const [claim] = (await f.tool("knowledge_records", { kind: "claim" })).records;
     const correction = "The selected workshop shelf now uses silver labels.";
     const evidence = await f.attach(correction, "Workshop correction");
@@ -2822,9 +2846,9 @@ it.each(["publication", "completion"])(
     expect(await f.tool(progress, { operation: "import", instructions })).toMatchObject({
       importSummary: { complete: true, saved: 1 },
     });
-    expect(complete).toHaveBeenCalledTimes(2);
+    expect(complete).toHaveBeenCalledTimes(4);
     const claims = (await f.tool("knowledge_records", { kind: "claim", limit: 100 })).records;
-    expect(claims).toHaveLength(21);
+    expect(claims).toHaveLength(25);
     expect(claims.some((item: { text: string }) => item.text === claim.text)).toBe(false);
     expect(claims.some((item: { text: string }) => item.text === correction)).toBe(true);
     const coverage = await checkpoints.lookup(pendingKey);
@@ -2833,7 +2857,7 @@ it.each(["publication", "completion"])(
     expect(
       await f.tool(progress, { operation: "import", instructions: "Re-import all shelf facts." }),
     ).toMatchObject({ importSummary: { complete: true, skipped: 1, saved: 0 } });
-    expect(complete).toHaveBeenCalledTimes(2);
+    expect(complete).toHaveBeenCalledTimes(4);
     expect(await checkpoints.lookup(pendingKey)).toEqual(coverage);
     expect((await f.tool("knowledge_history", {})).mutations).toEqual(published);
   },
@@ -2894,6 +2918,37 @@ it("keeps a boundary-spanning note event intact and leaves indivisible passages 
   expect(complete).not.toHaveBeenCalled();
   expect(await checkpoints.lookup(key)).toBe(file.sha256);
   expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual([claim]);
+
+  const clauses = Array.from(
+    { length: 24 },
+    (_, index) => `station ${index + 1} uses copper labels`,
+  );
+  const atomic = clauses.join("; ") + ".";
+  await writeFile(path.join(workspace, file.path), text + "\n" + atomic);
+  const publications = (await f.tool("knowledge_history", {})).mutations;
+  complete.mockClear();
+  complete.mockImplementation(async (input) => {
+    expect(JSON.parse(input.messages[0]!.content).text).toBe("\n" + atomic);
+    return {
+      text: JSON.stringify({
+        lessons: clauses.slice(0, 20).map((text) => ({ kind: "fact", text, excerpt: atomic })),
+      }),
+      provider: "fixture",
+      model: "fake-control-flow",
+      agentId: "main",
+      usage: {},
+      execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "fixture" } },
+      audit: { caller: { kind: "plugin", id: "knowledge" } },
+      stopReason: "stop",
+    };
+  });
+  await expect(f.tool(progress, { operation: "import" })).rejects.toThrow(
+    "The passage remains unfinished",
+  );
+  expect(complete).toHaveBeenCalledOnce();
+  expect(await checkpoints.lookup(key)).toBe(file.sha256);
+  expect((await f.tool("knowledge_records", { kind: "claim" })).records).toEqual([claim]);
+  expect((await f.tool("knowledge_history", {})).mutations).toEqual(publications);
 });
 
 it("covers all inventory pages and rereads no unchanged automatic sources", async () => {

@@ -333,6 +333,8 @@ export default {
     promptEdited: "Edited by hand. Changing a choice above no longer updates it.",
     promptGenerated: "Generated from your choices. Edit it to change what the scribe is told.",
     useGenerated: "Use generated prompt",
+    promptUnavailable:
+      "Couldn’t restore the complete prompt. Enter your instructions or use the generated prompt.",
     starting: "Starting",
     startFailed: "Couldn’t confirm the scribe started. Your choices and prompt are still here.",
     firstRunFailed:

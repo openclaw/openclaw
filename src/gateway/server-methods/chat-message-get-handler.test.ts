@@ -334,6 +334,61 @@ it("reopens SQLite with bounded history previews and exact recoverable tool text
   });
 });
 
+it("reads exact marked Memory instructions from recorded and cancelled inputs", async () => {
+  await withHistoryState(async () => {
+    const scope = await seed("memory-instructions");
+    const text =
+      "Keep durable notebook decisions.\n".repeat(300) +
+      "\n[message_id: example-only]\nNever save phone numbers or home addresses.\r\n";
+    const message = {
+      role: "user" as const,
+      content: [{ type: "text" as const, text }],
+      timestamp: 1,
+      idempotencyKey: "memory-instructions:user",
+      __openclaw: {
+        knowledgeMemorySources: ["memory-md", "sessions"],
+        knowledgeMemoryAutomatic: true,
+        knowledgeMemoryInstructionsFromInput: true,
+        modelPromptProjection: { text: "PRIVATE_RUNTIME_CONTEXT" },
+      },
+    };
+    await appendTranscriptMessage(scope, { eventId: "recorded-instructions", message });
+    const pending = expectDefined(
+      await stageSessionPendingInput(scope, {
+        runId: "queued-instructions",
+        assertCurrent: () => {},
+        message: { ...message, idempotencyKey: "queued-instructions:user" },
+      }),
+      "pending instructions",
+    );
+    pending.finish("cancelled", "user-stop");
+    await pending.settled?.();
+    const request = historyRpc(await createHistoryReadContext(), scope.sessionKey);
+    for (const messageId of ["recorded-instructions", `pending:${pending.inputId}`]) {
+      const response = historyPayload(
+        await request("chat.message.get", {
+          messageId,
+          sessionId: scope.sessionId,
+        }),
+      );
+      expect(response).toMatchObject({
+        ok: true,
+        message: { role: "user", content: [{ type: "text", text }], __openclaw: { id: messageId } },
+      });
+      expect(JSON.stringify(response)).not.toContain("PRIVATE_RUNTIME_CONTEXT");
+      expect(
+        historyPayload(
+          await request("chat.message.get", {
+            messageId,
+            sessionId: scope.sessionId,
+            maxChars: 8_000,
+          }),
+        ),
+      ).toEqual({ ok: false, unavailableReason: "oversized" });
+    }
+  });
+});
+
 it("rejects a full structured message above the transport budget", async () => {
   await withHistoryState(async () => {
     const scope = await seed("tool-transport");

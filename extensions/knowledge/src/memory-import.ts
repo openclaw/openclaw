@@ -13,12 +13,17 @@ import {
 } from "./memory-import-progress-contract.js";
 import { hasMemorySourceSelection, importLanceDbMemories } from "./memory-import-sources.js";
 import { memoryNoteSources, prepareMemoryNotes } from "./memory-note-import.js";
-import { RememberItem, REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
+import {
+  FinishConversationInput,
+  RememberItem,
+  REMEMBER_EXCERPT_MAX_BYTES,
+} from "./remember-contract.js";
 import type { StoreRuntime } from "./store-runtime.js";
 
 export const MEMORY_IMPORT_TEXT_BYTES = 16 * 1024;
 export const MEMORY_IMPORT_TEXT_CHARS = 16 * 1024;
 const INPUT_BYTES = 128 * 1024;
+const OUTPUT_BYTES = 64 * 1024;
 
 const Lessons = Type.Object(
   {
@@ -49,17 +54,26 @@ const Lessons = Type.Object(
 
 export type MemoryImportLesson = Static<typeof Lessons>["lessons"][number];
 export type MemoryImportCounts = { saved: number; alreadyKnown: number };
-export type MemoryImportBatch = {
+export type MemoryImportPart<T> = {
+  assertCurrent?: () => void;
   input: {
     text: string;
     speaker?: string;
     referenceDate?: string;
     proposal?: { text: string; kind: string };
   };
-  publish: (lessons: MemoryImportLesson[]) => Promise<MemoryImportCounts>;
+  bind: (lessons: MemoryImportLesson[]) => T | undefined;
+  split?: (
+    reason: "saturated" | "unbound",
+    lessons: MemoryImportLesson[],
+  ) => MemoryImportPart<T>[] | undefined;
 };
+export type MemoryImportBatch<T = unknown> = MemoryImportPart<T> & {
+  publish: (parts: T[]) => Promise<MemoryImportCounts>;
+};
+export type MemoryImportConsumer = <T>(batch: MemoryImportBatch<T>) => Promise<void>;
 export type MemoryImportSource = {
-  read: (consume: (batch: MemoryImportBatch) => Promise<void>) => Promise<{
+  read: (consume: MemoryImportConsumer) => Promise<{
     complete: boolean;
     skipped?: boolean;
     saved?: number;
@@ -97,10 +111,11 @@ export function assertImportCurrent({ tool, access }: MemoryImportContext) {
 
 async function extract(
   context: MemoryImportContext,
-  batch: MemoryImportBatch,
+  batch: Pick<MemoryImportPart<unknown>, "input" | "assertCurrent">,
   instructions?: string,
 ) {
   assertImportCurrent(context);
+  batch.assertCurrent?.();
   const input = JSON.stringify({
     ...batch.input,
     ...(!batch.input.proposal && instructions !== undefined && { instructions }),
@@ -127,10 +142,11 @@ async function extract(
     outputSchema: { ...Lessons },
   });
   assertImportCurrent(context);
+  batch.assertCurrent?.();
   if (result.stopReason !== undefined && result.stopReason !== "stop") {
     throw new Error("Memory extraction did not finish; its checkpoint has not advanced.");
   }
-  if (Buffer.byteLength(result.text) > 64 * 1024) {
+  if (Buffer.byteLength(result.text) > OUTPUT_BYTES) {
     throw new Error("Memory extraction exceeded its response bound.");
   }
   let value: unknown;
@@ -179,10 +195,43 @@ export async function importMemory(
     skipped: 0,
     unfinished: 0,
   };
-  const consume = async (batch: MemoryImportBatch) => {
-    const lessons = await extract(context, batch, instructions);
+  const consume: MemoryImportConsumer = async <T>(batch: MemoryImportBatch<T>) => {
+    const plan: T[] = [];
+    let remaining = FinishConversationInput.properties.lessons.maxItems!;
+    let bytes = 0;
+    const resolve = async (part: MemoryImportPart<T>): Promise<void> => {
+      const lessons = await extract(context, part, instructions);
+      assertImportCurrent(context);
+      const saturated = lessons.length === Lessons.properties.lessons.maxItems;
+      const bound = saturated ? undefined : part.bind(lessons);
+      if (bound !== undefined) {
+        bytes += Buffer.byteLength(JSON.stringify(lessons));
+        if (bytes > OUTPUT_BYTES) {
+          throw new Error(
+            "This passage produced too many facts to import at once. The passage remains unfinished.",
+          );
+        }
+        plan.push(bound);
+        return;
+      }
+      const parts = part.split?.(saturated ? "saturated" : "unbound", lessons);
+      if (!parts || parts.length < 2 || parts.length > remaining) {
+        throw new Error(
+          saturated
+            ? "Couldn’t finish extracting facts from this passage without losing context. The passage remains unfinished."
+            : "Couldn’t match these facts to their original text. The passage remains unfinished.",
+        );
+      }
+      remaining -= parts.length - 1;
+      for (const child of parts) {
+        assertImportCurrent(context);
+        await resolve(child);
+      }
+    };
+    await resolve(batch);
     assertImportCurrent(context);
-    const result = await batch.publish(lessons);
+    batch.assertCurrent?.();
+    const result = await batch.publish(plan);
     summary.saved += result.saved;
     summary.alreadyKnown += result.alreadyKnown;
   };

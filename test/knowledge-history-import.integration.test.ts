@@ -107,7 +107,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
     let calls = 0;
     const interrupted = new Error("interrupted extraction");
     const complete = f.complete.mockImplementation(async (input) => {
-      if (++calls === 3) {
+      if (++calls === 4) {
         throw interrupted;
       }
       const inputText: Prompt = JSON.parse(input.messages[0]!.content);
@@ -156,7 +156,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
           throw error;
         }
       }
-      expect(complete).toHaveBeenCalledTimes(3);
+      expect(complete).toHaveBeenCalledTimes(4);
       expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(6);
       await live.stop();
       await live.start();
@@ -251,7 +251,7 @@ it("retains rendered history provenance across reopen and missing-timestamp appe
     }
   }));
 
-it("batches ordinary history and narrows ambiguous excerpts before publishing (fake LLM control-flow proof)", () =>
+it("subdivides saturated history and keeps wrapped messages intact before provenance narrowing (fake LLM control-flow proof)", () =>
   withChildAudience(true, async ({ audience, root, child }) => {
     const sessionsDir = resolveSessionTranscriptsDirForAgent("main");
     await fs.mkdir(sessionsDir, { recursive: true });
@@ -263,6 +263,7 @@ it("batches ordinary history and narrows ambiguous excerpts before publishing (f
     const serialize = (role: string, content: string) =>
       JSON.stringify({
         type: "message",
+        timestamp: "2026-10-01T11:00:00.000Z",
         message: {
           role,
           content,
@@ -272,21 +273,33 @@ it("batches ordinary history and narrows ambiguous excerpts before publishing (f
     await fs.writeFile(archive, ordinary.map((text) => serialize("user", text)).join(""));
     const f = await historyImport(audience);
     f.tool.tool.sessionId = child.sessionId;
+    const deployment = "The preferred deployment region is eu-west-1.";
+    const wrappedText = "Context. ".repeat(86) + deployment;
     const repeated = "The reference kit is called Copper Wren.";
     const discarded = "This unbound batch result must not be saved.";
     const complete = f.complete.mockImplementation(async (input) => {
       const prompt: Prompt = JSON.parse(input.messages[0]!.content);
       expect(Object.keys(prompt).toSorted()).toEqual(
-        prompt.speaker ? ["speaker", "text"] : ["text"],
+        prompt.speaker ? ["referenceDate", "speaker", "text"] : ["referenceDate", "text"],
       );
       expect(Buffer.byteLength(input.messages[0]!.content)).toBeLessThanOrEqual(16 * 1024);
       expect(Buffer.byteLength(prompt.text)).toBeLessThanOrEqual(16 * 1024);
       let lessons: Array<{ kind: "fact"; text: string; excerpt: string }>;
-      if (prompt.text.includes(ordinary[0]!)) {
-        for (const text of ordinary) {
-          expect(prompt.text).toContain(text);
-        }
-        lessons = ordinary.slice(0, 2).map((text) => ({ kind: "fact", text, excerpt: text }));
+      const selected = ordinary.filter((text) => prompt.text.includes(text));
+      expect(prompt.referenceDate).toBe("2026-10-01");
+      if (selected.length) {
+        expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(0);
+        lessons = selected.slice(0, 20).map((text) => ({ kind: "fact", text, excerpt: text }));
+      } else if (
+        prompt.text.includes("preferred deployment") &&
+        prompt.text.includes("region is eu-west-1.")
+      ) {
+        lessons = [{ kind: "fact", text: deployment, excerpt: prompt.text.trim() }];
+      } else if (
+        prompt.text.includes("preferred deployment") ||
+        prompt.text.includes("region is eu-west-1.")
+      ) {
+        lessons = [];
       } else if (
         prompt.text.includes(`User: ${repeated}`) &&
         prompt.text.includes(`Assistant: ${repeated}`)
@@ -294,7 +307,7 @@ it("batches ordinary history and narrows ambiguous excerpts before publishing (f
         lessons = [{ kind: "fact", text: discarded, excerpt: repeated }];
       } else {
         expect(prompt.text).toContain(repeated);
-        expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(2);
+        expect((await f.service.records_detail({ kind: "claim" }, f.tool)).total).toBe(25);
         lessons = [{ kind: "fact", text: repeated, excerpt: repeated }];
       }
       return {
@@ -313,8 +326,86 @@ it("batches ordinary history and narrows ambiguous excerpts before publishing (f
     );
     const run = () => f.service.memory_import_progress({ operation: "import" }, f.tool);
     try {
-      await expect(run()).resolves.toMatchObject({ importSummary: { complete: true, saved: 2 } });
+      await expect(run()).resolves.toMatchObject({ importSummary: { complete: true, saved: 24 } });
+      expect(complete).toHaveBeenCalledTimes(3);
+      const prompts = complete.mock.calls.map(
+        ([input]) => JSON.parse(input.messages[0]!.content) as Prompt,
+      );
+      expect(ordinary.every((text) => prompts[0]!.text.includes(text))).toBe(true);
+      expect(
+        prompts
+          .slice(1)
+          .map((prompt) => ordinary.filter((text) => prompt.text.includes(text)).length),
+      ).toEqual([12, 12]);
+      expect(
+        prompts.slice(1).flatMap((prompt) => ordinary.filter((text) => prompt.text.includes(text))),
+      ).toEqual(ordinary);
+      expect((await f.claims()).records.map((record) => record.title).toSorted()).toEqual(
+        ordinary.toSorted(),
+      );
+      const completed = publishedHistoryWindows(f.root);
+      await expect(run()).resolves.toMatchObject({ importSummary: { complete: true, saved: 0 } });
+      expect(complete).toHaveBeenCalledTimes(3);
+      expect(publishedHistoryWindows(f.root)).toEqual(completed);
+
+      await fs.appendFile(archive, serialize("user", wrappedText));
+      const reader = await openMemoryHistoryReader({
+        cfg,
+        agentId: "main",
+        context: childMemoryContext(audience),
+      });
+      const sourcePath = sessionPathForFile(archive);
+      const source = expectDefined(await reader.open(sourcePath), "wrapped source");
+      const rendered: string[] = [];
+      const wrapped: string[] = [];
+      await source.read(async (page) => {
+        rendered.push(...page.lines);
+        for (const [index, line] of page.lines.entries()) {
+          if (page.lineMap[index] === 25) {
+            wrapped.push(line);
+            expect(page.lineProvenance[index]?.originClass).toBe("owner");
+            expect(page.messageTimestampsMs[index]).toBe(1790852400000);
+          }
+        }
+      });
+      expect(wrapped).toHaveLength(2);
+      expect(wrapped.every((line) => !line.includes(deployment))).toBe(true);
+      complete.mockClear();
+      await expect(run()).resolves.toMatchObject({ importSummary: { complete: true, saved: 1 } });
       expect(complete).toHaveBeenCalledOnce();
+      const learned = (await f.claims()).records.find((record) => record.title === deployment)!;
+      const detail = await f.service.record_detail(
+        { id: learned.id, includeMetadata: true, includeEvidence: true },
+        f.tool,
+      );
+      const attribution = detail.record!.metadata!.attribution!;
+      const locator = JSON.parse(attribution.slice(attribution.indexOf("{")));
+      const quote = wrapped.join("\n");
+      const excerptStart = rendered.slice(0, 24).reduce((size, line) => size + line.length + 1, 0);
+      expect(locator).toMatchObject({
+        role: "User",
+        sourceLine: 25,
+        renderedLineIndex: 24,
+        timestamp: 1790852400000,
+        provenance: { originClass: "owner", sessionKind: "interactive" },
+        excerptStart,
+        excerptEnd: excerptStart + quote.length,
+      });
+      const evidence = detail.evidence![0]!;
+      expect(
+        (
+          await f.service.evidence_read(
+            { id: learned.id, path: evidence.path, sha256: evidence.sha256 },
+            f.tool,
+          )
+        ).text,
+      ).toBe(quote);
+      expect(quote.replace(/(^|\n)User: /gu, "$1").replace(/\n/gu, " ")).toBe(wrappedText);
+      const windows = publishedHistoryWindows(f.root).filter(
+        (window) => window.sourcePath === sourcePath,
+      );
+      expect(windows).toHaveLength(2);
+      expect(windows.map((window) => window.end)).toContain(rendered.join("\n").length + 1);
       await fs.appendFile(archive, serialize("user", repeated) + serialize("assistant", repeated));
       complete.mockClear();
       await expect(run()).resolves.toMatchObject({ importSummary: { complete: true, saved: 2 } });
@@ -328,7 +419,7 @@ it("batches ordinary history and narrows ambiguous excerpts before publishing (f
       ]);
       const claims = await f.service.records_detail({ kind: "claim" }, f.tool);
       expect(claims.records.map((record) => record.title).toSorted()).toEqual(
-        [...ordinary.slice(0, 2), repeated, `Assistant stated: ${repeated}`].toSorted(),
+        [...ordinary, deployment, repeated, `Assistant stated: ${repeated}`].toSorted(),
       );
       for (const [title, role, originClass] of [
         [repeated, "User", "owner"],

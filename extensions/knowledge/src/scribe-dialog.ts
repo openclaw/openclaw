@@ -37,7 +37,7 @@ export type StartDialogInput = {
   detection: ScribeDetection;
   memorySources?: MemorySource[];
   memoryAutomatic?: true;
-  memoryInstructions?: string;
+  memoryInstructions?: string | null;
   canWrite: boolean;
   canAdmin: boolean;
   basePath: string;
@@ -578,6 +578,7 @@ export function openStartDialog(input: StartDialogInput) {
   let valid = () => true;
   let pluginReady = true;
   let starting = false;
+  let instructionsUnavailable = input.memoryInstructions === null;
   const submit = button(
     t(`knowledge.scribes.catalog.${scribe.id}.submit`),
     () => void run(),
@@ -590,6 +591,16 @@ export function openStartDialog(input: StartDialogInput) {
       : valid());
   const allowed = () => input.canWrite && (input.canAdmin || mode() === "once");
   const refresh = () => {
+    if (instructionsUnavailable) {
+      if (!prompt.edited() || prompt.value().trim()) {
+        instructionsUnavailable = false;
+        frame.feedback.textContent = "";
+        frame.feedback.classList.remove("knowledge-error");
+      } else {
+        frame.feedback.textContent = t("knowledge.scribeDialog.promptUnavailable");
+        frame.feedback.classList.add("knowledge-error");
+      }
+    }
     submit.disabled = starting || !allowed() || !ready();
     submit.textContent = t(
       starting
@@ -612,7 +623,11 @@ export function openStartDialog(input: StartDialogInput) {
           ? setupPrompt(setup())
           : runPrompt(setup()),
     refresh,
-    input.memoryAutomatic ? input.memoryInstructions : undefined,
+    input.memoryAutomatic
+      ? input.memoryInstructions === null
+        ? ""
+        : input.memoryInstructions
+      : undefined,
   );
   let shownMode = mode();
   const changed = () => {

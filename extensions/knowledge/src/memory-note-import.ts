@@ -17,6 +17,7 @@ import {
   type MemoryImportContext,
   type MemoryImportCounts,
   type MemoryImportLesson,
+  type MemoryImportPart,
   type MemoryImportSource,
 } from "./memory-import.js";
 import {
@@ -74,6 +75,31 @@ function noteTextPrefix(text: string, eof: boolean) {
     );
   }
   return text.slice(0, end);
+}
+
+function noteSplit(text: string, lessons: MemoryImportLesson[]) {
+  const boundaries = new Set<number>();
+  for (const match of text.matchAll(/\r?\n[\t ]*\r?\n/gu)) {
+    boundaries.add(match.index + match[0].length);
+  }
+  for (const { index, segment } of new Intl.Segmenter(undefined, {
+    granularity: "sentence",
+  }).segment(text)) {
+    boundaries.add(index + segment.length);
+  }
+  return [...boundaries]
+    .filter(
+      (at) =>
+        at > 0 &&
+        at < text.length &&
+        text.slice(0, at).trim() &&
+        text.slice(at).trim() &&
+        lessons.every(({ excerpt }) => {
+          const start = text.indexOf(excerpt, Math.max(0, at - excerpt.length + 1));
+          return start < 0 || start >= at;
+        }),
+    )
+    .sort((left, right) => Math.abs(left - text.length / 2) - Math.abs(right - text.length / 2))[0];
 }
 
 export async function prepareMemoryNotes(context: MemoryImportContext) {
@@ -293,9 +319,7 @@ export async function* memoryNoteSources(
               flight.prepared.note.input &&
               flight.prepared.note.learning.items.some((item) => item.pending !== undefined)
             ) {
-              (dates.coverage.originals ??= []).push(
-                projectNotePublication(flight.prepared.note),
-              );
+              (dates.coverage.originals ??= []).push(projectNotePublication(flight.prepared.note));
             }
             flight.index++;
             delete flight.prepared;
@@ -337,13 +361,14 @@ export async function* memoryNoteSources(
         const referenceDate = /^(\d{4}-\d{2}-\d{2})(?:-[a-z0-9]+)*\.md$/u.exec(
           path.basename(sourcePath),
         )?.[1];
-        const publish = async (
-          lessons: MemoryImportLesson[],
-          text: string,
-          offset: number,
-          end: number,
-          pending?: number,
-        ) => {
+        type NoteCandidate = {
+          lessons: MemoryImportLesson[];
+          text: string;
+          offset: number;
+          end: number;
+          pending?: number;
+        };
+        const planPart = ({ lessons, text, offset, pending }: NoteCandidate) => {
           const retained = dates.coverage?.originals ?? [];
           const unsavedLessons = lessons.filter((lesson) => {
             const start = offset + Buffer.byteLength(text.slice(0, text.indexOf(lesson.excerpt)));
@@ -419,11 +444,14 @@ export async function* memoryNoteSources(
             offset: offset + Buffer.byteLength(text.slice(0, text.indexOf(excerpt))),
             ...(pending !== undefined && { supported: [pending] }),
           }));
-          const items = unsavedLessons.map(({ excerpt: _excerpt, ...item }) => ({
-            ...item,
-            ...(pending !== undefined && { pending }),
-          }));
-          const steps = [{ learning: { excerpt: text, items }, offset, passages }];
+          const items = unsavedLessons.map(({ excerpt: _excerpt, ...item }) =>
+            pending === undefined ? item : Object.assign(item, { pending }),
+          );
+          return { learning: { excerpt: text, items }, offset, passages };
+        };
+        const publish = async (parts: NoteCandidate[]) => {
+          const steps = parts.map(planPart);
+          const end = parts.at(-1)!.end;
           await call(async () => {
             dates.coverage = {
               ...dates.coverage,
@@ -438,6 +466,25 @@ export async function* memoryNoteSources(
           counts.alreadyKnown = 0;
           return result;
         };
+        const notePart = (
+          text: string,
+          offset: number,
+          end: number,
+        ): MemoryImportPart<NoteCandidate> => ({
+          input: { text, ...(referenceDate && { referenceDate }) },
+          bind: (lessons) => ({ lessons, text, offset, end }),
+          split: (_reason, lessons) => {
+            const at = noteSplit(text, lessons);
+            if (at === undefined) {
+              return undefined;
+            }
+            const boundary = offset + Buffer.byteLength(text.slice(0, at));
+            return [
+              notePart(text.slice(0, at), offset, boundary),
+              notePart(text.slice(at), boundary, end),
+            ];
+          },
+        });
         const corrections = async () => {
           const pending = dates.pendingDates.filter((row) => !row.settled);
           for (const row of pending) {
@@ -487,7 +534,14 @@ export async function* memoryNoteSources(
                 ...(referenceDate && { referenceDate }),
                 proposal: { text: row.proposal.text, kind: row.proposal.kind },
               },
-              publish: (lessons) => publish(lessons, text!, start, end, row.number),
+              bind: (lessons) => ({
+                lessons,
+                text: text!,
+                offset: start,
+                end,
+                pending: row.number,
+              }),
+              publish,
             });
           }
         };
@@ -515,13 +569,7 @@ export async function* memoryNoteSources(
             throw new Error("The selected memory source made no reading progress.");
           }
           if (text.length) {
-            await consume({
-              input: {
-                text,
-                ...(referenceDate && { referenceDate }),
-              },
-              publish: (lessons) => publish(lessons, text, offset, end),
-            });
+            await consume({ ...notePart(text, offset, end), publish });
           }
           offset = end;
           if (offset === read.page.size) {

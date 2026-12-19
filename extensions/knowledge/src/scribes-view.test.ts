@@ -835,9 +835,27 @@ it.each([
   async ({ second, automatic, edit }) => {
     const label = "Scribe · Learn from Memory";
     const sources = ["memory-md", second] as const;
-    const custom = "Review only the notebook naming decisions.\nPreserve uncertainty.";
+    const custom =
+      edit === "restored"
+        ? "Keep durable notebook decisions.\n".repeat(300) +
+          "\nNever save phone numbers or home addresses."
+        : "Review only the notebook naming decisions.\nPreserve uncertainty.";
+    const metadata = {
+      id: "memory-prompt",
+      knowledgeMemorySources: [...sources, "dreams"],
+      ...(automatic !== undefined ? { knowledgeMemoryAutomatic: automatic } : {}),
+      ...(edit === "restored" || edit === "missing"
+        ? { knowledgeMemoryInstructionsFromInput: true }
+        : {}),
+    };
     const { render, ui, calls, create, page } = fixture({
-      sessions: { [label]: { key: "s-mem", displayName: label } },
+      sessions: { [label]: { key: "s-mem", sessionId: "memory-session", displayName: label } },
+      fullMessages: {
+        "memory-prompt": {
+          ok: true,
+          message: { ...userText(edit === "missing" ? "" : custom), __openclaw: metadata },
+        },
+      },
       history: {
         "s-mem": [
           {
@@ -845,16 +863,13 @@ it.each([
               edit === "missing"
                 ? ""
                 : edit === "restored"
-                  ? custom
+                  ? custom.slice(0, 8_000)
                   : setupPrompt(scribeSetup("memory", "once", { sources: ["memory-md"] }, "UTC")),
             ),
             idempotencyKey: "knowledge:scribe:memory:s-mem:first:user",
             __openclaw: {
-              knowledgeMemorySources: [...sources, "dreams"],
-              ...(automatic !== undefined ? { knowledgeMemoryAutomatic: automatic } : {}),
-              ...(edit === "restored" || edit === "missing"
-                ? { knowledgeMemoryInstructionsFromInput: true }
-                : {}),
+              ...metadata,
+              ...(edit === "restored" ? { truncated: true } : {}),
             },
           },
           statusLine("failed", "Store was not writable"),
@@ -880,6 +895,18 @@ it.each([
       }
     }
     if (edit === "restored") {
+      expect(custom.length).toBeGreaterThan(8_000);
+      expect(calls.filter(([method]) => method === "chat.message.get")).toEqual([
+        [
+          "chat.message.get",
+          {
+            sessionKey: "s-mem",
+            agentId: "main",
+            sessionId: "memory-session",
+            messageId: "memory-prompt",
+          },
+        ],
+      ]);
       expect(dialog.querySelector("textarea")!.value).toBe(custom);
       dialog.querySelector<HTMLInputElement>("#scribe-memory-daily")!.click();
       expect(dialog.querySelector("textarea")!.value).toBe(custom);
@@ -937,11 +964,117 @@ it.each([
   },
 );
 
+it.each(["refused", "incomplete", "missing-id"] as const)(
+  "does not resume with %s restored instructions",
+  async (failure) => {
+    const label = "Scribe · Learn from Memory";
+    const metadata = {
+      id: "marked-prompt",
+      knowledgeMemorySources: ["memory-md", "sessions"],
+      knowledgeMemoryAutomatic: true,
+      knowledgeMemoryInstructionsFromInput: true,
+    };
+    const { render, ui, page, calls } = fixture({
+      sessions: { [label]: { key: "s-mem", sessionId: "memory-session", displayName: label } },
+      history: {
+        "s-mem": [
+          {
+            ...userText("Keep the visible prefix."),
+            idempotencyKey: "knowledge:scribe:memory:s-mem:original:user",
+            __openclaw: {
+              ...metadata,
+              id: failure === "missing-id" ? undefined : metadata.id,
+              truncated: true,
+            },
+          },
+          statusLine("failed", "Interrupted"),
+        ],
+      },
+      fullMessages: {
+        "marked-prompt":
+          failure === "refused"
+            ? new Error("Access denied")
+            : {
+                ok: true,
+                message: {
+                  ...userText("Still incomplete."),
+                  __openclaw: { ...metadata, truncated: true },
+                },
+              },
+      },
+    });
+    ui.s.scribe = "memory";
+    buttonNamed(await render(), "Start again…").click();
+    const dialog = page.querySelector("dialog")!;
+    const edit = dialog.querySelector("textarea")!;
+    expect(edit.value).toBe("");
+    expect(buttonNamed(dialog, "Copy to Knowledge").disabled).toBe(true);
+    expect(dialog.textContent).toContain("Couldn’t restore the complete prompt.");
+    dialog.querySelector<HTMLInputElement>("#scribe-memory-daily")!.click();
+    expect(edit.value).toBe("");
+    expect(buttonNamed(dialog, "Copy to Knowledge").disabled).toBe(true);
+    expect(calls.some(([method]) => method === "chat.send")).toBe(false);
+    if (failure === "missing-id") {
+      expect(calls.some(([method]) => method === "chat.message.get")).toBe(false);
+    } else {
+      expect(calls.filter(([method]) => method === "chat.message.get")).toEqual([
+        [
+          "chat.message.get",
+          {
+            sessionKey: "s-mem",
+            agentId: "main",
+            sessionId: "memory-session",
+            messageId: "marked-prompt",
+          },
+        ],
+      ]);
+    }
+    if (failure === "refused") {
+      edit.value = "Keep only decisions. Never save contact details.";
+      edit.dispatchEvent(new Event("input"));
+    } else {
+      buttonNamed(dialog, "Use generated prompt").click();
+    }
+    buttonNamed(dialog, "Copy to Knowledge").click();
+    await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
+    expect(calls.at(-1)![1]?.message).toBe(
+      failure === "refused"
+        ? "Keep only decisions. Never save contact details."
+        : automaticMemoryPrompt(),
+    );
+    const bindings = calls.at(-1)![1]?.toolBindings;
+    expect(bindings).toEqual({
+      knowledge_scribe: {
+        kind: "memory",
+        sources: ["memory-md", "daily-notes", "sessions"],
+        automatic: true,
+        ...(failure === "refused" ? { instructionsFromInput: true } : {}),
+      },
+    });
+  },
+);
+
 it.each([false, true])("requires a new Memory choice (retired automatic=%s)", async (retired) => {
   const label = "Scribe · Learn from Memory";
   const text = setupPrompt(scribeSetup("memory", "once", defaultOptions("memory"), "UTC"));
   const { render, ui, page, calls } = fixture({
-    sessions: { [label]: { key: "s-mem", displayName: label } },
+    sessions: {
+      [label]: { key: "s-mem", sessionId: "retired-memory-session", displayName: label },
+    },
+    fullMessages: {
+      "retired-prompt": {
+        ok: true,
+        message: {
+          ...userText("Keep notebook decisions."),
+          __openclaw: {
+            id: "retired-prompt",
+            knowledgeMemorySources: ["dreams"],
+            knowledgeMemoryAutomatic: true,
+            knowledgeMemoryInstructionsFromInput: true,
+          },
+        },
+      },
+    },
     history: {
       "s-mem": [
         retired
@@ -949,6 +1082,7 @@ it.each([false, true])("requires a new Memory choice (retired automatic=%s)", as
               ...userText("Keep notebook decisions."),
               idempotencyKey: "knowledge:scribe:memory:s-mem:retired:user",
               __openclaw: {
+                id: "retired-prompt",
                 knowledgeMemorySources: ["dreams"],
                 knowledgeMemoryAutomatic: true,
                 knowledgeMemoryInstructionsFromInput: true,
@@ -1431,11 +1565,16 @@ it("targets only a confirmed running import when two are active", async () => {
 it("confirms stopping an import queued behind a running question", async () => {
   const label = "Scribe · Learn from Memory";
   const runId = "knowledge:scribe:memory:memory:queued";
+  const instructions =
+    "Keep durable notebook decisions.\n".repeat(300) +
+    "\nNever save phone numbers or home addresses.";
+  const messageId = "pending:queued-memory-input";
   const messages = [
     userText('Run the Knowledge scribe "Learn from Memory" once? What would failure look like?'),
   ];
   const session = {
     key: "memory",
+    sessionId: "queued-memory-session",
     displayName: label,
     status: "running",
     activeRunIds: ["question", runId],
@@ -1447,9 +1586,14 @@ it("confirms stopping an import queued behind a running question", async () => {
       state: "queued",
       acceptedAt: 2000,
       message: {
-        ...userText("Selected import queued before its first execution."),
-        idempotencyKey: `${runId}:user`,
-        __openclaw: { knowledgeMemorySources: sources, knowledgeMemoryAutomatic: true },
+        ...userText(instructions.slice(0, 8_000)),
+        __openclaw: {
+          id: messageId,
+          truncated: true,
+          knowledgeMemorySources: sources,
+          knowledgeMemoryAutomatic: true,
+          knowledgeMemoryInstructionsFromInput: true,
+        },
       },
     },
   ];
@@ -1457,6 +1601,20 @@ it("confirms stopping an import queued behind a running question", async () => {
     sessions: { [label]: session },
     history: { memory: messages },
     pendingInputs,
+    fullMessages: {
+      [messageId]: {
+        ok: true,
+        message: {
+          ...userText(instructions),
+          __openclaw: {
+            id: messageId,
+            knowledgeMemorySources: sources,
+            knowledgeMemoryAutomatic: true,
+            knowledgeMemoryInstructionsFromInput: true,
+          },
+        },
+      },
+    },
     inFlightRun: { runId: "question", startedAt: 1000 },
   });
   ui.s.scribe = "memory";
@@ -1487,11 +1645,15 @@ it("confirms stopping an import queued behind a running question", async () => {
   expect(failedQuestion.querySelector(".scribe-status")?.textContent).toBe("Available");
   expect(buttonNamed(failedQuestion, "Start again…").disabled).toBe(false);
   buttonNamed(failedQuestion, "Start again…").click();
+  expect(page.querySelector("textarea")!.value).toBe(instructions);
   buttonNamed(page.querySelector("dialog")!, "Copy to Knowledge").click();
   await vi.waitFor(() => expect(calls.at(-1)?.[0]).toBe("chat.send"));
   expect(calls.at(-1)![1]).toMatchObject({
     sessionKey: "memory",
-    toolBindings: { knowledge_scribe: { kind: "memory", sources, automatic: true } },
+    message: instructions,
+    toolBindings: {
+      knowledge_scribe: { kind: "memory", sources, automatic: true, instructionsFromInput: true },
+    },
   });
   expect(create).not.toHaveBeenCalled();
 });

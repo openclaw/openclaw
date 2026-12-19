@@ -15,6 +15,7 @@ import {
   type MemoryImportCounts,
   type MemoryImportContext,
   type MemoryImportLesson,
+  type MemoryImportPart,
   type MemoryImportSource,
 } from "./memory-import.js";
 import type { ConversationSourceWindow } from "./publication-request-id.js";
@@ -89,6 +90,17 @@ function historyTextPrefix(line: HistoryLine) {
     throw new Error("The history evidence unit exceeds its extraction bound.");
   }
   return prefix;
+}
+
+function sameHistoryMessage(left: HistoryUnit, right: HistoryUnit) {
+  return (
+    left.end === right.offset &&
+    left.fragment.sourceLine === right.fragment.sourceLine &&
+    left.fragment.role === right.fragment.role &&
+    left.fragment.timestamp === right.fragment.timestamp &&
+    canonical(left.fragment.provenance) === canonical(right.fragment.provenance) &&
+    left.fragment.line + left.fragment.text.split("\n").length - 1 === right.fragment.line
+  );
 }
 
 function bindHistoryLessons(lessons: MemoryImportLesson[], units: readonly HistoryUnit[]) {
@@ -332,7 +344,8 @@ export async function* memoryHistorySources(
               fragment.role === "User" && fragment.provenance.originClass === "owner"
                 ? ""
                 : speaker + " stated: ";
-            const excerptStart = offset + fragment.text.indexOf(item.excerpt);
+            const localStart = fragment.text.indexOf(item.excerpt);
+            const excerptStart = offset + localStart;
             lessonAttributions.push(
               speaker +
                 "; " +
@@ -341,7 +354,8 @@ export async function* memoryHistorySources(
                   provenance: fragment.provenance,
                   timestamp: fragment.timestamp,
                   sourceLine: fragment.sourceLine,
-                  renderedLineIndex: fragment.line,
+                  renderedLineIndex:
+                    fragment.line + fragment.text.slice(0, localStart).split("\n").length - 1,
                   excerptStart,
                   excerptEnd: excerptStart + item.excerpt.length,
                 }),
@@ -383,36 +397,34 @@ export async function* memoryHistorySources(
           const inserted = receipt.items?.filter((item) => item.key !== "checkpoint").length ?? 0;
           return { saved: inserted, alreadyKnown: Math.max(0, lessons.length - inserted) };
         };
+        type HistoryCandidate = { boundary: HistoryUnit; lessons: BoundHistoryLesson[] };
+        const historyPart = (batch: HistoryUnit[]): MemoryImportPart<HistoryCandidate> => ({
+          assertCurrent: () => source.assertCurrent(),
+          input: historyInput(batch.map((unit) => unit.fragment)),
+          bind: (lessons) => {
+            const bound = bindHistoryLessons(lessons, batch);
+            return bound && { boundary: batch.at(-1)!, lessons: bound };
+          },
+          split: (reason) => {
+            if (batch.length < 2) {
+              return undefined;
+            }
+            if (reason === "unbound") {
+              return batch.map((unit) => historyPart([unit]));
+            }
+            const at = Math.floor(batch.length / 2);
+            return [historyPart(batch.slice(0, at)), historyPart(batch.slice(at))];
+          },
+        });
         let units: HistoryUnit[] = [];
-        const flush = async () => {
-          if (!units.length) {
+        const flush = async (count = units.length) => {
+          if (!count) {
             return;
           }
-          const batch = units;
-          units = [];
+          const batch = units.splice(0, count);
           await consume({
-            input: historyInput(batch.map((unit) => unit.fragment)),
-            publish: async (lessons) => {
-              const bound = bindHistoryLessons(lessons, batch);
-              if (bound) {
-                return publish(batch.at(-1)!, bound);
-              }
-              const narrowed: Array<{ unit: HistoryUnit; lessons: BoundHistoryLesson[] }> = [];
-              for (const unit of batch) {
-                assertCurrent();
-                source.assertCurrent();
-                await consume({
-                  input: historyInput([unit.fragment]),
-                  publish: async (candidates) => {
-                    const mapped = bindHistoryLessons(candidates, [unit]);
-                    if (!mapped) {
-                      throw new Error("History learning returned an unbound fact.");
-                    }
-                    narrowed.push({ unit, lessons: mapped });
-                    return { saved: 0, alreadyKnown: 0 };
-                  },
-                });
-              }
+            ...historyPart(batch),
+            publish: async (parts) => {
               const counts: MemoryImportCounts = { saved: 0, alreadyKnown: 0 };
               let pending: BoundHistoryLesson[] = [];
               let boundary = batch[0]!;
@@ -422,12 +434,12 @@ export async function* memoryHistorySources(
                 counts.alreadyKnown += result.alreadyKnown;
                 pending = [];
               };
-              for (const entry of narrowed) {
-                if (pending.length + entry.lessons.length > HISTORY_IMPORT_UNITS) {
+              for (const part of parts) {
+                if (pending.length + part.lessons.length > HISTORY_IMPORT_UNITS) {
                   await settle();
                 }
-                pending.push(...entry.lessons);
-                boundary = entry.unit;
+                pending.push(...part.lessons);
+                boundary = part.boundary;
               }
               await settle();
               return counts;
@@ -457,29 +469,55 @@ export async function* memoryHistorySources(
             while (offset < line.text.length) {
               const text = historyTextPrefix({ ...line, text: line.text.slice(offset) });
               const fragment = { ...line, text };
+              const next = offset + text.length;
+              const unit: HistoryUnit = {
+                fragment,
+                offset: lineStart + offset,
+                end: lineStart + next,
+                prefixHash: prefix.digest({ ...line, text: line.text.slice(0, next) }),
+                through: Math.max(through, line.timestamp),
+              };
+              const last = units.at(-1);
+              if (last && sameHistoryMessage(last, unit)) {
+                const joined: HistoryUnit = {
+                  ...unit,
+                  fragment: { ...last.fragment, text: last.fragment.text + fragment.text },
+                  offset: last.offset,
+                };
+                if (historyInputFits(historyInput([joined.fragment]))) {
+                  if (
+                    !historyInputFits(
+                      historyInput([
+                        ...units.slice(0, -1).map((entry) => entry.fragment),
+                        joined.fragment,
+                      ]),
+                    )
+                  ) {
+                    await flush(units.length - 1);
+                    continue;
+                  }
+                  units[units.length - 1] = joined;
+                  through = unit.through;
+                  offset = next;
+                  continue;
+                }
+                await flush();
+                continue;
+              }
               if (
                 units.length &&
-                (historyReferenceDate(units[0]!.fragment) !== historyReferenceDate(fragment) ||
+                (units.length === HISTORY_IMPORT_UNITS ||
+                  historyReferenceDate(units[0]!.fragment) !== historyReferenceDate(fragment) ||
                   !historyInputFits(
-                    historyInput([...units.map((unit) => unit.fragment), fragment]),
+                    historyInput([...units.map((entry) => entry.fragment), fragment]),
                   ))
               ) {
                 await flush();
                 continue;
               }
-              const next = offset + text.length;
-              through = Math.max(through, line.timestamp);
-              units.push({
-                fragment,
-                offset: lineStart + offset,
-                end: lineStart + next,
-                prefixHash: prefix.digest({ ...line, text: line.text.slice(0, next) }),
-                through,
-              });
+              units.push(unit);
+              through = unit.through;
               offset = next;
-              if (units.length === HISTORY_IMPORT_UNITS) {
-                await flush();
-              }
             }
             prefix.append(line);
           }

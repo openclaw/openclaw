@@ -7,6 +7,7 @@ import { getCliSessionBinding } from "../../config/sessions/cli-session-binding.
 import { readSessionPendingInput } from "../../config/sessions/session-accessor.js";
 import { isPendingInputVisibleToProfile } from "../../config/sessions/session-pending-input-audience.js";
 import { jsonUtf8Bytes } from "../../infra/json-utf8-bytes.js";
+import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createChannelMentionProjector } from "../chat-display-projection.channel-mentions.js";
 import { prepareForwardedMessageCronJobNameResolver } from "../chat-display-projection.cron.js";
 import {
@@ -79,6 +80,44 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
           return;
         }
         const effectiveMaxChars = maxChars ?? Math.min(MAX_PAYLOAD_BYTES, 1_000_000);
+        const respondInputMessage = (
+          source: unknown,
+          displayed: unknown,
+          applyModelPolicy = false,
+        ) => {
+          const original = asOptionalRecord(source);
+          const metadata = asOptionalRecord(original?.["__openclaw"]);
+          const visible = asOptionalRecord(displayed);
+          if (
+            !visible ||
+            visible.display === false ||
+            metadata?.knowledgeMemoryAutomatic !== true ||
+            metadata.knowledgeMemoryInstructionsFromInput !== true
+          ) {
+            respondMessage(displayed, applyModelPolicy);
+            return;
+          }
+          const provenance = asOptionalRecord(original?.provenance);
+          const text = extractTextFromChatContent(original?.content, {
+            joinWith: "\n",
+            normalizeText: (value) => value,
+          });
+          if (
+            original?.role !== "user" ||
+            original.excludeFromContext === true ||
+            (original.provenance !== undefined && provenance?.kind !== "external_user") ||
+            metadata.truncated === true ||
+            !text?.trim()
+          ) {
+            respondMessage(undefined);
+            return;
+          }
+          if (text.length > effectiveMaxChars) {
+            respond(true, { ok: false, unavailableReason: "oversized" });
+            return;
+          }
+          respondMessage({ ...visible, content: [{ type: "text", text }] }, applyModelPolicy);
+        };
         if (messageId.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) {
           if (sessionId !== entry?.sessionId) {
             await withCurrentSession(respondNotFound);
@@ -114,7 +153,7 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
               undefined,
               resolveCronJobName,
             );
-            respondMessage(message);
+            respondInputMessage(pending.message, message);
           });
           return;
         }
@@ -173,7 +212,7 @@ export const chatMessageGetHandlers: GatewayRequestHandlers = {
           const projected = projectedMessage
             ? augmentChatHistoryWithCanvasBlocks([projectedMessage])[0]
             : undefined;
-          respondMessage(projected, true);
+          respondInputMessage(resolved.message, projected, true);
         });
       } finally {
         selection.release();

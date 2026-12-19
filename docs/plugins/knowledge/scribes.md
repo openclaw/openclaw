@@ -357,6 +357,8 @@ between once and ongoing discards them.
 For automatic Memory imports, source choices control what gets imported. Edits
 guide newly read facts. They don't redo finished work or replace work already
 being saved. **Start again** restores your edits and resumes the full import.
+If the full prompt can't be restored, enter your instructions or choose
+**Use generated prompt** before starting.
 
 1. Knowledge creates a session titled `Scribe · <title>` for the viewed agent,
    or reuses the scribe's session (restoring it if archived).

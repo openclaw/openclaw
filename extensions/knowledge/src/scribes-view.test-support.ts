@@ -37,6 +37,7 @@ export function fixture(world: {
   history?: Record<string, unknown[]>;
   olderHistory?: { messages: unknown[]; olderCursor?: string };
   pendingInputs?: unknown[];
+  fullMessages?: Record<string, { ok: boolean; message?: unknown } | Error>;
   inFlightRun?: { runId: string; startedAt: number };
   runs?: unknown[];
   missingTools?: string[];
@@ -63,11 +64,21 @@ export function fixture(world: {
           session:
             Object.values(world.sessions ?? {}).find((row) => row.key === params?.key) ?? null,
         };
+      case "chat.message.get": {
+        const response = world.fullMessages?.[String(params?.messageId)];
+        if (response instanceof Error) {
+          throw response;
+        }
+        return response ?? { ok: false };
+      }
       case "chat.history":
         if (params?.cursor === "older") {
           return world.olderHistory;
         }
         return {
+          sessionId: Object.values(world.sessions ?? {}).find(
+            (row) => row.key === params?.sessionKey,
+          )?.sessionId,
           olderCursor: world.olderHistory ? "older" : undefined,
           pendingInputs: { items: world.pendingInputs ?? [] },
           inFlightRun: world.inFlightRun,

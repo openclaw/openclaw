@@ -110,7 +110,7 @@ export type ScribeSnapshot = {
   runMessage?: RunMessageCheck;
   memorySources?: MemorySource[];
   memoryAutomatic?: true;
-  memoryInstructions?: string;
+  memoryInstructions?: string | null;
 };
 
 export type PluginReadiness = "missing" | "disabled" | "needs-sign-in" | "ready";
@@ -225,6 +225,7 @@ const isUser = (message: unknown) => isRecord(message) && message.role === "user
 const lastSent = (messages: readonly unknown[]) => messages.findLastIndex(isUser);
 
 type ScribeHistory = {
+  sessionId?: string;
   olderCursor?: string;
   messages?: unknown[];
   pendingInputs?: {
@@ -440,30 +441,95 @@ function readHistory(host: ScribeReader, session: ScribeSession, agentId: string
 
 const verifiesSaves = (result?: ScribeResult) => result?.state === "done" || result?.state === "on";
 
+async function readMemoryInstructions(
+  host: ScribeReader,
+  session: ScribeSession,
+  agentId: string,
+  history: ScribeHistory,
+  input: unknown,
+): Promise<string | null> {
+  const metadata = isRecord(input) ? input["__openclaw"] : undefined;
+  const messageId = isRecord(metadata) ? metadata.id : undefined;
+  if (
+    !history.sessionId ||
+    (session.sessionId && session.sessionId !== history.sessionId) ||
+    typeof messageId !== "string" ||
+    !messageId
+  ) {
+    return null;
+  }
+  const result = await host
+    .request<{ ok: boolean; message?: unknown }>("chat.message.get", {
+      sessionKey: session.key,
+      agentId,
+      sessionId: history.sessionId,
+      messageId,
+    })
+    .catch(() => undefined);
+  const message = result?.message;
+  const full = isRecord(message) ? message["__openclaw"] : undefined;
+  if (
+    !result?.ok ||
+    !isRecord(message) ||
+    message.role !== "user" ||
+    message.display === false ||
+    message.excludeFromContext === true ||
+    (message.provenance !== undefined &&
+      (!isRecord(message.provenance) || message.provenance.kind !== "external_user")) ||
+    !isRecord(full) ||
+    full.id !== messageId ||
+    full.truncated === true ||
+    full.knowledgeMemoryAutomatic !== true ||
+    full.knowledgeMemoryInstructionsFromInput !== true ||
+    !isRecord(metadata) ||
+    JSON.stringify(full.knowledgeMemorySources) !== JSON.stringify(metadata.knowledgeMemorySources)
+  ) {
+    return null;
+  }
+  const text = messageText(message);
+  return text.trim() ? text : null;
+}
+
 async function memoryReport(
   host: ScribeReader,
   session: ScribeSession,
   agentId: string,
   history: ScribeHistory,
   visible: boolean,
+  restoreInstructions: boolean,
 ) {
+  const finish = async (report: ReturnType<typeof selectMemoryReport>) =>
+    restoreInstructions && report.memoryInstructions === null
+      ? {
+          ...report,
+          memoryInstructions: await readMemoryInstructions(
+            host,
+            session,
+            agentId,
+            history,
+            report.memoryInput,
+          ),
+        }
+      : report;
   const first = selectMemoryReport(session, history, visible, Boolean(history.olderCursor));
   if (!first.needsOlder || !history.olderCursor) {
-    return first;
+    return finish(first);
   }
   const older = await readHistory(host, session, agentId, history.olderCursor);
   if (!older) {
-    return selectMemoryReport(session, history, visible, false);
+    return finish(selectMemoryReport(session, history, visible, false));
   }
-  return selectMemoryReport(
-    session,
-    {
-      ...history,
-      olderCursor: older.olderCursor,
-      messages: [...(older.messages ?? []), ...(history.messages ?? [])],
-    },
-    visible,
-    false,
+  return finish(
+    selectMemoryReport(
+      session,
+      {
+        ...history,
+        olderCursor: older.olderCursor,
+        messages: [...(older.messages ?? []), ...(history.messages ?? [])],
+      },
+      visible,
+      false,
+    ),
   );
 }
 
@@ -552,7 +618,7 @@ function selectMemoryReport(
       ? {
           memoryAutomatic: true as const,
           ...(metadata.knowledgeMemoryInstructionsFromInput === true
-            ? { memoryInstructions: messageText(setup) }
+            ? { memoryInstructions: null, memoryInput: setup }
             : {}),
         }
       : {}),
@@ -663,7 +729,14 @@ export async function loadScribes(
       const feature = needsOutcome ? view?.feature : undefined;
       const imported =
         scribe.id === "memory" && session && !session.archived && !job
-          ? await memoryReport(host, session, agentId, chat ?? {}, Boolean(feature))
+          ? await memoryReport(
+              host,
+              session,
+              agentId,
+              chat ?? {},
+              Boolean(feature),
+              target !== "count",
+            )
           : undefined;
       const answer = imported ?? parseScribeResult(messages);
       const sentIndex = lastSent(messages);
