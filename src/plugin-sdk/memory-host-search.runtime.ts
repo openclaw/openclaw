@@ -105,7 +105,7 @@ async function openSelectedMemoryHistoryReader(
   };
   const revisionOf = (source: Source) =>
     source.contentRevision && source.sourceLineLimit !== undefined
-      ? sha256StableValue([source.contentRevision, source.sourceLineLimit])
+      ? sha256StableValue([source.contentRevision, source.sourceLineLimit]).digest
       : source.contentRevision;
   let listedSources: Source[] | undefined;
   const historyEnabled = () => {

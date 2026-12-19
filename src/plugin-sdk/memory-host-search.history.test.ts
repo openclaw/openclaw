@@ -385,6 +385,14 @@ it("does not reuse reset-prefix completion for an unchanged unbounded source vie
       await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
       expect((await f.claims()).total).toBe(1);
       expect(f.complete).toHaveBeenCalledTimes(1);
+      expect((await bounded.open(sourcePath))?.reference.revision).toBe(prefix.revision);
+      expect(
+        (await bounded.listSources()).find((source) => source.id === sourcePath)?.revision,
+      ).toBe(prefix.revision);
+      f.complete.mockClear();
+      await expect(f.run()).resolves.toMatchObject({ files: [], completed: [] });
+      expect(f.complete).not.toHaveBeenCalled();
+      expect((await f.claims()).total).toBe(1);
 
       const full = await openMemoryHistoryReader({ cfg, agentId: "main", context: bind(false) });
       const unbounded = (await full.listSources()).find((source) => source.id === sourcePath)!;
@@ -524,7 +532,10 @@ it.each([
         expect((await f.claims()).total).toBe(empty ? 0 : 2);
         expect(f.complete).toHaveBeenCalledTimes(empty ? 0 : 2);
         const inputs = f.complete.mock.calls
-          .map(([input]) => input.messages[0]!.content)
+          .map(
+            ([input]: Parameters<OpenClawPluginApi["runtime"]["llm"]["complete"]>) =>
+              input.messages[0]!.content,
+          )
           .join("\n");
         expect(inputs).not.toContain("Synthetic Scribe-only instruction.");
         if (!empty) {
