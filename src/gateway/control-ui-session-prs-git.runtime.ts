@@ -15,6 +15,7 @@ import {
 } from "../infra/git-root.js";
 import { canReadGitFilesystemRefs } from "../infra/git-worker-context.js";
 import type { GitWorkerOperations } from "../infra/git-worker-contract.js";
+import { findSessionGitRoot, readSessionGitCheckout } from "../sessions/session-git-checkout.js";
 import { readCheckoutDiffRevision } from "./control-ui-session-diff-revision.js";
 import {
   gitOutput,
@@ -37,7 +38,7 @@ function canDiscoverAlternateForkHeads(
 
 export async function readCheckoutGitRevision(
   {
-    root,
+    root: cwd,
     scope,
     branch,
     defaultBranch,
@@ -52,7 +53,11 @@ export async function readCheckoutGitRevision(
   }
   try {
     if (scope === "diff") {
-      return await readCheckoutDiffRevision(root, diffPaths, summaryOnly, timing, refreshIndex);
+      return await readCheckoutDiffRevision(cwd, diffPaths, summaryOnly, timing, refreshIndex);
+    }
+    const root = scope === "context" ? findSessionGitRoot(fs.realpathSync.native(cwd)) : cwd;
+    if (!root) {
+      return null;
     }
     const head = readGitHead(root, { maxDepth: 1 });
     const checkout = readCheckoutHead(root, head);
@@ -71,6 +76,12 @@ export async function readCheckoutGitRevision(
       nodePath.join(checkout.refsBase, "config"),
       nodePath.join(gitDir, "config.worktree"),
     ];
+    if (scope === "context") {
+      paths.push(
+        nodePath.join(checkout.refsBase, "objects"),
+        nodePath.join(checkout.refsBase, "refs"),
+      );
+    }
     if (scope === "worktree") {
       paths.push(nodePath.join(gitDir, "index"));
     }
@@ -260,9 +271,15 @@ function readBranchStartedAt(
 }
 
 export async function readCheckoutGitContext(
-  root: string,
+  cwd: string,
   githubHost = "github.com",
+  hasGitDir?: boolean,
 ): Promise<GitReadOperations["checkout.context"]["output"]> {
+  const checkout = await readSessionGitCheckout(cwd, hasGitDir);
+  if (!checkout) {
+    return null;
+  }
+  const { root } = checkout;
   const head = readCheckoutHead(root);
   const branch =
     head?.branch === null

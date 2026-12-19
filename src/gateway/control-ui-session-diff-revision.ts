@@ -5,14 +5,11 @@ import nodePath from "node:path";
 import { unavailableDiffRevision, type DiffReadTiming } from "../infra/diff-read-timing.js";
 import { resolveExecutablePath } from "../infra/executable-path.js";
 import type { GitReadOperations } from "../infra/git-read-operations.js";
-import {
-  findGitRoot,
-  readGitMetadataDirectories,
-  readGitMetadataPrefix,
-} from "../infra/git-root.js";
+import { readGitMetadataDirectories, readGitMetadataPrefix } from "../infra/git-root.js";
 import { gitFilesystemEnvironmentRevision } from "../infra/git-worker-context.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
-import { gitOutput, runPullRequestGit } from "./control-ui-session-prs-landing.js";
+import { findSessionGitRoot, runSessionGitDiscovery } from "../sessions/session-git-checkout.js";
+import { gitOutput } from "./control-ui-session-prs-landing.js";
 
 type GitInstallationFiles = { revision: string; config: string[]; attributes: string[] };
 let gitInstallationFiles:
@@ -44,7 +41,7 @@ async function readGitInstallationFiles(
   if (gitInstallationFiles?.key !== key) {
     const promise = Promise.allSettled(
       ["GIT_CONFIG_SYSTEM", "GIT_ATTR_SYSTEM"].map(async (variable) => {
-        const result = await runPullRequestGit(root, ["var", variable], {
+        const result = await runSessionGitDiscovery(root, ["var", variable], {
           maxOutputBytes: 64 * 1024,
           terminateOnOutputLimit: true,
         });
@@ -107,8 +104,8 @@ export async function readCheckoutDiffRevision(
   if (process.platform === "win32") {
     return unavailableDiffRevision(timing, "no-revision-platform");
   }
-  const root = findGitRoot(fs.realpathSync(cwd));
-  if (!root) {
+  const root = findSessionGitRoot(fs.realpathSync.native(cwd));
+  if (!root || nodePath.dirname(root).includes(nodePath.delimiter)) {
     return unavailableDiffRevision(timing, "no-revision-metadata");
   }
   const directories = readGitMetadataDirectories(root);
@@ -227,7 +224,7 @@ export async function readCheckoutDiffRevision(
     hasSparseCheckoutConfig ||= /sparsecheckout/i.test(config);
   }
   if (hasExcludesFile) {
-    const excludes = await runPullRequestGit(root, [
+    const excludes = await runSessionGitDiscovery(root, [
       "config",
       "--null",
       "--path",
@@ -333,7 +330,7 @@ export async function readCheckoutDiffRevision(
     smallDiffRevisions.set(memoKey, memo);
     return memo.revision;
   }
-  const status = await runPullRequestGit(
+  const status = await runSessionGitDiscovery(
     root,
     [
       ...(refreshIndex ? [] : ["--no-optional-locks"]),

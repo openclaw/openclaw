@@ -166,6 +166,22 @@ describe("session branch diff stats", () => {
     expect(vi.mocked(globalThis.fetch).mock.calls).toHaveLength(0);
   });
 
+  it("keeps relative Git paths bound to the session folder when counting the whole branch", async () => {
+    await initializeFeatureWork({ trackFeature: true });
+    await connectGithub();
+    stubGithub();
+    const nested = path.join(root, "nested");
+    await fs.mkdir(nested);
+    await writeFile("new.txt", "new\n");
+    vi.stubEnv("GIT_DIR", "../.git");
+    vi.stubEnv("GIT_WORK_TREE", "..");
+    const result = await loadControlUiSessionPullRequests(
+      { sessionKey: "agent:main:main" },
+      { resolveGitRoot: async () => nested },
+    );
+    expect(result.branch).toMatchObject({ additions: 2, changedFiles: 2 });
+  });
+
   it("counts committed and uncommitted changes vs the origin default merge base", async () => {
     await initializeFeatureWork({ contents: "one\ntwo\n", committed: false });
     await writeFile("a.txt", "one\nthree\n");

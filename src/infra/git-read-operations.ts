@@ -84,6 +84,7 @@ export type GitReadOperations = {
   "pull-request.branch-facts": {
     input: {
       root: string;
+      sourceCwd?: string;
       branch: string;
       defaultBranch?: string;
       mergedHeads: readonly GitMergedPullHead[];

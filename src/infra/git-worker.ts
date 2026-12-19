@@ -36,6 +36,7 @@ import type {
   GitWorkerResult,
 } from "./git-worker-contract.js";
 import { GIT_WORKER_HOST_BATCH_LIMIT, WORKSPACE_GIT_INPUT_REFUSED } from "./git-worker-contract.js";
+import { resolveEnvironmentValue } from "./process-env.js";
 import { runtimeProcessEntrypoints } from "./runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
@@ -304,14 +305,34 @@ async function executeOperation(
   }
   const localOnlyGit = isLocalOnlyGit();
   const observedAt = operationDiagnostics.hasSubscribers ? performance.now() : undefined;
+  const branchRead =
+    command.type === "pull-request.branch-facts" ||
+    command.type === "pull-request.branch-comparison";
   const contentRoot =
     command.type === "checkout.diff" || command.type === "checkout.baseline"
       ? command.input.cwd
-      : command.type === "pull-request.branch-facts" ||
-          command.type === "pull-request.branch-comparison"
+      : branchRead
         ? command.input.root
         : undefined;
   const contentRead = contentRoot !== undefined;
+  const checkoutCwd =
+    command.type === "checkout.context"
+      ? command.input.root
+      : branchRead
+        ? (command.input.sourceCwd ?? command.input.root)
+        : contentRoot;
+  if (checkoutCwd !== undefined) {
+    command.hasGitDir = Boolean(resolveEnvironmentValue(baseEnv, "GIT_DIR"));
+    for (const key of ["GIT_DIR", "GIT_WORK_TREE"]) {
+      const value = resolveEnvironmentValue(baseEnv, key);
+      if (value && !path.isAbsolute(value)) {
+        const base = path.isAbsolute(checkoutCwd)
+          ? checkoutCwd
+          : `${process.cwd()}${path.sep}${checkoutCwd}`;
+        baseEnv[key] = `${base}${path.sep}${value}`;
+      }
+    }
+  }
   const interactive =
     (command.type === "checkout.diff" && command.input.summaryOnly === true) ||
     (command.type === "checkout.revision" && command.input.scope === "diff");

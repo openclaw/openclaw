@@ -85,6 +85,7 @@ export type GitWorkerCommand = {
     type: K;
     input: GitWorkerOperations[K]["input"];
     filesystemRefs?: string;
+    hasGitDir?: boolean;
     workspaceGitBroker?: true;
     mutationAuthority?: SharedArrayBuffer;
     mutation?: {

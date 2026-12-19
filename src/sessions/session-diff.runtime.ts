@@ -21,6 +21,7 @@ import {
   resolveSessionDiffBase,
   resolveSessionDiffEmptyTree,
 } from "./session-diff-revisions.js";
+import { readSessionGitCheckout } from "./session-git-checkout.js";
 
 const MAX_FILES = 500;
 const MAX_UNTRACKED_FILES = 100;
@@ -54,36 +55,16 @@ async function gitOut(
 
 async function loadCheckoutRevision(
   cwd: string,
+  hasGitDir?: boolean,
 ): Promise<{ root: string; head?: string; branch?: string; objectFormat?: string } | undefined> {
-  try {
-    const result = await runGit(cwd, [
-      "rev-parse",
-      "--show-object-format",
-      "--show-toplevel",
-      "--verify",
-      "--quiet",
-      "HEAD",
-    ]);
-    if (result.termination !== "exit" || (result.code !== 0 && result.code !== 1)) {
-      return undefined;
-    }
-    const lines = result.stdout.replace(/\n$/, "").split("\n");
-    const objectFormat = lines.shift();
-    const head = result.code === 0 ? lines.pop() : undefined;
-    const root = lines.join("\n");
-    if (!root) {
-      return undefined;
-    }
-    const branchOut = head ? (await gitOut(root, ["branch", "--show-current"]))?.trim() : undefined;
-    return {
-      root,
-      head,
-      branch: branchOut || undefined,
-      objectFormat,
-    };
-  } catch {
+  const checkout = await readSessionGitCheckout(cwd, hasGitDir);
+  if (!checkout) {
     return undefined;
   }
+  const branch = checkout.head
+    ? (await gitOut(checkout.root, ["branch", "--show-current"]))?.trim()
+    : undefined;
+  return { ...checkout, branch: branch || undefined };
 }
 
 function readPatchHeader(chunk: string): { additions?: number; binary: boolean } {
@@ -130,7 +111,6 @@ function takePatch(
 
 async function collectUntrackedFiles(
   root: string,
-  realRoot: string,
   budget: PatchBudget,
   summaryOnly: boolean,
   preparedPaths?: string[],
@@ -155,7 +135,7 @@ async function collectUntrackedFiles(
       untracked: true,
     };
     files.push(file);
-    if (await isPatchableWorkingTreePath(realRoot, filePath)) {
+    if (await isPatchableWorkingTreePath(root, filePath)) {
       safePaths.push(filePath);
     } else {
       file.truncated = true;
@@ -278,7 +258,6 @@ async function collectUntrackedFiles(
 
 async function collectTrackedFiles(
   root: string,
-  realRoot: string,
   revisions: readonly [base: string] | readonly [base: string, target: string],
   budget: PatchBudget,
   summaryOnly: boolean,
@@ -330,7 +309,7 @@ async function collectTrackedFiles(
       !chunk ||
       revisions.length === 2 ||
       entry.status === "deleted" ||
-      (await isPatchableWorkingTreePath(realRoot, entry.path));
+      (await isPatchableWorkingTreePath(root, entry.path));
     if (!safe) {
       file.truncated = true;
       files.push(file);
@@ -346,6 +325,7 @@ type CheckoutDiffResult = GitReadOperations["checkout.diff"]["output"];
 
 export async function collectCheckoutDiff(
   params: GitWorkerOperations["checkout.diff"]["input"],
+  hasGitDir?: boolean,
 ): Promise<CheckoutDiffResult> {
   const empty = (
     unavailableReason?: NonNullable<SessionsDiffResult["unavailableReason"]>,
@@ -355,16 +335,15 @@ export async function collectCheckoutDiff(
     deletions: 0,
     ...(unavailableReason ? { unavailableReason } : {}),
   });
-  const checkout = await loadCheckoutRevision(params.cwd);
+  const checkout = await loadCheckoutRevision(params.cwd, hasGitDir);
   if (!checkout) {
     return empty("not_git");
   }
   const { root, head, branch, objectFormat } = checkout;
-  const realRoot = await fs.realpath(root).catch(() => root);
   const scope = params.scope ?? "all";
   const summaryOnly = params.summaryOnly === true;
   const worktreeStatus =
-    params.worktreeStatus?.root === realRoot && params.worktreeStatus.head === head
+    params.worktreeStatus?.root === root && params.worktreeStatus.head === head
       ? params.worktreeStatus
       : undefined;
   const branchBasePromise = params.baseCommit
@@ -398,25 +377,19 @@ export async function collectCheckoutDiff(
     if (summaryOnly && scope !== "commit") {
       const [tracked, untracked] = await Promise.all([
         revisions
-          ? collectTrackedFiles(root, realRoot, revisions, budget, true)
+          ? collectTrackedFiles(root, revisions, budget, true)
           : Promise.resolve({ files: [], truncated: false }),
-        collectUntrackedFiles(root, realRoot, budget, true, worktreeStatus?.untrackedPaths),
+        collectUntrackedFiles(root, budget, true, worktreeStatus?.untrackedPaths),
       ]);
       return { tracked, untracked };
     }
     const tracked = revisions
-      ? await collectTrackedFiles(root, realRoot, revisions, budget, summaryOnly)
+      ? await collectTrackedFiles(root, revisions, budget, summaryOnly)
       : { files: [], truncated: false };
     const untracked =
       scope === "commit"
         ? { files: [], truncated: false }
-        : await collectUntrackedFiles(
-            root,
-            realRoot,
-            budget,
-            summaryOnly,
-            worktreeStatus?.untrackedPaths,
-          );
+        : await collectUntrackedFiles(root, budget, summaryOnly, worktreeStatus?.untrackedPaths);
     return { tracked, untracked };
   };
 
@@ -652,10 +625,11 @@ async function collectBaselineCandidates(
   };
 }
 
-export async function collectCheckoutDiffBaseline(params: {
-  cwd: string;
-}): Promise<GitReadOperations["checkout.baseline"]["output"]> {
-  const checkout = await loadCheckoutRevision(params.cwd);
+export async function collectCheckoutDiffBaseline(
+  params: { cwd: string },
+  hasGitDir?: boolean,
+): Promise<GitReadOperations["checkout.baseline"]["output"]> {
+  const checkout = await loadCheckoutRevision(params.cwd, hasGitDir);
   if (!checkout) {
     return undefined;
   }
