@@ -215,6 +215,9 @@ Public failure reports retain the rejected schema area, such as `gateway.*`,
 while hiding operator-defined keys and rejected values. Admission still runs
 when the selected package version matches the installed version; the no-op
 decision follows validation of the selected artifact and live installation.
+Release updates accept supported legacy settings in a single config file without
+rewriting it, so Doctor on the new version can migrate them. Unknown keys still
+report `invalid-config`.
 When switching channels, Doctor can prepare a read-only projection of supported
 legacy fields for database checks. Each projection stays bound to its original
 config bytes and include files. If the managed service uses another profile,
