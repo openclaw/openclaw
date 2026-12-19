@@ -65,9 +65,9 @@ export async function resolveManagedGoogleMeetAccessToken(
         value: {
           lineage,
           credential: {
-            accessToken: oauth.accessToken,
+            ...(oauth.accessToken !== undefined ? { accessToken: oauth.accessToken } : {}),
             refreshToken: oauth.refreshToken,
-            expiresAt: oauth.expiresAt,
+            ...(oauth.expiresAt !== undefined ? { expiresAt: oauth.expiresAt } : {}),
           },
         },
       });
