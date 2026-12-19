@@ -212,6 +212,15 @@ and offers **Gateway settings…** and, when available, **Set as primary…**.
 The default Chat landing restores the last page you visited for that Gateway,
 such as **Usage**. Explicit session links take precedence.
 
+In native chat, the bottom-left Gateway picker also switches the current window.
+The **Gateways** app menu and **Cmd-1** through **Cmd-9** switch the current Gateway
+window too. If no Gateway window is active, they open or focus the selected Gateway.
+Each Gateway retains its own chat and composer while you switch, including unsent
+drafts. Choosing a Gateway here does not change the app's primary Gateway or move
+another open window. Use **New Gateway Window** or **Option-Cmd-1** through
+**Option-Cmd-9** to open an independent window. Gateway entries in the Dock menu
+still open or focus that Gateway's window.
+
 In the embedded dashboard, an external web link opens as a **Mac tab** in the
 **Browser** tab of the chat side panel, or in the Browser dock on non-chat
 routes. While Settings is open, links open in the default browser. Mac tabs sit

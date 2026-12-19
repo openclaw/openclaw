@@ -249,16 +249,22 @@ struct WebChatWindowLifetimeTests {
 
 @MainActor
 func withIsolatedWebChatProfile(
+    gatewayURL: URL? = nil,
     sourceLocation: SourceLocation = #_sourceLocation,
     _ body: @MainActor (WebChatManager, MacGatewayProfile) async throws -> Void) async throws
 {
     try await withIsolatedWebChatManager(sourceLocation: sourceLocation) { manager in
         // Window admission uses the saved profile's account owner. Keep network
         // attempts on a test-owned loopback endpoint while exercising that lookup.
-        let server = try await DashboardHTTPFixture.start()
-        defer { server.stop() }
+        let server: DashboardHTTPFixture? = if gatewayURL == nil {
+            try await DashboardHTTPFixture.start()
+        } else {
+            nil
+        }
+        defer { server?.stop() }
         let store = MacGatewayProfileStore.shared
-        let attempt = try await store.beginBrowserSignIn(url: server.websocketURL("/\(UUID().uuidString)"))
+        let url = try #require(gatewayURL ?? server?.websocketURL("/\(UUID().uuidString)"))
+        let attempt = try await store.beginBrowserSignIn(url: url)
         let profile = try await store.saveConnection(
             name: "Window fixture",
             token: nil,
