@@ -102,6 +102,7 @@ are still validated.
 Per-session `/queue` options apply to queued delivery. The `debounce` option also sets the Codex steering quiet window in `steer` mode:
 
 - `debounce`: quiet window before draining queued followups or collect batches; in Codex `steer` mode, quiet window before sending batched `turn/steer`. Bare numbers are milliseconds; units `ms`, `s`, `m`, `h`, and `d` are accepted.
+  Use `debounce:0ms` to skip the quiet window.
 - `cap`: max queued messages per session that run as their own turns. Values below `1` are ignored.
 - `drop: "summarize"` (default): move the oldest queued messages out of the cap and run them together as one combined turn, under the same `[Queued messages while agent was busy]` header that `collect` uses. Each message keeps its full text and its own sender and conversation context. The cap decides how many turns a backlog gets, never which text the model reads. A large flood therefore enters one large turn; compaction bounds the context.
 - `drop: "old"`: drop the oldest queued entries as needed. The model never reads their text. The agent is told instead: OpenClaw queues one system notice per session, such as `Dropped 2 queued messages because the session queue was full (drop: old). Latest sender: "Ana".` The next turn that runs, including the next queued message, receives it. Later drops before that turn update the count. The notice contains no message text and is lost if the Gateway restarts before the next turn.
