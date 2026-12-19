@@ -318,6 +318,29 @@ describe("test-projects args", () => {
     expect(spec?.config).toBe("test/vitest/vitest.package-contract.config.ts");
   });
 
+  it.each([["--api", "51204"], ["--api=51204"]])(
+    "preserves the native API port before list: %j",
+    (...option) => {
+      const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+      const [spec] = runSpecs([config, "--", ...option, "list", "--filesOnly"]);
+      expect(spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length)).toEqual([
+        "--config",
+        config,
+        ...option,
+        "list",
+        "--filesOnly",
+      ]);
+    },
+  );
+
+  it("retains forwarded E2E files in mixed package listings", () => {
+    const target = "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts";
+    const extra = "src/commands/models.set.e2e.test.ts";
+    const [plan] = planRuns([target, "--", "list", extra, "--filesOnly"]);
+    expect(plan?.config).toBe("test/vitest/vitest.e2e.config.ts");
+    expect(plan?.forwardedArgs).toEqual(["list", target, extra, "--filesOnly"]);
+  });
+
   it("keeps generated list filters out of optional option values", () => {
     const file = "src/commands/models.set.e2e.test.ts";
     const [spec] = runSpecs([file, "--", "list", "--changed", "--json"]);

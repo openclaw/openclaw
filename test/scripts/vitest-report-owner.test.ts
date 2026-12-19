@@ -218,13 +218,18 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
   });
 
-  reportTest(
-    "keeps bare JSON listing on stdout without overwriting its selected file",
-    async ({ expect, reports }) => {
+  reportTest.for([false, true])(
+    "keeps bare JSON listing on stdout without overwriting its selected file (separator=%s)",
+    async (separator, { expect, reports }) => {
       const result = await reports.run("file-list", {
         entry: "projects",
         report: false,
-        nativeArgs: ["list", "--filesOnly", "--json"],
+        nativeArgs: [
+          "list",
+          "--filesOnly",
+          "--json",
+          ...(separator ? ["--", "src/commands/models.set.e2e.test.ts"] : []),
+        ],
       });
       expect(result.code, result.stderr).toBe(0);
       expect(result.stdout).toContain("models.set.e2e.test.ts");

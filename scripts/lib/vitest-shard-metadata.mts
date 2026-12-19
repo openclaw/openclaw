@@ -16,6 +16,7 @@ export type VitestShardTimingSpec = {
   timingTargets?: readonly string[];
   timingIncludePatterns?: readonly string[];
   watchMode?: boolean;
+  nonRunCommand?: boolean;
 };
 
 const SHARD_NAME_ENV_KEY = "OPENCLAW_VITEST_SHARD_NAME";

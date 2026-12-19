@@ -1,5 +1,6 @@
 const NON_RUN_VITEST_SUBCOMMANDS = new Set(["bench", "list", "related"]);
 const VITEST_OPTIONS_WITH_VALUE = new Set([
+  "--api",
   "--attachmentsDir",
   "--bail",
   "--browser",
@@ -50,6 +51,7 @@ const VITEST_OPTIONS_WITH_VALUE = new Set([
   "--vmMemoryLimit",
 ]);
 const VITEST_DOTTED_OPTIONS_WITH_VALUE_PREFIXES = [
+  "--api.",
   "--browser.",
   "--coverage.",
   "--diff.",

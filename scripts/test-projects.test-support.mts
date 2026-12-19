@@ -4415,6 +4415,11 @@ export function parseTestProjectsArgs(args: string[], cwd = process.cwd()) {
   for (let index = 0; index < args.length; index++) {
     const arg = args[index]!;
     if (arg === "--") {
+      if (getVitestSubcommand(nonTargetArgs) === "list") {
+        forwardedArgs.push(...args.slice(index));
+        nonTargetArgs.push(...args.slice(index));
+        break;
+      }
       passthrough = targetArgs.length > 0;
       continue;
     }
@@ -4546,8 +4551,9 @@ export function buildVitestRunPlans(
     classifiedTargets.some(({ kind }) => kind === "e2e") ||
     (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
       hasPackageFileTarget &&
-      getVitestSubcommand(nonTargetArgs) !== "list" &&
-      collectVitestFileFilters(["run", ...nonTargetArgs]).length > 0);
+      collectVitestFileFilters(
+        getVitestSubcommand(nonTargetArgs) === "list" ? nonTargetArgs : ["run", ...nonTargetArgs],
+      ).length > 0);
   if (
     explicitConfigTargets.every(isVitestConfigFileTarget) &&
     impliedDatabaseWorkerTargets.length === 0
