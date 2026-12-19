@@ -97,7 +97,7 @@ async function withHeldAlbum(run: (flush: (timeoutMs?: number) => Promise<void>)
   const timer = holdTelegramMediaTimeouts(TELEGRAM_TEST_TIMINGS.mediaGroupFlushMs);
   const queue = vi.spyOn(keyedAsyncQueue, "enqueueKeyedTask");
   try {
-    await run((timeoutMs) => flushChannelPostMediaGroup(timer, queue, timeoutMs));
+    await run((timeoutMs) => flushChannelPostMediaGroup(timer, queue, "-100777111222", timeoutMs));
   } finally {
     timer.mockRestore();
     queue.mockRestore();
@@ -499,8 +499,7 @@ describe("createTelegramBot channel_post media", () => {
       const enqueueSpy = vi.spyOn(keyedAsyncQueue, "enqueueKeyedTask");
       const albumWork = () =>
         enqueueSpy.mock.results.flatMap((result, index) =>
-          enqueueSpy.mock.calls[index]?.[0].key === "media:-100456:none:main" &&
-          result.type === "return"
+          enqueueSpy.mock.calls[index]?.[0].key === String(groupChat.id) && result.type === "return"
             ? [result.value]
             : [],
         );

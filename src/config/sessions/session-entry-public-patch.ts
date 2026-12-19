@@ -1,7 +1,11 @@
 import { projectSessionDeliveryChange, projectThreadTitle } from "./metadata-projection.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
-import { deliveryWithoutMirroredTitle, sessionThreadTitleRoute } from "./thread-title.js";
+import {
+  deliveryWithoutMirroredTitle,
+  mayHavePrivateThreadTitle,
+  sessionThreadTitleRoute,
+} from "./thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 function sameSessionPrivateFields(
@@ -12,8 +16,8 @@ function sameSessionPrivateFields(
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
-    ...(existingEntry.otherThreadTitles
-      ? { otherThreadTitles: existingEntry.otherThreadTitles }
+    ...(existingEntry.lifecycleRevision !== undefined
+      ? { lifecycleRevision: existingEntry.lifecycleRevision }
       : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
@@ -73,16 +77,35 @@ function preserveForkConversationScope(
 export function preserveGenerationPrivateFields(
   persistedEntry: InternalSessionEntry,
   inputPatch: Partial<SessionEntry>,
+  editCopiedTitleSource = false,
 ): Partial<InternalSessionEntry> {
   const publicPatch = preserveForkConversationScope(persistedEntry, inputPatch);
-  if (
+  const changedGeneration =
     (Object.hasOwn(publicPatch, "sessionId") &&
       publicPatch.sessionId !== persistedEntry.sessionId) ||
     (Object.hasOwn(publicPatch, "lifecycleRevision") &&
-      publicPatch.lifecycleRevision !== persistedEntry.lifecycleRevision)
-  ) {
-    return { ...publicPatch, ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH };
+      publicPatch.lifecycleRevision !== persistedEntry.lifecycleRevision);
+  // Topic titles follow the conversation across resets. Rotating the session
+  // must clear writer claims without bypassing title ownership or naming intent.
+  const patch = projectTitleFields(persistedEntry, publicPatch, editCopiedTitleSource);
+  // A standalone source can edit a saved title selected by delivery. Without
+  // a title, retaining "explicit" would prevent the next automatic name.
+  if (!patch.topicName && patch.topicNameSource !== undefined) {
+    patch.topicNameSource = undefined;
   }
+  return {
+    ...patch,
+    ...(changedGeneration
+      ? SESSION_ENTRY_PRIVATE_CLEAR_PATCH
+      : sameSessionPrivateFields(persistedEntry)),
+  };
+}
+
+function projectTitleFields(
+  persistedEntry: InternalSessionEntry,
+  publicPatch: Partial<InternalSessionEntry>,
+  editCopiedTitleSource: boolean,
+): Partial<InternalSessionEntry> {
   const { topicName, topicNameRoute, topicNameSource, otherThreadTitles } = persistedEntry;
   const writesDelivery = Object.hasOwn(publicPatch, "delivery");
   // A returned title carries its owner, even when the owner is unknown (null).
@@ -91,14 +114,14 @@ export function preserveGenerationPrivateFields(
   const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
   const writesTitle = !scopedSnapshot && Object.hasOwn(publicPatch, "topicName");
   const route = writesTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
+  // A private session can receive its first deliberate title before delivery
+  // exists. Leave its owner unknown until the caller selects a conversation.
   const editScopedTitle =
     writesTitle &&
-    Boolean(
-      topicNameRoute !== undefined ||
-      otherThreadTitles ||
-      route ||
-      (writesDelivery && sessionThreadTitleRoute({ delivery: persistedEntry.delivery })),
-    );
+    mayHavePrivateThreadTitle({
+      chatType: publicPatch.chatType ?? persistedEntry.chatType,
+      delivery: delivery ?? persistedEntry.delivery,
+    });
   const copiedTitle =
     scopedSnapshot && publicPatch.topicName && publicPatch.displayName === publicPatch.topicName;
   const presentation =
@@ -107,20 +130,27 @@ export function preserveGenerationPrivateFields(
     publicPatch.displayName !== persistedEntry.displayName
       ? { ...persistedEntry, displayName: publicPatch.displayName }
       : persistedEntry;
-  const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
+  // A full group replacement drops omitted fields. Partial writes already
+  // merge them, so only a private title needs protection from a blank view.
+  const keepTitle =
+    scopedSnapshot ||
+    (!writesTitle &&
+      (topicName || topicNameRoute !== undefined) &&
+      mayHavePrivateThreadTitle(persistedEntry));
   const editTitle = editScopedTitle || (writesTitle && publicPatch.topicName !== topicName);
   const nextDelivery = editTitle
     ? deliveryWithoutMirroredTitle({ topicName, topicNameRoute, delivery })
     : delivery;
   const patch: Partial<InternalSessionEntry> = {
     ...publicPatch,
-    ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
-    persistedEntry.lifecycleRevision !== undefined
-      ? { lifecycleRevision: persistedEntry.lifecycleRevision }
-      : {}),
-    ...sameSessionPrivateFields(persistedEntry),
+    ...(otherThreadTitles ? { otherThreadTitles } : {}),
     ...(keepTitle
-      ? { topicName, topicNameRoute, topicNameSource, displayName: presentation.displayName }
+      ? {
+          topicName,
+          topicNameRoute,
+          displayName: presentation.displayName,
+          topicNameSource,
+        }
       : {}),
   };
   if (editScopedTitle) {
@@ -144,6 +174,23 @@ export function preserveGenerationPrivateFields(
     Object.assign(patch, projectSessionDeliveryChange(presentation, nextDelivery));
   }
   if (!editTitle) {
+    // A delivery change may have restored a saved title. Compare the read
+    // identity to that selection so a stale copy cannot relabel a newer title.
+    const matchesSelection =
+      editCopiedTitleSource &&
+      patch.topicName === publicPatch.topicName &&
+      sessionThreadTitleRoute({
+        topicName: patch.topicName,
+        topicNameRoute: patch.topicNameRoute,
+        delivery: nextDelivery,
+      }) === (publicPatch.topicNameRoute ?? undefined);
+    if (
+      patch.topicName &&
+      Object.hasOwn(publicPatch, "topicNameSource") &&
+      (!scopedSnapshot || matchesSelection)
+    ) {
+      patch.topicNameSource = publicPatch.topicNameSource;
+    }
     return patch;
   }
   return {

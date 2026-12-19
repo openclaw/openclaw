@@ -44,6 +44,23 @@ export function telegramAllowEntries(allow: NormalizedAllowFrom): string[] {
   return [...(allow.hasWildcard ? ["*"] : []), ...allow.entries];
 }
 
+export async function decideTelegramDmAccess(
+  params: { accountId: string; dmPolicy: DmPolicy; effectiveDmAllow: NormalizedAllowFrom },
+  candidateId: string,
+) {
+  const result = await createTelegramIngressResolver({ accountId: params.accountId }).message({
+    subject: { stableId: candidateId },
+    conversation: {
+      kind: "direct",
+      id: candidateId,
+    },
+    dmPolicy: params.dmPolicy,
+    groupPolicy: "disabled",
+    allowFrom: telegramAllowEntries(params.effectiveDmAllow),
+  });
+  return result.ingress;
+}
+
 export function resolveTelegramNativeCommandBody(params: {
   msg: Pick<Message, "text" | "entities" | "forward_origin"> & {
     chat?: Pick<Message["chat"], "type">;

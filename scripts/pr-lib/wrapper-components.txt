@@ -818,6 +818,7 @@ src/config/sessions/metadata-projection.ts
 src/config/sessions/migration-required.ts
 src/config/sessions/model-override-provenance.ts
 src/config/sessions/paths.ts
+src/config/sessions/pending-final-delivery.ts
 src/config/sessions/session-accessor.sqlite-branch-summaries.ts
 src/config/sessions/session-accessor.sqlite-compaction-selection.ts
 src/config/sessions/session-accessor.sqlite-session-row.ts
@@ -3103,6 +3104,7 @@ src/config/sessions/session-entry-patch.ts
 src/config/sessions/session-lifecycle-worker-publication.ts
 src/config/sessions/session-native-binding.ts
 src/plugin-state/plugin-state-publication.ts
+src/config/sessions/thread-title.ts
 src/config/sessions/transcript-recent-text.ts
 src/state/startup-metadata-live-read.worker.ts
 src/state/state-domain-publication.ts

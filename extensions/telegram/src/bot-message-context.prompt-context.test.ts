@@ -530,6 +530,43 @@ describe("Telegram prompt composition", () => {
     expect(context[0]).not.toHaveProperty("sessionTranscriptAssistantTextDedupeKeys");
   });
 
+  it.each([false, true])(
+    "keeps selected private album context within its own thread (topic=%s)",
+    async (topic) => {
+      const telegramCfg: TelegramAccountConfig = { dmPolicy: "open", dmHistoryLimit: 0 };
+      const { runtime, cfg } = createRuntime(telegramCfg);
+      const row = (id: number, native: boolean, thread = 77) =>
+        message(id, "part " + id, {
+          message_thread_id: thread,
+          ...(native ? { is_topic_message: true } : {}),
+        });
+      const current = row(81, topic);
+      for (const msg of [row(78, topic), row(79, !topic), row(80, topic, 88), current]) {
+        await runtime.recordMessageForReplyChain(msg, { scope: "dm", id: msg.message_thread_id! });
+      }
+      const context = await runtime.buildPromptContextForMessage(
+        {
+          message: current,
+          getFile: async () => ({ file_id: "unused", file_unique_id: "unused" }),
+        },
+        current,
+        [],
+        cfg,
+        telegramCfg,
+        undefined,
+        undefined,
+        new Map([
+          ["78", "include"],
+          ["79", "include"],
+          ["80", "include"],
+        ]),
+      );
+      expect(context).toMatchObject([
+        { payload: { messages: [{ message_id: "78", body: "part 78" }] } },
+      ]);
+    },
+  );
+
   it.each([undefined, 77])(
     "keeps automatic DM context in its own topic (thread=%s), including cached reply windows",
     async (threadId) => {
