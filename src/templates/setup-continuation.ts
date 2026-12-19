@@ -14,7 +14,6 @@ import type { GatewayTemplateAddApplyResult } from "./gateway-add-result.js";
 import { finishTemplateDependencies } from "./setup-dependencies.js";
 import type { TemplateReadResult } from "./types.js";
 
-/** The ordinary session owns this one-shot continuation, not an installed Template ledger. */
 export async function continueTemplateSetup(
   input: ChatTemplateAddInput,
   agentIdInput: string,
@@ -46,9 +45,12 @@ export async function continueTemplateSetup(
     }
     return undefined;
   }
-  const result = (openingError?: string): GatewayTemplateAddApplyResult => {
+  const result = (
+    openingError?: string,
+    code = "template_opening_failed",
+  ): GatewayTemplateAddApplyResult => {
     const error = openingError
-      ? { code: "template_opening_failed", message: openingError }
+      ? { code, message: openingError }
       : report?.failures.length
         ? {
             code: "template_setup_incomplete",
@@ -72,8 +74,6 @@ export async function continueTemplateSetup(
     };
   };
   if (!pendingSetup) {
-    // A stale Retry can outlive the consumed setup receipt. Reconcile the
-    // existing conversation instead of falling through to a fresh Add.
     return input.resume && !entry.initializationPending ? result() : undefined;
   }
   let setup = pendingSetup;
@@ -83,9 +83,8 @@ export async function continueTemplateSetup(
     }
     return undefined;
   }
+  input.onSetupResumed?.(agentId);
   try {
-    // Hold the existing agent lease through source completion. A concurrent Retry
-    // cannot start another setup while the first still owns tools or publication.
     return await withOpenClawStateLeaseAsync(
       {
         scope: "core:agent-deletion",
@@ -108,7 +107,6 @@ export async function continueTemplateSetup(
           throw new Error("The Template conversation changed before setup; it was left intact.");
         }
         if (!currentEntry.templateSetup) {
-          // The consumed receipt cannot prove success, even if our pre-lease report was empty.
           report = undefined;
           return result();
         }
@@ -116,8 +114,6 @@ export async function continueTemplateSetup(
           throw new Error("The Template setup continuation changed; it was left intact.");
         }
         const agent = { agentId, sessionKey };
-        // One ordinary session receipt owns both branches. Keep its agent lease until
-        // installation and the source turn settle; Retry cannot duplicate live work.
         let checkpoints = Promise.resolve();
         const save = (update: (current: typeof setup) => typeof setup) => {
           const saved = checkpoints.then(async () => {
@@ -147,6 +143,46 @@ export async function continueTemplateSetup(
           checkpoints = saved;
           return saved;
         };
+        let required = setup.requiredAutomationIds;
+        if (!required) {
+          if (!setup.source.version) {
+            throw new Error(
+              "Cannot verify required automations without an exact Template version.",
+            );
+          }
+          const { value: requiredAutomationIds } = await withResolvedClawHubSource({
+            ...input,
+            coordinate: setup.source,
+            mode: "preview",
+            run: async (source) => source.manifest.automations.map(({ id }) => id),
+          });
+          await save((current) => ({ ...current, requiredAutomationIds }));
+          required = requiredAutomationIds;
+        }
+        const missingAutomations = async () => {
+          if (!required.length) {
+            return [];
+          }
+          if (!input.readSetupAutomationKeys) {
+            throw new Error(
+              "The scheduler is unavailable to verify the Template's required automations.",
+            );
+          }
+          const keys = await input.readSetupAutomationKeys(agent);
+          assertCurrent();
+          return required.filter((id) => !keys.has(`template:${agentId}:${id}`));
+        };
+        if (setup.openingComplete && (await missingAutomations()).length) {
+          await save(({ openingComplete: _complete, ...current }) => current);
+        }
+        const runOpening = async (onModelRequested?: () => void) => {
+          try {
+            await input.onAgentCreated?.(agent, setup, onModelRequested);
+          } finally {
+            onModelRequested?.();
+          }
+          await save((current) => ({ ...current, openingComplete: true }));
+        };
         const openingIncludesReport = !setup.dependenciesPending && !setup.openingComplete;
         if (setup.dependenciesPending) {
           const install = async () => {
@@ -164,14 +200,13 @@ export async function continueTemplateSetup(
             });
             return resolved.value;
           };
+          const openingRequested = Promise.withResolvers<void>();
           const [opening, dependencies] = await Promise.allSettled([
-            setup.openingComplete
-              ? Promise.resolve()
-              : (async () => {
-                  await input.onAgentCreated?.(agent, setup.report, true);
-                  await save((current) => ({ ...current, openingComplete: true }));
-                })(),
+            setup.openingComplete ? Promise.resolve() : runOpening(openingRequested.resolve),
             (async () => {
+              if (!setup.openingComplete) {
+                await openingRequested.promise;
+              }
               const installed = await install();
               await save((current) => {
                 const { dependenciesPending: _pending, ...settled } = current;
@@ -188,15 +223,21 @@ export async function continueTemplateSetup(
         }
         assertCurrent();
         if (!setup.openingComplete) {
-          // A failed first turn retries with the settled report, without reinstalling anything.
-          await input.onAgentCreated?.(agent, setup.report);
-          await save((current) => ({ ...current, openingComplete: true }));
+          await runOpening();
         }
         if (
           !openingIncludesReport &&
           (setup.report.failures.length || setup.report.mcpServers.length)
         ) {
           await input.onDependenciesSettled?.(agent, setup.report);
+        }
+        const missing = await missingAutomations();
+        if (missing.length) {
+          await save(({ openingComplete: _complete, ...current }) => current);
+          return result(
+            `Template setup is missing required automations (${missing.slice(0, 3).join(", ")}). Retry setup in this chat; existing jobs are kept.`,
+            "template_automations_incomplete",
+          );
         }
         const completed = setup;
         await patchSessionEntryCore(

@@ -129,7 +129,7 @@ struct OpenClawApp: App {
                 Button(String(localized: "Reload")) {
                     DashboardManager.shared.reloadDashboard()
                 }
-                .keyboardShortcut("r", modifiers: .command)
+                .keyboardShortcut("r", modifiers: [.command, .shift])
 
                 Button("Systems") {
                     AppNavigationActions.openSelectedWebRoute(DashboardRouteMap.systemsPagePath)
@@ -344,30 +344,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.credentialStartupTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer { self.credentialStartupTask = nil }
+            var installedService: GatewayLaunchAgentManager.InstalledServiceCLI?
             do {
                 let root = DeviceIdentityStore.stateDirectoryURL
                 let executionRoot = OpenClawPaths.stateDirURL
                 if BundledRuntime.isBundledApp {
                     let prepare = {
                         try await ClientCredentialStartup.prepare(
-                            executionRoot: executionRoot,
+                            root: executionRoot,
                             configURL: OpenClawPaths.configURL)
                     }
-                    if let replacement = await StaleGatewayServiceReplacement.detect() {
+                    installedService = GatewayLaunchAgentManager.installedServiceCLI()
+                    if let replacement = await StaleGatewayServiceReplacement.detect(previous: installedService) {
                         self.credentialLogger
-                            .info("Replacing the previous build's Gateway service before credential preparation")
-                        if let error = try await replacement.run(prepareCredentials: prepare) {
-                            self.credentialLogger
-                                .error("Stale Gateway service replacement failed: \(error, privacy: .public)")
-                        }
-                    } else {
-                        try await prepare()
+                            .info("Moving the previous build's Gateway to this build before credential preparation")
+                        try await replacement.run()
                     }
+                    try await prepare()
                 }
                 try Task.checkCancellation()
                 // Independent native identities retain their native import owner.
                 // The shared execution root is prepared by its matching CLI first.
-                try DeviceCredentialAccess.prepareAppRoots(identityRoot: root, executionRoot: executionRoot)
+                try await ClientCredentialStartup.admitAppRoots(identityRoot: root, executionRoot: executionRoot)
                 guard await MacControlServer.shared.startAndWait() else {
                     throw GatewayHostingError(message: "The local credential control server could not start.")
                 }
@@ -394,27 +392,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DeviceCredentialAccess.close()
                 guard !Task.isCancelled else { return }
                 self.credentialLogger
-                    .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
-                self.showCredentialStartupFailure()
+                    .error("Credential startup failed: \(error.localizedDescription, privacy: .private)")
+                self.showCredentialStartupFailure(error, installedService: installedService)
             }
         }
     }
 
-    private func showCredentialStartupFailure() {
-        let message = "Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
-            "If you restored a backup, restore its matching client credentials too."
-        self.credentialLogger
-            .error("Client credentials unavailable. Run openclaw doctor --fix before reopening the app.")
+    static func credentialStartupAlert(
+        for error: Error,
+        installedService: GatewayLaunchAgentManager.InstalledServiceCLI?) -> (title: String, message: String)
+    {
+        if let update = error as? StaleGatewayServiceReplacement.Failure {
+            if update.helpURL != nil {
+                return (String(localized: "Update incomplete"), update.message)
+            }
+            return (String(localized: "OpenClaw could not update its Gateway"), update.message)
+        }
+        if let mismatch = error as? NewerStateSchemaError {
+            return (String(localized: "OpenClaw app update required"), mismatch.localizedDescription)
+        }
+        if let invalidConfig = error as? InvalidStartupConfigError {
+            return (
+                String(localized: "OpenClaw configuration could not be read"),
+                invalidConfig.localizedDescription)
+        }
+        if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
+           !installedService.usesAppManagedCLI
+        {
+            return (
+                String(localized: "The macOS app and Gateway are on different versions"),
+                String(localized: "Run openclaw update."))
+        }
+        return (
+            String(localized: "OpenClaw client credentials need recovery"),
+            "Quit OpenClaw, run openclaw doctor --fix with the matching CLI, then reopen OpenClaw. " +
+                "If you restored a backup, restore its matching client credentials too.")
+    }
+
+    private func showCredentialStartupFailure(
+        _ error: Error, installedService: GatewayLaunchAgentManager.InstalledServiceCLI?)
+    {
+        let (title, message) = Self.credentialStartupAlert(for: error, installedService: installedService)
+        let helpURL = (error as? StaleGatewayServiceReplacement.Failure)?.helpURL
+        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .private)")
         if AppLaunchRuntimePlan.current.allowsActivation {
             let alert = NSAlert()
             alert.alertStyle = .critical
-            alert.messageText = "OpenClaw client credentials need recovery"
+            alert.messageText = title
             alert.informativeText = message
-            AppActivation.shared.presentAlert(alert)
+            let releases = URL(string: "https://github.com/openclaw/openclaw/releases")
+            let opensReleases = error is NewerStateSchemaError || error is InvalidStartupConfigError
+            if let url = helpURL ?? (opensReleases ? releases : nil) {
+                // This path cannot depend on Sparkle or Gateway credentials having started.
+                alert.addButton(withTitle: helpURL == nil ? "Open Downloads" : String(localized: "Learn more"))
+                alert.addButton(withTitle: "Quit")
+                AppActivation.shared.presentAlert(alert) { response in
+                    if response == .alertFirstButtonReturn {
+                        AppActivation.shared.open(url)
+                    }
+                }
+            } else {
+                AppActivation.shared.presentAlert(alert)
+            }
         } else {
-            fputs("OpenClaw client credentials need recovery. \(message)\n", stderr)
+            fputs("\(title). \(message)\n", stderr)
+            if let helpURL { fputs("\(helpURL.absoluteString)\n", stderr) }
         }
-        NSApplication.shared.terminate(nil)
+        Self.requestTermination()
     }
 
     private func finishLaunchingWithCredentials(launchPlan: AppLaunchRuntimePlan) {
@@ -552,9 +596,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await credentialStartup?.value
             async let hostedGatewayCleanup: Void = GatewayProcessManager.shared.shutdownAppHostedGateway()
             async let composerDraftSave: Void = WebChatManager.shared.persistComposerDrafts()
+            async let quickChatDraftSave: Void = QuickChatController.shared.model.persistDrafts()
             async let processCleanupResult: Void = Self.cleanUpProcesses()
             async let bridgeCleanupResult: Void = PeekabooBridgeHostCoordinator.shared.shutdown()
-            _ = await (hostedGatewayCleanup, processCleanupResult, bridgeCleanupResult, composerDraftSave)
+            _ = await (
+                hostedGatewayCleanup,
+                processCleanupResult,
+                bridgeCleanupResult,
+                composerDraftSave,
+                quickChatDraftSave)
             self?.finishTerminationCleanup(for: sender)
         }
         self.terminationDeadlineTask = Task { @MainActor [weak self] in
@@ -585,7 +635,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             joinedClaw: MacOpenClawIDJoinCompletion.primaryIsJoinedClaw(
                 mode: AppStateStore.shared.connectionMode,
                 remoteUrl: AppStateStore.shared.remoteUrl),
-            removedClaw: MacOpenClawIDDeviceStore.shared.lastRemoval() != nil,
+            removedClaw: MacOpenClawIDFeature.isEnabled && MacOpenClawIDDeviceStore.shared.lastRemoval() != nil,
             markComplete: { OnboardingController.markComplete() },
             show: {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {

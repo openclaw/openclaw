@@ -45,19 +45,14 @@ async function resolveGeneratedImagePath(params: {
           const mediaPath = extractMediaPathFromText(request.toolOutput);
           if (mediaPath) {
             const stat = await fs.stat(mediaPath).catch(() => null);
-            // Request snapshots include previous runs; only fresh, nonempty files prove this run.
             if (stat?.isFile() && stat.size > 0 && stat.mtimeMs >= params.startedAtMs - 1_000) {
               return mediaPath;
             }
           }
         }
-      } catch {
-        // The mock debug endpoint is best-effort; generated media files are the durable fallback.
-      }
+      } catch {}
     }
 
-    // Generated media may deliver directly from tool storage or be staged outbound;
-    // either fresh owner artifact proves this run without depending on one delivery path.
     const mediaDirs = ["outbound", "tool-image-generation"].map((subdir) =>
       path.join(params.env.gateway.tempRoot, "state", "media", subdir),
     );
@@ -113,8 +108,7 @@ async function ensureImageGenerationConfigured(env: QaSuiteRuntimeEnv) {
       providerBaseUrl: env.mock ? `${env.mock.baseUrl}/v1` : undefined,
       requiredPluginIds: env.transport.requiredPluginIds,
       existingPluginIds,
-      forcedRuntime:
-        env.gateway.runtimeEnv.OPENCLAW_QA_FORCE_RUNTIME === "codex" ? "codex" : undefined,
+      forcedRuntime: env.runtimeId,
     }),
   });
   await waitForGatewayHealthy(env);

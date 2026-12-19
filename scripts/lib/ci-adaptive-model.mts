@@ -4,7 +4,7 @@ import { performance } from "node:perf_hooks";
 import { readBoundedRegularFile } from "./actions-artifact-archive.mjs";
 import {
   collectTestObservations,
-  isObservationPath,
+  isObservationDependencyPath,
   observationFileId,
 } from "./ci-test-observations.mjs";
 
@@ -29,7 +29,49 @@ const featureNames = [
   "changedPathCountLog",
 ];
 const schema = "native-graph-v1";
-const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function inputHash(
+  context: Observations["context"],
+  prior: unknown,
+  changedFiles: string[],
+  inputs: ModelInput[],
+) {
+  const digest = createHash("sha256");
+  let pending = "";
+  const write = (value: string) => {
+    pending += value;
+    if (pending.length >= 64 * 1024) {
+      digest.update(pending);
+      pending = "";
+    }
+  };
+  write(`${JSON.stringify({ context, prior, changedFiles }).slice(0, -1)},"inputs":[`);
+  const quoted = new Map<string, string>();
+  let rowSeparator = "";
+  for (const input of inputs) {
+    const { dependencies, ...identity } = input;
+    write(`${rowSeparator}${JSON.stringify(identity).slice(0, -1)},"dependencies":`);
+    rowSeparator = ",";
+    if (dependencies === null) {
+      write("null");
+    } else {
+      write("[");
+      let separator = "";
+      for (const dependency of dependencies) {
+        let value = quoted.get(dependency);
+        if (value === undefined) {
+          value = JSON.stringify(dependency);
+          quoted.set(dependency, value);
+        }
+        write(separator + value);
+        separator = ",";
+      }
+      write("]");
+    }
+    write("}");
+  }
+  write("]}");
+  return digest.update(pending).digest("hex");
+}
 const tokens = (file: string) =>
   new Set(
     (file.toLowerCase().match(/[a-z0-9]+/gu) ?? []).filter(
@@ -43,7 +85,6 @@ const stem = (file: string) =>
     .replace(/\.[^.]+$/u, "")
     .replace(/\.(?:test|spec)$/u, "");
 
-// This model is data, never an imported module. Validate once before traversing it.
 function modelTree(value: unknown): { tree: Tree; used: Set<number> } {
   assert(value && typeof value === "object", "Missing model");
   const model = value as Record<string, unknown>;
@@ -92,7 +133,6 @@ function modelTree(value: unknown): { tree: Tree; used: Set<number> } {
   return { tree: visit(model.tree, 0), used };
 }
 
-/** Freeze raw experimental scores. This function never selects or reorders tests. */
 export function captureAdaptiveModelRanking(options: {
   current: Observations;
   baseline: Observations;
@@ -103,23 +143,32 @@ export function captureAdaptiveModelRanking(options: {
   const started = performance.now();
   const { current, baseline, changedFiles, prior } = options;
   const history = new Map<string, (string[] | null)[]>();
+  const validPaths = new Set<string>();
   for (const invocation of baseline.invocations) {
     for (const file of invocation.files) {
       const id = observationFileId(file);
       const entries = history.get(id) ?? [];
       entries.push(
-        invocation.complete === true &&
-          file.complete === true &&
+        file.complete === true &&
           Array.isArray(file.dependencies) &&
-          file.dependencies.every(isObservationPath)
+          file.dependencies.every((dependency: unknown) => {
+            if (typeof dependency !== "string") {
+              return false;
+            }
+            if (!validPaths.has(dependency)) {
+              if (!isObservationDependencyPath(dependency)) {
+                return false;
+              }
+              validPaths.add(dependency);
+            }
+            return true;
+          })
           ? file.dependencies
           : null,
       );
       history.set(id, entries);
     }
   }
-  // Deliberately exclude both current and prior outcomes/durations. These five
-  // features describe paths and observed membership, not direct-edge distance.
   const inputs: ModelInput[] = current.invocations.flatMap((invocation) =>
     invocation.files.map(({ file, project, pool }: FileIdentity) => {
       const entries = history.get(observationFileId({ file, project, pool }));
@@ -150,7 +199,7 @@ export function captureAdaptiveModelRanking(options: {
     featureSchema: schema,
     extractorSha256: null as string | null,
     modelSha256: null as string | null,
-    inputSha256: hash({ context: current.context, prior, changedFiles, inputs }),
+    inputSha256: inputHash(current.context, prior, changedFiles, inputs),
     rows,
     elapsedMs: 0,
   };
@@ -173,25 +222,37 @@ export function captureAdaptiveModelRanking(options: {
     assert(bytes.length <= 64 * 1024, "Model exceeds byte budget");
     result.modelSha256 = createHash("sha256").update(bytes).digest("hex");
     const { tree, used } = modelTree(JSON.parse(bytes.toString("utf8")));
-    const changedTokens = changedFiles.map(tokens);
+    const changedTokens = used.has(1) ? changedFiles.map(tokens) : [];
     for (const [index, input] of inputs.entries()) {
       const row = rows[index]!;
       if (used.has(3) && input.dependencies == null) {
         row.unknownReasons.push("missing-prior-dependencies");
         continue;
       }
-      const target = tokens(input.file);
-      const overlap = changedTokens.map(
-        (parts) =>
-          [...target].filter((part) => parts.has(part)).length /
-          Math.max(1, new Set([...target, ...parts]).size),
-      );
+      let overlap = 0;
+      if (used.has(1)) {
+        const target = tokens(input.file);
+        for (const parts of changedTokens) {
+          let intersection = 0;
+          for (const part of target) {
+            if (parts.has(part)) {
+              intersection++;
+            }
+          }
+          overlap = Math.max(
+            overlap,
+            intersection / Math.max(1, target.size + parts.size - intersection),
+          );
+        }
+      }
       const features = [
-        Number(changedFiles.some((file) => stem(file) === stem(input.file))),
-        overlap.reduce((maximum, value) => Math.max(maximum, value), 0),
-        Number(changedFiles.some((file) => directory(file) === directory(input.file))),
-        Number(changedFiles.some((file) => input.dependencies?.includes(file))),
-        Math.log1p(changedFiles.length),
+        used.has(0) ? Number(changedFiles.some((file) => stem(file) === stem(input.file))) : 0,
+        overlap,
+        used.has(2)
+          ? Number(changedFiles.some((file) => directory(file) === directory(input.file)))
+          : 0,
+        used.has(3) ? Number(changedFiles.some((file) => input.dependencies?.includes(file))) : 0,
+        used.has(4) ? Math.log1p(changedFiles.length) : 0,
       ];
       let node = tree;
       while (!("score" in node)) {

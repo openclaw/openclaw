@@ -2,6 +2,7 @@ import type { SessionEntryDatabasePreparationReceipt } from "../config/sessions/
 import type { SessionEntryCreationOperation } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
 import type { SessionExactEntriesWorkerResult } from "../config/sessions/session-entry-read.types.js";
+import type { SessionMember } from "../config/sessions/session-membership-facts.types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentDatabaseRegistryChange } from "../state/openclaw-agent-db-contract.js";
@@ -14,17 +15,23 @@ export type SessionSharingTarget = {
   storeKey: string;
   storeKeys: string[];
   storePath: string;
-  /** Physical source selected by the store reader, independent of its configured locator. */
+  membership?: ReadonlySet<string>;
+  hasMembership?: (storePath: string, storeKey: string, identityId: string) => boolean;
+  readMemberAccess?: (
+    storePath: string,
+    storeKey: string,
+    identityId: string,
+  ) => SessionMember["access"];
   readSource?: CapturedSessionEntryReadSource;
 };
 
 export type PreparedSessionMutationFacts = {
   target: SessionSharingTarget | null;
   membership: ReadonlySet<string>;
+  memberAccess?: Readonly<Record<string, NonNullable<SessionMember["access"]>>>;
 };
 
 export type PreparedSessionSourceFacts = PreparedSessionMutationFacts & {
-  /** Physical source retained by the same read custody as the sharing facts. */
   sourcePath?: string;
   sourceAgentId?: string;
   readSource?: CapturedSessionEntryReadSource;

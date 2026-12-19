@@ -102,6 +102,7 @@ export type SessionTranscriptCurrentTurnEntryRequest = {
   entryId: string;
   version: SessionTranscriptContextVersion;
   includeEntry: boolean;
+  allowLaterAppends?: boolean;
 };
 
 export type SessionTranscriptHydrationWorkerInput = {
@@ -112,6 +113,7 @@ export type SessionTranscriptHydrationWorkerInput = {
   resolvedScope: ResolvedTranscriptReadScope;
   expectedIdentity?: DatabaseFileIdentity;
   afterSeq?: number;
+  messageIdempotencyKey?: string;
   includeEventJson?: boolean;
   compaction?: true;
   limits?: SessionTranscriptContextSelection;

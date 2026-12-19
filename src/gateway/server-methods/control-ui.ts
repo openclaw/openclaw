@@ -52,7 +52,6 @@ async function prepareControlUiGitHubIdentity(
   { context, client, signal, hasCurrentClientAuthority }: GatewayRequestHandlerOptions,
   agentId: string,
 ) {
-  // Nested plugin requests may decorate the client; transport authority retains its owner.
   const assertActive = () => {
     if (
       signal?.aborted ||
@@ -139,9 +138,7 @@ function createGitHubReadHandler<
         error instanceof GitHubReadRequestInactiveError
           ? { message: error.message, retryable: false }
           : error instanceof GitHubIdentityError
-            ? // Retained reader content requires current authority, even when a
-              // later identity-verification attempt could succeed.
-              { message: error.message, retryable: false }
+            ? { message: error.message, retryable: false }
             : gitHubPublicApi.formatControlUiGitHubPreviewError(error);
       respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message, details));
     } finally {
@@ -253,7 +250,6 @@ async function withControlUiSessionPreview(
       const record = owner.ok
         ? read.describe({ key: sessionKey, agentId: owner.agentId })
         : undefined;
-      // Hover previews follow list visibility, including after asynchronous preparation.
       const entryFilter = createSessionListEntryFilter({
         client,
         cfg,
@@ -316,8 +312,6 @@ async function prepareCheckDetailsSession(
   if (!sourceRequest.ok) {
     return null;
   }
-  // Internal reads share the durable/memory lifetime owner; missing clients
-  // still obey role visibility and never acquire system-actor authority.
   const fields = [
     "repositoryWorkspaceId",
     "worktree",
@@ -511,9 +505,7 @@ export const controlUiHandlers: GatewayRequestHandlers = {
           binding.assertCurrent?.();
           assertReadAuthority?.();
           identityCurrent = true;
-        } catch {
-          // The read owner reports retired selections and grants as assertion failures.
-        }
+        } catch {}
         if (signal?.aborted || !identityCurrent) {
           throw new gitHubPublicApi.ControlUiGitHubError(409, "Session changed; reopen CI details");
         }
@@ -584,7 +576,6 @@ export const controlUiHandlers: GatewayRequestHandlers = {
       );
       return;
     }
-    // The owner records the replace-set now; preparation and guarded updates settle later.
     void subscriptions
       .replace(
         connId,

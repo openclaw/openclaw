@@ -23,7 +23,7 @@ registerEnglishCatalog(registerChatSessionOptionalEnglish);
 registerCodeBlocksEnglish();
 registerFilePreviewEnglish();
 
-export type MobileFileMenuAction = {
+type MobileFileMenuAction = {
   id: string;
   label: string;
   icon: IconName;
@@ -58,15 +58,12 @@ function MobileFileButton(props: {
   );
 }
 
-/** Mount separately from the document so changing chrome never replaces its editor/player. */
 export function SidebarFileMobileRail(props: {
   name: string;
-  /** Full identity for the tooltip; never derive a local path from an artifact URL. */
   identity: string;
   back?: MobileFileBack;
   menuActions?: readonly MobileFileMenuAction[];
   attachment?: import("./chat-file-session-attachment.ts").FileSessionAttachment;
-  /** Native Download, attachment Copy, MCP or external-editor controls, as eligible. */
   actions?: JSX.Element;
 }) {
   const id = createUniqueId();
@@ -127,7 +124,6 @@ export function SidebarFileMobileRail(props: {
   );
 }
 
-/** Called in the parent's reactive render; callbacks and copy feedback stay with FileViewControls. */
 export function mobileFileTextMenuActions(options: {
   controls: FileViewControls;
   path?: string;
@@ -188,11 +184,8 @@ export function mobileFileTextMenuActions(options: {
 export function SidebarFileMobileTextControls(props: {
   controls: FileViewControls;
   canEdit: boolean;
-  /** Omit for code/plain text/CSV. Markdown and HTML share this two-mode contract. */
   mode?: MobileFileReadMode;
-  /** False for retained tabs/routes that are not currently presented. */
   active: boolean;
-  /** One owner operation clears matches/query and restores the prior mode and appropriate focus. */
   onCloseFind: (reason: MobileFileFindCloseReason) => void;
 }) {
   let root!: HTMLDivElement;
@@ -210,7 +203,6 @@ export function SidebarFileMobileTextControls(props: {
       ) {
         return;
       }
-      // Do not cancel the press: Back, a menu or the document still receives its normal action.
       props.onCloseFind("outside");
     };
     return listen(document, "pointerdown", outside, true);
@@ -351,9 +343,7 @@ export function SidebarFileMobileTextControls(props: {
 
 export function SidebarFileMobileImageControls(props: {
   name: string;
-  /** Supplied only for an eligible path, with the native copy operation/feedback. */
   copyPath?: { onCopy: () => void; feedback?: FileCopyFeedback["path"] };
-  /** Opens the existing image lightbox with its real image/gallery context. */
   onExpand: () => void;
 }) {
   return (

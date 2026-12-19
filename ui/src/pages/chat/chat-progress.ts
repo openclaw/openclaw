@@ -3,8 +3,8 @@ import { t } from "../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatMessageMetadataEnglish } from "../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatGuardianNotice, ChatItem, ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { formatCompactTokenCount } from "../../lib/format.ts";
 import { getSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
+import { readNoticeContent } from "./system-notice-kinds.ts";
 import type { CompactionStatus, RunOutputUsage } from "./tool-stream-contract.ts";
 
 registerChatMessageMetadataEnglish();
@@ -21,22 +21,36 @@ const CONTEXT_COMPACTION_CUSTOM_TYPE = "openclaw.context-compaction";
 
 export function isContextCompactionMessage(message: unknown): boolean {
   const record = asRecord(message);
-  return record?.role === "custom" && record.customType === CONTEXT_COMPACTION_CUSTOM_TYPE;
-}
-
-export function matchesCompactionOperation(message: unknown, status: CompactionStatus): boolean {
-  const record = asRecord(message);
-  const marker = asRecord(record?.["__openclaw"]);
-  return Boolean(
-    (marker?.kind === "compaction" || isContextCompactionMessage(message)) &&
-    status.runId &&
-    marker?.runId === status.runId &&
-    (!status.itemId || marker.itemId === status.itemId),
+  return (
+    asRecord(record?.["__openclaw"])?.kind === "compaction" ||
+    (record?.role === "custom" && record.customType === CONTEXT_COMPACTION_CUSTOM_TYPE)
   );
 }
 
-// Retain presentation timing only within the transcript cache's session window.
-// Evicted sessions reconstruct timing from available activity and observe idle anew.
+export function matchesCompactionOperation(message: unknown, status: CompactionStatus): boolean {
+  const marker = asRecord(asRecord(message)?.["__openclaw"]);
+  return Boolean(
+    status.runId &&
+    marker?.runId === status.runId &&
+    (!status.itemId || marker.itemId === status.itemId) &&
+    isContextCompactionMessage(message),
+  );
+}
+
+export function resolveLegacyCompactionMatch(
+  history: readonly unknown[],
+  status: CompactionStatus | null | undefined,
+) {
+  const candidates =
+    status?.runId && !status.itemId
+      ? history.filter((message) => matchesCompactionOperation(message, status))
+      : [];
+  return {
+    manualMarker: status?.manualOperation && candidates.length === 1 ? candidates[0] : undefined,
+    hasSameRunMarker: candidates.length > 0,
+  };
+}
+
 const workingProgressBySession = new Map<string, WorkingProgress>();
 const idleObservedAtBySession = new Map<string, number>();
 let anonymousWorkingProgressId = 0;
@@ -56,10 +70,10 @@ export function buildGuardianNoticeItem(
   }
   if (notice.source === "system") {
     return {
-      ...item,
-      icon: "cpu",
-      label: t("common.system"),
-      text: notice.message ?? "",
+      kind: "notice",
+      key: notice.key,
+      timestamp: notice.timestamp,
+      ...readNoticeContent().liveNotice(notice.message ?? ""),
     };
   }
   if (notice.kind === "approved") {
@@ -97,38 +111,49 @@ export function buildGuardianNoticeItem(
   };
 }
 
-export function buildCompactionDividerItem(
+function compactionOperationKey(runId: unknown, itemId: unknown): string | undefined {
+  return typeof runId === "string" && runId && typeof itemId === "string" && itemId
+    ? `compaction:operation:${JSON.stringify([runId, itemId])}`
+    : undefined;
+}
+
+export function buildCompactionActivityItem(
   marker: Record<string, unknown>,
   timestamp: number,
   index: number,
   phase: "active" | "complete" = "complete",
-): Extract<ChatItem, { kind: "divider" }> {
-  const tokensBefore = marker.tokensBefore;
-  const tokensAfter = marker.tokensAfter;
-  const metric =
-    typeof tokensBefore === "number" &&
-    Number.isFinite(tokensBefore) &&
-    typeof tokensAfter === "number" &&
-    Number.isFinite(tokensAfter) &&
-    tokensAfter >= 0 &&
-    tokensBefore > tokensAfter
-      ? t("chat.compaction.savedTokensWithPercent", {
-          count: formatCompactTokenCount(Math.floor(tokensBefore - tokensAfter)),
-          percent: String(Math.round(((tokensBefore - tokensAfter) / tokensBefore) * 1_000) / 10),
-        })
-      : null;
+): Extract<ChatItem, { kind: "compaction" }> {
   return {
-    kind: "divider",
+    kind: "compaction",
     key:
-      typeof marker.id === "string"
-        ? `divider:compaction:${marker.id}`
-        : `divider:compaction:${timestamp}:${index}`,
-    label: t(
-      phase === "active" ? "chat.composer.compactingContext" : "chat.composer.contextCompacted",
-    ),
-    compaction: phase,
-    ...(metric === null ? {} : { metric }),
+      compactionOperationKey(marker.runId, marker.itemId) ??
+      (typeof marker.id === "string"
+        ? `compaction:${marker.id}`
+        : `compaction:${timestamp}:${index}`),
+    label: t(phase === "active" ? "chat.compaction.running" : "chat.compaction.completed"),
+    phase,
+    tokensBefore: typeof marker.tokensBefore === "number" ? marker.tokensBefore : undefined,
+    tokensAfter: typeof marker.tokensAfter === "number" ? marker.tokensAfter : undefined,
     timestamp,
+  };
+}
+
+export function buildLiveCompactionActivity(
+  status: CompactionStatus,
+): Extract<ChatItem, { kind: "compaction" }> {
+  return {
+    ...buildCompactionActivityItem(
+      {},
+      status.startedAt ?? status.completedAt ?? Date.now(),
+      0,
+      status.phase === "complete" ? "complete" : "active",
+    ),
+    key:
+      compactionOperationKey(status.runId, status.itemId) ??
+      `compaction:live:${status.runId}:manual`,
+    ...(status.completedAt != null && status.startedAt != null
+      ? { durationMs: status.completedAt - status.startedAt }
+      : {}),
   };
 }
 
@@ -151,7 +176,6 @@ export function buildResetDividerItem(
 }
 
 function queuedSendStarted(item: ChatQueueItem): boolean {
-  // Submitting offline records timing without attempting delivery.
   return (
     (item.sendAttempts ?? 0) > 0 ||
     (item.sendState !== "waiting-reconnect" && typeof item.sendSubmittedAtMs === "number")
@@ -170,7 +194,6 @@ export function isQueuedSendInlineState(item: ChatQueueItem): boolean {
 }
 
 export function shouldRenderQueuedSendInThread(item: ChatQueueItem): boolean {
-  // Page-local submit timing is not persisted; durable attempts keep restored prompts visible.
   return (
     queuedSendStarted(item) &&
     (item.sendState === "waiting-model" ||
@@ -187,6 +210,7 @@ export function resolveWorkingProgress(
   queue: ChatQueueItem[],
   streamSegments: Array<{ ts: number; runId?: string }>,
   toolMessages: unknown[],
+  placementTurnId: string | null = null,
 ): WorkingProgress {
   const visibleSends = queue.filter(shouldRenderQueuedSendInThread);
   const pendingSends = visibleSends.filter((item) => !isQueuedSendInlineState(item));
@@ -213,8 +237,6 @@ export function resolveWorkingProgress(
     .findLast(
       (candidate): candidate is string => typeof candidate === "string" && candidate.length > 0,
     );
-  // A submitted send owns the acknowledgment gap; delayed activity from an
-  // earlier run must not claim it. Future queued sends remain a fallback.
   const submittedRunId =
     queuedProgress?.sendState === "submitting" || queuedProgress?.sendState === "sending"
       ? queuedRunId
@@ -226,14 +248,16 @@ export function resolveWorkingProgress(
   const candidates = [
     compatibleCached?.startedAt,
     streamStartedAt,
-    // Recovery rows cannot identify work, but matching durable timing survives reconnects.
     ...visibleSends
+      .filter(
+        (item) =>
+          item.id !== placementTurnId || streamStartedAt === null || isQueuedSendInlineState(item),
+      )
       .filter((item) =>
         explicitRunId
           ? (item.sendRunId ?? item.pendingRunId) === explicitRunId
           : item === queuedProgress,
       )
-      // Send performance fields use performance.now(); the elapsed timer renders against Date.now().
       .map((item) => item.createdAt),
     ...currentSegments
       .filter((segment) => !explicitRunId || segment.runId === explicitRunId)
@@ -268,7 +292,6 @@ export function resetWorkingProgress(): void {
   anonymousWorkingProgressId = 0;
 }
 
-/** Output tokens across the runs of one answer; null unless every run has reported. */
 export function sumRunOutputTokens(
   usageByRun: ReadonlyMap<string, RunOutputUsage> | undefined,
   runIds: readonly string[],

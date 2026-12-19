@@ -12,7 +12,6 @@ export function createAgentRunModelSelectionHandler(params: {
 }): (selection: { provider: string; model: string }) => void {
   return ({ provider, model }) => {
     if (params.trustedInternalHandoff) {
-      // The one-use grant remains tied to this run while its active model falls back.
       params.trustedInternalHandoff.provider = provider.trim().toLowerCase();
       params.trustedInternalHandoff.model = model.trim();
     }

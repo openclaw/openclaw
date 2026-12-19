@@ -2,6 +2,7 @@ import type { TSchema } from "typebox";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginToolMcpMeta } from "../plugins/tool-metadata.js";
+import type { AdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import type { AgentToolResult, AgentToolUpdateCallback } from "./runtime/index.js";
 import type { ToolDefinition } from "./sessions/index.js";
@@ -19,23 +20,22 @@ export type ToolSearchCallOptions = CatalogVisibilityOptions &
     parentToolCallId?: string;
     signal?: AbortSignal;
     onUpdate?: AgentToolUpdateCallback;
-    /**
-     * Code Mode's MCP namespace guest expects a thrown denial for resource and
-     * prompt operations. Ordinary `dispatch_action` keeps the blocked result envelope.
-     */
     mcpNamespaceGuest?: boolean;
   };
 
+export type ToolSearchExactCallOptions = Pick<
+  ToolSearchCallOptions,
+  "parentToolCallId" | "signal" | "onUpdate" | "recoverySurface" | "mcpNamespaceGuest"
+>;
+
 export type ToolSearchCatalogToolExecutor = (params: {
   tool: CatalogTool;
-  /** Stable catalog identity captured by the catalog owner before execution. */
   toolId: string;
   toolName: string;
   source: CatalogSource;
   sourceName?: string;
   toolCallId: string;
   parentToolCallId?: string;
-  /** Exact registered-instance classification resolved by the catalog owner. */
   replaySafe?: boolean;
   input: unknown;
   signal?: AbortSignal;
@@ -45,10 +45,12 @@ export type ToolSearchCatalogToolExecutor = (params: {
   ) => Promise<AgentToolResult<unknown>>;
 }) => Promise<AgentToolResult<unknown>>;
 
-/** Per-run/session context used by Tool Search control tools. */
 export type ToolSearchToolContext = {
+  pluginExecutionAuthority?: AdmittedRunOperatorAuthority;
+  modelContextWindowTokens?: number;
   config?: OpenClawConfig;
   runtimeConfig?: OpenClawConfig;
+  toolSearchConfig?: ToolSearchConfig;
   agentId?: string;
   sessionKey?: string;
   sessionId?: string;
@@ -56,12 +58,10 @@ export type ToolSearchToolContext = {
   catalogRef?: ToolSearchCatalogRef;
   abortSignal?: AbortSignal;
   executeTool?: ToolSearchCatalogToolExecutor;
-  /** Set when the run executes only these tools; swarm globals gate on `sessions_spawn`. */
   toolExecutionAllow?: readonly string[];
   codeModeSkills?: Readonly<AgentToolSurfacePresentation["skills"]>;
 };
 
-/** Catalog entry retained behind compacted Tool Search control tools. */
 export type ToolSearchCatalogEntry = {
   id: string;
   source: CatalogSource;
@@ -70,10 +70,11 @@ export type ToolSearchCatalogEntry = {
   name: string;
   label?: string;
   description: string;
-  /** Recorded when the catalog owner also exposes this tool in the native surface. */
   directVisible?: boolean;
-  /** Its bare name also belongs to an eligible tool kept direct outside the catalog. */
+  deferredByPin?: true;
   requiresExactId?: boolean;
+  onDemand?: true;
+  listedMcpInputSchema?: AnyAgentTool["parameters"] | null;
   parameters?: unknown;
   outputSchema?: TSchema;
   tool: CatalogTool;
@@ -94,10 +95,16 @@ export type ToolSearchCatalogTelemetry = Omit<ToolSearchCatalogSession, "entries
 
 export type ToolSearchCatalogRef = {
   current?: ToolSearchCatalogSession;
+  loadsOnDemandTools?: true;
+  promotedToolNames?: ReadonlySet<string>;
+  sessionPinnedToolNames?: ReadonlySet<string>;
+  hasSessionToolListing?: boolean;
+  loadOnDemandTool?: (name: string) => void;
   directOnlyToolNames?: ReadonlySet<string>;
   baselineDirectOnlyToolNames?: ReadonlySet<string>;
   closedTelemetry?: ToolSearchCatalogTelemetry;
   onDispose?: Set<() => void>;
+  recordSearchDiscovery?: (data: { parentToolCallId: string; toolIds: string[] }) => void;
 };
 
 export type ToolSearchCatalogApplyResult = {

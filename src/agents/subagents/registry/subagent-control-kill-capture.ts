@@ -5,13 +5,12 @@ import {
   selectedOperations,
 } from "../../../sessions/session-controller.lifecycle-projections.js";
 import { captureSessionWorkRunInterruptions } from "../../../sessions/session-controller.lifecycle.js";
-import { hasOperationBackendRunId } from "../../../sessions/session-controller.state.js";
+import { getOperationBackendRunIds } from "../../../sessions/session-controller.state.js";
 import { captureSessionControllerStop } from "../../../sessions/session-controller.stop.js";
 import type { SessionTarget } from "../../../sessions/session-controller.target.js";
 import type { SubagentKillInputSnapshot } from "./subagent-control.types.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
-/** Capture physical source and admission owners before descendant discovery can yield. */
 export function captureSubagentKillSources(params: {
   target: SessionTarget;
   entry: SubagentRunRecord;
@@ -34,7 +33,7 @@ export function captureSubagentKillSources(params: {
     operations: [...selectedOperations([target])].filter(
       (operation) =>
         (sessionId === undefined || operation.hasOwnedSessionId(sessionId)) &&
-        (!exactRun || hasOperationBackendRunId(operation, entry.runId)),
+        (!exactRun || getOperationBackendRunIds(operation)?.has(entry.runId)),
     ),
   });
   const queued: SubagentKillInputSnapshot[] = params.captureQueued

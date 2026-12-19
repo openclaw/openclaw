@@ -14,6 +14,10 @@ import { join, resolve } from "node:path";
 import { afterEach, expect } from "vitest";
 import { parse as parseYaml } from "yaml";
 import {
+  formatCandidateToolingLagWarning,
+  parseArgs,
+} from "../../scripts/full-release-validation-at-sha.mts";
+import {
   SCRIPT_PATH,
   testNodeExecPath,
   prepareDispatchRepository,
@@ -25,6 +29,30 @@ export {
   LEGACY_WORKFLOW_SOURCE,
   runGit,
 } from "./full-release-validation-at-sha.repository.test-support.js";
+
+export function rejectArgs(args: string[], error: string) {
+  expect(() => parseArgs(args)).toThrow(error);
+}
+
+export function expectCandidateToolingLagWarning() {
+  const candidateSha = "a".repeat(40);
+  const mainSha = "b".repeat(40);
+
+  expect(
+    formatCandidateToolingLagWarning(candidateSha, mainSha, 3508, 28162, [
+      "14.8% extensions/",
+      "1.3% scripts/",
+    ]),
+  ).toBe(
+    [
+      `WARNING: frozen qualification Q ${candidateSha} is 3508 non-merge commit(s) behind main ${mainSha}, with 28162 net changed path(s). Moving main cannot repair this harness; explicitly select and admit any replacement Q before dispatch.`,
+      "Largest changed areas (share of net changed paths):",
+      "14.8% extensions/",
+      "1.3% scripts/",
+      `Inspect every exact path: git diff --name-status ${candidateSha} ${mainSha}`,
+    ].join("\n"),
+  );
+}
 
 type DispatchWorkflow = { on?: { workflow_dispatch?: { inputs?: Record<string, unknown> } } };
 
@@ -70,6 +98,7 @@ export function createDispatchFixture(
     witnessMissingReads?: number;
     witnessDuplicate?: boolean;
     ghRoute?: "path";
+    aggregatePreview?: string;
     tokenPresent?: boolean;
     artifactMetadata?: Record<string, unknown>;
     exactArtifactMetadata?: Record<string, unknown>;
@@ -104,8 +133,17 @@ export function createDispatchFixture(
     toolingLagComparisonFailure?: boolean;
     unreachableContributionRecord?: boolean;
     activeConcurrencyRun?: boolean;
+    activeInventory?: "short-once" | "short-always" | "short-invalid-row" | "malformed";
     completedConcurrencyHistory?: number;
+    publicationParents?: (targetSha: string) => Array<{
+      id: number;
+      run_attempt: number;
+      head_sha: string;
+      plan?: unknown;
+    }>;
     releaseNotes?: string;
+    npmLatest?: string | unknown[];
+    notesBaseline?: string;
     candidateOpenPrHead?: boolean;
     candidateWebFlowMerge?: boolean;
     candidateSignature?: "valid" | "missing" | "invalid";
@@ -153,6 +191,10 @@ export function createDispatchFixture(
 import fs from "node:fs";
 const args = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(npmCallsPath)}, JSON.stringify(args) + "\\n");
+if (JSON.stringify(args) === JSON.stringify(["view", "openclaw@latest", "version", "--json", "--silent", "--prefer-online"])) {
+  process.stdout.write(${JSON.stringify(JSON.stringify(options.npmLatest ?? "2026.8.1"))});
+  process.exit(0);
+}
 if (JSON.stringify(args) !== JSON.stringify(["view", "openclaw", "versions", "--json", "--silent", "--prefer-online"])) {
   throw new Error("No network: unexpected npm command " + args.join(" "));
 }
@@ -378,6 +420,7 @@ const parentRunStates = ${JSON.stringify(options.parentRunStates ?? [{ conclusio
 const parentRunIndexPath = ${JSON.stringify(parentRunIndexPath)};
 const runDiscoveryIndexPath = ${JSON.stringify(runDiscoveryIndexPath)};
 const acceptedRunPath = ${JSON.stringify(acceptedRunPath)};
+const publicationParents = ${JSON.stringify(options.publicationParents?.(targetSha) ?? [])};
 const endpoint = args.find((arg) => arg.startsWith("repos/openclaw/openclaw/")) || "";
 const methodIndex = args.indexOf("--method");
 const method = methodIndex >= 0 ? args[methodIndex + 1] : "GET";
@@ -407,7 +450,8 @@ const runMetadata = (id, state = parentRunStates[0]) => {
     ...${JSON.stringify(options.runIdentityOverrides ?? {})},
   };
 };
-if (args[0] === "api" && method === "GET" && !hasNoCache) {
+if (args[0] === "api" && method === "GET" && !hasNoCache &&
+    !(publicationParents.length && /actions[/](runs|jobs)[/][0-9]+/.test(endpoint))) {
   fail("authoritative reads require Cache-Control: max-age=0", 18);
 }
 const admissionEndpoint = endpoint.includes("/actions/workflows/openclaw-release-prepare.yml") ||
@@ -417,7 +461,30 @@ const admissionEndpoint = endpoint.includes("/actions/workflows/openclaw-release
   endpoint.includes("/git/ref/") ||
   (endpoint.startsWith("repos/openclaw/openclaw/collaborators/") &&
     endpoint.endsWith("/permission"));
-if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
+const publicationJobs = ["Prepare release npm artifacts", "Prepare release Docker artifacts", "Prepare exact plugin npm artifacts"];
+const publicationParentJobs = endpoint.match(/actions[/]runs[/]([0-9]+)[/]attempts[/]1[/]jobs[?]/);
+const publicationChild = endpoint.match(/actions[/](?:runs|jobs)[/]([0-9]+)(?:$|[/]logs$|[/]artifacts[?])/);
+const publicationRun = Number(publicationChild?.[1]);
+const publicationStage = publicationRun % 10;
+const publicationParent = publicationParents.find(({id}) => id === Math.floor((publicationRun - 1000) / 10));
+if (publicationParents.some(({id}) => id === Number(publicationParentJobs?.[1]))) {
+  console.log(JSON.stringify({total_count: publicationJobs.length, jobs: publicationJobs.map((name, stage) => ({
+    name, id: 1000 + Number(publicationParentJobs[1]) * 10 + stage,
+  }))}));
+} else if (publicationParent && endpoint.endsWith("/logs")) {
+  const workflow = publicationStage === 2 ? "plugin-npm-release.yml" : "full-release-artifacts.yml";
+  console.log("Dispatched " + workflow + ": https://github.com/openclaw/openclaw/actions/runs/" + publicationRun + " (attempt 1)");
+} else if (publicationParent && endpoint.includes("/artifacts?")) {
+  const name = publicationStage === 2 ? "plugin-npm-prepared-" + ${JSON.stringify(targetSha)} + "-" + publicationRun + "-1"
+    : "full-release-artifact-receipt-" + publicationRun + "-1";
+  console.log(JSON.stringify({total_count: 1, artifacts: [{id: publicationRun, name,
+    expired: publicationParent.id === 56, expires_at: "2099-01-01T00:00:00Z",
+  }]}));
+} else if (publicationParent) {
+  console.log(JSON.stringify({id: publicationRun, run_attempt: 1}));
+} else if (args[0] === "api" && args.includes("-F") && args.includes("status=success")) {
+  console.log("[]");
+} else if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
   const signature = ${JSON.stringify(options.candidateSignature ?? "valid")};
   console.log(JSON.stringify({ data: { repository: { object: {
     oid: fields.get("oid"),
@@ -541,6 +608,12 @@ if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
 } else if (args[0] === "api" && endpoint.endsWith("/actions/workflows/full-release-validation.yml")) {
   console.log(JSON.stringify({ id: 17, path: ".github/workflows/full-release-validation.yml" }));
 } else if (args[0] === "api" && /\\/actions\\/workflows\\/(?:17|full-release-validation.yml)\\/runs$/.test(endpoint)) {
+  if (endpoint.endsWith("/full-release-validation.yml/runs") && fields.get("status") === "completed") {
+    console.log(JSON.stringify({ workflow_runs: publicationParents.map(({ plan, ...run }) => ({
+      ...run, status: "completed", conclusion: "failure",
+    })) }));
+    process.exit(0);
+  }
   const concurrencyInventory = fields.has("status");
   if (!concurrencyInventory && fs.existsSync(${JSON.stringify(admissionCapturePath)} + ".ref-read-failed")) {
     fs.writeFileSync(${JSON.stringify(admissionCapturePath)} + ".recovery-inventory", "authority revoked during recovery inventory");
@@ -579,7 +652,20 @@ if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
     }
     process.stdout.write(headers + "\\r\\n");
   }
-  console.log(JSON.stringify({ total_count: runs.length, workflow_runs: runs.slice((page - 1) * 20, page * 20) }));
+  let totalCount = runs.length;
+  const activeInventory = ${JSON.stringify(options.activeInventory)};
+  if (activeInventory && concurrencyInventory && fields.get("status") === "queued") {
+    const marker = runDiscoveryIndexPath + ".short-active-read";
+    if (activeInventory === "short-invalid-row") {
+      totalCount = 2;
+      runs.push({ ...runMetadata(0), status: "queued" });
+    } else if (activeInventory === "malformed") totalCount = -1;
+    else if (activeInventory === "short-always" || !fs.existsSync(marker)) {
+      totalCount++;
+      fs.writeFileSync(marker, "short page");
+    }
+  }
+  console.log(JSON.stringify({ total_count: totalCount, workflow_runs: runs.slice((page - 1) * 20, page * 20) }));
 } else if (args[0] === "api" && endpoint.endsWith("/actions/runs/123")) {
   const index = Number(fs.readFileSync(parentRunIndexPath, "utf8"));
   const state = parentRunStates[Math.max(0, Math.min(index, parentRunStates.length - 1))];
@@ -630,6 +716,12 @@ if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
 } else if (args[0] === "api" && endpoint.endsWith("/jobs")) {
   console.log(JSON.stringify({ jobs: [{ name: "Diagnostic Drain", status: "in_progress" }] }));
 } else if (args[0] === "run" && args[1] === "download") {
+  if (args.includes("full-release-execution-plan-" + args[2])) {
+    const plan = publicationParents.find((run) => String(run.id) === args[2])?.plan;
+    if (!plan) fail("no valid artifacts found");
+    fs.writeFileSync(args[args.indexOf("--dir") + 1] + "/full-release-execution-plan.json", JSON.stringify(plan));
+    process.exit(0);
+  }
   const index = Number(fs.readFileSync(parentRunIndexPath, "utf8")) - 1;
   const state = parentRunStates[index];
   if (state.decisionState) {
@@ -657,6 +749,19 @@ if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
     writeFileSync(ghPath, readFileSync(selectedGhPath));
   }
 
+  if (options.aggregatePreview) {
+    writeFileSync(
+      join(binDir, "bash"),
+      `#!/bin/bash
+if [[ "$1" == */find-reusable-release-validation.sh && "$2" == --preview ]]; then
+  echo "$MOCK_AGGREGATE_PREVIEW"
+  exit 0
+fi
+exec /bin/bash "$@"
+`,
+      { mode: 0o755 },
+    );
+  }
   const run = (extraArgs: string[] = [], recoveryOnly = false) => {
     const trustedRefIndex = extraArgs.indexOf("--trusted-workflow-ref");
     const trustedWorkflowRef =
@@ -684,7 +789,7 @@ if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
         args.push("--trusted-workflow-ref", "main", "--workflow-sha", workflowSha);
       }
       if (!options.omitPurpose && !extraArgs.some((arg) => arg.startsWith("validation_purpose="))) {
-        args.push("-f", "validation_purpose=diagnostic");
+        args.push("-f", "validation_purpose=main-qualification");
       }
       args.push("--sha", targetSha);
       if (options.includeTargetRef !== false) {
@@ -698,6 +803,7 @@ if (args[0] === "api" && args[1] === "graphql" && fields.has("oid")) {
         ...githubEnv,
         NODE_OPTIONS: [process.env.NODE_OPTIONS, "--import", preloadPath].filter(Boolean).join(" "),
         MOCK_GH_CALLS: ghCallsPath,
+        MOCK_AGGREGATE_PREVIEW: options.aggregatePreview,
         MOCK_GIT_CALLS: gitCallsPath,
         MOCK_ORIGIN: origin,
         MOCK_PATH_GH_CALLS: pathGhCallsPath,

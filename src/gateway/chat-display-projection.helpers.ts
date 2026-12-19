@@ -4,14 +4,22 @@ import {
   asOptionalRecord as readRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { isOpenClawRuntimeContextCustomMessage } from "../agents/internal-runtime-context.js";
+import { isHeartbeatOkResponse, isHeartbeatUserMessage } from "../auto-reply/heartbeat-filter.js";
+import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { appendReplyMediaFailures, type ReplyMediaFailure } from "../auto-reply/reply-payload.js";
 import { isToolCallContentType, isToolResultContentType } from "../chat/tool-content.js";
 import { isMeaningfulMediaFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
 import {
+  INTER_SESSION_PROMPT_PREFIX_BASE,
   isCompletionReportInputProvenance,
+  isCronExecutionInputProvenance,
   normalizeInputProvenance,
+  stripInterSessionPromptPrefixForDisplay,
 } from "../sessions/input-provenance.js";
+import { isLegacySessionStateNoticeText } from "../sessions/session-state-notice-text.js";
+import { isLegacySessionsSendFailureNoticeText } from "../sessions/sessions-send-failure-notice.js";
 import {
   extractAssistantPhaseText,
   isAssistantTextContentBlockType as isAssistantTextContentType,
@@ -20,6 +28,10 @@ import {
   readSubagentCompletions,
   subagentCompletionMessage,
 } from "../shared/subagent-completion.js";
+import {
+  isContractToolCallBlock,
+  isContractToolResultBlock,
+} from "../shared/tool-block-contract.js";
 
 export { isAssistantTextContentType };
 
@@ -56,8 +68,6 @@ export function projectReplyMediaFailureText(
   if (failures.length === 0) {
     return message;
   }
-  // Older text clients ignore new attachment codes. Rich clients prefer content;
-  // retain their card and put the warning first so text bounds keep recovery guidance.
   const caption = extractAssistantPhaseText({ content: message.content, phase: message.phase });
   return {
     ...message,
@@ -65,7 +75,6 @@ export function projectReplyMediaFailureText(
   };
 }
 
-/** Removes private yield inputs from a display copy without changing the source argument objects. */
 export function stripPrivateToolCallContextForDisplay(entry: Record<string, unknown>): boolean {
   if (entry.type !== "toolCall" || entry.name !== "sessions_yield") {
     return false;
@@ -104,7 +113,6 @@ export function takeAssistantManagedMediaUrlsForDisplay(
   return { changed: true, urls };
 }
 
-/** Keeps managed attachment commands in the raw transcript while removing them from display text. */
 export function stripAssistantMediaDirectivesForDisplay(
   text: string,
   managedMediaUrls: readonly string[],
@@ -141,6 +149,34 @@ export function resolveEffectiveChatHistoryMaxChars(maxChars?: number): number {
   return DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS;
 }
 
+export function isChatHistoryToolActivityBlock(block: unknown): boolean {
+  const type = readRecord(block)?.type;
+  return (
+    isToolCallContentType(type) ||
+    isToolResultContentType(type) ||
+    isContractToolCallBlock(block) ||
+    isContractToolResultBlock(block)
+  );
+}
+
+export function markChatHistoryDisplayTruncated(
+  metadata: unknown,
+  truncatedField?: "details" | "activity",
+) {
+  const previous = readRecord(metadata);
+  const next: Record<string, unknown> = {
+    ...previous,
+    truncated: true,
+    reason: typeof previous?.reason === "string" ? previous.reason : "display-cap",
+  };
+  if (truncatedField === undefined) {
+    delete next.truncatedField;
+  } else if (previous?.truncated !== true || previous.truncatedField === "details") {
+    next.truncatedField = truncatedField;
+  }
+  return next;
+}
+
 export function truncateChatHistoryText(
   text: string,
   maxChars: number = DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
@@ -149,7 +185,6 @@ export function truncateChatHistoryText(
 ): { text: string; truncated: boolean } {
   let limit = maxChars;
   if (toolResultMaxChars !== undefined && toolResultMaxChars < Math.min(text.length, maxChars)) {
-    // Complete JSON drives source cards, Canvas, and structured output rendering.
     const preview = truncateUtf16Safe(text, maxChars);
     if (!/^\s*[[{]/u.test(preview) || safeParseJson(preview) === undefined) {
       limit = toolResultMaxChars;
@@ -243,7 +278,7 @@ export function asRoleContentMessage(message: Record<string, unknown>): RoleCont
   };
 }
 
-export function isEmptyTextOnlyContent(content: unknown): boolean {
+function isEmptyTextOnlyContent(content: unknown): boolean {
   if (typeof content === "string") {
     return content.trim().length === 0;
   }
@@ -302,7 +337,6 @@ const TOOL_MESSAGE_ENVELOPE_FIELDS = [
   "tool_name",
 ] as const;
 
-/** Tool-shaped user rows display as tool results, so they do not start a chat turn. */
 export function userMessageStartsDisplayTurn(message: Record<string, unknown>): boolean {
   if (TOOL_MESSAGE_ENVELOPE_FIELDS.some((field) => typeof message[field] === "string")) {
     return false;
@@ -319,6 +353,22 @@ export function isProjectedForwardedMessage(message: Record<string, unknown>): b
   return message.role === "assistant" && hasForwardedMessageProvenance(message);
 }
 
+function isLegacySessionsSendFailureNoticeMessage(message: Record<string, unknown>): boolean {
+  if (message.role !== "user" && message.role !== "assistant") {
+    return false;
+  }
+  const provenance = normalizeInputProvenance(message.provenance);
+  return (
+    provenance?.kind === "inter_session" &&
+    provenance.sourceTool === "sessions_send" &&
+    isLegacySessionsSendFailureNoticeText(
+      stripInterSessionPromptPrefixForDisplay(
+        extractProjectedText(message.content ?? message.text),
+      ),
+    )
+  );
+}
+
 function hasForwardedMessageProvenance(message: Record<string, unknown>): boolean {
   const provenance = normalizeInputProvenance(message.provenance);
   return (
@@ -327,18 +377,19 @@ function hasForwardedMessageProvenance(message: Record<string, unknown>): boolea
   );
 }
 
-/**
- * Called after original user-input classification; only display facts leave private inputs.
- * The receipt replaces its wake, so it carries the wake's turn boundary.
- */
 export function projectCompletionReportInput(
   message: Record<string, unknown>,
   boundary: boolean | string,
 ) {
-  const completions = isCompletionReportInputProvenance(message.provenance)
-    ? readSubagentCompletions(readRecord(message["__openclaw"])?.subagentCompletions)
-    : [];
-  if (!completions.length) {
+  if (!isCompletionReportInputProvenance(message.provenance)) {
+    return message;
+  }
+  const recorded = readRecord(message["__openclaw"])?.subagentCompletions;
+  const completions = readSubagentCompletions(recorded);
+  if (
+    !completions.length &&
+    !(boundary === "subagent" && Array.isArray(recorded) && recorded.length)
+  ) {
     return message;
   }
   const receipt = subagentCompletionMessage(message, completions);
@@ -354,10 +405,102 @@ export function attachProjectedTurnBoundary(
     ...message,
     __openclaw: {
       ...metadata,
-      // Exec and restart rows kept `turnBoundary` for clients that read only it;
-      // the continuation fact tells the Control UI the turn goes on.
       ...(boundary === "subagent" ? {} : { turnBoundary: true }),
       ...(boundary === true ? {} : { continuation: { source: boundary } }),
     },
   };
+}
+
+export function isSubagentAnnounceInterSessionUserMessage(
+  message: Record<string, unknown>,
+  readText?: (message: Record<string, unknown>) => string | undefined,
+): boolean {
+  const provenance = normalizeInputProvenance(message.provenance);
+  if (
+    provenance?.kind === "inter_session" &&
+    (provenance.sourceTool === "subagent_announce" || provenance.sourceTool === "subagent_settle")
+  ) {
+    return true;
+  }
+  const text = readText ? readText(message) : extractProjectedText(message.content ?? message.text);
+  return (
+    typeof text === "string" &&
+    text.includes(INTER_SESSION_PROMPT_PREFIX_BASE) &&
+    text.includes("sourceTool=subagent_announce")
+  );
+}
+
+function isDisplayHiddenProjectedMessage(message: Record<string, unknown>): boolean {
+  if (message.display === false) {
+    return true;
+  }
+  return isOpenClawRuntimeContextCustomMessage(message);
+}
+
+export function isDisplayHeartbeatAcknowledgement(
+  message: RoleContentMessage,
+  allowTruncated = false,
+): boolean {
+  return (
+    (!hasAssistantNonTextContent(message) || Boolean(extractAssistantPhaseText(message))) &&
+    isHeartbeatOkResponse(message, undefined, allowTruncated)
+  );
+}
+
+export function isHiddenChatMessage(
+  message: Record<string, unknown>,
+  roleContent = asRoleContentMessage(message),
+  heartbeatUser = Boolean(roleContent && isHeartbeatUserMessage(roleContent, HEARTBEAT_PROMPT)),
+): boolean {
+  if (
+    isDisplayHiddenProjectedMessage(message) ||
+    isLegacySessionsSendFailureNoticeMessage(message)
+  ) {
+    return true;
+  }
+  if (isProjectedForwardedMessage(message)) {
+    return false;
+  }
+  if (!roleContent) {
+    return false;
+  }
+  const provenance = normalizeInputProvenance(message.provenance);
+  if (
+    roleContent.role === "user" &&
+    provenance?.kind === "internal_system" &&
+    provenance.sourceTool === "session" &&
+    isLegacySessionStateNoticeText(extractProjectedText(message.content ?? message.text))
+  ) {
+    return true;
+  }
+  if (
+    roleContent.role === "user" &&
+    provenance?.kind === "internal_system" &&
+    (provenance.sourceTool === "exec" ||
+      provenance.sourceTool === "restart" ||
+      provenance.sourceTool === "cron_failure_repair" ||
+      provenance.sourceTool === "tool_handoff")
+  ) {
+    return true;
+  }
+  if (roleContent.role === "user" && isCronExecutionInputProvenance(provenance)) {
+    return true;
+  }
+  if (roleContent.role === "user" && isCompletionReportInputProvenance(message.provenance)) {
+    return true;
+  }
+  if (roleContent.role === "user" && isSubagentAnnounceInterSessionUserMessage(message)) {
+    return true;
+  }
+  if (
+    roleContent.role === "user" &&
+    isEmptyTextOnlyContent(message.content ?? message.text) &&
+    !hasTranscriptMediaFacts(message)
+  ) {
+    return true;
+  }
+  if (roleContent.role === "assistant" && isEmptyTextOnlyContent(message.content ?? message.text)) {
+    return false;
+  }
+  return heartbeatUser || isDisplayHeartbeatAcknowledgement(roleContent);
 }

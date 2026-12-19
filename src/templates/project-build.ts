@@ -1,37 +1,37 @@
 import { link, lstat, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tempWorkspace } from "@openclaw/fs-safe/temp";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES } from "../agents/workspace-bootstrap-read.js";
 import { root as fsSafeRoot } from "../infra/fs-safe.js";
 import { resolveFilesystemPath } from "../infra/home-dir.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { snapshotTemplateDependencyDirectory } from "./dependency-directory.js";
 import { digestTemplateBytes } from "./digest.js";
+import { TEMPLATE_SCRIPTS } from "./manifest-contract.js";
 import {
   TEMPLATE_PROJECT_RESULT_SCHEMA_VERSION,
   TemplateProjectError,
   validateTemplateProject,
 } from "./project.js";
+import { separatePublicTemplateScripts } from "./public-scripts.js";
 import { MAX_MANAGED_FILE_BYTES } from "./source-limits.js";
 
 export const TEMPLATE_BUILD_RESULT_SCHEMA_VERSION = "openclaw.templateBuild.v1" as const;
 
-// zlib's public numeric API defines Z_FILTERED as strategy 1.
 const ZLIB_FILTERED_STRATEGY = 1;
 
 async function readSelectedProjectFile(
   projectRoot: string,
   path: string,
   maxBytes = MAX_MANAGED_FILE_BYTES,
-): Promise<Buffer> {
+) {
   const sourceRoot = await fsSafeRoot(projectRoot);
-  const read = await sourceRoot.read(path, {
+  return sourceRoot.read(path, {
     hardlinks: "reject",
     maxBytes,
     symlinks: path === "CLAW.md" ? "follow-within-root" : "reject",
   });
-  return read.buffer;
 }
 
 function assertValidatedBytes(
@@ -72,7 +72,11 @@ export async function extractBuiltTemplateArtifact(
   }
 }
 
-export async function buildTemplateProject(projectPath: string, outputPath: string) {
+export async function buildTemplateProject(
+  projectPath: string,
+  outputPath: string,
+  destination: "local" | "clawhub" = "local",
+) {
   const project = await validateTemplateProject(projectPath);
   if (!project.ok) {
     throw new TemplateProjectError(
@@ -110,16 +114,16 @@ export async function buildTemplateProject(projectPath: string, outputPath: stri
     const staging = await fsSafeRoot(stagingRoot, { mkdir: false, mode: 0o644, durable: false });
     const files = new Map<string, { bytes: Buffer | string; mode?: number }>();
     files.set("package.json", { bytes: `${JSON.stringify(project.packageJson, null, 2)}\n` });
-    const templateMarkdown = await readSelectedProjectFile(project.root, "CLAW.md");
+    const { buffer: templateMarkdown } = await readSelectedProjectFile(project.root, "CLAW.md");
     assertValidatedBytes("CLAW.md", templateMarkdown, project.template.snapshot.manifest);
     files.set("CLAW.md", { bytes: templateMarkdown });
     if (project.license) {
-      const license = await readSelectedProjectFile(project.root, "LICENSE");
+      const { buffer: license } = await readSelectedProjectFile(project.root, "LICENSE");
       assertValidatedBytes("LICENSE", license, project.license);
       files.set("LICENSE", { bytes: license });
     }
     if (project.template.packageBootstrap) {
-      const bootstrap = await readSelectedProjectFile(
+      const { buffer: bootstrap } = await readSelectedProjectFile(
         project.root,
         "BOOTSTRAP.md",
         MAX_WORKSPACE_BOOTSTRAP_FILE_BYTES,
@@ -128,9 +132,15 @@ export async function buildTemplateProject(projectPath: string, outputPath: stri
       files.set("BOOTSTRAP.md", { bytes: bootstrap });
     }
     for (const source of project.template.snapshot.workspaceSources) {
-      const bytes = await readSelectedProjectFile(project.root, source.sourcePath);
+      const { buffer: bytes, stat: sourceStat } = await readSelectedProjectFile(
+        project.root,
+        source.sourcePath,
+      );
       assertValidatedBytes(source.sourcePath, bytes, source);
-      files.set(source.sourcePath, { bytes });
+      files.set(source.sourcePath, {
+        bytes,
+        mode: destination === "clawhub" && (sourceStat.mode & 0o111) !== 0 ? 0o755 : 0o644,
+      });
     }
 
     for (const source of project.template.snapshot.bundledSources ?? []) {
@@ -146,19 +156,31 @@ export async function buildTemplateProject(projectPath: string, outputPath: stri
       }
       for (const file of source.snapshot.files) {
         const path = `${source.path}/${file.path}`;
-        const bytes = await readSelectedProjectFile(project.root, path);
+        const { buffer: bytes } = await readSelectedProjectFile(project.root, path);
         assertValidatedBytes(path, bytes, file);
         files.set(path, { bytes, mode: file.executable ? 0o755 : 0o644 });
       }
     }
 
-    const fileNames = [...files.keys()].toSorted((left, right) =>
+    let fileNames = [...files.keys()].toSorted((left, right) =>
       Buffer.compare(Buffer.from(left), Buffer.from(right)),
     );
     for (const fileName of fileNames) {
       await mkdir(join(stagingRoot, dirname(fileName)), { recursive: true, mode: 0o755 });
       const file = files.get(fileName)!;
       await staging.create(fileName, file.bytes, { mode: file.mode ?? 0o644 });
+    }
+    if (destination === "clawhub") {
+      const { scripts, removed } = await separatePublicTemplateScripts(
+        stagingRoot,
+        project.template,
+        "publish",
+      );
+
+      for (const script of scripts) {
+        fileNames.push(TEMPLATE_SCRIPTS + "/" + script.path);
+      }
+      fileNames = fileNames.filter((path) => !removed.has(path));
     }
     const tarInputNames = fileNames.map((fileName) =>
       fileName.startsWith("@") ? `./${fileName}` : fileName,
@@ -168,8 +190,7 @@ export async function buildTemplateProject(projectPath: string, outputPath: stri
       {
         cwd: stagingRoot,
         file: temporaryArtifact,
-        // Stabilize supported zlib output without disabling normal match compression.
-        gzip: { level: 9, portable: true, strategy: ZLIB_FILTERED_STRATEGY },
+        gzip: { level: 9, strategy: ZLIB_FILTERED_STRATEGY },
         mtime: new Date(0),
         portable: true,
         prefix: "package",

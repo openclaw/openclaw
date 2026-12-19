@@ -148,7 +148,6 @@ async function runHeldPreloadScenario(
   const first = Promise.resolve().then(() =>
     inferHeld({ contextWindow: 32_768 }, firstSignal ? { signal: firstSignal } : undefined),
   );
-  // A signal-free peer drains shared preload even if the first caller is cancelled.
   const second = Promise.resolve().then(() => inferHeld({ contextWindow: 32_768 }));
   const settled = Promise.allSettled([first, second]);
   const cleanup = async () => {
@@ -211,7 +210,7 @@ describe("lmstudio stream wrapper", () => {
       prepareModel.mockResolvedValueOnce({ modelKey: canonicalKey });
     } else {
       prepareModel.mockRejectedValueOnce(
-        new LmstudioModelLoadError(canonicalKey, undefined, new Error("load failed")),
+        new LmstudioModelLoadError(canonicalKey, 32_768, false, new Error("load failed")),
       );
     }
     const { run, baseStream } = harness();

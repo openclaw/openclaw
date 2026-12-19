@@ -98,8 +98,6 @@ export async function mirror(params: {
       message.role === "user"
         ? normalizeOptionalString("idempotencyKey" in message ? message.idempotencyKey : undefined)
         : undefined;
-    // Gateway-owned user keys keep optimistic client rows stable. Other rows use
-    // the provider mirror identity so retries find the exact logical message.
     const idempotencyKey =
       sourceUserIdempotencyKey ??
       (params.idempotencyScope
@@ -119,7 +117,6 @@ export async function mirror(params: {
     assistantItemIds?: readonly string[];
   }) => {
     try {
-      // Commentary and tool rows share the turn but cannot claim terminal ownership.
       const terminalOwner = params.terminalAssistantOwner;
       const terminalRunId =
         update.message.role === "assistant" &&
@@ -137,14 +134,11 @@ export async function mirror(params: {
         },
       });
     } catch (error) {
-      // A failed notification cannot turn a committed row into a retryable write.
       embeddedAgentLog.warn("failed to publish codex app-server transcript update", {
         error: formatErrorMessage(error),
       });
     }
   };
-  // A queued terminal must still match its prepared outcome before committing.
-  // Publication may trigger Stop afterward; that cannot erase a committed receipt.
   const assertWritable = composeSessionTranscriptWriteAssertion([
     params.assertCurrent,
     params.assertWriteCurrent,
@@ -247,7 +241,6 @@ export async function mirror(params: {
               }
             : undefined;
         if (preparedUserMessage?.["__openclaw"].humanMentions !== undefined) {
-          // Hooks cannot move a selection by mutating the original text or spans in place.
           preparedUserMessage.content = structuredClone(preparedUserMessage.content);
           preparedUserMessage["__openclaw"].humanMentions = structuredClone(
             preparedUserMessage["__openclaw"].humanMentions,
@@ -262,16 +255,12 @@ export async function mirror(params: {
           agentId: params.agentId,
           sessionKey: params.sessionKey,
           skipBeforeMessageWriteHooks: params.skipBeforeMessageWriteHooks,
-          // Only this turn's terminal row belongs to the outer attachment dispatcher.
           prepareAssistantTranscriptMessage: ownsTerminal
             ? params.prepareAssistantTranscriptMessage
             : undefined,
         });
         if (!nextMessage) {
           if (message.role === "assistant") {
-            // A transcript hook deliberately blocked this logical assistant row.
-            // Treat that as an authoritative persistence decision so delivery
-            // does not bypass the hook with a fallback mirror.
             recordAssistantOwnership(dedupeIdentity);
           }
           continue;
@@ -282,15 +271,10 @@ export async function mirror(params: {
         });
         let messageToAppend = withAttestation(restoredMessage);
         if (mirrorIdentity) {
-          // Hooks may replace the whole message. Restore the provider-owned
-          // identity so retries cannot turn a stale idempotency hit into evidence.
           messageToAppend = attachCodexMirrorIdentity(messageToAppend, mirrorIdentity);
         }
         messageToAppend = withRunOwnership(messageToAppend);
         if (message.role === "assistant" && message.openclawAsyncDelivery) {
-          // Async delivery ownership is provider-authored. Whole-message hooks may
-          // rewrite content, but must not turn the durable row into a terminal answer.
-          // Controls must not re-expose source text that a hook rewrote or redacted.
           const questions =
             isMirroredAgentMessage(messageToAppend) &&
             readMirroredAssistantText(messageToAppend) === asyncSourceText
@@ -303,7 +287,6 @@ export async function mirror(params: {
             },
           });
         }
-        // Whole-message hooks can replace metadata, but cannot erase source-owned taint.
         messageToAppend = applyCodexTranscriptTaint(messageToAppend, taint);
         messageToAppend = projectAgentHarnessTranscriptMessageForDisplay({
           hidden: message.display === false,
@@ -316,12 +299,9 @@ export async function mirror(params: {
           result: appended,
         } = await transcript.appendMessageWithMessageSequence({
           message: messageToAppend,
-          // Preliminary facts avoid hooks and payload work on normal retries.
-          // SQLite repeats this lookup under BEGIN IMMEDIATE for cross-process safety.
           idempotencyLookup: "scan",
           cwd: params.cwd,
         });
-        // A committed candidate remains owned even if the post-write authority check fails.
         if (appended && message.role === "assistant") {
           recordAssistantOwnership(dedupeIdentity);
         }

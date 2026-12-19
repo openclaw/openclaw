@@ -1,4 +1,3 @@
-// Keep source descriptors literal for the static worker-dependency scanner.
 type SourceEntry = { currentModuleUrl: string; sourceWorkerName: string };
 function worker<const T extends SourceEntry>(source: T) {
   const name = source.sourceWorkerName;
@@ -10,7 +9,6 @@ function legacy<const T extends SourceEntry>(source: T) {
   return { ...entry, distWorkerPath: `legacy-finalizer/src/${entry.distWorkerPath}` } as const;
 }
 
-// Both concurrent writers must use the same runtime graph and version metadata.
 export const cliRecoveryEntrypoints = {
   cli: worker({ currentModuleUrl: import.meta.url, sourceWorkerName: "../entry" }),
   daemon: worker({ currentModuleUrl: import.meta.url, sourceWorkerName: "daemon-cli" }),
@@ -72,7 +70,6 @@ export const doctorOutputEntrypoints = {
   oneShotExit: legacy({ currentModuleUrl: import.meta.url, sourceWorkerName: "one-shot-exit" }),
 } as const;
 
-// Import guards need physical module boundaries in the prepared fixture graph.
 export const mcpImportBoundaryEntrypoints = {
   cli: legacy({ currentModuleUrl: import.meta.url, sourceWorkerName: "mcp-cli" }),
   catalog: legacy({
@@ -85,13 +82,11 @@ export const mcpImportBoundaryEntrypoints = {
   }),
 } as const;
 
-// Keep service inspection imports observable in a cold child process.
 export const cliServiceInspectionImportEntrypoint = legacy({
   currentModuleUrl: import.meta.url,
   sourceWorkerName: "run-main-service-installation",
 });
 
-// Preserve module boundaries so a child can retire only its own cleanup source copies.
 export const cliCleanupRetirementEntrypoints = {
   scope: legacy({ currentModuleUrl: import.meta.url, sourceWorkerName: "runtime-cleanup-scope" }),
   cleanup: legacy({ currentModuleUrl: import.meta.url, sourceWorkerName: "runtime-cleanup" }),
@@ -109,7 +104,6 @@ export const cliCleanupRetirementEntrypoints = {
   }),
 } as const;
 
-// Compile the cleanup graph at collection, before the Windows ownership deadline starts.
 export const windowsProcessOwnershipEntrypoint = worker({
   currentModuleUrl: import.meta.url,
   sourceWorkerName: "runtime-cleanup-scope.windows.test-support",
@@ -120,7 +114,6 @@ export const windowsProcessJobRetentionEntrypoint = worker({
   sourceWorkerName: "../process/supervisor/service-child-windows-job-native",
 });
 
-// Failure reporting and exit finalization must share their compiled error classes.
 export const updateCandidateExitEntrypoints = {
   oneShotExit: worker({ currentModuleUrl: import.meta.url, sourceWorkerName: "one-shot-exit" }),
   failureTriage: worker({
@@ -133,8 +126,6 @@ export const updateCandidateExitEntrypoints = {
   }),
 } as const;
 
-// Prepare the real Gateway fixture before its readiness hook starts; source
-// transforms must not consume that hook's startup deadline.
 export const stateDirGatewayFixtureEntrypoint = worker({
   currentModuleUrl: import.meta.url,
   sourceWorkerName: "state-dir-gateway-check.server-fixture.test-support",
@@ -155,7 +146,6 @@ export const updateFinalizationOutputEntrypoint = legacy({
   sourceWorkerName: "update-finalization-output.test-support",
 });
 
-// Direct-stop children use the invocation's prepared graph before readiness starts.
 export const gatewayDirectStopEntrypoints = {
   brokerCleanupFixture: worker({
     currentModuleUrl: import.meta.url,
@@ -190,6 +180,14 @@ export const gatewayDirectStopEntrypoints = {
     sourceWorkerName: "../sessions/session-controller.queries",
   }),
   runLoop: worker({ currentModuleUrl: import.meta.url, sourceWorkerName: "gateway-cli/run-loop" }),
+  stateDatabase: worker({
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "../state/openclaw-state-db",
+  }),
+  stateDatabaseCache: worker({
+    currentModuleUrl: import.meta.url,
+    sourceWorkerName: "../state/openclaw-state-db-cache",
+  }),
   cleanupScope: worker({
     currentModuleUrl: import.meta.url,
     sourceWorkerName: "runtime-cleanup-scope",

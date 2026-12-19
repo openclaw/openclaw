@@ -99,6 +99,39 @@ it.each([true, false])(
   },
 );
 
+it.each([
+  [["operator.read"], { code: "FORBIDDEN", message: "missing scope: operator.admin" }],
+  [["operator.admin"], { code: "INVALID_REQUEST", message: "unknown method: github.detail" }],
+])(
+  "asks %j callers to retry an unregistered method until startup methods unlock",
+  async (scopes, afterStartup) => {
+    const unavailableGatewayMethods = new Set(["chat.send"]);
+    const request = () =>
+      sendAuthorizationRequest(
+        "github.detail",
+        {},
+        { scopes, context: { unavailableGatewayMethods } },
+      );
+
+    expectRpcError(await request(), {
+      code: "UNAVAILABLE",
+      retryable: true,
+      details: { reason: "startup-sidecars", method: "github.detail" },
+    });
+    expectRpcError(
+      await sendAuthorizationRequest(
+        "github.detail",
+        {},
+        { scopes: [], connect: { role: "node" }, context: { unavailableGatewayMethods } },
+      ),
+      { code: "INVALID_REQUEST", message: "unauthorized role: node" },
+    );
+
+    unavailableGatewayMethods.clear();
+    expectRpcError(await request(), afterStartup);
+  },
+);
+
 it("keeps admitted method authority after preparation; refuses the next request", async () => {
   const client = authorizationClient("method-check-once", ["operator.admin"]);
   const methodRegistry = createRequestGatewayMethodRegistry({ "demo.checkOnce": () => {} });
@@ -115,6 +148,24 @@ it("keeps admitted method authority after preparation; refuses the next request"
   };
   expect(await authorizeGatewayRequestPreDispatch(request)).toMatchObject({ error: null });
   expect(await authorizeGatewayRequestPreDispatch(request)).toMatchObject({
-    error: { code: "FORBIDDEN", message: "Gateway requester authority changed" },
+    error: { code: "FORBIDDEN", message: "This connection lost access. Reconnect and try again." },
+  });
+});
+
+it("refuses a new request from an ended run, not session authorization inside an admitted one", async () => {
+  const client = authorizationClient("ended-run", ["operator.admin"]);
+  const identity = { agentId: "main", sessionKey: "agent:main:main" };
+  client.internal = { ...client.internal, agentRuntimeIdentity: identity as never };
+  const methodRegistry = createRequestGatewayMethodRegistry({ "demo.endedRun": () => {} });
+  const context = {
+    getRuntimeConfig: () => ({}),
+    validateAgentRuntimeApprovalAuthority: () => false,
+  } as unknown as GatewayRequestContext;
+  const request = { method: "demo.endedRun", requestParams: {}, client, context, methodRegistry };
+  expect(await authorizeGatewayRequestPreDispatch(request)).toMatchObject({
+    error: { code: "INVALID_REQUEST", message: expect.stringContaining("agent run has ended") },
+  });
+  expect(await authorizeGatewayRequestPreDispatch({ ...request, admitted: true })).toMatchObject({
+    error: null,
   });
 });

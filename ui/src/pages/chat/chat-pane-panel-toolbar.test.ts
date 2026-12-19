@@ -3,7 +3,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
-import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
 import { sidebarPanelDefinitions } from "./chat-pane-embedded-panels.ts";
 import {
   createPaneHeaderWorkspaceFixture,
@@ -27,11 +26,12 @@ import {
   isSidebarSlotVisible,
 } from "./sidebar-layout.ts";
 
+function createToolbarPane() {
+  return createTestChatPane({ sessions: createSessionCapabilityFixture() });
+}
+
 it("refreshes a plugin Layout-menu icon without changing its label or layout", () => {
-  const { pane, state } = createTestChatPane({
-    client: createGatewayBrowserClientFixture(),
-    sessions: createSessionCapabilityFixture(),
-  });
+  const { pane, state } = createToolbarPane();
   const definition: SidebarPanelDefinition = {
     slot: "plugin:fixture/activity",
     label: "Activity",
@@ -67,10 +67,7 @@ it("refreshes a plugin Layout-menu icon without changing its label or layout", (
 });
 
 it("opens Discussion in the current presentation after a retained desktop header becomes mobile", async () => {
-  const { pane, state } = createTestChatPane({
-    client: createGatewayBrowserClientFixture(),
-    sessions: createSessionCapabilityFixture(),
-  });
+  const { pane, state } = createToolbarPane();
   const runtime = getPaneTestRuntime(pane);
   pane.context.gateway.snapshot.hello = gatewayHelloForMethods([
     "session.discussion.info",
@@ -88,7 +85,7 @@ it("opens Discussion in the current presentation after a retained desktop header
     desktop.header.panelMenuActions?.find((action) => action.id === "discussion"),
   ).toBeDefined();
 
-  runtime.mergedChrome = true;
+  runtime.viewport = { mergedChrome: true };
   runtime.mobilePresentation.open = false;
   runtime.mobilePresentation.suspended = true;
   const mobile = renderHeader();
@@ -112,10 +109,7 @@ it.each([
 ] as const)(
   "retains $slot main when Panels toggles from $mode and reopens offline",
   ({ slot, mode }) => {
-    const { pane, state } = createTestChatPane({
-      client: createGatewayBrowserClientFixture(),
-      sessions: createSessionCapabilityFixture(),
-    });
+    const { pane, state } = createToolbarPane();
     const definitions: SidebarPanelDefinition[] = [
       ...sidebarPanelDefinitions(),
       {

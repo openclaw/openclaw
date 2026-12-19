@@ -1,6 +1,11 @@
 import { buildModelCatalogMergeKey } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope.js";
 import { resolveKnownModelRefMigrationTarget } from "../commands/doctor/shared/codex-route-warnings.js";
 import { getModelCatalogWarnings, readModelCatalog } from "../commands/models/catalog-warnings.js";
+import {
+  isUtilityModelNotOffered,
+  UTILITY_MODEL_NOT_OFFERED_NOTE,
+} from "../commands/models/list.status-utility.js";
 import { hasActiveGatewayExecCredential } from "./doctor-gateway-exec-credential.js";
 import type { HealthCheck, HealthFinding } from "./health-checks.js";
 
@@ -30,7 +35,6 @@ export const modelReferenceCheck: HealthCheck = {
           }
         : undefined;
       const unknownProvider = inspection.status === "unknown-provider";
-      // Runtime discovery can publish models that offline metadata cannot enumerate.
       const modelKey = buildModelCatalogMergeKey(inspection.provider, inspection.model);
       const published = catalog?.models.some(
         ({ provider, id }) => buildModelCatalogMergeKey(provider, id) === modelKey,
@@ -76,10 +80,28 @@ export const modelReferenceCheck: HealthCheck = {
       });
       return findings;
     }
+    const agentId = tryResolveAmbientOwnerAgentId(ctx.cfg);
+    if (
+      agentId &&
+      isUtilityModelNotOffered({
+        cfg: ctx.cfg,
+        agentId,
+        utilityModel: catalog?.utilityModel,
+      })
+    ) {
+      findings.push({
+        checkId: "core/doctor/model-references",
+        severity: "info",
+        source: "doctor",
+        message: UTILITY_MODEL_NOT_OFFERED_NOTE,
+        fixHint:
+          "Configure agents.defaults.utilityModel with a model the catalog lists, or leave it unset to keep using the main model.",
+      });
+    }
     for (const warning of getModelCatalogWarnings(catalog)) {
       findings.push({
         checkId: "core/doctor/model-references",
-        severity: "warning",
+        severity: warning.status === "unavailable" ? "info" : "warning",
         source: "doctor",
         target: warning.ref,
         message: warning.message,

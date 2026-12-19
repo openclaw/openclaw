@@ -36,7 +36,6 @@ describe("Visitor account capacity", () => {
       emails: grants.map((grant) => grant.email),
     });
     readable(fixture);
-    // A seat used by both products and a repeated seat identity each count once.
     fixture.cloudflare.accountUsers.push({
       seat_uid: "seat-0",
       access_seat: false,

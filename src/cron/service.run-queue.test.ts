@@ -1,5 +1,5 @@
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { observeCronJobCommits } from "../../test/helpers/cron/runtime-mutation.js";
 import { createDueIsolatedJob } from "../../test/helpers/cron/service-regression-fixtures.js";
 import {
@@ -30,6 +30,7 @@ import { CronService } from "./service.js";
 import {
   createFinishedBarrier,
   createCronServiceWithStateForTest,
+  mockCronAvailableMemory,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
 import {
@@ -47,13 +48,17 @@ import { createCronScheduledRunId } from "./store/run-request-id.js";
 import { cronStreamScheduleKey } from "./stream-schedule.js";
 import type { CronJob } from "./types.js";
 
+beforeEach(() => {
+  mockCronAvailableMemory(0);
+});
+
 const NOW = Date.parse("2026-10-01T12:00:00.000Z");
 const { logger, makeStorePath } = setupCronServiceSuite({
   prefix: "cron-run-queue-",
   fakeTimers: false,
 });
 
-function serviceDeps(storePath: string, overrides: Partial<CronServiceDeps> = {}): CronServiceDeps {
+function serviceDeps(storePath: string, overrides: Partial<CronServiceDeps>): CronServiceDeps {
   return cronTestDeps({
     nowMs: () => NOW,
     storePath,
@@ -65,7 +70,7 @@ function serviceDeps(storePath: string, overrides: Partial<CronServiceDeps> = {}
   });
 }
 
-const service = (storePath: string, overrides: Partial<CronServiceDeps> = {}) =>
+const service = (storePath: string, overrides: Partial<CronServiceDeps>) =>
   createCronServiceWithStateForTest(serviceDeps(storePath, overrides));
 const successfulCommand = () => vi.fn(async () => ({ status: "ok" as const }));
 const ready = { incompatible: [], indeterminate: [] };
@@ -288,7 +293,6 @@ it.for(["manual", "scheduled"] as const)(
         ).toBe(true);
         await withinTest(healthyStarted.promise, signal);
         expect(ran).toEqual([healthyJob.id]);
-        // A different service can still be preparing the same agent id.
         recordAgentDatabaseAdmissions(
           refusal.map((entry) => createAgentDatabaseInspectionRefusal({ ...entry, pending: true })),
           { source: "startup" },
@@ -349,7 +353,6 @@ it.for([
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         await drainCronRunQueue(state);
         await withinTest(observed.promise, signal);
-        // A foreground request expires, while the same startup owner keeps preparing.
         const foreground = waitForPreparation(job.agentId, { env, forWrite: true });
         const timedOut = expect(foreground).rejects.toThrow(
           "Agent database verification and preparation in progress. Retry the request shortly.",
@@ -516,7 +519,6 @@ it("keeps owned running work out of recovery and queue database polling", async 
       awaitGateBeforeSettlement(entered.promise, completion, "owned run did not start"),
       signal,
     );
-    // Manual admission and queue activation reuse the loaded store and committed postimages.
     expect(loads).not.toHaveBeenCalled();
     await cron.start();
     const running = await cron.readJob(job.id);
@@ -526,7 +528,6 @@ it("keeps owned running work out of recovery and queue database polling", async 
     expect(running?.state.lastError).toBeUndefined();
     expect(loads).not.toHaveBeenCalled();
     loads.mockRestore();
-    // Consume the queue's committed publication once, then the loaded owner is current.
     await runCronSchedulerMaintenance(state);
     await drainCronRunQueue(state);
     const reads = vi.spyOn(stateRead, "executeExistingOpenClawStateRead");
@@ -753,7 +754,6 @@ it("retires a stale markerless receipt at startup so the job can run again", asy
     },
   });
   expect(active.launches).toHaveLength(1);
-  // Model a crash after job finalization but before the deferred receipt finish.
   runOpenClawStateWriteTransaction(({ db }) => {
     db.prepare(
       "UPDATE cron_jobs SET state_json = json_remove(state_json, '$.runningAtMs', '$.runningReceiptId') WHERE store_key = ? AND job_id = ?",
@@ -796,7 +796,6 @@ it("contains recovered scheduled launch failures without an unhandled rejection"
       },
     }),
   );
-  // Durable requests survive restart; this new owner has no caller completion to observe.
   state.store = await loadCronStore(storePath);
   const unhandled: unknown[] = [];
   const observe = (reason: unknown) => {
@@ -819,5 +818,82 @@ it("contains recovered scheduled launch failures without an unhandled rejection"
     await stopCronRunQueue(state);
     await waitForCronRunQueue(state);
     await scheduler.stop();
+  }
+});
+
+it("waits for a concurrently admitted manual run before admitting runOnExit", async ({
+  signal,
+}) => {
+  const schedule = { kind: "on-exit", command: "build" } as const;
+  const job = { ...commandJob("on-exit-race"), schedule };
+  const storePath = await storeJobs([job]);
+  const firstRunStarted = createDeferred();
+  const releaseFirstRun = createDeferred();
+  let runCount = 0;
+  const runCommandJob = vi.fn(async () => {
+    runCount += 1;
+    if (runCount === 1) {
+      firstRunStarted.resolve();
+      await releaseFirstRun.promise;
+    }
+    return { status: "ok" as const, summary: `run-${runCount}` };
+  });
+  const { cron } = service(storePath, { runCommandJob });
+  const abort = new AbortController();
+  try {
+    const manualPromise = cron.run(job.id, "force");
+    const onExitPromise = cron.runOnExit(job.id, {
+      schedule,
+      signal: abort.signal,
+      commitGuard: () => {},
+      onReserved: () => {},
+    });
+    const runs = Promise.all([manualPromise, onExitPromise]);
+    await withinTest(
+      awaitGateBeforeSettlement(firstRunStarted.promise, runs, "cron runs ended before start"),
+      signal,
+    );
+    releaseFirstRun.resolve();
+    const [manualResult, onExitResult] = await withinTest(runs, signal);
+    expect(manualResult).toEqual({ ok: true, ran: true });
+    expect(onExitResult).toEqual({ ok: true, ran: true });
+    expect(runCommandJob).toHaveBeenCalledTimes(2);
+  } finally {
+    releaseFirstRun.resolve();
+    abort.abort();
+    cron.stop();
+    await cron.waitForIdle();
+  }
+});
+
+it("returns already-running without spinning when runOnExit sees a stale running marker with no live context", async ({
+  signal,
+}) => {
+  const schedule = { kind: "on-exit", command: "build" } as const;
+  const job = {
+    ...commandJob("on-exit-stale"),
+    schedule,
+    state: { runningAtMs: NOW },
+  };
+  const storePath = await storeJobs([job]);
+  const runCommandJob = successfulCommand();
+  const { cron } = service(storePath, { runCommandJob });
+  const abort = new AbortController();
+  try {
+    const onExitResult = await withinTest(
+      cron.runOnExit(job.id, {
+        schedule,
+        signal: abort.signal,
+        commitGuard: () => {},
+        onReserved: () => {},
+      }),
+      signal,
+    );
+    expect(onExitResult).toEqual({ ok: true, ran: false, reason: "already-running" });
+    expect(runCommandJob).not.toHaveBeenCalled();
+  } finally {
+    abort.abort();
+    cron.stop();
+    await cron.waitForIdle();
   }
 });

@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import path from "node:path";
+import { resolveStateDir } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolvePathViaExistingAncestorSync } from "../../infra/boundary-path.js";
 import { enqueueKeyedTask } from "../../plugin-sdk/keyed-async-queue.js";
@@ -18,10 +20,8 @@ import {
   prepareAuthProfileMigrationCandidates,
 } from "./legacy-source-diagnostic.js";
 import { resolveLegacyAuthProfileSourceCandidates } from "./legacy-source-files.js";
-import {
-  resolveSharedAuthStoreOwnershipAsync,
-  resolveSharedAuthStorePath,
-} from "./path-resolve.js";
+import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.async.js";
+import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import { capturePersonalAuthProfileAuthorization } from "./personal-authorization.js";
 import { mergeLocalAuthProfileStoreWithInheritedStore } from "./runtime-snapshot-owner.js";
 import {
@@ -41,18 +41,18 @@ export type { AuthProfileAuthorization } from "./authorization-contract.js";
 
 const authorizationCaptureTails = new Map<string, Promise<void>>();
 
-/**
- * Capture a persisted credential lifetime through its canonical owner, without bearer material.
- * Personal accounts keep their own owner; env-only and bounded shared-store scopes never
- * substitute an ambient admin credential.
- */
 export async function captureAuthProfileAuthorization(params: {
   profileId: string;
   agentDir?: string;
   cfg?: OpenClawConfig;
+  publishedStateDir?: string;
+  upgradeRecovery?: { recordedId: string; shadowRoots: readonly string[] };
   assertCurrent: () => void;
 }): Promise<AuthProfileAuthorization> {
   if (isUserModelAuthProfileId(params.profileId)) {
+    if (params.upgradeRecovery) {
+      throw new AuthProfileAuthorizationError("unavailable");
+    }
     return capturePersonalAuthProfileAuthorization(params);
   }
   let cleanup: (() => Promise<void>) | undefined;
@@ -78,7 +78,6 @@ export async function captureAuthProfileAuthorization(params: {
       }
     };
     assertSource();
-    // These have separate or bounded owners. Never substitute the ambient shared/admin store.
     if (isEnvOnlyAuthProfileRuntime() || getScopedSharedAuthStore()) {
       throw new AuthProfileAuthorizationError("unavailable");
     }
@@ -149,8 +148,6 @@ export async function captureAuthProfileAuthorization(params: {
     };
     const readCanonical = async () => {
       assertOwners();
-      // The credential writer fences pending, changed, or uncertain publications. Physical
-      // admission generations may change on every cold read without a credential write.
       const publishers = targets.map((target) => target.observation.prepareRead());
       const rows = await Promise.all(
         targets.map(async (target) => {
@@ -161,7 +158,6 @@ export async function captureAuthProfileAuthorization(params: {
             databasePath: target.databasePath,
             agentId: target.agentId,
             env,
-            // Runtime credential projections omit private authorization incarnations.
             source: "canonical",
           });
           target.agentId = target.reader.agentId;
@@ -199,9 +195,8 @@ export async function captureAuthProfileAuthorization(params: {
       const selected = effective.profiles[profileId];
       if (!Object.hasOwn(effective.profiles, profileId) || !selected) {
         retired = true;
-        throw new AuthProfileAuthorizationError("retired");
+        throw new AuthProfileAuthorizationError("retired", { accountGone: true });
       }
-      // Legacy reconciliation can replace a local profile with the shared credential.
       const selectedPath =
         selected === local.profiles[profileId] &&
         effective.runtimeLocalProfileIds?.includes(profileId)
@@ -211,8 +206,6 @@ export async function captureAuthProfileAuthorization(params: {
         selectedPath === requestedPath && selected.type !== "oauth" ? [requestedPath] : paths;
       return { rows, selectedPath, lineagePaths };
     };
-    // First-use enrollment writes owner rows. Overlapping captures must finish enrollment
-    // before another capture reads them; every caller still receives its own live authority.
     return await enqueueKeyedTask({
       tails: authorizationCaptureTails,
       keys: paths,
@@ -235,7 +228,7 @@ export async function captureAuthProfileAuthorization(params: {
                 (fact.expires !== undefined && fact.expires <= Date.now())
               ) {
                 retired = true;
-                throw new AuthProfileAuthorizationError("retired");
+                throw new AuthProfileAuthorizationError("retired", { accountGone: true });
               }
               if (fact.status === "pending") {
                 throw new AuthProfileAuthorizationError("unavailable");
@@ -254,7 +247,9 @@ export async function captureAuthProfileAuthorization(params: {
             : [],
         );
         if (enrollment.length) {
-          // Release absent-file readers before the actual agent owner creates its first-use row.
+          if (params.upgradeRecovery) {
+            throw new AuthProfileAuthorizationError("unavailable");
+          }
           await closeReaders();
           for (const { target, store } of enrollment) {
             await enrollOwnedAuthProfileAuthorization({
@@ -280,24 +275,43 @@ export async function captureAuthProfileAuthorization(params: {
           }
         }
         assertFacts();
-        // Hash only opaque owner-issued incarnations, never credential or token material.
-        // Preserve the original namespace so existing MCP bindings survive this owner extraction.
-        const authorizationId = createHash("sha256")
-          .update(
-            JSON.stringify([
-              "mcp-auth-profile-v1",
-              profileId,
-              selectedPath,
-              ...lineage.map((target) => [target.databasePath, target.incarnation]),
-            ]),
+        const { publishedStateDir, upgradeRecovery } = params;
+        const copyStateDir =
+          (publishedStateDir || upgradeRecovery) &&
+          resolvePathViaExistingAncestorSync(resolveStateDir(env));
+        const identityAt = (root?: string) => {
+          const published = (databasePath: string) => {
+            const relative =
+              root && copyStateDir ? path.relative(copyStateDir, databasePath) : "..";
+            return root && !relative.startsWith("..") && !path.isAbsolute(relative)
+              ? resolvePathViaExistingAncestorSync(path.join(root, relative))
+              : databasePath;
+          };
+          return createHash("sha256")
+            .update(
+              JSON.stringify([
+                "mcp-auth-profile-v1",
+                profileId,
+                published(selectedPath),
+                ...lineage.map((target) => [published(target.databasePath), target.incarnation]),
+              ]),
+            )
+            .digest("hex");
+        };
+        const authorizationId = identityAt(publishedStateDir);
+        if (
+          upgradeRecovery &&
+          authorizationId !== upgradeRecovery.recordedId &&
+          !upgradeRecovery.shadowRoots.some(
+            (root) => identityAt(root) === upgradeRecovery.recordedId,
           )
-          .digest("hex");
+        ) {
+          throw new AuthProfileAuthorizationError("retired");
+        }
         return {
           authorizationId,
           assertCurrent: assertFacts,
           async revalidate() {
-            // The credential writer publishes replacement, refresh, and revocation facts.
-            // External writers require exclusive offline custody; no foreign-commit probe.
             assertFacts();
           },
           dispose() {

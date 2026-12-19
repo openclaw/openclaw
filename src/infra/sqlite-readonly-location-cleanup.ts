@@ -15,6 +15,7 @@ import { isPathInside } from "./path-guards.js";
 import { registerProcessExitCleanup } from "./process-exit-cleanup.js";
 import {
   captureSqliteDatabaseAdmissions,
+  captureSqliteDatabaseDescriptorCustodyLocations,
   retireSqliteDatabaseAdmissionForPath,
 } from "./sqlite-database-admission.js";
 import { recordSqliteSnapshotFailure } from "./sqlite-error-diagnostics.js";
@@ -36,11 +37,6 @@ import {
 import { beginSqliteSnapshotRetirement } from "./sqlite-snapshot-retirement.js";
 import { SQLITE_STAGING_TOKEN_FILES, type SqliteStagingToken } from "./sqlite-staging-token.js";
 
-/**
- * Native resources and NFS silly-renamed files can outlive logical close on
- * any runtime. Call only after the read succeeded; failed removal keeps the
- * directory registered for later cleanup without changing the read's result.
- */
 export function deferSqliteSnapshotCleanupAfterRead(
   error: unknown,
   cleanupRoot: string | undefined,
@@ -59,13 +55,10 @@ export function deferSqliteSnapshotCleanupAfterRead(
       { path: cleanupRoot, errorCode: extractErrorCode(removal.cause) },
       "SQLite snapshot cleanup deferred until open files are released.",
     );
-  } catch {
-    // Diagnostic failures must not replace the read's result.
-  }
+  } catch {}
   return true;
 }
 
-/** A failed result does not discharge the original request's native cleanup custody. */
 export function settleSqliteSnapshotRequest<T>(request: {
   result: Promise<T>;
   startClose(): RetainedOperation<void>;
@@ -93,7 +86,6 @@ export function settleSqliteSnapshotRequest<T>(request: {
 }
 
 type SnapshotDirectory = {
-  // Boolean cleanup APIs leave the original failure with the directory owner.
   cleanupFailure?: unknown;
   release?: SqliteStagingToken;
   releaseRetained?: () => RetainedOperation<void>;
@@ -109,7 +101,6 @@ type SnapshotCleanupState = {
   pendingSignalCleanup: Promise<void> | undefined;
   signalCleanup: () => Promise<void>;
 };
-// Reader and producer lifetimes share one cleanup registry.
 const cleanupState = resolveGlobalSingleton<SnapshotCleanupState>(
   Symbol.for("openclaw.sqliteSnapshotCleanup"),
   () => ({
@@ -146,7 +137,6 @@ export function cleanupSnapshotOperations(): Promise<void> {
         }
         await Promise.allSettled(activeSnapshotWork.keys());
       }
-      // Removal yields: join readers admitted during it before selecting more bytes.
       const next = directories.next();
       if (next.done) {
         break;
@@ -166,7 +156,6 @@ export function cleanupSnapshotOperations(): Promise<void> {
   return cleanupState.pendingSignalCleanup;
 }
 
-/** Join native backup work or a terminated child before removing its private bytes. */
 export function retainSnapshotWork<T>(work: Promise<T>, stop: () => void = () => {}): Promise<T> {
   registerSnapshotCleanup();
   activeSnapshotWork.set(work, stop);
@@ -175,7 +164,6 @@ export function retainSnapshotWork<T>(work: Promise<T>, stop: () => void = () =>
   return work;
 }
 
-/** Keep signal cleanup behind the consumer; candidate updates may retain cleanup warnings. */
 export async function withPreparedSqliteSnapshot<T>(
   snapshot: PreparedSqliteReadOnlyLocation,
   read: (location: string) => T | Promise<T>,
@@ -194,7 +182,6 @@ export async function withPreparedSqliteSnapshot<T>(
   const removed = await snapshot.cleanupAsync().catch((error: unknown) => {
     cleanupError = error;
     if (options.cleanupFailure === "warn") {
-      // Boolean failures are logged by the prepared owner; throwing owners need a report here.
       emitSnapshotCleanupFailure({ cleanupRoot, operation: "rm", code: extractErrorCode(error) });
     }
     return false;
@@ -205,7 +192,6 @@ export async function withPreparedSqliteSnapshot<T>(
     options.cleanupFailure !== "warn" &&
     !("value" in outcome && deferSqliteSnapshotCleanupAfterRead(cleanupError, cleanupRoot))
   ) {
-    // An exit retry is best-effort, not proof that this private copy was removed.
     const readFailure =
       "cause" in outcome
         ? `${outcome.cause instanceof Error ? outcome.cause.message : String(outcome.cause)}; `
@@ -237,7 +223,6 @@ function registerSnapshotCleanup(): void {
       for (const stop of activeSnapshotWork.values()) {
         stop();
       }
-      // Synchronous exit cannot join native work; graceful owners drain it first.
       if (activeSnapshotWork.size === 0) {
         for (const pendingDir of snapshotDirectories.keys()) {
           removeTempDirectory(pendingDir);
@@ -248,7 +233,6 @@ function registerSnapshotCleanup(): void {
   registerSignalExitFinalizer(cleanupState.signalCleanup);
 }
 
-/** This owner joins token retirement and directory removal in its worker. */
 export function registerRetainedSnapshotTempDirectory(
   directory: string,
   release: () => RetainedOperation<void>,
@@ -257,7 +241,6 @@ export function registerRetainedSnapshotTempDirectory(
   registerSnapshotCleanup();
 }
 
-/** Rejection is not retirement: only the reader's successful close releases custody. */
 export function retainSnapshotTempDirectory(directory: string): () => void {
   registerSnapshotTempDirectory(directory);
   const owner = snapshotDirectory(directory);
@@ -269,7 +252,6 @@ export function retainSnapshotTempDirectory(directory: string): () => void {
   return () => owner.readers.delete(reader);
 }
 
-/** A successful child hands its files to the caller's enclosing staging owner. */
 export function releaseSnapshotTempDirectory(directory: string): void {
   const owner = snapshotDirectories.get(directory);
   assertSnapshotReadersRetired(owner);
@@ -286,8 +268,6 @@ const tempDirectoryRemovalOptions = {
   retryDelay: 20,
 } as const;
 
-// A non-throwing cleanup-failure report emitted once per owner; a successful
-// read is never turned into a failure by temp-file cleanup.
 export type CleanupFailureReport = {
   cleanupRoot: string;
   operation: "rm";
@@ -302,19 +282,14 @@ export function emitSnapshotCleanupFailure(
     try {
       onCleanupFailure(report);
       return;
-    } catch {
-      // A failed consumer diagnostic still belongs in the shared log sink.
-    }
+    } catch {}
   }
   try {
-    // File/diagnostic transports preserve subprocess stdout/stderr result contracts.
     getChildLogger({ subsystem: "infra/sqlite-snapshot" }).warn(
       { path: report.cleanupRoot, operation: report.operation, errorCode: report.code },
       "SQLite read-only snapshot cleanup failed. Check directory permissions and available storage before retrying.",
     );
-  } catch {
-    // Diagnostic failures must not replace the read's result or original error.
-  }
+  } catch {}
 }
 
 function assertSnapshotReadersRetired(owner: SnapshotDirectory | undefined): void {
@@ -340,8 +315,6 @@ function prepareSnapshotRetirement(directory: string, owner: SnapshotDirectory |
   return beginSqliteSnapshotRetirement(directory, { token: owner?.release });
 }
 
-// Reflink unlink/last-close can free hundreds of thousands of extent refs at once.
-// Bound syscall work; this does not bound delayed filesystem transaction work.
 function* shrinkSnapshotPayload(location: string): Generator<{ fd: number; size: number }> {
   const stat = fs.lstatSync(location, { throwIfNoEntry: false });
   if (stat?.isDirectory()) {
@@ -349,7 +322,6 @@ function* shrinkSnapshotPayload(location: string): Generator<{ fd: number; size:
       yield* shrinkSnapshotPayload(path.join(location, entry));
     }
   } else if (stat?.isFile() && stat.nlink > 1) {
-    // Never truncate an outside alias; later owned links see their reduced link count.
     fs.unlinkSync(location);
   } else if (stat?.isFile() && stat.nlink === 1 && stat.size > 64 * 1024 ** 2) {
     const fd = fs.openSync(location, fs.constants.O_RDWR | fs.constants.O_NOFOLLOW);
@@ -374,7 +346,6 @@ async function shrinkSnapshotPayloadAsync(location: string): Promise<void> {
   }
 }
 
-/** Keep token custody across every yield; owner death stops further retirement. */
 export function* retireSqliteSnapshotPayload(
   retirement: ReturnType<typeof beginSqliteSnapshotRetirement>,
 ): Generator<void> {
@@ -386,8 +357,6 @@ export function* retireSqliteSnapshotPayload(
     }
     fs.rmSync(file, tempDirectoryRemovalOptions);
   }
-  // Free copied bytes before SQLite allocates its retirement page/journal.
-  // Controls stay intact until every marker commits and native handle closes.
   retirement.retire();
 }
 
@@ -404,7 +373,6 @@ export function removeTempDirectory(
     try {
       if (retirement) {
         for (const _ of retireSqliteSnapshotPayload(retirement)) {
-          // Synchronous offline/exit cleanup still releases extents in bounded syscalls.
         }
         owner = snapshotDirectory(tempDir);
         owner.release = undefined;
@@ -412,7 +380,6 @@ export function removeTempDirectory(
       } else if (!owner?.retired) {
         for (const { fd, size } of shrinkSnapshotPayload(tempDir)) {
           fs.ftruncateSync(fd, size);
-          // Older workers can return a private family without a staging token.
         }
       }
       try {
@@ -535,7 +502,6 @@ export function startRemoveTempDirectory(
   return retained.operation;
 }
 
-/** A surviving native owner may retire bytes only after their original host readers leave. */
 export function sealRetainedSnapshotTempDirectory(
   directory: string,
   options?: { requireRequested: true },
@@ -558,10 +524,13 @@ export function sealRetainedSnapshotTempDirectory(
   for (const [, current] of ownedDirectories) {
     current.retirementStarted = true;
   }
-  // Native deletion cannot release the host's cached facts after their pathname is gone.
-  for (const admission of captureSqliteDatabaseAdmissions()) {
-    if (isPathInside(directory, admission.location)) {
-      retireSqliteDatabaseAdmissionForPath(admission.location);
+  const locations = new Set([
+    ...captureSqliteDatabaseAdmissions().map(({ location }) => location),
+    ...captureSqliteDatabaseDescriptorCustodyLocations(),
+  ]);
+  for (const location of locations) {
+    if (isPathInside(directory, location)) {
+      retireSqliteDatabaseAdmissionForPath(location);
     }
   }
 }
@@ -574,7 +543,6 @@ export function preparationCleanupError(errors: unknown[], operation: string): A
   );
 }
 
-/** Failed copy attempts discard their files without retiring the caller's directory token. */
 export function discardPreparedCopyPayload(directory: string, error: unknown): void {
   try {
     for (const name of ["database.sqlite", "database.sqlite.partial"]) {
@@ -583,7 +551,6 @@ export function discardPreparedCopyPayload(directory: string, error: unknown): v
         retireSqliteDatabaseAdmissionForPath(location);
         for (const { fd, size } of shrinkSnapshotPayload(location)) {
           fs.ftruncateSync(fd, size);
-          // A failed preparation still owns this unpublished payload.
         }
         fs.rmSync(location, { force: true });
       }
@@ -628,7 +595,6 @@ export function publishPreparedCopy(
         if (!hasErrnoCode(error, "EXDEV")) {
           throw error;
         }
-        // EFS can reject same-directory renames. Readers see this private family only after return.
         using target = copyRootFileSync({
           source: { rootPath: directory, absolutePath: staged },
           destination: { rootPath: directory, absolutePath: published },
@@ -637,7 +603,6 @@ export function publishPreparedCopy(
         fs.fsyncSync(target.fd);
         for (const { fd, size } of shrinkSnapshotPayload(staged)) {
           fs.ftruncateSync(fd, size);
-          // The published copy owns the bytes before the staging alias is removed.
         }
         fs.rmSync(staged, { force: true });
       }
@@ -708,8 +673,6 @@ export function adoptPreparedLocation(
     cleanupRoot: tempDir,
     cleanup: () => {
       if (pending || retainedCleanup?.read().status === "pending") {
-        // Pending async removal: return false without a false warning;
-        // requireCleanup delegates to complete(false) for the fatal throw.
         return requireCleanup ? complete(false) : false;
       }
       if (!active) {
@@ -727,8 +690,6 @@ export function adoptPreparedLocation(
       if (!active) {
         return Promise.resolve(complete(true));
       }
-      // Register ownership before invoking native removal; concurrent callers
-      // join it, and synchronous callers cannot race or report early success.
       pending = Promise.resolve()
         .then(() => removeTempDirectoryAsync(tempDir, reportFailure))
         .then(complete)

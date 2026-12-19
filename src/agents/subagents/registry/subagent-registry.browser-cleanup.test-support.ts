@@ -42,7 +42,6 @@ let rootAdmissionObservation: ReturnType<typeof createRootAdmissionObservation> 
 export function observeRootWork(): (keepObserving?: boolean) => Promise<void> {
   const rootWork = (rootAdmissionObservation ??= createRootAdmissionObservation());
   rootWork.subscribers += 1;
-  // Detached completion resolves its result before this scope drains and releases its root.
   const scopeRuns = observeAsyncWorkScopeRuns();
   let disposed = false;
   const dispose = () => {
@@ -62,7 +61,6 @@ export function observeRootWork(): (keepObserving?: boolean) => Promise<void> {
   return async (keepObserving = false) => {
     const failures: unknown[] = [];
     try {
-      // A settled task writer can admit cleanup roots while another scope drains.
       while (
         observations.some((observation, i) => observation.mock.results.length > positions[i]!)
       ) {
@@ -76,7 +74,6 @@ export function observeRootWork(): (keepObserving?: boolean) => Promise<void> {
               }
               await result.value;
             } catch (error) {
-              // Refused admission never owned cleanup; its caller handles rejection.
               if (rootWork.admitted.get(result.value)?.entered !== false) {
                 failures.push(error);
               }

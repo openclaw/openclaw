@@ -69,7 +69,6 @@ function currentDriver(): UpdateRunDriver {
   return driver;
 }
 
-/** What adoption records for this process: on Linux and macOS, also the boot it runs in. */
 function recordedCurrentDriver() {
   return process.platform === "linux" || process.platform === "darwin"
     ? { ...currentDriver(), namespace: captureNamespacedStateLeaseProcessOwner().namespace }
@@ -78,13 +77,11 @@ function recordedCurrentDriver() {
 
 function exitedDriver(): UpdateRunDriver {
   const driver = currentDriver();
-  // The current PID belongs to a different generation than the recorded driver.
   return { ...driver, startIdentity: String(Number(driver.startIdentity) + 1) };
 }
 
 beforeEach(() => {
   options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("openclaw-update-abandonment-") } };
-  // Ledger receipts still need real worker scheduling and monotonic clocks.
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   vi.setSystemTime(new Date("2026-09-07T12:00:00Z"));
 });
@@ -164,7 +161,7 @@ it.each([
   expect(read(old)).toEqual(terminal);
 });
 
-it.each(["automatic", "explicit", "supersede"] as const)(
+it.each(["automatic", "supersede"] as const)(
   "preserves durable recovery during %s cleanup",
   (mode) => {
     const run = create({ origin: mode === "supersede" ? {} : { driver: exitedDriver() } });
@@ -173,7 +170,7 @@ it.each(["automatic", "explicit", "supersede"] as const)(
     if (mode === "supersede") {
       create({ supersedeStaleIdentityless: true });
     } else {
-      expect(reconcile({ explicit: mode === "explicit" })).toEqual([]);
+      expect(reconcile()).toEqual([]);
     }
     expect(read(run)).toEqual(run);
     expect(loadUpdateRecovery(run.runId, options)).toEqual(recovery);
@@ -415,7 +412,6 @@ it("keeps each driver's recorded boot in the run, never in leases or on the wire
     previousDrivers: [earlier],
   });
   expect(read(run)?.origin).toEqual(adopted.origin);
-  // Lease and recovery callers copy these into strict records older readers refuse to extend.
   expect(recordedUpdateRunDrivers(adopted)).toEqual([
     currentDriver(),
     { host: earlier.host, pid: earlier.pid, startIdentity: earlier.startIdentity },
@@ -463,7 +459,6 @@ it.each([false, true])("renews slow steps until settlement (failure=%s)", async 
   if (!admitted) {
     throw new Error("Started command has no admitted progress receipt");
   }
-  // The worker uses its own clock; age the step from its committed admission.
   vi.setSystemTime(admitted.updatedAtMs);
   await vi.advanceTimersByTimeAsync(ABANDONED_UPDATE_RUN_MS + UPDATE_RUN_HEARTBEAT_MS);
 

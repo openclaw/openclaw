@@ -2,11 +2,6 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { writeHostFile } from "../../agents/host-file-write.js";
-import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
-import {
-  bindCommandOwnerAuthority,
-  captureCommandOwnerAssertion,
-} from "../../auto-reply/command-owner-authority.js";
 import * as databaseIdentity from "../../infra/sqlite-worker-identity.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
@@ -48,7 +43,6 @@ async function fixture(initialSettings?: typeof settings) {
   };
   const entry = { ...original, ...initialSettings };
   replaceSessionEntrySync(scope, entry);
-  // These cases exercise the live-writer fence; stored references follow the key.
   const generation = await prepareLeaseFacts({
     ...scope,
     ...entry,
@@ -88,7 +82,6 @@ it.each([false, true])(
       vi.restoreAllMocks();
     });
     const results = await prepareChatLeaseBatch(
-      // A key with no row cannot be leased; the others stay live.
       scopes.map((scope, index) =>
         chatRef(index === 1 ? { ...scope, sessionKey: `${scope.sessionKey}:missing` } : scope),
       ),
@@ -153,7 +146,6 @@ it("checks retained delivery and source authority without polling and refuses da
   const nativeRealpathProbe = vi.spyOn(fs.realpathSync, "native");
   const filesystem = [...filesystemFunctions, nativeRealpathProbe];
   syncBuiltinESMExports();
-  // Exercise the identity owner's named imports before resetting the measured counters.
   databaseIdentity.inspectDatabasePathIdentitySync(database.path);
   expect(nativeRealpathProbe).toHaveBeenCalled();
   expect(filesystem[filesystemMethods.indexOf("statSync")]).toHaveBeenCalled();
@@ -195,7 +187,7 @@ it("checks retained delivery and source authority without polling and refuses da
   expect(source.assertCurrent).toThrow();
 });
 
-it("writes under prepared generation and command-owner authority without synchronous probes or SQL", async () => {
+it("writes under a prepared generation without synchronous probes or SQL", async () => {
   const { database, scope, generation } = await fixture(settings);
   const source = composeSessionSourceAssertion([generation.assertCurrent], (assertSources) => {
     assertSources();
@@ -204,16 +196,8 @@ it("writes under prepared generation and command-owner authority without synchro
   const warm = await prepareSessionSourceEffect(source);
   warm.assertCurrent();
   await warm.release?.();
-  const context = {};
-  bindCommandOwnerAuthority(context, {
-    sourceAssertion: source,
-    isCurrent() {
-      source();
-      return true;
-    },
-  });
-  const receiptAuthority = captureCommandOwnerAssertion(context);
-  expect(receiptAuthority).toBeDefined();
+  const prepareMutation = source.prepareSessionSourceStorageEffect;
+  expect(prepareMutation).toBeTypeOf("function");
   const file = `${database.path}.effect.txt`;
   await fs.promises.writeFile(file, "original");
   database.db
@@ -223,9 +207,7 @@ it("writes under prepared generation and command-owner authority without synchro
     <Args extends unknown[], Value>(fn: (...args: Args) => Value) =>
     (...args: Args) => {
       const until = performance.now() + 25;
-      while (performance.now() < until) {
-        // A main-thread probe would reproduce its injected storage latency.
-      }
+      while (performance.now() < until) {}
       return fn(...args);
     };
   const assertIdentity = databaseIdentity.assertDatabasePathIdentity;
@@ -244,10 +226,7 @@ it("writes under prepared generation and command-owner authority without synchro
   onTestFinished(() => {
     vi.restoreAllMocks();
   });
-  await withGatewayToolCallerIdentity(
-    { agentId: scope.agentId, sessionKey: scope.sessionKey, receiptAuthority },
-    () => writeHostFile(file, "replacement"),
-  );
+  await writeHostFile(file, "replacement", undefined, prepareMutation);
   expect(await fs.promises.readFile(file, "utf8")).toBe("replacement");
   expect({
     identity: identity.mock.calls.length,
@@ -318,6 +297,7 @@ it.each(["runtime", "automation"] as const)(
   async (scope) => {
     const { generation, database, scope: target } = await fixture();
     sessionChanges.emit({ all: true, scope: "profiles" });
+    sessionChanges.emit({ all: true, scope: "sessions" });
     expect(generation.assertCurrent).not.toThrow();
     runOpenClawAgentWriteTransaction(
       () => {
@@ -333,6 +313,8 @@ it.each(["runtime", "automation"] as const)(
       { agentId: target.agentId, path: target.storePath },
     );
     expect(generation.assertCurrent).not.toThrow();
+    sessionChanges.emit({ all: true, scope: "sessions", factsInvalidated: true });
+    expect(generation.assertCurrent).toThrow(generationError());
   },
 );
 
@@ -402,7 +384,6 @@ it("refuses reentrant delivery during raw execution and unfinished RETURNING cur
     expect(generation.assertCurrent).toThrow(generationError());
     return 1;
   });
-  // A SELECT can call arbitrary native callbacks without changing a mutation revision.
   database.db.exec("SELECT assert_delivery_fenced()");
   for (const method of ["run", "get", "all"] as const) {
     database.db.prepare("SELECT assert_delivery_fenced()")[method]();
@@ -423,7 +404,6 @@ it("refuses reentrant delivery during raw execution and unfinished RETURNING cur
   generation.assertCurrent();
 });
 
-// Windows does not permit replacing the open database files used by this proof.
 it.skipIf(process.platform === "win32").each(["before preparation", "during preparation"] as const)(
   "refuses the next guarded write after its database file is replaced %s",
   async (phase) => {

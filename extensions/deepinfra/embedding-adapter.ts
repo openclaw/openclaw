@@ -14,28 +14,29 @@ import {
 const DEFAULT_DEEPINFRA_EMBEDDING_MODEL = DEEPINFRA_EMBED_FALLBACK_MODELS[0];
 const EXCLUDED_EMBEDDING_HEADERS = ["authorization", "content-type", "x-api-key", "api-key"];
 
+const normalizeDeepInfraIndexModel = (model: string) =>
+  normalizeDeepInfraModelRef(model, DEFAULT_DEEPINFRA_EMBEDDING_MODEL);
+
 export const deepinfraEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
   id: "deepinfra",
   defaultModel: DEFAULT_DEEPINFRA_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: "deepinfra",
+  resolveIndexModel: normalizeDeepInfraIndexModel,
   create: async (createOptions) => {
     const client = await resolveRemoteEmbeddingClient({
       provider: "deepinfra",
       options: {
         ...createOptions,
         provider: "deepinfra",
-        model: normalizeDeepInfraModelRef(createOptions.model, DEFAULT_DEEPINFRA_EMBEDDING_MODEL),
       },
       defaultBaseUrl: DEEPINFRA_BASE_URL,
-      normalizeModel: (model) =>
-        normalizeDeepInfraModelRef(model, DEFAULT_DEEPINFRA_EMBEDDING_MODEL),
+      normalizeModel: normalizeDeepInfraIndexModel,
     });
     const provider = createRemoteEmbeddingProvider({
       id: "deepinfra",
       client,
       errorPrefix: "DeepInfra embeddings API error",
-      // DeepInfra query and document payloads are identical, so arrays stay one provider batch.
       batchQueryInputs: true,
     });
     const headers = sanitizeEmbeddingCacheHeaders(client.headers, EXCLUDED_EMBEDDING_HEADERS);

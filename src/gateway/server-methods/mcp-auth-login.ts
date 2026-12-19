@@ -12,25 +12,23 @@ import {
   completeOperatorMcpOAuthLink,
   startOperatorMcpOAuthLink,
 } from "../../agents/mcp-oauth-link.js";
-import {
-  McpOAuthCredentialsRetainedError,
-  type McpOAuthLoginLifecycle,
-} from "../../agents/mcp-oauth-provider.js";
+import type { McpOAuthLoginLifecycle } from "../../agents/mcp-oauth-provider.js";
+import { describeMcpOAuthSignInFailure } from "../../agents/mcp-oauth-sign-in-failure.js";
 import {
   cancelMcpOAuthAuthorization,
   completeOAuthCallback,
   startMcpOAuthAuthorization,
 } from "../../agents/mcp-oauth.js";
-import { isTransientNetworkError } from "../../infra/retryable-network-errors.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { resolveOperatorMcpOAuthConnection } from "../../plugins/mcp-auth-status.js";
+import {
+  ProviderAuthFailure,
+  readProviderAuthFailure,
+} from "../../plugins/provider-auth-failure.js";
 import { getPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { WizardSession } from "../../wizard/session.js";
-import {
-  createProviderBrowserAuthSession,
-  ProviderBrowserSignInError,
-  ProviderBrowserSignInUnavailableError,
-} from "../provider-browser-auth.js";
+import { createProviderBrowserAuthSession } from "../provider-browser-auth.js";
 import { startGatewayWizard } from "./setup-admission.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import { assertValidParams } from "./validation.js";
@@ -112,9 +110,6 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
     }
     const initialServer = structuredClone(connection.server);
     const assertServerCurrent = () => {
-      if (client.invalidated || !client.connect.scopes?.includes("operator.admin")) {
-        throw new Error("Sign-in authority is no longer active.");
-      }
       if (
         context.getGatewayMethodRegistry?.() !== methodRegistry ||
         !isDeepStrictEqual(initialServer, resolveConnection()?.server) ||
@@ -128,19 +123,21 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
     await startGatewayWizard({
       request,
       sessionId: params.sessionId,
-      connectionBound: true,
+      connectionBound: { externalUrlTarget: identity.storeKey },
       assertCurrent: assertServerCurrent,
       createSession: (assertCurrent) =>
         new WizardSession(async (prompter, signal, runner) => {
+          const target = request.sessionMutationAuthorization?.admittedTarget;
+          const releaseTarget = target && request.sessionMutationAuthorization?.retain?.();
+          using _ = { [Symbol.dispose]: () => releaseTarget?.() };
           let attemptState: string | undefined;
           let saved = false;
           const browser = createProviderBrowserAuthSession({
-            signal: AbortSignal.any([
-              signal,
-              ...(client.connectionSignal ? [client.connectionSignal] : []),
-            ]),
+            signal,
             browserOrigin: client.browserOrigin,
             authPolicy: client.authPolicy,
+            onRefusal: (failure) =>
+              runner.pushProgress(failure.message, undefined, failure.message, failure.reason),
             openUrl: async (url) => {
               login.assertCurrent();
               await prompter.openUrl?.(url);
@@ -166,8 +163,8 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
             new Error(
               saved
                 ? `Authentication saved, but sign-in cleanup did not finish. Close this dialog and check the ${settingsOwner} before trying again.`
-                : settingsOwner === "MCP server" && terminalLogin
-                  ? `Sign-in did not finish. Check the MCP server settings and try again, or sign in from this Gateway's terminal: ${terminalLogin}.`
+                : settingsOwner === "MCP server"
+                  ? "Sign-in did not finish. Check the MCP server settings and try again."
                   : "Sign-in did not finish. Check the plugin settings, then select Connect to try again.",
             );
           try {
@@ -186,7 +183,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
                 result !== "authorized" &&
                 (await completeOAuthCallback(identity, config, result, login)) !== "authorized"
               ) {
-                throw new ProviderBrowserSignInError("expired");
+                throw new ProviderAuthFailure("timed_out");
               }
             } finally {
               browser.close();
@@ -198,53 +195,33 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
             if (saved) {
               throw failure();
             }
-            if (error instanceof ProviderBrowserSignInUnavailableError) {
-              throw error;
+            const providerFailure = readProviderAuthFailure(error);
+            if (providerFailure) {
+              context.logGateway.warn(
+                `MCP sign-in failed for server "${params.serverName}": ${providerFailure.reason}`,
+              );
+              throw providerFailure;
             }
-            const {
-              AuthorizationServerMismatchError,
-              IssuerMismatchError,
-              OAuthError,
-              RegistrationRejectedError,
-            } = await import("@modelcontextprotocol/client");
-            let reason = "unexpected";
-            let message: string | undefined;
-            // Provider errors can contain callback codes, tokens, and untrusted text.
-            // Select fixed copy instead of exposing their messages or response bodies.
-            if (
-              error instanceof IssuerMismatchError ||
-              error instanceof AuthorizationServerMismatchError
-            ) {
-              reason = "provider-mismatch";
-              message =
-                "OpenClaw could not verify the sign-in provider. Close this dialog, review the connection settings, and try again.";
-            } else if (error instanceof ProviderBrowserSignInError) {
-              reason = error.reason;
-              message =
-                error.reason === "expired"
-                  ? "This sign-in attempt expired. Close this dialog and start sign-in again."
-                  : "The provider did not approve sign-in. Close this dialog and try again.";
-            } else if (error instanceof McpOAuthCredentialsRetainedError) {
-              reason = "credentials-retained";
-              message =
-                "The sign-in service rejected this attempt. Existing credentials were not changed. Close this dialog, review the connection settings, and try again.";
-            } else if (error instanceof RegistrationRejectedError) {
-              reason = "registration-rejected";
-              message =
-                "The sign-in service rejected this connection's settings. Close this dialog and review the connection settings before trying again.";
-            } else if (error instanceof OAuthError) {
-              reason = "provider-rejected";
-              message =
-                "The sign-in service rejected this attempt. Close this dialog and try again.";
-            } else if (isTransientNetworkError(error)) {
-              reason = "network";
-              message =
-                "OpenClaw could not reach the sign-in service. Check this Gateway's network connection, then close this dialog and try again.";
-            }
+            const diagnosis = await describeMcpOAuthSignInFailure(error);
             context.logGateway.warn(
-              `MCP sign-in failed for server "${params.serverName}": ${reason}`,
+              `MCP sign-in failed for server "${params.serverName}": ${diagnosis?.reason ?? "unexpected"}${diagnosis?.detail ? ` (${diagnosis.detail})` : ""}`,
             );
-            throw message ? new Error(message) : failure();
+            throw diagnosis ? new Error(diagnosis.message) : failure();
+          }
+          if (saved && target) {
+            try {
+              const { continuePluginCardChat } = await import("./plugin-card-chat.js");
+              await continuePluginCardChat(request, target, {
+                method: "mcp.authLogin",
+                attemptId: params.sessionId,
+                resource: params.serverName,
+                outcome: `Sign-in to the MCP server ${params.serverName} from the plugin card in this chat succeeded. This sign-in does not grant access to a separate app account; leave its consent to the user.`,
+              });
+            } catch (error) {
+              context.logGateway.warn(
+                `Could not continue chat after MCP sign-in: ${formatErrorMessage(error)}`,
+              );
+            }
           }
         }),
     });

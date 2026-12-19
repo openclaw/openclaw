@@ -21,6 +21,7 @@ function fixture(
   const close = vi.fn();
   const conn: Connection = {
     remoteId: () => "aa".repeat(32),
+    tlsExporterBinding: vi.fn(),
     openBi: vi.fn(),
     acceptBi: vi.fn(),
     setMaxConcurrentBiStreams: vi.fn(),
@@ -84,7 +85,12 @@ test("backs off relay-denied dials instead of a tight retry loop", async () => {
   vi.useFakeTimers();
   const { session, endpoint, connect } = fixture();
   endpoint.homeRelayStatus = () => [
-    { url: "https://relay.invalid", connected: false, authDeniedReason: "denied" },
+    {
+      url: "https://relay.invalid",
+      connected: false,
+      protocolIncompatible: false,
+      authDeniedReason: "denied",
+    },
   ];
   connect.mockRejectedValue(new Error("relay denied"));
   const first = session.connection();
@@ -115,7 +121,7 @@ test("retires the connected server when a freshness probe discovers its replacem
     expect.any(Buffer),
     expect.any(Object),
   );
-  expect(close).toHaveBeenCalledWith(10, "server authority changed");
+  expect(close).toHaveBeenCalledWith(10, "server identity changed; reconnect");
 });
 
 test("does not dial after cancellation during authority refresh", async () => {

@@ -19,6 +19,7 @@ import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { tryProcessCwd } from "./safe-cwd.js";
 import {
   maintainRetainedUpdateRuntimes,
+  recordRetainedUpdateRuntimeOwner,
   registerRetainedUpdateRuntime,
   removeTemporaryArtifacts,
   reportRetainedUpdateRuntime,
@@ -44,10 +45,8 @@ type RetainedUpdateRuntimeMetrics = {
   inventoryMs: number;
   materializationMs: number;
   entries: number;
-  /** Allocated footprint estimate, including directories and aliases; not copied bytes. */
   estimatedBytes: number;
   linked: number;
-  /** Published without a hard link; clones and byte copies are not told apart. */
   copied: number;
   linkFallback?: { count: number; code: string };
 };
@@ -61,7 +60,6 @@ export type RetainUpdateRuntime = (params: {
   assertCurrent: () => void;
 }) => Promise<RetainedUpdateRuntimeMetrics | void>;
 
-/** The command retains its own workers through reporting, rollback, and native settlement. */
 export async function withRetainedUpdateRuntime<T>(
   moduleUrl: string,
   operation: (retain: RetainUpdateRuntime) => Promise<T>,
@@ -105,9 +103,6 @@ async function runWithRetainedUpdateRuntime<T>(
           }
           const sourceRoot = await fs.realpath(root);
           assertCurrent();
-          // Boundaries use the same native spelling as sourceRoot. Windows 8.3
-          // names and case-insensitive volumes otherwise hide that the update
-          // replaces this runtime, and its workers load from the new package.
           const mutations = mutationRoots.map((entry) =>
             resolveIdentityPathViaExistingAncestorSync(path.resolve(entry)),
           );
@@ -126,7 +121,6 @@ async function runWithRetainedUpdateRuntime<T>(
             if (mutationBoundaries.some((entry) => isPathInside(entry, physicalCwd))) {
               const parked = path.parse(process.execPath).root;
               assertCurrent();
-              // Node Worker bootstrap needs a live physical cwd before its own code runs.
               process.chdir(parked);
               parkedCwd = { original: cwd, parked: tryProcessCwd() ?? parked };
             }
@@ -145,8 +139,6 @@ async function runWithRetainedUpdateRuntime<T>(
             assertCurrent,
           });
           assertCurrent();
-          // Package inventories include their module owner, and native activation
-          // replaces its whole project. Scratch must stay outside both boundaries.
           const boundaries = [sourceRoot, ...mutationBoundaries];
           const parent = resolveRetainedUpdateRuntimeParents(sourceRoot, mutationBoundaries).at(
             -1,
@@ -194,13 +186,14 @@ async function runWithRetainedUpdateRuntime<T>(
           if (!outsideMutation(privateRoot)) {
             throw new Error("Retained updater directory overlaps an installation being replaced");
           }
+          await recordRetainedUpdateRuntimeOwner(privateRoot);
+          assertCurrent();
           const nativeGateSource = resolveRuntimeWorkerUrl(
             runtimeProcessEntrypoints.updateNativeGate,
           );
           const nativeGate = resolveRuntimeScriptEntrypointUrl("updateNativeGate", privateRoot);
           await fs.writeFile(nativeGate, UPDATE_NATIVE_GATE_SOURCE, { mode: 0o600, flag: "wx" });
           assertCurrent();
-          // Native recovery uses the retained helper after replacement removes the installed one.
           bind((url) => (url.href === nativeGateSource.href ? nativeGate : url));
           const candidateRoot = projectRetainedRuntimePath(privateRoot, sourceRoot);
           const roots: string[] = [];
@@ -221,7 +214,6 @@ async function runWithRetainedUpdateRuntime<T>(
               privateRoot,
               sourceRoot,
               roots,
-              // Missing optional peers stay within the package manager's owning project.
               retainedDependencyRoot: packageOwner
                 ? resolveIdentityPathViaExistingAncestorSync(path.resolve(packageOwner))
                 : sourceRoot,
@@ -241,9 +233,6 @@ async function runWithRetainedUpdateRuntime<T>(
             retainedFiles,
             RetainedRuntimeFilesSchema,
           );
-          // Rollback after activation loads its code from this retained runtime: without it
-          // a failed Doctor or boot cannot restore the previous release and its databases.
-          // Every retention failure therefore stops the update before activation.
           if ("unusableReason" in retained) {
             throw new Error(retained.unusableReason);
           }
@@ -254,7 +243,6 @@ async function runWithRetainedUpdateRuntime<T>(
               code === "EXDEV"
                 ? ". The updater temporary directory is on a different filesystem or subvolume than the installation"
                 : "";
-            // Retention still succeeded; say why it cost a copy per file instead of a link.
             log.warn(
               `Runtime retention could not hard-link ${count} of ${metrics.linked + metrics.copied} files (first error ${code}); each was cloned or copied instead${cause}`,
             );
@@ -274,9 +262,16 @@ async function runWithRetainedUpdateRuntime<T>(
               ? nativeGate
               : pathToFileURL(relocateRuntimePath(fileURLToPath(url), relocations));
           bind(resolve);
-          // Workers and the parent must use the same generation after activation
-          // replaces dist; preserving URLs also preserves already-loaded singletons.
-          retainUpdateRuntimeImports(relocations.rules, files);
+          const importIdentities = prepareRuntimeRelocations([
+            { sourceRoot, destinationRoot: root },
+          ]);
+          retainUpdateRuntimeImports(
+            relocations.rules,
+            files.map((sourcePath) => ({
+              sourcePath,
+              identityPath: relocateRuntimePath(sourcePath, importIdentities),
+            })),
+          );
           prepared = true;
           return metrics;
         })().catch((error: unknown) => {
@@ -292,13 +287,12 @@ async function runWithRetainedUpdateRuntime<T>(
       }),
     async () => {
       closing = true;
-      // A signal can arrive during projection; stop and join its last filesystem write.
       await preparation?.catch(() => undefined);
       if (directory) {
         if (prepared) {
           reportRetainedUpdateRuntime(
             directory,
-            "worker generation settled; cleanup deferred to the next eligible update or openclaw doctor --fix",
+            "worker generation settled; the next eligible openclaw update or openclaw doctor --fix retries its cleanup",
           );
         } else {
           await removeTemporaryArtifacts(directory, "Updater runtime");
@@ -319,7 +313,6 @@ async function runWithRetainedUpdateRuntime<T>(
     try {
       process.chdir(parkedCwd.original);
     } catch (error) {
-      // Replacement can retire the launch path; keep the update's original outcome.
       if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
         log.warn(`Could not restore updater launch directory: ${formatErrorMessage(error)}`);
       }

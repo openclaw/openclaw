@@ -22,7 +22,6 @@ import { resolveStateDir } from "./paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 import { createConfigWriteAuthorityGuard } from "./write-authority.js";
 
-/** The captured path facts survive an update's delegated finalizer; they grant no write authority. */
 export function assertConfigFileWritePathSnapshot(
   snapshot: ConfigFileWritePathSnapshot,
   ioFs: typeof fs,
@@ -55,7 +54,6 @@ export function assertConfigFileWritePathSnapshot(
   }
 }
 
-/** Pin path lookups without pinning the regular file this write will replace. */
 export function captureConfigFileWritePathProof(
   filePath: string,
   targetPath: string,
@@ -138,7 +136,6 @@ export function captureConfigFileWritePathProof(
   return { path: filePath, snapshot, assertCurrent };
 }
 
-/** Resolve the operator-selected directory, retaining its logical-path identity. */
 export function captureConfigRootWriteTarget(filePath: string, ioFs: typeof fs) {
   if (ioFs.lstatSync(filePath, { throwIfNoEntry: false })?.isSymbolicLink()) {
     throw new ConfigMutationConflictError(
@@ -149,7 +146,6 @@ export function captureConfigRootWriteTarget(filePath: string, ioFs: typeof fs) 
   const directory = path.dirname(filePath);
   let realDirectory: string;
   try {
-    // Match fs-safe's native spelling; Windows' JS resolver preserves input casing.
     realDirectory = ioFs.realpathSync.native(directory);
   } catch (error) {
     if (!isMissingPathError(error)) {
@@ -157,7 +153,6 @@ export function captureConfigRootWriteTarget(filePath: string, ioFs: typeof fs) 
     }
     realDirectory = resolvePathViaExistingAncestorSync(directory);
   }
-  // Resolve the parent only; a config-file symlink must not redirect publication.
   const targetPath = path.join(realDirectory, path.basename(filePath));
   return {
     path: targetPath,
@@ -222,7 +217,6 @@ export function chmodConfigBestEffortSync(params: ConfigPermissionHardeningParam
 
 type ConfigStateDirectory = { path: string; warn: (message: string) => void };
 
-/** Keep config conflicts and compensation policy outside the atomic file owner. */
 export function createConfigFileWriteGuard(
   configPath: string,
   fsModule: typeof fs,
@@ -292,7 +286,6 @@ export function createConfigFileWriteGuard(
         );
       }
     } catch (error) {
-      // A transient path/hash failure also revokes the rest of this publication.
       refusal ??= { error };
       throw refusal.error;
     }
@@ -303,7 +296,6 @@ export function createConfigFileWriteGuard(
       expectedSnapshot = undefined;
       publication?.onRootPublished?.();
     } else {
-      // Our own removal/create replaces the old root bytes; include inputs stay pinned.
       expectedSnapshot = publication && {
         ...publication.snapshot,
         exists: state.state === "writing",
@@ -324,7 +316,6 @@ export function createConfigFileWriteGuard(
         retryable: false,
       });
     }
-    // Recovery owns later transitions and uses the enclosing owner's current authority.
     return { assertCurrent: assertRollbackOwner, publicationIdentity: publishedIdentity };
   };
   let stagedIdentity: ConfigFileWriteIdentity | undefined;
@@ -347,7 +338,6 @@ export function createConfigFileWriteGuard(
     renameSync(source, destination) {
       fsModule.renameSync(source, destination);
       if (destination === configPath && stagedIdentity) {
-        // fs-safe's verified receipt arrives later; a successful rename already needs recovery.
         onDestinationState({ state: "published", path: configPath, ...stagedIdentity });
       }
     },
@@ -359,7 +349,6 @@ export function createConfigFileWriteGuard(
               if (publication?.preserveDirectoryMode) {
                 return;
               }
-              // fs-safe has pinned the config parent; a managed volume root is not ours to chmod.
               const uid = process.geteuid?.();
               if (stateDirectory && uid !== undefined && stat.uid !== uid) {
                 stateDirectory.warn(
@@ -415,7 +404,6 @@ export function assertBaseSnapshotStillCurrent(
           retryable: false,
         });
       }
-      // Aliases of the file being published share its owned-removal expectation below.
       if (expectedTarget === configPath) {
         continue;
       }
@@ -429,14 +417,12 @@ export function assertBaseSnapshotStillCurrent(
       throw new ConfigMutationConflictError("included config disappeared since last load");
     }
   }
-  // Unreadable snapshots cannot be re-read; destructive guards reject them later.
   if (snapshot.readError) {
     return;
   }
   const expectedHash = snapshot.raw === null ? null : hashConfigRaw(snapshot.raw);
   let currentRaw: string | null = null;
   let currentExists = true;
-  // Owned fallback bytes may end mid-character until the next short write completes.
   try {
     currentRaw =
       snapshot.raw === null ? ioFs.readFileSync(configPath, "utf-8") : readSource(configPath);
@@ -470,8 +456,6 @@ export async function rollbackConfigFileWriteIfUnchanged(params: {
   publicationIdentity?: ConfigFileWriteIdentity | null;
   withPublication?: ConfigFileRollbackPublication;
 }): Promise<boolean> {
-  // Restore the original target, even when another config path is now selected.
-  // The captured owner and committed hash, not current selection, authorize compensation.
   const assertCurrent = params.assertCurrent;
   assertCurrent?.();
   let currentRaw: string | null = null;
@@ -510,6 +494,7 @@ export async function rollbackConfigFileWriteIfUnchanged(params: {
       replaceFileAtomicSync({
         filePath: params.configPath,
         content: previousRaw,
+        allowDrvfsRenameRecovery: true,
         dirMode: params.stateDirectory
           ? (stateRootDirectoryMode(path.dirname(params.configPath), params.stateDirectory.path) ??
             0o700)

@@ -16,20 +16,13 @@ import { normalizeMessageTimestampMs } from "./message-timestamp.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority-inbound.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 
-/** The run identity and input recorder of one live command turn. */
 export type CommandUserTurn = Readonly<{
   runId: string;
   userTurnTranscriptRecorder: UserTurnTranscriptRecorder;
 }>;
 
-// One turn per dispatch, so a re-entered command reuses its committed input.
 const channelTurns = new WeakMap<object, CommandUserTurn>();
 
-/**
- * Gateway chat ingress supplies its own run and recorder. Channel ingress has neither,
- * so the host mints them here, but only for the operator authority that host ingress
- * bound to this verified channel principal. Nothing persists until the gate commits it.
- */
 export async function prepareChannelCommandUserTurn(params: {
   dispatch: object;
   cfg: OpenClawConfig;
@@ -70,7 +63,6 @@ export async function prepareChannelCommandUserTurn(params: {
   if (existing) {
     return existing;
   }
-  // Store the same redacted form the channel command transcript already records.
   const text = await prepareCommandTranscriptInput(binding.commandBody);
   if (!text) {
     return undefined;
@@ -79,10 +71,8 @@ export async function prepareChannelCommandUserTurn(params: {
   if (raced) {
     return raced;
   }
-  const senderIsOwner = ownerAuthority.isCurrent();
+  const senderIsOwner = operatorAuthority.grant.owner;
   const timestamp = normalizeMessageTimestampMs(ctx.Timestamp);
-  // Dispatch fixed this route-scoped id before hooks; a continuing agent turn and restart
-  // recovery require the same source-keyed admission.
   const sourceTurnId = readChannelSourceTurnId(ctx);
   const persistSender =
     ctx.ChatType === "group" ||
@@ -126,7 +116,6 @@ export async function prepareChannelCommandUserTurn(params: {
   return turn;
 }
 
-/** Delivered-command mirror fields: a committed native command turn already holds the input. */
 export function commandTranscriptMirror(dispatch: object, commandText: string, commandId: string) {
   return channelTurns.get(dispatch)?.userTurnTranscriptRecorder.getAdmissionReceipt()
     ? { commandText, commandId, commandInputCommitted: true }

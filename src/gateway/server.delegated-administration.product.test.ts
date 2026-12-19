@@ -5,7 +5,7 @@ import fs from "node:fs/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import * as configRunner from "../cli/config-cli-runner.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -23,7 +23,7 @@ import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.
 import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.js";
 
 it(
-  "rechecks standing delegation authority at the real config writer during delegated-change preparation",
+  "finishes an approved config write after later standing-grant revocation",
   { timeout: 90_000 },
   async () => {
     const state = await createProductState("delegation-persistent-revocation");
@@ -104,14 +104,9 @@ it(
     const readConfig = async (): Promise<OpenClawConfig> =>
       JSON.parse(await fs.readFile(state.configPath, "utf8"));
 
-    // Hold only the handoff from parsed CLI input to asynchronous write
-    // preparation. Both cases run the unchanged engine, policy owner, and writer.
-    // Revoke before the writer reads its base so a stale hash cannot mask a
-    // missing authority check.
     const runConfigOperations = configRunner.runConfigOperations;
     for (const revoke of [false, true]) {
-      const entered = createDeferred();
-      const resume = createDeferred();
+      const gate = createEnteredGate();
       value = revoke ? "error" : "warn";
       using _ = vi.spyOn(configRunner, "runConfigOperations").mockImplementation(async (params) => {
         if (
@@ -120,8 +115,7 @@ it(
           )
         ) {
           expect(params.beforePersistentApply).toBeTypeOf("function");
-          entered.resolve();
-          await resume.promise;
+          await gate.hold();
         }
         return runConfigOperations(params);
       });
@@ -138,11 +132,7 @@ it(
         { timeoutMs: 65_000 },
       );
       try {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          terminal,
-          "write preparation was not reached",
-        );
+        await gate.waitForEntry(terminal, "write preparation was not reached");
         expect(await readConfig()).toEqual(before);
         if (revoke) {
           const current = await client.request<{ hash: string }>("config.get", {});
@@ -159,22 +149,22 @@ it(
           );
           expect((await readConfig()).logging?.level).toBe("warn");
         }
-        const beforeResume = await fs.readFile(state.configPath, "utf8");
-        resume.resolve();
+        const beforeResume = await readConfig();
+        gate.release();
         expect(await terminal).toMatchObject({ status: "ok" });
         expect(hotReloadRecovery).not.toHaveBeenCalled();
         expect(errors).toEqual([]);
         if (revoke) {
-          expect((await readConfig()).logging?.level).toBe("warn");
-          expect(replies.at(-1)).toContain("effective autoApproveChanges policy is false");
-          expect(replies.at(-1)).not.toContain("Updated logging.level");
-          expect(await fs.readFile(state.configPath, "utf8")).toBe(beforeResume);
+          expect(await readConfig()).toEqual({
+            ...beforeResume,
+            logging: { ...beforeResume.logging, level: value },
+          });
         } else {
           expect(replies.at(-1)).toContain("Updated logging.level");
           expect((await readConfig()).logging?.level).toBe("warn");
         }
       } finally {
-        resume.resolve();
+        gate.release();
         await terminal;
       }
     }

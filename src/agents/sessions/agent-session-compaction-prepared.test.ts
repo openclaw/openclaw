@@ -1,12 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  commitCompactionSummary,
-  prepareCompactionFloor,
-} from "../../../packages/agent-core/src/harness/compaction/compaction-floor.js";
-import { compactWithoutSummary } from "../../../packages/agent-core/src/harness/compaction/compaction.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
-import { setCompactionSafeguardCancellation } from "../agent-hooks/compaction-safeguard-runtime.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   agentSessionAutomaticCompaction,
   agentSessionSetContextReplacementHook,
@@ -18,10 +12,6 @@ import {
   testModel,
 } from "./agent-session-loop-correctness.test-support.js";
 import { prepareAgentCompactionWork } from "./compaction/preparation.js";
-import {
-  preparedSessionCompactionWork,
-  type PreparedSessionCompactionWork,
-} from "./compaction/prepared-work.js";
 import { SessionManager } from "./session-manager.js";
 import { SettingsManager } from "./settings-manager.js";
 
@@ -50,22 +40,21 @@ async function fixture() {
     itemId: "fixture-plan",
     settings: settings.getCompactionSettings(),
     mode: "manual",
-    summaryOutputPolicy: "none",
   });
   if (full.status !== "prepared") {
     throw new Error("Expected fixture preparation");
   }
-  const fallback = compactWithoutSummary(full.preparation);
-  if (!fallback.ok) {
-    throw fallback.error;
-  }
-  const first = branch.findIndex((entry) => entry.id === full.preparation.firstKeptEntryId);
-  const header = original.getHeader();
-  if (!header || first < 0) {
-    throw new Error("Expected retained fixture suffix");
-  }
-  const manager = SessionManager.fromEntries([header, ...branch.slice(first)]);
-  const publicBefore = vi.fn();
+  const manager = original;
+  const result = {
+    summary: "Prepared summary.",
+    firstKeptEntryId: full.preparation.firstKeptEntryId,
+    tokensBefore: full.preparation.tokensBefore,
+  };
+  const execute = vi.fn(
+    async (_event: unknown, _ctx: { sessionManager: object }) =>
+      ({ compaction: result }) as { compaction?: typeof result; cancel?: true },
+  );
+  const publicBefore = vi.fn(execute);
   const publicAfter = vi.fn();
   const { session } = await createTestSession({
     sessionManager: manager,
@@ -75,100 +64,46 @@ async function fixture() {
       api.on("session_compact", publicAfter);
     },
   });
-  const result = {
-    summary: "Prepared summary.",
-    firstKeptEntryId: full.preparation.firstKeptEntryId,
-    tokensBefore: full.preparation.tokensBefore,
-  };
-  const execute = vi
-    .fn<PreparedSessionCompactionWork["execute"]>()
-    .mockResolvedValue({ compaction: result });
-  const deterministic = vi.fn(() => fallback);
-  const work: PreparedSessionCompactionWork = {
-    preparation: { ...full.preparation, messagesToSummarize: [], turnPrefixMessages: [] },
-    requestBudget: full.requestBudget,
-    requestTokenLimit: full.requestTokenLimit,
-    floor: prepareCompactionFloor([
-      ...full.preparation.messagesToSummarize,
-      ...full.preparation.turnPrefixMessages,
-    ]),
-    deterministic,
-    execute,
-  };
   return {
     session,
     manager,
     full,
     result,
-    work,
     execute,
-    deterministic,
     publicBefore,
     publicAfter,
   };
 }
 
-describe("private prepared SDK compaction", () => {
-  it.each(["summary", "deterministic", "required-cancellation"] as const)(
-    "settles %s with the original floor and existing durable executor",
-    async (mode) => {
-      const f = await fixture();
-      if (mode === "required-cancellation") {
-        f.execute.mockImplementation(async (_event, ctx) => {
-          setCompactionSafeguardCancellation(
-            ctx.sessionManager,
-            "synthetic summary failure",
-            new Error("synthetic"),
-          );
-          return { cancel: true };
-        });
-      }
-      const outcome = await f.session[agentSessionAutomaticCompaction](
-        undefined,
-        undefined,
-        mode === "deterministic" ? "deterministic" : "none",
-        {
-          [preparedSessionCompactionWork]: f.work,
-          ...(mode === "required-cancellation" ? { requestRequiresCompaction: true } : {}),
-        },
-      );
-      expect(outcome.status).toBe("completed");
-      if (outcome.status !== "completed") {
-        throw new Error("Expected compaction receipt");
-      }
-      expect(f.publicBefore).not.toHaveBeenCalled();
-      expect(f.publicAfter).toHaveBeenCalledOnce();
-      expect(f.manager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
-      expect(
-        f.session.messages.some(
-          (message) =>
-            message.role === "assistant" &&
-            message.content.some(
-              (block) => block.type === "text" && block.text === "Retained answer.",
-            ),
-        ),
-      ).toBe(true);
-      expect(outcome.result.summary).toContain("#12345");
-      if (mode === "summary") {
-        expect(outcome.result.summary).toBe(
-          commitCompactionSummary(f.result, f.full.preparation, false),
-        );
-        expect(f.execute).toHaveBeenCalledOnce();
-        expect(f.deterministic).not.toHaveBeenCalled();
-      } else {
-        expect(f.deterministic).toHaveBeenCalledOnce();
-        expect(outcome.result.summary).toContain("removed without a summary");
-        expect(f.execute).toHaveBeenCalledTimes(mode === "deterministic" ? 0 : 1);
-      }
-    },
-  );
+describe("public SDK compaction adapter", () => {
+  it("settles a hook summary with complete public preparation and the durable executor", async () => {
+    const f = await fixture();
+    const outcome = await f.session[agentSessionAutomaticCompaction]();
+    expect(outcome.status).toBe("completed");
+    if (outcome.status !== "completed") {
+      throw new Error("Expected compaction receipt");
+    }
+    expect(f.publicBefore).toHaveBeenCalledOnce();
+    expect(f.publicAfter).toHaveBeenCalledOnce();
+    expect(f.manager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+    expect(
+      f.session.messages.some(
+        (message) =>
+          message.role === "assistant" &&
+          message.content.some(
+            (block) => block.type === "text" && block.text === "Retained answer.",
+          ),
+      ),
+    ).toBe(true);
+    expect(outcome.result.summary).toContain("Prepared summary.");
+    expect(f.execute).toHaveBeenCalledOnce();
+  });
 
   it.each(["abort", "retire"] as const)(
     "does not publish after %s while the prepared summary awaits",
     async (mode) => {
       const f = await fixture();
-      const entered = createDeferred();
-      const released = createDeferred();
+      const gate = createEnteredGate();
       let active = true;
       f.session[agentSessionSetContextReplacementHook](undefined, () => {
         if (!active) {
@@ -176,33 +111,26 @@ describe("private prepared SDK compaction", () => {
         }
       });
       f.execute.mockImplementation(async () => {
-        entered.resolve();
-        await released.promise;
+        await gate.hold();
         return { compaction: f.result };
       });
       const before = f.manager.getPersistedEntries();
       const append = vi.spyOn(f.manager, "appendCompactionAsync");
-      const attempt = f.session[agentSessionAutomaticCompaction](undefined, undefined, "none", {
-        [preparedSessionCompactionWork]: f.work,
-      });
+      const attempt = f.session[agentSessionAutomaticCompaction]();
       const rejected = expect(attempt).rejects.toThrow(
         mode === "abort" ? "cancelled" : "retired fixture owner",
       );
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        attempt,
-        "Prepared summary settled before its held effect",
-      );
+      await gate.waitForEntry(attempt, "Prepared summary settled before its held effect");
       if (mode === "abort") {
         f.session.abortCompaction();
       } else {
         active = false;
       }
-      released.resolve();
+      gate.release();
       await rejected;
       expect(append).not.toHaveBeenCalled();
       expect(f.manager.getPersistedEntries()).toEqual(before);
-      expect(f.publicBefore).not.toHaveBeenCalled();
+      expect(f.publicBefore).toHaveBeenCalledOnce();
       expect(f.publicAfter).not.toHaveBeenCalled();
     },
   );

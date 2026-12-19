@@ -170,6 +170,180 @@ describe("unit-fast vitest lane", () => {
     expect(result.status, result.stderr).toBe(0);
   });
 
+  it("keeps CLI launch tooling out of the native configuration dependency graph", () => {
+    const result = spawnNodeEvalSync(
+      `
+        import assert from "node:assert/strict";
+        import path from "node:path";
+        import { loadConfigFromFile } from "vite";
+        const loaded = await loadConfigFromFile(
+          { command: "serve", mode: "test" },
+          "test/vitest/vitest.unit-fast.config.ts",
+          process.cwd(),
+          "silent",
+        );
+        assert.equal(loaded?.config.test?.name, "unit-fast");
+        const dependencies = loaded.dependencies.map(file => path.relative(process.cwd(), file).replaceAll("\\\\", "/"));
+        assert.ok(dependencies.includes("scripts/lib/local-check-runtime.mts"));
+        assert.ok(!dependencies.includes("scripts/lib/tsx-cli-shim.mjs"), "CLI launch changes must not invalidate test configuration");
+        assert.ok(!dependencies.includes("scripts/lib/tooling-dependencies.mjs"), "tooling provisioning changes must not invalidate test configuration");
+      `,
+      {
+        imports: ["tsx"],
+        env: {
+          ...process.env,
+          OPENCLAW_VITEST_INCLUDE_FILE: undefined,
+          OPENCLAW_VITEST_POST_SHARD_INCLUDE_FILE: undefined,
+        },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+  });
+
+  it("batches planned test membership while keeping single-file discovery narrow", () => {
+    const cwd = fs.realpathSync(tempDirs.make("openclaw-planned-inventory-"));
+    const plannerUrl = pathToFileURL(path.resolve("scripts/test-projects.test-support.mts")).href;
+    const result = spawnNodeEvalSync(
+      `
+        import assert from "node:assert/strict";
+        import childProcess from "node:child_process";
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        process.chdir(${JSON.stringify(cwd)});
+        fs.mkdirSync("test");
+        const [narrow, tracked, untracked, quoted, ignored, deleted, stateful, later] =
+          ["narrow", "tracked", "untracked", "quoted-[é]", "ignored", "deleted", "stateful", "later"]
+            .map(name => "test/" + name + ".test.ts");
+        for (const file of [narrow, tracked, untracked, quoted, ignored, deleted, later]) {
+          fs.writeFileSync(file, ${JSON.stringify(pureTest)});
+        }
+        fs.writeFileSync(stateful, 'import fs from "node:fs"; ' + ${JSON.stringify(pureTest)});
+        fs.writeFileSync(".gitignore", ignored + "\\n");
+        assert.equal(childProcess.spawnSync("git", ["init", "-q"]).status, 0);
+        assert.equal(childProcess.spawnSync("git", ["add", "--", tracked, deleted]).status, 0);
+        fs.unlinkSync(deleted);
+        const queries = [];
+        const spawn = childProcess.spawnSync;
+        childProcess.spawnSync = function(command, args, options) {
+          if (command === "git" && args[0] === "ls-files") queries.push(args);
+          return spawn.call(this, command, args, options);
+        };
+        syncBuiltinESMExports();
+        const { buildVitestRunPlans } = await import(${JSON.stringify(plannerUrl)});
+        queries.length = 0;
+        const selected = files => Object.fromEntries(buildVitestRunPlans(files)
+          .map(plan => [plan.config, plan.includePatterns]));
+        assert.deepEqual(selected([narrow]), {
+          "test/vitest/vitest.unit-fast.config.ts": [narrow],
+        });
+        assert.equal(queries.length, 1);
+        assert.deepEqual(queries[0].slice(queries[0].indexOf("--") + 1), [":(literal)" + narrow]);
+        queries.length = 0;
+        assert.deepEqual(selected([tracked, untracked, quoted, ignored, deleted, stateful]), {
+          "test/vitest/vitest.unit-fast.config.ts": [tracked, untracked, quoted],
+          "test/vitest/vitest.tooling.config.ts": [ignored, deleted, stateful],
+        });
+        assert.equal(queries.length, 1);
+        queries.length = 0;
+        selected([narrow, tracked, untracked, quoted, ignored, deleted, stateful]);
+        assert.equal(queries.length, 0);
+        assert.deepEqual(selected([later]), {
+          "test/vitest/vitest.unit-fast.config.ts": [later],
+        });
+        assert.equal(queries.length, 1);
+        assert.deepEqual(queries[0].slice(queries[0].indexOf("--") + 1), [":(literal)" + later]);
+      `,
+      { imports: ["tsx"] },
+    );
+    expect(result.status, result.stderr).toBe(0);
+  });
+
+  it.each([false, true])(
+    "keeps owner discovery scoped with Git unavailable: %s",
+    (gitUnavailable) => {
+      const cwd = fs.realpathSync(tempDirs.make("openclaw-owner-inventory-"));
+      const inventoryUrl = pathToFileURL(
+        path.resolve("scripts/lib/ci-node-test-inventory.mts"),
+      ).href;
+      const script = `
+      import assert from "node:assert/strict";
+      import childProcess from "node:child_process";
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      import path from "node:path";
+      process.chdir(${JSON.stringify(cwd)});
+      const pure = 'import { it } from "vitest"; it("pure", () => {});';
+      const stateful = 'import fs from "node:fs"; ' + pure;
+      const sources = {
+        "src/shared/pure.test.ts": pure,
+        "src/shared/stateful.test.ts": stateful,
+        "src/shared/excluded.test.ts": stateful,
+        "src/shared/skipped.e2e.test.ts": stateful,
+        "src/hooks/pure.test.ts": pure,
+        "src/hooks/stateful.test.ts": stateful,
+      };
+      for (const [file, source] of Object.entries(sources)) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, source);
+      }
+      assert.equal(childProcess.spawnSync("git", ["init", "-q"]).status, 0);
+      assert.equal(childProcess.spawnSync("git", ["add", "src"]).status, 0);
+      const queries = [];
+      const reads = [];
+      const walks = [];
+      const spawn = childProcess.spawnSync;
+      const read = fs.readFileSync;
+      const readdir = fs.readdirSync;
+      childProcess.spawnSync = function(command, args, options) {
+        if (command === "git" && args[0] === "ls-files") {
+          queries.push(args);
+          if (${gitUnavailable}) return { status: 1, stdout: "" };
+        }
+        return spawn.call(this, command, args, options);
+      };
+      fs.readFileSync = function(file, ...args) {
+        const relative = path.relative(process.cwd(), String(file)).replaceAll("\\\\", "/");
+        if (Object.hasOwn(sources, relative)) reads.push(relative);
+        return read.call(this, file, ...args);
+      };
+      fs.readdirSync = function(directory, ...args) {
+        walks.push(path.relative(process.cwd(), String(directory)).replaceAll("\\\\", "/"));
+        return readdir.call(this, directory, ...args);
+      };
+      syncBuiltinESMExports();
+      const { listScopedOwnerTestFiles } = await import(${JSON.stringify(inventoryUrl)});
+      const owner = {
+        root: "src/shared",
+        include: ["src/shared/**/*.test.ts"],
+        exclude: ["src/shared/excluded.test.ts"],
+      };
+      assert.deepEqual(listScopedOwnerTestFiles(owner), ["src/shared/stateful.test.ts"]);
+      assert.ok(reads.every(file => file.startsWith("src/shared/")), JSON.stringify(reads));
+      assert.ok(queries.every(args => args.slice(args.indexOf("--") + 1)
+        .every(pattern => pattern.replace(/^:\\(literal\\)/u, "").startsWith("src/shared"))), JSON.stringify(queries));
+      assert.ok(walks.every(directory => directory === "src/shared" || directory.startsWith("src/shared/")), JSON.stringify(walks));
+      if (${gitUnavailable}) assert.ok(walks.includes("src/shared"));
+      const firstReads = [...reads];
+      const firstWalks = [...walks];
+      assert.deepEqual(listScopedOwnerTestFiles(owner), ["src/shared/stateful.test.ts"]);
+      assert.deepEqual(reads, firstReads);
+      assert.deepEqual(walks.slice(firstWalks.length), ${gitUnavailable} ? ["src/shared"] : []);
+      const beforeHooks = walks.length;
+      const hookOwner = { root: "src/hooks", include: ["src/hooks/**/*.test.ts"], exclude: [] };
+      assert.deepEqual(listScopedOwnerTestFiles(hookOwner), ["src/hooks/stateful.test.ts"]);
+      assert.ok(walks.slice(beforeHooks).every(directory => directory === "src/hooks" || directory.startsWith("src/hooks/")), JSON.stringify(walks));
+      assert.deepEqual(listScopedOwnerTestFiles({ ...owner, excludeUnitFastTests: false }), [
+        "src/shared/pure.test.ts", "src/shared/stateful.test.ts",
+      ]);
+      assert.deepEqual(listScopedOwnerTestFiles({
+        root: ".", include: ["src/**/*.test.ts"], exclude: owner.exclude,
+      }), ["src/hooks/stateful.test.ts", "src/shared/stateful.test.ts"]);
+    `;
+      const result = spawnNodeEvalSync(script, { imports: ["tsx"] });
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
+
   it("keeps untracked tests in their planned fast lane and execution include list", () => {
     const cwd = fs.realpathSync(tempDirs.make("openclaw-untracked-"));
     const moduleUrl = (file: string) => JSON.stringify(pathToFileURL(path.resolve(file)).href);
@@ -229,6 +403,53 @@ describe("unit-fast vitest lane", () => {
     );
     expect(result.status, result.stderr).toBe(0);
   });
+
+  it.each([false, true])(
+    "keeps bounded inventory batches atomic when a later batch fails: %s",
+    (fail) => {
+      const cwd = fs.realpathSync(tempDirs.make("openclaw-inventory-batches-"));
+      const moduleUrl = pathToFileURL(path.resolve("test/vitest/vitest.ui-paths.mjs")).href;
+      const result = spawnNodeEvalSync(`
+      import assert from "node:assert/strict";
+      import childProcess from "node:child_process";
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      process.chdir(${JSON.stringify(cwd)});
+      fs.mkdirSync("test");
+      const files = Array.from({ length: 160 }, (_, i) =>
+        "test/" + i + "-" + "x".repeat(170) + ".test.ts");
+      files.push("test/quoted-[é].test.ts", "test/ignored.test.ts");
+      for (const file of files) fs.writeFileSync(file, "");
+      fs.writeFileSync(".gitignore", "test/ignored.test.ts\\n");
+      assert.equal(childProcess.spawnSync("git", ["init", "-q"]).status, 0);
+      assert.equal(childProcess.spawnSync("git", ["add", "--", ...files.slice(0, 2)]).status, 0);
+      fs.unlinkSync(files[1]);
+      const queries = [];
+      const spawn = childProcess.spawnSync;
+      childProcess.spawnSync = function(command, args, options) {
+        if (command === "git" && args[0] === "ls-files") {
+          queries.push(args);
+          if (${fail} && queries.length === 2) return { status: 1, stdout: "" };
+        }
+        return spawn.call(this, command, args, options);
+      };
+      syncBuiltinESMExports();
+      const { getRepositoryFileInventory } = await import(${JSON.stringify(moduleUrl)});
+      queries.length = 0;
+      const inventory = getRepositoryFileInventory(process.cwd(), files);
+      if (${fail}) assert.equal(inventory, null);
+      else assert.deepEqual([...inventory].toSorted(), files.filter(file =>
+        file !== files[1] && file !== "test/ignored.test.ts").toSorted());
+      assert.ok(queries.length > 1);
+      assert.ok(queries.every(args => ["git", ...args].reduce((n, arg) =>
+        n + Buffer.byteLength(arg, "utf8") + 3, 0) < 32 * 1024));
+      const calls = queries.length;
+      assert.equal(getRepositoryFileInventory(process.cwd(), files), inventory);
+      assert.equal(queries.length, calls);
+    `);
+      expect(result.status, result.stderr).toBe(0);
+    },
+  );
 
   it.each(["large", "incomplete", "unavailable"] as const)(
     "keeps complete test inventory when Git output is %s",
@@ -299,7 +520,6 @@ describe("unit-fast vitest lane", () => {
   );
 
   it("keeps excluded stateful files out of directory-scoped CLI runs", () => {
-    // Directory filters must not admit stateful siblings into the shared worker.
     const otherLaneFiles = new Set([
       ...paths.getUnitFastTimerTestFiles(),
       ...paths.getUnitFastIsolatedTestFiles(),
@@ -321,6 +541,17 @@ describe("unit-fast vitest lane", () => {
     expect(contractsInclude).toEqual(pluginContractPatterns);
   });
 
+  it("keeps PostgreSQL conformance tests out of the unit-fast lanes", () => {
+    const file = "src/commands/doctor-worker-placement-execution-mode.postgres.test.ts";
+    expect(paths.isUnitFastTestFile(file)).toBe(false);
+    expect(paths.isUnitFastIsolatedTestFile(file)).toBe(false);
+    expect(
+      [...unitFastTestFiles, ...unitFastIsolatedTestFiles, ...unitFastTimerTestFiles].filter(
+        (candidate) => candidate.endsWith(".postgres.test.ts"),
+      ),
+    ).toEqual([]);
+  });
+
   it("routes light siblings but not stateful owner suites", () => {
     for (const [file, expected] of [
       ["src/plugin-sdk/text-chunking.ts", "src/plugin-sdk/text-chunking.test.ts"],
@@ -329,6 +560,51 @@ describe("unit-fast vitest lane", () => {
     ] as const) {
       expect(paths.resolveUnitFastTestIncludePattern(file)).toBe(expected);
     }
+  });
+
+  it("keeps explicit test ownership when another test has a doubled suffix", () => {
+    const cwd = fs.realpathSync(tempDirs.make("openclaw-explicit-test-"));
+    const moduleUrl = (file: string) => JSON.stringify(pathToFileURL(path.resolve(file)).href);
+    const result = spawnNodeEvalSync(
+      `
+        import assert from "node:assert/strict";
+        import childProcess from "node:child_process";
+        import fs from "node:fs";
+        import { syncBuiltinESMExports } from "node:module";
+        process.chdir(${JSON.stringify(cwd)});
+        fs.mkdirSync("test");
+        const files = ["pure", "isolated", "timer"].map(name => "test/" + name + ".test.ts");
+        for (const file of files) fs.writeFileSync(file, 'import fs from "node:fs"; ' + ${JSON.stringify(pureTest)});
+        fs.writeFileSync("test/pure.test.test.ts", ${JSON.stringify(pureTest)});
+        fs.writeFileSync("test/isolated.test.test.ts", 'import { check } from "./helper.test-support.js"; ' + ${JSON.stringify(pureTest)});
+        fs.writeFileSync("test/helper.test-support.ts", 'import { vi } from "vitest"; export const check = vi.fn();');
+        fs.writeFileSync("test/timer.test.test.ts", 'import { vi } from "vitest"; vi.useFakeTimers(); ' + ${JSON.stringify(pureTest)});
+        fs.writeFileSync("test/source.test.ts", ${JSON.stringify(pureTest)});
+        assert.equal(childProcess.spawnSync("git", ["init", "-q"]).status, 0);
+        const queries = [];
+        const spawn = childProcess.spawnSync;
+        childProcess.spawnSync = function(command, args, options) {
+          if (command === "git" && args[0] === "ls-files") queries.push(...args);
+          return spawn.call(this, command, args, options);
+        };
+        syncBuiltinESMExports();
+        const paths = await import(${moduleUrl("test/vitest/vitest.unit-fast-paths.mjs")});
+        const { buildVitestRunPlans } = await import(${moduleUrl("scripts/test-projects.test-support.mts")});
+        for (const file of files) {
+          assert.equal(paths.resolveUnitFastTestIncludePattern(file), null);
+          assert.equal(paths.resolveUnitFastIsolatedTestIncludePattern(file), null);
+          assert.equal(paths.resolveUnitFastTimerTestIncludePattern(file), null);
+          assert.deepEqual(buildVitestRunPlans([file]), [{
+            config: "test/vitest/vitest.tooling.config.ts",
+            forwardedArgs: [], includePatterns: [file], watchMode: false,
+          }]);
+        }
+        assert.equal(queries.some(arg => arg.endsWith(".test.test.ts")), false);
+        assert.equal(paths.resolveUnitFastTestIncludePattern("test/source.ts"), "test/source.test.ts");
+      `,
+      { imports: ["tsx"] },
+    );
+    expect(result.status, result.stderr).toBe(0);
   });
 
   it("routes audited stateful-looking tests through the isolated fast lane", () => {
@@ -358,12 +634,54 @@ describe("unit-fast vitest lane", () => {
     });
   });
 
+  it("keeps audited suites exactly once in the isolated fast lane", () => {
+    const files = [
+      "src/agents/embedded-agent-runner/run/agent-hook-context.test.ts",
+      "src/agents/harness/hook-context.test.ts",
+      "src/gateway/client-callsites.guard.test.ts",
+      "src/plugins/memory-provider-runtime.audience.test.ts",
+    ];
+    expect(paths.getUnitFastTestFiles(files)).toEqual(files);
+    expect(paths.getUnitFastIsolatedTestFiles(files)).toEqual(files);
+    expect(paths.getUnitFastTimerTestFiles(files)).toEqual([]);
+    for (const file of files) {
+      expect(unitFastTestFiles.filter((candidate) => candidate === file)).toEqual([file]);
+      expect(unitFastIsolatedTestFiles.filter((candidate) => candidate === file)).toEqual([file]);
+      expect(paths.isUnitFastTestFile(file)).toBe(true);
+      expect(paths.resolveUnitFastTestIncludePattern(file)).toBeNull();
+      expect(paths.resolveUnitFastIsolatedTestIncludePattern(file)).toBe(file);
+    }
+
+    const includeFile = path.join(
+      tempDirs.make("openclaw-registry-owner-includes-"),
+      "include.json",
+    );
+    fs.writeFileSync(includeFile, JSON.stringify(files));
+    for (const [env, argv] of [
+      [{}, cli(...files)],
+      [{ OPENCLAW_VITEST_INCLUDE_FILE: includeFile }, cli()],
+      [{}, cli()],
+    ] as const) {
+      const shared = createUnitFastVitestConfig(env, { argv: [...argv] }).test!;
+      const isolated = createUnitFastIsolatedVitestConfig(env, { argv: [...argv] }).test!;
+      expect(shared.isolate).toBe(false);
+      expect(isolated.isolate).toBe(true);
+      for (const file of files) {
+        expect(shared.include?.filter((candidate) => candidate === file)).toEqual([]);
+        expect(isolated.include?.filter((candidate) => candidate === file)).toEqual([file]);
+      }
+    }
+  });
+
   it("routes fake-timer unit-fast tests through the serial fake-timer lane", () => {
     const fakeTimerFiles = unitFastAnalysis
       .filter((entry) => entry.unitFast && entry.reasons.includes("fake-timers"))
       .map((entry) => entry.file);
     expect(unitFastTimerTestFiles.length).toBeGreaterThan(0);
     expect(unitFastTimerTestFiles).toEqual(fakeTimerFiles);
+    expect(unitFastTimerTestFiles).toContain(
+      "src/agents/tools/web-search.clawrouter-perplexity.test.ts",
+    );
     for (const file of unitFastTimerTestFiles) {
       expect(paths.isUnitFastTimerTestFile(file)).toBe(true);
       expect(paths.resolveUnitFastTestIncludePattern(file)).toBeNull();

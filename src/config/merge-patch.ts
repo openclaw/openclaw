@@ -11,7 +11,6 @@ type MergePatchOptions = {
   path?: string;
 };
 
-/** Builds a merge patch; ID-keyed array mode emits changed fields for upserts. */
 export function createMergePatch(
   base: unknown,
   target: unknown,
@@ -41,11 +40,7 @@ export function createMergePatch(
       const updates: PlainObject[] = [];
       for (const entry of targetValue) {
         const baseEntry = baseById.get(entry.id);
-        const update = createMergePatch(
-          baseEntry,
-          applyMergePatch(baseEntry, entry, options),
-          options,
-        );
+        const update = createMergePatch(baseEntry, entry, options);
         if (isRecord(update) && Object.keys(update).length > 0) {
           updates.push({ ...update, id: entry.id });
         }
@@ -70,7 +65,6 @@ export function createMergePatch(
   return patch;
 }
 
-/** Whether a merge patch would replace a value changed since its source was read. */
 export function mergePatchConflicts(
   base: unknown,
   current: unknown,
@@ -118,14 +112,6 @@ function isIdKeyedArray(value: unknown): value is (PlainObject & { id: string })
   return Array.isArray(value) && value.every(isObjectWithStringId);
 }
 
-/**
- * Merge arrays of object-like entries keyed by `id`.
- *
- * Contract:
- * - Base array must be fully id-keyed; otherwise return undefined (caller should replace).
- * - Patch entries with valid id merge by id (or append when the id is new).
- * - Patch entries without valid id append as-is, avoiding destructive full-array replacement.
- */
 function mergeObjectArraysById(
   base: unknown[],
   patch: unknown[],
@@ -163,13 +149,6 @@ function mergeObjectArraysById(
   return merged;
 }
 
-/**
- * Applies an RFC 7396-style object merge patch with OpenClaw config safeguards.
- *
- * Non-object patches replace the base, `null` deletes keys, blocked prototype
- * keys are ignored outside schema-owned record-key paths, and id-keyed arrays
- * may merge when the caller opts in.
- */
 export function applyMergePatch(
   base: unknown,
   patch: unknown,
@@ -195,7 +174,6 @@ export function applyMergePatch(
         result[key] = value;
         continue;
       }
-      // Config arrays like agents/plugins can patch by id; non-id arrays keep RFC replacement.
       const mergedArray = mergeObjectArraysById(result[key] as unknown[], value, options, path);
       if (mergedArray) {
         result[key] = mergedArray;

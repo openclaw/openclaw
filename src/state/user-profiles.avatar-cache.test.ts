@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import * as stateReads from "./openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
@@ -53,6 +53,11 @@ it.each(["settled", "pending"] as const)(
     });
     await hydrate();
     const load = async (index: number) => (await inspect(profiles[index]!.id)).loadBytes();
+    for (let index = 0; index < 32; index++) {
+      if (index !== 1) {
+        await load(index);
+      }
+    }
     const retained = await inspect(profiles[1]!.id);
     const started = createDeferred();
     const release = createDeferred();
@@ -67,26 +72,33 @@ it.each(["settled", "pending"] as const)(
           })
         : undefined;
     const firstLoad = retained.loadBytes();
-    if (phase === "pending") {
-      await started.promise;
-    } else {
-      await firstLoad;
-    }
-    for (let index = 0; index < 32; index++) {
-      if (index !== 1) {
-        await load(index);
-      }
-    }
-    await load(0);
-    await load(32);
     try {
+      if (phase === "pending") {
+        await awaitGateBeforeSettlement(
+          started.promise,
+          firstLoad,
+          "Avatar read settled before hold",
+        );
+      } else {
+        await firstLoad;
+      }
+      for (let index = 0; index < 32; index++) {
+        if (index !== 1) {
+          await load(index);
+        }
+      }
+      await load(0);
+      await load(32);
       if (phase === "pending") {
         expect(retained.loadBytes()).toBe(firstLoad);
       }
     } finally {
       release.resolve();
-      await firstLoad;
-      heldRead?.mockRestore();
+      try {
+        await firstLoad;
+      } finally {
+        heldRead?.mockRestore();
+      }
     }
 
     const other = ensureProfileForEmail("other@example.test", options);
@@ -97,7 +109,6 @@ it.each(["settled", "pending"] as const)(
     expect(bytes.equals((await prepared.loadBytes())?.bytes ?? Buffer.alloc(0)), "warm").toBe(true);
     expect(bytes.equals((await load(0))?.bytes ?? Buffer.alloc(0)), "warm").toBe(true);
     expect(read).not.toHaveBeenCalled();
-    // A retained reader must not keep an evicted payload outside the byte budget.
     expect(bytes.equals((await retained.loadBytes())?.bytes ?? Buffer.alloc(0)), "cold").toBe(true);
     expect(read).toHaveBeenCalledOnce();
   },

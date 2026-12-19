@@ -5,6 +5,7 @@ import { runDoctorLintCli as runDoctorLintCliEntry } from "../../commands/doctor
 import { parseReleasedDoctorLintReport } from "../../infra/test-fixtures/update-doctor-lint.v2026-9-5.js";
 import { ExitError } from "../../runtime.js";
 import { UpdateSchemaRefusalError } from "../../state/openclaw-update-schema-refusal.js";
+import { restoreMocksAndGlobals } from "../../test-utils/mock-cleanup.js";
 import { withCliTty } from "../run-main.bare-root.test-support.js";
 import { expectNoCalls } from "./program.test-helpers.js";
 import { registerMaintenanceCommands } from "./register.maintenance.js";
@@ -12,6 +13,7 @@ import { registerMaintenanceCommands } from "./register.maintenance.js";
 const mocks = vi.hoisted(() => ({
   doctorCommand: vi.fn(),
   prepareStartupClientCredentials: vi.fn(),
+  prepareLegacyMacIdentityCredentials: vi.fn(),
   triageCommand: vi.fn(),
   dashboardCommand: vi.fn(),
   runtime: { log: vi.fn(), error: vi.fn(), writeJson: vi.fn(), exit: vi.fn() },
@@ -27,6 +29,7 @@ vi.mock("../../commands/doctor.js", () => ({ doctorCommand: mocks.doctorCommand 
 // mock-isolation: Verify the narrow credential dispatch without accessing operator credentials.
 vi.mock("../../commands/startup-client-credentials.js", () => ({
   prepareStartupClientCredentials: mocks.prepareStartupClientCredentials,
+  prepareLegacyMacIdentityCredentials: mocks.prepareLegacyMacIdentityCredentials,
 }));
 // mock-isolation: Capture dispatch without collecting diagnostics or launching agents.
 vi.mock("../../commands/triage.js", () => ({ triageCommand: mocks.triageCommand }));
@@ -90,10 +93,7 @@ async function runCli(input: string) {
 }
 
 beforeEach(() => vi.resetAllMocks());
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 describe("registered maintenance commands", () => {
   it("bounds a leaked handle only for the executable's Doctor", async () => {
@@ -140,9 +140,9 @@ describe("registered maintenance commands", () => {
   });
 
   it.each([
-    ["--fix --force", true, undefined],
-    ["--fix --full-integrity-check", false, true],
-  ] as const)("dispatches Doctor mutation posture %s", async (args, force, fullIntegrityCheck) => {
+    ["--fix --force", true, "quick"],
+    ["--fix --full-integrity-check", false, "full"],
+  ] as const)("dispatches Doctor mutation posture %s", async (args, force, integrityCheck) => {
     await runCli(`doctor ${args}`);
     expectDoctorOptions({
       repair: true,
@@ -152,7 +152,14 @@ describe("registered maintenance commands", () => {
       allowExec: false,
       nonInteractive: false,
     });
-    expect(doctorCommand.mock.calls[0]?.[1].fullIntegrityCheck).toBe(fullIntegrityCheck);
+    // Explicit `openclaw doctor` scans live state: quick by default, full on request.
+    expect(doctorCommand.mock.calls[0]?.[1].integrityCheck).toBe(integrityCheck);
+  });
+
+  it("leaves an update's post-install Doctor child without a live integrity scope", async () => {
+    vi.stubEnv("OPENCLAW_UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH", "/tmp/result.json");
+    await runCli("doctor --fix --non-interactive --full-integrity-check");
+    expect(doctorCommand.mock.calls[0]?.[1].integrityCheck).toBeUndefined();
   });
 
   it.each([
@@ -176,6 +183,16 @@ describe("registered maintenance commands", () => {
       expect(runtime.exit).toHaveBeenCalledWith(0);
     },
   );
+
+  it("dispatches the separate macOS identity source without Gateway runtime preparation", async () => {
+    await runCli("doctor --client-credentials macos-identity --repair --non-interactive --json");
+    expect(mocks.prepareLegacyMacIdentityCredentials).toHaveBeenCalledExactlyOnceWith(
+      process.env,
+      runtime,
+    );
+    expectNoCalls(mocks.prepareStartupClientCredentials, doctorCommand);
+    expect(runtime.writeJson).toHaveBeenCalledExactlyOnceWith({ ok: true });
+  });
 
   it.each([
     ["--repair", "requires --repair (or --fix) and --non-interactive."],
@@ -316,7 +333,12 @@ describe("registered maintenance commands", () => {
       triageCommand,
       { json: false, noExport: false, run: false, agent: "qwen" },
     ],
-    ["dashboard --no-open --json", dashboardCommand, { noOpen: true, json: true }],
+    [
+      "dashboard --no-open --json",
+      dashboardCommand,
+      { noOpen: true, json: true, browserOnly: false },
+    ],
+    ["dashboard --json --browser-only", dashboardCommand, { json: true, browserOnly: true }],
   ] as const)("dispatches %s", async (args, command, options) => {
     await runCli(args);
     expect(command).toHaveBeenCalledExactlyOnceWith(
@@ -340,7 +362,6 @@ describe("registered maintenance commands", () => {
     expectFailure(message, json);
   });
 
-  // Other commands keep the default disposition; Node already resets an inherited ignore.
   it.each([
     {
       case: "triage drains cleanup and exits 129",

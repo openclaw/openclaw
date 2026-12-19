@@ -1,28 +1,3 @@
-/**
- * Pending workspace manifest retention, using the real recovery/tree-input owners.
- * Node 26: node --expose-gc --import ./scripts/tsx.mjs scripts/perf/workspace-manifest-retention.ts <scratch> [prepare|recovery|owner] [files=80000]
- * Prepare once, then run baseline/candidate in fresh processes, alternating five
- * times. Use identical CPU/memory limits. Synthetic files only; scratch must be
- * task-owned. Reports forced-GC memory counters, process peak RSS, and output
- * hashes. queueMs includes input creation and GC; elapsedMs includes deliberate
- * blocking and GC, so neither is production latency. arrayBuffers can still
- * count transferred backing stores; use external and detachment alongside it.
- * For untraced recovery latency, use mode latency without --expose-gc. It warms
- * worker startup, then times the same recovery workload without blockers, GC,
- * encoder instrumentation, or sampling. Run five fresh-process alternating
- * baseline/candidate pairs; report elapsedMs median and mean plus host load.
- * Hash memo census: hash-prepare creates 18,000-byte files (62,000 = 1.116 GB).
- * hash-count/hash-alloc measure three unchanged computation-owner captures after
- * a real worker-hash warmup. Run five alternating fresh processes per source and
- * separate A/A controls. Hash counts times the fixed file size are logical bytes;
- * Linux /proc/self/io reports physical process bytes (including libuv threads).
- * Allocation sampling is a separate run; filesystem cache is uncontrolled unless
- * argument 6 is "cold", which evicts only this Linux fixture before each capture.
- * Argument 5 pins the hash-memo owner to a Git revision ("current" uses the worktree).
- * Argument 7 labels a fresh-process arm (for example A1, B, or A2).
- * hash-profile writes separate main-isolate CPU profiles beside the fixture;
- * native fs-safe/libuv hashing CPU is included only in the process CPU counter.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -31,7 +6,7 @@ import fs from "node:fs/promises";
 import { registerHooks } from "node:module";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
-import { setImmediate, setTimeout } from "node:timers/promises";
+import { setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import type { WorkerWorkspaceManifestEntry } from "../../src/gateway/worker-environments/workspace-manifest.js";
 import { resolveWorkerPoolSize } from "../../src/infra/worker-pool-sizing.js";
@@ -40,6 +15,7 @@ import {
   drainGlobalSingletonLifecycleState,
   readGlobalSingleton,
 } from "../../src/shared/global-singleton.js";
+import { collectGarbage } from "../lib/gc-settling.ts";
 import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const scratch = path.resolve(process.argv[2]!);
@@ -270,10 +246,7 @@ if (mode === "prepare" || mode === "hash-prepare") {
     }
   };
   const memory = async () => {
-    for (let i = 0; i < 4; i++) {
-      await setImmediate();
-      global.gc!();
-    }
+    await collectGarbage(4);
     const { heapUsed, arrayBuffers, external, rss } = process.memoryUsage();
     return { heapUsed, arrayBuffers, external, rss };
   };
@@ -362,8 +335,6 @@ if (mode === "prepare" || mode === "hash-prepare") {
     const queueMs = performance.now() - start;
     release.resolve();
     await Promise.all(blockers);
-    // Admission has transferred the caller buffer already. Give the worker a
-    // turn to start the large streamed write, then observe while still pending.
     await setTimeout(100);
     assert.equal(settled, false, "fixture too small for active observation");
     const active = await memory();

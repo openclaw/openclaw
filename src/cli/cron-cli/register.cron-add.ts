@@ -10,6 +10,7 @@ import { defaultRuntime } from "../../runtime.js";
 import type { GatewayRpcOpts } from "../gateway-rpc.js";
 import { addGatewayClientOptions, callGatewayFromCli } from "../gateway-rpc.js";
 import { CronCliError } from "./cron-cli-error.js";
+import { parseCronCommandArgv } from "./input-options.js";
 import { listCronJobsFromGateway } from "./list-jobs.js";
 import { createCronOutputCommand } from "./output-mode.js";
 import {
@@ -25,7 +26,6 @@ import {
   coerceCronDeliveryPreviews,
   enrichCronJsonWithStatus,
   handleCronCliError,
-  parseCronCommandArgv,
   parseCronCommandEnv,
   parseCronIntegerOption,
   parseCronNoOutputTimeoutOption,
@@ -155,13 +155,11 @@ export function registerCronAddCommand(cron: Command) {
             }
 
             const resolvedPayload = await (async () => {
-              // System events require main; agent turns may also run in its shared conversation.
               const systemEvent = normalizeOptionalString(opts.systemEvent) ?? "";
               const optionMessage = readNonBlankString(opts.message);
               const positionalMessage = readNonBlankString(messageArg);
               const commandShell = readNonBlankString(opts.command);
               const commandArgv = parseCronCommandArgv(opts.commandArgv);
-              // File arguments identify exact local paths; trimming can select another file.
               const scriptPath = readNonBlankString(opts.script);
               if (typeof opts.script === "string" && !scriptPath) {
                 throw new CronCliError("--script must not be blank");
@@ -319,7 +317,11 @@ export function registerCronAddCommand(cron: Command) {
             const deliveryMode = hasWebhook
               ? "webhook"
               : supportsChatDelivery &&
-                  (sessionTarget !== "main" || hasAnnounce || hasNoDeliver || hasChatDeliveryTarget)
+                  (sessionTarget !== "main" ||
+                    hasAnnounce ||
+                    hasNoDeliver ||
+                    hasChatDeliveryTarget ||
+                    opts.bestEffortDeliver)
                 ? hasNoDeliver
                   ? "none"
                   : "announce"

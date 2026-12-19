@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import { usePreparedModelRuntimeHarness } from "./prepared-model-runtime.test-harness.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -8,6 +7,7 @@ import * as replyContext from "../auto-reply/reply/get-reply-run-context.js";
 import * as replyExecution from "../auto-reply/reply/get-reply-run-execute.js";
 import { runPreparedReply } from "../auto-reply/reply/get-reply-run.js";
 import type { RunPreparedReplyParams } from "../auto-reply/reply/get-reply-run.types.js";
+import { createModelSelectionStateFixture } from "../auto-reply/reply/model-selection.test-support.js";
 import { bindPreparedReplyDispatchRuntime } from "../auto-reply/reply/prepared-reply-dispatch-context.js";
 import type { FollowupRun } from "../auto-reply/reply/queue.js";
 import { createPluginMetadataSnapshot } from "../config/plugin-auto-enable.test-helpers.js";
@@ -16,6 +16,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { diffConfigPaths } from "../gateway/config-diff.js";
 import { buildGatewayReloadPlan } from "../gateway/config-reload-plan.js";
 import {
   createGatewayModelRuntimeReload,
@@ -139,13 +140,77 @@ it("rejects descriptors captured before auth reload rebinds the retained plugin 
   expect(plans).toHaveBeenCalledOnce();
 });
 
+it("rebinds a retained generation only while its activation, metadata and environment still match", async () => {
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: "custom", activation: { onConfigPaths: ["agents.defaults.fastModeDefault"] } }],
+  });
+  const ref = "custom/configured";
+  let config: OpenClawConfig = { agents: { defaults: { models: { [ref]: { alias: "old" } } } } };
+  fixture.mocks.configuredAgentIds = ["default"];
+  const load = fixture.mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(
+    (params) => params.reusableRegistry ?? createEmptyPluginRegistry(),
+  );
+  setRuntimeConfigSnapshot(config, config);
+  await refreshPreparedModelRuntimeSnapshots(config, {
+    gatewayLifecycle: true,
+    catalogMode: "static",
+    allowGatewaySubagentBinding: true,
+    pluginMetadataSnapshot: metadata,
+  });
+  const dispatch = async () => (await loadDispatch({ agentId: "default" }))!.pluginGeneration!;
+  const first = await dispatch();
+  const reload = async (alias: string, active: boolean, snapshot = metadata) => {
+    const next: OpenClawConfig = {
+      agents: {
+        defaults: {
+          models: { [ref]: { alias, streaming: true } },
+          typingIntervalSeconds: 3,
+          ...(active ? { fastModeDefault: true } : {}),
+        },
+      },
+    };
+    const { scope } = createGatewayModelRuntimeReload().prepare(
+      buildGatewayReloadPlan(diffConfigPaths(config, next)),
+      config,
+      next,
+    );
+    setRuntimeConfigSnapshot(next, next);
+    load.mockClear();
+    await refreshModelRuntimeAfterHotReload({
+      config: next,
+      ...scope,
+      pluginMetadataSnapshot: snapshot,
+    });
+    config = next;
+    const current = await dispatch();
+    expect(getPluginRuntimeLoadContextState(current.pluginRegistry!)?.rawConfig).toEqual(next);
+    return current;
+  };
+  expect(await reload("second", false)).toBe(first);
+  expect(load.mock.calls.every(([params]) => params.reusableRegistry)).toBe(true);
+  const activated = await reload("third", true);
+  expect(activated).not.toBe(first);
+  const replacement = createPluginMetadataSnapshotFixture();
+  const replaced = await reload("fourth", true, replacement);
+  expect(replaced.pluginRegistry).not.toBe(activated.pluginRegistry);
+  vi.stubEnv("OPENCLAW_TEST_GENERATION_CHANGE", "changed");
+  try {
+    expect(await reload("fifth", true, replacement)).not.toBe(replaced);
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 const { mocks } = fixture;
 describe("prepared reply fallback authority", () => {
   const reply = { context: vi.fn(), execute: vi.fn() };
   beforeEach(async () => {
     reply.context.mockReset();
     reply.execute.mockReset();
-    vi.spyOn(replyContext, "prepareReplyRunContext").mockImplementation(reply.context);
+    vi.spyOn(replyContext, "prepareReplyRunContext").mockImplementation(async (params) => ({
+      ...(await reply.context(params)),
+      params,
+    }));
     vi.spyOn(replyAdmission, "prepareReplyRunAdmission").mockImplementation(
       async (context) => context as never,
     );
@@ -206,6 +271,11 @@ describe("prepared reply fallback authority", () => {
         sessionCtx: {},
         cfg: previous,
         agentId: captured.agentId,
+        modelState: createModelSelectionStateFixture({
+          agentCfg: undefined,
+          provider: "custom",
+          model: "model",
+        }),
       } as RunPreparedReplyParams),
     );
     await expect(execute()).resolves.toEqual({ text: "reply completed after reload" });
@@ -236,7 +306,7 @@ describe("prepared reply fallback authority", () => {
     });
     const dispatch = (await loadDispatch({ agentId: "secondary" }))!;
     reply.context.mockResolvedValue({
-      kind: "run",
+      kind: "ready",
       workspaceDir: dispatch.workspaceDir,
       thinkingRuntime: "openclaw",
     });
@@ -282,6 +352,11 @@ describe("prepared reply fallback authority", () => {
         sessionCtx: {},
         cfg: config,
         agentId: dispatch.agentId,
+        modelState: createModelSelectionStateFixture({
+          agentCfg: config.agents?.defaults,
+          provider: "selected",
+          model: "model",
+        }),
       } as RunPreparedReplyParams),
     );
 
@@ -362,7 +437,11 @@ describe("prepared reply fallback authority", () => {
         modelSelectionLocked: locked,
         hasAutoFallbackProvenance: true,
       } as FollowupRun["run"];
-      reply.context.mockResolvedValue({ kind: "run", workspaceDir: dispatch.workspaceDir });
+      reply.context.mockResolvedValue({
+        kind: "ready",
+        workspaceDir: dispatch.workspaceDir,
+        thinkingRuntime: "openclaw",
+      });
       reply.execute.mockImplementation(async () => {
         const pluginGeneration = getPreparedModelRuntimePluginGeneration()!;
         const candidates = resolveModelCandidateChain({
@@ -394,6 +473,11 @@ describe("prepared reply fallback authority", () => {
           sessionCtx: {},
           cfg: config,
           agentId: dispatch.agentId,
+          modelState: createModelSelectionStateFixture({
+            agentCfg: config.agents?.defaults,
+            provider: run.provider,
+            model: run.model,
+          }),
         } as RunPreparedReplyParams),
       );
       await expect(execute()).resolves.toEqual({ text: "fallback admitted" });

@@ -3,7 +3,11 @@ import {
   type ProbeFrame,
   type ProbeLog,
   motion,
+  offsetWriters,
+  offsetWrites,
+  prependShift,
   remounts,
+  restingMotion,
   transcriptText,
   window,
 } from "../../scripts/lib/ios-behavior-grade.mts";
@@ -34,7 +38,6 @@ describe("motion", () => {
 
   it("reads the final row as a continuation of the live bubble it replaces", () => {
     const aliases = { "assistant/b": "live" };
-    // Handoff as recorded on iOS: one frame holds both, with the outgoing bubble pushed far down.
     const handoff = [
       frame(0, { live: 258 }),
       frame(16, { live: 5615, "assistant/b": 216 }),
@@ -51,13 +54,9 @@ describe("motion", () => {
       t,
       f: { "assistant/a": [top, bottom], composer: [428, 540] },
     });
-    // The off-screen top moves 700 pt as the reply finishes shorter; the reader sees no motion
-    // until the visible end drops 42 pt.
     const result = motion([tall(0, -5000, 349), tall(16, -4300, 349), tall(33, -4300, 391)]);
     expect(result).toMatchObject({ teleports: 0, backwardPt: 42, maxDriftPt: 42 });
-    // A jump moves the whole row, even from off screen into view.
     expect(motion([tall(0, -5000, 349), tall(16, 216, 5565)]).teleports).toBe(1);
-    // Text filling the screen moves with the row even when both edges are off screen.
     expect(motion([tall(0, -100, 1000), tall(16, -58, 1042)])).toMatchObject({
       backwardPt: 42,
       maxDriftPt: 42,
@@ -65,8 +64,6 @@ describe("motion", () => {
   });
 
   it("ignores a row that stays above the screen while an earlier height changes", () => {
-    // The final row is 764 pt shorter than the live bubble; with the end anchored, the sent
-    // message far above the fold moves down by that much and the reader sees nothing.
     const frames: ProbeFrame[] = [
       { t: 0, f: { "user/a": [-5847, -5787], live: [-5763, 349], composer: [428, 540] } },
       { t: 16, f: { "user/a": [-5074, -5013], "assistant/b": [-4989, 359], composer: [428, 540] } },
@@ -92,12 +89,83 @@ describe("window", () => {
   });
 
   it("measures a jump in the first frame of a window against the layout at its start", () => {
-    // Frames are written only on change: the 500 pt layout holds until the jump at t=60.
     const log: ProbeLog = {
       frames: [frame(10, { "user/a": 500 }), frame(60, { "user/a": 30 })],
       events: [],
     };
     expect(motion(window(log, 50, 100).frames)).toMatchObject({ teleports: 1, maxDriftPt: 470 });
+  });
+
+  it("keeps the reader's own scrolling when a gesture must not scroll at all", () => {
+    const log: ProbeLog = {
+      frames: [frame(10, { "user/a": 100 }), frame(20, { "user/a": 60 })],
+      events: [
+        { t: 15, e: "phase", v: "interacting" },
+        { t: 30, e: "phase", v: "idle" },
+      ],
+    };
+    expect(motion(window(log, 12, 40, { keepUserScroll: true }).frames).maxDriftPt).toBe(40);
+  });
+});
+
+describe("offset writers", () => {
+  it("totals each writer's writes and distance, back and forth included", () => {
+    const events = [
+      { t: 1, e: "offset", k: "ReadingPosition.follow", v: "100->140" },
+      { t: 2, e: "offset", k: "ReadingPosition.follow", v: "140->100" },
+      { t: 3, e: "offset", k: "system:ChatView.body", v: "100->90.5" },
+      { t: 9, e: "offset", k: "user", v: "90->10" },
+    ];
+    expect(offsetWriters(offsetWrites(events, 0, 5))).toEqual({
+      "ReadingPosition.follow": { writes: 2, movedPt: 80 },
+      "system:ChatView.body": { writes: 1, movedPt: 9.5 },
+    });
+  });
+});
+
+describe("prependShift", () => {
+  it("reads a prepend kept in place mid-deceleration as no shift", () => {
+    const log: ProbeLog = {
+      frames: [
+        frame(100, { "user/a": 200, composer: 800 }),
+        frame(150, { "user/a": 170, composer: 800 }),
+      ],
+      events: [
+        { t: 100, e: "mark", k: "older-prepend" },
+        { t: 120, e: "offset", k: "ReadingPosition.prepend", v: "500->2500" },
+        { t: 140, e: "offset", k: "user", v: "2500->2530" },
+      ],
+    };
+    expect(prependShift(log, 100)).toBe(0);
+  });
+
+  it("reports rows the prepend pushed down beyond the reader's scroll", () => {
+    const log: ProbeLog = {
+      frames: [
+        frame(100, { "user/a": 200, composer: 800 }),
+        frame(150, { "user/a": 260, composer: 800 }),
+      ],
+      events: [{ t: 100, e: "mark", k: "older-prepend" }],
+    };
+    expect(prependShift(log, 100)).toBe(60);
+  });
+});
+
+describe("restingMotion", () => {
+  it("measures each stretch between drags on its own", () => {
+    const log: ProbeLog = {
+      frames: [
+        frame(10, { "user/a": 300 }),
+        frame(20, { "user/a": 250 }),
+        frame(40, { "user/a": 100 }),
+        frame(50, { "user/a": 108 }),
+      ],
+      events: [
+        { t: 15, e: "phase", v: "interacting" },
+        { t: 30, e: "phase", v: "idle" },
+      ],
+    };
+    expect(restingMotion(log, 0, 100)).toEqual({ largestStepPt: 8, teleports: 0 });
   });
 });
 
@@ -118,8 +186,6 @@ describe("remounts", () => {
 });
 
 describe("transcriptText", () => {
-  // Recognized lines from two simulator screenshots of the same keyboard-up chat (402×874 pt):
-  // the blank one from #191478 keeps only the progress card, run footer and composer.
   const screen = { width: 402, height: 874 };
   const transcript = { x: 0, y: 122, width: 402, height: 300 };
   const card = { x: 10, y: 355, width: 382, height: 55 };

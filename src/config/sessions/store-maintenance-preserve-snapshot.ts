@@ -38,7 +38,6 @@ export function collectSessionWorkAdmissionKeysFromSnapshot(
   return keys;
 }
 
-/** Resolve parent-owned protection against the worker's current row projection. */
 export function resolveSessionMaintenancePreserveKeys(params: {
   snapshot: SessionMaintenancePreservationSnapshot;
   store: Record<string, SessionEntry>;
@@ -82,7 +81,6 @@ export function assertMaintenancePreservationCompatible(
         .filter(Boolean);
     }),
   );
-  // A provider that became pending after planning may not yet name a row this plan archives.
   if (
     current.archivingDeferred &&
     !sent.archivingDeferred &&
@@ -90,11 +88,9 @@ export function assertMaintenancePreservationCompatible(
   ) {
     throw new SqliteSessionMutationConflictError("session maintenance");
   }
-  // Lost protection only over-preserves the sent plan, so it cannot invalidate a commit.
   if (added.size === 0) {
     return;
   }
-  // Matching provider keys against session IDs only makes rare conflicts more conservative.
   const protectsRow = (sessionKey: string, sessionId?: string) =>
     added.has(sessionKey.trim()) ||
     added.has(normalizeStoreSessionKey(sessionKey)) ||

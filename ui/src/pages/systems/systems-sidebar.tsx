@@ -5,12 +5,20 @@ import { Menu, type MenuEntry, type MenuItem } from "../../components/solid/menu
 import { registerSystemsEnglish } from "../../i18n/locales/en-systems.ts";
 import { prettifyPlatform } from "../../lib/platform-label.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { createPendingFocus } from "../../lib/reactive/pending-focus.ts";
 import { projectOwner } from "../../lib/reactive/projection.ts";
 import { defineSolidBridge, type SolidBridgeElement } from "../../lib/solid-bridge.ts";
 import type { SystemsInventoryRow } from "./systems-data.ts";
+import { busyPercent, isMachine, workerHostId } from "./systems-fleet.ts";
 import { createSystemsRead } from "./systems-read.ts";
 import "../../styles/systems.css";
-import type { Systems, SystemsSortMode, SystemsStatusFilter } from "./systems-state.ts";
+import {
+  SYSTEMS_OVERVIEW_ID,
+  type Systems,
+  type SystemsSortMode,
+  type SystemsStatusFilter,
+} from "./systems-state.ts";
+import { systemMeasurements } from "./systems-telemetry.ts";
 
 registerEnglishCatalog(registerSystemsEnglish);
 
@@ -36,8 +44,6 @@ export function systemName(row: SystemsInventoryRow): string {
   }
   const worker = row.environment.worker;
   if (worker) {
-    // A worker is best known by the session placed on it; otherwise by its
-    // provider profile, matching the chat placement label.
     const placed = row.sessions.find((relation) => relation.kind === "placement")?.session;
     if (placed) {
       return placed.displayName ?? placed.label ?? placed.key;
@@ -49,7 +55,6 @@ export function systemName(row: SystemsInventoryRow): string {
   return row.environment.id;
 }
 
-/** Short, stable fragment of a Gateway-owned id for telling same-profile workers apart. */
 function shortId(id: string): string {
   return id.slice(id.lastIndexOf(":") + 1, id.lastIndexOf(":") + 7);
 }
@@ -61,7 +66,6 @@ function systemKind(row: SystemsInventoryRow): "host" | "worker" | "node" | "dev
   if (row.environment.type === "node") {
     return "node";
   }
-  // Provider metadata distinguishes provisioned cloud devices from generic workers.
   return row.environment.worker && row.environment.worker.providerId !== "device"
     ? "worker"
     : "device";
@@ -75,7 +79,14 @@ export function systemKindLabel(row: SystemsInventoryRow): string {
     : t("systems." + kind);
 }
 
+export function isSshMachine(row: SystemsInventoryRow): boolean {
+  return row.environment.id.startsWith("node:ssh:");
+}
+
 export function systemStatus(row: SystemsInventoryRow): string {
+  if (isSshMachine(row)) {
+    return t("systems.onDemand");
+  }
   return t(
     row.environment.status === "available"
       ? "systems.online"
@@ -86,6 +97,9 @@ export function systemStatus(row: SystemsInventoryRow): string {
 }
 
 export function systemPlatform(row: SystemsInventoryRow): string | undefined {
+  if (isSshMachine(row)) {
+    return t("systems.onDemand");
+  }
   const platform = row.gatewaySystemInfo?.osLabel ?? row.environment.platform ?? row.node?.platform;
   return platform ? prettifyPlatform(platform, row.node?.deviceFamily) : undefined;
 }
@@ -119,8 +133,9 @@ function SystemsInventory(props: { controller: Systems }) {
       .state.rows.filter((row) => {
         const matchesStatus =
           controller().state.statusFilter === "all" ||
-          row.environment.status ===
-            (controller().state.statusFilter === "online" ? "available" : "unavailable");
+          (!isSshMachine(row) &&
+            row.environment.status ===
+              (controller().state.statusFilter === "online" ? "available" : "unavailable"));
         return (
           matchesStatus &&
           [
@@ -149,6 +164,24 @@ function SystemsInventory(props: { controller: Systems }) {
         );
       });
   });
+  let list: HTMLDivElement;
+  createPendingFocus(
+    () => {
+      rows();
+      const button = list?.ownerDocument.activeElement;
+      return button instanceof HTMLButtonElement && list.contains(button) ? { button } : null;
+    },
+    {
+      requested: (target) =>
+        Boolean(
+          target &&
+          list.contains(target.button) &&
+          target.button.isConnected &&
+          target.button.ownerDocument.activeElement === target.button.ownerDocument.body,
+        ),
+      focus: (target) => target?.button.focus({ preventScroll: true }),
+    },
+  );
   const filterItem = (
     prefix: "sort" | "status",
     option: { value: string; labelKey: string },
@@ -189,37 +222,114 @@ function SystemsInventory(props: { controller: Systems }) {
       filterItem("status", option, controller().state.statusFilter === option.value),
     ),
   ]);
-  const renderRow = (row: SystemsInventoryRow) => {
-    const online = row.environment.status === "available";
-    const platform = systemPlatform(row);
-    const status = () => systemStatus(row);
+  const renderRow = (row: () => SystemsInventoryRow) => {
+    const online = () => row().environment.status === "available";
+    const platform = createMemo(() => systemPlatform(row()));
+    const status = () => systemStatus(row());
+    const busy = () => (online() ? busyPercent(row()) : undefined);
     return (
       <button
-        class="systems-machine"
+        class="systems-machine systems-focus"
         type="button"
-        data-status={row.environment.status}
-        aria-pressed={row.environment.id === controller().state.selectedId ? "true" : "false"}
-        aria-description={platform ? `${status()} · ${platform}` : status()}
-        onClick={() => controller().select(row.environment.id)}
+        data-status={row().environment.status}
+        aria-pressed={row().environment.id === controller().state.selectedId ? "true" : "false"}
+        aria-description={
+          platform() && platform() !== status() ? `${status()} · ${platform()}` : status()
+        }
+        onClick={() => controller().select(row().environment.id)}
       >
-        <i class="systems-machine__dot" aria-hidden="true" />
-        <span class="systems-machine__name">{systemName(row)}</span>
-        <span class="systems-machine__meta">
-          {!online
-            ? status()
-            : row.environment.worker
-              ? shortId(row.environment.id)
-              : (platform ?? null)}
-        </span>
-        {row.environment.desktop ? (
-          <span class="systems-machine__desktop">
-            <Icon name="monitor" />
-            <span class="sr-only">{t("systems.desktop")}</span>
+        <i
+          class="systems-dot"
+          data-status={isSshMachine(row()) ? "on-demand" : row().environment.status}
+          aria-hidden="true"
+        />
+        <span class="systems-machine__text sidebar-recent-session__text">
+          <span class="systems-machine__name text-ellipsis">{systemName(row())}</span>
+          <span class="systems-machine__meta text-ellipsis">
+            {!online()
+              ? status()
+              : row().environment.worker
+                ? shortId(row().environment.id)
+                : [row().environment.id === "gateway" ? t("systems.gateway") : null, platform()]
+                    .filter(Boolean)
+                    .join(" · ") || null}
           </span>
-        ) : null}
+        </span>
+        <Show when={busy() !== undefined}>
+          <span class="systems-machine__busy systems-num">{busy()}%</span>
+        </Show>
       </button>
     );
   };
+  const machines = createMemo(() => rows().filter(isMachine));
+  // Name order lists every machine together; the status sorts split online and offline groups.
+  const byName = () => controller().state.sortMode === "name";
+  const onlineMachines = createMemo(() =>
+    byName()
+      ? machines()
+      : machines()
+          .filter((row) => row.environment.status === "available")
+          .toSorted(
+            (a, b) =>
+              Number(b.environment.id === "gateway") - Number(a.environment.id === "gateway"),
+          ),
+  );
+  const offlineMachines = createMemo(() =>
+    byName() ? [] : machines().filter((row) => row.environment.status !== "available"),
+  );
+  // Only available device folders whose machine is listed fold into it; any other worker
+  // (transitional, failed, or with an unknown host) keeps its own row and status.
+  const foldedHost = (row: SystemsInventoryRow) => {
+    const hostId = workerHostId(row);
+    return hostId && row.environment.status === "available"
+      ? controller().state.rows.find((candidate) => candidate.environment.id === hostId)
+      : undefined;
+  };
+  const workspaces = createMemo(() => {
+    const byHost = new Map<SystemsInventoryRow, number>();
+    for (const row of rows()) {
+      const host = foldedHost(row);
+      if (host) {
+        byHost.set(host, (byHost.get(host) ?? 0) + 1);
+      }
+    }
+    return [...byHost].map(([host, count]) => ({ host, count }));
+  });
+  const cloudWorkers = createMemo(() =>
+    rows().filter((row) => !isMachine(row) && foldedHost(row) === undefined),
+  );
+  const fleetSummary = createMemo(() => {
+    const online = controller().state.rows.filter(
+      (row) => isMachine(row) && row.environment.status === "available" && !isSshMachine(row),
+    );
+    const cores = online.reduce(
+      (total, row) => total + (systemMeasurements(row)?.cpuCount ?? 0),
+      0,
+    );
+    return t("systems.overviewMeta", { online: String(online.length), cores: String(cores) });
+  });
+  const offlineFirst = () => controller().state.sortMode === "offline-first";
+  const offlineGroup = () => (
+    <Show when={offlineMachines().length}>
+      <details
+        class="systems-group systems-group--offline"
+        data-group="offline"
+        open={
+          offlineFirst() ||
+          controller().state.statusFilter === "offline" ||
+          offlineMachines().some((row) => row.environment.id === controller().state.selectedId)
+        }
+      >
+        <summary>
+          <Icon name="chevronRight" />
+          {t("systems.offlineGroup", { count: String(offlineMachines().length) })}
+        </summary>
+        <For each={offlineMachines()} keyed={(row) => row.environment.id}>
+          {renderRow}
+        </For>
+      </details>
+    </Show>
+  );
   return (
     <section class="systems-sidebar" aria-label={t("systems.inventory")}>
       <div class="systems-filter">
@@ -240,7 +350,7 @@ function SystemsInventory(props: { controller: Systems }) {
           placement="bottom-end"
           label={t("systems.filterSort")}
           triggerClass={[
-            "systems-filter__sort sidebar-session-sort",
+            "systems-filter__sort systems-small-icon systems-focus sidebar-session-sort",
             { "sidebar-session-sort--filtered": controller().state.statusFilter !== "all" },
           ]}
           triggerAttributes={{ title: t("systems.filterSort") }}
@@ -259,7 +369,7 @@ function SystemsInventory(props: { controller: Systems }) {
         />
         <button
           type="button"
-          class="systems-filter__refresh"
+          class="systems-filter__refresh systems-small-icon systems-focus"
           aria-label={t("systems.refresh")}
           disabled={inventoryRead.pending() || !controller().connected()}
           onClick={() => void controller().refresh("manual")}
@@ -274,40 +384,80 @@ function SystemsInventory(props: { controller: Systems }) {
           </Errored>
         )}
       </Show>
-      <div class="systems-sidebar__list" aria-busy={inventoryRead.pending() ? "true" : "false"}>
+      <div
+        ref={(element) => (list = element)}
+        class="systems-sidebar__list"
+        aria-busy={inventoryRead.pending() ? "true" : "false"}
+      >
         {inventoryRead.pending() && !controller().state.inventory ? (
           <p class="systems-sidebar__empty" role="status">
             {t("systems.loading")}
           </p>
         ) : null}
-        <For each={rows().filter((row) => systemKind(row) === "host")}>{renderRow}</For>
-        <For each={["node", "worker", "device"] as const}>
-          {(kind) => {
-            const group = createMemo(() => rows().filter((row) => systemKind(row) === kind));
-            return (
-              <Show when={group().length}>
-                <section class="systems-group">
-                  <h3>
-                    <span>
-                      {t(
-                        kind === "node"
-                          ? "systems.nodes"
-                          : kind === "worker"
-                            ? "systems.workers"
-                            : "systems.devices",
-                      )}
+        <Show when={controller().state.inventory !== null}>
+          <button
+            class="systems-machine systems-machine--overview systems-focus"
+            type="button"
+            aria-pressed={controller().state.selectedId === SYSTEMS_OVERVIEW_ID ? "true" : "false"}
+            onClick={() => controller().select(SYSTEMS_OVERVIEW_ID)}
+          >
+            <span class="systems-machine__glyph" aria-hidden="true">
+              <Icon name="layoutGrid" />
+            </span>
+            <span class="systems-machine__text sidebar-recent-session__text">
+              <span class="systems-machine__name text-ellipsis">{t("systems.overview")}</span>
+              <span class="systems-machine__meta text-ellipsis">{fleetSummary()}</span>
+            </span>
+          </button>
+        </Show>
+        {offlineFirst() ? offlineGroup() : null}
+        <Show when={onlineMachines().length}>
+          <section class="systems-group" data-group="machines">
+            <h3>{t("systems.machines")}</h3>
+            <For each={onlineMachines()} keyed={(row) => row.environment.id}>
+              {renderRow}
+            </For>
+          </section>
+        </Show>
+        <Show when={workspaces().length}>
+          <section class="systems-group" data-group="workspaces">
+            <h3>{t("systems.workspaces")}</h3>
+            <For each={workspaces()} keyed={(entry) => entry.host.environment.id}>
+              {(entry) => (
+                <button
+                  class="systems-machine systems-focus"
+                  type="button"
+                  data-status="available"
+                  aria-pressed="false"
+                  onClick={() => controller().select(entry().host.environment.id)}
+                >
+                  <i class="systems-dot" data-status="available" aria-hidden="true" />
+                  <span class="systems-machine__text sidebar-recent-session__text">
+                    <span class="systems-machine__name text-ellipsis">
+                      {t(entry().count === 1 ? "systems.foldersOnOne" : "systems.foldersOn", {
+                        count: String(entry().count),
+                        machine: systemName(entry().host),
+                      })}
                     </span>
-                    <span class="systems-group__count">{group().length}</span>
-                  </h3>
-                  <For each={group()}>{renderRow}</For>
-                </section>
-              </Show>
-            );
-          }}
-        </For>
-        {controller().state.inventory !== null &&
-        !inventoryRead.pending() &&
-        rows().length === 0 ? (
+                    <span class="systems-machine__meta text-ellipsis">
+                      {t("systems.workspacesHint")}
+                    </span>
+                  </span>
+                </button>
+              )}
+            </For>
+          </section>
+        </Show>
+        <Show when={cloudWorkers().length}>
+          <section class="systems-group" data-group="workers">
+            <h3>{t("systems.workers")}</h3>
+            <For each={cloudWorkers()} keyed={(row) => row.environment.id}>
+              {renderRow}
+            </For>
+          </section>
+        </Show>
+        {offlineFirst() ? null : offlineGroup()}
+        {controller().state.inventory !== null && rows().length === 0 ? (
           <p class="systems-sidebar__empty">
             {t(
               query() || controller().state.statusFilter !== "all"

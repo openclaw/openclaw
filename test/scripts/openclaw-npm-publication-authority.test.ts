@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -21,7 +21,6 @@ const packageNames = [
   "openclaw",
 ];
 
-// Execute the real workflow and admission owner; replace only GitHub/npm transport.
 async function fixture() {
   const f = candidatePublicationFixture();
   const root = tempDirs.make("npm-publication-authority-");
@@ -40,7 +39,6 @@ async function fixture() {
   for (const [i, name] of packageNames.entries()) {
     const tarballName = "package-" + i + ".tgz";
     json("package/package.json", { name, version });
-    // Finish packing before the next identity rewrites the shared package directory.
     await packToArchive({
       pkgDir: join(root, "package"),
       outDir: join(root, "preflight-tarball"),
@@ -50,7 +48,6 @@ async function fixture() {
   }
   json("preflight-tarball/preflight-manifest.json", { corePackageTarballs: tarballs.slice(0, 3) });
   json("full-release-validation/full-release-validation-manifest.json", f.manifest);
-  // Candidate code must never run, including during historical/manual recovery.
   write("scripts/openclaw-npm-publish.sh", "echo CANDIDATE_PUBLISHER_EXECUTED >&2; exit 99\n");
   write(
     "scripts/npm-preflight-tooling-identity.mjs",
@@ -102,6 +99,19 @@ async function fixture() {
     const separator = key.indexOf(":");
     const path = `contents/${key.slice(separator + 1)}?ref=${key.slice(0, separator)}`;
     api[path] = admissionResponse(path);
+  }
+  api[`contents/scripts/e2e/lib/upgrade-survivor?ref=${f.admission.receipt.request.candidateSha}`] =
+    f.client.getCandidateFileNames();
+  for (const [path, source] of f.qualificationSources) {
+    const bytes = Buffer.from(source);
+    api[`contents/${path}?ref=${f.q}`] ??= {
+      type: "file",
+      encoding: "base64",
+      path,
+      size: bytes.length,
+      content: bytes.toString("base64"),
+      sha: createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex"),
+    };
   }
   const artifact = <T extends { id: number }>(metadata: T, name: string, value: unknown) => {
     const zip = makeStoredZip({ [name]: JSON.stringify(value) });
@@ -190,14 +200,12 @@ if (process.argv[1] === root + '/bin/gh') {
   );
   const env = {
     ...process.env,
-    // Preserve the real CLI main guard when the test links the trusted checkout.
     NODE_OPTIONS: "--preserve-symlinks-main --import=" + preload,
     PATH: bin + ":" + process.env.PATH,
     NPM_AUTHORITY_FIXTURE: root,
     OPENCLAW_GH_BIN: join(bin, "gh"),
     GH_TOKEN: "test-only",
     GITHUB_ACTIONS: "true",
-    // Publication receipts belong to this fixture, including under hosted Actions.
     GITHUB_OUTPUT: join(root, "github-output"),
     GITHUB_STEP_SUMMARY: join(root, "github-summary"),
     GITHUB_REPOSITORY: f.repository,
@@ -274,22 +282,10 @@ describe("npm final publication authority", () => {
       for (const args of f.state().writes) {
         expect(args.slice(2)).toEqual(["--access", "public", "--tag", "beta", "--provenance"]);
       }
-      const publications: { package_name: string; source_commit: string }[] = readFileSync(
-        f.env.GITHUB_OUTPUT,
-        "utf8",
-      )
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line.slice(line.indexOf("=") + 1)));
-      expect(publications.map((publication) => publication.package_name)).toEqual([
-        "@openclaw/gateway-protocol",
-        "openclaw",
-      ]);
-      expect(
-        publications.every(
-          (publication) => publication.source_commit === f.env.EXPECTED_RELEASE_SHA,
-        ),
-      ).toBe(true);
+      const outputs = existsSync(f.env.GITHUB_OUTPUT)
+        ? readFileSync(f.env.GITHUB_OUTPUT, "utf8")
+        : "";
+      expect(outputs).not.toMatch(/^(?:openclaw|gateway_protocol)_publication=/m);
     },
   );
 

@@ -111,6 +111,12 @@ requires [`uv`/`uvx`](https://docs.astral.sh/uv/getting-started/installation/).
   A detached one-shot run without a surviving runtime session owns its MCP
   lifetime and retires its runtimes at run end; retained transcripts alone do
   not keep them alive.
+- Sessions share the tool list of a configured stdio MCP server with the same
+  configuration. When no session has listed that server yet, one short-lived
+  process lists it for every session waiting at that moment and then exits.
+  Each session starts its own process on its first call to that server (tool,
+  resource or prompt), so sessions that never call a stdio server do not hold a
+  process for it. Remote (HTTP/SSE) servers keep connecting at discovery.
 - `mcp.sessionIdleTtlMs`: optional idle eviction in milliseconds. Unset or `0`
   keeps the session lifetime above unless capacity eviction is needed. Positive finite values opt into TTL eviction;
   fractions round down. For example, `mcp: { sessionIdleTtlMs: 3600000 }` evicts
@@ -251,14 +257,20 @@ See [MCP](/cli/mcp#openclaw-as-an-mcp-client-registry) and
 - `plugins.entries.<id>.llm.allowedCompletionModels`: optional allowlist applied to every plugin LLM completion, including host-resolved defaults and overrides. Use `"*"` only when you intentionally want to allow any model.
 - `plugins.entries.<id>.llm.allowAuthProfileOverride`: explicitly trust this plugin to select a non-default auth profile for isolated `api.runtime.llm.complete` execution. Direct `model@profile` calls remain governed by model-override policy.
 - `plugins.entries.<id>.llm.allowAgentIdOverride`: explicitly trust this plugin to run `api.runtime.llm.complete` against a non-default agent id.
+- `plugins.entries.<id>.memoryBackend`: when `true`, an enabled memory plugin that does not own `plugins.slots.memory` loads as a passive backend the slot owner can query instead of being disabled. It registers only its provider runtime. When the slot owner's manifest declares `memoryBackends: true`, every enabled memory plugin defaults to `true`; set `false` to keep one out. Does not enable the plugin; has no effect on the slot owner or while the memory slot is `"none"`. See [Memory backends](/plugins/sdk-overview/memory-and-context#memory-backends).
 - `plugins.entries.<id>.config`: plugin-defined config object (validated by native OpenClaw plugin schema when available).
 - Channel plugin account/runtime settings live under `channels.<id>` and should be described by the owning plugin's manifest `channelConfigs` metadata, not by a central OpenClaw option registry.
+
+Use the resolved `provider/model` ID in plugin model allowlists. For example, a
+plugin can request `kimi/k2p5`, which resolves to `kimi/kimi-for-coding`.
+List `kimi/kimi-for-coding` in each allowlist that applies. OpenClaw checks the
+selected model against those lists without expanding plugin aliases in the lists.
 
 ### Codex harness plugin config
 
 The bundled `codex` plugin owns native Codex app-server harness settings under
 `plugins.entries.codex.config`. See
-[Codex harness reference](/plugins/codex-harness-reference) for the full config
+[Codex plugin config fields](/plugins/codex-harness/config-fields) for the full config
 surface and [Codex harness](/plugins/codex-harness) for the runtime model.
 
 `codexPlugins` applies only to sessions that select the native Codex harness.
@@ -368,16 +380,10 @@ cannot be read, account-wide exposure is blocked.
 - `plugins.entries.xai.config.xSearch`: xAI X Search (Grok web search) settings.
   - `enabled`: enable the X Search provider.
   - `model`: Grok model to use for search (e.g. `"grok-4.3"`).
-- `plugins.entries.memory-core.config.dreaming`: memory dreaming settings. See [Dreaming](/concepts/dreaming) for phases and thresholds.
-  - `enabled`: master dreaming switch (default `false`).
-  - `frequency`: cron cadence for each full dreaming sweep (`"0 3 * * *"` by default).
-  - `model`: optional Dream Diary subagent model override. Requires `plugins.entries.memory-core.subagent.allowModelOverride: true`; pair with `allowedModels` to restrict targets. Model-unavailable errors retry once with the session default model; trust or allowlist failures do not fall back silently.
-  - phase policy and thresholds are implementation details (not user-facing config keys).
 - Full memory config lives in [Memory configuration reference](/reference/memory-config):
   - `memory.search.*`
   - `agents.entries.*.memory.search.*` for per-agent overrides
   - `memory.citations`
-  - `plugins.entries.memory-core.config.dreaming`
 - Enabled Claude bundle plugins can also contribute embedded OpenClaw defaults from `settings.json`; OpenClaw applies those as sanitized agent settings, not as raw OpenClaw config patches.
 - `plugins.slots.memory`: pick the active memory plugin id, or `"none"` to disable memory plugins.
 - `plugins.slots.contextEngine`: pick the active context engine plugin id; defaults to `"legacy"` unless you install and select another engine.
