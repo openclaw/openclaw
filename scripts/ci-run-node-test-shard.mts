@@ -628,31 +628,36 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
   if (
     fileURLToPath(import.meta.url) === join(process.cwd(), "scripts/ci-run-node-test-shard.mts")
   ) {
-    const { prepareE2eVitestRuntime, preparePrebuiltAiPackage, prepareVitestControlUi } =
-      await import("./lib/vitest-build-prerequisites.mts");
-    const { buildVitestRunPlans } = await import("./test-projects.test-support.mts");
+    const {
+      prepareE2eVitestRuntime,
+      preparePrebuiltAiPackage,
+      prepareVitestControlUi,
+      resolveVitestCliEntry,
+    } = await import("./lib/vitest-build-prerequisites.mts");
+    const { buildVitestRunPlans, createVitestArgs, parseTestProjectsArgs } =
+      await import("./test-projects.test-support.mts");
     for (const entry of plans) {
       const env = prepareChildEnv(entry, baseEnv);
       const args = entry.kind === "target" ? [entry.target] : entry.plan.configs;
       const forwarded = extraArgs(entry);
-      const selected = buildVitestRunPlans(
-        forwarded.length ? [...args, "--", ...forwarded] : args,
-        process.cwd(),
-        undefined,
-        { env },
-      ).filter((plan) => plan.config === "test/vitest/vitest.e2e.config.ts");
+      const projectArgs = forwarded.length ? [...args, "--", ...forwarded] : args;
+      const { nativeCommand } = parseTestProjectsArgs(projectArgs);
+      const selected = buildVitestRunPlans(projectArgs, process.cwd(), undefined, { env }).filter(
+        (plan) => plan.config === "test/vitest/vitest.e2e.config.ts",
+      );
       if (selected.length === 0) {
         continue;
       }
       const { parseCLI } = await import("vitest/node");
       const { parseVitestExecutionArgs } = await import("./lib/vitest-cli.mts");
       if (
-        selected.some((plan) =>
-          parseVitestExecutionArgs(
-            [...(plan.watchMode ? [] : ["run"]), ...plan.forwardedArgs],
+        selected.some((plan) => {
+          const invocation = createVitestArgs({ ...plan, env, nativeCommand });
+          return parseVitestExecutionArgs(
+            invocation.slice(invocation.indexOf(resolveVitestCliEntry()) + 1),
             parseCLI,
-          ),
-        )
+          );
+        })
       ) {
         Object.assign(
           preparedBuildEnv,

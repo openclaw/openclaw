@@ -363,7 +363,7 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     expect(runChild).not.toHaveBeenCalled();
   });
 
-  it.each(["--help", "--invalid-fixture-option"])(
+  it.each(["--help", "--invalid-fixture-option", "list"])(
     "keeps %s E2E invocations out of shared build preparation",
     async (arg) => {
       vi.spyOn(groupOwner, "shouldUseDetachedVitestProcessGroup").mockReturnValue(false);
