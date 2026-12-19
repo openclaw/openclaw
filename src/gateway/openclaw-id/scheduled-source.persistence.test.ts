@@ -1462,6 +1462,12 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
       }
       expect(signal.aborted).toBe(true);
       await run;
+      await vi.waitFor(() =>
+        expect(
+          readCronRunHistoryPageForTests({ storeKey: cron.getStoreKey(), jobId: job.id, limit: 10 })
+            .total,
+        ).toBe(1),
+      );
       const saved = await cron.readJob(job.id);
       expect(saved?.enabled).toBe(false);
       if (action === "unlink") {
@@ -1469,10 +1475,6 @@ it.each(["reset", "unlink"])("stops a forced run on %s and keeps history", async
       } else {
         expect(saved?.openClawIdSuspension).toMatchObject({ wasEnabled: false });
       }
-      expect(
-        readCronRunHistoryPageForTests({ storeKey: cron.getStoreKey(), jobId: job.id, limit: 10 })
-          .total,
-      ).toBe(1);
     } finally {
       finish.resolve();
       cron.stop();
