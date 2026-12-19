@@ -19,6 +19,9 @@ fallback, it shows the error. Account-access and plan restrictions, authenticati
 failures, quota errors, and ambiguous not-found responses still allow profile
 rotation.
 
+If GitHub Copilot returns HTTP 400 `model_not_supported`, OpenClaw may try
+another profile before switching to the configured fallback when replay is safe.
+
 Turn usage includes completed model candidates even when their answer is
 discarded during fallback. If any completed candidate's price is unknown, the
 total cost is unknown. The final model and its last call determine the reported
