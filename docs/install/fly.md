@@ -25,7 +25,7 @@ read_when:
 <Steps>
   <Step title="Create the Fly app">
     ```bash
-    git clone https://github.com/openclaw/openclaw.git
+    git clone --single-branch --filter=blob:none --config maintenance.auto=false https://github.com/openclaw/openclaw.git
     cd openclaw
 
     # pick your own name
