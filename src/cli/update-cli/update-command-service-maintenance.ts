@@ -57,6 +57,7 @@ import {
   drainGatewayServiceBeforeStop,
 } from "./update-command-service-resident-restart.js";
 import { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-revalidation.js";
+import { nativeFailureKind } from "./update-command-service-stop-error.js";
 import { windowsUpdateManualGuidance } from "./update-command-windows-preflight.js";
 import {
   abortWindowsTaskUpdateIfInterrupted,
@@ -209,10 +210,24 @@ async function stopManagedServiceBeforeMutableUpdate(
     }
     executorFence?.assertCurrent();
   };
+  type Guard = "caller" | "native" | "executor";
+  let guardFailure: { guard: Guard; error: unknown } | undefined;
   const assertCurrent = (phase?: "restore") => {
-    params.assertCurrent?.(phase);
-    assertNative?.();
-    assertExecutor();
+    let guard: Guard = "caller";
+    try {
+      params.assertCurrent?.(phase);
+      guard = "native";
+      assertNative?.();
+      guard = "executor";
+      assertExecutor();
+    } catch (error) {
+      guardFailure = { guard, error };
+      throw error;
+    }
+  };
+  const describeFailure = (error: unknown, failure: typeof guardFailure) => {
+    const prefix = failure && failure.error === error ? `${failure.guard}:` : "";
+    return prefix + nativeFailureKind(error);
   };
   const { warn, recordStop: recordUpdateGatewayStop } = createGatewayMaintenanceHistory(
     params,
@@ -478,6 +493,7 @@ async function stopManagedServiceBeforeMutableUpdate(
   }
   const windowsTaskAutoStartRecovery = await suspendTask();
   let stoppedAtMs: number | undefined;
+  let stopMutation = false;
   try {
     // Ownership inspection and native preparation await work. Recheck the exact
     // launcher before stopping so a replacement service cannot inherit authority.
@@ -612,6 +628,7 @@ async function stopManagedServiceBeforeMutableUpdate(
           : {}),
         // Native stop may unload the service before a later port check fails.
         onMutation: () => {
+          stopMutation = true;
           recordUpdateGatewayStop(stoppedAtMs);
           params.onStopped?.({ ...inspected, stopped: true, stoppedAtMs });
         },
@@ -642,9 +659,11 @@ async function stopManagedServiceBeforeMutableUpdate(
       await abortWindowsTaskUpdateIfInterrupted(windowsTaskAutoStartRecovery);
     }
   } catch (err) {
+    const originalGuard = guardFailure;
     try {
       assertCurrent("restore");
     } catch (cause) {
+      const recheckGuard = guardFailure;
       const failures = [err, cause];
       try {
         // Lost authority forbids restoration, but this private recovery still needs settlement.
@@ -652,9 +671,10 @@ async function stopManagedServiceBeforeMutableUpdate(
       } catch (settlementError) {
         failures.push(settlementError);
       }
-      throw new AggregateError(failures, "Update executor was lost during native preparation", {
-        cause,
-      });
+      const message = updateRun
+        ? "Update executor was lost during native preparation"
+        : `Native preparation lost custody (original=${describeFailure(err, originalGuard)}, recheck=${describeFailure(cause, recheckGuard)}, stopMutation=${stopMutation})`;
+      throw new AggregateError(failures, message, { cause });
     }
     if (err instanceof UpdateCommandAbort) {
       throw err;

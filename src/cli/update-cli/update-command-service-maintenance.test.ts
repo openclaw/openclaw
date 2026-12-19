@@ -17,6 +17,7 @@ import {
 import { readGatewayServiceState, type GatewayService } from "../../daemon/service.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { readGatewayOwnerLease } from "../../infra/gateway-owner-lease.js";
+import { StateDatabaseAdmissionPendingError } from "../../infra/gateway-state-owner-errors.js";
 import * as openClawTmp from "../../infra/tmp-openclaw-dir.js";
 import { stopSupervisedPredecessorGateway } from "../../infra/update-candidate-predecessor-stop.js";
 import { createDoctorServiceInspectionBudget } from "../../infra/update-doctor-deadline.js";
@@ -693,6 +694,42 @@ it.each(["before stop", "after stop"] as const)(
       } finally {
         await closeStateDatabaseForTest();
       }
+    }),
+);
+
+it.each([false, true])(
+  "reports native preparation custody without disclosing causes (mutation=%s)",
+  (mutated) =>
+    withServiceHome(async (home) => {
+      let revoked = false;
+      const recheck = new StateDatabaseAdmissionPendingError(
+        "/private/db",
+        "private admission details",
+      );
+      const original = new ServiceInspectionError("systemd-inspection-deadline-exceeded");
+      mockMaintenanceService(home, {
+        stop: async ({ onMutation }) => {
+          if (mutated) {
+            onMutation?.({ mode: "systemctl-stop" });
+          }
+          revoked = true;
+          throw original;
+        },
+      });
+      const failure = await maybeStopManagedServiceBeforeMutableUpdate({
+        ...maintenanceDefaults,
+        assertCurrent: () => {
+          if (revoked) {
+            throw recheck;
+          }
+        },
+      }).catch((error: unknown) => error);
+      assert(failure instanceof AggregateError);
+      expect(failure.errors).toEqual([original, recheck]);
+      expect(failure.cause).toBe(recheck);
+      expect(failure.message).toBe(
+        `Native preparation lost custody (original=systemd-inspection-deadline-exceeded, recheck=caller:state-admission-pending, stopMutation=${mutated})`,
+      );
     }),
 );
 

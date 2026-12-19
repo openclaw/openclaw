@@ -204,7 +204,9 @@ it.each([
           expect(failure).toBeUndefined();
         } else if (lostDuringStop) {
           expect(failure).toBeInstanceOf(AggregateError);
-          expect(String(failure)).toContain("Update executor was lost during native preparation");
+          expect(String(failure)).toBe(
+            `AggregateError: Native preparation lost custody (original=${lostBefore === "stop-return" ? "caller:other" : "other"}, recheck=caller:other, stopMutation=true)`,
+          );
         } else {
           expect(String(failure)).toContain("Repair continuation no longer owns this task");
         }

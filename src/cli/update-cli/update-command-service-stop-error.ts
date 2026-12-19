@@ -1,10 +1,21 @@
-import { ServiceInspectionError } from "../../daemon/service-inspection-error.js";
+import {
+  ServiceInspectionError,
+  GatewayServiceStopUnsafeError,
+  isServiceInspectionReason,
+} from "../../daemon/service-inspection-error.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
+  GatewayStateOwnerContentionError,
+  StateDatabaseAccessError,
   StateDatabaseAdmissionPendingError,
   StateDatabaseOfflineMaintenanceError,
 } from "../../infra/gateway-state-owner-errors.js";
+import {
+  SqliteWorkerAdmissionTimeoutError,
+  SqliteWorkerError,
+} from "../../infra/sqlite-worker-error.js";
+import { DoctorMaintenanceRefusalError } from "../../infra/update-doctor-result.js";
 import { createUpdateFailureFact } from "../../infra/update-failure-facts.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
 
@@ -43,4 +54,36 @@ export function createManagedServiceStopError(error: unknown, env?: NodeJS.Proce
       ],
     },
   );
+}
+
+const nativeFailureKinds = [
+  [GatewayServiceStopUnsafeError, "unsafe-stop"],
+  [DoctorMaintenanceRefusalError, "doctor-refusal"],
+  [GatewayStateOwnerContentionError, "state-contention"],
+  [StateDatabaseAdmissionPendingError, "state-admission-pending"],
+  [StateDatabaseOfflineMaintenanceError, "offline-maintenance"],
+  [StateDatabaseAccessError, "state-access"],
+  [SqliteWorkerAdmissionTimeoutError, "sqlite-admission-timeout"],
+  [SqliteWorkerError, "sqlite-worker"],
+  [UpdatePreMutationError, "pre-mutation"],
+] as const;
+
+// Doctor renders the aggregate message, not its causes. Never interpolate native error text.
+export function nativeFailureKind(error: unknown) {
+  try {
+    if (error instanceof ServiceInspectionError) {
+      const reason = error.reason;
+      return typeof reason === "string" && isServiceInspectionReason(reason)
+        ? reason
+        : "inspection";
+    }
+    for (const [type, kind] of nativeFailureKinds) {
+      if (error instanceof type) {
+        return kind;
+      }
+    }
+  } catch {
+    // Diagnostic inspection must not replace either failure.
+  }
+  return "other";
 }
