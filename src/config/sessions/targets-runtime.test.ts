@@ -53,6 +53,19 @@ it("does not discover a nested native database as another agent's session store"
     await closeOpenClawAgentDatabasesAsync(state.stateDir);
     const targets = await allTargets(cfg, state);
     expect(targets.map((target) => target.agentId).toSorted()).toEqual(["main", "retired"]);
+    const sessions = state.statePath("agents", "archive", "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    const legacy = state.statePath("agents", "archive", "sessions", "sessions.json");
+    fs.writeFileSync(legacy, "{}");
+    const log = { info() {}, warn: vi.fn() };
+    await runSessionStartupMigration({ cfg, env: state.env, log });
+    expect(log.warn).not.toHaveBeenCalled();
+    const history = JSON.stringify({ "agent:archive:main": { sessionId: "old", updatedAt: 1 } });
+    fs.writeFileSync(legacy, history);
+    await expect(runSessionStartupMigration({ cfg, env: state.env, log })).rejects.toThrow(
+      "Legacy session store requires migration",
+    );
+    expect(fs.readFileSync(legacy, "utf8")).toBe(history);
   });
 });
 

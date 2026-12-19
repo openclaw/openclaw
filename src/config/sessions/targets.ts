@@ -24,7 +24,10 @@ import {
 import { resolveStateDir } from "../paths.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import { resolveAgentsDirFromSessionStorePath, resolveSessionStorePathCore } from "./paths.js";
-import { listSqliteTargetCandidatePathsForSessionStorePath } from "./session-sqlite-target-paths.js";
+import {
+  listSqliteTargetCandidatePathsForSessionStorePath,
+  resolveUnsuffixedSqliteTargetFromSessionStorePath,
+} from "./session-sqlite-target-paths.js";
 import {
   resolveSqliteTargetFromSessionStorePath,
   type SessionStoreRegistryRead,
@@ -146,6 +149,7 @@ export function resolveAllAgentSessionStoreTargetsSync(
     env?: NodeJS.ProcessEnv;
     agentIds?: ReadonlySet<string>;
     fixedStoreAgentIds?: ReadonlySet<string>;
+    onLegacyOnlyTarget?: (target: SessionStoreTarget) => void;
     registeredDatabases?: SessionStoreRegistryRead;
     readCandidates?: readonly SessionStoreReadCandidate[];
     readPaths?: CapturedSessionStorePaths;
@@ -214,12 +218,7 @@ function resolveAllAgentSessionStoreTargets(
     });
     return validatedStorePath ? [{ ...target, storePath: validatedStorePath }] : [];
   });
-  let candidates: ReturnType<typeof resolveConfiguredAgentDatabaseCandidates> | undefined;
-  const belongsToDiscoveredAgent = (pathname: string, agentId: string) => {
-    candidates ??= resolveConfiguredAgentDatabaseCandidates(cfg, { env });
-    const nativeOwner = candidates.nativeAgentDatabaseOwners.get(pathname);
-    return nativeOwner === undefined || nativeOwner === agentId;
-  };
+  let nativeOwners: ReadonlyMap<string, string | undefined> | undefined;
   const discoveredTargets = agentsRoots.flatMap((agentsDir) => {
     try {
       const realAgentsRoot = getRealAgentsRoot(agentsDir);
@@ -244,9 +243,20 @@ function resolveAllAgentSessionStoreTargets(
               sessionsDir,
               agentsRoot: agentsDir,
               realAgentsRoot,
-              acceptsDatabase: (pathname) => belongsToDiscoveredAgent(pathname, discovered.agentId),
             });
-        return valid ? [discovered] : [];
+        if (!valid) {
+          return [];
+        }
+        if (!recoveryCandidates) {
+          nativeOwners ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
+          const database = resolveUnsuffixedSqliteTargetFromSessionStorePath(discovered.storePath);
+          const nativeOwner = nativeOwners.get(database.path);
+          if (nativeOwner && nativeOwner !== discovered.agentId) {
+            params.onLegacyOnlyTarget?.(discovered);
+            return [];
+          }
+        }
+        return [discovered];
       });
     } catch (err) {
       if (shouldSkipDiscoveryError(err)) {
@@ -394,25 +404,37 @@ export function resolveConfiguredAgentDatabaseCandidates(
   cfg: OpenClawConfig,
   params: { env: NodeJS.ProcessEnv },
 ) {
+  const nativeAgentDatabaseOwners = resolveConfiguredAgentDatabaseOwners(cfg, params.env, true);
+  return {
+    configuredAgentDatabaseCandidatePaths: [...nativeAgentDatabaseOwners.keys()],
+    nativeAgentDatabaseOwners,
+  };
+}
+
+function resolveConfiguredAgentDatabaseOwners(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  includeSiblings: boolean,
+) {
   const sessionAgentIds = listConfiguredSessionStoreAgentIds(cfg);
   const nativeAgentDatabaseOwners = new Map<string, string | undefined>();
   for (const agentId of sessionAgentIds) {
-    const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId, env: params.env });
-    for (const pathname of listSqliteTargetCandidatePathsForSessionStorePath(storePath, agentId)) {
+    const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
+    const candidates = includeSiblings
+      ? listSqliteTargetCandidatePathsForSessionStorePath(storePath, agentId)
+      : [resolveUnsuffixedSqliteTargetFromSessionStorePath(storePath).path];
+    for (const pathname of candidates) {
       nativeAgentDatabaseOwners.set(pathname, undefined);
     }
   }
   for (const agentId of new Set([...sessionAgentIds, ...listGatewayOwnedAgentIds(cfg)])) {
-    const pathname = nativeAgentDatabasePath(cfg, agentId, params.env);
+    const pathname = nativeAgentDatabasePath(cfg, agentId, env);
     nativeAgentDatabaseOwners.set(
       pathname,
       nativeAgentDatabaseOwners.has(pathname) ? undefined : agentId,
     );
   }
-  return {
-    configuredAgentDatabaseCandidatePaths: [...nativeAgentDatabaseOwners.keys()],
-    nativeAgentDatabaseOwners,
-  };
+  return nativeAgentDatabaseOwners;
 }
 
 export function selectConfiguredAgentDatabaseOwner(

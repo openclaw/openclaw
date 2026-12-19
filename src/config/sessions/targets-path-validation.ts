@@ -87,7 +87,6 @@ export function resolveValidatedDiscoveredStorePathSync(params: {
   agentsRoot: string;
   realAgentsRoot?: string;
   sqliteOnly?: boolean;
-  acceptsDatabase?: (pathname: string) => boolean;
 }): string | undefined {
   const storePath = path.join(params.sessionsDir, "sessions.json");
   if (!params.sqliteOnly) {
@@ -101,9 +100,6 @@ export function resolveValidatedDiscoveredStorePathSync(params: {
     }
   }
   const sqlitePath = resolveSqliteTargetFromSessionStorePath(storePath).path;
-  if (params.acceptsDatabase && !params.acceptsDatabase(sqlitePath)) {
-    return undefined;
-  }
   return resolveValidatedManagedFilePathSync({
     agentsRoot: params.agentsRoot,
     filePath: sqlitePath,
