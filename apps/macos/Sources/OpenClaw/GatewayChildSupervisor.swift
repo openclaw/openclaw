@@ -49,6 +49,11 @@ final class GatewayChildSupervisor {
         case terminated(TerminationStatus?)
         case launch(String)
 
+        var exitCode: Int32? {
+            guard case let .terminated(.exited(code)) = self else { return nil }
+            return code
+        }
+
         var description: String {
             switch self {
             case let .terminated(status): String(describing: status)
@@ -67,7 +72,7 @@ final class GatewayChildSupervisor {
         /// Initial startup returns its PID directly; this event is only for automatic restarts.
         case started(Int32)
         case restarting(delay: Duration)
-        case failed(String)
+        case failed(String, exitCode: Int32? = nil)
     }
 
     typealias Launcher = @MainActor (Configuration) throws -> Child
@@ -174,8 +179,9 @@ final class GatewayChildSupervisor {
             guard fastFailures < 5 else {
                 self.monitorTask = nil
                 let tail = Self.logTail(path: configuration.logPath)
-                onEvent(.failed("Gateway stopped after five failed starts (\(failure))." +
-                        (tail.isEmpty ? "" : "\n\(tail)")))
+                let reason = "Gateway stopped after five failed starts (\(failure))." +
+                    (tail.isEmpty ? "" : "\n\(tail)")
+                onEvent(.failed(reason, exitCode: failure.exitCode))
                 return
             }
             let delay = Duration.seconds(1 << (fastFailures - 1))
