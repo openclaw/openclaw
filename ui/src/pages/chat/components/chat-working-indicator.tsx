@@ -1,4 +1,4 @@
-import { onSettled, Show } from "solid-js";
+import { onSettled, Show, useContext } from "solid-js";
 import type {
   ThemeBranding,
   ThemeMascot,
@@ -6,12 +6,13 @@ import type {
 } from "../../../../../packages/gateway-protocol/src/theme.ts";
 import { ElapsedTime } from "../../../components/elapsed-time.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
-import "../../../components/working-phrase-solid.tsx";
+import { WorkingPhrase } from "../../../components/working-phrase-solid.tsx";
 import { registerChatSessionEnglish } from "../../../i18n/locales/en-chat-session.ts";
 import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
 import type { ChatItem } from "../../../lib/chat/chat-types.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { themeBrandingProjection } from "../../../lib/reactive/theme-branding.ts";
+import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import type { ChatSubagentWait, HandoffSessionLinks } from "../chat-subagent-wait.ts";
 import { ChatRetryStatus } from "./chat-retry-status.tsx";
 import { outputTokensLabel, WorkingBrandGlyph } from "./chat-working-indicator-branding.tsx";
@@ -44,6 +45,7 @@ const CONTINUED_CLAW_WINDOW_MS = 400;
 let clawRetiredAt = Number.NEGATIVE_INFINITY;
 
 function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
+  const presented = useContext(ContentPresentation);
   const continued = performance.now() - clawRetiredAt < CONTINUED_CLAW_WINDOW_MS;
   onSettled(() => () => {
     clawRetiredAt = performance.now();
@@ -149,15 +151,16 @@ function WorkingStatus(props: WorkingProps & { branding: ThemeBranding }) {
             </Show>
             <ElapsedTime
               class="chat-working-indicator__elapsed"
+              paused={!presented()}
               startMs={props.options.waitingSubagents?.startedAt ?? props.part.startedAt}
             />
           </Show>
           <Show when={props.options.outputTokens == null && working() && !props.options.bubbleMode}>
-            <openclaw-working-phrase
+            <WorkingPhrase
               aria-hidden="true"
-              prop:startMs={props.part.startedAt}
-              prop:seed={props.part.key}
-              prop:phrases={props.options.workingPhrases ?? props.branding.workingPhrases}
+              startMs={props.part.startedAt}
+              seed={props.part.key}
+              phrases={props.options.workingPhrases ?? props.branding.workingPhrases}
             />
           </Show>
           <Show when={runningSubagents() > 0}>
