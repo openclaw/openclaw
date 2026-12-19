@@ -42,7 +42,7 @@ const sessionRoles = (roles: readonly Role[]) =>
   grantableRoles([...roles]).filter((role) => role.defined && role.sessions !== "none");
 
 type InviteState = Pick<Invite, "inviteId" | "status" | "expiresAt"> & {
-  existingProfile?: { id: string };
+  existingProfile?: { id: string } | undefined;
 };
 
 const membershipInvites = (inventory: Membership): InviteState[] =>
@@ -52,7 +52,7 @@ const membershipInvites = (inventory: Membership): InviteState[] =>
       inviteId: invite.inviteId,
       status: invite.pending ? "pending" : "open",
       expiresAt: invite.expiresAtMs / 1000,
-      ...(invite.profileId ? { existingProfile: { id: invite.profileId } } : {}),
+      existingProfile: invite.profileId ? { id: invite.profileId } : undefined,
     }));
 
 const currentStatus = (invite: InviteState, now: number) =>

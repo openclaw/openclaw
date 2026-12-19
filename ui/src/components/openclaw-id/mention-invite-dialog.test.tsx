@@ -429,6 +429,7 @@ it("uses the v2 membership head and resolves the Gateway's placeholder without a
           clawId: "claw-2",
           role: "owner",
           members: [],
+          invites: [],
           revision: 8,
           digest: "current",
           roles: [
@@ -449,11 +450,13 @@ it("uses the v2 membership head and resolves the Gateway's placeholder without a
     displayName: "friend",
     online: false,
   }));
-  const done = showMentionInviteDialog({ client, email: "friend@example.test", resolvePerson });
-  const button = (label: string) =>
-    Array.from(document.querySelectorAll("button")).find(
-      (candidate) => candidate.textContent?.trim() === label,
-    );
+  const done = showMentionInviteDialog({
+    client,
+    email: "friend@example.test",
+    resolvePerson,
+    subscribeEvents,
+    subscribeDirectory,
+  });
   await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(button("Mention them")).toBeDefined());
@@ -469,6 +472,66 @@ it("uses the v2 membership head and resolves the Gateway's placeholder without a
   expect(resolvePerson).toHaveBeenCalledWith("friend@example.test", "profile-a");
   button("Mention them")!.click();
   await expect(done).resolves.toMatchObject({ profileId: "profile-a" });
+});
+
+it("checks a v2 invitation against the membership inventory after People changes", async () => {
+  let invites: unknown[] = [];
+  const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === "openclawId.status") {
+      return { link: { linked: true, clawId: "claw-2" } };
+    }
+    if (method !== "openclawId.membership") {
+      throw new Error("Unexpected legacy call");
+    }
+    if (params?.action !== "list") {
+      return { url: "https://claw.test/join#synthetic", inviteId: "new", profileId: "profile-a" };
+    }
+    return {
+      clawId: "claw-2",
+      role: "owner",
+      members: [],
+      invites,
+      revision: 8,
+      digest: "current",
+      roles: [
+        { name: "guest", defined: true, sessions: "invited", admin: false, requiresSandbox: false },
+      ],
+    };
+  });
+  void showMentionInviteDialog({
+    client: { request } as unknown as GatewayBrowserClient,
+    email: "friend@example.test",
+    resolvePerson: vi.fn(async () => undefined),
+    subscribeEvents,
+    subscribeDirectory,
+  });
+  await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
+  button("Create invite link")!.click();
+  await vi.waitFor(() => expect(copy()).not.toBeNull());
+  invites = [
+    {
+      inviteId: "new",
+      kind: "member",
+      label: "friend@example.test",
+      profileId: "profile-a",
+      expiresAtMs: Date.now() + 60_000,
+      pending: { code: "ABC123", request: {} },
+    },
+  ];
+  peopleChanged();
+  await vi.waitFor(() =>
+    expect(document.querySelector("dialog")?.getAttribute("aria-description")).toBe(
+      "Their request is waiting for approval.",
+    ),
+  );
+  invites = [];
+  peopleChanged();
+  await vi.waitFor(() =>
+    expect(document.querySelector("dialog")?.getAttribute("aria-description")).toBe(
+      "This invitation is no longer available.",
+    ),
+  );
+  expect(request).not.toHaveBeenCalledWith("openclawId.people", expect.anything());
 });
 
 it("refreshes a stale v2 membership head and waits for another confirmed submission", async () => {
@@ -489,7 +552,7 @@ it("refreshes a stale v2 membership head and waits for another confirmed submiss
       throw new Error("Unexpected legacy call");
     }
     if (params?.action === "list") {
-      return { clawId: "claw-2", role: "owner", members: [], ...inventory };
+      return { clawId: "claw-2", role: "owner", members: [], invites: [], ...inventory };
     }
     invites.push(params);
     if (params?.revision === 8) {
@@ -505,11 +568,9 @@ it("refreshes a stale v2 membership head and waits for another confirmed submiss
     client,
     email: "friend@example.test",
     resolvePerson: vi.fn(async () => undefined),
+    subscribeEvents,
+    subscribeDirectory,
   });
-  const button = (label: string) =>
-    Array.from(document.querySelectorAll("button")).find(
-      (candidate) => candidate.textContent?.trim() === label,
-    );
   await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
   button("Create invite link")!.click();
   await vi.waitFor(() => expect(button("Invite as administrator")?.disabled).toBe(false));
