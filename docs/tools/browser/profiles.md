@@ -172,13 +172,14 @@ support sign-in requests.
 
 Check the domain on the sign-in card in chat. If the site has a supported
 username and password form, enter your details on the card and choose **Sign in**.
-The card encrypts both fields for the browser. Never send passwords or codes as
-chat messages.
+The card encrypts both fields for the browser. When the site redirects you back
+after sign-in, your agent checks the page and continues on the same tab.
+Never send passwords or codes as chat messages.
 
-Choose **Sign in on the page instead** or **Open in browser** for other sign-in
-methods. Either way, check the page in the Browser panel. Finish any extra
-verification, then choose **I’m done** to let the agent continue. If you took
-control, choose **Release control** first.
+If the site needs another step or the card can’t finish signing you in, choose
+**Open in browser**. You can also choose **Sign in on the page instead** from
+the start. Finish signing in on the page, then choose **I’m done**. If you
+took control, choose **Release control** first.
 
 Choose **Skip** to continue without signing in. Closing the tab also cancels
 the request. If you close it outside OpenClaw, the panel detects that change

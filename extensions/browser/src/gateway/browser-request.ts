@@ -391,10 +391,15 @@ export async function handleBrowserGatewayRequest({
           assertRequesterCurrent,
           requestSignal,
         );
-        if (!result?.submitted) {
+        if (
+          !result?.readyToCheck ||
+          !(await finishBrowserLogin(login.sessionKey, login.id, false, assertRequesterCurrent))
+        ) {
           reject(ErrorCodes.UNAVAILABLE, "Check the sign-in page to continue.");
           return;
         }
+        respond(true, { ok: true });
+        return;
       }
       await browserLoginForm(
         login.sessionKey,

@@ -23,7 +23,13 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
     const server = createServer((request, response) => {
       response.setHeader("Content-Type", "text/html");
       if (request.method !== "POST") {
-        response.end(request.url === "/account" ? "<h1>Account</h1>" : form);
+        response.end(
+          request.url === "/account"
+            ? "<h1>Account</h1>"
+            : request.url === "/verify"
+              ? '<input name="otp" inputmode="numeric">'
+              : form,
+        );
         return;
       }
       posts++;
@@ -35,6 +41,10 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
         })
         .on("end", () => {
           const fields = new URLSearchParams(data);
+          if (fields.get("pass") === "needs-code") {
+            response.writeHead(303, { Location: "/verify" }).end();
+            return;
+          }
           if (
             fields.get("user") === "member" &&
             fields.get("pass") === "test-only" &&
@@ -118,7 +128,7 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           expect(posts).toBe(0);
           await page.reload();
           const wrong = await prepare("incorrect");
-          expect(await request(wrong)).toEqual({ submitted: true });
+          expect(await request(wrong)).toBeNull();
           expect(await page.getByText("Could not sign in").isVisible()).toBe(true);
           expect(await request(wrong)).toBeNull();
           expect(posts).toBe(1);
@@ -183,8 +193,12 @@ it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
           expect(await page.locator("[name=username]").first().inputValue()).toBe("");
           expect(await page.locator("[name=pass]").inputValue()).toBe("");
           await page.reload();
-          expect(await request(await prepare())).toEqual({ submitted: true });
-          expect(posts).toBe(2);
+          expect(await request(await prepare("needs-code"))).toBeNull();
+          expect(await page.locator('[name="otp"]').isVisible()).toBe(true);
+          await page.goto(`http://127.0.0.1:${port}/`);
+          expect(await request(await prepare())).toEqual({ readyToCheck: true });
+          expect(await page.getByRole("heading", { name: "Account" }).isVisible()).toBe(true);
+          expect(posts).toBe(3);
         },
       );
     } finally {

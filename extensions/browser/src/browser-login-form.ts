@@ -148,7 +148,7 @@ async function siteForm(id: string, origin: string, answers?: string[]) {
       return null;
     }
     form.requestSubmit(button);
-    return true;
+    return action;
   } finally {
     for (const input of inputs) {
       input.value = "";
@@ -170,7 +170,10 @@ async function loginPage(tab: BrowserLoginRequest["tab"]) {
   return { page, state, profile };
 }
 
-function trackManualEntry(id: string) {
+const signInInputs =
+  'input[type=password], [autocomplete~="current-password"], [autocomplete~="new-password"], [autocomplete~="username"], [autocomplete~="one-time-code"], [name="username" i], [name="otp" i], [name="code" i]:is([type=tel],[type=number],[inputmode=numeric])';
+
+function trackManualEntry({ id, privateInputs }: { id: string; privateInputs: string }) {
   const edited = new Set<HTMLInputElement>();
   const passwords = new WeakSet<HTMLInputElement>();
   const types = new MutationObserver((changes) => {
@@ -217,13 +220,7 @@ function trackManualEntry(id: string) {
               ["email", "text"].includes(element.type) &&
               element.checkVisibility(),
           ).length === 1));
-    if (
-      identity ||
-      passwords.has(input) ||
-      input.matches(
-        'input[type=password], [autocomplete~="current-password"], [autocomplete~="new-password"], [autocomplete~="username"], [autocomplete~="one-time-code"], [name="username" i], [name="otp" i], [name="code" i]:is([type=tel],[type=number],[inputmode=numeric])',
-      )
-    ) {
+    if (identity || passwords.has(input) || input.matches(privateInputs)) {
       edited.add(input);
     }
   };
@@ -287,7 +284,8 @@ export async function browserLoginForm(
     check();
     if (operation === "view") {
       if (!login.clearInputs) {
-        const script = await page.addInitScript(trackManualEntry, id);
+        const entry = { id, privateInputs: signInInputs };
+        const script = await page.addInitScript(trackManualEntry, entry);
         const clear = async () => {
           await Promise.all(
             page.frames().map(async (frame) => {
@@ -305,7 +303,7 @@ export async function browserLoginForm(
           await script.dispose();
         };
         try {
-          await Promise.all(page.frames().map((frame) => frame.evaluate(trackManualEntry, id)));
+          await Promise.all(page.frames().map((frame) => frame.evaluate(trackManualEntry, entry)));
           check();
           if (login.clearInputs) {
             await script.dispose();
@@ -368,7 +366,7 @@ export async function browserLoginForm(
       check();
       return typeof key === "string" ? { publicKey: key } : null;
     }
-    const submitted = await withPageNavigationRequestGuard({
+    const readyToCheck = await withPageNavigationRequestGuard({
       page,
       signal,
       ...policy,
@@ -376,15 +374,35 @@ export async function browserLoginForm(
         const navigation = page
           .waitForNavigation({ waitUntil: "load", timeout: 12000 })
           .catch(() => null);
-        if ((await interact(submit.answers)) !== true) {
+        const action = await interact(submit.answers);
+        if (typeof action !== "string") {
           return false;
         }
-        await navigation;
-        return true;
+        const response = await navigation;
+        if (!response?.ok() || response.request().method() !== "GET") {
+          return false;
+        }
+        let request = response.request();
+        for (let from = request.redirectedFrom(); from; from = request.redirectedFrom()) {
+          if (new URL(request.url()).origin !== origin) {
+            return false;
+          }
+          request = from;
+        }
+        return request.method() === "POST" && request.url() === action;
       },
     });
     check();
-    return submitted ? { submitted: true } : null;
+    if (!readyToCheck || new URL(page.url()).origin !== origin) {
+      return null;
+    }
+    for (const frame of page.frames()) {
+      if (await frame.locator(`input:is(${signInInputs}):visible, [role=alert]:visible`).count()) {
+        return null;
+      }
+    }
+    check();
+    return new URL(page.url()).origin === origin ? { readyToCheck: true } : null;
   } finally {
     if (submit) {
       login.submitting = false;

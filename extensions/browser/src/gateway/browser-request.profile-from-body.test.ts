@@ -512,7 +512,10 @@ describe("session tab scope", () => {
     const pending = await runRequest("/login", { tabScope }, undefined, [], { client: peer });
     expect(reply(pending.respond)).toEqual([true, { login: null, pendingLoginId: login.id }]);
     m.runtime.mockReturnValueOnce({ loginRequests: new Map([[targetId, login]]) });
-    vi.spyOn(forms, "browserLoginForm").mockResolvedValue({ submitted: true });
+    const form = vi
+      .spyOn(forms, "browserLoginForm")
+      .mockResolvedValueOnce({ readyToCheck: true })
+      .mockResolvedValue(null);
     const finish = vi.spyOn(signIn, "finishBrowserLogin").mockResolvedValue(true);
     const submit = await runRequest(
       "/login/form",
@@ -522,6 +525,24 @@ describe("session tab scope", () => {
       { client: peer },
     );
     expect(reply(submit.respond)).toEqual([true, { ok: true }]);
+    expect(finish).toHaveBeenCalledExactlyOnceWith(
+      sessionKey,
+      login.id,
+      false,
+      expect.any(Function),
+    );
+    expect(form).toHaveBeenCalledOnce();
+    expect(login.viewer).toBe(client.connectionSignal);
+    finish.mockClear();
+    m.runtime.mockReturnValueOnce({ loginRequests: new Map([[targetId, login]]) });
+    const view = await runRequest(
+      "/login/view",
+      { method: "POST", tabScope, body: { id: login.id } },
+      undefined,
+      [],
+      { client: peer },
+    );
+    expect(reply(view.respond)).toEqual([true, { ok: true }]);
     expect(finish).not.toHaveBeenCalled();
     expect(login.viewer).toBe(peer.connectionSignal);
     const done = await runRequest(
