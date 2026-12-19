@@ -191,7 +191,7 @@ it.each([
         .soft(summary)
         .toContain(
           failure === "syntax"
-            ? "Unexpected token"
+            ? "Unexpected"
             : phase === "build"
               ? "ENOENT: no such file or directory"
               : "Cannot find module",
@@ -199,15 +199,24 @@ it.each([
       if (failure !== "syntax") {
         expect.soft(summary).toContain(filename);
       }
-      expect.soft(summary).not.toMatch(/\b\w*Error(?: \[[^\]]+\])?:/u);
+      expect.soft(summary).not.toMatch(/\b(?:\w*Error|error)(?: \[[^\]]+\])?:/u);
       expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
-      expect.soft(summary).not.toMatch(/still running|keeps running/u);
+      expect.soft(summary).not.toMatch(/still running|keeps running|Bun v|Node\.js v/u);
       expect.soft(summary).toContain("https://docs.openclaw.ai/cli/update/repair-and-recovery");
       const diagnostic = record?.steps.find((step) => step.step === "outcome");
       expect.soft(diagnostic?.detail).toContain(filename);
-      expect.soft(diagnostic?.detail).toMatch(/\n\s+at /u);
+      if (process.versions.bun && phase === "check" && failure === "missing input") {
+        expect.soft(diagnostic?.detail).toContain("Cannot find module");
+        expect.soft(diagnostic?.detail).toContain("Bun v");
+      } else {
+        expect.soft(diagnostic?.detail).toMatch(/\n\s+at /u);
+      }
       if (failure === "syntax") {
-        expect.soft(diagnostic?.detail).toContain(`${filename}:1\nconst broken = ;\n`);
+        if (process.versions.bun) {
+          expect.soft(diagnostic?.detail).toContain("1 | const broken = ;");
+        } else {
+          expect.soft(diagnostic?.detail).toContain(`${filename}:1\nconst broken = ;\n`);
+        }
         expect.soft(diagnostic?.detail).toMatch(/const broken = ;\n\s+\^/u);
         expect.soft(summary).not.toContain(`${filename}:1`);
         expect.soft(summary).not.toContain("const broken = ;");

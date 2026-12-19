@@ -124,17 +124,21 @@ function formatUpdateRunDiagnostic(value: string): string {
     .trim()
     .split(/\r?\n/u)
     .map((line) => line.replace(/^npm (?:error|ERR!)(?: |$)/u, ""));
-  const error = lines.findIndex((line) => /^\w*Error(?: \[[^\]]+\])?:/u.test(line));
+  const error = lines.findIndex((line) =>
+    /^(?:\w*Error|error|E[A-Z0-9_]+)(?: \[[^\]]+\])?:/u.test(line),
+  );
   if (error !== -1) {
     lines.splice(0, error);
   }
-  const frame = lines.findIndex((line) => /^\s+at /u.test(line));
+  const frame = lines.findIndex((line) =>
+    /^\s+(?:at |(?:path|syscall|errno|code):)|^(?:Bun|Node\.js) v\d/u.test(line),
+  );
   if (frame !== -1) {
     lines.splice(frame);
   }
   return lines
     .join(" ")
-    .replace(/^\w*Error(?: \[[^\]]+\])?:\s*/u, "")
+    .replace(/^(?:\w*Error|error)(?: \[[^\]]+\])?:\s*/u, "")
     .replace(/\s+/gu, " ")
     .trim();
 }
@@ -196,6 +200,19 @@ export function renderUpdateRunSummary(
       const text = value ? formatUpdateRunDiagnostic(value) : undefined;
       if (text) {
         diagnostics.add(text);
+      }
+    }
+    for (const fact of step.failureFacts ?? []) {
+      if (fact.affectedKey && fact.affectedKey !== "<root>" && fact.message) {
+        const message = formatUpdateRunDiagnostic(fact.message);
+        if (message) {
+          diagnostics.delete(message);
+          diagnostics.add(
+            message.startsWith(`${fact.affectedKey}:`)
+              ? message
+              : `${fact.affectedKey}: ${message}`,
+          );
+        }
       }
     }
   }

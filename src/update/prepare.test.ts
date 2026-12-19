@@ -851,18 +851,15 @@ if (args[0] === 'pack') {
 it.each([
   [
     "missing input",
-    "require('node:fs').readFileSync('missing-install-input.json');",
+    "function readInstallInput() { require('node:fs').readFileSync('missing-install-input.json'); }\nfunction validateInstallInputs() { readInstallInput(); }\nfunction prepareLifecycle() { validateInstallInputs(); }\nprepareLifecycle();",
     "ENOENT: no such file or directory",
   ],
-  [
-    "application",
-    "throw new Error('install validation failed');",
-    "Error: install validation failed",
-  ],
-  ["syntax", "const broken = ;", "SyntaxError: Unexpected token"],
+  ["application", "throw new Error('install validation failed');", "install validation failed"],
+  ["syntax", "const broken = ;", "Unexpected"],
 ])(
   "keeps a real npm lifecycle failure readable (%s) without changing its diagnostics",
   async (failure, source, cause) => {
+    await fs.symlink(requireNodeTool("npm"), path.join(bin, "npm"));
     const pkg = path.join(root, "pkg");
     const staging = path.join(root, "staging");
     await Promise.all([pkg, staging].map((dir) => fs.mkdir(dir)));
@@ -895,31 +892,15 @@ it.each([
     if (result.ok) {
       throw new Error("Expected the install script to fail");
     }
-    const record = {
-      status: "failed" as const,
-      reason: result.reason,
-      steps: [{ step: "outcome", status: "failed" as const, stderrTail: result.stderrTail }],
-    };
-    const original = JSON.stringify(record);
-    expect(result.stderrTail).toMatch(/npm.*(?:error|ERR!).*\s+at /u);
-    expect(result.stderrTail).toContain(cause);
+    const diagnostic = stripAnsi(result.stderrTail);
+    expect(diagnostic).toContain(cause);
     expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
-    expect(stripAnsi(result.stderrTail).length).toBeGreaterThan(1024);
-    const summary = renderUpdateRunSummary(record);
-    const plainCause = cause.replace(/^\w*Error: /u, "");
-    expect.soft(summary).toContain(plainCause);
-    expect.soft(summary).not.toMatch(/\b\w*Error(?: \[[^\]]+\])?:/u);
-    expect.soft(summary).not.toContain("node install.cjs");
-    expect.soft(summary).not.toMatch(/path .*openclaw/u);
-    expect.soft(summary).not.toContain(source);
-    expect.soft(summary).not.toContain("^");
     if (failure === "missing input") {
-      expect.soft(summary).toContain("missing-install-input.json");
+      expect(diagnostic.length).toBeGreaterThan(1024);
+      expect(diagnostic).toContain("readInstallInput");
+      expect(diagnostic).toContain("validateInstallInputs");
     }
-    expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
-    expect.soft(summary).not.toContain("throw err;");
-    expect.soft(summary).not.toContain("node:fs:");
-    expect(JSON.stringify(record)).toBe(original);
+    expect(diagnostic).toMatch(/npm (?:error|ERR!) +at /u);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("npm_config_offline", "true");
     vi.stubEnv("npm_config_cache", path.join(root, "cache"));
@@ -941,7 +922,7 @@ it.each([
         runningRoot,
         runningVersion: "2026.11.20",
         channel: "stable",
-        node: process.execPath,
+        node,
       });
       expect(outcome).toMatchObject({ status: "failed", reason: "package-install-failed" });
       const saved = await getUpdateRunAsync(run.runId);
@@ -951,9 +932,10 @@ it.each([
       expect.soft(detail).toMatch(/path .*openclaw/u);
       expect.soft(detail).toMatch(/npm (?:error|ERR!) +at /u);
       expect.soft(detail?.length).toBeLessThanOrEqual(1024);
+      const raw = JSON.stringify(saved);
       const preparedSummary = renderUpdateRunSummary(saved!);
-      expect.soft(preparedSummary).toContain(plainCause);
-      expect.soft(preparedSummary).not.toMatch(/\b\w*Error(?: \[[^\]]+\])?:/u);
+      expect.soft(preparedSummary).toContain(cause);
+      expect.soft(preparedSummary).not.toMatch(/\b(?:\w*Error|error)(?: \[[^\]]+\])?:/u);
       expect.soft(preparedSummary).not.toContain("node install.cjs");
       expect.soft(preparedSummary).not.toMatch(/path .*openclaw/u);
       expect.soft(preparedSummary).not.toContain(source);
@@ -961,10 +943,13 @@ it.each([
       if (failure === "missing input") {
         expect.soft(detail).toContain("missing-install-input.json");
         expect.soft(preparedSummary).toContain("missing-install-input.json");
+        expect.soft(preparedSummary).not.toMatch(/\b(?:path|syscall|errno|code):/u);
       } else {
-        expect.soft(detail).toContain(`install.cjs:1
-npm error ${source}
-`);
+        if (process.versions.bun) {
+          expect.soft(detail).toContain(`1 | ${source}`);
+        } else {
+          expect.soft(detail).toContain(`install.cjs:1\nnpm error ${source}\n`);
+        }
         expect.soft(detail).toMatch(/\nnpm error +\^/u);
       }
       expect.soft(preparedSummary).not.toContain("throw err;");
@@ -975,6 +960,7 @@ npm error ${source}
       expect
         .soft(preparedSummary)
         .toContain("https://docs.openclaw.ai/cli/update/repair-and-recovery");
+      expect(JSON.stringify(saved)).toBe(raw);
       expect(await readTrial()).toBeNull();
       expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
     } finally {

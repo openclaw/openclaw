@@ -1,5 +1,6 @@
 import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { findRetiredConfigUpgradeRequirement } from "../../commands/doctor/shared/retired-config-formats.js";
+import { CircularIncludeError } from "../../config/includes.js";
 import { isConfigReadFailure } from "../../config/io.invalid-config.js";
 import { formatConfigIssueLines } from "../../config/issue-format.js";
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
@@ -80,7 +81,14 @@ export function createUpdateConfigFailure(
   }
   const sourceIssue = snapshot.issues.find((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID");
   if (sourceIssue) {
-    const source = sanitizeTerminalText(sourceIssue.source ?? snapshot.path);
+    const circular = collectNestedErrorCandidates(sourceIssue).find(
+      (error) => error instanceof CircularIncludeError,
+    );
+    const source = sanitizeTerminalText(
+      sourceIssue.source ?? circular?.chain.at(-2) ?? snapshot.path,
+    );
+    const included = circular ? sanitizeTerminalText(circular.includePath) : undefined;
+    const includedFilename = included?.split(/[\\/]/u).at(-1);
     const filename = source.split(/[\\/]/u).at(-1) || source;
     const position = sourceIssue.source
       ? [
@@ -94,10 +102,14 @@ export function createUpdateConfigFailure(
       : undefined;
     const message = sourceIssue.source
       ? `${filename} has a JSON5 syntax error${position ? ` at line ${position[1]}, column ${position[2]}` : ""}.`
-      : `OpenClaw couldn’t resolve configuration includes for ${filename}.`;
+      : includedFilename
+        ? `${filename} includes ${includedFilename}, creating a circular configuration include.`
+        : `OpenClaw couldn’t resolve configuration includes for ${filename}.`;
     const nextAction = sourceIssue.source
       ? `Edit ${source} to fix its syntax, then retry the update.`
-      : `Check the $include entries starting in ${source}, then retry the update.`;
+      : included
+        ? `Edit ${source} to remove its circular $include reference to ${included}, then retry the update.`
+        : `Check the $include entries starting in ${source}, then retry the update.`;
     return new UpdatePreMutationError(
       "invalid-config",
       `Update refused: ${message} ${nextAction}`,
