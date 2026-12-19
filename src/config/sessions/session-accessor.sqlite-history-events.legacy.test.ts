@@ -152,6 +152,36 @@ it.each(["indexed", "unclassified"])("rejects malformed %s session headers", asy
   expect(() => readSessionTranscriptHistoryEvents(scope)).toThrow(SyntaxError);
 });
 
+it.each(["indexed", "unindexed"])(
+  "resolves a NUL inherited entry ID through %s navigation",
+  async (kind) => {
+    const copiedId = "copied\0id";
+    const events = [
+      { type: "session", id: scope.sessionId, inheritedThrough: [copiedId] },
+      messageEvent(copiedId, null, "Copied answer.", "assistant"),
+      messageEvent("local", copiedId, "Local answer.", "assistant"),
+    ];
+    await seedRows([null, ...events].map((event) => JSON.stringify(event)));
+    if (kind === "indexed") {
+      await replaceTranscriptEvents(scope, events);
+      expect(
+        openDatabase()
+          .db.prepare(
+            "SELECT seq FROM transcript_event_identities WHERE session_id = ? AND event_id = ?",
+          )
+          .get(scope.sessionId, scope.sessionId),
+      ).toEqual({ seq: 0 });
+    }
+    const history = readSessionTranscriptHistoryEvents(scope);
+    expect(
+      history.find((row) => historyEventId(row) === copiedId)?.displayPosition?.inherited,
+    ).toBe(true);
+    expect(
+      history.find((row) => historyEventId(row) === "local")?.displayPosition?.inherited,
+    ).toBeUndefined();
+  },
+);
+
 it("finds the header when imported active rows start at a negative sequence", async () => {
   await seedUnindexedTranscriptForTest({
     ...scope,

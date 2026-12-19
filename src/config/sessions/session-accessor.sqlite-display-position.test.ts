@@ -7,7 +7,7 @@ import { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-scop
 
 const postgres = usePostgresFixture();
 
-it("bounds PostgreSQL header candidates before fetching their payloads", () => {
+it.each(["copied", "copied\0id"])("bounds PostgreSQL header candidates for %j", (inheritedId) => {
   const db = postgres.connection();
   const payload = (seq: number, event: unknown): Record<string, SQLOutputValue> => ({
     seq,
@@ -17,9 +17,14 @@ it("bounds PostgreSQL header candidates before fetching their payloads", () => {
   });
   const candidates = [
     payload(1, []),
-    payload(2, { type: "session", id: "session", inheritedThrough: ["copied"] }),
+    payload(2, { type: "session", id: "session", inheritedThrough: [inheritedId] }),
   ];
   const query = vi.spyOn(db, "query").mockImplementation((sql, parameters) => {
+    for (const parameter of parameters ?? []) {
+      if (typeof parameter === "string") {
+        expect(parameter).not.toContain("\\x00");
+      }
+    }
     let rows: Array<Record<string, SQLOutputValue>>;
     if (sql.includes('as "header_type"')) {
       rows = [{ ...payload(0, null), header_type: null, header_valid: 1 }];
@@ -75,6 +80,9 @@ it("bounds PostgreSQL header candidates before fetching their payloads", () => {
     expect(parameters?.[Number(upper?.[1]) - 1]).toBe(4);
     expect(parameters?.[Number(after?.[1]) - 1]).toBe(index);
   }
-  expect(query).toHaveBeenCalledTimes(4);
-  expect(rows.map(({ displayPosition }) => displayPosition?.inherited)).toEqual([true, undefined]);
+  expect(query).toHaveBeenCalledTimes(inheritedId === "copied" ? 4 : 3);
+  expect(rows.map(({ displayPosition }) => displayPosition?.inherited)).toEqual([
+    inheritedId === "copied" ? true : undefined,
+    undefined,
+  ]);
 });

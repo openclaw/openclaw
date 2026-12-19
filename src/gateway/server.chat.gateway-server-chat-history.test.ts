@@ -460,7 +460,6 @@ describe("gateway server chat", () => {
             created_at: seq,
           })),
         });
-        // Preserve imported bytes that the normal transcript writer would reject.
         if (kind === "NUL" || kind === "overdepth") {
           runOpenClawAgentWriteTransaction(
             ({ db }) => {

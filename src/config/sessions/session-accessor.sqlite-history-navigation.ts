@@ -49,10 +49,12 @@ function navigationCandidatesSql(
     ) ELSE true END`;
 }
 
+export function canFilterTranscriptEventId(id: string): boolean {
+  return toUSVString(id) === id && !id.includes("\0");
+}
+
 function canFilterEventIds(eventIds: readonly string[] | undefined): eventIds is readonly string[] {
-  return (
-    eventIds !== undefined && eventIds.every((id) => toUSVString(id) === id && !id.includes("\0"))
-  );
+  return eventIds !== undefined && eventIds.every(canFilterTranscriptEventId);
 }
 
 function unindexedNavigationQuery(

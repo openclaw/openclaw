@@ -6,13 +6,17 @@ import {
   executeSqliteQueryTakeFirstSync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
 import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import {
   createTranscriptDisplayPositionFromActivity,
   createTranscriptDisplaySource,
 } from "../../sessions/transcript-display-position.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import { iterateUnindexedTranscriptNavigation } from "./session-accessor.sqlite-history-navigation.js";
+import {
+  canFilterTranscriptEventId,
+  iterateUnindexedTranscriptNavigation,
+} from "./session-accessor.sqlite-history-navigation.js";
 import {
   getActiveTranscriptKysely,
   readProjectionTranscriptPayload,
@@ -80,8 +84,6 @@ export function positionTranscriptDisplayEvents<
         JSON.parse(readProjectionTranscriptPayload(projection, first, first.seq)),
       ]);
     }
-    // Every raw row is active only when the contiguous transcript has no header.
-    // Use its actual first sequence: imported transcripts can start below zero.
     const headerless =
       !projection.state.needsRebuild &&
       projection.state.activeEventCount === projection.state.indexedSeq - first.seq + 1;
@@ -117,13 +119,16 @@ export function positionTranscriptDisplayEvents<
     anchors.push(through);
   }
   const sequences = new Map<string, number>();
-  if (anchors.length > 0) {
+  const indexedAnchors = isPostgresSqlConnection(projection.database.db)
+    ? anchors.filter(canFilterTranscriptEventId)
+    : anchors;
+  if (indexedAnchors.length > 0) {
     const rows = executeSqliteQuerySync(
       projection.database.db,
       getActiveTranscriptKysely(projection.database)
         .selectFrom(
           /* kysely-allow-raw: drive key lookups from requested IDs instead of the sequence range. */
-          sql<{ value: string }>`${sqliteStringSet(anchors)}`.as("requested"),
+          sql<{ value: string }>`${sqliteStringSet(indexedAnchors)}`.as("requested"),
         )
         .crossJoin("transcript_event_identities as identity")
         .select(["identity.event_id", "identity.seq"])
