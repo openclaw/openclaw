@@ -2,7 +2,10 @@
 
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { createDeferred as deferred } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred as deferred,
+} from "../../../test/helpers/promise.js";
 import type { GatewaySessionRow, SessionsListResult, SessionsPatchResult } from "../api/types.ts";
 import type { SessionPatchOutcome } from "../lib/sessions/patch.ts";
 import {
@@ -88,6 +91,7 @@ it.each([
   ]);
   const children = deferred<SessionsListResult>();
   let query = deferred<SessionsListResult>();
+  const patchStarted = deferred<void>();
   const markRead = deferred<SessionsPatchResult>();
   let childReads = 0,
     heldReads = 0,
@@ -99,6 +103,7 @@ it.each([
     const params = asOptionalRecord(raw);
     if (method === "sessions.patch") {
       patchReads += 1;
+      patchStarted.resolve();
       return markRead.promise;
     }
     if (method === "sessions.list") {
@@ -200,7 +205,12 @@ it.each([
           { unread: false },
           { agentId: "main", expectedMarkedUnreadAt: null },
         );
-        await waitForFast(() => expect(patchReads).toBe(1));
+        await awaitGateBeforeSettlement(
+          patchStarted.promise,
+          readOperation,
+          "Read operation settled before sessions.patch was dispatched",
+        );
+        expect(patchReads).toBe(1);
         expect(canonical()?.unread).toBe(false);
       } else if (mode === "introduced-local" || newer) {
         sessions.patchRowLocal(key, { thinkingLevel: "high" });
