@@ -331,7 +331,6 @@ describe("isolated Vitest admission", () => {
   });
 
   it("does not treat related source operands as an empty whole-UI selection", () => {
-    const uiConfig = "test/vitest/vitest.ui-e2e.config.ts";
     expect(() =>
       admitArgs(["--run", "related", "src/input.ts", "--config", uiConfig], new Set([uiConfig])),
     ).toThrow("Isolated test target");

@@ -1163,7 +1163,7 @@ export async function runVitest(
   const canonicalRootRun =
     execution &&
     !hasAlternateVitestRootArg(vitestArgs) &&
-    !hasNonRunVitestSubcommand(vitestArgs) &&
+    (!hasNonRunVitestSubcommand(vitestArgs) || getVitestSubcommand(vitestArgs) === "related") &&
     !hasExplicitDisabledRunFlag(vitestArgs);
   const canonicalSelection = canonicalRootRun && !hasExplicitVitestProjectArg(vitestArgs);
   const invocationEnv =

@@ -305,6 +305,20 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
+  reportTest(
+    "rejects related JSON reporter stdout before launching",
+    async ({ expect, reports }) => {
+      const result = await reports.run("serial", {
+        entry: "projects",
+        report: false,
+        nativeArgs: ["related", "covered.ts", "--run", "--reporter=json"],
+      });
+      expect(result.code, result.stderr).toBe(2);
+      expect(result.stderr).toContain("JSON stdout requires one project");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
   reportTest.for([false, true])(
     "preserves existing coverage output on a native project collision (explicit=%s)",
     async (explicit, { expect, reports }) => {

@@ -4779,11 +4779,12 @@ export function buildVitestRunPlans(
     }
     const config = VITEST_CONFIG_BY_KIND[kind] ?? DEFAULT_VITEST_CONFIG;
     const useCliTargetArgs =
-      kind === "e2e" ||
-      kind === "packageContract" ||
-      grouped.every((targetArg) => isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) ||
-      (kind === "default" &&
-        grouped.every((targetArg) => isTestFileTarget(toRepoRelativeTarget(targetArg, cwd))));
+      getVitestSubcommand(nonTargetArgs) !== "related" &&
+      (kind === "e2e" ||
+        kind === "packageContract" ||
+        grouped.every((targetArg) => isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) ||
+        (kind === "default" &&
+          grouped.every((targetArg) => isTestFileTarget(toRepoRelativeTarget(targetArg, cwd)))));
     const useWholeConfigTarget = grouped.some((targetArg) =>
       shouldUseWholeConfigTarget(kind, targetArg, cwd),
     );

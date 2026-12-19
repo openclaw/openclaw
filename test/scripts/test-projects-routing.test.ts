@@ -333,6 +333,12 @@ describe("test-projects args", () => {
     expect(parsed.filter).toContain(file);
   });
 
+  it("keeps file-scoped related selection separate from source operands", () => {
+    const file = "src/commands/models.set.e2e.test.ts";
+    const args = ["related", "src/runtime.ts", "--run"];
+    expect(planRuns([file, "--", ...args])).toEqual([expectedPlan("e2e", [file], args)]);
+  });
+
   it.each([["--watch", "false"], ["--no-watch"]])(
     "preserves native watch controls after the wrapper separator: %j",
     (...flags) => {

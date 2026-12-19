@@ -84,7 +84,12 @@ export async function createVitestReportOwner(invocations: Invocation[], cwd: st
       }
       const { options } = parseCLI(["vitest", ...args], { allowUnknownOptions: true });
       const list = hasNonRunVitestSubcommand(args, listCommand);
-      jsonStdout ||= list && "json" in options && typeof options.json === "boolean";
+      const reporters = [options.reporter ?? [], options.reporters ?? []].flat();
+      const jsonOutput =
+        typeof options.outputFile === "string" ? options.outputFile : options.outputFile?.json;
+      jsonStdout ||= list
+        ? "json" in options && typeof options.json === "boolean"
+        : reporters.includes("json") && !jsonOutput;
       const outputs = list
         ? ["json" in options ? options.json : undefined]
         : typeof options.outputFile === "string"
