@@ -363,6 +363,31 @@ With `security=allowlist`, every pipeline and chained (`;`, `&&`, `||`) segment 
 
 See [Allowlist](/tools/exec-approvals#allowlist-per-agent), [Safe bins](/tools/exec-approvals#safe-bins-stdin-only), and [Safe bins versus allowlist](/tools/exec-approvals#safe-bins-versus-allowlist).
 
+## Literal content in shell commands
+
+Use file tools to write literal Markdown, JSON, or source code only when they can
+write to the intended destination. A workspace file tool may not reach a connected
+node. If the destination shell supports POSIX heredocs and the execution policy
+permits them, quote the delimiter to pass literal text:
+
+```bash
+cat <<'OPENCLAW_LITERAL'
+# Example
+Run `printf hello` to print a greeting.
+{"example":"$HOME", "expression":"$(printf hello)"}
+OPENCLAW_LITERAL
+```
+
+This prints the content without expanding its backticks, variable references, or
+command substitutions. Choose a delimiter that does not appear on a line by
+itself in the content. An unquoted delimiter allows shell expansion before the
+receiving program sees the text; a Python raw string inside it does not prevent
+that expansion.
+
+Quoting does not change [exec policy](/tools/exec-approvals) or
+[sandbox restrictions](/gateway/sandboxing): heredocs can still require approval
+or be denied. CMD and PowerShell do not use POSIX heredoc syntax.
+
 ## Examples
 
 Foreground:

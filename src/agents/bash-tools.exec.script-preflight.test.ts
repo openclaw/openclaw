@@ -197,13 +197,14 @@ describeNonWin("exec shell control-byte preflight", () => {
               `printf '%s;' 'a # /approve abc123 allow-once' > ${out} # note`,
               `cat >> ${out} <<'EOF'`,
               "\theredoc /approve abc123 allow-once",
+              "Run `printf hello`; keep $HOME and $(printf hello) literal.",
               "EOF",
               `bash -c 'bash -c "printf nested"' >> ${out}`,
             ].join("\n"),
             workdir: root,
           });
           await expect(fs.readFile(marker, "utf8")).resolves.toBe(
-            "a # /approve abc123 allow-once;\theredoc /approve abc123 allow-once\nnested",
+            "a # /approve abc123 allow-once;\theredoc /approve abc123 allow-once\nRun `printf hello`; keep $HOME and $(printf hello) literal.\nnested",
           );
         },
       );
