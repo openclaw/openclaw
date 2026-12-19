@@ -60,7 +60,11 @@ it("does not offer audio-only credentials to chat catalog hooks", async () => {
       const authStore = {
         version: 1 as const,
         profiles: {
-          audio: createOAuthRefreshCredential({ access: "synthetic-audio", accountId: "audio" }),
+          audio: createOAuthRefreshCredential({
+            access: "synthetic-audio",
+            accountId: "audio",
+            expires: Date.now() + 30 * 60 * 1000,
+          }),
           chat: createApiKeyCredential("openai", "synthetic-chat"),
           "byteplus:audio": createApiKeyCredential("byteplus", "synthetic-audio"),
           "byteplus:chat": createApiKeyCredential("byteplus", "synthetic-chat"),
@@ -89,10 +93,11 @@ it("does not offer audio-only credentials to chat catalog hooks", async () => {
         agentDir: state.agentDir(),
         env: state.env,
       });
+      expect(run).toHaveBeenCalledOnce();
+      await run.mock.results[0]!.value;
       expect(providers?.openai?.models).toContainEqual(
         expect.objectContaining({ id: "shared", name: "Chat" }),
       );
-      expect(run).toHaveBeenCalledOnce();
       await expect(
         resolveApiKeyForProvider({
           provider: "openai",
