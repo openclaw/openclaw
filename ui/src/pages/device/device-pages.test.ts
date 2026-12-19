@@ -8,7 +8,6 @@ import type {
   NativeDeviceSettingsSnapshot,
 } from "../../app/native-device-settings.ts";
 import { i18n } from "../../i18n/index.ts";
-import { createChromeExtensionSetupResult } from "../../test-helpers/chrome-extension-setup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createIosNativeDeviceSettingsSnapshot,
@@ -45,7 +44,7 @@ function createCapability(snapshot: Snapshot | null = createNativeDeviceSettings
     openSystemSettings: vi.fn(),
     openPanel: vi.fn(),
     checkForUpdates: vi.fn(),
-    setupChromeExtension: vi.fn().mockResolvedValue(createChromeExtensionSetupResult()),
+    setupChromeExtension: vi.fn<Capability["setupChromeExtension"]>(),
     installChromeExtension: vi.fn(),
     refresh: vi.fn(),
     dispose: vi.fn(),

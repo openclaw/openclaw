@@ -54,7 +54,7 @@ permissions:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   PREFLIGHT_WORKFLOW_SHA: ${{ github.workflow_sha }}
 
 jobs:
@@ -127,7 +127,7 @@ jobs:
       matrix:
         stage: [guards, types, lint-core, lint-extensions, lintformat]
     # The 2026-09-01 probe delivered 4 CPUs/15 GiB for 16, versus 8 CPUs/31 GiB for 32.
-    # Request 32 to clear parallel-check thresholds; see docs/ci.md#blacksmith-runner-capacity.
+    # Request 32 to clear parallel-check thresholds; see contributing/ci.md#blacksmith-runner-capacity.
     runs-on: &linux_runner_xlarge >-
       ${{ vars.OPENCLAW_RELEASE_RUNNER_GROUP != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
       toJSON(vars.OPENCLAW_RELEASE_RUNNER_GROUP), toJSON((vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' ||
@@ -214,6 +214,15 @@ jobs:
       - name: Setup ripgrep for source checks
         timeout-minutes: 10
         uses: ./.release-harness/.github/actions/setup-ripgrep
+
+      - name: Prefetch historical sources for extended-stable guards
+        if: ${{ matrix.stage == 'guards' && inputs.npm_dist_tag == 'extended-stable' }}
+        run: |
+          [[ -f scripts/database-worker-inventory.mjs ]] || exit 0
+          timeout --kill-after=10s 120s git diff --no-ext-diff --no-textconv --no-renames --numstat refs/remotes/origin/main...HEAD -- \
+            {src,extensions,scripts,packages}/'*.'{ts,tsx,js,mjs,mts,cts,cjs} \
+            ':!*.test.*' ':!*.spec.*' ':!*/__tests__/*' ':!*/fixtures/*' ':!*/test/*' >/dev/null ||
+            echo '::warning::Historical source prefetch failed; continuing with normal Git reads.'
 
       - name: Check source, test types, and architecture
         env:
@@ -335,7 +344,7 @@ jobs:
     needs: validate_npm_request
     if: ${{ needs.validate_npm_request.result == 'success' && (inputs.preflight_phase == 'prepare' || inputs.preflight_phase == 'all' || inputs.preflight_phase == 'build-only') }}
     # The 2026-09-01 probe delivered 4 CPUs/15 GiB for 16, versus 8 CPUs/31 GiB for 32.
-    # Request 32 to clear parallel-check thresholds; see docs/ci.md#blacksmith-runner-capacity.
+    # Request 32 to clear parallel-check thresholds; see contributing/ci.md#blacksmith-runner-capacity.
     runs-on: *linux_runner_xlarge
     outputs:
       prepared_bundle_json: ${{ steps.describe.outputs.bundle_json }}

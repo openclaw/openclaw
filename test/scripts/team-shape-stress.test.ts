@@ -495,6 +495,7 @@ it("rejects overflowing timer intervals before connecting", async () => {
 it("retains more than 100,000 refusals without ending the requested replay", async () => {
   let clock = 1000;
   const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  const monotonicNow = vi.spyOn(performance, "now").mockImplementation(() => clock);
   pauses.override = async (ms) => {
     clock += ms;
   };
@@ -522,6 +523,7 @@ it("retains more than 100,000 refusals without ending the requested replay", asy
             return { type: "res", id: "fixture", ok: true, payload: { auth: { scopes: [] } } };
           }
           if (++calls === 100_001) {
+            clock += 5;
             enough.resolve();
           }
           return {
@@ -543,6 +545,7 @@ it("retains more than 100,000 refusals without ending the requested replay", asy
     await recorder?.dispose();
     pauses.override = undefined;
     now.mockRestore();
+    monotonicNow.mockRestore();
   }
 });
 

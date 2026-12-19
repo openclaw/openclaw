@@ -46,7 +46,7 @@ Also useful for backup decisions:
 - Telegram bot token: config/env or `channels.telegram.tokenFile` (regular file only; symlinks rejected)
 - Discord bot token: config/env or SecretRef (env/file/exec/store providers)
 - Slack tokens: config/env (`channels.slack.*`)
-- Pairing allowlists: shared database (by default, `~/.openclaw/state/openclaw.sqlite`), scoped by channel and account; see [Pairing state](/channels/pairing#where-the-state-lives) and [Database engines](/reference/database-engines)
+- Pairing allowlists: shared database (by default, `~/.openclaw/state/openclaw.sqlite`), scoped by channel and account; see [Pairing state](/channels/pairing#where-the-state-lives) and [PostgreSQL operator guide](/gateway/postgresql)
 - Shared model auth profiles: `~/.openclaw/state/openclaw.sqlite`, in `config_machine_state` rows keyed by `authProfiles.store` (credentials) and `authProfiles.state` (related auth state). The key column is `state_key`.
 - Agent-local model auth profiles: `~/.openclaw/agents/<agentId>/agent/openclaw-agent.sqlite` (`auth_profile_store`, with related auth state in `auth_profile_state`)
 - MCP OAuth sessions: `~/.openclaw/state/openclaw.sqlite` (`mcp_oauth_stores`)
@@ -81,6 +81,7 @@ OpenClaw loads workspace-local `.env` files for agents and tools, but never lets
 - Any key starting with `OPENCLAW_` is blocked from untrusted workspace `.env` files, reserving the whole runtime namespace so a future `OPENCLAW_*` control is blocked by default rather than silently inheritable from checked-in or attacker-supplied `.env` content.
 - Channel and provider endpoint-routing settings are also blocked from workspace `.env` overrides (for example `MATRIX_HOMESERVER`, `MATTERMOST_URL`, `IRC_HOST`, `SYNOLOGY_CHAT_INCOMING_URL`, `AZURE_SPEECH_ENDPOINT`, `AZURE_OPENAI_RESOURCE_NAME`, `GOOGLE_CLOUD_LOCATION`, and other keys ending in `_ENDPOINT`), so a cloned workspace cannot redirect bundled connector traffic through local endpoint config. These must come from the gateway process environment, global runtime dotenv, explicit config, or `env.shellEnv`.
 - Executable search-path roots are blocked from workspace `.env` files (for example `PATH`, `PNPM_HOME`, `NPM_CONFIG_PREFIX`, `MISE_DATA_DIR`, and `XDG_BIN_HOME`). npm's unprefixed `PREFIX` and `DESTDIR` variables are also blocked because they can select its global npm configuration. For package-manager roots supplied by the trusted environment, the CLI PATH bootstrap rejects relative or workspace-contained candidates before adding them to child-process `PATH`. Inherited `PATH` entries remain operator-controlled, including relative and workspace-local entries.
+- OpenClaw ignores the Node.js compile cache path (`NODE_COMPILE_CACHE`) and temporary directory settings (`TMPDIR`, `TMP`, `TEMP`) in workspace `.env` files.
 - Corepack settings such as `COREPACK_HOME` are blocked from workspace `.env` files. Global package-manager probes run from your home directory and ignore Corepack project settings. Trusted process and global configuration can still select your package-manager cache and registry.
 - Trusted process/OS environment variables, global runtime dotenv, config `env`, and enabled login-shell import still apply - this only constrains workspace `.env` file loading.
 

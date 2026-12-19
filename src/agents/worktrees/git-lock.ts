@@ -1,10 +1,11 @@
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import { WorktreeRemovalContentionError } from "./errors.js";
 import { commandError, runGit, listGitWorktrees, worktreePathExists } from "./git.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
-const OPENCLAW_LOCK_PATTERN = /^openclaw pid=(\d+)$/;
+const WORKTREE_LOCK_REASON_PATTERN = /^openclaw pid=(\d+)$/;
 
 type LockState =
   | { kind: "none" }
@@ -25,7 +26,7 @@ function classifyLockReason(reason: string | undefined): LockState {
   if (reason === undefined) {
     return { kind: "none" };
   }
-  const match = OPENCLAW_LOCK_PATTERN.exec(reason);
+  const match = WORKTREE_LOCK_REASON_PATTERN.exec(reason);
   if (!match) {
     return { kind: "foreign", reason };
   }
@@ -95,12 +96,39 @@ export async function assertManagedWorktreeRemovalComplete(
   }
 }
 
-async function runLock(record: ManagedWorktreeRecord, options?: LockOptions) {
+type WorktreeLocation = Pick<ManagedWorktreeRecord, "repoRoot" | "path">;
+const processLockReason = () => `openclaw pid=${process.pid}`;
+
+async function runLock(record: WorktreeLocation, options?: LockOptions) {
   return await runGit(
     record.repoRoot,
-    ["worktree", "lock", "--reason", `openclaw pid=${process.pid}`, record.path],
+    ["worktree", "lock", "--reason", processLockReason(), record.path],
     options,
   );
+}
+
+export async function lockWorktreeForClone(
+  record: WorktreeLocation,
+  gitDir: string,
+  options: LockOptions,
+  rollbackGuard: () => void,
+) {
+  const result = await runLock(record, options);
+  if (result.code !== 0) {
+    throw commandError("git worktree lock", result);
+  }
+  return async () => {
+    rollbackGuard();
+    // A lost registration has no lock to release. Never unlock a replacement owner's checkout.
+    if (!(await worktreePathExists(gitDir))) {
+      return;
+    }
+    const reason = await readFile(path.join(gitDir, "locked"), "utf8");
+    if (reason.trimEnd() !== processLockReason()) {
+      throw new Error("Worktree clone lock changed; preserve the checkout for recovery.");
+    }
+    await unlockWorktree(record, { beforeRun: rollbackGuard });
+  };
 }
 
 export async function lockWorktreeForProcess(
@@ -127,8 +155,8 @@ export async function lockWorktreeForProcess(
 }
 
 export async function unlockWorktree(
-  record: ManagedWorktreeRecord,
-  options?: Pick<NonNullable<Parameters<typeof runGit>[2]>, "signal" | "beforeRun">,
+  record: WorktreeLocation,
+  options?: LockOptions,
 ): Promise<void> {
   const result = await runGit(record.repoRoot, ["worktree", "unlock", record.path], options);
   if (result.code !== 0) {

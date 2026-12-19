@@ -7,8 +7,16 @@ import {
   resolveDefaultAgentId,
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
-import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
+import {
+  isValidAgentId,
+  normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
+  normalizeAgentIdStrict,
+} from "../../routing/session-key.js";
+import {
+  includesOpenClawAgentDatabasePath,
+  isSameOpenClawAgentDatabasePath,
+} from "../../state/openclaw-agent-db.paths.js";
 import {
   resolveSessionStoreCompatibilityAgentId,
   tryResolveLegacyCompatibilityAgentId,
@@ -271,7 +279,7 @@ export function resolveAgentSessionStoreTargets(
   params: SessionStoreTargetReadOptions & { sqliteOnly?: boolean },
 ): SessionStoreTarget[] {
   const env = params.env ?? process.env;
-  const normalized = normalizeAgentIdStrict(agentId);
+  const normalized = normalizeAgentIdSelectorStrict(agentId);
   if (!normalized.ok) {
     return [];
   }
@@ -387,6 +395,27 @@ export function resolveConfiguredAgentDatabaseCandidatePaths(
   ];
 }
 
+export function selectConfiguredAgentDatabaseOwner(
+  targets: readonly { agentId: string; path: string }[],
+  pathname: string,
+  registeredAgentId: string | undefined,
+): string | undefined {
+  const owners = new Set(
+    targets
+      .filter((target) => includesOpenClawAgentDatabasePath([target.path], pathname))
+      .map((target) => target.agentId),
+  );
+  if (owners.size > 0) {
+    return owners.size === 1 ? [...owners][0] : undefined;
+  }
+  return registeredAgentId &&
+    isValidAgentId(registeredAgentId) &&
+    normalizeAgentId(registeredAgentId) === registeredAgentId &&
+    !targets.some((target) => target.agentId === registeredAgentId)
+    ? registeredAgentId
+    : undefined;
+}
+
 function nativeAgentDatabasePath(cfg: OpenClawConfig, agentId: string, env: NodeJS.ProcessEnv) {
   return path.join(resolveAgentDir(cfg, agentId, env), "openclaw-agent.sqlite");
 }
@@ -422,7 +451,7 @@ export function resolveConfiguredAgentDatabaseTargets(
   const { env } = params;
   let requested: string | undefined;
   if (params.agentId !== undefined) {
-    const normalized = normalizeAgentIdStrict(params.agentId);
+    const normalized = normalizeAgentIdSelectorStrict(params.agentId);
     if (!normalized.ok) {
       return [];
     }
@@ -475,7 +504,7 @@ export function isConfiguredAgentDatabaseTarget(
 }
 
 function normalizeExplicitAgentId(cfg: OpenClawConfig, requestedAgent: string): string {
-  const normalized = normalizeAgentIdStrict(requestedAgent);
+  const normalized = normalizeAgentIdSelectorStrict(requestedAgent);
   if (!normalized.ok) {
     return resolveConfiguredAgentId(cfg, requestedAgent);
   }
