@@ -139,14 +139,24 @@ export function createExecRequestOwner(identity: ExecRequestIdentity): ExecReque
   };
 }
 
-export function setCurrentExecRequestUnansweredUserReply(unanswered: boolean): void {
-  const turn = state.context.getStore();
-  if (!turn) {
+export function captureCurrentExecRequestOwners(): readonly ExecRequestOwner[] | undefined {
+  return state.context.getStore()?.owners;
+}
+
+export function setExecRequestOwnersUnansweredUserReply(
+  owners: readonly ExecRequestOwner[] | undefined,
+  unanswered: boolean,
+): void {
+  if (!owners?.length) {
     return;
   }
-  for (const owner of turn.owners) {
+  for (const owner of owners) {
     owner.unansweredUserReply = unanswered;
   }
+}
+
+export function setCurrentExecRequestUnansweredUserReply(unanswered: boolean): void {
+  setExecRequestOwnersUnansweredUserReply(captureCurrentExecRequestOwners(), unanswered);
 }
 
 export function hasUnansweredUserReplyExecRequestOwner(

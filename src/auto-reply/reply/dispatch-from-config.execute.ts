@@ -214,6 +214,7 @@ export async function executeDispatch(state: PrepareDispatchExecutionReadyState)
                 params.replyOptions?.onRunVerbosityResolved?.(settings);
               },
               onObservedReplyDelivery: state.markObservedReplyDelivery,
+              onExecRequestOwnersCaptured: state.noteExecRequestOwners,
               typingPolicy: typing.typingPolicy,
               suppressTyping: typing.suppressTyping,
               onPartialReply: deferFinalTtsText

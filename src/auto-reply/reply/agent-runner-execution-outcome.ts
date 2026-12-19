@@ -1,7 +1,6 @@
 import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasCompletedSourceReplyDeliveryEvidence,
-  hasVisibleAgentPayload,
 } from "../../agents/embedded-agent-runner/delivery-evidence.js";
 import {
   isRequiredReplyExpectation,
@@ -10,7 +9,8 @@ import {
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
-  setCurrentExecRequestUnansweredUserReply,
+  captureCurrentExecRequestOwners,
+  setExecRequestOwnersUnansweredUserReply,
   withExecRequestTurn,
 } from "../../infra/exec-request-context.js";
 import { recordMessageToolRunOutcome } from "../../infra/message-tool-run-outcome-store.js";
@@ -171,43 +171,20 @@ function isInteractiveVisibleUserTurn(params: AgentTurnParams): boolean {
   );
 }
 
-function hasVisibleUserReplyFromTurn(
+function hasSettledInTurnVisibleDelivery(
   params: AgentTurnParams,
   result: AgentTurnExecutionResult,
 ): boolean {
-  if (result.outcome.kind === "aborted") {
+  if (result.outcome.kind !== "settled") {
     return false;
   }
-  if (result.outcome.kind === "rejected") {
-    return hasVisibleAgentPayload({ payloads: [result.outcome.payload] });
-  }
-  const { result: runResult, hasDirectlySentBlockReply, terminalFailurePayload } = result.outcome;
-  if (
+  const { result: runResult, hasDirectlySentBlockReply } = result.outcome;
+  return (
     hasDirectlySentBlockReply === true ||
     params.blockReplyPipeline?.didStream() === true ||
     hasCompletedSourceReplyDeliveryEvidence(runResult) ||
     hasCommittedSourceReplyDeliveryEvidence(runResult) ||
     runResult.didSendDeterministicApprovalPrompt === true
-  ) {
-    return true;
-  }
-  if (terminalFailurePayload && hasVisibleAgentPayload({ payloads: [terminalFailurePayload] })) {
-    return true;
-  }
-  const sourceReplyDeliveryMode =
-    params.followupRun.run.sourceReplyDeliveryMode ?? params.opts?.sourceReplyDeliveryMode;
-  if (sourceReplyDeliveryMode === "message_tool_only") {
-    return false;
-  }
-  if (runResult.meta?.terminalReply?.disposition === "silent") {
-    return false;
-  }
-  return (
-    runResult.meta?.terminalReply?.disposition === "visible" ||
-    hasVisibleAgentPayload(runResult, {
-      includeReasoningPayloads: false,
-      requireTerminalContent: true,
-    })
   );
 }
 
@@ -284,10 +261,14 @@ export async function runAgentTurnWithOutcome(
           },
           run,
         );
-        if (hasVisibleUserReplyFromTurn(params, turnResult)) {
-          setCurrentExecRequestUnansweredUserReply(false);
+        const owners = captureCurrentExecRequestOwners();
+        if (hasSettledInTurnVisibleDelivery(params, turnResult)) {
+          setExecRequestOwnersUnansweredUserReply(owners, false);
         } else if (turnResult.outcome.kind !== "aborted" && isInteractiveVisibleUserTurn(params)) {
-          setCurrentExecRequestUnansweredUserReply(true);
+          setExecRequestOwnersUnansweredUserReply(owners, true);
+        }
+        if (owners?.length) {
+          params.opts?.onExecRequestOwnersCaptured?.(owners);
         }
         return turnResult;
       },
