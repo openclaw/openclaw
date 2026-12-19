@@ -354,10 +354,10 @@ async function runVideoGeneration(
           ignoredOverrides.push({ key: "watermark", value: watermark });
           watermark = undefined;
         }
-        const requestedDurationSeconds = normalizeVideoGenerationDuration({
-          durationSeconds: params.durationSeconds,
+        const requestedDurationSeconds = params.durationSeconds;
+        let durationSeconds = normalizeVideoGenerationDuration({
+          durationSeconds: requestedDurationSeconds,
         });
-        let durationSeconds = requestedDurationSeconds;
         if (params.durationSeconds !== undefined && supportsDuration === false) {
           ignoredOverrides.push({ key: "durationSeconds", value: params.durationSeconds });
           durationSeconds = undefined;

@@ -499,7 +499,7 @@ describe("createVideoGenerateTool", () => {
     expect(saveMediaBuffer).not.toHaveBeenCalled();
   });
 
-  it("wakes background video generation with media and resolution adjustments", async () => {
+  it("wakes background video generation with media and geometry adjustments", async () => {
     const url = "https://example.com/generated-lobster.mp4";
     const name = "saved-lobster.mp4";
     taskExecutorMocks.createOperation.mockReturnValue({ taskId: "task-123" });
@@ -519,7 +519,10 @@ describe("createVideoGenerateTool", () => {
         videoAsset(savedVideo, name),
       ],
       metadata: { taskId: "task-1" },
-      normalization: { resolution: { requested: "1080P", applied: "720p" } },
+      normalization: {
+        resolution: { requested: "1080P", applied: "720p" },
+        aspectRatio: { applied: "1:1", derivedFrom: "size" },
+      },
     });
 
     const tool = createConfiguredVideoTool("vydra/veo3", {
@@ -528,7 +531,10 @@ describe("createVideoGenerateTool", () => {
     });
 
     await withHeldMediaGenerationResult(generate, taskExecutorMocks, async (complete) => {
-      const { result, text, details } = await executeVideo(tool, { resolution: "1080P" });
+      const { result, text, details } = await executeVideo(tool, {
+        resolution: "1080P",
+        size: "1024x1024",
+      });
 
       expect(text).toContain("Background task started for video generation (task-123).");
       expect(text).toContain("Do not call video_generate again for this request.");
@@ -551,6 +557,9 @@ describe("createVideoGenerateTool", () => {
       expect(wake.result).toContain(`path="${savedPath}"`);
       expect(wake.result).toContain(`name="${name}"`);
       expect(wake.result).toContain("Used 720p instead of the requested 1080P.");
+      expect(wake.result).toContain(
+        "Used aspect ratio 1:1 instead of the requested size 1024x1024.",
+      );
       expect(wake.result).not.toContain("MEDIA:");
     });
   });
@@ -818,7 +827,7 @@ describe("createVideoGenerateTool", () => {
       args: { size: "1280x720" },
       details: { aspectRatio: "16:9", normalization: { aspectRatio }, metadata: geometryMetadata },
       absent: ["size"],
-      message: "Generated 1 video",
+      message: "Used aspect ratio 16:9 instead of the requested size 1280x720.",
     },
     {
       name: "ignored provider overrides",

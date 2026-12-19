@@ -1485,7 +1485,11 @@ describe("capability cli", () => {
     expect(firstJsonOutput()?.normalization).toEqual(normalization);
   });
 
-  it("passes a 4K video resolution through to the runtime", async () => {
+  it.each([
+    ["google/gemini-omni-1.2-flash", "4k", "4K"],
+    ["fal/fal-ai/wan/v2.2-a14b/text-to-video", "580p", "580P"],
+    ["fal/fal-ai/custom/text-to-video", "Portrait-HD", "Portrait-HD"],
+  ])("passes %s resolution %s through to the runtime", async (model, resolution, expected) => {
     mocks.generateVideo.mockResolvedValue({
       provider: "google",
       model: "gemini-omni-1.2-flash",
@@ -1494,9 +1498,9 @@ describe("capability cli", () => {
       videos: [{ buffer: Buffer.from("video-bytes"), mimeType: "video/mp4" }],
     });
 
-    await generateVideo(...cliOptions({ model: "google/gemini-omni-1.2-flash", resolution: "4k" }));
+    await generateVideo(...cliOptions({ model, resolution }));
 
-    expect(firstVideoGenerationCall()?.resolution).toBe("4K");
+    expect(firstVideoGenerationCall()?.resolution).toBe(expected);
   });
 
   it("fails video generate when a provider returns an undeliverable asset", async () => {
