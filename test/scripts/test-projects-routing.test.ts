@@ -890,8 +890,8 @@ console.log(JSON.stringify(directImporterTests));`,
     const ordinary = "src/commands/models.set.e2e.test.ts";
     const args = ["list", "--project", "package-contract", "--filesOnly"];
     expect(planRuns([packaged, ordinary, "--", ...args])).toEqual([
-      expectedPlan("e2e", [ordinary], args),
       expectedPlan("package-contract", [packaged], args),
+      expectedPlan("e2e", [ordinary], args),
     ]);
   });
 
