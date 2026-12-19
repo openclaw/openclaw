@@ -506,6 +506,7 @@ same xAI credentials as Grok. `openclaw doctor --fix` migrates legacy
 | Parameter             | Description                                                        |
 | --------------------- | ------------------------------------------------------------------ |
 | `query`               | Search query (required)                                            |
+| `objective`           | Search goal, sources, and facts (Exa Search and Parallel only)     |
 | `count`               | Results to return (1-10, default: 5)                               |
 | `country`             | 2-letter ISO country code (e.g. "US", "DE")                        |
 | `language`            | ISO 639-1 language code (e.g. "en", "de")                          |
@@ -519,6 +520,7 @@ same xAI credentials as Grok. `openclaw doctor --fix` migrates legacy
 | `max_tokens_per_page` | Per-page extraction token limit, native Perplexity Search API only |
 
 <Warning>
+  Unsupported providers may ignore `objective`. Write a query that works on its own.
   Not all parameters work with all providers. Brave `llm-context` mode
   rejects `ui_lang`; `date_before` also needs `date_after` because Brave custom
   freshness ranges require both start and end dates.

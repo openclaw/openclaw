@@ -15,6 +15,12 @@ describe("web_search tool schema", () => {
     expect(createWebSearchTool({ enabled: false })).toBeNull();
   });
 
+  it("offers an optional objective", () => {
+    const tool = createWebSearchTool();
+    expect(tool?.parameters).toHaveProperty("properties.objective.type", "string");
+    expect(tool?.parameters.required).toEqual(["query"]);
+  });
+
   it("declares the normalized network output contract", () => {
     const tool = createWebSearchTool();
     expect(tool?.resultContentSource).toBe("network");

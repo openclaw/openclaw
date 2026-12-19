@@ -82,6 +82,10 @@ cache key, so results from different endpoints are never shared.
 Search query.
 </ParamField>
 
+<ParamField path="objective" type="string">
+Optional goal for the search. Describe which sources to prioritize and what facts to find.
+</ParamField>
+
 <ParamField path="count" type="number" default="5">
 Results to return (1-100, subject to Exa search-type limits).
 </ParamField>

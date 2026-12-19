@@ -17,6 +17,10 @@ const ExaSearchSchema = {
   type: "object",
   properties: {
     query: { type: "string", description: "Search query string." },
+    objective: {
+      type: "string",
+      description: "Search goal, preferred sources, and facts to find.",
+    },
     count: {
       type: "integer",
       description: "Number of results to return (1-100, subject to Exa search-type limits).",

@@ -20,6 +20,11 @@ const WebSearchSchema = {
   required: ["query"],
   properties: {
     query: { type: "string", description: "Search query." },
+    objective: {
+      type: "string",
+      description:
+        "Search goal, sources, and facts for Exa Search and Parallel. Other providers may ignore this field.",
+    },
     count: {
       type: "number",
       description: "Result count.",
