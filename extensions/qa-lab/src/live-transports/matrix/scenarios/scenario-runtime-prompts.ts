@@ -9,8 +9,6 @@ export function buildExactMarkerPrompt(token: string) {
 }
 
 export function buildMatrixQaToken(prefix: string) {
-  // The live model can drop a trailing letter from a mixed hex suffix. Keep the
-  // marker fresh without asking it to copy across digit/letter boundaries.
   return `${prefix}_${randomInt(1_000_000_000, 10_000_000_000)}`;
 }
 
