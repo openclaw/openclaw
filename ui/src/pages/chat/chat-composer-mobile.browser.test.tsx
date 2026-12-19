@@ -161,6 +161,8 @@ it("rests a retained empty editor in the same one-line capsule as the textarea",
 });
 
 it("keeps attachment chips at the editing inset in the one-line mobile composer", async () => {
+  // Keep lazy module startup outside the layout assertion’s polling window.
+  await import("./components/chat-attachment-preview-strip.tsx");
   await page.viewport(390, 844);
   const { container } = renderComposerFixture({
     mobileComposer: true,

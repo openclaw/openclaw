@@ -50,9 +50,12 @@ it("keeps standalone and onboarding defaults plain while captured values own cat
   const configured = applyDeepSeekConfig({ models: { mode: "replace" } });
   const standalone = buildDeepSeekProvider();
   expect(standalone.models).toBe(DEEPSEEK_MODEL_CATALOG);
-  expect(manifest.modelCatalog.providers.deepseek.models[0]?.compat).not.toHaveProperty(
-    "defaultThinkingLevel",
-  );
+  const flash = expectDefined(manifest.modelCatalog.providers.deepseek.models[0], "Flash row");
+  expect(flash).toMatchObject({
+    id: "deepseek-v4-flash",
+    compat: { defaultThinkingLevel: "high" },
+  });
+  expect(Object.getOwnPropertySymbols(flash.compat)).toEqual([]);
   expect(standalone.models.map((row) => row.id)).toEqual([
     "deepseek-v4-flash",
     "deepseek-v4-pro",
@@ -64,7 +67,8 @@ it("keeps standalone and onboarding defaults plain while captured values own cat
       manifest.modelCatalog.providers.deepseek.models.find((entry) => entry.id === row.id),
       "DeepSeek manifest model",
     );
-    expect(row).toMatchObject({ ...raw, compat: { ...raw.compat, defaultThinkingLevel: "high" } });
+    expect(row).toMatchObject(raw);
+    expect(row.compat).toStrictEqual(raw.compat);
   }
 
   expect(standalone.models.map((model) => model.compat?.defaultThinkingLevel)).toEqual([

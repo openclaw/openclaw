@@ -16,7 +16,7 @@ import {
   listSkillCommandsForWorkspace,
   resolveSkillCommandInvocation,
 } from "../../skills/discovery/chat-commands.js";
-import { skillLibraryRevisionDir } from "../../skills/library/bundle.js";
+import { skillLibraryRevisionDir } from "../../skills/library/paths.js";
 import { changeSkillLibrarySelection } from "../../skills/library/selection.js";
 import { mutateSkillLibrary, saveSkillLibrary } from "../../skills/library/service.js";
 import type { SkillLibraryAuthority } from "../../skills/library/store.js";

@@ -4,7 +4,7 @@ import { isGatewayServiceEnv } from "../../daemon/constants.js";
 import { isGatewayExternallySupervised } from "../../infra/gateway-supervision.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { resolveGatewayRpcOptionsWithLocalPort } from "../gateway-rpc.js";
-import type { DaemonLifecycleOptions } from "./types.js";
+import type { DaemonInstallOptions, DaemonLifecycleOptions } from "./types.js";
 
 function updateExecutorOption(): Option {
   return new Option("--update-executor <mode>", "Private update executor")
@@ -104,7 +104,6 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .addOption(updateExecutorOption())
     .action(async (cmdOpts, command) => {
       await runUpdateCommand(cmdOpts.updateExecutor, "install", async () => {
-        const { runDaemonInstall } = await import("./install.js");
         const parentForce = inheritOptionFromParent<boolean>(command, "force");
         const parentPort = inheritOptionFromParent<string>(command, "port");
         const parentToken = inheritOptionFromParent<string>(command, "token");
@@ -112,14 +111,27 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
           command,
           "allowUnconfigured",
         );
-        await runDaemonInstall({
+        const options: DaemonInstallOptions = {
           ...cmdOpts,
           force: Boolean(cmdOpts.force || parentForce),
           port: cmdOpts.port ?? parentPort,
           token: cmdOpts.token ?? parentToken,
           allowUnconfigured: cmdOpts.allowUnconfigured ?? parentAllowUnconfigured,
           json: resolveJsonOption(cmdOpts, command),
-        });
+        };
+        const { force, json, ...overrides } = options;
+        if (
+          process.platform === "darwin" &&
+          force &&
+          Object.values(overrides).every((value) => value === undefined || value === false)
+        ) {
+          const { repairAppGatewayInstall } = await import("./launchd-recovery.js");
+          if (await repairAppGatewayInstall(json)) {
+            return;
+          }
+        }
+        const { runDaemonInstall } = await import("./install.js");
+        await runDaemonInstall(options);
       });
     });
 

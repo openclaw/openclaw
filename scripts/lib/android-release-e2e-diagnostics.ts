@@ -51,13 +51,34 @@ export function androidReleaseCommandFacts(
         [
           [
             "dns",
-            /UnknownHostException|unknown host|name or service not known|temporary failure in name resolution/iu,
+            /UnknownHostException|unknown host|could not resolve host:|name or service not known|temporary failure in name resolution/iu,
           ],
           ["tls", /PKIX path building failed|SSLHandshakeException|peer not authenticated/iu],
-          ["connection-refused", /ConnectException|connection refused/iu],
-          ["timeout", /SocketTimeoutException|connect timed out|read timed out/iu],
+          [
+            "timeout",
+            /SocketTimeoutException|ConnectTimeoutException|connect timed out|read timed out/iu,
+          ],
+          ["unreachable", /NoRouteToHostException|network is unreachable|no route to host/iu],
+          ["connection-refused", /connection refused/iu],
+          ["connection", /ConnectException|connection reset|NoHttpResponseException/iu],
+          ["http-status", /HttpErrorStatusCodeException/iu],
           ["variant", /no matching variant|no matching toolchains/iu],
           ["missing-artifact", /could not find [^\r\n]+:[^\r\n]+/iu],
+          // Gradle can list repository names but no URLs when plugin marker lookup fails.
+          [
+            "android-plugin",
+            /could not resolve plugin artifact ['"]com\.android\.(?:application|library|test):/iu,
+          ],
+          [
+            "kotlin-plugin",
+            /could not resolve plugin artifact ['"]org\.jetbrains\.kotlin\.plugin\.(?:compose|serialization):/iu,
+          ],
+          [
+            "ktlint-plugin",
+            /could not resolve plugin artifact ['"]org\.jlleitschuh\.gradle\.ktlint:/iu,
+          ],
+          ["plugin-marker", /could not resolve plugin artifact/iu],
+          ["classpath", /could not resolve all [^\r\n]*for configuration ':?classpath'/iu],
         ] as const
       ).find(([, pattern]) => pattern.test(output))?.[0] ?? undefined,
     buildRepositories: (

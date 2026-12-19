@@ -72,6 +72,31 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
   afterEach(() => onTestFinished(cleanup)),
 );
 
+it("leaves SQLite capacity for sidecars during a 70-agent usage backfill", async () => {
+  await withRefreshFixture(async ({ request, refresh, hold, scope, newScope }) => {
+    const journal = await import("../state/agent-deletion-journal.read.js");
+    using check = vi
+      .spyOn(journal, "readAgentDeletionJournalStatusInWorker")
+      .mockResolvedValue("absent");
+    const gate = hold("refreshed");
+    refresh.mockImplementation(() => gate.promise);
+    for (let i = 0; i < 70; i++) {
+      request({ agentId: `fleet-${i}` });
+    }
+    const cancelled = newScope();
+    request({ agentId: "cancelled" }, cancelled);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(check).toHaveBeenCalledTimes(4);
+    expect(refresh).toHaveBeenCalledTimes(4);
+    cancelled.beginClose();
+    await cancelled.drain();
+    gate.resolve("refreshed");
+    await scope.runWhenIdle(() => {});
+    expect(check).toHaveBeenCalledTimes(70);
+    expect(new Set(refresh.mock.calls.map(([params]) => params.agentId)).size).toBe(70);
+  });
+});
+
 it("doubles consecutive busy delays, caps them, and resets after success", async () => {
   await withRefreshFixture(
     async ({ agentId, files: [sessionFile], refresh, hold, request }) => {

@@ -90,6 +90,12 @@ export function mcpAppRouteFromSearch(search: string): McpAppRoute | null {
     : null;
 }
 
+export function matchesMcpAppRoute(server: McpAppDiscoveredServer, route: McpAppRoute): boolean {
+  return route.kind === "server"
+    ? server.serverName === route.serverName
+    : server.pluginId === route.pluginId && server.marketplace === route.marketplace;
+}
+
 /** Discovery owns this mapping. Ambiguous/missing identities are not guessed. */
 export function resolveMcpAppRouteServer(
   servers: readonly McpAppDiscoveredServer[],
@@ -97,13 +103,8 @@ export function resolveMcpAppRouteServer(
   settings = false,
 ): McpAppDiscoveredServer | undefined {
   const matches = servers.filter((server) => {
-    const identityMatches =
-      route.kind === "server"
-        ? server.serverName === route.serverName
-        : server.pluginId === route.pluginId &&
-          (server.marketplace ?? undefined) === route.marketplace;
     return (
-      identityMatches &&
+      matchesMcpAppRoute(server, route) &&
       (server.entrypoints.some(
         (entry) =>
           entry.toolName === route.toolName &&

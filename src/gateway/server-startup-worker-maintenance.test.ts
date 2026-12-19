@@ -58,12 +58,15 @@ it("creates and reads a session while startup reserve cleanup waits for its prov
   service.mockImplementation((options) =>
     createService({ ...options, resolveProvider: () => provider }),
   );
+  const environmentId = "expired-startup-reserve";
   const load = workers.loadGatewayWorkerEnvironmentStartupState;
+  let store: Awaited<ReturnType<typeof load>>["store"] | undefined;
   using loader = vi.spyOn(workers, "loadGatewayWorkerEnvironmentStartupState");
   loader.mockImplementation(async () => {
     const startup = await load();
+    store = startup.store;
     await createReadyStartupWorker(startup, {
-      environmentId: "expired-startup-reserve",
+      environmentId,
       providerId: provider.id,
       profileId: "development",
       profileSnapshot: {
@@ -139,7 +142,12 @@ it("creates and reads a session while startup reserve cleanup waits for its prov
     await expect(client.request("sessions.resolve", { key })).resolves.toMatchObject({ key });
   } finally {
     release.resolve();
-    await client?.stopAndWait();
-    await server.close({ reason: "startup maintenance proof complete" });
+    try {
+      await client?.stopAndWait();
+      // Tunnel shutdown reads this record; provider return precedes the terminal store commit.
+      await expect.poll(() => store?.get(environmentId)?.state).toBe("destroyed");
+    } finally {
+      await server.close({ reason: "startup maintenance proof complete" });
+    }
   }
 });

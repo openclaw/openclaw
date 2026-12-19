@@ -219,6 +219,7 @@ function serve<Output, Input>(
       initialize(port) {
         // Results use the host port; worker-local diagnostics must keep JSON stdout clean.
         loggingState.forceConsoleToStderr = true;
+        loggingState.consoleTimestampPrefix = true;
         memoryPort = port;
       },
       onReady() {

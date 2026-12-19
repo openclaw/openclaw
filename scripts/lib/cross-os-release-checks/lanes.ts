@@ -583,6 +583,7 @@ export async function runInstallerFreshSuite(
   const manualGateway: { current: GatewayHandle | null } = { current: null };
   const managedHostLease: { current: ManagedGatewayInstallerHostLease | null } = { current: null };
   let managedHostOwned = false;
+  let managedTaskRemoved = false;
   let managedHostEnv: NodeJS.ProcessEnv | null = null;
   let managedHostCliPath = "";
   const run = async () => {
@@ -710,8 +711,17 @@ export async function runInstallerFreshSuite(
         cwd: lane.homeDir,
         logPath: join(params.logsDir, "installer-fresh-gateway-stop-managed.log"),
         timeoutMs: 2 * 60 * 1000,
-        check: false,
       });
+      // A stopped Scheduled Task can still restart on failure. Retire the fixture's
+      // registration before checking the port and reusing the onboarded state.
+      logLanePhase(lane, "gateway-uninstall-managed");
+      await uninstallInstallerGateway({
+        lane,
+        cliPath: freshShell.cliPath,
+        env,
+        logsDir: params.logsDir,
+      });
+      managedTaskRemoved = true;
       await waitForInstalledGatewayToStop({
         lane,
         cliPath: freshShell.cliPath,
@@ -776,6 +786,7 @@ export async function runInstallerFreshSuite(
           lane,
           logsDir: params.logsDir,
           manualGateway: manualGateway.current,
+          managedTaskRemoved,
         });
       }
     } catch (error) {
@@ -1221,14 +1232,32 @@ export function acquireManagedGatewayInstallerHostLease(
   };
 }
 
-async function cleanupManagedGatewayInstallerHost(params: {
-  accountHome: string;
+type InstallerGatewayParams = {
   cliPath: string;
   env: NodeJS.ProcessEnv;
   lane: LaneState;
   logsDir: string;
-  manualGateway: GatewayHandle | null;
-}): Promise<void> {
+};
+
+async function uninstallInstallerGateway(params: InstallerGatewayParams, check = true) {
+  return runInstalledCli({
+    cliPath: params.cliPath,
+    args: ["gateway", "uninstall"],
+    env: params.env,
+    cwd: params.lane.homeDir,
+    logPath: join(params.logsDir, "installer-fresh-gateway-uninstall.log"),
+    timeoutMs: 2 * 60 * 1000,
+    check,
+  });
+}
+
+async function cleanupManagedGatewayInstallerHost(
+  params: InstallerGatewayParams & {
+    accountHome: string;
+    manualGateway: GatewayHandle | null;
+    managedTaskRemoved: boolean;
+  },
+): Promise<void> {
   const cleanupErrors: Error[] = [];
   try {
     await stopGateway(params.manualGateway);
@@ -1238,16 +1267,11 @@ async function cleanupManagedGatewayInstallerHost(params: {
 
   let serviceRemoved = false;
   try {
-    const uninstallResult = await runInstalledCli({
-      cliPath: params.cliPath,
-      args: ["gateway", "uninstall"],
-      env: params.env,
-      cwd: params.lane.homeDir,
-      logPath: join(params.logsDir, "installer-fresh-gateway-uninstall.log"),
-      timeoutMs: 2 * 60 * 1000,
-      check: false,
-    });
-    if (uninstallResult.exitCode === 0) {
+    // After handoff a new registration is not ours to uninstall or clean up.
+    const uninstallResult = params.managedTaskRemoved
+      ? null
+      : await uninstallInstallerGateway(params, false);
+    if (uninstallResult?.exitCode === 0) {
       serviceRemoved = true;
     } else {
       const statusResult = await runInstalledCli({
@@ -1261,7 +1285,9 @@ async function cleanupManagedGatewayInstallerHost(params: {
       });
       if (parseManagedGatewayServiceInstalled(statusResult)) {
         throw new Error(
-          `Managed gateway uninstall failed with exit code ${uninstallResult.exitCode}; the service remains installed.`,
+          uninstallResult
+            ? `Managed gateway uninstall failed with exit code ${uninstallResult.exitCode}; the service remains installed.`
+            : "Managed gateway registered again after uninstall; refusing to remove account state.",
         );
       }
       serviceRemoved = true;

@@ -2,6 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createComposerContainer } from "./chat-composer.test-support.ts";
 import { resetChatViewState } from "./chat-view-state.test-support.ts";
 import { createChatProps, disposeChatView, renderChatPropsInto } from "./chat-view.test-helpers.ts";
@@ -65,6 +66,12 @@ describe("recorded automation input attribution", () => {
         ],
       });
       await flushDeferredRowPrune();
+      await waitForSolid(() => {
+        expect(container.querySelector(".chat-session-activity summary")?.textContent).toContain(
+          "Daily report",
+        );
+        expect(container.textContent).toContain("The queue is clear.");
+      });
 
       expect(container.querySelectorAll(".chat-group--forwarded")).toHaveLength(0);
       const forwarded = expectDefined(

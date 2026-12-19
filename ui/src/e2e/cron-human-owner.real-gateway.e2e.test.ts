@@ -68,6 +68,7 @@ let chatEditToolResult: string | undefined;
 const suite = createControlUiE2eSuite({
   name: "Human automation ownership through the real Gateway",
   startServerBeforeBrowser: true,
+  trackBrowserContexts: true,
   async startServer() {
     const provider = await reserveTestPortListener({
       offsets: [0],
@@ -662,6 +663,19 @@ suite.define(() => {
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: job.id })).name)
       .toBe("Hourly ping edited by Bob");
     await expect(rpc(alice, "cron.run", { id: job.id, mode: "force" })).rejects.toThrow();
+    // On the release line, editing a paused job does not authorize it. Only the
+    // signed-in owner's explicit enable captures a fresh execution source.
+    const authorizeAndPause = async (page: Page, id: string) => {
+      await rpc(page, "cron.update", { id, patch: { enabled: true } });
+      await rpc(page, "cron.update", { id, patch: { enabled: false } });
+    };
+    expect(
+      await rpc(bob, "cron.run", { id: job.id, mode: "force", waitTimeoutMs: 30_000 }),
+    ).toMatchObject({
+      run: { status: "error", error: expect.stringContaining("fresh execution authority") },
+    });
+    expect(providerAuthorizations).toEqual(Array(3).fill("Bearer synthetic-owner-test"));
+    await authorizeAndPause(bob, job.id);
     const sharedSession = "agent:main:owner-transfer-provider-proof";
     await rpc(bob, "sessions.create", { key: sharedSession, agentId: "main" });
     for (const sessionTarget of ["isolated", `session:${sharedSession}`]) {
@@ -701,6 +715,7 @@ suite.define(() => {
     await expect
       .poll(async () => (await rpc<CronJob>(admin, "cron.get", { id: "legacy-ui-edit" })).payload)
       .toMatchObject({ model: "fixture/edited", toolsAllow: ["write"] });
+    await authorizeAndPause(admin, "legacy-ui-edit");
     await executeLegacy("legacy-ui-edit", "UI-edited legacy job executed.");
 
     const editorKey = "agent:main:legacy-admin-editor";
@@ -738,6 +753,9 @@ suite.define(() => {
         "legacy-agent-edit",
         "Agent-edited legacy job executed after " + operation + ".",
       );
+    }
+    for (const page of pages) {
+      await suite.closeBrowserContext(page.context());
     }
     // Read the private execution envelope only after this disposable Gateway
     // stops; public cron.get intentionally omits these authority fields.

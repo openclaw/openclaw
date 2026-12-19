@@ -11,7 +11,31 @@ export function resolveClientCredentialStorePath(env: NodeJS.ProcessEnv): string
   return path.join(resolveStateDir(env), "client", "credentials.sqlite");
 }
 
-/** Only the canonical shared file owns the native client's local companion. */
+export function resolveLegacyClientCredentialSources(stateDir: string) {
+  return (
+    [
+      ["primary", "device"],
+      ["node", "node-device"],
+      ["shareExtension", "share-device"],
+    ] as const
+  ).flatMap(([profile, basename]) => {
+    return (["identity", "auth"] as const).map((kind) => {
+      const sourcePath = path.join(
+        stateDir,
+        "identity",
+        `${basename}${kind === "auth" ? "-auth" : ""}.json`,
+      );
+      return {
+        profile,
+        kind,
+        sourcePath,
+        claimPath: `${sourcePath}.doctor-importing`,
+        nativeClaimPath: `${sourcePath}.native-importing`,
+      };
+    });
+  });
+}
+
 export function resolveStateClientCredentialEnvironment(options: {
   path: string;
   env: NodeJS.ProcessEnv;

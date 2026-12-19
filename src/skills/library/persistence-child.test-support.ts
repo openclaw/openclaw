@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { skillLibraryRevisionDir } from "./paths.js";
 import {
   PERSISTENCE_SESSION_ID,
   PERSISTENCE_SESSION_KEY,
@@ -153,7 +154,7 @@ async function runCandidate(command: PersistenceCommand, root: string): Promise<
     const originalRename = fs.rename;
     let renamedDestination: string | undefined;
     if (command.action === "publish-hold") {
-      const expectedDestination = bundle.skillLibraryRevisionDir(
+      const expectedDestination = skillLibraryRevisionDir(
         command.pin.skillId,
         bundle.prepareSkillLibraryBundle(persistenceFiles(command.version)).revision,
         process.env,

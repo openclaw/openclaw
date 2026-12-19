@@ -181,17 +181,22 @@ export async function handleChatHistoryRequest({
       physicalPaths: rowProjection.physicalPaths,
       resolveGatewayContext: context.resolveGatewayContext,
     };
-    const isCurrentSession = sessionId === entry?.sessionId;
+    const isCurrentSession =
+      sessionId === entry?.sessionId &&
+      (!retainedSessionId || selection.currentRecord?.entry.sessionId === retainedSessionId);
     const historyEntry = isCurrentSession ? entry : undefined;
     const currentFailure = () =>
       pendingSessionFailure(selection.currentRecord?.facts?.pendingFailure(), sessionId);
     const pendingFailure = currentFailure();
-    const failureView = captureSessionEntryView(selection.currentRecord?.entry, [
-      "lastRunId",
-      "lastRunError",
-    ]);
+    // A retained transcript can outlive the root's rollover. Its successor's terminal
+    // metadata does not describe this page; keep checking the selected failure event.
+    const failureEntry = () => {
+      const current = selection.currentRecord?.entry;
+      return retainedSessionId && current?.sessionId !== retainedSessionId ? undefined : current;
+    };
+    const failureView = captureSessionEntryView(failureEntry(), ["lastRunId", "lastRunError"]);
     const failureChanged = () =>
-      currentFailure() !== pendingFailure || !failureView.matches(selection.currentRecord?.entry);
+      currentFailure() !== pendingFailure || !failureView.matches(failureEntry());
     const resolvedSessionModel = resolveSessionModelRef(cfg, entry, sessionAgentId, {
       allowPluginNormalization: false,
     });

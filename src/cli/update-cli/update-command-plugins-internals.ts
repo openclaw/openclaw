@@ -174,6 +174,14 @@ export function pluginPhaseConverged(plugins: PostCorePluginUpdateResult | undef
   );
 }
 
+/** True when the plugin phase converged and owes no plugin-convergence retry. */
+export function pluginConvergenceSettled(plugins: PostCorePluginUpdateResult | undefined): boolean {
+  return (
+    pluginPhaseConverged(plugins) &&
+    !listOwedPluginSteps(plugins).some(({ id }) => id === "plugin-convergence")
+  );
+}
+
 /**
  * A cohort rollback restores the previous plugin set after most failures. These are different:
  * config, Doctor, child processes or update authority are unsettled, so the update still fails.

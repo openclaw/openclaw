@@ -37,6 +37,12 @@ type KovaRecord = Partial<Record<"scenario" | "state" | "status" | "failureReaso
   violations?: Array<Record<string, unknown>>;
 };
 type KovaReport = Partial<Record<"runId" | "generatedAt" | "target", unknown>> & {
+  gate?: {
+    verdict?: unknown;
+    complete?: unknown;
+    missingRequiredCount?: unknown;
+    instrumentedPerformanceIncompleteCount?: unknown;
+  };
   summary?: { statuses?: Record<string, unknown> };
   performance?: {
     repeat?: unknown;
@@ -84,6 +90,12 @@ function renderSummary(reportLocal: KovaReport, options: SummaryOptions) {
   lines.push(`- Generated: ${value(reportLocal.generatedAt)}`);
   lines.push(`- Target: ${value(reportLocal.target)}`);
   lines.push(`- Statuses: ${statusText}`);
+  const gate = reportLocal.gate;
+  if (gate?.complete === false) {
+    lines.push(
+      `- Gate: ${value(gate.verdict)}: incomplete collection (missing required coverage: ${value(gate.missingRequiredCount)}, incomplete instrumented assessments: ${value(gate.instrumentedPerformanceIncompleteCount)})`,
+    );
+  }
   lines.push(`- Repeat: ${value(reportLocal.performance?.repeat)}`);
   if (options.reportUrl) {
     lines.push(`- Published report: ${options.reportUrl}`);

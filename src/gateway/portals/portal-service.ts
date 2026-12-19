@@ -786,6 +786,7 @@ export function createGatewayPortalService(params: {
         }
       });
     },
+    isPermanentPort: (port: number) => permanent.has(port),
     list: () => summarizeEntries(entries.values()),
     /** Permanent portals an operator closed; the Control UI offers to reopen them. */
     listClosedPermanent: (): ClosedPermanentPortal[] =>

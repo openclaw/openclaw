@@ -10,6 +10,7 @@ export class GatewayTransportError extends Error {
   readonly connectionDetails: GatewayConnectionDetails;
   readonly code?: number;
   readonly reason?: string;
+  readonly socketCode?: string;
   readonly timeoutMs?: number;
   readonly requestDispatched?: boolean;
 
@@ -19,6 +20,7 @@ export class GatewayTransportError extends Error {
     connectionDetails: GatewayConnectionDetails;
     code?: number;
     reason?: string;
+    socketCode?: string;
     timeoutMs?: number;
     requestDispatched?: boolean;
   }) {
@@ -31,6 +33,9 @@ export class GatewayTransportError extends Error {
     }
     if (params.reason !== undefined) {
       this.reason = params.reason;
+    }
+    if (params.socketCode !== undefined) {
+      this.socketCode = params.socketCode;
     }
     if (params.timeoutMs !== undefined) {
       this.timeoutMs = params.timeoutMs;
@@ -157,6 +162,7 @@ export function createGatewayUnreachableTransportError(params: {
   return new GatewayTransportError({
     kind: "closed",
     reason: firstGatewayErrorLine(params.cause.message),
+    socketCode: code,
     connectionDetails: params.connectionDetails,
     message: [
       `Gateway not reachable at ${projectGatewayUrlForDiagnostics(params.connectionDetails.url)}${code ? ` (${code})` : ""}.`,

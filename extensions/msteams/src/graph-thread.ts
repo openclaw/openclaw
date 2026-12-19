@@ -1,4 +1,4 @@
-import { fetchAllGraphPages, fetchGraphJson } from "./graph.js";
+import { fetchAllGraphPages, fetchGraphJson, type MSTeamsGraphToken } from "./graph.js";
 import { htmlToPlainText } from "./inbound.js";
 import type { MSTeamsRequestDeadline } from "./request-timeout.js";
 
@@ -36,7 +36,7 @@ export function stripHtmlFromTeamsMessage(html: string): string {
  * Returns undefined on error so callers can degrade gracefully.
  */
 export async function fetchChannelMessage(
-  token: string,
+  token: MSTeamsGraphToken,
   groupId: string,
   channelId: string,
   messageId: string,
@@ -65,7 +65,7 @@ export async function fetchChannelMessage(
  * Returns undefined on any failure so callers degrade to the truncated preview.
  */
 export async function fetchChatMessageText(
-  token: string,
+  token: MSTeamsGraphToken,
   chatId: string,
   messageId: string,
   deadline?: MSTeamsRequestDeadline,
@@ -95,7 +95,7 @@ export async function fetchChatMessageText(
  * `@odata.nextLink`, then return the newest bounded window in chronological order.
  */
 export async function fetchThreadReplies(
-  token: string,
+  token: MSTeamsGraphToken,
   groupId: string,
   channelId: string,
   messageId: string,

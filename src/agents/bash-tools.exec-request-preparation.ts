@@ -138,9 +138,7 @@ export function resolveExecNotificationDefaults(defaults?: ExecToolDefaults) {
     defaults?.notifySessionKey ?? defaults?.runSessionKey ?? defaults?.sessionKey,
   );
   const notifyAgentSession = parseAgentSessionKey(notifySessionKey);
-  // Resolve before dispatch and retain the fact after the child registry retires.
-  // One tool instance belongs to one run; worker reads avoid blocking the Gateway.
-  let subagentSession: Promise<boolean> | undefined;
+  let subagentSession: Promise<boolean | undefined> | undefined;
   const resolveSubagentSession = () =>
     (subagentSession ??= (async () => {
       if (
@@ -169,7 +167,7 @@ export function resolveExecNotificationDefaults(defaults?: ExecToolDefaults) {
     })().catch(() => {
       // Identity enrichment must not prevent exec; retry the worker on the next call.
       subagentSession = undefined;
-      return isSubagentEnvelopeSession(notifySessionKey);
+      return undefined;
     }));
   const notifyDeliveryContext = normalizeDeliveryContext({
     channel: defaults?.messageProvider,

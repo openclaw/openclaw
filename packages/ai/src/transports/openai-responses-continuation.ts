@@ -755,6 +755,29 @@ function compactedToolBaseline(
   };
 }
 
+// A fixed-effort reply has no timing and ends the previous Persistent run.
+function persistentTransitionIndex(
+  input: NonNullable<ResponsesContinuationRequest["input"]>,
+): number | undefined {
+  let start: number | undefined;
+  let timed = false;
+  let replied = false;
+  for (const [index, item] of input.entries()) {
+    if ("role" in item && item.role === "user") {
+      if (replied && !timed) {
+        start = index;
+      }
+      timed = false;
+      replied = false;
+    } else if (isTimingItem(item)) {
+      timed = true;
+    } else if (("role" in item && item.role === "assistant") || item.type === "function_call") {
+      replied = true;
+    }
+  }
+  return start;
+}
+
 export class PersistentResponsesTurn {
   #compacted = false;
   #transitionIndex?: number;
@@ -764,25 +787,6 @@ export class PersistentResponsesTurn {
 
   wireRequest(request: OpenAIResponsesRequestParams): OpenAIResponsesRequestParams {
     const { input, reasoning: _reasoning, tools, ...rest } = request;
-    if (!request.previous_response_id && this.#transitionIndex === undefined) {
-      // Keep the start of the uninterrupted Persistent run. A fixed-effort
-      // reply has no timing and ends the run, even after transcript reload.
-      let timed = false;
-      let replied = false;
-      for (const [index, item] of input.entries()) {
-        if ("role" in item && item.role === "user") {
-          if (replied && !timed) {
-            this.#transitionIndex = index;
-          }
-          timed = false;
-          replied = false;
-        } else if (isTimingItem(item)) {
-          timed = true;
-        } else if (("role" in item && item.role === "assistant") || item.type === "function_call") {
-          replied = true;
-        }
-      }
-    }
     if (this.#transitionIndex === undefined) {
       return request;
     }
@@ -846,6 +850,9 @@ export class PersistentResponsesTurn {
       throw new Error(
         "Persistent lost the response chain. Check completed tool actions before starting another turn.",
       );
+    }
+    if (!previous) {
+      this.#transitionIndex = persistentTransitionIndex(params.request.input ?? []);
     }
     this.#identity = identity;
     this.#previous = undefined;

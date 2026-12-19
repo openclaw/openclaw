@@ -285,7 +285,7 @@ function updateCurrentRecord(
   input: string,
   current: string,
   tokens: ScalarToken[],
-  changed: ReadonlySet<ScalarToken>,
+  changed: Pick<ReadonlySet<ScalarToken>, "has">,
 ): string {
   const parts: string[] = [];
   let cursor = 0;
@@ -331,6 +331,8 @@ function projectedStringEnd(
     : token.currentValue.length;
 }
 
+type PreparedField = { value: string; edits: RedactionEdit[] };
+
 type RedactionPatternGroup = {
   patterns: ResolvedRedactPattern[];
   couldMatch?: (input: string) => boolean;
@@ -343,7 +345,7 @@ export function redactJsonRecord(
   patternPhases: readonly [readonly RedactionPatternGroup[], readonly RedactionPatternGroup[]],
   getCapture: (match: RedactMatch, pattern: ResolvedRedactPattern) => RedactionCapture | undefined,
   legacyFieldEdits: (field: RedactionField, currentValue: string) => RedactionEdit[],
-  fieldEdits: (field: RedactionField) => RedactionEdit[],
+  fieldEdits: (field: RedactionField, prepared?: PreparedField) => RedactionEdit[],
   prepEdits: (field: RedactionField) => RedactionEdit[],
   skipDecodedPatterns: (field: RedactionField, currentValue: string) => boolean,
   message?: RedactionMessage,
@@ -357,10 +359,10 @@ export function redactJsonRecord(
   let projectedMessageEdits: RedactionEdit[] = [];
   let projectedMessageValue = messageToken?.value ?? "";
   let current = input;
-  const prepared = new Set<ScalarToken>();
+  const prepared = new Map<ScalarToken, PreparedField>();
   for (const token of tokens) {
     if (commitOriginalEdits(token, prepEdits(token))) {
-      prepared.add(token);
+      prepared.set(token, { value: token.currentValue, edits: token.edits });
     }
   }
   if (prepared.size > 0) {
@@ -555,7 +557,7 @@ export function redactJsonRecord(
         if (commitPatternEdits(token)) {
           changed.add(token);
         }
-      } else if (commitOriginalEdits(token, fieldEdits(token))) {
+      } else if (commitOriginalEdits(token, fieldEdits(token, prepared.get(token)))) {
         // Final field protection must not change the hints consumed by configured rules.
         changed.add(token);
       }

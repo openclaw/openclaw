@@ -707,7 +707,9 @@ export function applyTriggerNoFireResult(
   try {
     // Job-level computation keeps per-job cron staggering intact on quiet
     // ticks; raw schedule math would collapse watchers onto exact boundaries.
-    const naturalNext = computeJobNextRunAtMs(job, result.endedAt);
+    const naturalNext = computeJobNextRunAtMs(job, result.endedAt, {
+      preserveEveryAnchor: true,
+    });
     const floorMs = Math.max(MIN_REFIRE_GAP_MS, resolveCronTriggerMinIntervalMs());
     // Quiet ticks still advance the schedule; the floor prevents scripts from
     // becoming a headless hot loop even when cron resolves inside the window.

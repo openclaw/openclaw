@@ -492,6 +492,7 @@ export function resolveGroupToolPolicy(params: {
   spawnedBy?: string | null;
   messageProvider?: string;
   groupId?: string | null;
+  groupParentId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -563,6 +564,7 @@ export function resolveGroupToolPolicy(params: {
     const toolsConfig = plugin?.groups?.resolveToolPolicy?.({
       cfg: params.config,
       groupId,
+      groupParentId: params.groupParentId,
       groupChannel: params.groupChannel,
       groupSpace: params.groupSpace,
       accountId,

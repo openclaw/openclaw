@@ -27,6 +27,7 @@ afterEach(() => {
 });
 
 it("keeps the credential step disabled until its configuration refresh settles", async () => {
+  await import("../../components/wizard-step-controls.tsx");
   const { context, request } = createHarness("writer");
   await context.runtimeConfig.ensureLoaded();
   const originalRequest = request.getMockImplementation()!;

@@ -13,7 +13,7 @@ import { getPluginMetadataSnapshotCache, withPluginCache } from "./plugin-cache.
 import type { PluginMetadataSnapshot } from "./plugin-metadata-snapshot.types.js";
 
 /** The shared operator OAuth connection that Settings may inspect and sign in. */
-function resolveOperatorMcpOAuthConfig(serverName: string, server: unknown) {
+export function resolveOperatorMcpOAuthConfig(serverName: string, server: unknown) {
   const raw = asOptionalObjectRecord(server);
   if (!raw || raw.enabled === false) {
     return undefined;

@@ -40,7 +40,7 @@ import {
 import { approveDevicePairing } from "../../infra/device-pairing-approval.js";
 import { requestDevicePairing } from "../../infra/device-pairing.js";
 import { withServer } from "../../plugin-sdk/test-helpers/http-test-server.js";
-import { skillLibraryRevisionDir } from "../../skills/library/bundle.js";
+import { skillLibraryRevisionDir } from "../../skills/library/paths.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/session-snapshot.js";
 import {
   manualLibraryInstructions as instructions,

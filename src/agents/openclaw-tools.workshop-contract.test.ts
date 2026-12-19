@@ -28,6 +28,7 @@ import { cleanupSessionStateForTest } from "../test-utils/session-state-cleanup.
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import { isAgentToolExecutionAvailable } from "./agent-tool-availability.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
+import { createParticipationTestAuthority } from "./participation-ceiling.test-support.js";
 import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 let state: OpenClawTestState;
@@ -159,6 +160,89 @@ async function changes() {
 }
 
 describe("Workshop through the OpenClaw tool set", () => {
+  it("keeps read-only Workshop reads and refuses foreground and inherited-review mutations", async () => {
+    const allowed = workshop({
+      sessionPermissionPolicy: { mode: "full", root: state.workspaceDir },
+    });
+    await allowed.execute("create", { action: "create", name: "deploy", content: skill("deploy") });
+    await allowed.execute("support", {
+      action: "write_file",
+      name: "deploy",
+      file_path: "references/keep.md",
+      content: "keep",
+    });
+    const draft = await allowed.execute("draft", {
+      action: "draft",
+      name: "deploy",
+      content: skill("deploy", "proposed"),
+    });
+    const { draft: draftId } = Value.Parse(Type.Object({ draft: Type.String() }), draft.details);
+    const beforeChanges = await changes();
+    const beforeSkill = await fs.readFile(path.join(root, "deploy", "SKILL.md"), "utf8");
+    const denied = [
+      { action: "create", name: "blocked", content: skill("blocked") },
+      { action: "patch", name: "deploy", old_text: "Run the deployment.", new_text: "changed" },
+      { action: "write_file", name: "deploy", file_path: "scripts/blocked.sh", content: "exit 0" },
+      { action: "remove_file", name: "deploy", file_path: "references/keep.md" },
+      { action: "archive", name: "deploy", reason: "test" },
+      { action: "restore", name: "deploy" },
+      { action: "draft", name: "blocked", content: skill("blocked") },
+    ];
+    const participant = createParticipationTestAuthority({
+      kind: "send",
+      profileId: "participant",
+      sessionKey: "agent:main:contract",
+      permission: "read-only",
+      tools: ["skill_workshop"],
+    });
+    for (const restriction of [
+      { sessionPermissionPolicy: { mode: "read-only", root: state.workspaceDir } },
+      {
+        sessionPermissionPolicy: { mode: "full", sourceMode: "full", root: state.workspaceDir },
+        pluginExecutionAuthority: participant,
+        fsPolicy: { workspaceOnly: true },
+      },
+    ] as const) {
+      for (const inherited of [false, true]) {
+        const tool = workshop({
+          ...restriction,
+          ...(inherited ? reviewFork("agent:main:source") : {}),
+        });
+        expect(text(await tool.execute("list", { action: "list" }))).toContain("deploy");
+        expect(text(await tool.execute("view", { action: "view", name: "deploy" }))).toContain(
+          "Run the deployment.",
+        );
+        expect(
+          text(await tool.execute("view-draft", { action: "view", draft: draftId })),
+        ).toContain("proposed");
+        for (const input of denied) {
+          await expect(tool.execute(input.action, input)).rejects.toThrow("read-only");
+        }
+        if (!inherited) {
+          await expect(
+            tool.execute("discard", { action: "discard", draft: draftId }),
+          ).rejects.toThrow("read-only");
+        }
+      }
+    }
+    expect(await changes()).toEqual(beforeChanges);
+    expect(await fs.readFile(path.join(root, "deploy", "SKILL.md"), "utf8")).toBe(beforeSkill);
+    expect(await fs.readFile(path.join(root, "deploy", "references/keep.md"), "utf8")).toBe("keep");
+    await expect(fs.stat(path.join(root, "blocked"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(path.join(root, "deploy", "scripts/blocked.sh"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await allowed.execute("patch", {
+      action: "patch",
+      name: "deploy",
+      old_text: "Run the deployment.",
+      new_text: "Authorized update.",
+    });
+    expect(await fs.readFile(path.join(root, "deploy", "SKILL.md"), "utf8")).toContain(
+      "Authorized update.",
+    );
+  });
+
   it("T1 T6 L1: preserves support files across archive and repeated restore", async () => {
     const tool = workshop();
     const created = text(

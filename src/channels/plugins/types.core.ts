@@ -192,6 +192,8 @@ export type ChannelLogSink = {
 export type ChannelGroupContext = {
   cfg: OpenClawConfig;
   groupId?: string | null;
+  /** Conversation the thread in `groupId` belongs to, when the channel reported one. */
+  groupParentId?: string | null;
   /** Human label for channel-like group conversations (e.g. #general). */
   groupChannel?: string | null;
   groupSpace?: string | null;
@@ -207,7 +209,7 @@ export type ChannelGroupContext = {
 /** Authenticated direct-conversation facts evaluated against an admitted config snapshot. */
 export type ChannelDirectToolPolicyContext = Omit<
   ChannelGroupContext,
-  "groupId" | "groupChannel" | "groupSpace"
+  "groupId" | "groupParentId" | "groupChannel" | "groupSpace"
 > & {
   conversationId: string;
 };

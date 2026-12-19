@@ -75,6 +75,19 @@ it.each([
 
 it.each([
   ["java.net.UnknownHostException: private-host", "dns"],
+  ["Could not resolve host: private-host", "dns"],
+  ["java.net.ConnectException: Network is unreachable", "unreachable"],
+  ["java.net.ConnectException: connect timed out", "timeout"],
+  ["java.net.SocketException: Connection reset", "connection"],
+  ["HttpErrorStatusCodeException: private-url", "http-status"],
+  [
+    "could not resolve plugin artifact 'org.jetbrains.kotlin.plugin.compose:private'",
+    "kotlin-plugin",
+  ],
+  ["could not resolve plugin artifact 'org.jlleitschuh.gradle.ktlint:private'", "ktlint-plugin"],
+  ["could not resolve plugin artifact 'com.android.application.private:secret'", "plugin-marker"],
+  ["Could not resolve all artifacts for configuration ':classpath'.", "classpath"],
+  ["could not resolve plugin artifact 'private'\nCaused by: UnknownHostException", "dns"],
   ["javax.net.ssl.SSLHandshakeException: private-certificate", "tls"],
   ["java.net.ConnectException: Connection refused to private-host", "connection-refused"],
   ["java.net.SocketTimeoutException: Read timed out from private-host", "timeout"],

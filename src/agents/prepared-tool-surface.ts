@@ -5,8 +5,10 @@ import type { ApplyPatchContainmentSource } from "./apply-patch-containment-hint
 import { resolveImageSanitizationLimits } from "./image-sanitization.js";
 import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolvePathScopePolicy } from "./path-scope-policy.js";
-import { participationPermission } from "./participation-ceiling.js";
-import { resolveSessionPermissionCoreToolPolicy } from "./session-permission-exec-mode.js";
+import {
+  resolveEffectiveSessionReadOnly,
+  resolveSessionPermissionCoreToolPolicy,
+} from "./session-permission-exec-mode.js";
 import { resolveToolFsConfig } from "./tool-fs-policy.js";
 
 type CoreToolPolicyOptions = Pick<
@@ -40,10 +42,10 @@ export function prepareCoreToolPolicy(
     (sessionPolicy?.workspaceOnly ??
       resolveToolFsConfig({ cfg: options.config, agentId: options.agentId }).workspaceOnly ===
         true);
-  const readOnly =
-    sessionPolicy?.readOnly === true ||
-    (participationCeiling !== undefined &&
-      participationPermission(participationCeiling) === "read-only");
+  const readOnly = resolveEffectiveSessionReadOnly({
+    sessionPermissionPolicy: options.sessionPermissionPolicy,
+    participationCeiling,
+  });
   const patch = execConfig.applyPatch;
   const applyPatchContainmentSource: ApplyPatchContainmentSource =
     participationCeiling || options.requireWorkspaceOnly

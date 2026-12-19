@@ -18,6 +18,8 @@ function writeCandidate(
     hang?: boolean;
     exitCode?: number;
     uninstallMode?: "legacy" | "current";
+    reinstallMode?: "explicit" | "direct";
+    brokenReinstall?: boolean;
   } = {},
   name = "candidate.cjs",
 ) {
@@ -36,16 +38,16 @@ if (args.includes('--help')) {
   if (options.hang) setInterval(() => {}, 1000);
   else process.exit(options.helpStatus ?? 0);
 } else {
-  if (options.uninstallMode) {
+  if (options.reinstallMode) {
     const marker = process.env.ARGV_LOG + '.disabled';
     if (args[0] === 'plugins') {
       if (args[1] === 'uninstall' && args[2] === 'demo-plugin-npm' && args.includes('--keep-files')) {
         fs.writeFileSync(marker, 'disabled');
       }
-      const restores = options.uninstallMode === 'legacy'
+      const restores = options.reinstallMode === 'explicit'
         ? args[1] === 'enable' && args[2] === 'demo-plugin-npm'
         : args[1] === 'install' && args[2] === '${npmSpec}' && args.includes('--force');
-      if (restores) fs.rmSync(marker, { force: true });
+      if (restores && !options.brokenReinstall) fs.rmSync(marker, { force: true });
     }
     if (args[0] === 'demo-npm' && fs.existsSync(marker)) {
       console.error('OpenClaw does not know the command "demo-npm".');
@@ -91,6 +93,7 @@ function runCandidate(
       HOME: root,
       OPENCLAW_ENTRY: entry,
       OPENCLAW_FROZEN_TARGET_PLUGIN_UNINSTALL_MODE: options.uninstallMode ?? "current",
+      OPENCLAW_FROZEN_TARGET_PLUGIN_REINSTALL_MODE: options.reinstallMode ?? "direct",
       OPENCLAW_PLUGINS_TMP_DIR: root,
       KITCHEN_SINK_TMP_DIR: root,
       ARGV_LOG: path.join(root, "argv.jsonl"),
@@ -184,10 +187,15 @@ run_failure_scenario
 `;
 
 describe("package fixture consent compatibility", () => {
-  it.each(["legacy", "current"] as const)(
-    "exercises the reinstalled plugin with %s uninstall semantics",
-    (uninstallMode) => {
-      const result = runCandidate(sweepFixtureLoader, { uninstallMode });
+  it.each([
+    ["legacy", "explicit"],
+    ["legacy", "direct"],
+    ["current", "explicit"],
+    ["current", "direct"],
+  ] as const)(
+    "exercises the reinstalled plugin with %s uninstall and %s activation",
+    (uninstallMode, reinstallMode) => {
+      const result = runCandidate(sweepFixtureLoader, { uninstallMode, reinstallMode });
       expect(result.status, result.stderr).toBe(0);
       const retained = result.calls.findIndex((args) => args.includes("--keep-files"));
       expect(retained).toBeGreaterThanOrEqual(0);
@@ -211,7 +219,7 @@ describe("package fixture consent compatibility", () => {
         ["plugins", "uninstall", "demo-plugin-npm", "--force", "--keep-files"],
         ["plugins", "install", "--help"],
         ["plugins", "install", npmSpec, "--force", consent],
-        ...(uninstallMode === "legacy"
+        ...(reinstallMode === "explicit"
           ? [
               ["plugins", "enable", "--help"],
               ["plugins", "enable", "demo-plugin-npm", consent],
@@ -221,6 +229,16 @@ describe("package fixture consent compatibility", () => {
       ]);
     },
   );
+
+  it("does not rescue a broken direct reinstall with an enable", () => {
+    const result = runCandidate(sweepFixtureLoader, {
+      reinstallMode: "direct",
+      brokenReinstall: true,
+    });
+    expect(result.status).not.toBe(0);
+    expect(result.calls.at(-1)).toEqual(["demo-npm", "ping"]);
+    expect(result.calls).not.toContainEqual(["plugins", "enable", "demo-plugin-npm", consent]);
+  });
 
   it.each([true, false])("runs kitchen-sink success and failure (consent=%s)", (supported) => {
     const result = runCandidate(kitchenFixtureLoader, { commands: supported ? undefined : [] });

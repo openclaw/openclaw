@@ -399,6 +399,7 @@ export function createChannelNotificationDestination(params: {
       : undefined;
     // Dismissal, expiry and resolution fences: no awaited work separates them from the sends.
     if (
+      intent.questionPending?.() === false ||
       (intent.recipient && !intent.recipient.isCurrent()) ||
       (approval && !approval.isCurrent())
     ) {

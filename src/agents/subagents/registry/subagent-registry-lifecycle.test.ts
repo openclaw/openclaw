@@ -1554,41 +1554,43 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
-  it("rejects a yield after direct delete cleanup has been dispatched", async () => {
+  it("rejects a yield after direct delete cleanup has been dispatched", async ({ signal }) => {
     const entry = createRunEntry({
       cleanup: "delete",
       expectsCompletionMessage: false,
       childSessionIdentity: { ...childSessionIdentity },
     });
     const runs = new Map([[entry.runId, entry]]);
-    let releaseDelete: (() => void) | undefined;
+    const deleteEntered = createDeferredCore<number | undefined>();
+    const finishDelete = createDeferredCore<Record<string, unknown>>();
     gatewayMocks.callGateway.mockImplementation((opts) => {
       if (opts.method !== "sessions.delete") {
         return Promise.resolve({});
       }
-      return new Promise<Record<string, unknown>>((resolve) => {
-        releaseDelete = () => resolve({});
-      });
+      deleteEntered.resolve(readLifecycleRun(entry).deleteCleanupDispatchedAt);
+      return finishDelete.promise;
     });
     const controller = createLifecycleController({ entry, runs });
 
-    await completeRun(controller, entry, { triggerCleanup: true });
-    await waitForLifecycleState(() =>
-      expect(readLifecycleRun(entry).deleteCleanupDispatchedAt).toBeTypeOf("number"),
-    );
-
-    expect(
-      markSubagentRunPausedAfterYield({
-        entry: structuredClone(readLifecycleRun(entry)),
-        endedAt: 4_001,
-      }),
-    ).toBe(false);
-    expect(getActiveGatewayRootWorkCount()).toBe(1);
-    expect(readLifecycleRun(entry).pauseReason).toBeUndefined();
-    expect(readLifecycleRun(entry).endedReason).toBe(SUBAGENT_ENDED_REASON_COMPLETE);
-
-    releaseDelete?.();
-    await waitForLifecycleState(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
+    const joinCleanup = observeRootWork();
+    try {
+      await completeRun(controller, entry, { triggerCleanup: true });
+      expect(await withinTest(deleteEntered.promise, signal)).toBeTypeOf("number");
+      expect(readLifecycleRun(entry).deleteCleanupDispatchedAt).toBeTypeOf("number");
+      expect(
+        markSubagentRunPausedAfterYield({
+          entry: structuredClone(readLifecycleRun(entry)),
+          endedAt: 4_001,
+        }),
+      ).toBe(false);
+      expect(getActiveGatewayRootWorkCount()).toBe(1);
+      expect(readLifecycleRun(entry).pauseReason).toBeUndefined();
+      expect(readLifecycleRun(entry).endedReason).toBe(SUBAGENT_ENDED_REASON_COMPLETE);
+    } finally {
+      finishDelete.resolve({});
+      await joinCleanup();
+    }
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
     expect(runs.has(entry.runId)).toBe(false);
   });
 

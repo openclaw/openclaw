@@ -93,17 +93,6 @@ describe.skipIf(!live || process.platform === "win32")("exec approval with a liv
             rationale = reviewed.rationale;
             return reviewed;
           },
-          reviewTranscript: () => ({
-            entries: [
-              {
-                kind: "user",
-                origin: "operator",
-                text: "List the approved text files in this temporary working directory.",
-              },
-            ],
-            omittedEntries: 0,
-            truncated: false,
-          }),
         });
         try {
           const result = await scope.track(() =>

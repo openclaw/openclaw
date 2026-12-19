@@ -168,9 +168,8 @@ export function prepareWorkspacePluginRegistries(
   reusableGeneration?: PreparedModelRuntimePluginGeneration,
   getConfiguredHarnessRuntimes?: () => readonly string[],
   basePluginIds?: readonly string[],
-  loadRuntimeRegistry:
-    | PreparedModelRuntimeBuildResources["load"]
-    | typeof loadAgentRuntimePluginRegistryHandleAsync = loadAgentRuntimePluginRegistryHandleAsync,
+  loadRuntimeRegistry: PreparedModelRuntimeBuildResources["load"] = (params, onPrimary) =>
+    loadAgentRuntimePluginRegistryHandleAsync(params, onPrimary, retainRegistry),
 ): PreparedWorkspacePluginRegistries | Promise<PreparedWorkspacePluginRegistries> {
   // Passive reads stay runtime-free; executable probes carry explicit scope.
   if (input.readOnly && !input.loadRuntimePlugins && !input.runtimePluginSelections) {

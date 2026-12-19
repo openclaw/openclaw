@@ -37,6 +37,27 @@ export function sessionEntryViewPrecondition(
   };
 }
 
+function sessionEntryMatchesSelectedTranscript(
+  entry: Pick<SessionEntry, "sessionId"> & { archived?: boolean },
+  selected: { sessionId?: string },
+): boolean {
+  return (
+    Boolean(selected.sessionId) &&
+    entry.sessionId === selected.sessionId &&
+    entry.archived === false
+  );
+}
+
+export function sessionEntryMatchesScopedAccess(
+  entry: Pick<SessionEntry, "sessionId"> & { archived?: boolean },
+  access: { expectedSessionId?: string },
+): boolean {
+  return (
+    access.expectedSessionId === undefined ||
+    sessionEntryMatchesSelectedTranscript(entry, { sessionId: access.expectedSessionId })
+  );
+}
+
 /** Select a held failure only for the transcript it belongs to. Detached history reads use
  * the event itself as their view token and compare it again before publishing. */
 export function pendingSessionFailure<T extends { runId: string; sessionId?: string }>(

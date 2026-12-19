@@ -91,22 +91,52 @@ it.each([false, true])(
 );
 
 it.each([
-  [{ model: "grok-3" }, undefined, { x_search: { model: "grok-3" } }],
-  [{}, undefined, {}],
-  [{ cacheTtlMinutes: 5 }, "test-token", { x_search: { cacheTtlMinutes: 5 } }],
-] as const)("moves X auth without replacing plugin auth: %j, %s", (rest, existing, web) => {
+  [{ model: "grok-3" }, undefined],
+  [{}, undefined],
+  [{ cacheTtlMinutes: 5 }, "test-token"],
+] as const)("keeps X Search options separate from plugin auth: %j, %s", (settings, existing) => {
   const result = migrateLegacyXSearchConfig({
-    tools: { web: { x_search: { apiKey: "placeholder", ...rest } } },
+    tools: { web: { x_search: { apiKey: "placeholder", ...settings } } },
     plugins: existing ? { entries: { xai: pluginSearch({ apiKey: existing }) } } : undefined,
   });
-  expect(result.config.tools.web).toEqual(web);
-  expect(result.config).toHaveProperty(
-    "plugins.entries.xai.config.webSearch.apiKey",
-    existing ?? "placeholder",
-  );
+  expect(result.config.tools.web).toEqual({});
+  expect(result.config).toHaveProperty("plugins.entries.xai.config", {
+    webSearch: { apiKey: existing ?? "placeholder" },
+    ...(Object.keys(settings).length ? { xSearch: settings } : {}),
+  });
+  expect(result.changes.join("\n")).not.toContain("placeholder");
+  expect(migrateLegacyXSearchConfig(result.config).changes).toEqual([]);
 });
 
-it("preserves model-only selections without creating plugin config", () => {
-  const input = { tools: { web: { x_search: { enabled: true, model: "grok-code-fast-1" } } } };
-  expect(migrateLegacyXSearchConfig(input)).toEqual({ config: input, changes: [] });
+it("keeps X Search preferences without forcing plugin activation or promoting unknown fields", () => {
+  const settings = { enabled: true, model: "grok-code-fast-1" };
+  const unknown = { baseUrl: "https://example.invalid" };
+  const input = { tools: { web: { x_search: { ...settings, ...unknown } } } };
+  const result = migrateLegacyXSearchConfig(input);
+  expect(result.config).toEqual({
+    plugins: { entries: { xai: { config: { xSearch: settings } } } },
+    tools: { web: { x_search: unknown } },
+  });
+  expect(input.tools.web.x_search).toEqual({ ...settings, ...unknown });
+  expect(migrateLegacyXSearchConfig(result.config).changes).toEqual([]);
+});
+
+it.each([
+  ["plugins", false],
+  ["plugins.entries", { entries: [] }],
+  ["plugins.entries.xai", { entries: { xai: 1 } }],
+  ["plugins.entries.xai.config", { entries: { xai: { config: null } } }],
+  ["plugins.entries.xai.config.xSearch", { entries: { xai: { config: { xSearch: [] } } } }],
+  ["plugins.entries.xai.config.webSearch", { entries: { xai: { config: { webSearch: false } } } }],
+] as const)("refuses to replace malformed %s when migrating X Search", (path, plugins) => {
+  const input = { tools: { web: { x_search: { apiKey: "fixture", enabled: false } } }, plugins };
+  const before = structuredClone(input);
+  expect(() => migrateLegacyXSearchConfig(input)).toThrow(path);
+  expect(input).toEqual(before);
+});
+
+it("removes an empty X Search block without adding a plugin", () => {
+  const result = migrateLegacyXSearchConfig({ tools: { web: { x_search: {} } } });
+  expect(result.config).toEqual({ tools: { web: {} } });
+  expect(result.changes).toEqual(["Removed empty tools.web.x_search."]);
 });

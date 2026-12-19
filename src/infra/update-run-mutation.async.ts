@@ -24,6 +24,7 @@ declare const SEALED_RUNTIME_BUILD: boolean;
 
 export type UpdateRunWriteOptions = UpdateRunLedgerOptions & {
   context?: OpenClawStateWorkerContext;
+  serviceEnv?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
   /** Live caller custody only; recovery policy is checked in the worker transaction. */
   assertCurrent?: () => void;
@@ -47,6 +48,9 @@ export async function recordUpdateRunMutationAsync(
   const captured = {
     ...options,
     env: cloneEnvWithPlatformSemantics(options.env ?? process.env),
+    ...(options.serviceEnv
+      ? { serviceEnv: cloneEnvWithPlatformSemantics(options.serviceEnv) }
+      : {}),
     ...(options.redactPaths ? { redactPaths: [...options.redactPaths] } : {}),
   };
   const context = captured.context ?? captureOpenClawStateWorkerContext(captured);
@@ -122,7 +126,10 @@ export async function recordUpdateRunMutationAsync(
     // A package hop restarts the service, whose startup migration briefly holds the database.
     const { readServiceStartupState } =
       await import("../cli/daemon-cli/service-start-maintenance.js");
-    return readServiceStartupState(run, "repair");
+    return readServiceStartupState(run, "repair", undefined, {
+      serviceEnv: captured.serviceEnv,
+      signal: captured.signal,
+    });
   })();
   const completion = pending.catch((error: unknown) => {
     if (hasSqliteWorkerOutcomeUnknown(error) && !hasCommandProcessCleanupError(error)) {

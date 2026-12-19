@@ -240,16 +240,10 @@ export async function sealInstallSmokeCandidatePayload(
 
   // Re-read installers from the immutable source archive after candidate execution. Candidate
   // build hooks never get a writable handle to the sealed scripts consumed by privileged jobs.
+  const readSource = (file: string) =>
+    runPythonTarReader(["repo-file", options.archivePath, file]).toString("utf8");
   const readInstaller = (name: string) =>
-    assembleStandaloneInstaller(
-      runPythonTarReader(["repo-file", options.archivePath, `scripts/${name}`]).toString("utf8"),
-      () =>
-        runPythonTarReader([
-          "repo-file",
-          options.archivePath,
-          "scripts/install-policy.sh",
-        ]).toString("utf8"),
-    );
+    assembleStandaloneInstaller(readSource(`scripts/${name}`), readSource);
   const installScript = readInstaller("install.sh");
   const cliInstallScript = readInstaller("install-cli.sh");
   await fs.copyFile(sourceTarballPath, path.join(options.outputDir, "candidate.tgz"));

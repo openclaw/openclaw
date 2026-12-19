@@ -20,6 +20,7 @@ import {
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { resolveRuntimeServiceBuildId, resolveRuntimeServiceVersion } from "../version.js";
+import { hasUpdateChatOrigin } from "./update-run-notice-target.js";
 
 /** The booting Gateway records only its own observations; the CLI owns pending handoffs. */
 export async function finalizeRestartUpdateRun(
@@ -32,7 +33,7 @@ export async function finalizeRestartUpdateRun(
   const updateRunId = payload.stats?.runId;
   let updateRun = updateRunId ? await getUpdateRun(updateRunId, options) : undefined;
   if (updateRun?.status === "running") {
-    if (!updateRun.origin.sessionKey && payload.sessionKey) {
+    if (hasUpdateChatOrigin(updateRun) && !updateRun.origin.sessionKey && payload.sessionKey) {
       updateRun = await recordUpdateRunPhase(
         updateRun.runId,
         updateRun.phase,

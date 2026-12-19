@@ -3,7 +3,12 @@ import type { ObservedToolResultContentSource } from "../../../packages/agent-co
 import { stripMixedSilentReplyTokens } from "../../auto-reply/reply/mixed-silent-reply-tokens.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { projectAgentToolActivity } from "../../infra/agent-activity-events.js";
-import { emitAgentEvent, type AgentEventStream } from "../../infra/agent-events.js";
+import {
+  emitAgentEvent,
+  emitAgentEventWithAssistantSourceIfCurrent,
+  type AgentAssistantSourceReceipt,
+  type AgentEventStream,
+} from "../../infra/agent-events.js";
 import { emitTrustedDiagnosticEvent } from "../../infra/diagnostic-events.js";
 import { markToolExecutionLivenessDiagnosticEvent } from "../../infra/diagnostic-tool-execution-liveness.js";
 import { projectProgressCardChannelUpdate } from "../../session-cards/progress-card-channel-summary.js";
@@ -63,9 +68,19 @@ export function createCliEventHandlers(params: {
   const context = params.context;
   const runParams = context.params;
   const emitLiveEvents = runParams.executionMode !== "side-question";
-  const emitLiveEvent = (stream: AgentEventStream, data: () => Record<string, unknown>) => {
+  const assistantSource: AgentAssistantSourceReceipt = {
+    itemId: cliAssistantItemId(runParams.runId),
+  };
+  const emitLiveEvent = (
+    stream: AgentEventStream,
+    data: () => Record<string, unknown>,
+    source?: AgentAssistantSourceReceipt,
+  ) => {
     if (emitLiveEvents) {
-      emitAgentEvent({ runId: runParams.runId, stream, data: data() });
+      emitAgentEventWithAssistantSourceIfCurrent(
+        { runId: runParams.runId, stream, data: data() },
+        source,
+      );
     }
   };
   let observedCliActivity = false;
@@ -580,14 +595,21 @@ export function createCliEventHandlers(params: {
       sourceText,
       context.backendResolved.textTransforms?.output,
     );
-    emitLiveEvent("assistant", () => ({
-      itemId: cliAssistantItemId(runParams.runId),
-      text: preparedText,
-      delta: replace
-        ? ""
-        : applyPluginTextReplacements(sourceDelta, context.backendResolved.textTransforms?.output),
-      ...(replace ? { replace } : {}),
-    }));
+    emitLiveEvent(
+      "assistant",
+      () => ({
+        itemId: assistantSource.itemId,
+        text: preparedText,
+        delta: replace
+          ? ""
+          : applyPluginTextReplacements(
+              sourceDelta,
+              context.backendResolved.textTransforms?.output,
+            ),
+        ...(replace ? { replace } : {}),
+      }),
+      assistantSource,
+    );
   };
   const emitCliCompletedReply = (text: string, assistantMessageIndex: number) => {
     if (params.toolTracking.shouldSuppressAssistantOutput()) {
@@ -651,6 +673,7 @@ export function createCliEventHandlers(params: {
 
   return {
     emitLiveEvents,
+    assistantSource,
     emitCliToolInputDelta,
     // Display-only native events never enter host-tool correlation or delivery accounting.
     emitCliDisplayToolUseStart: (event: CliToolUseStartDelta) => emitToolUseStart(event, false),

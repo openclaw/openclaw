@@ -98,6 +98,8 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C source rev-parse HEAD)" = "${RELEASE_SHA}"
+          OPENCLAW_BUILD_TIMESTAMP="${OPENCLAW_BUILD_TIMESTAMP:-$(TZ=UTC0 git -C source show -s --date=format-local:%Y-%m-%dT%H:%M:%S.000Z --format=%cd HEAD)}"
+          export OPENCLAW_BUILD_TIMESTAMP
           node --input-type=module <<'NODE'
           import { execFileSync } from 'node:child_process';
           import { appendFileSync, readFileSync } from 'node:fs';
@@ -110,7 +112,7 @@ jobs:
             if (baseSha !== env.RELEASE_SHA) throw new Error('Docker correction source must match its base release tag.');
           }
           const includeBrowser = /^ARG OPENCLAW_INSTALL_BROWSER/m.test(readFileSync('source/Dockerfile', 'utf8'));
-          appendFileSync(env.GITHUB_OUTPUT, `version=${policy.version}\ninclude_browser=${includeBrowser}\nbuilt_at=${new Date().toISOString()}\nartifact_name=${dockerReleaseArtifactName(env.RELEASE_SHA, env.GITHUB_RUN_ATTEMPT)}\n`);
+          appendFileSync(env.GITHUB_OUTPUT, `version=${policy.version}\ninclude_browser=${includeBrowser}\nbuilt_at=${env.OPENCLAW_BUILD_TIMESTAMP}\nartifact_name=${dockerReleaseArtifactName(env.RELEASE_SHA, env.GITHUB_RUN_ATTEMPT)}\n`);
           NODE
 
   # Native release builds and tag backfills stay on official hosted runners
@@ -184,9 +186,8 @@ jobs:
         with:
           node-version: "24.22.1"
           package-manager-cache: false
-      # Both variants reuse this builder's local cache. Fresh provenance timestamps
-      # invalidate application layers across runs; remote transfers cost more than
-      # reusing the remaining runtime setup saves.
+      # Both variants reuse this builder's local cache. Remote transfers cost
+      # more than reusing the remaining runtime setup saves.
       # Fast gzip keeps new layers compatible with the Skopeo smoke transport.
       - name: Build default OCI image
         id: build

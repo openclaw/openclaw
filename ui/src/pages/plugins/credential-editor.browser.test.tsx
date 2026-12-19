@@ -446,10 +446,11 @@ it("toasts once for an unconfirmed reference save and keeps ordinary Save and Ca
   const { editor, context, toastHost, update, click } = await mount(
     reference("env", "ORIGINAL_KEY", "default", true),
   );
+  const firstSave = createDeferred<boolean>();
   vi.mocked(context.onCommit)
     .mockImplementationOnce(async (_path, _value, reportUnconfirmed) => {
       reportUnconfirmed("unconfirmed");
-      return false;
+      return firstSave.promise;
     })
     .mockResolvedValueOnce(true);
   const { dialog } = await open(editor);
@@ -457,6 +458,9 @@ it("toasts once for an unconfirmed reference save and keeps ordinary Save and Ca
   editInput(id, "CHANGED_KEY");
   flush();
   click("Save");
+  // A toast can render before the pending operation is presented. Observe both transitions.
+  await vi.waitFor(() => expect(button(editor, "Saving…").disabled).toBe(true));
+  firstSave.resolve(false);
   await vi.waitFor(() =>
     expect(dialog.textContent).toContain("OpenClaw couldn’t confirm the save."),
   );
@@ -465,6 +469,7 @@ it("toasts once for an unconfirmed reference save and keeps ordinary Save and Ca
     editor.querySelector('.plugin-credential__dialog [role="alert"]:not(.app-toast)'),
   ).toBeNull();
   expect(id.value).toBe("CHANGED_KEY");
+  await vi.waitFor(() => expect(button(editor, "Save").disabled).toBe(false));
   expect(button(editor, "Cancel")).toBeDefined();
   const notice = toastHost.toasts[0];
   await update();
@@ -476,8 +481,15 @@ it("toasts once for an unconfirmed reference save and keeps ordinary Save and Ca
     provider: "default",
     id: "CHANGED_KEY",
   });
+  await vi.waitFor(() => expect(button(editor, "Save").disabled).toBe(false));
   click("Save");
   await vi.waitFor(() => expect(modal(editor)).toBeNull());
+  expect(context.onCommit).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(context.onCommit).mock.calls[1]?.[1]).toEqual({
+    source: "env",
+    provider: "default",
+    id: "RETRIED_KEY",
+  });
 });
 
 it("toasts an unconfirmed discard without losing the reference draft", async () => {

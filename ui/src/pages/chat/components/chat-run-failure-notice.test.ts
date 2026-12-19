@@ -68,6 +68,18 @@ it("commits a cached failure summary with its transcript row", () => {
   );
 });
 
+it("keeps curated shutdown guidance visible without offering a generic retry", () => {
+  const item = failure("The previous conversation process did not confirm shutdown.");
+  const onRetryRun = vi.fn();
+  drawNotice(
+    { ...item, runError: { ...item.runError, summaryAsTitle: true } },
+    { failureActionsRunId: item.runError.runId, onRetryRun },
+  );
+  expect(part("title")?.textContent).toBe(item.runError.summary);
+  expect(part("retry")).toBeNull();
+  expect(onRetryRun).not.toHaveBeenCalled();
+});
+
 it("replaces the canonical failed run row with one line-icon notice and explicit actions", async () => {
   const summary = "⚠️ The AI service needs a short break. Please try again in a few minutes.";
   const message = {

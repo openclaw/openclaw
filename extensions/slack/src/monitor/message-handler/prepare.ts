@@ -55,7 +55,7 @@ import { formatSlackError } from "../../errors.js";
 import { sendMessageSlack } from "../../send.js";
 import { formatSlackTarget } from "../../target-parsing.js";
 import type { SlackFile, SlackMessageEvent } from "../../types.js";
-import { normalizeSlackAllowOwnerEntry } from "../allow-list.js";
+import { normalizeSlackAllowOwnerEntry, resolveSlackUserAllowListForTeam } from "../allow-list.js";
 import { readSlackAssistantThreadContext } from "../assistant-thread-context.js";
 import {
   authorizeSlackBotRoomMessage,
@@ -1406,7 +1406,10 @@ export async function prepareSlackMessage(params: {
   const pinnedMainDmOwner = isDirectMessage
     ? resolvePinnedMainDmOwnerFromAllowlist({
         dmScope: cfg.session?.dmScope,
-        allowFrom: allowFromLower,
+        allowFrom: resolveSlackUserAllowListForTeam({
+          allowList: ctx.allowFrom,
+          teamId: opts.eventScope?.teamId ?? ctx.teamId,
+        }),
         normalizeEntry: normalizeSlackAllowOwnerEntry,
       })
     : null;

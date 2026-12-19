@@ -144,7 +144,7 @@ export async function prepareCanonicalCodexFork(params: {
           // install plugins or rewrite native account/approval configuration.
           if (
             ![
-              "plugin/list",
+              "plugin/search",
               "plugin/read",
               "plugin/installed",
               "app/list",

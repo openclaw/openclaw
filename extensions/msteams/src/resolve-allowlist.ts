@@ -12,6 +12,7 @@ import {
   type GraphChannel,
   type GraphGroup,
   type GraphUser,
+  type MSTeamsGraphToken,
 } from "./graph.js";
 import { normalizeMSTeamsConversationId } from "./inbound.js";
 
@@ -335,7 +336,7 @@ export async function resolveMSTeamsChannelAllowlist(params: {
   entries: string[];
   teamIdMode?: StableMSTeamsTeamIdMode;
 }): Promise<MSTeamsChannelResolution[]> {
-  let tokenPromise: Promise<string> | undefined;
+  let tokenPromise: Promise<MSTeamsGraphToken> | undefined;
   const getToken = () => {
     tokenPromise ??= resolveGraphToken(params.cfg, { accountId: params.accountId });
     return tokenPromise;
@@ -570,7 +571,7 @@ export async function resolveMSTeamsUserAllowlist(params: {
   accountId?: string | null;
   entries: string[];
 }): Promise<BasicAllowlistResolutionEntry[]> {
-  let tokenPromise: Promise<string> | undefined;
+  let tokenPromise: Promise<MSTeamsGraphToken> | undefined;
   const getToken = () => {
     tokenPromise ??= resolveGraphToken(params.cfg, { accountId: params.accountId });
     return tokenPromise;

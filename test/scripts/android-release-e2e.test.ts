@@ -268,6 +268,9 @@ it.each([
         phoneTestsAtBuild.push(readFileSync(path.join(options.cwd, phoneTest), "utf8"));
         wearTestsAtBuild.push(readFileSync(path.join(options.cwd, wearTest), "utf8"));
         if (scenario.endsWith("build-failure")) {
+          child.stderr.write(
+            "Gradle Core Plugins\nPlugin Repositories (could not resolve plugin artifact 'com.android.application:com.android.application.gradle.plugin:private-version')\nSearched in the following repositories: Google, private-repo",
+          );
           return 1;
         }
         for (const relative of [
@@ -469,6 +472,17 @@ it.each([
       expect(mocks.gateway).not.toHaveBeenCalled();
     } else if (scenario.endsWith("build-failure")) {
       expect(proof).toMatchObject({ status: "failed", failure: "build", cleanupConfirmed: true });
+      expect(proof.diagnostics).toContainEqual({
+        stage: "build",
+        kind: "command",
+        details: expect.objectContaining({
+          buildFailure: "dependency-resolution",
+          buildResolutionCause: "android-plugin",
+          buildRepositories: [],
+          exitCode: 1,
+        }),
+      });
+      expect(JSON.stringify(proof)).not.toMatch(/private-|com\.android\.application/u);
       expect(launchedFrom).toEqual([client]);
       expect(mocks.gateway).not.toHaveBeenCalled();
     } else if (["dirty-client", "wrong-client-head"].includes(scenario)) {
@@ -501,7 +515,11 @@ it.each([
       expect(bootstrap).toMatchObject({ cwd: client, args: expect.arrayContaining(["--version"]) });
       expect(assemble).toMatchObject({
         cwd: client,
-        args: expect.arrayContaining([":app:assemblePlayDebug", ":wear:assembleDebugAndroidTest"]),
+        args: expect.arrayContaining([
+          ":app:assemblePlayDebug",
+          ":wear:assembleDebugAndroidTest",
+          "--stacktrace",
+        ]),
       });
       const gradleHome = bootstrap.env.GRADLE_USER_HOME;
       expect(gradleHome).toMatch(new RegExp(`^${root}/.*[/]gradle$`));

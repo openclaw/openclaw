@@ -447,8 +447,8 @@ export async function prepareChatHistorySessionRead({
         publish: () => void;
       }) {
         // A queued successor may rotate the current row while sharing preparation or retained binding checks await.
-        // Reacquire sharing once and repeat every transcript and authority check.
-        for (let attempt = 0; attempt < 2; attempt += 1) {
+        // Repeat every transcript and authority check after rollover. A second retry requires a pending write.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
           let facts: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
           try {
             facts = await prepareSessionMutationFacts({
@@ -456,6 +456,9 @@ export async function prepareChatHistorySessionRead({
               sessionKey: canonicalKey,
               agentId: sessionAgentId,
               allowMissing: true,
+              // As at selection, writer admission and initialization do not grant access.
+              // Keep identity, membership and sharing changes as publication barriers.
+              sessionAccessOnly: true,
             });
             if (!(await publication.verify())) {
               unavailable("retained chat history changed while reading");
@@ -511,12 +514,16 @@ export async function prepareChatHistorySessionRead({
             }
             return;
           } catch (error) {
-            if (!(error instanceof SessionMutationFactsUnavailableError) || attempt === 1) {
+            if (!(error instanceof SessionMutationFactsUnavailableError) || attempt === 2) {
               throw error;
             }
             // A pending replacement can hide the old facts before its commit changes the root identity.
             // Join that publication before reacquiring, so both sides of one write use only one retry.
-            await facts?.prepareRead();
+            const pending = facts?.prepareRead();
+            if (attempt === 1 && !pending) {
+              throw error;
+            }
+            await pending;
           } finally {
             facts?.release();
           }

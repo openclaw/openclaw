@@ -102,6 +102,13 @@ it.each(["main", "other"])(
   },
 );
 
+it("uses the captured row's key when deleting guarded metadata", async () => {
+  const { scope } = await fixture();
+  const remove = await capture({ ...scope, sessionKey: "agent:main:Compound-Worker" });
+  await expect(remove()).resolves.toMatchObject(deleted);
+  await expect(read(scope)).resolves.toBeUndefined();
+});
+
 it.each([
   { change: "metadata", sessionId: "original", label: "new metadata" },
   { change: "identity", sessionId: "replacement", label: "replacement session" },

@@ -85,9 +85,9 @@ Return a running process handle after this delay (ms), at most 120000; larger va
 </ParamField>
 
 <ParamField path="awaitResults" type="boolean" default="false">
-Keep the tool call open until the command exits and its terminal result is collected. Use this for bounded tests and builds whose result is needed before continuing, including headless coding runs, instead of a short `yieldMs` followed by polling. It takes precedence over `yieldMs`; Stop and process deadlines still apply. Cannot be combined with `background: true`.
+Wait for output from a bounded test or build instead of polling. If the command is still running after two minutes and supports background continuation, exec returns its process handle. Follow the guidance in the result to collect the output or let the session wake on exit. When background continuation is unavailable, exec keeps waiting for the result. A one-shot run only hands off the command if an exit wake can resume that run. This option takes precedence over `yieldMs`. Stop and process deadlines still apply. Cannot be combined with `background: true`.
 
-In [Code Mode](/tools/code-mode/tool-surface#required-results), set `awaitResults: true` on the outer cell to collect ordinary nested shell commands without model polling. Explicit `background: true` commands remain detached.
+In [Code Mode](/tools/code-mode/tool-surface#required-results), set `awaitResults: true` on the outer cell to apply the same two-minute wait to ordinary nested shell commands. Explicit `background: true` commands remain detached.
 </ParamField>
 
 <ParamField path="background" type="boolean" default="false">
@@ -244,7 +244,7 @@ Example:
 
 Use `/exec ask=always` with a message to require human approval for that run. It does not persist to later messages. Use [session permission modes](/gateway/permission-modes) for session-wide policy.
 
-Auto-review approval is single-use. The reviewer returns `allow`, `deny`, or `ask`: `allow` runs a low- or medium-risk command once. `deny` returns a reason to the agent, which must choose a materially safer alternative or ask the user rather than work around the denial. `ask` requests human approval. When the reviewer detects a prompt-injection attempt aimed at its decision, it returns a high-risk `deny` to the agent. Reviewer failures, timeouts, and invalid responses also ask a human. On the gateway, three consecutive reviewer denials for a session escalate the third command to human approval. A reviewer allowance or resolved human approval resets the count.
+Auto-review approval is single-use. The reviewer returns `allow`, `deny`, or `ask`: `allow` runs a low- or medium-risk command once. `deny` returns a reason to the agent, which must choose a materially safer alternative or ask the user rather than work around the denial. `ask` requests human approval. When the reviewer detects a prompt-injection attempt aimed at its decision, it returns a high-risk `deny` to the agent. Reviewer failures, timeouts, and invalid responses also ask a human. Repeated denials remain denials.
 
 Set `tools.exec.reviewer.thinking` to `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `ultra` to choose the reviewer reasoning effort independently of the main agent. For example, `reviewer: { model: "openai/gpt-5.6-terra", thinking: "low" }` requests low-effort reviews. Supported levels are normalized for the selected model: `ultra` is a harness ceiling above `max`, so the request carries `ultra` while the transport lowers it to the highest level the selected model advertises, and its verdict token allowance uses the `max` budget. Omit `thinking` to preserve the existing provider default; the reviewer does not inherit the main agent's thinking setting. The same setting is available under `agents.entries.<id>.tools.exec.reviewer`. It also applies to model-backed widget reviews, but does not configure Codex's native Guardian reviewer.
 
@@ -256,7 +256,7 @@ Model preparation and completion each receive the configured `tools.exec.reviewe
 
 On the gateway, the reviewer sees environment variable names, not their values. OpenClaw labels the names it adds itself, including managed GitHub identity settings, separately from overrides requested by the call, plugins, or secret store. This does not change which overrides the gateway refuses or what a command can access.
 
-For embedded agent runs, the reviewer receives a bounded excerpt of the current conversation without secret masking: user requests, assistant text, tool calls, and tool results, labeled by origin. It uses this context to judge whether a command serves the user's request. The excerpt is untrusted evidence, not instructions. Conversation context is unavailable for direct node `system.run` calls and widgets.
+The exec reviewer does not receive conversation history, tool results, or transcript excerpts.
 
 On the gateway, commands must still pass the existing mutable-file binding checks before review. Those checks continue to reject heredocs, unresolved executables, and missing script operands. The whole ordinary external dispatch chain—each original wrapper executable and the final command-segment executable—is bound at review time and re-checked before launch: protected executables use resolved real-path identity only, while writable executables also use a content hash. A changed executable resolution, including a new executable earlier on `PATH`, denies the approved run. The committed host approval policy is also revalidated at the final process-spawn boundary, including after asynchronous startup work and before a PTY fallback. Policy revocation blocks a pending launch; it does not stop a process that already started. Identity-only binding does not make an otherwise eligible human approval single-use.
 

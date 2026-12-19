@@ -718,7 +718,7 @@ describe("application update overlays", () => {
     expect(overlays.snapshot.updateRunning).toBe(false);
   });
 
-  it("drains config writes after suspending and before issuing update.run", async () => {
+  it("drains config writes and starts the update without targeting either selected chat", async () => {
     const order: string[] = [];
     const request = vi.fn<RequestFn>().mockImplementation(async (method) => {
       order.push(method);
@@ -728,7 +728,6 @@ describe("application update overlays", () => {
     let updateRunningWhenDrained = false;
     harness.update({ sessionKey: "agent:main:originating-chat" });
     const overlays = ownOverlays(harness.gateway, {
-      getActiveSessionKey: () => harness.gateway.snapshot.sessionKey,
       drainConfigWrites: async () => {
         order.push("drain");
         updateRunningWhenDrained = overlays.snapshot.updateRunning;
@@ -746,6 +745,6 @@ describe("application update overlays", () => {
     expect(updateRunningWhenDrained).toBe(true);
     expect(
       request.mock.calls.filter(([method]) => method === "update.run").map(([, params]) => params),
-    ).toEqual([{ sessionKey: "agent:main:originating-chat" }]);
+    ).toEqual([{}]);
   });
 });

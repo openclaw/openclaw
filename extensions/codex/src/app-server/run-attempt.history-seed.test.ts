@@ -10,6 +10,7 @@ import { expect, it, vi } from "vitest";
 import { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
+import { selectCodexStaleBindingDelta } from "./run-attempt-prompt-continuity.js";
 import {
   assistantMessage,
   setupRunAttemptTestHooks,
@@ -32,8 +33,50 @@ import {
   readTranscriptMessagesByIdentity,
 } from "./sqlite-session.test-helpers.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
+import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 setupRunAttemptTestHooks();
+
+it("pairs missed calls with results only for payload-preserving resumes", () => {
+  const call = (id: string, timestamp: number): AgentMessage => ({
+    ...assistantMessage("", timestamp),
+    content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+    stopReason: "toolUse",
+  });
+  const result = (toolCallId: string, timestamp: number): AgentMessage => ({
+    role: "toolResult",
+    toolCallId,
+    toolName: "read",
+    content: [{ type: "text", text: `result-${timestamp}` }],
+    isError: false,
+    timestamp,
+  });
+  const first = call("first", 10);
+  const second = call("second", 11);
+  const secondResult = result("second", 12);
+  const firstResult = result("first", 13);
+  const messages = [
+    call("covered", 1),
+    result("covered", 9),
+    first,
+    second,
+    secondResult,
+    firstResult,
+    attachCodexMirrorIdentity(call("first", 14), "codex-app-server:existing:native"),
+    result("first", 15),
+  ];
+  const binding = { threadId: "existing", historyCoveredThrough: new Date(5).toISOString() };
+  expect(selectCodexStaleBindingDelta(messages, binding, { toolResults: true })).toEqual([
+    first,
+    second,
+    secondResult,
+    firstResult,
+  ]);
+  expect(selectCodexStaleBindingDelta(messages, binding, { toolResults: false })).toEqual([
+    first,
+    second,
+  ]);
+});
 
 type RecordedRequest = { method: string; params: unknown };
 type TurnHarness = {

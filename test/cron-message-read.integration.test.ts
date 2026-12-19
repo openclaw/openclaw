@@ -634,6 +634,14 @@ describe("scheduled message actions", () => {
           configPath,
           token: gatewayToken,
           scopes: ["operator.admin"],
+          // Cold model discovery can stall the event loop past the client's tick watchdog.
+          beforeConnect: async (server) => {
+            await server.startupSettled;
+            await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
+              gatewayLifecycle: true,
+              catalogMode: "static",
+            });
+          },
           onEvent: (event) => {
             if (
               event.event === "cron" &&
@@ -651,11 +659,6 @@ describe("scheduled message actions", () => {
             () => stopBindingManager(),
             () => gateway.server.close({ reason: "scheduled read fixture complete" }),
           );
-        });
-        await gateway.server.startupSettled;
-        await refreshPreparedModelRuntimeSnapshots(getRuntimeConfig(), {
-          gatewayLifecycle: true,
-          catalogMode: "static",
         });
         const runtimeConfig = getRuntimeConfig();
         const params = {

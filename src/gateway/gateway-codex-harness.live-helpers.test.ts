@@ -11,8 +11,19 @@ import {
   isRetryableCodexHarnessLiveError,
   isStrictExpectedCodexModelsCommandText,
   requireSuccessfulNativeCommandExecution,
+  resolveCodexHarnessProbeModel,
   shouldUseCodexHarnessSubagentOnlyFastPath,
 } from "./gateway-codex-harness.live-helpers.js";
+
+it.each([
+  ["openai/gpt-5.6-luna", "openai/gpt-5.6-sol"],
+  ["openai/gpt-5.6-sol", "openai/gpt-5.6-sol"],
+  ["openai/gpt-5.6-terra", "openai/gpt-5.6-terra"],
+  ["other/gpt-5.6-luna", "other/gpt-5.6-luna"],
+])("isolates native takeover from ordinary selection for %s", (modelKey, nativeModel) => {
+  expect(resolveCodexHarnessProbeModel(modelKey, "native")).toBe(nativeModel);
+  expect(resolveCodexHarnessProbeModel(modelKey, "ordinary")).toBe(modelKey);
+});
 
 const commandMarker = "OPENCLAW-COMMAND";
 const expectedCommand = `node -e 'console.log("${commandMarker}")'`;
