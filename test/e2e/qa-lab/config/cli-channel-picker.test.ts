@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { readSecretStoreValue } from "../../../../src/secrets/store/secret-store.js";
 import { cliChannelPickerTestApi } from "./cli-channel-picker.js";
 
+// mock-isolation: Keep synthetic picker credentials entirely outside the live secret-store database.
 vi.mock("../../../../src/secrets/store/secret-store.js", () => ({ readSecretStoreValue: vi.fn() }));
 
 function validPickerConfig() {
