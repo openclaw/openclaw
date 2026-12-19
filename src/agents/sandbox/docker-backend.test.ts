@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { createAbortError } from "../../infra/abort-signal.js";
 import { installAgentGitShim } from "../../infra/agent-git-shim-install.js";
 import { resolveGatewayServiceCgroupDirectory } from "../../process/linux-exec-cgroup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
@@ -12,6 +13,7 @@ import type { CreateSandboxBackendParams, SandboxBackendHandle } from "./backend
 import { resolveSandboxConfigForAgent } from "./config.js";
 import type { SandboxContainerEngineTarget } from "./container-engine.js";
 import { writeFakeSystemdScope } from "./container-engine.scope.test-support.js";
+import { containerState } from "./container-inspect.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -823,6 +825,50 @@ it.each([false, true])("stops an idle Podman runtime (paused=%s)", async (paused
     ["stop", "--time", "0", containerId],
   ]);
 });
+
+it.each(["inspect", "unpause", "stop"] as const)(
+  "reports an idle %s timeout and leaves the runtime available for a later sweep",
+  async (step) => {
+    const inspect = new AbortController();
+    const stop = new AbortController();
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValueOnce(inspect.signal)
+      .mockReturnValueOnce(stop.signal);
+    mocks.containerState.mockImplementation(containerState);
+    const paused = engineResult(
+      JSON.stringify({ Id: containerId, State: { Running: true, Paused: true }, Mounts: [] }),
+    );
+    const aborted = createAbortError("Aborted");
+    mocks.execContainer.mockImplementation(async (_engine, [command]: string[], options) => {
+      const controller = command === "inspect" ? inspect : stop;
+      expect(options.signal).toBe(controller.signal);
+      if (command === step) {
+        controller.abort();
+        throw aborted;
+      }
+      return command === "inspect" ? paused : engineResult("");
+    });
+
+    const run = () => podmanSandboxBackendManager.stopRuntime(runtimeEntry("podman"), () => {});
+    await expect(run()).rejects.toMatchObject({
+      name: "AbortError",
+      message: `Idle sandbox ${step} timed out`,
+      cause: aborted,
+    });
+    expect(timeout.mock.calls).toEqual(step === "inspect" ? [[30_000]] : [[30_000], [30_000]]);
+    const commands = () => mocks.execContainer.mock.calls.map(([, args]) => args[0]);
+    const order = ["inspect", "unpause", "stop"];
+    expect(commands()).toEqual(order.slice(0, order.indexOf(step) + 1));
+
+    mocks.execContainer
+      .mockReset()
+      .mockResolvedValueOnce(paused)
+      .mockResolvedValue(engineResult(""));
+    await run();
+    expect(commands()).toEqual(order);
+  },
+);
 
 it.each(["describeRuntime", "removeRuntime", "stopRuntime"] as const)(
   "rejects a stale Podman registry target before %s",
