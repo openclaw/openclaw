@@ -32,6 +32,20 @@ const clearedFailureDestination = {
 const failureDefaults = { channel: "slack", to: "C123", accountId: "bot-b" };
 
 describe("applyJobPatch schedule retention", () => {
+  it.each([
+    { kind: "stream", command: ["true"], mode: "line" },
+    { kind: "event", source: "custom-events", options: {} },
+  ] satisfies CronJob["schedule"][])("resets cleanup between $kind and at", (schedule) => {
+    const job = makeJob({ schedule });
+    const at = { kind: "at", at: "2026-07-19T09:00:00.000Z" } as const;
+    applyJobPatch(job, { schedule: at });
+    expect(job.deleteAfterRun).toBe(true);
+    applyJobPatch(job, { schedule });
+    expect(job).not.toHaveProperty("deleteAfterRun");
+    applyJobPatch(job, { schedule: at, deleteAfterRun: false });
+    expect(job.deleteAfterRun).toBe(false);
+  });
+
   it.each([undefined, false] as const)(
     "converts recurring to at with cleanup policy %s",
     (policy) => {
