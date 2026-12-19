@@ -316,6 +316,10 @@ export async function readStoredClaw(): Promise<StoredClaw | undefined> {
   };
 }
 
+export async function clearStoredClaw(assertCurrent: () => void) {
+  await openStore().replace(new Map(), assertCurrent);
+}
+
 export async function writeStoredClaw(
   record: StoredClaw,
   assertCurrent?: () => void,

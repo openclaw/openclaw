@@ -1030,7 +1030,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/plugins/update.test.ts",
   "src/plugins/update.work-deadline.test.ts",
   "src/state/agent-database-admission.test.ts",
-  "src/state/dreaming-startup-admission.test.ts",
+  "src/state/memory-startup-admission.test.ts",
   "src/state/openclaw-agent-canonical-validation-schema.test.ts",
   "src/state/openclaw-agent-json-predicate-schema.test.ts",
   "src/state/openclaw-agent-db-maintenance.test.ts",

@@ -6,6 +6,7 @@ import type { CronJob } from "../../../api/types.ts";
 import type { AutomationCreationRow } from "../../../lib/chat/automation-creation-card.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { createCronJob } from "../../../test-helpers/cron.ts";
+import { gatewayEventFrame } from "../../../test-helpers/gateway-frames.test-support.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { mountPlan } from "./chat-created-automations.test-support.tsx";
 
@@ -85,11 +86,7 @@ it("rechecks visibility after changes while the card is offscreen", async () => 
   );
   await waitForSolid(() => expect(triggers(card)).toHaveLength(1));
   card.unmount();
-  card.source.publishEvent({
-    type: "event",
-    event: "sessions.changed",
-    payload: { reason: "sharing" },
-  });
+  card.source.publishEvent(gatewayEventFrame("sessions.changed", { reason: "sharing" }));
   const history = card.render();
   expect(history.queryByRole("link")).toBeNull();
   expect(history.queryByText(job.name)).toBeNull();
