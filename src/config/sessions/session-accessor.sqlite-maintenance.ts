@@ -14,7 +14,10 @@ import type { captureOpenClawDatabaseMaintenanceResource } from "../../state/ope
 import { resolveStateDir } from "../state-dir.js";
 import { withSqliteTranscriptArchiveSession } from "./session-accessor.sqlite-archive-session.js";
 import { publishSessionStateArchives } from "./session-accessor.sqlite-archive-store.js";
-import type { SessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
+import type {
+  MaterializedSessionStateDeletePlan,
+  SessionStateDeletePlan,
+} from "./session-accessor.sqlite-archive-types.js";
 import {
   materializeSessionStateDeletePlans,
   runSqliteTranscriptArchiveWorkerOperation,
@@ -38,6 +41,7 @@ import {
 } from "./session-accessor.sqlite-maintenance-age.js";
 import {
   buildSessionMaintenanceBatches,
+  type SessionMaintenanceGroup,
   MAX_SESSION_MAINTENANCE_BATCH_ENTRIES,
 } from "./session-accessor.sqlite-maintenance-batches.js";
 import {
@@ -349,10 +353,30 @@ function deferCompetingSessionBatchWork(
   const isDeferredPlan = (plan: SessionMaintenanceBatch["stateDeletePlans"][number]) =>
     sessionIds.has(plan.sessionId) ||
     Boolean(plan.snapshot.sessionKey && sessionKeys.has(plan.snapshot.sessionKey));
-  const deferredRemovals = batch.entryRemovals.filter(isDeferredRemoval);
-  const deferredPlans = batch.stateDeletePlans.filter(isDeferredPlan);
-  const remainingRemovals = batch.entryRemovals.filter((removal) => !isDeferredRemoval(removal));
-  const remainingPlans = batch.stateDeletePlans.filter((plan) => !isDeferredPlan(plan));
+  // GRUPPENEBENE: eine Gruppe ist die atomare Einheit (Eintrag-Entfernung
+  // und State-Delete-Pläne gehoeren zusammen). Wird nur ein Teil einer
+  // Gruppe aufgeschoben, wandert die GANZE Gruppe in den Rest — sonst
+  // muesste der Rest neu gruppiert werden und koennte eine Gruppe
+  // halbieren (Codex: "Reuse the batch owner's groups when deferring a
+  // session").
+  const groups = batch.groups ?? [];
+  const hasGroups = groups.length > 0;
+  const groupIsDeferred = (group: SessionMaintenanceGroup) =>
+    group.entryRemovals.some(isDeferredRemoval) || group.stateDeletePlans.some(isDeferredPlan);
+  const deferredGroups = hasGroups ? groups.filter(groupIsDeferred) : [];
+  const remainingGroups = hasGroups ? groups.filter((group) => !groupIsDeferred(group)) : [];
+  const deferredRemovals = hasGroups
+    ? deferredGroups.flatMap((group) => group.entryRemovals)
+    : batch.entryRemovals.filter(isDeferredRemoval);
+  const deferredPlans = hasGroups
+    ? deferredGroups.flatMap((group) => group.stateDeletePlans)
+    : batch.stateDeletePlans.filter(isDeferredPlan);
+  const remainingRemovals = hasGroups
+    ? remainingGroups.flatMap((group) => group.entryRemovals)
+    : batch.entryRemovals.filter((removal) => !isDeferredRemoval(removal));
+  const remainingPlans = hasGroups
+    ? remainingGroups.flatMap((group) => group.stateDeletePlans)
+    : batch.stateDeletePlans.filter((plan) => !isDeferredPlan(plan));
   const workItems = Math.max(
     remainingRemovals.length,
     new Set(remainingPlans.map((plan) => plan.sessionId)).size,
@@ -362,10 +386,13 @@ function deferCompetingSessionBatchWork(
     deferredEntryCount: deferredRemovals.length,
     deferredStateDeletePlanCount: deferredPlans.length,
     remaining: {
-      archiveBytes: batch.archiveBytes,
+      archiveBytes: hasGroups
+        ? remainingGroups.reduce((sum, group) => sum + group.archiveBytes, 0)
+        : batch.archiveBytes,
       entryRemovals: remainingRemovals,
       stateDeletePlans: remainingPlans,
       workItems,
+      groups: remainingGroups,
     },
     sessionIds: [...sessionIds].toSorted(),
     sessionKeys: [...sessionKeys].toSorted(),
@@ -594,6 +621,11 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
     stateDeletePlans,
   })) {
     let batch = plannedBatch;
+    // Materialisierte Archive ueber die Wiederholungen hinweg behalten: ein
+    // Retry darf die Archive nicht erneut materialisieren (Codex: "Do not
+    // rematerialize unchanged archives on a busy retry"). Nur noch nicht
+    // materialisierte Plaene werden neu materialisiert.
+    const materializedBySessionId = new Map<string, MaterializedSessionStateDeletePlan>();
     while (true) {
       if (!isCurrent()) {
         break batches;
@@ -612,12 +644,24 @@ export async function finalizeSessionEntryMaintenancePlansAfterWriterReleaseBest
       let exhaustedBatch = false;
       let failed = false;
       try {
-        const materializedPlans = await withSqliteTranscriptArchiveSession(
-          {
-            ...toDatabaseOptions(scope),
-            path: batch.stateDeletePlans[0]?.databasePath ?? scope.path,
-          },
-          () => materializeSessionStateDeletePlans(batch.stateDeletePlans),
+        const pendingPlans = batch.stateDeletePlans.filter(
+          (plan) => !materializedBySessionId.has(plan.sessionId),
+        );
+        if (pendingPlans.length > 0) {
+          const freshPlans = await withSqliteTranscriptArchiveSession(
+            {
+              ...toDatabaseOptions(scope),
+              path: batch.stateDeletePlans[0]?.databasePath ?? scope.path,
+            },
+            () => materializeSessionStateDeletePlans(pendingPlans),
+          );
+          for (const plan of freshPlans) {
+            materializedBySessionId.set(plan.sessionId, plan);
+          }
+        }
+        const batchSessionIds = new Set(batch.stateDeletePlans.map((plan) => plan.sessionId));
+        const materializedPlans = [...materializedBySessionId.values()].filter((plan) =>
+          batchSessionIds.has(plan.sessionId),
         );
         if (!isCurrent()) {
           break batches;

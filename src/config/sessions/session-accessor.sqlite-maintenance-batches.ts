@@ -6,11 +6,29 @@ import { collectSessionStateIdsForEntry } from "./session-accessor.sqlite-refere
 export const MAX_SESSION_MAINTENANCE_BATCH_ENTRIES = 64;
 const MAX_SESSION_MAINTENANCE_BATCH_ARCHIVE_BYTES = 64 * 1024 * 1024;
 
-type SessionMaintenanceBatch = {
+/**
+ * Eine Gruppe ist die atomare Einheit der Wartung: Eintrag-Entfernung und
+ * die zugehoerigen State-Delete-Pläne gehören zusammen (Union-Find ueber
+ * sessionKey/sessionId). Ein Batch besteht aus ganzen Gruppen.
+ */
+export type SessionMaintenanceGroup = {
   archiveBytes: number;
   entryRemovals: SessionEntryMaintenancePlan["entryRemovals"];
   stateDeletePlans: SessionStateDeletePlan[];
   workItems: number;
+};
+
+export type SessionMaintenanceBatch = {
+  archiveBytes: number;
+  entryRemovals: SessionEntryMaintenancePlan["entryRemovals"];
+  stateDeletePlans: SessionStateDeletePlan[];
+  workItems: number;
+  /**
+   * Die Gruppen des Batch-Owners, in Reihenfolge. Die Deferral arbeitet auf
+   * dieser Ebene: eine Gruppe wird nie geteilt, sonst muesste der Rest
+   * neu gruppiert werden und koennte eine Gruppe halbieren.
+   */
+  groups: SessionMaintenanceGroup[];
 };
 
 export function buildSessionMaintenanceBatches(params: {
@@ -109,13 +127,20 @@ export function buildSessionMaintenanceBatches(params: {
     entryRemovals: [],
     stateDeletePlans: [],
     workItems: 0,
+    groups: [],
   };
   const flush = (): void => {
     if (batch.workItems === 0) {
       return;
     }
     batches.push(batch);
-    batch = { archiveBytes: 0, entryRemovals: [], stateDeletePlans: [], workItems: 0 };
+    batch = {
+      archiveBytes: 0,
+      entryRemovals: [],
+      stateDeletePlans: [],
+      workItems: 0,
+      groups: [],
+    };
   };
   for (const group of groups) {
     group.workItems = Math.max(
@@ -135,6 +160,7 @@ export function buildSessionMaintenanceBatches(params: {
     batch.entryRemovals.push(...group.entryRemovals);
     batch.stateDeletePlans.push(...group.stateDeletePlans);
     batch.workItems += group.workItems;
+    batch.groups.push(group);
   }
   flush();
   return batches;
