@@ -1,4 +1,4 @@
-import { afterEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { wakeOwedExec } from "../../agents/bash-tools.exec-notify.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import {
@@ -16,6 +16,12 @@ import {
 import { chatRef } from "../../sessions/chat-ref.js";
 import * as owedStore from "../../sessions/owed.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { readAgentDeletionJournalStatusInWorker } from "../../state/agent-deletion-journal.read.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
+import {
+  createOpenClawTestState,
+  type OpenClawTestState,
+} from "../../test-utils/openclaw-test-state.js";
 import type { SessionEventOptions, SessionEventReceipt } from "./session-event-contract.js";
 
 const mocks = vi.hoisted(() => ({ enqueue: vi.fn() }));
@@ -26,6 +32,17 @@ vi.mock("./session-event-handoff.js", async (importOriginal) => ({
 }));
 
 const { enqueueBatchedSessionEventForHost } = await import("./session-event-batch.js");
+
+let state: OpenClawTestState;
+
+beforeAll(async () => {
+  // Combining targets checks the same owner status that the Gateway loads at capture.
+  state = await createOpenClawTestState({ label: "session-event-batch" });
+  openOpenClawStateDatabase();
+  await readAgentDeletionJournalStatusInWorker("main");
+});
+
+afterAll(() => state?.cleanup());
 
 afterEach(() => {
   vi.useRealTimers();
