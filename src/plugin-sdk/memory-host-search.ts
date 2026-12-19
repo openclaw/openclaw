@@ -36,6 +36,8 @@ export type {
   MemoryCitation,
   MemorySearchHit,
   MemoryHealth,
+  MemoryStoreFieldName,
+  MemoryStoreFieldRequirement,
   MemoryStoreRequest,
   MemoryStoreResult,
 } from "../plugins/memory-provider-runtime-types.js";
