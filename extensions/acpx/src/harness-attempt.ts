@@ -32,7 +32,6 @@ import {
   resolveBootstrapContextForRun,
   resolveAgentDir,
   resolveAgentHarnessBeforePromptBuildResult,
-  resolveAgentHarnessPromptImageFiles,
   resolveAttemptFsWorkspaceOnly,
   resolveCompactionTimeoutMs,
   runAgentEndSideEffectsAsync,
@@ -752,7 +751,11 @@ export async function runAcpHarnessAttempt(params: {
           images = loaded.images;
         } else {
           const files = await racePromiseWithAbortSignal(
-            resolveAgentHarnessPromptImageFiles(options, imageSignal),
+            detectAndLoadAgentHarnessPromptImages({
+              delivery: "steer-files",
+              options,
+              signal: imageSignal,
+            }),
             imageSignal,
           );
           if (!files?.length) {

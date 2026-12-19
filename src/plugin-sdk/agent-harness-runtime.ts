@@ -483,20 +483,13 @@ export type {
 } from "../agents/codex-mcp-config.types.js";
 export { normalizeProviderToolSchemas } from "../agents/embedded-agent-runner/tool-schema-runtime.js";
 
-export async function resolveAgentHarnessPromptImageFiles(
-  options: EmbeddedAgentQueueMessageOptions,
-  signal?: AbortSignal,
-): Promise<Array<{ reference: string; physicalPath: string }> | undefined> {
-  const { resolveInboundPromptImageFiles } =
-    await import("../agents/embedded-agent-runner/run/images.js");
-  const { images, imageOrder, media, userTurnTranscriptRecorder } = options;
-  return resolveInboundPromptImageFiles(
-    { delivery: "steer", existingImages: images, imageOrder, media, userTurnTranscriptRecorder },
-    signal,
-  );
-}
+type SteerImageFileParams = {
+  delivery: "steer-files";
+  options: EmbeddedAgentQueueMessageOptions;
+  signal?: AbortSignal;
+};
 
-export async function detectAndLoadAgentHarnessPromptImages(params: {
+type HarnessPromptImageParams = {
   prompt: string;
   delivery?: "steer";
   signal?: AbortSignal;
@@ -512,14 +505,31 @@ export async function detectAndLoadAgentHarnessPromptImages(params: {
   workspaceOnly?: boolean;
   localRoots?: readonly string[];
   sandbox?: { root: string; bridge: SandboxFsBridge };
-}): Promise<{
+};
+
+export function detectAndLoadAgentHarnessPromptImages(
+  params: SteerImageFileParams,
+): Promise<Array<{ reference: string; physicalPath: string }> | undefined>;
+export function detectAndLoadAgentHarnessPromptImages(params: HarnessPromptImageParams): Promise<{
   images: ImageContent[];
   imageFactIndexes: Array<number | null>;
   detectedRefs: Array<{ raw: string; resolved: string; type: "path" | "media-uri" }>;
   loadedCount: number;
   skippedCount: number;
   failedMediaCount: number;
-}> {
+}>;
+export async function detectAndLoadAgentHarnessPromptImages(
+  params: SteerImageFileParams | HarnessPromptImageParams,
+) {
+  if (params.delivery === "steer-files") {
+    const { resolveInboundPromptImageFiles } =
+      await import("../agents/embedded-agent-runner/run/images.js");
+    const { images, imageOrder, media, userTurnTranscriptRecorder } = params.options;
+    return resolveInboundPromptImageFiles(
+      { delivery: "steer", existingImages: images, imageOrder, media, userTurnTranscriptRecorder },
+      params.signal,
+    );
+  }
   const [
     { resolveImageSanitizationLimits },
     { detectAndLoadPromptImages },

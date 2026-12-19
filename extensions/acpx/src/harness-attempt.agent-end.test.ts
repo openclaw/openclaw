@@ -2158,7 +2158,7 @@ describe("runAcpHarnessAttempt assistant segments", () => {
       },
     );
     const runtime = makeRuntime();
-    vi.mocked(runtime.advertisesAntigravity).mockResolvedValue(true);
+    vi.mocked(runtime.getAgentCapabilities).mockResolvedValue({ _meta: { antigravity: {} } });
     const onPartialReply = vi.fn();
     const onCommentaryText = vi.fn();
     const result = await runAttempt(
@@ -3130,7 +3130,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
   });
 
   it("does not hydrate a foreign inbound ID without an agent ID", async () => {
-    const { detectAndLoadAgentHarnessPromptImages, resolveAgentHarnessPromptImageFiles } =
+    const { detectAndLoadAgentHarnessPromptImages } =
       await import("openclaw/plugin-sdk/agent-harness-runtime");
     const foreign = await saveMediaBuffer(
       createSolidPngBuffer(2, 2, { r: 1, g: 3, b: 5 }),
@@ -3159,7 +3159,9 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
     });
     expect(loaded.images).toEqual([]);
     expect(loaded.detectedRefs).toEqual([]);
-    expect(await resolveAgentHarnessPromptImageFiles(options)).toEqual([]);
+    expect(
+      await detectAndLoadAgentHarnessPromptImages({ delivery: "steer-files", options }),
+    ).toEqual([]);
   });
 
   it.each([
@@ -3197,10 +3199,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
           await hold();
           throw new Error("late image preparation failure");
         };
-        vi.spyOn(
-          sdk,
-          native ? "detectAndLoadAgentHarnessPromptImages" : "resolveAgentHarnessPromptImageFiles",
-        ).mockImplementationOnce(block);
+        vi.spyOn(sdk, "detectAndLoadAgentHarnessPromptImages").mockImplementationOnce(block);
       }
       const sent = send("inspect", {
         deliveryTimeoutMs: abort ? undefined : 300,
@@ -3249,7 +3248,7 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
       "image/png",
     );
     const reference = `media://inbound/${upload.id}`;
-    const hydrate = vi.spyOn(
+    const prepare = vi.spyOn(
       await import("openclaw/plugin-sdk/agent-harness-runtime"),
       "detectAndLoadAgentHarnessPromptImages",
     );
@@ -3270,7 +3269,9 @@ describe("runAcpHarnessAttempt host liveness and continuations", () => {
         ],
       });
       expect(await refs.outcome).toBe("accepted");
-      expect(hydrate).not.toHaveBeenCalled();
+      expect(prepare).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ delivery: "steer-files" }),
+      );
       expect(runtime.steerTurn).toHaveBeenCalledOnce();
       expect(JSON.parse(runtime.steerTurn.mock.calls[0]![0].text.split("\n").at(-1)!)).toEqual(
         Array.from({ length: 3 }, () => ({ reference, path: upload.path })),
