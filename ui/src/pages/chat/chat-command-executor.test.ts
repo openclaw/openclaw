@@ -521,12 +521,338 @@ describe("executeSlashCommand directives", () => {
     );
   });
 
-  it("notes incomplete usage aggregates when the cost cache is stale", async () => {
-    const request = usageCostRequest({}, "stale");
-    const result = await runCommand(request, "usage", "cost");
-    expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "stale" }))).toBe(
-      true,
-    );
+  const defaultSessionUsage = {
+    input: 600,
+    output: 128,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 728,
+    totalCost: 0.0041,
+    inputCost: 0.0024,
+    outputCost: 0.0017,
+    cacheReadCost: 0,
+    cacheWriteCost: 0,
+    missingCostEntries: 0,
+    cacheUnmeasuredInput: 0,
+  };
+
+  function usageCostRequestPair(
+    lifetime: Record<string, unknown>,
+    window: Record<string, unknown>,
+  ) {
+    return vi.fn(async (method: string, params?: unknown) => {
+      if (method === "sessions.describe") {
+        return { session: row("agent:main:main", { model: "gpt-4.1-mini" }) };
+      }
+      if (method === "sessions.usage") {
+        const range = (params as { range?: unknown } | undefined)?.range;
+        return range === "all" ? lifetime : window;
+      }
+      throw new Error(`unexpected method: ${method}`);
+    });
+  }
+
+  function usageCostWindow(overrides: Record<string, unknown> = {}) {
+    const todayKey = new Date().toLocaleDateString("en-CA");
+    return {
+      updatedAt: 1,
+      startDate: "",
+      endDate: "",
+      sessions: [],
+      totals: { totalCost: 0.05, missingCostEntries: 0 },
+      aggregates: { costDaily: [{ date: todayKey, totalCost: 0.0041, missingCostEntries: 0 }] },
+      cacheStatus: { status: "fresh", cachedFiles: 1, pendingFiles: 0, staleFiles: 0 },
+      ...overrides,
+    };
+  }
+
+  it("notes incomplete usage aggregates when the cost cache is stale after retries", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = usageCostRequestPair(
+        {
+          sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+          totals: { totalCost: 0.0041, missingCostEntries: 0 },
+          aggregates: {},
+        },
+        usageCostWindow({
+          cacheStatus: { status: "stale", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+        }),
+      );
+      const pending = runCommand(request, "usage", "cost");
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.content?.endsWith(resultText("usage.costCacheNote", { status: "stale" }))).toBe(
+        true,
+      );
+      const windowReads = request.mock.calls.filter(
+        ([method, params]) =>
+          method === "sessions.usage" && (params as { range?: string })?.range === "30d",
+      );
+      expect(windowReads).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a partial cost-cache read until the aggregates are fresh", async () => {
+    vi.useFakeTimers();
+    try {
+      const lifetime = {
+        sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+        totals: { totalCost: 0.0041, missingCostEntries: 0 },
+        aggregates: {},
+      };
+      let windowReads = 0;
+      const request = vi.fn(async (method: string, params?: unknown) => {
+        if (method === "sessions.describe") {
+          return { session: row("agent:main:main", { model: "gpt-4.1-mini" }) };
+        }
+        if (method === "sessions.usage") {
+          const range = (params as { range?: unknown } | undefined)?.range;
+          if (range === "all") {
+            return lifetime;
+          }
+          windowReads += 1;
+          return usageCostWindow(
+            windowReads === 1
+              ? {
+                  totals: { totalCost: 0.01, missingCostEntries: 2 },
+                  aggregates: {
+                    costDaily: [
+                      {
+                        date: new Date().toLocaleDateString("en-CA"),
+                        totalCost: 0.002,
+                        missingCostEntries: 2,
+                      },
+                    ],
+                  },
+                  cacheStatus: {
+                    status: "partial",
+                    cachedFiles: 0,
+                    pendingFiles: 2,
+                    staleFiles: 2,
+                  },
+                }
+              : {},
+          );
+        }
+        throw new Error(`unexpected method: ${method}`);
+      });
+      const pending = runCommand(request, "usage", "cost");
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.content).not.toContain(resultText("usage.costCacheNote"));
+      expect(result.content).not.toContain(resultText("usage.costPartial"));
+      expect(result.content).toContain(
+        resultText("usage.costToday", { cost: `**${formatCost(0.0041)}**` }),
+      );
+      expect(result.content).toContain(
+        resultText("usage.costLast30", { cost: `**${formatCost(0.05)}**` }),
+      );
+      const windowCalls = request.mock.calls.filter(
+        ([method, params]) =>
+          method === "sessions.usage" && (params as { range?: string })?.range === "30d",
+      );
+      expect(windowCalls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps the partial card when a retry read fails", async () => {
+    vi.useFakeTimers();
+    try {
+      let windowReads = 0;
+      const request = vi.fn(async (method: string, params?: unknown) => {
+        if (method === "sessions.describe") {
+          return { session: row("agent:main:main", { model: "gpt-4.1-mini" }) };
+        }
+        if (method === "sessions.usage") {
+          const range = (params as { range?: unknown } | undefined)?.range;
+          if (range === "all") {
+            return {
+              sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+              totals: { totalCost: 0.0041, missingCostEntries: 0 },
+              aggregates: {},
+            };
+          }
+          windowReads += 1;
+          if (windowReads > 1) {
+            throw new Error("overview read timed out");
+          }
+          return usageCostWindow({
+            cacheStatus: { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+          });
+        }
+        throw new Error(`unexpected method: ${method}`);
+      });
+      const pending = runCommand(request, "usage", "cost");
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.failed).toBeUndefined();
+      expect(
+        result.content?.endsWith(resultText("usage.costCacheNote", { status: "partial" })),
+      ).toBe(true);
+      const windowCalls = request.mock.calls.filter(
+        ([method, params]) =>
+          method === "sessions.usage" && (params as { range?: string })?.range === "30d",
+      );
+      expect(windowCalls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("surfaces a retry read failure when the command was cancelled", async () => {
+    vi.useFakeTimers();
+    try {
+      let current = true;
+      let windowReads = 0;
+      const request = vi.fn(async (method: string, params?: unknown) => {
+        if (method === "sessions.describe") {
+          return { session: row("agent:main:main", { model: "gpt-4.1-mini" }) };
+        }
+        if (method === "sessions.usage") {
+          const range = (params as { range?: unknown } | undefined)?.range;
+          if (range === "all") {
+            return {
+              sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+              totals: { totalCost: 0.0041, missingCostEntries: 0 },
+              aggregates: {},
+            };
+          }
+          windowReads += 1;
+          if (windowReads > 1) {
+            current = false;
+            throw new Error("connection lost");
+          }
+          return usageCostWindow({
+            cacheStatus: { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+          });
+        }
+        throw new Error(`unexpected method: ${method}`);
+      });
+      const pending = executeSlashCommand(
+        createTestGatewayClient(request),
+        "agent:main:main",
+        "usage",
+        "cost",
+        { isCurrent: () => current },
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.failed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops retrying a partial cost read when the command loses currentness", async () => {
+    vi.useFakeTimers();
+    try {
+      let current = true;
+      const request = usageCostRequestPair(
+        {
+          sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+          totals: { totalCost: 0.0041, missingCostEntries: 0 },
+          aggregates: {},
+        },
+        usageCostWindow({
+          cacheStatus: { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+        }),
+      );
+      const pending = executeSlashCommand(
+        createTestGatewayClient(request),
+        "agent:main:main",
+        "usage",
+        "cost",
+        { isCurrent: () => current },
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      current = false;
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.failed).toBe(true);
+      const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
+      expect(usageCalls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops waiting and renders the partial card when newer input is queued", async () => {
+    vi.useFakeTimers();
+    try {
+      let queued = false;
+      const request = usageCostRequestPair(
+        {
+          sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+          totals: { totalCost: 0.0041, missingCostEntries: 0 },
+          aggregates: {},
+        },
+        usageCostWindow({
+          cacheStatus: { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+        }),
+      );
+      const pending = executeSlashCommand(
+        createTestGatewayClient(request),
+        "agent:main:main",
+        "usage",
+        "cost",
+        { isCurrent: () => true, hasQueuedInput: () => queued },
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      queued = true;
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.failed).toBeUndefined();
+      expect(
+        result.content?.endsWith(resultText("usage.costCacheNote", { status: "partial" })),
+      ).toBe(true);
+      const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
+      expect(usageCalls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rechecks the queue at the retry deadline when input lands during the last slice", async () => {
+    vi.useFakeTimers();
+    try {
+      let queued = false;
+      const request = usageCostRequestPair(
+        {
+          sessions: [{ key: "agent:main:main", usage: defaultSessionUsage }],
+          totals: { totalCost: 0.0041, missingCostEntries: 0 },
+          aggregates: {},
+        },
+        usageCostWindow({
+          cacheStatus: { status: "partial", cachedFiles: 0, pendingFiles: 2, staleFiles: 2 },
+        }),
+      );
+      const pending = executeSlashCommand(
+        createTestGatewayClient(request),
+        "agent:main:main",
+        "usage",
+        "cost",
+        { isCurrent: () => true, hasQueuedInput: () => queued },
+      );
+      await vi.advanceTimersByTimeAsync(250);
+      await vi.advanceTimersByTimeAsync(4_500);
+      queued = true;
+      await vi.runAllTimersAsync();
+      const result = await pending;
+      expect(result.failed).toBeUndefined();
+      expect(
+        result.content?.endsWith(resultText("usage.costCacheNote", { status: "partial" })),
+      ).toBe(true);
+      const usageCalls = request.mock.calls.filter(([method]) => method === "sessions.usage");
+      expect(usageCalls).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("sets the usage footer mode through the session owner", async () => {
