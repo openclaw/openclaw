@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import * as fileAccess from "openclaw/plugin-sdk/file-access-runtime";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MemoryFileWatcher, type MemoryFileWatcherOptions } from "./file-watcher.js";
@@ -195,6 +196,108 @@ describe("Memory observation lifecycle", () => {
     expect(observer.observations).toHaveLength(4);
   });
 
+  it("keeps the shared baseline for covered patterns and refreshes it for a new pattern", async () => {
+    const extra = state.path("shared", "notes");
+    await fs.mkdir(extra, { recursive: true });
+    const subscribe = (agentId: string, patterns: string[]) =>
+      start({ agentId, extraPaths: patterns.map((pattern) => ({ path: extra, pattern })) });
+    const a = "a/*.md";
+    const b = "b/*.md";
+    await subscribe("owner", [a, b]);
+    const entry = observer.observations.find((observation) =>
+      observation.options.scopes.some(
+        (scope) => path.resolve(observation.root.rootDir, scope.path) === extra,
+      ),
+    )!;
+    const joinAndLeave = async (agentId: string, patterns: string[]) => {
+      const peer = await subscribe(agentId, patterns);
+      const joined = entry.setScopes.mock.calls.length;
+      await peer.watcher.close();
+      return [joined, entry.setScopes.mock.calls.length];
+    };
+
+    const reversed = await joinAndLeave("reversed", [b, a]);
+    const subset = await joinAndLeave("subset", [a]);
+    const changed = await joinAndLeave("changed", ["c/*.md"]);
+    expect({ reversed, subset, changed }).toEqual({
+      reversed: [0, 0],
+      subset: [0, 0],
+      changed: [1, 2],
+    });
+  });
+
+  it("keeps the baseline when a peer combines patterns covered at different depths", async () => {
+    const extra = state.path("shared", "notes");
+    await fs.mkdir(extra, { recursive: true });
+    const shallow = { path: extra, pattern: "a/*.md" };
+    const deep = { path: extra, pattern: "b/**/*.md" };
+    await start({ extraPaths: [shallow] });
+    const entry = observer.observations.find(({ root }) => root.rootDir === path.dirname(extra))!;
+    const second = await start({ agentId: "deep", extraPaths: [deep] });
+    const expanded = entry.setScopes.mock.calls.length;
+    const both = await start({ agentId: "both", extraPaths: [shallow, deep] });
+    const joined = entry.setScopes.mock.calls.length;
+    await both.watcher.close();
+    const left = entry.setScopes.mock.calls.length;
+    await second.watcher.close();
+    expect([expanded, joined, left, entry.setScopes.mock.calls.length]).toEqual([1, 1, 1, 2]);
+  });
+
+  it.each([
+    { allFirst: true, refreshes: [0, 0] },
+    { allFirst: false, refreshes: [1, 2] },
+  ])("shares equal-depth roots (allFirst=$allFirst)", async ({ allFirst, refreshes }) => {
+    const extra = state.path("shared", "notes");
+    await fs.mkdir(extra, { recursive: true });
+    const restricted = { path: extra, pattern: "a/**/*.md" };
+    const first = await start({ extraPaths: [allFirst ? extra : restricted] });
+    const entry = observer.observations.find(({ root }) => root.rootDir === path.dirname(extra))!;
+    const file = { path: path.join("notes", "z", "keep.md"), kind: "file" as const };
+    expect(entry.options.exclude?.(file)).toBe(!allFirst);
+    const peer = await start({ agentId: "peer", extraPaths: [allFirst ? restricted : extra] });
+    const joined = entry.setScopes.mock.calls.length;
+    expect(entry.options.exclude?.(file)).toBe(false);
+    first.onDirty.mockClear();
+    peer.onDirty.mockClear();
+    dirty(entry, file.path);
+    expect(calls(first.onDirty, peer.onDirty)).toEqual(allFirst ? [1, 0] : [0, 1]);
+    await peer.watcher.close();
+    expect(entry.options.exclude?.(file)).toBe(!allFirst);
+    expect([joined, entry.setScopes.mock.calls.length]).toEqual(refreshes);
+  });
+
+  it("rebaselines a restricted Windows root when case aliases acquire unrestricted coverage", async () => {
+    const shared = state.path("shared");
+    const paths = ["Notes", "notes"].map((name) => path.join(shared, name));
+    for (const dir of paths) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    // Use the shipped Windows comparisons while filesystem admission stays on the host.
+    for (const method of ["isPathInside", "isPathStrictlyInside"] as const) {
+      const compare = fileAccess[method];
+      vi.spyOn(fileAccess, method).mockImplementation((root, target) => {
+        using _ = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+        return compare(root, target);
+      });
+    }
+    const restricted = await start({
+      extraPaths: paths.map((dir) => ({ path: dir, pattern: "**/only.md" })),
+    });
+    const entry = observer.observations.find(({ root }) => root.rootDir === shared)!;
+    const file = { path: path.join("Notes", "other.md"), kind: "file" as const };
+    expect(entry.options.exclude?.(file)).toBe(true);
+    const peer = await start({ agentId: "peer", extraPaths: paths });
+    const joined = entry.setScopes.mock.calls.length;
+    expect(entry.options.exclude?.(file)).toBe(false);
+    restricted.onDirty.mockClear();
+    peer.onDirty.mockClear();
+    dirty(entry, file.path);
+    expect(calls(restricted.onDirty, peer.onDirty)).toEqual([0, 1]);
+    await peer.watcher.close();
+    expect(entry.options.exclude?.(file)).toBe(true);
+    expect([joined, entry.setScopes.mock.calls.length]).toEqual([1, 2]);
+  });
+
   it("retains the shared baseline when a text-only peer joins an image watcher", async () => {
     const { entry, ...first } = await start({ images: true });
     const peer = await start({ agentId: "peer" });
@@ -242,6 +345,67 @@ describe("Memory observation lifecycle", () => {
     await including.watcher.close();
     expect(entry.setScopes).toHaveBeenCalledTimes(2);
     expect(entry.options.exclude?.(report)).toBe(true);
+  });
+
+  it("rebaselines when a peer's workspace exclusions do not cover a shared extra path", async () => {
+    const extra = path.join(state.workspaceDir, "shared", "notes");
+    const peerWorkspace = state.path("peer");
+    await fs.mkdir(extra, { recursive: true });
+    await fs.mkdir(path.join(peerWorkspace, "memory"), { recursive: true });
+    const settings = {
+      extraPaths: [{ path: extra, pattern: "a/*.md" }],
+      excludePaths: ["shared/notes/a/**"],
+    };
+    await start(settings);
+    const entry = observer.observations.find(({ root }) => root.rootDir === path.dirname(extra))!;
+    const file = { path: path.join("notes", "a", "keep.md"), kind: "file" as const };
+    expect(entry.options.exclude?.(file)).toBe(true);
+
+    const peer = await start({ ...settings, agentId: "peer", workspaceDir: peerWorkspace });
+    expect(entry.setScopes).toHaveBeenCalledOnce();
+    expect(entry.options.exclude?.(file)).toBe(false);
+    await peer.watcher.close();
+    expect(entry.setScopes).toHaveBeenCalledTimes(2);
+    expect(entry.options.exclude?.(file)).toBe(true);
+  });
+
+  it.each([
+    { rule: "reports/**", excluded: false, refreshes: [0, 0] },
+    { rule: "**/a/**", excluded: true, refreshes: [1, 2] },
+  ])("shares effective workspace exclusions for $rule", async ({ rule, excluded, refreshes }) => {
+    const extra = path.join(state.workspaceDir, "imports", "notes");
+    await fs.mkdir(extra, { recursive: true });
+    await start({ extraPaths: [extra], excludePaths: [rule] });
+    const entry = observer.observations.find(({ root }) => root.rootDir === path.dirname(extra))!;
+    const file = { path: path.join("notes", "a", "keep.md"), kind: "file" as const };
+    expect(entry.options.exclude?.(file)).toBe(excluded);
+    const peer = await start({ agentId: "peer", extraPaths: [extra] });
+    const joined = entry.setScopes.mock.calls.length;
+    expect(entry.options.exclude?.(file)).toBe(false);
+    await peer.watcher.close();
+    expect(entry.options.exclude?.(file)).toBe(excluded);
+    expect([joined, entry.setScopes.mock.calls.length]).toEqual(refreshes);
+  });
+
+  it.each([
+    { directory: "imports", excluded: false, refreshes: [0, 0] },
+    { directory: "memory/dreaming", excluded: true, refreshes: [1, 2] },
+  ])("shares default exclusions at $directory", async ({ directory, excluded, refreshes }) => {
+    const extra = path.join(state.workspaceDir, directory, "notes");
+    const peerWorkspace = state.path("peer");
+    await fs.mkdir(extra, { recursive: true });
+    await fs.mkdir(path.join(peerWorkspace, "memory"), { recursive: true });
+    const extraPaths = [{ path: extra, pattern: "a/*.md" }];
+    await start({ extraPaths });
+    const entry = observer.observations.find(({ root }) => root.rootDir === path.dirname(extra))!;
+    const file = { path: path.join("notes", "a", "keep.md"), kind: "file" as const };
+    expect(entry.options.exclude?.(file)).toBe(excluded);
+    const peer = await start({ agentId: "peer", workspaceDir: peerWorkspace, extraPaths });
+    const joined = entry.setScopes.mock.calls.length;
+    expect(entry.options.exclude?.(file)).toBe(false);
+    await peer.watcher.close();
+    expect(entry.options.exclude?.(file)).toBe(excluded);
+    expect([joined, entry.setScopes.mock.calls.length]).toEqual(refreshes);
   });
 
   it("does not share a replaced root with an agent admitted to the new directory", async () => {

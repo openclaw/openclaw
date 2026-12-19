@@ -564,9 +564,13 @@ watched paths or directories, not a measured host limit or confirmed exhaustion.
 Remove unnecessary `memory.search.extraPaths` entries or narrow their directory
 roots. Global entries and `agents.entries.<id>.memory.search.extraPaths` entries
 are combined: an empty per-agent list does not remove global roots. A `pattern`
-without `**`, braces, brackets, parentheses, or `.`/`..` segments also stops the
-watcher at the depth the pattern can match (`*/README.md` watches two levels);
-other patterns filter indexed files, not the directory tree being watched.
+without `**`, braces, brackets, parentheses, or `.`/`..` segments stops the
+watcher at the depth the pattern can match (`*/README.md` watches two levels).
+Patterns without braces, brackets, parentheses, or `.`/`..` segments — including
+prefix-scoped `**` patterns such as `notes/**/*.md` — also prune directories
+that cannot match any prefix of the pattern during scans. Conservative patterns
+containing braces, brackets, parentheses, or `.`/`..` segments filter indexed
+files without pruning directories.
 Events outside every applicable pattern are ignored when they cannot affect an
 indexed file or directory. Events with no path or an unknown entry type remain
 conservative when indexed content could have changed.

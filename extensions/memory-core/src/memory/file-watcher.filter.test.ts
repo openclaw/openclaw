@@ -63,6 +63,11 @@ it("filters irrelevant removals but preserves indexable files and possible direc
   const json = relative("extra/archive/state.json");
   expect(entry.options.exclude?.({ path: json, kind: "file" })).toBe(true);
   expect(entry.options.exclude?.({ path: json, kind: "directory" })).toBe(false);
+  expect(entry.options.exclude?.({ path: relative("extra/data"), kind: "directory" })).toBe(true);
+  expect(entry.options.exclude?.({ path: relative("extra/notes/nested"), kind: "directory" })).toBe(
+    true,
+  );
+  expect(entry.options.exclude?.({ path: relative("extra/notes"), kind: "directory" })).toBe(false);
 
   for (const file of ["data/state.json", "notes/write.tmp", "data/skip.md", "data"]) {
     removed(`extra/${file}`);
