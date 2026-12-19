@@ -333,11 +333,11 @@ export async function prepareEmbeddedAttemptHistory(
     const historyGuardRequiresCompaction =
       !cacheReadFork &&
       !isSettledTurnFinalization &&
-      compactionEnabled === true &&
+      compactionEnabled &&
       attempt.trigger !== "memory" &&
       !activeContextEngine?.info.ownsCompaction &&
       sessionManager.getHistoryGuardPressure?.(resolveEmbeddedSessionContextLimits(attempt))
-        ?.shouldCompact === true;
+        ?.shouldCompact;
     const switchViewEligible =
       !historyGuardRequiresCompaction &&
       !isSettledTurnFinalization &&
