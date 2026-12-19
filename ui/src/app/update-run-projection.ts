@@ -133,7 +133,7 @@ export function projectUpdateRun(
     );
     if (next) {
       reportLines.push(next);
-    } else if (!failure.explanation && diagnosticText) {
+    } else if (diagnosticText && (!failure.explanation || run.origin.nextAction)) {
       reportLines.push(t("updates.run.inspect"));
     }
   } else {
@@ -149,6 +149,8 @@ export function projectUpdateRun(
       const guidance = resolveKnownUpdateGuidance(run.reason);
       if (guidance) {
         reportLines.push(guidance);
+      } else if (run.origin.nextAction) {
+        reportLines.push(t("updates.run.inspect"));
       }
     }
   }

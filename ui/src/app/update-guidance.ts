@@ -21,6 +21,9 @@ const UPDATE_FAILURE_REASON_KEYS: Record<string, string> = {
   "restart-unhealthy": "updates.failureReasons.restartUnhealthy",
   "restart-revision-mismatch": "updates.failureReasons.restartRevisionMismatch",
   "restart-revision-unavailable": "updates.failureReasons.restartRevisionUnavailable",
+  "homebrew-install": "updates.failureReasons.homebrew",
+  "nix-install": "updates.failureReasons.nix",
+  "downgrade-confirmation-required": "updates.failureReasons.confirmDowngrade",
   "already-current": "updates.failureReasons.alreadyCurrent",
   "managed-service-handoff-already-running":
     "updates.failureReasons.managedServiceHandoffAlreadyRunning",

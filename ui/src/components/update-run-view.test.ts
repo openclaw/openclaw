@@ -166,6 +166,8 @@ it("separates restart failure, verified recovery and advisories without losing s
     reason: "new build failed to start",
     verification: {
       serviceRunning: true,
+      booted: true,
+      coreReady: true,
       runningVersion: "2026.9.1",
       rollbackOutcome: { status: "succeeded", reason: "new build failed to start" },
     },
@@ -743,4 +745,59 @@ it("prioritizes checking the Gateway when recovery verification failed", () => {
   });
   expect(view.report.lines.join(" ")).toContain("Check the Gateway status");
   expect(view.report.lines.join(" ")).not.toContain("Try again");
+});
+
+it("doesn’t claim the restored package is serving while recovery is pending", () => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    steps: [makeStep("restarting", "failed")],
+    verification: {
+      rollbackOutcome: { status: "succeeded", reason: "restored" },
+      serviceRunning: true,
+      runningVersion: "2026.9.1",
+      settled: false,
+      recovery: { packageRollbackVerified: true, serviceRestartSafe: true, version: "2026.9.1" },
+    },
+  });
+  expect(view.report.lines.join(" ")).toContain("couldn’t confirm");
+  expect(view.report.lines.join(" ")).not.toContain("still running");
+});
+
+it("keeps rollback readiness checks separate from an installation failure", () => {
+  const view = project({
+    status: "failed",
+    phase: "finished",
+    reason: "global-install-failed",
+    origin: { cause: "service-failed" },
+    steps: [
+      makeStep("staging", "failed"),
+      {
+        ...makeStep("rollback gateway verification", "failed"),
+        failureFacts: [{ check: "readyz", code: "readyz-unhealthy" }],
+      },
+    ],
+  });
+  const text = view.report.lines.join(" ");
+  expect(text).toContain("Check the Gateway status");
+  expect(text).not.toContain("service check failed");
+  expect(view.details).toContain("readyz-unhealthy");
+});
+
+it.each([
+  ["downgrade-confirmation-required", "downgrade"],
+  ["nix-install", "Nix"],
+  ["homebrew-install", "Homebrew"],
+  ["unknown-skip", "Step details"],
+])("shows a safe next step for %s", (reason, guidance) => {
+  const view = project({
+    status: reason.endsWith("-install") ? "failed" : "skipped",
+    phase: "finished",
+    reason,
+    origin: { nextAction: "npm warn raw text" },
+    steps: [],
+  });
+  expect(view.report.lines.join(" ")).toContain(guidance);
+  expect(view.report.lines.join(" ")).not.toContain("npm warn");
+  expect(view.details).toContain("npm warn raw text");
 });

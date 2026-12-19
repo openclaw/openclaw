@@ -53,7 +53,7 @@ const enUpdateActions = {
       serviceDown: "The Gateway wasn’t running after this attempt.",
       serving: "OpenClaw v{version} is still running.",
       recordedServing: "OpenClaw v{version} was running after this attempt.",
-      inspect: "Open Step details to review the failure.",
+      inspect: "Open Step details to review the update output.",
       checkService: "Check the Gateway status before retrying.",
       disk: "Free up space, then retry.",
       missingTool:

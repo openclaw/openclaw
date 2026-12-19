@@ -619,6 +619,10 @@ const startupEnglish = {
         "The Gateway is running a different Git commit. Check the service install root and retry.",
       restartRevisionUnavailable:
         "OpenClaw couldn’t identify the Gateway’s Git commit. Check the service install root and logs before retrying.",
+      homebrew: "Homebrew manages this installation. Run brew upgrade openclaw.",
+      nix: "Nix manages this installation. Update OpenClaw through Nix.",
+      confirmDowngrade:
+        "This update may install an older version. Run openclaw update in a terminal to review and confirm the downgrade.",
       alreadyCurrent: "This checkout is already at its tracked upstream revision.",
       managedServiceHandoffAlreadyRunning:
         "Another managed update is already running. Wait for it to complete, then refresh update status.",

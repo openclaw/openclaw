@@ -64,14 +64,19 @@ export function pluginRetryMessage(run: UpdateRunRecord) {
     )?.message;
 }
 
+function isRecoveryCheck(step: UpdateRunStep) {
+  return (
+    step.step === "gateway recovery verification" || step.step === "rollback gateway verification"
+  );
+}
+
 function recoveryUnverified(run: UpdateRunRecord) {
   const { recovery } = run.verification;
   return (
     recovery?.serviceRestartSafe === false ||
     recovery?.service === "failed" ||
-    run.steps.some(
-      (step) => step.step === "gateway recovery verification" && step.status === "failed",
-    )
+    run.verification.settled === false ||
+    run.steps.some((step) => isRecoveryCheck(step) && step.status === "failed")
   );
 }
 
@@ -89,7 +94,12 @@ function recoveryMessage(
     recovery?.packageRollbackVerified ||
     run.status === "rolled-back";
   const uncertain = recoveryUnverified(run);
-  const version = serving ?? (restored && serviceRunning ? runningVersion : undefined);
+  const readyAfterRollback =
+    rollbackOutcome?.status === "succeeded" &&
+    serviceRunning &&
+    run.verification.booted &&
+    run.verification.coreReady;
+  const version = serving ?? (readyAfterRollback ? runningVersion : undefined);
   if (version && !uncertain && serviceRunning !== false && version === run.before.version) {
     return t(historical ? "updates.run.recordedServing" : "updates.run.serving", { version });
   }
@@ -164,9 +174,7 @@ export function describeUpdateFailure(run: UpdateRunRecord, historical = false) 
   const { phase } = observation;
   const failed = visibleUpdateSteps(run).filter(
     (step) =>
-      step.status === "failed" &&
-      step.step !== "gateway recovery verification" &&
-      !step.step.startsWith("warning:"),
+      step.status === "failed" && !isRecoveryCheck(step) && !step.step.startsWith("warning:"),
   );
   const facts = failed.flatMap((step) => step.failureFacts ?? []);
   const shared = formatSharedInstallGatewayFailure({ reason: run.reason, steps: failed });
