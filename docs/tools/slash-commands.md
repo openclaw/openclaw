@@ -105,7 +105,8 @@ In Telegram, use `/fork [title]` in a forum topic or your own private bot topic.
 OpenClaw creates a sibling topic in the same chat. **Everyone who can see the
 new topic can read its recap.** Channel inboxes and unthreaded chats cannot fork.
 
-Enable thread bindings and `actions.createForumTopic` for the account.
+Thread bindings and `actions.createForumTopic` are enabled by default.
+Check for an account or channel override if creation is disabled.
 In supergroups, the bot needs **Manage Topics**. In private chats, enable bot
 topics and run the command as the bot's direct conversation partner.
 
@@ -122,7 +123,9 @@ the session. Disabling the account or changing `apiRoot` stops a queued recap.
 Recovery warns and skips older recaps without a verified endpoint. An older
 reply that a hook rewrote can also be skipped if the queue saved no requester
 and the reply is indistinguishable from a recap. Plain text SDK replies
-without ambiguous-send retries remain eligible for recovery.
+without ambiguous-send retries remain eligible for recovery. If a hook
+disabled previews or added an attachment, recovery can discard the only
+queued copy. Check the destination and use the original to resend.
 
 The command reports which steps succeeded. A copied session or new topic
 survives a later failure. Check the result and thread list before retrying.

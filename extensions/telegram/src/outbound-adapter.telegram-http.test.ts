@@ -183,50 +183,52 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     expectFields({ chat_id: "123", message_thread_id: 89 });
   });
 
+  async function prepareForumRecap() {
+    using capability = vi.spyOn(getSessionBindingService(), "getCapabilities").mockReturnValue({
+      adapterAvailable: true,
+      bindSupported: true,
+      unbindSupported: true,
+      placements: ["current"],
+    });
+    const prepareFork = telegramPlugin.conversationBindings?.prepareFork;
+    assert(prepareFork, "Telegram must expose /fork through its channel binding contract");
+    const prepared = await prepareFork({
+      cfg: actionCfg,
+      accountId: "default",
+      source: { conversationId: "-1000000000123:topic:7" },
+      isGroup: true,
+      assertCurrent() {},
+    });
+    if (!prepared.ok) {
+      throw new Error(prepared.reason);
+    }
+    expect(capability).toHaveBeenCalledOnce();
+    return prepared;
+  }
+
   it.each([false, true])(
     "renders copied recap as native code without mentions or previews (rich=%s)",
     async (richMessages) => {
-      const capability = vi.spyOn(getSessionBindingService(), "getCapabilities").mockReturnValue({
-        adapterAvailable: true,
-        bindSupported: true,
-        unbindSupported: true,
-        placements: ["current"],
+      const prepared = await prepareForumRecap();
+      const text =
+        "User: @someone https://example.invalid/ ![image](https://example.invalid/x.png)\n" +
+        "```\nMEDIA:https://example.invalid/a\n[[reply_to:literal]]";
+      await sendPayload(prepared.formatRecap!(text), {
+        cfg: {
+          channels: { telegram: { ...cfg.channels.telegram, richMessages, linkPreview: true } },
+        },
       });
-      try {
-        const prepareFork = telegramPlugin.conversationBindings?.prepareFork;
-        assert(prepareFork, "Telegram must expose /fork through its channel binding contract");
-        const prepared = await prepareFork({
-          cfg,
-          accountId: "default",
-          source: { conversationId: "-1000000000123:topic:7" },
-          isGroup: true,
-          assertCurrent() {},
-        });
-        if (!prepared.ok) {
-          throw new Error(prepared.reason);
-        }
-        const text =
-          "User: @someone https://example.invalid/ ![image](https://example.invalid/x.png)\n" +
-          "```\nMEDIA:https://example.invalid/a\n[[reply_to:literal]]";
-        await sendPayload(prepared.formatRecap!(text), {
-          cfg: {
-            channels: { telegram: { ...cfg.channels.telegram, richMessages, linkPreview: true } },
-          },
-        });
-        expect(requests).toHaveLength(1);
-        const fields = requestFields();
-        if (richMessages) {
-          expect(fields.rich_message).toMatchObject({ skip_entity_detection: true });
-          expect(JSON.stringify(fields.rich_message)).toContain("MEDIA:https://example.invalid/a");
-          expect(JSON.stringify(fields.rich_message)).not.toContain('"type":"mention"');
-        } else {
-          expect(fields.link_preview_options).toEqual({ is_disabled: true });
-          expect(fields.text).toContain("<pre>");
-          expect(fields.text).toContain("[[reply_to:literal]]");
-          expect(fields.text).not.toContain("<a href");
-        }
-      } finally {
-        capability.mockRestore();
+      expect(requests).toHaveLength(1);
+      const fields = requestFields();
+      if (richMessages) {
+        expect(fields.rich_message).toMatchObject({ skip_entity_detection: true });
+        expect(JSON.stringify(fields.rich_message)).toContain("MEDIA:https://example.invalid/a");
+        expect(JSON.stringify(fields.rich_message)).not.toContain('"type":"mention"');
+      } else {
+        expect(fields.link_preview_options).toEqual({ is_disabled: true });
+        expect(fields.text).toContain("<pre>");
+        expect(fields.text).toContain("[[reply_to:literal]]");
+        expect(fields.text).not.toContain("<a href");
       }
     },
   );
@@ -725,6 +727,105 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       expect(capability).toHaveBeenCalledOnce();
       return { account, prefix, botApiEndpointId, prepared };
     }
+
+    it.each([
+      ["text", 2, "sent"],
+      ["twice", 2, "failed"],
+      ["moved", 1, "failed"],
+      ["preview", 1, "failed"],
+      ["effect", 1, "failed"],
+      ["button", 1, "failed"],
+      ["original", 1, "failed"],
+    ] as const)(
+      "preserves the retry budget of the approved forum recap (%s)",
+      async (change, attempts, status) => {
+        const prepared = await prepareForumRecap();
+        const registry = telegramRegistry();
+        const rewrite = vi.fn(() =>
+          change === "original"
+            ? undefined
+            : {
+                payload: {
+                  text: "Copied context",
+                  ...(change === "preview" && {
+                    channelData: { telegram: { linkPreview: false } },
+                  }),
+                  ...(change === "effect" && {
+                    channelData: { telegram: { messageEffectId: effectId } },
+                  }),
+                  ...(change === "button" && { presentation: buttonPresentation(continueButton) }),
+                },
+              },
+        );
+        addTestHook({
+          registry,
+          pluginId: "edit",
+          hookName: "reply_payload_sending",
+          handler: rewrite,
+        });
+        initializeGlobalHookRunner(registry);
+        const payload = setReplyPayloadMetadata(prepared.formatRecap!("Forum copy"), {
+          bindDeliveryChannelData: prepared.bindRecapDelivery,
+        });
+        const to = "-1000000000123:topic:89";
+        const retryFlags: unknown[] = [];
+        fixture.handleRequest = () => {
+          const [queued] = readQueuedDeliveryEntriesForTest(state.stateDir);
+          retryFlags.push(queued?.retryAmbiguousFinalText);
+          if (change === "moved") {
+            actionCfg.channels!.telegram!.apiRoot += "/changed";
+          }
+          return false;
+        };
+        rejections.push({ resetConnection: true });
+        if (change === "twice") {
+          rejections.push({ resetConnection: true });
+        }
+        const result = await sendDurableMessageBatch({
+          cfg: actionCfg,
+          channel: "telegram",
+          accountId: "default",
+          to,
+          threadId: "89",
+          session: {
+            key: "agent:main:fork:copy",
+            agentId: "main",
+            conversationType: "group",
+            conversationKind: "group",
+          },
+          deliveryRetryOwner: "caller",
+          retryAmbiguousFinalText: true,
+          replyPayloadSendingHook: {
+            kind: "final",
+            channel: "telegram",
+            context: { channelId: "telegram", accountId: "default", conversationId: to },
+          },
+          payloads: [payload],
+        });
+        await drainRecap();
+        expect(rewrite).toHaveBeenCalledOnce();
+        expect(requests).toHaveLength(attempts);
+        expect(endpoints).toEqual(
+          Array(attempts).fill("/bot" + cfg.channels.telegram.botToken + "/sendMessage"),
+        );
+        expect(retryFlags).toEqual(
+          Array(attempts).fill(attempts === 2 || change === "moved" ? true : undefined),
+        );
+        expectFields({
+          chat_id: "-1000000000123",
+          message_thread_id: 89,
+          link_preview_options: { is_disabled: true },
+        });
+        if (change !== "original") {
+          expectFields({ text: "Copied context" });
+        }
+        if (attempts === 2) {
+          expect(requests[1]).toEqual(requests[0]);
+        }
+        expect(result.status).toBe(status);
+        expect(readQueuedDeliveryEntriesForTest(state.stateDir)).toEqual([]);
+      },
+    );
 
     it.each(["removed", "replaced"] as const)(
       "retains the original recipient after a reply hook %s the recap data",

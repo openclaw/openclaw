@@ -6,7 +6,6 @@ import {
 } from "openclaw/plugin-sdk/error-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getSessionBindingService } from "openclaw/plugin-sdk/session-binding-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   listTelegramAccountIds,
   mergeTelegramAccountConfig,
@@ -14,6 +13,7 @@ import {
 } from "./accounts.js";
 import { telegramApiEndpointId } from "./api-root.js";
 import { markdownCodeFence } from "./markdown-fence.js";
+import { bindTelegramRecapDelivery } from "./prompt-context-projection.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
 import { parseTelegramTarget } from "./targets.js";
 import { getTelegramThreadBindingManager } from "./thread-bindings.js";
@@ -146,19 +146,7 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
         channelData: { telegram: { linkPreview: false, ...owner } },
       };
     },
-    bindRecapDelivery: (payload) => {
-      const data = payload.channelData?.telegram;
-      const telegram = isRecord(data) ? data : {};
-      if (payload.location || telegram.reaction !== undefined) {
-        throw new Error(
-          "Keep the Telegram fork recap as a message. Check reply hooks for reactions or locations.",
-        );
-      }
-      return {
-        ...payload.channelData,
-        telegram: { ...telegram, linkPreview: false, expectedApiEndpointId, expectedBotUserId },
-      };
-    },
+    bindRecapDelivery: (payload) => bindTelegramRecapDelivery(payload, owner),
     create: async (targetSessionKey) => {
       const { createForumTopicTelegram } = await loadTelegramSendModule();
       params.signal?.throwIfAborted();
