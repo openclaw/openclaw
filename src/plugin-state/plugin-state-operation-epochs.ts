@@ -4,8 +4,7 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { PluginStateOperationInvalidatedError } from "./plugin-state-operation-error.js";
 
 type Namespace = { pluginId: string; namespace: string };
-type Mutation = { settled: Promise<void> };
-type Epoch = { revision: number; pending: Set<Mutation> };
+type Epoch = { revision: number; pending: Set<object>; settled?: Promise<void> };
 const sources = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginStateOperationEpochs"),
   () => new Map<string, Map<string, Epoch>>(),
@@ -40,16 +39,14 @@ function forgetSettledNamespace(coordinationKey: string, key: string, epoch: Epo
   }
 }
 
-function earlierMutations(epochs: Iterable<Epoch | undefined>, ownMutation?: object) {
+function earlierMutations(epochs: Iterable<Epoch | undefined>) {
   const waits = new Set<Promise<void>>();
   for (const epoch of epochs) {
-    for (const token of epoch?.pending ?? []) {
-      if (token !== ownMutation) {
-        waits.add(token.settled);
-      }
+    if (epoch?.settled) {
+      waits.add(epoch.settled);
     }
   }
-  return waits.size ? Promise.all(waits).then(() => {}) : undefined;
+  return waits.size > 1 ? Promise.all(waits).then(() => {}) : waits.values().next().value;
 }
 
 export function beginPluginStateMutation(
@@ -57,12 +54,8 @@ export function beginPluginStateMutation(
   scopes: readonly Namespace[],
   mode: "receipt" | "command" = "receipt",
 ): { token: object; ready: Promise<void> | undefined; finish(): void } {
-  let finish!: () => void;
-  const token: Mutation = {
-    settled: new Promise<void>((resolve) => {
-      finish = resolve;
-    }),
-  };
+  const { promise: settled, resolve: finish } = Promise.withResolvers<void>();
+  const token = {};
   const epochs = new Map(
     scopes.map((scope) => {
       const key = namespaceKey(scope);
@@ -73,14 +66,18 @@ export function beginPluginStateMutation(
   for (const epoch of epochs.values()) {
     epoch.revision += 1;
     epoch.pending.add(token);
+    epoch.settled = epoch.settled ? Promise.all([epoch.settled, settled]).then(() => {}) : settled;
   }
   return {
     token,
     ready,
     finish() {
       for (const [key, epoch] of epochs) {
-        if (epoch.pending.delete(token) && mode === "command") {
-          forgetSettledNamespace(coordinationKey, key, epoch);
+        if (epoch.pending.delete(token) && !epoch.pending.size) {
+          epoch.settled = undefined;
+          if (mode === "command") {
+            forgetSettledNamespace(coordinationKey, key, epoch);
+          }
         }
       }
       finish();
@@ -91,16 +88,9 @@ export function beginPluginStateMutation(
 export function capturePluginStateMutationSettlement(
   coordinationKey: string,
   scopes: readonly Namespace[],
-  ownMutation?: object,
 ): Promise<void> | undefined {
   const namespaces = sources.get(coordinationKey);
-  return (
-    namespaces &&
-    earlierMutations(
-      scopes.map((scope) => namespaces.get(namespaceKey(scope))),
-      ownMutation,
-    )
-  );
+  return namespaces && earlierMutations(scopes.map((scope) => namespaces.get(namespaceKey(scope))));
 }
 
 export function invalidatePluginStateMutation(
@@ -122,21 +112,19 @@ export function capturePluginStateEpochs(
   scopes: readonly Namespace[],
   ownMutation?: object,
 ): () => void {
+  const hasOtherMutation = (epoch: Epoch) =>
+    epoch.pending.size > (ownMutation && epoch.pending.has(ownMutation) ? 1 : 0);
   const observations = scopes.map((scope) => {
     const epoch = namespaceEpoch(coordinationKey, namespaceKey(scope));
     return {
       epoch,
       revision: epoch.revision,
-      pending: [...epoch.pending].some((token) => token !== ownMutation),
+      pending: hasOtherMutation(epoch),
     };
   });
   return () => {
     for (const { epoch, revision, pending } of observations) {
-      if (
-        epoch.revision !== revision ||
-        pending ||
-        [...epoch.pending].some((token) => token !== ownMutation)
-      ) {
+      if (epoch.revision !== revision || pending || hasOtherMutation(epoch)) {
         throw new PluginStateOperationInvalidatedError();
       }
     }
