@@ -1,11 +1,11 @@
 /* @vitest-environment jsdom */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
 import type { CronJob } from "../../../api/types.ts";
 import type { AutomationCreationRow } from "../../../lib/chat/automation-creation-card.ts";
 import { showToast } from "../../../lib/toast.ts";
 import { createCronJob } from "../../../test-helpers/cron.ts";
+import { gatewayRequestError } from "../../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayEventFrame } from "../../../test-helpers/gateway-frames.test-support.ts";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { mountPlan } from "./chat-created-automations.test-support.tsx";
@@ -219,9 +219,7 @@ it("keeps a removed job in the group without actions and reconciles later visibi
           ? jobs.get(params.id)
           : undefined;
       if (!job) {
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Job not found",
+        throw gatewayRequestError("INVALID_REQUEST", "Job not found", {
           details: { code: "CRON_JOB_NOT_FOUND", jobId: alpha.id },
         });
       }

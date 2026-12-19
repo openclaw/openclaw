@@ -18,6 +18,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { pluginInstallOperations } from "./install-progress.ts";
@@ -196,9 +197,7 @@ it.each(["transport", "saved"] as const)(
     expect(progress.get(rowKey)).toBe(admitted);
     response.reject(
       kind === "saved"
-        ? new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "Saved but not activated",
+        ? gatewayRequestError("UNAVAILABLE", "Saved but not activated", {
             details: { persistence: { operation: "install", pluginId: available.id } },
           })
         : new Error("Connection lost before the receipt"),
@@ -222,9 +221,7 @@ it("blocks repeat install when saved-state reads fail, then reconciles aliases",
         if (params === otherRequest) {
           return otherInstall.promise;
         }
-        throw new GatewayRequestError({
-          code: "UNAVAILABLE",
-          message: "Plugin startup failed",
+        throw gatewayRequestError("UNAVAILABLE", "Plugin startup failed", {
           details: {
             persistence: { operation: "install", pluginId: available.id },
             runtime: { phase: "activate", committed: false },
