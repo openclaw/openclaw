@@ -9,6 +9,7 @@ import type { CronSchedule } from "./types.js";
 
 const CRON_EVAL_CACHE_MAX = 512;
 const DAY_MS = 86_400_000;
+const CRON_MIN_TIMESTAMP_MS = -8_640_000_000_000_000;
 const cronEvalCache = new Map<string, Cron>();
 const cronTimezoneFormatters = new WeakMap<Cron, Intl.DateTimeFormat>();
 
@@ -263,6 +264,49 @@ export function computeNextRunAtMs(schedule: CronSchedule, nowMs: number): numbe
     : undefined;
 }
 
+function previousRunBeforeMsByNextRunProbe(cron: Cron, refMs: number): number | undefined {
+  const nextAfter = (instantMs: number) => {
+    try {
+      return cron.nextRun(new Date(instantMs))?.getTime();
+    } catch {
+      return undefined;
+    }
+  };
+  const upperMs = Math.floor(refMs);
+  let spanMs = DAY_MS * 366;
+  let floorMs = Math.max(CRON_MIN_TIMESTAMP_MS, upperMs - spanMs);
+  let firstMs = nextAfter(floorMs);
+  while ((firstMs === undefined || firstMs >= refMs) && floorMs > CRON_MIN_TIMESTAMP_MS) {
+    spanMs *= 2;
+    floorMs = Math.max(CRON_MIN_TIMESTAMP_MS, upperMs - spanMs);
+    firstMs = nextAfter(floorMs);
+  }
+  if (firstMs === undefined || firstMs >= refMs) {
+    return undefined;
+  }
+  let lowMs = floorMs;
+  let highMs = upperMs;
+  while (highMs - lowMs > 1) {
+    const midMs = lowMs + Math.floor((highMs - lowMs) / 2);
+    const nextMs = nextAfter(midMs);
+    if (nextMs !== undefined && nextMs < refMs) {
+      lowMs = midMs;
+    } else {
+      highMs = midMs;
+    }
+  }
+  const candidateMs = nextAfter(lowMs);
+  return candidateMs !== undefined && candidateMs < refMs ? candidateMs : undefined;
+}
+
+function previousRunBeforeMs(cron: Cron, refMs: number): number | undefined {
+  try {
+    return cron.previousRuns(1, new Date(refMs))[0]?.getTime();
+  } catch {
+    return previousRunBeforeMsByNextRunProbe(cron, refMs);
+  }
+}
+
 export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): number | undefined {
   if (schedule.kind !== "cron" || asDateTimestampMs(nowMs) === undefined) {
     return undefined;
@@ -272,7 +316,7 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
     return undefined;
   }
   const { cron, timezone } = resolvedCron;
-  let previousMs = cron.previousRuns(1, new Date(nowMs))[0]?.getTime();
+  let previousMs = previousRunBeforeMs(cron, nowMs);
   if (
     previousMs !== undefined &&
     previousMs < nowMs &&
@@ -286,7 +330,7 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
     const transitionMs = findCronTimezoneTransitionMs(firstCurrentOccurrenceMs, nowMs, timezone);
     if (transitionMs !== undefined) {
       const overlapEndMs = transitionMs + nowMs - firstCurrentOccurrenceMs;
-      const candidateMs = cron.previousRuns(1, new Date(overlapEndMs))[0]?.getTime();
+      const candidateMs = previousRunBeforeMs(cron, overlapEndMs);
       if (candidateMs !== undefined) {
         previousMs = candidateMs;
       }
@@ -305,10 +349,9 @@ export function computePreviousRunAtMs(schedule: CronSchedule, nowMs: number): n
       return undefined;
     }
     const beforeTransition = new Date(transitionMs - 1_000);
-    const candidate = matchesCronOccurrence(cron, beforeTransition)
-      ? beforeTransition
-      : cron.previousRuns(1, beforeTransition)[0];
-    const candidateMs = candidate?.getTime();
+    const candidateMs = matchesCronOccurrence(cron, beforeTransition)
+      ? beforeTransition.getTime()
+      : previousRunBeforeMs(cron, beforeTransition.getTime());
     if (candidateMs === undefined || candidateMs >= previousMs) {
       return undefined;
     }
