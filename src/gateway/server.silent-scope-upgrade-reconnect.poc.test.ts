@@ -86,7 +86,7 @@ describe("gateway silent scope-upgrade reconnect", () => {
     await started.server.close();
     started.envSnapshot.restore();
   });
-  function callLocal(method: string, options: Partial<Parameters<typeof callGateway>[0]> = {}) {
+  function callLocal(method: string, options: Partial<Parameters<typeof callGateway>[0]>) {
     return callGateway({
       url: `ws://127.0.0.1:${started.port}`,
       token: "secret",
