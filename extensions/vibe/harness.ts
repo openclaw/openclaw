@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 import {
+  buildCurrentInboundPrompt,
   createAgentHarnessAttemptLifecycle,
   emitAgentHarnessAttemptEvent,
   resolveAgentHarnessHistoryLimits,
@@ -44,7 +45,7 @@ import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-run
 import vibePackage from "./package.json" with { type: "json" };
 import { projectVibeTurn } from "./src/history.js";
 import { ensureVibePluginRoot } from "./src/plugin-root.js";
-import { initializeChannel, VibeRpcError, VibeServer, type VibeChannel } from "./src/server.js";
+import { initializeChannel, VibeRpcError, VibeServer } from "./src/server.js";
 import { buildVibeToolSurface, type VibeToolSurface } from "./src/tools.js";
 
 export type VibeSessionBinding = { sessionId: string; compatibility: string };
@@ -67,7 +68,6 @@ type AttemptHooks = {
 };
 type OpenSession = {
   server: VibeServer;
-  channel: VibeChannel;
   vibeSessionId: string;
   key: string;
   attempt?: AttemptHooks;
@@ -117,44 +117,10 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
   const idleReleaseMs = options.idleReleaseMs ?? DEFAULT_IDLE_RELEASE_MS;
   const interruptGraceMs = options.interruptGraceMs ?? DEFAULT_INTERRUPT_GRACE_MS;
   const queue = new KeyedAsyncQueue();
-  const servers = new Map<string, Promise<VibeServer>>();
   const sessions = new Map<string, OpenSession>();
   const active = new Map<string, () => Promise<void>>();
   const inFlight = new Set<Promise<unknown>>();
   let disposed = false;
-
-  async function acquireServer(apiKey: string | undefined, cwd: string) {
-    const identity = apiKey ? sha256(apiKey) : "vibe-login";
-    let pending = servers.get(identity);
-    const current = pending ? await pending.catch(() => undefined) : undefined;
-    if (!pending || !current || current.dead) {
-      pending = (async () => {
-        const root = await ensureVibePluginRoot();
-        const server = new VibeServer({
-          binaryPath,
-          pluginRoot: root.builtinRoot,
-          cwd,
-          env: {
-            ...process.env,
-            VIBE_ENABLE_CONNECTORS: "false",
-            VIBE_ENABLE_AUTO_UPDATE: "false",
-            ...(apiKey ? { MISTRAL_API_KEY: apiKey } : {}),
-          },
-        });
-        void server.exited.then(() => {
-          for (const [sessionId, open] of sessions) {
-            if (open.server === server) {
-              clearTimeout(open.idle);
-              sessions.delete(sessionId);
-            }
-          }
-        });
-        return server;
-      })();
-      servers.set(identity, pending);
-    }
-    return { server: await pending, identity };
-  }
 
   async function release(sessionId: string) {
     const open = sessions.get(sessionId);
@@ -163,22 +129,25 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     }
     sessions.delete(sessionId);
     clearTimeout(open.idle);
-    await open.channel.close().catch(() => undefined);
+    await open.server.dispose(interruptGraceMs);
   }
 
   function scheduleRelease(sessionId: string, open: OpenSession) {
     clearTimeout(open.idle);
-    open.idle = setTimeout(() => {
-      if (sessions.get(sessionId) === open && !open.attempt) {
-        void release(sessionId);
-      }
+    const idle = setTimeout(() => {
+      void queue.enqueue(sessionId, async () => {
+        if (sessions.get(sessionId) === open && open.idle === idle) {
+          await release(sessionId);
+        }
+      });
     }, idleReleaseMs);
-    open.idle.unref();
+    open.idle = idle;
+    idle.unref();
   }
 
   async function openSession(input: {
     sessionId: string;
-    server: VibeServer;
+    apiKey?: string;
     key: string;
     tools: VibeToolSurface;
     workspace: string;
@@ -188,18 +157,26 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     signal?: AbortSignal;
   }): Promise<{ open: OpenSession; fresh: boolean }> {
     const existing = sessions.get(input.sessionId);
-    if (
-      existing &&
-      existing.server === input.server &&
-      existing.key === input.key &&
-      existing.channel.isOpen()
-    ) {
+    if (existing && existing.key === input.key && existing.server.channel.isOpen()) {
       clearTimeout(existing.idle);
+      existing.idle = undefined;
       return { open: existing, fresh: false };
     }
     await release(input.sessionId);
     const root = await ensureVibePluginRoot();
-    const channel = input.server.openChannel();
+    input.signal?.throwIfAborted();
+    const server = new VibeServer({
+      binaryPath,
+      pluginRoot: root.builtinRoot,
+      cwd: input.workspace,
+      env: {
+        ...process.env,
+        VIBE_ENABLE_CONNECTORS: "false",
+        VIBE_ENABLE_AUTO_UPDATE: "false",
+        ...(input.apiKey ? { MISTRAL_API_KEY: input.apiKey } : {}),
+      },
+    });
+    const { channel } = server;
     const holder: { open?: OpenSession } = {};
     channel.onNotification(({ method, params }) =>
       holder.open?.attempt?.onNotification(method, params),
@@ -282,8 +259,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         throw new Error("Vibe returned no session id.");
       }
       const open: OpenSession = {
-        server: input.server,
-        channel,
+        server,
         vibeSessionId: session.id,
         key: input.key,
       };
@@ -296,8 +272,44 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       });
       return { open, fresh };
     } catch (error) {
-      await channel.close().catch(() => undefined);
+      server.kill();
+      await server.exited;
       throw error;
+    }
+  }
+
+  async function applyThinking(open: OpenSession, level: string, signal: AbortSignal) {
+    const sessionId = open.vibeSessionId;
+    const channel = open.server.channel;
+    const { config } = await channel.request("config/read", { sessionId }, signal);
+    const model = isRecord(config) && isRecord(config.activeModel) ? config.activeModel : undefined;
+    const levels = Array.isArray(model?.thinkingLevels)
+      ? model.thinkingLevels.filter((item): item is string => typeof item === "string")
+      : [];
+    if (!levels.includes(level)) {
+      const hint = levels.length ? `Choose ${levels.join(", ")}.` : "Use the openclaw runtime.";
+      throw vibeRefusal(
+        `Vibe does not offer thinking level "${level}" for ${stringField(model?.alias) || "this model"}. ${hint}`,
+      );
+    }
+    if (model?.thinking === level) {
+      return;
+    }
+    const result = await channel.request(
+      "config/model/write",
+      { sessionId, reasoningEffort: level, sessionOnly: true },
+      signal,
+    );
+    const updated = isRecord(result.runtime) ? result.runtime.config : undefined;
+    if (
+      result.rejected ||
+      !isRecord(updated) ||
+      !isRecord(updated.activeModel) ||
+      updated.activeModel.thinking !== level
+    ) {
+      throw vibeRefusal(
+        `Vibe could not apply thinking level "${level}". Choose another level or use the openclaw runtime.`,
+      );
     }
   }
 
@@ -463,7 +475,9 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         provider: "mistral",
         model: params.modelId,
       });
+      const cancellation = new AbortController();
       const signal = AbortSignal.any([
+        cancellation.signal,
         ...(bound ? [bound.signal] : []),
         ...(params.abortSignal ? [params.abortSignal] : []),
       ]);
@@ -481,8 +495,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       let failure: unknown;
       let abortPromise: Promise<void> | undefined;
       let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
-      let forceClose: ReturnType<typeof setTimeout> | undefined;
-      let forceKill: ReturnType<typeof setTimeout> | undefined;
+
       const terminalTurns = new Map<string, Record<string, unknown>>();
       let finalKey: string | undefined;
       let tools: VibeToolSurface | undefined;
@@ -505,30 +518,30 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         }
         const session = open;
         abortPromise ??= (async () => {
-          forceClose = setTimeout(() => {
-            void session.channel.close();
-            forceKill = setTimeout(() => session.server.kill(), interruptGraceMs);
-            forceKill.unref();
-          }, interruptGraceMs);
-          forceClose.unref();
-          await session.channel
+          const forceKill = setTimeout(() => session.server.kill(), interruptGraceMs);
+          forceKill.unref();
+          void session.server.channel
             .request("turn/interrupt", { sessionId: session.vibeSessionId, expectedTurnId: turnId })
-            .catch(() => session.channel.close());
-          await Promise.race([ended, session.channel.closed]);
+            .catch(() => session.server.kill());
+          await Promise.race([ended, session.server.channel.closed]);
+          clearTimeout(forceKill);
         })();
         await abortPromise;
       };
-      const abort = async () => {
+      const onAbort = () => {
         aborted = true;
-        await stop();
+        void stop();
       };
-      const onAbort = () => void abort().catch(() => undefined);
+      const abort = async () => {
+        cancellation.abort();
+        await abortPromise;
+      };
       const timer =
         params.timeoutMs < MAX_TIMER_TIMEOUT_MS
           ? setTimeout(() => {
               timedOut = true;
               params.onAttemptTimeout?.(new Error("Vibe turn timed out"));
-              onAbort();
+              cancellation.abort();
             }, params.timeoutMs)
           : undefined;
       timer?.unref();
@@ -545,11 +558,23 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           }
           assertCurrent();
           assertInjection();
-          await open.channel.request("turn/steer", {
-            sessionId: open.vibeSessionId,
-            expectedTurnId: turnId,
-            message: [{ type: "text", text }],
-          });
+          await open.server.channel.request(
+            "turn/steer",
+            {
+              sessionId: open.vibeSessionId,
+              expectedTurnId: turnId,
+              message: [
+                {
+                  type: "text",
+                  text: buildCurrentInboundPrompt({
+                    prompt: text,
+                    context: injection?.currentInboundContext,
+                  }),
+                },
+              ],
+            },
+            signal,
+          );
           injection?.onQueueAccepted?.(true);
           const recorder = injection?.userTurnTranscriptRecorder;
           if (recorder) {
@@ -590,16 +615,27 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         isAborted: () => aborted,
         isCompacting: () => false,
         sourceReplyDeliveryMode: params.sourceReplyDeliveryMode,
-        cancel: onAbort,
+        cancel: () => cancellation.abort(),
         abort,
       };
 
+      active.set(params.sessionId, abort);
       try {
+        if (disposed) {
+          cancellation.abort();
+        }
         assertCurrent();
+        activeAttachment = setActiveEmbeddedRun(
+          params.sessionId,
+          handle,
+          params.sessionKey,
+          params.sessionFile,
+          sessionAgentId,
+        );
         tools = await buildVibeToolSurface(params, signal, assertCurrent, (cleanup) => {
           cleanups.push(cleanup);
         });
-        const { server, identity } = await acquireServer(apiKey, workspace);
+        const identity = apiKey ? sha256(apiKey) : "vibe-login";
         assertCurrent();
         const guidance = params.runtimePlan?.prompt.formatModelProfileInstructions?.("");
         const compatibility = JSON.stringify([
@@ -717,7 +753,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         };
         const opened = await openSession({
           sessionId: params.sessionId,
-          server,
+          apiKey,
           key,
           tools: surface,
           workspace,
@@ -727,6 +763,9 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           signal,
         });
         open = opened.open;
+        if (params.thinkLevel) {
+          await applyThinking(open, params.thinkLevel, signal);
+        }
         open.attempt = hooks;
         assertCurrent();
         const sessionContext = opened.fresh
@@ -742,11 +781,15 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             ? `# OpenClaw turn instructions\n\n${params.extraSystemPrompt}`
             : "",
         ].filter(Boolean);
+        const prompt = buildCurrentInboundPrompt({
+          prompt: params.prompt,
+          context: params.currentInboundContext,
+        });
         const text = context.length
-          ? `${context.join("\n\n")}\n\n# Current user message\n\nEverything above is context. The user's message for this turn is:\n\n${params.prompt}`
-          : params.prompt;
+          ? `${context.join("\n\n")}\n\n# Current user message\n\nEverything above is context. The user's message for this turn is:\n\n${prompt}`
+          : prompt;
         lifecycle.emitExecutionPhaseOnce("context", { phase: "context_assembled" });
-        const started = await open.channel.request(
+        const started = await open.server.channel.request(
           "turn/start",
           { sessionId: open.vibeSessionId, message: [{ type: "text", text }] },
           signal,
@@ -767,21 +810,13 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           sessionId: open.vibeSessionId,
           compatibility,
         });
-        activeAttachment = setActiveEmbeddedRun(
-          params.sessionId,
-          handle,
-          params.sessionKey,
-          params.sessionFile,
-          sessionAgentId,
-        );
-        active.set(params.sessionId, abort);
         params.onExecutionStarted?.({ backend: "vibe" });
         if (signal.aborted) {
           onAbort();
         }
         const turn = await Promise.race([
           ended,
-          open.channel.closed.then(() => ({
+          open.server.channel.closed.then(() => ({
             status: "failed",
             error: { message: "Vibe app server closed the turn" },
           })),
@@ -803,7 +838,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         } else {
           failure ??= error;
         }
-        await stop().catch(() => undefined);
+        open?.server.kill();
         lifecycle.emitLifecycleTerminal({
           phase: failure ? "error" : "end",
           ...(failure ? { error: failure } : {}),
@@ -812,8 +847,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       } finally {
         await abortPromise?.catch(() => undefined);
         clearTimeout(timer);
-        clearTimeout(forceClose);
-        clearTimeout(forceKill);
+
         signal.removeEventListener("abort", onAbort);
         active.delete(params.sessionId);
         clearActiveEmbeddedRun(
@@ -981,13 +1015,6 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       await Promise.allSettled([...active.values()].map((abort) => abort()));
       await Promise.allSettled(inFlight);
       await Promise.allSettled([...sessions.keys()].map((sessionId) => release(sessionId)));
-      const started = await Promise.allSettled(servers.values());
-      servers.clear();
-      await Promise.allSettled(
-        started.flatMap((result) =>
-          result.status === "fulfilled" ? [result.value.dispose()] : [],
-        ),
-      );
     },
   };
 }

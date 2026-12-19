@@ -1,7 +1,7 @@
 {
   "name": "@openclaw/vibe",
   "version": "2026.12.14",
-  "description": "OpenClaw Mistral Vibe agent runtime plugin (registers a `vibe` AgentHarness backed by a multiplexed vibe-app-server)",
+  "description": "Runs Mistral models through a dedicated Vibe process per chat.",
   "repository": {
     "type": "git",
     "url": "https://github.com/openclaw/openclaw"

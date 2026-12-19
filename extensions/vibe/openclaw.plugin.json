@@ -1,7 +1,7 @@
 {
   "id": "vibe",
   "name": "Mistral Vibe agent runtime",
-  "description": "Runs Mistral models through a shared Mistral Vibe app server.",
+  "description": "Runs Mistral models through a dedicated Vibe process per chat.",
   "version": "2026.12.14",
   "categories": ["agent-runtimes"],
   "activation": { "onStartup": false, "onAgentHarnesses": ["vibe"] },

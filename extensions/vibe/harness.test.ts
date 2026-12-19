@@ -120,7 +120,7 @@ function setup(
     },
     authStorage,
     modelRegistry: ModelRegistry.inMemory(authStorage),
-    thinkLevel: "off",
+    thinkLevel: "medium",
     sessionFile: join(workspace, "session.jsonl"),
     timeoutMs: 10_000,
     prompt: "hello",
@@ -152,10 +152,7 @@ function setup(
     (await readFile(log, "utf8"))
       .trim()
       .split("\n")
-      .map(
-        (line) =>
-          JSON.parse(line) as { channel: string; method: string; params: Record<string, unknown> },
-      );
+      .map((line) => JSON.parse(line) as { method: string; params: Record<string, unknown> });
   return { harness, params, run, requests, events, bindings, requestApproval };
 }
 
@@ -276,13 +273,19 @@ describe("Vibe app-server harness", () => {
 
   it("releases an idle session and resumes the saved Vibe session on the next turn", async () => {
     const { run, requests, bindings, params } = setup({ idleReleaseMs: 20 });
-    await run({ prompt: "first" });
+    await run({ prompt: "first", currentInboundContext: { text: "quote-one" } });
     const saved = bindings.get(params.sessionId)?.sessionId;
     expect(saved).toMatch(/^vibe-session-/u);
     await vi.waitFor(async () =>
-      expect((await requests()).some((request) => request.method === "channel/close")).toBe(true),
+      expect((await requests()).some((request) => request.method === "process/end")).toBe(true),
     );
-    const result = await run({ prompt: "second" });
+    const result = await run({ prompt: "second", currentInboundContext: { text: "thread-two" } });
+    const inputs = (await requests())
+      .filter((r) => r.method === "turn/start")
+      .map((r) => JSON.stringify(r.params.message));
+    expect(inputs[0]).toContain("quote-one");
+    expect(inputs[1]).toContain("thread-two");
+    expect(inputs[1]).not.toContain("quote-one");
     expect(result.assistantTexts).toEqual(["echo: second"]);
     const resume = (await requests()).find((request) => request.method === "session/resume");
     expect(resume?.params.sessionId).toBe(saved);
@@ -313,7 +316,11 @@ describe("Vibe app-server harness", () => {
     const onQueueAccepted = vi.fn();
     const outcome = await injection.queueMessage(
       "also this",
-      { userTurnTranscriptRecorder: recorder, onQueueAccepted },
+      {
+        userTurnTranscriptRecorder: recorder,
+        onQueueAccepted,
+        currentInboundContext: { text: "steered quote" },
+      },
       () => undefined,
       "run",
     );
@@ -321,7 +328,7 @@ describe("Vibe app-server harness", () => {
     expect(onQueueAccepted).toHaveBeenCalledWith(true);
     expect(recorder.persistApproved).toHaveBeenCalledOnce();
     const result = await running;
-    expect(result.assistantTexts).toEqual(["echo: slow +also this"]);
+    expect(result.assistantTexts).toEqual(["echo: slow +steered quote\n\nalso this"]);
     expect(injection.isAvailable()).toBe(false);
   });
 
@@ -349,6 +356,77 @@ describe("Vibe app-server harness", () => {
     const next = await run({ prompt: "after" });
     expect(next.assistantTexts).toEqual(["echo: after"]);
   }, 20_000);
+
+  it("updates session-only reasoning and refuses a level the model does not offer", async () => {
+    const { run, requests } = setup();
+    await run({ thinkLevel: "low" });
+    await run({ thinkLevel: "high" });
+    const changes = (await requests()).filter((r) => r.method === "config/model/write");
+    expect(changes.map((r) => r.params)).toMatchObject([
+      { reasoningEffort: "low", sessionOnly: true },
+      { reasoningEffort: "high", sessionOnly: true },
+    ]);
+    const refused = await run({ thinkLevel: "off" });
+    expect(terminal(refused)).toMatchObject({
+      kind: "failed",
+      error: expect.objectContaining({ message: expect.stringMatching(/off.*low.*high/u) }),
+    });
+    expect((await requests()).filter((r) => r.method === "turn/start")).toHaveLength(2);
+  });
+
+  it.each(["initialize", "session/start", "session/resume", "turn/start"])(
+    "bounds cancellation during %s",
+    async (method) => {
+      const { run, requests, bindings, params } = setup({
+        interruptGraceMs: 50,
+        idleReleaseMs: 20,
+      });
+      await run();
+      await vi.waitFor(
+        async () => expect((await requests()).some((r) => r.method === "process/end")).toBe(true),
+        { timeout: 1500 },
+      );
+      if (method === "session/start") {
+        bindings.delete(params.sessionId);
+      }
+      vi.stubEnv("VIBE_FAKE_FREEZE", method);
+      const controller = new AbortController();
+      const pending = run({ abortSignal: controller.signal });
+      await vi.waitFor(async () =>
+        expect((await requests()).some((r) => r.method === "frozen")).toBe(true),
+      );
+      controller.abort();
+      expect(terminal(await pending).kind).toBe("aborted");
+      vi.stubEnv("VIBE_FAKE_FREEZE", undefined);
+      expect((await run()).assistantTexts).toEqual(["echo: hello"]);
+    },
+  );
+  it("times out before initialize replies", async () => {
+    vi.stubEnv("VIBE_FAKE_FREEZE", "initialize");
+    const { run } = setup({ interruptGraceMs: 50 });
+    expect(terminal(await run({ timeoutMs: 500 })).kind).toBe("timeout");
+  });
+  it("keeps a sibling turn alive when a frozen chat is killed", async () => {
+    const { run, requests } = setup({ interruptGraceMs: 50 });
+    const siblingKey = "agent:main:sibling";
+    const pending = run({
+      prompt: "delayed",
+      sessionId: crypto.randomUUID(),
+      sessionKey: siblingKey,
+      sessionTarget: {
+        sessionKey: siblingKey,
+        sessionId: "sibling",
+        storePath: join(workspace, "sessions.json"),
+      },
+    });
+    await vi.waitFor(async () =>
+      expect((await requests()).some((r) => r.method === "turn/start")).toBe(true),
+    );
+    const stuck = await run({ prompt: "hang", timeoutMs: 500 });
+    expect(terminal(stuck).kind).toBe("timeout");
+    expect((await pending).assistantTexts).toEqual(["echo: delayed"]);
+    expect((await requests()).filter((r) => r.method === "initialize")).toHaveLength(2);
+  });
 
   it("fails clearly when Vibe speaks another protocol version", async () => {
     vi.stubEnv("VIBE_FAKE_PROTOCOL", "2");

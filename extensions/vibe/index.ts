@@ -6,7 +6,7 @@ import { createVibeAgentHarness, type VibeSessionBinding } from "./harness.js";
 export default definePluginEntry({
   id: "vibe",
   name: "Mistral Vibe agent runtime",
-  description: "Runs Mistral models through a shared Mistral Vibe app server.",
+  description: "Runs Mistral models through a dedicated Vibe process per chat.",
   register(api) {
     if (!["full", "discovery", "tool-discovery"].includes(api.registrationMode)) {
       return;

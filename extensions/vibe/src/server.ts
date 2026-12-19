@@ -26,18 +26,7 @@ type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => vo
 type Notification = { method: string; params: Record<string, unknown> };
 type RequestHandler = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 
-export type VibeChannel = {
-  readonly id: string;
-  readonly closed: Promise<void>;
-  isOpen(): boolean;
-  request(method: string, params: unknown, signal?: AbortSignal): Promise<Record<string, unknown>>;
-  notify(method: string, params: unknown): void;
-  onNotification(listener: (notification: Notification) => void): () => void;
-  setRequestHandler(handler: RequestHandler | undefined): void;
-  close(): Promise<void>;
-};
-
-class Channel implements VibeChannel {
+class Channel {
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
   private readonly listeners = new Set<(notification: Notification) => void>();
@@ -48,11 +37,7 @@ class Channel implements VibeChannel {
     this.resolveClosed = resolve;
   });
 
-  constructor(
-    readonly id: string,
-    private readonly write: (frame: unknown) => void,
-  ) {}
-
+  constructor(private readonly write: (message: unknown) => void) {}
   isOpen() {
     return this.open;
   }
@@ -96,13 +81,6 @@ class Channel implements VibeChannel {
 
   setRequestHandler(handler: RequestHandler | undefined) {
     this.handler = handler;
-  }
-
-  async close() {
-    if (this.open) {
-      this.write({ channelId: this.id, message: null });
-    }
-    await this.closed;
   }
 
   receive(message: unknown) {
@@ -178,7 +156,7 @@ class Channel implements VibeChannel {
 
   private send(message: unknown) {
     if (this.open) {
-      this.write({ channelId: this.id, message });
+      this.write(message);
     }
   }
 }
@@ -192,8 +170,7 @@ type VibeServerOptions = {
 
 export class VibeServer {
   private readonly child: ChildProcessWithoutNullStreams;
-  private readonly channels = new Map<string, Channel>();
-  private nextChannel = 1;
+  readonly channel = new Channel((message) => this.write(message));
   private exitError: Error | undefined;
   readonly stderrTail: string[] = [];
   readonly exited: Promise<void>;
@@ -201,17 +178,14 @@ export class VibeServer {
   constructor(options: VibeServerOptions) {
     this.child = spawn(
       options.binaryPath,
-      ["--multiplex", "--additional-builtin-plugin-root", options.pluginRoot],
+      ["--additional-builtin-plugin-root", options.pluginRoot],
       { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"], detached: true },
     );
     this.exited = new Promise<void>((resolve) => {
       const finish = (error: Error) => {
         if (!this.exitError) {
           this.exitError = error;
-          for (const channel of this.channels.values()) {
-            channel.shutdown(error);
-          }
-          this.channels.clear();
+          this.channel.shutdown(error);
         }
         resolve();
       };
@@ -238,20 +212,6 @@ export class VibeServer {
     });
   }
 
-  get dead() {
-    return this.exitError !== undefined;
-  }
-
-  openChannel(): VibeChannel {
-    if (this.exitError) {
-      throw this.exitError;
-    }
-    const id = String(this.nextChannel++);
-    const channel = new Channel(id, (frame) => this.write(frame));
-    this.channels.set(id, channel);
-    return channel;
-  }
-
   kill() {
     if (!this.exitError && this.child.pid !== undefined) {
       try {
@@ -262,10 +222,10 @@ export class VibeServer {
     }
   }
 
-  async dispose() {
+  async dispose(graceMs: number) {
     if (!this.exitError) {
       this.child.stdin.end();
-      const kill = setTimeout(() => this.kill(), 3000);
+      const kill = setTimeout(() => this.kill(), graceMs);
       kill.unref();
       await this.exited;
       clearTimeout(kill);
@@ -285,19 +245,7 @@ export class VibeServer {
     } catch {
       return;
     }
-    if (!isRecord(frame) || typeof frame.channelId !== "string") {
-      return;
-    }
-    const channel = this.channels.get(frame.channelId);
-    if (!channel) {
-      return;
-    }
-    if (frame.message === null) {
-      this.channels.delete(frame.channelId);
-      channel.shutdown(new VibeChannelClosedError());
-      return;
-    }
-    channel.receive(frame.message);
+    this.channel.receive(frame);
   }
 }
 
@@ -310,7 +258,7 @@ export type VibeClientTool = {
 };
 
 export async function initializeChannel(
-  channel: VibeChannel,
+  channel: Channel,
   options: {
     version: string;
     pluginRoot: string;

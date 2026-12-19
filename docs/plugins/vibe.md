@@ -1,5 +1,5 @@
 ---
-summary: "Run OpenClaw agent turns for Mistral models through a shared Mistral Vibe app server"
+summary: "Run OpenClaw agent turns for Mistral models through Mistral Vibe"
 title: "Mistral Vibe agent runtime"
 read_when:
   - You want an agent to run Mistral models through Mistral Vibe's own agent loop
@@ -9,8 +9,7 @@ read_when:
 
 The external `@openclaw/vibe` plugin runs agent turns for `mistral/*` models
 through [Mistral Vibe](https://github.com/mistralai/mistral-vibe). It starts one
-`vibe-app-server` for the Gateway and keeps it running, so a reply doesn't wait
-for Vibe to start.
+`vibe-app-server` per chat. Replies in the same chat reuse that process.
 
 Vibe owns the agent loop: its shell and file tools, its model calls and its
 session history. OpenClaw still owns chat channels, model selection, approvals,
@@ -61,9 +60,10 @@ OpenClaw runtime.
   tools without asking. Vibe can't enforce an exec allowlist or
   `ask: "always"`; turns with those settings are refused.
 - **Steering.** A message sent while Vibe is replying joins the running turn.
-- **Sessions.** Each chat keeps its Vibe session. After two idle minutes the
-  chat releases it and reopens it on the next message, which takes about half a
-  second.
+- **Sessions.** Each chat keeps its Vibe session. After two idle minutes,
+  the process stops. The next message starts a new process and resumes the session.
+- **Thinking.** OpenClaw applies the selected level to this session only. If Vibe
+  does not support it, choose one of the levels in the error message.
 - **Host access.** Vibe runs its tools on the Gateway host, outside OpenClaw's
   sandbox and workspace-only restrictions. Sandboxed or workspace-only chats are
   refused.
