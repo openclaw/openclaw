@@ -153,9 +153,9 @@ Methods an operator client calls on behalf of a person: helper reads, exec appro
 - `models.authStatus` (`operator.read`) returns provider sign-in and usage
   status. `refresh: true` re-reads sign-ins and refetches usage;
   `refreshUsage: true` waits for due usage.
-- `models.authLogout` (`operator.admin`) removes saved sign-ins for `provider`,
-  or only `profileIds`. With one OAuth profile, `revoke: true` first
-  disconnects it at the provider.
+- `models.authLogout` (`operator.admin`) removes required `provider` sign-ins,
+  narrowed by `profileIds`. `revoke: true` needs one listed OAuth profile and
+  provider support; failed revocation keeps it.
 
 ### `models.list` views
 
