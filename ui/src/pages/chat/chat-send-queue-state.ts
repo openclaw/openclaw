@@ -50,19 +50,6 @@ import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 registerChatMessageMetadataEnglish();
 
-export function reviewedChatRetryMatches(
-  host: ChatHost,
-  item: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision">,
-): boolean {
-  const current = getAcceptedChatHistorySession(host);
-  return (
-    current !== undefined &&
-    current.sessionId === item.sessionId &&
-    (current.lifecycleRevision ?? null) === item.retryLifecycleRevision &&
-    getChatHistoryLoadState(host).phase !== "failed"
-  );
-}
-
 export function resolveQueuedChatLeaf(
   host: ChatHost,
   item: ChatQueueItem,

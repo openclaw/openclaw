@@ -98,11 +98,11 @@ export async function sendPreparedChatQueueItem(
       queued.routingSessionKey,
       presentationSessionKey,
     );
-    if (!retryOwnerIsCurrent()) {
-      return "failed";
-    }
     if (typeof prepared === "string") {
       return prepared;
+    }
+    if (!retryOwnerIsCurrent()) {
+      return "failed";
     }
     queued = prepared;
   }
@@ -365,6 +365,7 @@ export async function sendPreparedChatQueueItem(
           ...(sendingItem.offlineTarget === "guarded"
             ? { requireIdle: true, retryAbortedAttempt: options?.retryAbortedAttempt }
             : {}),
+          retryLifecycleRevision: sendingItem.retryLifecycleRevision,
           ...(sendingItem.offlineTarget ? { expectedSessionId: sendingItem.sessionId } : {}),
           ...(sendingItem.sessionId ? { sessionId: sendingItem.sessionId } : {}),
           ...(prepared.intent ? { intent: prepared.intent, sessionId: prepared.sessionId } : {}),

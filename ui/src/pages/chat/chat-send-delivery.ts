@@ -12,6 +12,7 @@ import {
   visibleDeliverySessionMatches,
 } from "../../lib/sessions/navigation.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
+import { reviewedChatRetryMatches } from "./chat-history-state.ts";
 import {
   flushStoredChatOutbox,
   scheduleStoredChatOutboxDrain as scheduleOutboxDrain,
@@ -26,7 +27,6 @@ import {
   deliveryStateWriter,
   finishChatDeliveryAdmission,
   resolveQueuedChatLeaf,
-  reviewedChatRetryMatches,
   settleDeliverySettings,
   waitForQueuedChatHistory,
 } from "./chat-send-queue-state.ts";

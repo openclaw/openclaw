@@ -3826,6 +3826,116 @@ describe("handleSendChat", () => {
     expect(sends[1]).toMatchObject({ expectedLeafEntryId: "leaf-before-queue" });
   });
 
+  it.each([false, true])(
+    "rechecks the reviewed chat after a model setting is repaired (reset: %s)",
+    async (reset) => {
+      const opened = retryHistory("original", "Previous turn");
+      const session = {
+        ...opened.sessionInfo,
+        modelProvider: "openai",
+        model: "sample-model",
+        cyberAccessProgram: "daybreak_blue" as const,
+      };
+      const repaired = { ...session, cyberAccessProgram: "standard" as const };
+      const started = createDeferred();
+      const release = createDeferred();
+      const host = makeChatHost({
+        sessionsResult: createSessionsResult([session]),
+        currentSessionId: session.sessionId,
+        chatQueue: [
+          queuedMessage("retry", "Keep the target", {
+            sessionKey: "agent:main",
+            sendRunId: "original",
+            sendState: "failed",
+          }),
+        ],
+        requestHandlers: {
+          "chat.startup": { ...opened, sessionInfo: session },
+          "chat.history": retryHistory(reset ? "replacement" : "original", "Next turn"),
+          "sessions.patch": async () => {
+            started.resolve();
+            await release.promise;
+            return { ok: true, path: "", key: session.key, entry: repaired };
+          },
+          "sessions.list": createSessionsResult([repaired]),
+          "chat.send": (params: unknown) => sendAck(params, "model setting retry", "started"),
+        },
+      });
+      admitHostQueueItems(host);
+      onTestFinished(chatOutboxOwner(host).subscribe(host));
+      await loadChatHistory(host, startupOptions);
+      host.chatModelCatalog = [
+        {
+          id: session.model,
+          provider: session.modelProvider,
+          name: "Sample model",
+          available: true,
+          availableAccessPrograms: { cyber: ["standard"] },
+          cyberAccessProgramDefault: "daybreak_blue",
+        },
+      ];
+      const retry = retryQueuedChatMessage(host, "retry", { source: "user" });
+      try {
+        await awaitGateBeforeSettlement(started.promise, retry, "No settings repair was requested");
+        if (reset) {
+          await loadChatHistory(host, { deferBranches: true });
+        }
+      } finally {
+        release.resolve();
+        await retry;
+      }
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(reset ? 0 : 1);
+      if (reset) {
+        expectItems(host.chatQueue, { sendState: "failed", text: "Keep the target" });
+      }
+    },
+  );
+
+  it("retains an unconfirmed Retry through a second disconnect during attachment recovery", async () => {
+    const { attachments } = createDeliveryAttachmentBatch();
+    const send = vi
+      .fn((params: unknown) => sendAck(params, "replay", "started"))
+      .mockRejectedValueOnce(
+        new GatewayRequestError({ code: "INVALID_REQUEST", message: "Rejected" }),
+      )
+      .mockRejectedValueOnce(new Error("gateway closed (1006)"));
+    const host = makeChatHost({
+      chatMessage: "Keep the attachment",
+      chatAttachments: attachments,
+      requestHandlers: {
+        "chat.startup": retryHistory("original", "Previous turn"),
+        "chat.history": retryHistory("original", "Next turn"),
+        "chat.send": send,
+      },
+    });
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    await loadChatHistory(host, startupOptions);
+    await handleSendChat(host);
+    const failed = expectDefined(host.chatQueue[0], "failed send");
+    await retryQueuedChatMessage(host, failed.id, { source: "user" });
+    const key = requireRecord(send.mock.calls[1]?.[0], "unconfirmed Retry").idempotencyKey;
+    host.connectionEpoch++;
+    await loadChatHistory(host, { deferBranches: true });
+    const { readStarted, releaseRead } = holdNextPayloadRead();
+    const replay = resumeStoredChatOutboxes(host);
+    try {
+      await awaitGateBeforeSettlement(readStarted.promise, replay, "Missing attachment read");
+      host.connected = false;
+      host.connectionEpoch++;
+      markQueuedChatSendsWaitingForReconnect(host);
+    } finally {
+      releaseRead.resolve();
+      await replay;
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+    expectItems(host.chatQueue, { sendState: "waiting-reconnect", sendRunId: key });
+    host.connected = true;
+    await loadChatHistory(host, { deferBranches: true });
+    await resumeStoredChatOutboxes(host);
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]?.[0]).toMatchObject({ idempotencyKey: key });
+  });
+
   it.each(["foreground history", "background attachment"] as const)(
     "confirms a lost-ack Retry after the last pending read (%s)",
     async (waiting) => {

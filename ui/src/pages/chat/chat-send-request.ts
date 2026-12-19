@@ -15,7 +15,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { assertUploadsEnabled } from "../../lib/uploads.ts";
 import { buildChatApiAttachments } from "./attachment-api.ts";
-import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import { isInitialChatHistoryUnavailable, reviewedChatRetryMatches } from "./chat-history-state.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { chatProviderReviewRow, storedChatProviderReviewRow } from "./chat-provider-review.ts";
 import { normalizeChatSendAck, type ChatSendAck } from "./chat-send-ack.ts";
@@ -42,6 +42,7 @@ export async function requestChatSend(
     expectedSessionId?: string;
     requireIdle?: true;
     retryAbortedAttempt?: string;
+    retryLifecycleRevision?: string | null;
     replyToId?: string;
     expectedLeafEntryId?: string | null;
     widgetPrompt?: true;
@@ -98,6 +99,12 @@ export async function requestChatSend(
           throw new Error(state.chatError ?? t("chat.modelControls.modelsUnavailable"));
         }
         request.signal.throwIfAborted();
+        if (
+          params.retryLifecycleRevision !== undefined &&
+          (state.chatLoading || !reviewedChatRetryMatches(state, params))
+        ) {
+          throw new Error(t("chat.sendErrors.activeLeafChanged"));
+        }
       }
     }
     payload = await client.request(

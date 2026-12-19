@@ -25,7 +25,7 @@ import {
 } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { setChatError } from "./chat-history-state.ts";
+import { reviewedChatRetryMatches, setChatError } from "./chat-history-state.ts";
 import { scheduleStoredChatOutboxDrain, type QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
@@ -44,7 +44,7 @@ import {
 import type { ChatHost } from "./chat-send-contract.ts";
 import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import { canSendVolatileQueueItem, reconnectSafeQueuedSendState } from "./chat-send-eligibility.ts";
-import { reviewedChatRetryMatches, waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
+import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
 import { resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   storedChatSendHoldReason,

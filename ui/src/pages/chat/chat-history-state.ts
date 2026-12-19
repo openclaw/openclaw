@@ -2,6 +2,7 @@ import type { GatewaySessionInitialHistoryResult } from "@openclaw/gateway-clien
 import type { SessionApprovalEvent } from "../../../../packages/gateway-protocol/src/index.js";
 import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   isUiSelectedGlobalSessionKey,
@@ -307,6 +308,19 @@ export function ownsChatInputHistory(state: ChatState): boolean {
 export function getAcceptedChatHistorySession(state: ChatState) {
   const session = state.connected ? getAcceptedPaneHistory(state)?.sessionInfo : undefined;
   return session?.sessionId && state.currentSessionId === session.sessionId ? session : undefined;
+}
+
+export function reviewedChatRetryMatches(
+  host: ChatState,
+  item: Pick<ChatQueueItem, "sessionId" | "retryLifecycleRevision">,
+): boolean {
+  const current = getAcceptedChatHistorySession(host);
+  return (
+    current !== undefined &&
+    current.sessionId === item.sessionId &&
+    (current.lifecycleRevision ?? null) === item.retryLifecycleRevision &&
+    getChatHistoryLoadState(host).phase !== "failed"
+  );
 }
 
 export function isChatSessionProvenAbsent(
