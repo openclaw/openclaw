@@ -119,7 +119,12 @@ async function storedImage(sessionKey: string, png?: Buffer) {
 
 type MediaFinal = {
   payloads?: ReplyPayload[];
-  cli?: { output: CliOutput; replies: CliNativeReply[]; decorateTerminalMedia?: string };
+  cli?: {
+    output: CliOutput;
+    replies: CliNativeReply[];
+    attachments?: ReplyPayload["attachments"];
+    decorateTerminalMedia?: string;
+  };
   committedMirror?: Record<string, unknown>;
   options?: Partial<AgentCommandGatewayIngressOpts>;
   incognito?: boolean;
@@ -359,6 +364,10 @@ async function runMediaTurn(
               sessionBindingDisabled: true,
               preparedContextAgentMeta: {},
             });
+            const payload = cliResult.payloads?.[0];
+            if (payload && final.cli.attachments) {
+              payload.attachments = final.cli.attachments;
+            }
             return;
           }
           if (final.committedMirror) {
@@ -841,6 +850,59 @@ it.each([
       );
     }),
 );
+
+it("preserves normalized CLI voice flags and positional attachment ownership", () =>
+  withImage(async (state, { imagePath }) => {
+    const voicePath = path.join(state.workspaceDir, "voice.wav");
+    const wav = Buffer.from(
+      "524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000",
+      "hex",
+    );
+    await fs.writeFile(voicePath, wav);
+    const text = `Done\nMEDIA:${imagePath}\n[[audio_as_voice]]`;
+    const preparation = vi.spyOn(replyMedia, "prepareWebchatReplyMediaForDisplay");
+    const turn = await runMediaTurn(state, assistantText(), {
+      cli: {
+        output: {
+          text,
+          finalNativeReplyId: "answer",
+          sessionId: "native",
+          toolMediaUrls: [voicePath],
+          toolTrustedLocalMedia: true,
+        },
+        replies: [
+          {
+            externalId: "answer",
+            cliSessionId: "native",
+            phase: "final_answer",
+            text,
+            timestamp: 1,
+          },
+        ],
+        attachments: [{ name: "spoken-summary.wav", mimeType: "audio/wav" }],
+      },
+    });
+    expectSuccess(turn);
+    expect(preparation).toHaveBeenCalledTimes(1);
+    expect(turn.messagesAtFinal).toHaveLength(1);
+    const row = turn.messagesAtFinal[0]!;
+    expectDisplay(
+      row.message,
+      expect.objectContaining({ type: "image", alt: "image.png" }),
+      expect.objectContaining({
+        type: "audio",
+        isVoiceNote: true,
+        fileName: "spoken-summary.wav",
+        artifactId: expect.any(String),
+      }),
+    );
+    const records = await listManagedImageRecordEntries({ sessionKey: turn.sessionKey });
+    expect(records).toHaveLength(2);
+    expect(records.every(({ record }) => record.messageId === row.id)).toBe(true);
+    const voice = records.find(({ record }) => record.original.filename === "spoken-summary.wav");
+    assert(voice);
+    expect(await fs.readFile(resolveManagedImageOriginalPath(voice.record))).toEqual(wav);
+  }));
 
 it.each(["before-finalization", "after-preparation"] as const)(
   "preserves a CLI source rewrite %s without retaining stale media",

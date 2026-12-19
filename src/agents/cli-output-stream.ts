@@ -322,14 +322,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   };
 
   const resetReplySegment = (completed = false) => {
+    segmentStart = assistantText.length;
     if (completed) {
       nativeReplies.reset();
+      currentMessageStart = segmentStart;
+      preserveFrom = segmentStart;
     } else {
       nativeReplies.startSegment();
     }
-    segmentStart = assistantText.length;
-    currentMessageStart = completed ? segmentStart : Math.min(currentMessageStart, segmentStart);
-    preserveFrom = segmentStart;
     pendingMessageSeparator = false;
     sawToolUseSinceText = false;
     currentMessageHadToolUse = false;
@@ -445,6 +445,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
 
     if (stopHook === "refused") {
       assistantText = nativeReplies.reject(assistantText);
+      currentMessageStart = assistantText.length;
+      preserveFrom = currentMessageStart;
       coveredThrough = Math.min(coveredThrough, assistantText.length);
       const retained = preToolText?.filter((part) => part.offset < assistantText.length);
       preToolText = retained?.length ? retained : undefined;
