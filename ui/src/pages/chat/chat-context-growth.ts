@@ -9,18 +9,12 @@ export type ContextGrowthStep = { cards: ToolCard[]; tokens: number; latest: boo
 type ContextGrowth = ReadonlyMap<string, { tokens: number; shared: boolean }>;
 const growthIndex = createTranscriptMemo<ContextGrowth>();
 
-/** Prompt size of the request that produced a reply, as its usage reports it. */
+/** Prompt size of the request that produced a reply, from its recorded context snapshot. */
 export function promptTokens(message: Record<string, unknown>): number | undefined {
-  const usage = asNullableRecord(message.usage);
-  const context = asNullableRecord(usage?.contextUsage);
-  if (context) {
-    return context.state === "available" && typeof context.promptTokens === "number"
-      ? context.promptTokens
-      : undefined;
-  }
-  // Estimate for replies saved without contextUsage; goes with follow-up f-reply-context-usage.
-  const count = (key: string) => (typeof usage?.[key] === "number" ? usage[key] : 0);
-  return count("input") + count("cacheRead") + count("cacheWrite") || undefined;
+  const context = asNullableRecord(asNullableRecord(message.usage)?.contextUsage);
+  return context?.state === "available" && typeof context.promptTokens === "number"
+    ? context.promptTokens
+    : undefined;
 }
 
 export function contextGrowthSteps(messages: readonly unknown[]): ContextGrowthStep[] {
