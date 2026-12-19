@@ -8,7 +8,7 @@ import type {
   SessionDiffFile,
   SessionsDiffResult,
 } from "../../packages/gateway-protocol/src/index.js";
-import { runGit, runGitBuffered } from "../agents/worktrees/git.js";
+import { type GitResult, runGit, runGitBuffered } from "../agents/worktrees/git.js";
 import type { SessionDiffBaseline } from "../config/sessions/types.js";
 import { normalizeGitPathForFilesystem } from "../infra/git-exec.js";
 import type {
@@ -31,31 +31,48 @@ const MAX_FILES = 500;
 const MAX_UNTRACKED_FILES = 100;
 const MAX_PATCH_BYTES_PER_FILE = 100_000;
 const MAX_TOTAL_PATCH_BYTES = 1_500_000;
-const MAX_BASELINE_GIT_OUTPUT_BYTES = 512_000;
+const BASELINE_GIT_OPTIONS = {
+  timeoutMs: 30_000,
+  maxOutputBytes: { stdout: 512_000, stderr: 32 * 1024 },
+};
 const MAX_BASELINE_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_BASELINE_TOTAL_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_CHANGED_LINES = 100_000;
-const RAW_DIFF_ARGS = ["--raw", "--no-abbrev", "--no-color", "--no-ext-diff", "--no-textconv"];
-const PATCH_DIFF_ARGS = [
-  "--patch",
-  "--no-color",
-  "--no-ext-diff",
-  "--no-textconv",
-  "--src-prefix=a/",
-  "--dst-prefix=b/",
-];
+const DIFF_ARGS = ["--no-color", "--no-ext-diff", "--no-textconv"];
+const RAW_DIFF_ARGS = ["--raw", "--no-abbrev", ...DIFF_ARGS];
+const PATCH_DIFF_ARGS = ["--patch", ...DIFF_ARGS, "--src-prefix=a/", "--dst-prefix=b/"];
 
-async function gitOut(
-  cwd: string,
-  args: string[],
-  okCodes: readonly number[] = [0],
-): Promise<string | null> {
+function clippedOutput(result: GitResult) {
+  return Boolean(result.stdoutTruncatedBytes || result.outputLimitExceeded);
+}
+
+async function gitOut(cwd: string, args: string[]): Promise<string | null> {
   try {
     const result = await runGit(cwd, ["-c", "core.quotePath=false", ...args]);
-    return okCodes.includes(result.code ?? -1) ? result.stdout : null;
+    return result.termination === "exit" && result.code === 0 && !clippedOutput(result)
+      ? result.stdout
+      : null;
   } catch {
     return null;
   }
+}
+
+async function readGitInventory(
+  cwd: string,
+  args: string[],
+  options?: Parameters<typeof runGitBuffered>[2],
+) {
+  const result = await runGitBuffered(cwd, ["-c", "core.quotePath=false", ...args], options);
+  const truncated = result.termination === "output-limit" && result.outputLimitStream === "stdout";
+  if (
+    result.error ||
+    result.errorStream ||
+    (!truncated && (result.termination !== "exit" || result.code !== 0))
+  ) {
+    return undefined;
+  }
+  const end = truncated ? result.stdout.lastIndexOf(0) + 1 : result.stdout.length;
+  return { text: result.stdout.toString("utf8", 0, end), truncated };
 }
 
 async function loadCheckoutRevision(
@@ -125,21 +142,35 @@ function takePatch(
   return { patch: chunk };
 }
 
+async function readUntrackedPaths(root: string, options?: Parameters<typeof runGitBuffered>[2]) {
+  const listing = await readGitInventory(
+    root,
+    ["ls-files", "--others", "--exclude-standard", "-z"],
+    options,
+  );
+  if (!listing) {
+    return undefined;
+  }
+  return {
+    paths: listing.text.split("\0", MAX_UNTRACKED_FILES + 1).filter(Boolean),
+    truncated: listing.truncated,
+  };
+}
+
 async function collectUntrackedFiles(
   root: string,
   budget: PatchBudget,
   summaryOnly: boolean,
   preparedPaths?: string[],
 ): Promise<{ files: SessionDiffFile[]; truncated: boolean }> {
-  let paths = preparedPaths;
-  if (!paths) {
-    const listing = await gitOut(root, ["ls-files", "--others", "--exclude-standard", "-z"]);
-    if (listing === null) {
-      throw new Error("Unable to read untracked Git changes");
-    }
-    paths = listing.split("\0", MAX_UNTRACKED_FILES + 1).filter(Boolean);
+  const listing = preparedPaths
+    ? { paths: preparedPaths, truncated: false }
+    : await readUntrackedPaths(root);
+  if (!listing) {
+    throw new Error("Unable to read untracked Git changes");
   }
-  const truncated = paths.length > MAX_UNTRACKED_FILES;
+  const { paths } = listing;
+  const truncated = listing.truncated || paths.length > MAX_UNTRACKED_FILES;
   const files: SessionDiffFile[] = [];
   const safePaths: string[] = [];
   for (const filePath of paths.slice(0, MAX_UNTRACKED_FILES)) {
@@ -212,9 +243,7 @@ async function collectUntrackedFiles(
         [
           ...args,
           "diff",
-          ...(summaryOnly
-            ? ["--numstat", "-z", "--no-color", "--no-ext-diff", "--no-textconv"]
-            : PATCH_DIFF_ARGS),
+          ...(summaryOnly ? ["--numstat", "-z", ...DIFF_ARGS] : PATCH_DIFF_ARGS),
           "--ita-invisible-in-index",
           "--",
           ...selected,
@@ -222,6 +251,9 @@ async function collectUntrackedFiles(
         { env, ...(!summaryOnly ? { maxPatchBytes: MAX_PATCH_BYTES_PER_FILE } : {}) },
       );
     const result = await read(safePaths);
+    if (clippedOutput(result)) {
+      return { files: [], truncated: true };
+    }
     const output: string[] = [];
     const failed = new Set<string>();
     if (result.termination === "exit" && result.code === 0) {
@@ -229,7 +261,7 @@ async function collectUntrackedFiles(
     } else {
       for (const filePath of safePaths) {
         const single = await read([filePath]);
-        if (single.termination === "exit" && single.code === 0) {
+        if (single.termination === "exit" && single.code === 0 && !clippedOutput(single)) {
           output.push(single.stdout);
         } else {
           failed.add(filePath);
@@ -285,27 +317,45 @@ async function collectTrackedFiles(
   summaryOnly: boolean,
 ): Promise<TrackedFiles> {
   const diffArgs = (options: string[]) => ["diff", "-M", ...options, ...revisions, "--"];
-  const inventoryText = await gitOut(root, diffArgs([...RAW_DIFF_ARGS, "--numstat", "-z"]));
-  if (inventoryText === null) {
+  const inventory = await readGitInventory(root, diffArgs([...RAW_DIFF_ARGS, "--numstat", "-z"]));
+  if (!inventory) {
     throw new Error("Unable to read tracked Git changes");
   }
-  const { entries, numstat, removedObjects } = parseDiffInventoryZ(inventoryText);
+  const {
+    entries,
+    numstat: combined,
+    removedObjects,
+  } = parseDiffInventoryZ(inventory.text, inventory.truncated ? MAX_FILES : undefined);
   if (entries.length === 0) {
-    return { files: [], truncated: false };
+    return { files: [], truncated: inventory.truncated };
   }
-  const totalChangedLines = [...numstat.values()].reduce(
-    (sum, entry) => sum + entry.additions + entry.deletions,
-    0,
-  );
-  const patchText =
-    summaryOnly || totalChangedLines > MAX_TOTAL_CHANGED_LINES
-      ? null
-      : await gitOut(root, diffArgs(PATCH_DIFF_ARGS));
+  let numstat = combined;
+  if (inventory.truncated && numstat.size < Math.min(MAX_FILES, entries.length)) {
+    const stats = await readGitInventory(root, diffArgs([...DIFF_ARGS, "--numstat", "-z"]));
+    if (!stats) {
+      throw new Error("Unable to read tracked Git changes");
+    }
+    numstat = parseDiffInventoryZ(stats.text, MAX_FILES).numstat;
+  }
+  let patchText: string | null = null;
+  if (!summaryOnly && !inventory.truncated) {
+    const totalChangedLines = [...numstat.values()].reduce(
+      (sum, entry) => sum + entry.additions + entry.deletions,
+      0,
+    );
+    if (totalChangedLines <= MAX_TOTAL_CHANGED_LINES) {
+      patchText = await gitOut(root, diffArgs(PATCH_DIFF_ARGS));
+    }
+  }
   const chunks = patchText === null ? new Map<string, string>() : splitPatchByFile(patchText);
-  const truncated = entries.length > MAX_FILES;
+  let truncated = inventory.truncated || entries.length > MAX_FILES;
   const files: SessionDiffFile[] = [];
   for (const entry of entries.slice(0, MAX_FILES)) {
     const stat = numstat.get(entry.path);
+    if (stat ? stat.oldPath !== entry.oldPath : inventory.truncated) {
+      truncated = true;
+      continue;
+    }
     const chunk = chunks.get(entry.path);
     const binary = stat?.binary === true || (chunk !== undefined && readPatchHeader(chunk).binary);
     const file: SessionDiffFile = {
@@ -456,10 +506,9 @@ export async function collectCheckoutDiff(
         return unknownCommit();
       }
       const isCommitInHeadHistory =
-        (await gitOut(root, ["merge-base", "--is-ancestor", commit, head], [0])) !== null;
+        (await gitOut(root, ["merge-base", "--is-ancestor", commit, head])) !== null;
       const isCommitInBaseHistory =
-        (await gitOut(root, ["merge-base", "--is-ancestor", commit, branchBase.base], [0])) !==
-        null;
+        (await gitOut(root, ["merge-base", "--is-ancestor", commit, branchBase.base])) !== null;
       if (!isCommitInHeadHistory || isCommitInBaseHistory) {
         return unknownCommit();
       }
@@ -630,16 +679,6 @@ async function readBaselineContent(params: {
   return { content: `${mode}\0${size}`, bytes: buffer };
 }
 
-function gitForBaseline(cwd: string, args: string[]) {
-  return runGitBuffered(cwd, ["-c", "core.quotePath=false", ...args], {
-    timeoutMs: 30_000,
-    maxOutputBytes: {
-      stdout: MAX_BASELINE_GIT_OUTPUT_BYTES,
-      stderr: 32 * 1024,
-    },
-  });
-}
-
 function differsFromHead(base: string | undefined, head: string | undefined) {
   return base !== undefined && head !== undefined && base !== "HEAD" && base !== head;
 }
@@ -648,21 +687,20 @@ async function readTrackedBaseline(root: string, base: string | undefined) {
   if (!base) {
     return undefined;
   }
-  const result = await gitForBaseline(root, ["diff", "-M", base, ...RAW_DIFF_ARGS, "-z"]);
-  const overflow = result.termination === "output-limit" && result.outputLimitStream === "stdout";
-  if (
-    result.error ||
-    result.errorStream ||
-    (!overflow && (result.termination !== "exit" || result.code !== 0))
-  ) {
+  const inventory = await readGitInventory(
+    root,
+    ["diff", "-M", base, ...RAW_DIFF_ARGS, "-z"],
+    BASELINE_GIT_OPTIONS,
+  );
+  if (!inventory) {
     return undefined;
   }
-  const { entries, removedObjects } = parseDiffInventoryZ(result.stdout.toString("utf8"));
+  const { entries, removedObjects } = parseDiffInventoryZ(inventory.text);
   const files = new Map<string, BaselineCandidate>();
   for (const file of entries.slice(0, MAX_FILES)) {
     files.set(file.path, withRemovedObject(file, removedObjects));
   }
-  const truncated = overflow || entries.length > MAX_FILES;
+  const truncated = inventory.truncated || entries.length > MAX_FILES;
   return { files, removedObjects: truncated ? undefined : removedObjects, truncated };
 }
 
@@ -689,17 +727,15 @@ export async function collectCheckoutDiffBaseline(
   const [tracked, working, listing] = await Promise.all([
     readTrackedBaseline(root, base),
     compareHead ? readTrackedBaseline(root, head) : undefined,
-    gitForBaseline(root, ["ls-files", "--others", "--exclude-standard", "-z"]),
+    readUntrackedPaths(root, BASELINE_GIT_OPTIONS),
   ]);
-  if ((!tracked && base) || listing.termination !== "exit" || listing.code !== 0 || listing.error) {
+  if ((!tracked && base) || !listing) {
     return { version: 1, root, files: [], truncated: true };
   }
   const selected = tracked?.files ?? new Map<string, BaselineCandidate>();
-  const untracked = listing.stdout
-    .toString("utf8")
-    .split("\0", MAX_UNTRACKED_FILES + 1)
-    .filter(Boolean);
+  const untracked = listing.paths;
   let truncated =
+    listing.truncated ||
     tracked?.truncated ||
     (compareHead && (!working || working.truncated)) ||
     untracked.length > MAX_UNTRACKED_FILES;

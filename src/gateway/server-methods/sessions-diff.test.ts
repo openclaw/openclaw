@@ -19,6 +19,7 @@ import { runGitReadOperation } from "../../infra/git-read-cache.js";
 import { runGitWorkerOperation } from "../../infra/git-worker.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import * as execRunner from "../../process/exec-runner.js";
+import * as processExec from "../../process/exec.js";
 import { captureSessionDiffBaseline } from "../../sessions/session-diff.js";
 import {
   collectCheckoutDiff,
@@ -435,23 +436,184 @@ describe("loadSessionDiff", () => {
     }
   });
 
-  it.each([
-    { kind: "tracked", flags: ["--numstat"] },
-    { kind: "untracked", flags: ["status", "ls-files"] },
-  ])("reports a failed $kind inventory instead of an empty diff", async ({ kind, flags }) => {
-    seedRepo({ "tracked.txt": "before\n" }, "init");
-    write("tracked.txt", "after\n");
+  function failStatus() {
     const runCommand = execRunner.runCommandBuffersWithTimeout;
     vi.spyOn(execRunner, "runCommandBuffersWithTimeout").mockImplementation(
       async (argv, options) => {
         const result = await runCommand(argv, options);
-        return argv[argv.indexOf("-C") + 1] === repoRoot &&
-          flags.some((flag) => argv.includes(flag))
+        return argv[argv.indexOf("-C") + 1] === repoRoot && argv.includes("status")
           ? { ...result, code: 1, stdout: Buffer.alloc(0) }
           : result;
       },
     );
+  }
+
+  function limitInventory(flag: string, stdout: number) {
+    const run = processExec.runCommandBuffered;
+    return vi
+      .spyOn(processExec, "runCommandBuffered")
+      .mockImplementation((argv, options) =>
+        run(argv, argv.includes(flag) ? { ...options, maxOutputBytes: { stdout } } : options),
+      );
+  }
+
+  it.each([
+    { kind: "tracked", flag: "--numstat" },
+    { kind: "untracked", flag: "ls-files" },
+  ])("reports a failed $kind inventory instead of an empty diff", async ({ kind, flag }) => {
+    seedRepo({ "tracked.txt": "before\n" }, "init");
+    write("tracked.txt", "after\n");
+    if (kind === "untracked") {
+      failStatus();
+    }
+    const run = processExec.runCommandBuffered;
+    vi.spyOn(processExec, "runCommandBuffered").mockImplementation(async (argv, options) => {
+      const result = await run(argv, options);
+      return argv[argv.indexOf("-C") + 1] === repoRoot && argv.includes(flag)
+        ? { ...result, code: 1, stdout: Buffer.alloc(0) }
+        : result;
+    });
     await expect(readDiff()).rejects.toThrow("Unable to read " + kind + " Git changes");
+  });
+
+  it.each(["inside", "between"])(
+    "retains complete records when live inventory clips %s Git records",
+    async (cut) => {
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      const second = process.platform === "win32" ? "b.txt" : "b\tfile.txt";
+      seedRepo({
+        "a.txt": "earlier\n",
+        [second]: "one\ntwo\n",
+        "c.txt": "three\n",
+        "d.txt": "four\n",
+        "e.txt": "five\n",
+      });
+      repoGit("checkout", "-qb", "topic");
+      repoGit("rm", "-q", "a.txt");
+      write("draft.txt", "earlier\n");
+      await useBaseline();
+      repoGit("rm", "-q", second, "c.txt", "d.txt", "e.txt");
+      write("loose.txt", "new\n");
+      const raw = repoGit("diff", "-M", "--raw", "--no-abbrev", "--numstat", "-z", "HEAD");
+      const start = raw.indexOf("c.txt\0") + "c.txt\0".length;
+      const limit = Buffer.byteLength(raw.slice(start + (cut === "inside" ? 8 : 0)));
+      const inventory = limitInventory("--numstat", limit);
+      for (const scope of ["all", "uncommitted"] as const) {
+        for (const summaryOnly of [false, true]) {
+          inventory.mockClear();
+          const result = await readDiff({ scope, summaryOnly });
+          expect.soft(result).toMatchObject({
+            files: [changedFile(second, "deleted", 0, 2), addedFile("loose.txt", 1, {})],
+            additions: 1,
+            deletions: 2,
+            truncated: true,
+          });
+          expect.soft(result.files[0]?.patch).toBeUndefined();
+          const reads = inventory.mock.calls
+            .map(([argv]) => argv)
+            .filter(
+              (argv) => argv.includes("--numstat") && !argv.includes("--ita-invisible-in-index"),
+            );
+          expect(reads.map((argv) => argv.includes("--raw"))).toEqual([true, false]);
+        }
+      }
+    },
+  );
+
+  it("signals incomplete changes even when the only complete record matches the baseline", async () => {
+    seedRepo({ "a.txt": "base\n", "b.txt": "later\n" });
+    repoGit("rm", "-q", "a.txt");
+    await useBaseline();
+    const size = Buffer.byteLength(repoGit("diff", "--raw", "--no-abbrev", "-z", "HEAD"));
+    repoGit("rm", "-q", "b.txt");
+    const limited = limitInventory("--numstat", size);
+    expect(await readDiff()).toMatchObject({ files: [], truncated: true });
+    limited.mockRestore();
+    const normal = vi.spyOn(processExec, "runCommandBuffered");
+    const complete = await readDiff({ summaryOnly: true });
+    expect(complete.truncated).toBeUndefined();
+    expect(complete.files).toMatchObject([changedFile("b.txt", "deleted", 0, 1)]);
+    expect(normal.mock.calls.filter(([argv]) => argv.includes("--numstat"))).toHaveLength(1);
+  });
+
+  it("keeps matching binary rename counts from a clipped comparison of two commits", async () => {
+    seedRepo({ "from.bin": Buffer.from([0, 1]), "z.txt": "remove\n" });
+    const base = revision();
+    repoGit("checkout", "-qb", "topic");
+    repoGit("mv", "from.bin", "b.bin");
+    repoGit("rm", "-q", "z.txt");
+    commitFiles("rename and remove");
+    const commit = revision();
+    write("b.bin", "different working content\n");
+    const raw = repoGit("diff", "-M", "--raw", "--no-abbrev", "-z", base, commit);
+    const limit = Buffer.byteLength(raw.slice(0, raw.indexOf("b.bin\0") + "b.bin\0".length));
+    const inventory = limitInventory("--numstat", limit);
+    for (const summaryOnly of [false, true]) {
+      inventory.mockClear();
+      const result = await readDiff({ scope: "commit", commit, summaryOnly });
+      expect(result).toMatchObject({
+        files: [{ ...changedFile("b.bin", "renamed", 0), oldPath: "from.bin", binary: true }],
+        truncated: true,
+      });
+      expect(
+        inventory.mock.calls
+          .filter(([argv]) => argv.includes("--numstat"))
+          .map(([argv]) => argv.slice(-3)),
+      ).toEqual([
+        [base, commit, "--"],
+        [base, commit, "--"],
+      ]);
+    }
+  });
+
+  it.each(["partial", "different", "missing"])(
+    "never pairs a clipped rename with a %s source",
+    async (kind) => {
+      seedRepo({ "from.txt": "original\n" });
+      repoGit("mv", "from.txt", "to.txt");
+      const raw = repoGit("diff", "-M", "--raw", "--no-abbrev", "-z", "HEAD");
+      const run = processExec.runCommandBuffered;
+      vi.spyOn(processExec, "runCommandBuffered").mockImplementation(async (argv, options) => {
+        if (!argv.includes("--numstat")) {
+          return run(argv, options);
+        }
+        if (argv.includes("--raw")) {
+          return run(argv, { ...options, maxOutputBytes: { stdout: Buffer.byteLength(raw) } });
+        }
+        if (kind === "partial") {
+          return run(argv, { ...options, maxOutputBytes: { stdout: 16 } });
+        }
+        const stats = await run(argv, options);
+        return {
+          ...stats,
+          stdout:
+            kind === "missing"
+              ? Buffer.alloc(0)
+              : Buffer.from(stats.stdout.toString().replace("from.txt", "else.txt")),
+        };
+      });
+      expect(await readDiff({ summaryOnly: true })).toMatchObject({ files: [], truncated: true });
+    },
+  );
+
+  it("discards a clipped untracked path and retains earlier complete paths", async () => {
+    seedRepo({ "tracked.txt": "base\n" });
+    write("a.txt", "earlier\n");
+    await useBaseline();
+    for (const name of ["b.txt", "c.txt", "d.txt", "e.txt"]) {
+      write(name, "new\n");
+    }
+    failStatus();
+    limitInventory("--others", 15);
+    for (const summaryOnly of [false, true]) {
+      expect.soft(await readDiff({ summaryOnly })).toMatchObject({
+        files: [addedFile("b.txt", 1, {})],
+        additions: 1,
+        deletions: 0,
+        truncated: true,
+      });
+    }
   });
 
   it("returns session-filtered summary counts without patches or branch history", async () => {
@@ -2433,11 +2595,11 @@ describe("loadSessionDiff", () => {
         { length: count },
         (_, index) => `loose-${String(index).padStart(5, "0")}.txt\0`,
       ).join("");
-      const runCommand = execRunner.runCommandWithTimeout;
-      vi.spyOn(execRunner, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      const runCommand = processExec.runCommandBuffered;
+      vi.spyOn(processExec, "runCommandBuffered").mockImplementation(async (argv, options) => {
         const result = await runCommand(argv, options);
         return argv[argv.indexOf("-C") + 1] === repoRoot && argv.includes("ls-files")
-          ? { ...result, stdout: listing }
+          ? { ...result, stdout: Buffer.from(listing) }
           : result;
       });
       // oxlint-disable-next-line typescript/unbound-method -- Called below with the original string receiver.
