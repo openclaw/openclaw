@@ -114,11 +114,10 @@ it("launches the configured Chromium for realtime Talk without provider access",
   vi.stubEnv("OPENAI_API_KEY", "");
   vi.spyOn(console, "log").mockImplementation(() => {});
   process.argv.push("--openai-only");
-  await import("../../scripts/dev/realtime-talk-live-smoke.ts");
   const { chromium } = await import("playwright");
-  expect(chromium.launch).toHaveBeenCalledWith(
-    expect.objectContaining({ executablePath: "/qa/chrome" }),
-  );
+  const launch = vi.spyOn(chromium, "launch");
+  await import("../../scripts/dev/realtime-talk-live-smoke.ts");
+  expect(launch).toHaveBeenCalledWith(expect.objectContaining({ executablePath: "/qa/chrome" }));
   expect(browser.close).toHaveBeenCalledOnce();
 });
 
