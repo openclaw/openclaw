@@ -24,8 +24,11 @@ suite.define(() => {
         await expect.poll(() => inputs.count()).toBe(2);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         expect(await gateway.getRequests("sessions.create")).toHaveLength(1);
-        await inputs.last().fill("Explain further");
-        await inputs.last().press("Enter");
+        await expect
+          .poll(() => inputs.last().evaluate((input) => input.matches(":focus")))
+          .toBe(true);
+        await page.keyboard.type("Explain further");
+        await page.keyboard.press("Enter");
         expect((await gateway.waitForRequest("chat.send")).params).toMatchObject({
           sessionKey: sideForkKey,
           message: "Explain further",

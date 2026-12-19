@@ -711,6 +711,27 @@ describe("chat page retained sessions", () => {
     disposedSecondFrame?.(32);
     expect(commitC).not.toHaveBeenCalled();
   });
+  it("does not activate a late Side chat after another pane was selected", async () => {
+    const { page, mount } = createChatPageFixture("agent:main:parent");
+    await mount();
+    const parent = paneIn(page);
+    command({
+      command: { kind: "split", direction: "right", sessionKey: "agent:main:sibling" },
+      sessionKey: "agent:main:parent",
+      agentId: "main",
+    });
+    await settleChatPage(page);
+    const selected = loadSettings().chatSplitLayout;
+    expect(selected?.columns).toHaveLength(2);
+    expect(parent.active).toBe(false);
+    expect(parent.presented).toBe(true);
+    expect(
+      parent.onPaneSessionChange?.(parent.paneId, "agent:main:late", {
+        splitRight: { draft: "" },
+      }),
+    ).toBe(false);
+    expect(loadSettings().chatSplitLayout).toEqual(selected);
+  });
   it.each([
     { entry: "button", scope: "global" },
     { entry: "command", scope: "global" },

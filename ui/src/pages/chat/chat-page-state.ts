@@ -464,17 +464,18 @@ export function createChatPageState(
       return false;
     }
     if (options?.splitRight) {
+      if (resolvedLayout.activePaneId !== paneId) {
+        return false;
+      }
       const parentLayout =
         state.splitLayout ??
         classicLayout(ownedChatPaneRouteData(context(), props.data)?.sessionKey);
       const next = insertPane(parentLayout, paneId, trimmed, "right");
-      if (options.splitRight.draft) {
-        preparePaneSessionHandoff(context(), next.activePaneId, trimmed, {
-          draft: options.splitRight.draft,
-          focus: true,
-          attachments: [],
-        });
-      }
+      preparePaneSessionHandoff(context(), next.activePaneId, trimmed, {
+        draft: options.splitRight.draft,
+        focus: true,
+        attachments: [],
+      });
       persistLayout(next);
       updateRoute(trimmed, true);
       return true;

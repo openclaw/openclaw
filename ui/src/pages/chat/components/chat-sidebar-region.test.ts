@@ -465,7 +465,6 @@ describe("chat sidebar region", () => {
     const params = sidebarPanelFixtureParams(state, {
       paneId: "fixture",
       panePresentationId: "fixture-main",
-      connected: false,
       workspace: undefined,
       isPluginPanelPresented: () => true,
     });

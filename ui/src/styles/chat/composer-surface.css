@@ -1,8 +1,3 @@
-.agent-chat__composer-shell {
-  container-name: chat-composer;
-  container-type: inline-size;
-}
-
 .agent-chat__composer-shell,
 .new-session-page__blocked-submit.agent-chat__composer-status {
   width: calc(100% - var(--chat-composer-side-inset, 36px));
@@ -11,6 +6,8 @@
 }
 
 .agent-chat__composer-shell {
+  container-name: chat-composer;
+  container-type: inline-size;
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
