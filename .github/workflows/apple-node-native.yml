@@ -1,4 +1,4 @@
-name: Activity isolation native proof
+name: Activity isolation current-base confirmation
 
 on:
   workflow_dispatch:
@@ -54,13 +54,13 @@ jobs:
             --config.enable-pre-post-scripts=true --config.side-effects-cache=true
           node scripts/prepare-apple-mermaid.mjs
 
-      - name: Retain completed baseline and pinned Swift checks
+      - name: Retain completed repeatability and pinned Swift checks
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: activity-isolation-proof-dc2b858e9f182843ca046a29e85f37ece0989f99-1
-          run-id: "50523502335"
+          name: activity-isolation-proof-aec03037e7ae3bcf90657b0bb11569417cf351f4-1
+          run-id: "50527458978"
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          path: ${{ runner.temp }}/activity-isolation-proof/retained-baseline
+          path: ${{ runner.temp }}/activity-isolation-proof/retained-repeatability
 
       - name: Prove original and repaired isolation
         run: |
@@ -116,8 +116,8 @@ jobs:
           import sys
           import time
 
-          BASE = "a9c603b0714380801c4f5ec2e855f15c344d32ad"
-          FIXED = "a66d32f759e8520ac34bb922bb2eb710cbb54ba4"
+          BASE = "1403b7797917c560f9aac61f71d7cb1d96e57656"
+          FIXED = "eb700a10c3723090cc7568d76a0be03343b06b31"
           BROWSER = "apps/macos/Tests/OpenClawIPCTests/BrowserTunnelStatusTests.swift"
           ACTIVITY = "apps/macos/Tests/OpenClawIPCTests/WorkActivityStoreTests.swift"
           PROBE = Path("apps/macos/Tests/OpenClawIPCTests/ActivityIsolationForcedOverlapProofTests.swift")
@@ -136,6 +136,7 @@ jobs:
           assert git("show", f"{BASE}:{ACTIVITY}") == activity
           assert git("show", f"{FIXED}:{BROWSER}") == fixed
           assert git("diff", "--name-only", BASE, FIXED).decode().splitlines() == [BROWSER]
+          assert git("diff", FIXED, "HEAD", "--", ".", ":(exclude).github/workflows/apple-node-native.yml") == b""
           assert not PROBE.exists()
           (OUT / "baseline-browser.swift").write_bytes(baseline)
           (OUT / "fixed-browser.swift").write_bytes(fixed)
@@ -159,7 +160,8 @@ jobs:
               "unchangedActivitySHA256": digest(activity),
               "launcherSHA256": digest(Path("scripts/test-macos-native.mts").read_bytes()),
               "probeSHA256": digest(probe), "sourceAssertionLines": expected_lines,
-              "planned": {"naturalBaseline": 1, "forcedBaseline": 5, "forcedFixed": 20, "naturalFixed": 10},
+              "planned": {"forcedBaseline": 1, "forcedFixed": 1, "naturalFixed": 1},
+              "purpose": "Current-base confirmation; earlier repeatability evidence is retained separately",
               "ordering": "Direct forced-order replay, not seeded scheduling or a universal flake claim",
               "parallelizationWidth": width, "records": records, "complete": False,
           }
@@ -213,40 +215,43 @@ jobs:
                   assert record["valid"], f"{name} did not produce its required execution/signature; inspect retained log"
           save()
           try:
-              retained = OUT / "retained-baseline"
+              retained = OUT / "retained-repeatability"
               prior = json.loads((retained / "proof.json").read_text())
-              assert prior["workflowSHA"] == "dc2b858e9f182843ca046a29e85f37ece0989f99"
-              for field in ["baselineSHA", "fixedSourceSHA", "baselineBrowserSHA256", "fixedBrowserSHA256", "unchangedActivitySHA256", "launcherSHA256", "probeSHA256", "sourceAssertionLines"]:
+              assert prior["workflowSHA"] == "aec03037e7ae3bcf90657b0bb11569417cf351f4"
+              assert prior["baselineSHA"] == "a9c603b0714380801c4f5ec2e855f15c344d32ad"
+              assert prior["fixedSourceSHA"] == "a66d32f759e8520ac34bb922bb2eb710cbb54ba4"
+              assert prior["complete"]
+              for field in ["baselineBrowserSHA256", "fixedBrowserSHA256", "unchangedActivitySHA256", "launcherSHA256", "probeSHA256", "sourceAssertionLines"]:
                   assert prior[field] == metadata[field], f"retained evidence differs: {field}"
               assert all(prior[field] for field in ["probeRemoved", "activityUnchanged", "fixedBrowserRestored", "sourceDiffClean"])
-              previous = {record["name"]: record for record in prior["records"]}
-              reused = []
-              for name in ["swiftformat", "swiftlint", "baseline-natural-build"]:
-                  assert previous[name]["exitCode"] == 0
-                  reused.append(previous[name])
-              original = previous["baseline-natural-01"]
-              natural = inspect_result(original["name"], original["exitCode"], (retained / "baseline-natural-01.log").read_text(), original["seconds"], False, None)
-              assert natural["valid"] and natural["exitCode"] == 0
-              reused.append(natural)
-              metadata["retainedEvidence"] = {
-                  "runURL": "https://github.com/openclaw/openclaw/actions/runs/50523502335",
-                  "workflowSHA": prior["workflowSHA"],
+              counts = {}
+              for stage, count, forced, red in [("baseline-forced", 5, True, True), ("fixed-forced", 20, True, False), ("fixed-natural", 10, False, False)]:
+                  previous = [record for record in prior["records"] if re.fullmatch(stage + r"-\d+", record["name"])]
+                  assert len(previous) == count
+                  for original in previous:
+                      inspected = inspect_result(original["name"], original["exitCode"], (retained / (original["name"] + ".log")).read_text(), original["seconds"], forced, red)
+                      assert original["valid"] and inspected["valid"]
+                  counts[stage] = count
+              metadata["retainedRepeatability"] = {
+                  "runURL": "https://github.com/openclaw/openclaw/actions/runs/50527458978",
+                  "artifactURL": "https://github.com/openclaw/openclaw/actions/runs/50527458978/artifacts/17327195176",
+                  "baselineSHA": prior["baselineSHA"], "fixedSourceSHA": prior["fixedSourceSHA"],
+                  "workflowSHA": prior["workflowSHA"], "counts": counts,
                   "originalReportSHA256": digest((retained / "proof.json").read_bytes()),
-                  "naturalBaselineLogSHA256": digest((retained / "baseline-natural-01.log").read_bytes()),
-                  "records": reused,
-                  "note": "Original natural baseline passed; only its temporary parser rejected the suite-count summary. Original report retained unchanged.",
+                  "earlierBuildLintAndNaturalBaseline": prior["retainedEvidence"],
+                  "note": "Prior repeatability on the earlier native base, not new executions in this confirmation run.",
               }
               save()
               Path(BROWSER).write_bytes(baseline)
               PROBE.write_bytes(probe)
               build("baseline-forced-build")
-              tests("baseline-forced", 5, True, True)
+              tests("baseline-forced", 1, True, True)
               Path(BROWSER).write_bytes(fixed)
               build("fixed-forced-build")
-              tests("fixed-forced", 20, True, False)
+              tests("fixed-forced", 1, True, False)
               PROBE.unlink()
               build("fixed-natural-build")
-              tests("fixed-natural", 10, False, False)
+              tests("fixed-natural", 1, False, False)
               assert Path(ACTIVITY).read_bytes() == activity
               assert Path(BROWSER).read_bytes() == fixed
               assert not PROBE.exists()
