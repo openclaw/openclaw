@@ -196,21 +196,27 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         }
       }
     };
+    const discardPending = (err: unknown) => {
+      pending.clear();
+      reportFailure(err);
+    };
     const scheduleFlush = () => {
       flushing = true;
-      this.runInBackgroundContext(() => {
-        void this.withManagerOperation(flush)
-          .catch((err: unknown) => {
-            pending.clear();
-            reportFailure(err);
-          })
-          .finally(() => {
-            flushing = false;
-            if (pending.size && !inactive()) {
-              scheduleFlush();
-            }
-          });
-      });
+      try {
+        void this.runInBackgroundContext(() =>
+          this.withManagerOperation(flush)
+            .catch(discardPending)
+            .finally(() => {
+              flushing = false;
+              if (pending.size && !inactive()) {
+                scheduleFlush();
+              }
+            }),
+        ).catch(reportFailure);
+      } catch (err) {
+        flushing = false;
+        discardPending(err);
+      }
     };
     const unsubscribeTranscripts = onInternalSessionTranscriptUpdate((update) => {
       if (inactive()) {

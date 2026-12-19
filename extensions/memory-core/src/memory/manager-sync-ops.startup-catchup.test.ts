@@ -572,6 +572,7 @@ describe("session startup catch-up", () => {
   });
 
   it("checks arrivals during discovery in a second batch and ignores results after stop", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "performance", "setTimeout", "clearTimeout"] });
     const suffix = ".jsonl.deleted.2026-08-01T11-00-00.000Z";
     const first = await writeSessionFile("early" + suffix);
     const later = await writeSessionFile("later" + suffix);
@@ -591,6 +592,8 @@ describe("session startup catch-up", () => {
       notify(stopped.filePath);
       await harness.waitForSessionSync();
       expect(harness.getPendingArchiveFiles()).not.toContain(stopped.filePath);
+      await flushSessionSync(harness, 31_000);
+      expect(harness.syncCalls).toEqual([]);
     } finally {
       harness.stopTranscriptListener();
     }
@@ -602,6 +605,18 @@ describe("session startup catch-up", () => {
     const notify = startArchiveListener(harness);
     const gate = Promise.withResolvers<void>();
     const admit = harness["withManagerOperation"].bind(harness);
+    const background = harness["runInBackgroundContext"];
+    let settled = false;
+    let tracked: Promise<void> | undefined;
+    Object.defineProperty(harness, "runInBackgroundContext", {
+      value: <T>(run: () => T) => {
+        const work = background(run);
+        tracked = Promise.resolve(work).then(() => {
+          settled = true;
+        });
+        return work;
+      },
+    });
     let admissions = 0;
     harness["withManagerOperation"] = async (run) => {
       admissions++;
@@ -614,13 +629,38 @@ describe("session startup catch-up", () => {
       for (let i = 2; i < 200; i++) {
         notify(path.join(stateDir, `missing-${i}.jsonl`));
       }
+      await Promise.resolve();
+      expect(settled).toBe(false);
       gate.resolve();
-      await harness.waitForSessionSync();
+      await tracked;
+      expect(settled).toBe(true);
       expect(admissions).toBe(1);
       expect(harness.corpusListCalls).toBe(1);
       expect(harness.getPendingArchiveFiles()).toEqual([file.filePath]);
     } finally {
       gate.resolve();
+      harness.stopTranscriptListener();
+    }
+  });
+
+  it("accepts the next file notification after background dispatch refuses work", async () => {
+    const harness = await Harness.create([]);
+    const notify = startArchiveListener(harness);
+    const file = await writeSessionFile("accepted.jsonl.deleted.2026-08-01T11-00-00.000Z");
+    const background = harness["runInBackgroundContext"];
+    Object.defineProperty(harness, "runInBackgroundContext", {
+      configurable: true,
+      value: () => {
+        Object.defineProperty(harness, "runInBackgroundContext", { value: background });
+        throw new Error("background dispatch refused");
+      },
+    });
+    try {
+      notify(path.join(stateDir, "refused.jsonl"));
+      notify(file.filePath);
+      await harness.waitForSessionSync();
+      expect(harness.getPendingArchiveFiles()).toEqual([file.filePath]);
+    } finally {
       harness.stopTranscriptListener();
     }
   });

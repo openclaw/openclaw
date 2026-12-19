@@ -193,6 +193,10 @@ export class SessionStartupCatchupHarness extends MemorySyncTestHarness {
   startTranscriptListener = () => this.ensureSessionListener();
 
   stopTranscriptListener(): void {
+    if (this.sessionWatchTimer) {
+      clearTimeout(this.sessionWatchTimer);
+      this.sessionWatchTimer = null;
+    }
     this.sessionUnsubscribe?.();
     this.sessionUnsubscribe = null;
   }
