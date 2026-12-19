@@ -352,8 +352,8 @@ function recordedRequests(
 /**
  * The view the next request on `route` reads, the decision `selectSwitchView` makes: undefined
  * when it replays `messages` whole (a history this route read from its start, one it returned to
- * warm, or one that fits), "idle" inside this route's own idle return view, "switch" inside a
- * view of another model's history.
+ * warm, or one that fits); otherwise its messages, of kind "idle" inside this route's own idle
+ * return view or "switch" inside a view of another model's history.
  */
 export function nextRequestView(params: {
   messages: readonly AgentMessage[];
@@ -362,7 +362,7 @@ export function nextRequestView(params: {
   recorded?: readonly AgentMessage[];
   now: number;
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
-}): "idle" | "switch" | undefined {
+}): { kind: "idle" | "switch"; messages: AgentMessage[] } | undefined {
   if (!mayUseSwitchView(params.messages, params.route, params.recorded)) {
     return undefined;
   }
@@ -372,7 +372,7 @@ export function nextRequestView(params: {
     pointer: () => ({ sessionKey: "", historyTool: false }),
     entryId: () => undefined,
   });
-  return view && (view.idleRun ? "idle" : "switch");
+  return view && { kind: view.idleRun ? "idle" : "switch", messages: view.messages };
 }
 
 /** The model that wrote the newest answer, as `provider/model`. */

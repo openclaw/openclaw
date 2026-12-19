@@ -217,7 +217,7 @@ it("keeps one bounded, byte-stable prefix on the switched model's later turns", 
       maxBytes: 20_000,
       now: clock,
       cacheLifetimeMs: lifetime,
-    }),
+    })?.kind,
   ).toBe("switch");
 });
 
@@ -702,7 +702,7 @@ describe("idle return", () => {
         maxBytes: 20_000,
         now: cold + MINUTE,
         cacheLifetimeMs: lifetime,
-      }),
+      })?.kind,
     ).toBe("idle");
   });
 

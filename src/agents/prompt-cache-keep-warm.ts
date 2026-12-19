@@ -160,7 +160,7 @@ type Series = {
   /** An operator copied this chat; a prewarm cannot rebuild its switch view. */
   copiedChat: boolean;
   /** The view this route's next request reads; undefined when it replays these messages whole. */
-  nextView: (messages: readonly AgentMessage[]) => Promise<"idle" | "switch" | undefined>;
+  nextView: (messages: readonly AgentMessage[]) => Promise<ReturnType<typeof nextRequestView>>;
   /** Whether the foreground history window keeps every one of these messages. */
   windowCovers: (messages: readonly AgentMessage[]) => Promise<boolean>;
 };
@@ -524,7 +524,7 @@ async function readPlan(
   let compaction: Series["compaction"];
   if (
     summaryCandidate &&
-    view !== "switch" &&
+    view?.kind !== "switch" &&
     (await windowCovers(contextMessages)) &&
     (sourceMessages === undefined || (await windowCovers(sourceMessages)))
   ) {
@@ -728,7 +728,8 @@ async function summarizeIdleSession(params: {
   // requests a switch view, whose turns are not this route's to compact, and older turns before
   // it can fall outside the window the summary request reads.
   const sourceMessages = manager.buildSessionContext().messages;
-  if ((await params.series.nextView(sourceMessages)) === "switch") {
+  const view = await params.series.nextView(sourceMessages);
+  if (view?.kind === "switch") {
     return {
       ok: false,
       error: "the history uses a switch view",
@@ -768,6 +769,11 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "nothing to summarize", cancelled: true };
   }
   const { preparation } = work;
+  const shown =
+    view &&
+    new Set(
+      view.messages.flatMap((message) => (message.role === "user" ? [message.timestamp] : [])),
+    );
   let usage: NormalizedUsage | undefined;
   let failure: SlotOutcome | undefined;
   let endedAt: number | undefined;
@@ -775,8 +781,13 @@ async function summarizeIdleSession(params: {
   const result = await runCheckpointCompaction({
     preparation,
     source: {
+      // Inside its own idle view the summary request reads only the view, so the checkpoint
+      // quotes only the user messages it shows: a request whose outcome the view left out would
+      // read as pending. The rest stay in the transcript behind the history pointer.
       messages: collectCheckpointMessages(pathEntries, preparation, (message) =>
-        entryByMessage.get(message),
+        !shown || (message.role === "user" && shown.has(message.timestamp))
+          ? entryByMessage.get(message)
+          : undefined,
       ),
       previousSummary: preparation.previousSummary,
       historyDropped:

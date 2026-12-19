@@ -1914,6 +1914,15 @@ describe("keep-warm eligibility", () => {
         expect(sent).toEqual(
           row.slot === "none" ? [] : "retryHit" in row ? ["summary", "summary"] : [row.slot],
         );
+        if ("idleView" in row) {
+          // The summary reads only the view, so it must not quote the request the view left out,
+          // whose outcome it cannot see.
+          const instruction = expectDefined(
+            forkSpy.mock.calls.find(([params]) => params.cachedReply)?.[0].prompt,
+            "summary instruction",
+          );
+          expect(instruction).not.toContain("earlier question 0");
+        }
         if ("switchByLocator" in row) {
           const held = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
           const locator = {
