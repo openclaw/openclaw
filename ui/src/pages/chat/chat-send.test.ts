@@ -36,6 +36,7 @@ import {
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient as clientWithRequest } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createActiveSessionPlacement } from "../../test-helpers/session-placement.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -548,16 +549,14 @@ describe("refreshChat", () => {
     });
     host.sessions.reconcile(row("agent:main:main"), undefined, { resultAgentId: "main" });
     await host.sessions.list({ agentId: "work" });
-    emitEvent({
-      type: "event",
-      event: "sessions.changed",
-      payload: {
+    emitEvent(
+      gatewayEventFrame("sessions.changed", {
         sessionKey: "global",
         agentId: "work",
         sessionId: current.sessionId,
         reason: "delete",
-      },
-    });
+      }),
+    );
     const primary = host.sessions.state.result;
     const pane = host.sessionsResult;
     await refreshPageChat(asChatPageHost(host), { awaitHistory: true, scheduleScroll: false });
@@ -868,17 +867,16 @@ describe("handleSendChat", () => {
     expect(host.sessionsResult?.sessions[0]).toEqual(previous);
     expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
 
-    handlePageGatewayEvent(asChatPageHost(host), {
-      type: "event",
-      event: "chat",
-      payload: {
+    handlePageGatewayEvent(
+      asChatPageHost(host),
+      gatewayEventFrame("chat", {
         sessionKey,
         agentId: "main",
         runId,
         state: "final",
         message: { role: "assistant", content: [{ type: "text", text: "Current run finished" }] },
-      },
-    });
+      }),
+    );
 
     expect(host.chatRunId).toBeNull();
     expect(host.sessionsResult?.sessions[0]).toEqual(previous);

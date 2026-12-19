@@ -8,6 +8,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { createAgentIdentityCapability, fetchAgentIdentity } from "./identity.ts";
 
@@ -207,11 +208,7 @@ it.each(["local", "Gateway", "reconnect"])(
       update({ phase: "reconnecting" });
       update({ phase: "connected" });
     } else if (source === "Gateway") {
-      publishEvent({
-        type: "event",
-        event: "agent.identity.changed",
-        payload: { agentId: "main" },
-      });
+      publishEvent(gatewayEventFrame("agent.identity.changed", { agentId: "main" }));
     } else {
       capability.invalidate(["main"]);
     }

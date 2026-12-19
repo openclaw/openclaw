@@ -213,6 +213,7 @@ export async function prepareLocalWorkspaceCheckout(
             root: params.source,
             baseCommit: params.baseCommit,
             retainedCommit: params.retainedCommit,
+            fastLocalPack: !params.retainedCommit,
             temporaryRoot: temporary,
             outputPackPath: staged && `${staged}.pack`,
             signal,

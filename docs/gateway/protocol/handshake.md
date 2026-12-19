@@ -389,6 +389,19 @@ operator clients as well as the browser Control UI; the Gateway uses the same
 `models.list` scope and session-access checks for each client. Clients that do not
 request a snapshot continue to load the catalog through `models.list`.
 
+Only send `connect.params.knownModelCatalogRevision` when
+`connect.challenge.payload.capabilities` includes `model-catalog-revision`.
+Send an empty string to request a full snapshot with a revision, or send the
+revision of a catalog you still hold for the same target and scope. Omit the
+field for a full snapshot without a revision.
+
+A full `models.snapshot` includes `target`, `scope`, `catalog`, and optionally
+`revision`. If the authorized catalog still matches, the Gateway can send
+`target`, `scope`, `revision`, and `unchanged: true` without `catalog`. Reuse
+only the matching catalog. If you no longer have it, call `models.list` for the
+current scope or request a full snapshot on the next connection. A revision
+does not grant access or replace the current authorization checks.
+
 Capabilities do not grant authorization. For tools that require client capabilities:
 
 - The session records the operator declaration on each operator turn; an empty
