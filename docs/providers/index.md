@@ -56,6 +56,7 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 - [Gradium](/providers/gradium)
 - [Groq (LPU inference)](/providers/groq)
 - [Hugging Face (Inference)](/providers/huggingface)
+- [JZS Token (JZSTOKEN)](/providers/jzstoken)
 - [Kie AI](/providers/kie)
 - [Kilocode](/providers/kilocode)
 - [Levanto Sage (typed decisions, not chat)](/providers/levanto)
