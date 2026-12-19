@@ -1278,6 +1278,7 @@ function ownsIncludeSelection(
 function resolveInheritedIncludeScope(
   includePatterns: string[],
   inheritedPatterns: string[],
+  cwd: string,
   ownedTargets?: ReadonlySet<string>,
 ) {
   const owned = includePatterns.filter((pattern) => ownedTargets?.has(pattern));
@@ -1289,6 +1290,7 @@ function resolveInheritedIncludeScope(
       uniqueOrdered([...inheritedPatterns, ...owned]),
       includePatterns,
       path.matchesGlob,
+      cwd,
     ) ?? includePatterns
   );
 }
@@ -1314,7 +1316,7 @@ function createBoundedExtensionPlans(
     }
     const inheritedTargets = loadIncludePatternsForSpecFilter(env ?? {}) ?? [];
     const scopedTargets = plan.includePatterns
-      ? resolveInheritedIncludeScope(plan.includePatterns, inheritedTargets, ownedTargets)
+      ? resolveInheritedIncludeScope(plan.includePatterns, inheritedTargets, cwd, ownedTargets)
       : inheritedTargets;
     if (scopedTargets.length === 0) {
       return [];
@@ -4494,7 +4496,7 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
           ]
         : nonTargetArgs,
     targetArgs,
-    watchMode,
+    watchMode: nativeCommand !== "list" && watchMode,
     ...(nativeCommand ? { nativeCommand } : {}),
   };
 }
@@ -4618,7 +4620,10 @@ export function buildVitestRunPlans(
       );
     }
     return explicitConfigTargets
-      .filter((config) => !hasE2eTarget || config !== PACKAGE_CONTRACT_VITEST_CONFIG)
+      .filter(
+        (config) =>
+          nativeCommand === "list" || !hasE2eTarget || config !== PACKAGE_CONTRACT_VITEST_CONFIG,
+      )
       .filter(
         (config) => !hasGatewayAggregateTarget || config !== GATEWAY_DATABASE_WORKERS_VITEST_CONFIG,
       )
@@ -5261,6 +5266,7 @@ export function createVitestRunSpecs(
             includePatterns: resolveInheritedIncludeScope(
               originalPlan.includePatterns,
               inheritedIncludes,
+              cwd,
               ownedTargets,
             ),
           }

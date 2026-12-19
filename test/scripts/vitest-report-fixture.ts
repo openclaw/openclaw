@@ -378,11 +378,15 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
             "import {test} from 'vitest';test('unchanged',()=>{});",
           );
         }
-        writeConfig(
-          path.join(root, config),
-          "changed-selection",
-          `import ownedConfig from ${JSON.stringify(pathToFileURL(path.join(repoRoot, config)).href)};const config = {...ownedConfig,root:${JSON.stringify(root)},test:{...ownedConfig.test,root:${JSON.stringify(root)},dir:${JSON.stringify(root)},globalSetup:[],setupFiles:[],maxWorkers:1}};`,
-        );
+        for (const selectedConfig of mode === "changed-package"
+          ? ["test/vitest/vitest.e2e.config.ts", config]
+          : [config]) {
+          writeConfig(
+            path.join(root, selectedConfig),
+            path.basename(selectedConfig),
+            `import ownedConfig from ${JSON.stringify(pathToFileURL(path.join(repoRoot, selectedConfig)).href)};const config = {...ownedConfig,root:${JSON.stringify(root)},test:{...ownedConfig.test,root:${JSON.stringify(root)},dir:${JSON.stringify(root)},globalSetup:[],setupFiles:[],maxWorkers:1}};`,
+          );
+        }
       }
     }
     const originalSource =

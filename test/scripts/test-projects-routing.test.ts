@@ -873,6 +873,33 @@ console.log(JSON.stringify(directImporterTests));`,
     expect(planRuns(configs)).toEqual([expectedPlan("e2e", null)]);
   });
 
+  it("retains selected project identities for native listing", () => {
+    const args = ["list", "--project", "package-contract", "--filesOnly"];
+    expect(
+      planRuns([
+        "test/vitest/vitest.e2e.config.ts",
+        "test/vitest/vitest.package-contract.config.ts",
+        "--",
+        ...args,
+      ]),
+    ).toEqual([expectedPlan("e2e", null, args), expectedPlan("package-contract", null, args)]);
+  });
+
+  it("keeps native listing out of mixed-suite watch planning", () => {
+    const args = ["list", "--watch", "--filesOnly"];
+    expect(
+      planRuns([
+        "test/vitest/vitest.unit-fast.config.ts",
+        "test/vitest/vitest.unit-fast-isolated.config.ts",
+        "--",
+        ...args,
+      ]),
+    ).toEqual([
+      expectedPlan("unit-fast", null, args),
+      expectedPlan("unit-fast-isolated", null, args),
+    ]);
+  });
+
   it.each([
     "packages/sdk/src/app-sdk-external-boundary.e2e.test.ts",
     "src/commands/models.set.e2e.test.ts",

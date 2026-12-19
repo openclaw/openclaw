@@ -260,15 +260,17 @@ export function intersectIncludePatterns(
     return null;
   }
 
-  const literalIncludes = new Set(includePatterns.filter(isPlainRepoRelativePath));
-  const globIncludes = includePatterns.filter((pattern) => !isPlainRepoRelativePath(pattern));
-  const result: string[] = [];
-  for (const requested of candidatePatterns) {
+  const normalize = (requested: string) => {
     const relative = path.isAbsolute(requested) ? path.relative(rootDir, requested) : requested;
-    const candidate =
-      !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative)
-        ? relative.replaceAll("\\", "/")
-        : requested;
+    return !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative)
+      ? relative.replaceAll("\\", "/")
+      : requested;
+  };
+  const normalizedIncludes = includePatterns.map(normalize);
+  const literalIncludes = new Set(normalizedIncludes.filter(isPlainRepoRelativePath));
+  const globIncludes = normalizedIncludes.filter((pattern) => !isPlainRepoRelativePath(pattern));
+  const result: string[] = [];
+  for (const candidate of candidatePatterns.map(normalize)) {
     if (!isPlainRepoRelativePath(candidate)) {
       result.push(...[...literalIncludes].filter((include) => matchesGlob(include, candidate)));
       if (globIncludes.length === 0) {

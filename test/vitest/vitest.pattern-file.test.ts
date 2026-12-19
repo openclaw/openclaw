@@ -34,6 +34,14 @@ it("normalizes absolute include entries inside their project root", () => {
       root,
     ),
   ).toEqual([file]);
+  expect(
+    cliPatterns.intersectIncludePatterns(
+      [path.join(root, file)],
+      [file],
+      cli.matchesVitestGlob,
+      root,
+    ),
+  ).toEqual([file]);
 });
 function fixturePath(root: string, file: string) {
   const target = path.join(root, file);

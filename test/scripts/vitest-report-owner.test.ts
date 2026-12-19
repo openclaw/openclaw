@@ -374,6 +374,27 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
   );
 
   reportTest(
+    "keeps an absolute inherited changed file in native listing",
+    async ({ expect, reports }) => {
+      const file = "src/commands/models.set.e2e.test.ts";
+      const includeFile = path.join(reports.root, "absolute-includes.json");
+      fs.writeFileSync(includeFile, JSON.stringify([path.join(reports.root, file)]));
+      const result = await reports.run("changed-selection", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["--changed", "HEAD"],
+        nativeArgs: ["list", "--filesOnly", "--json"],
+        env: { OPENCLAW_VITEST_INCLUDE_FILE: includeFile, OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const files: { file: string }[] = JSON.parse(result.stdout);
+      expect(files.map(({ file: selected }) => path.relative(reports.root, selected))).toEqual([
+        path.normalize(file),
+      ]);
+    },
+  );
+
+  reportTest(
     "keeps native listing filters inside explicit file scope",
     async ({ expect, reports }) => {
       const result = await reports.run("file-list", {
@@ -384,6 +405,31 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
       });
       expect(result.code, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout)).toEqual([]);
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest.for([false, true])(
+    "lists the selected package project across mixed E2E configs (watch flag: %s)",
+    async (watch, { expect, reports }) => {
+      const result = await reports.run("changed-package", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: [
+          "test/vitest/vitest.e2e.config.ts",
+          "test/vitest/vitest.package-contract.config.ts",
+        ],
+        nativeArgs: [
+          "list",
+          "--project",
+          "package-contract",
+          "--filesOnly",
+          ...(watch ? ["--watch"] : []),
+        ],
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      expect(result.stdout).toContain("packages/sdk/src/app-sdk-external-boundary.e2e.test.ts");
       expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
     },
   );
