@@ -24,6 +24,10 @@ import {
   readSessionPlacementRecovery,
   writeSessionPlacementRecovery,
 } from "../lib/sessions/session-placement-recovery.ts";
+import {
+  gatewayErrorFrame,
+  gatewaySuccessFrame,
+} from "../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { expectSignedPayloadFields } from "./gateway-signature.test-support.ts";
 import {
@@ -252,16 +256,13 @@ function emitAuthFailure(
   code = "AUTH_TOKEN_MISMATCH",
   canRetryWithDeviceToken = false,
 ) {
-  ws.emitMessage({
-    type: "res",
-    id,
-    ok: false,
-    error: {
+  ws.emitMessage(
+    gatewayErrorFrame(id, {
       code: "INVALID_REQUEST",
       message: "unauthorized",
       details: { code, ...(canRetryWithDeviceToken ? { canRetryWithDeviceToken } : {}) },
-    },
-  });
+    }),
+  );
 }
 
 describe("GatewayBrowserClient", () => {
@@ -390,15 +391,12 @@ describe("GatewayBrowserClient", () => {
       },
     });
     const { ws, connectFrame } = await startConnect(client);
-    ws.emitMessage({
-      type: "res",
-      id: connectFrame.id,
-      ok: true,
-      payload: {
+    ws.emitMessage(
+      gatewaySuccessFrame(connectFrame.id, {
         type: "hello-ok",
         auth: { role: "operator", deviceToken: "late-device-token", scopes: [] },
-      },
-    });
+      }),
+    );
     await vi.advanceTimersByTimeAsync(0);
     expect(ws.lastClose).toEqual({ code: 4000, reason: "response observer closed" });
     expect(onHello).not.toHaveBeenCalled();
@@ -976,17 +974,14 @@ describe("GatewayBrowserClient", () => {
     const { ws, connectFrame } = await startConnect(createClient({ onClose }));
     expect(connectFrame.params.caps).toContain("operator-role-refresh");
     expect(connectFrame.params.scopes).toEqual(scopes);
-    ws.emitMessage({
-      type: "res",
-      id: connectFrame.id,
-      ok: false,
-      error: {
+    ws.emitMessage(
+      gatewayErrorFrame(connectFrame.id, {
         code: "UNAVAILABLE",
         message: "Role changed",
         retryable: true,
         details: { code: "AUTH_DEVICE_TOKEN_STALE", approvedScopes },
-      },
-    });
+      }),
+    );
     await expectSocketClosed(ws);
     ws.emitClose(4008, "connect failed");
     await vi.advanceTimersByTimeAsync(1000);

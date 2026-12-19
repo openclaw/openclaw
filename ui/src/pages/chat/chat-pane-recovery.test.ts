@@ -6,6 +6,7 @@ import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -370,11 +371,7 @@ it.each(["publication", "event"] as const)(
       host.sessionsResult = sessionsResult(idle);
       handlePageGatewayEvent(
         pane.state,
-        {
-          type: "event",
-          event: "sessions.changed",
-          payload: { ...idle, reason: "agent.run.ended" },
-        },
+        gatewayEventFrame("sessions.changed", { ...idle, reason: "agent.run.ended" }),
         () => true,
         { applied: true, row: idle },
       );
