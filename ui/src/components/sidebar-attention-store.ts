@@ -17,6 +17,7 @@ import { subscribeStoredChatOutboxChanges } from "../lib/chat/outbox-store.ts";
 import { resolveCronJobAttention } from "../lib/cron-status.ts";
 import { isCronInventoryInvalidation } from "../lib/cron/inventory-connection.ts";
 import { readCompactCronInventory } from "../lib/cron/inventory.ts";
+import type { automationResetAttention } from "../lib/cron/reset-recovery.ts";
 import { formatCompactTokenCount } from "../lib/format.ts";
 import { isGatewayAvailable } from "../lib/gateway-availability.ts";
 import { modelAuthEventInvalidates } from "../lib/model-auth-request-state.ts";
@@ -132,6 +133,8 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
   #modelAuthRefresh: { generation: number; agentId: string; requested: boolean } | null = null;
   readonly #stopSubscriptions: Array<() => void>;
   #listChatOutboxAttention: typeof listChatOutboxAttention | null = null;
+  #automationResetAttention: typeof automationResetAttention | null = null;
+  #automationRecoveryRequested = false;
   #disposed = false;
   #healthAttention: SidebarHealthAttention | null = null;
   #openClawIdReadGeneration = 0;
@@ -146,7 +149,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
     this.loadedClient = null;
     this.#stopSubscriptions = [
       sources.gateway.subscribe(() => this.#synchronizeGateway()),
-      sources.config.subscribe(() => this.refreshOpenClawId()),
+      sources.config.subscribe(() => {
+        this.refreshOpenClawId();
+        this.#requestAutomationRecovery();
+      }),
       sources.gateway.subscribeEvents((event) => {
         if (event.event === "openclawId.people.changed") {
           this.refreshOpenClawId();
@@ -182,7 +188,32 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         }
       })
       .catch(() => {});
+    this.#requestAutomationRecovery();
     this.#synchronizeGateway();
+  }
+
+  #requestAutomationRecovery(disabledAutomations = false) {
+    if (
+      this.#automationRecoveryRequested ||
+      (!disabledAutomations && this.sources.config.current.openclawIdEnabled !== true)
+    ) {
+      return;
+    }
+    this.#automationRecoveryRequested = true;
+    void this.#loadAutomationRecovery().catch(() => {
+      this.#automationRecoveryRequested = false;
+    });
+  }
+
+  async #loadAutomationRecovery() {
+    const { automationRecovery, automationResetAttention } =
+      await import("../lib/cron/reset-recovery.ts");
+    if (this.#disposed) {
+      return;
+    }
+    this.#automationResetAttention = automationResetAttention;
+    this.#stopSubscriptions.push(automationRecovery(this.sources.gateway).subscribe(this.onChange));
+    this.onChange();
   }
 
   get entries(): readonly SidebarInboxEntry[] {
@@ -352,6 +383,10 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
         ];
       },
     );
+    const reset = this.#automationResetAttention?.(this.sources.gateway);
+    if (reset) {
+      attention.push(reset);
+    }
     const { items: mentions, dismissing } = this.mentions.snapshot;
     const pending = mentions.length && dismissing.length ? new Set(dismissing) : null;
     return buildSidebarInboxEntries({
@@ -459,6 +494,9 @@ export class SidebarAttentionStoreOwner implements StoreOwner {
               this.#cronRetryAt = inventory ? undefined : Date.now() + 60_000;
               if (inventory && !this.#cronRefreshNeeded) {
                 this.#clearCronJobs();
+                if (inventory.jobs.some((job) => !job.enabled)) {
+                  this.#requestAutomationRecovery(true);
+                }
                 for (const job of inventory.jobs) {
                   const { id, review, enabled, lastRunStatus, autoDisabled, lastMeaningfulResult } =
                     job;
