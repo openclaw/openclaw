@@ -12,7 +12,6 @@ export class VibeRpcError extends Error {
   constructor(
     readonly code: unknown,
     message: string,
-    readonly data?: unknown,
   ) {
     super(message);
     this.name = "VibeRpcError";
@@ -27,7 +26,6 @@ class VibeChannelClosedError extends Error {
 }
 
 type Pending = { resolve: (value: unknown) => void; reject: (error: Error) => void };
-type Notification = { method: string; params: Record<string, unknown> };
 type EventCursor = { sessionId: string; applied: number; latest: number };
 type RequestHandler = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 
@@ -35,15 +33,13 @@ class Channel {
   sessionId?: string;
   private nextId = 1;
   private readonly pending = new Map<number, Pending>();
-  private readonly listeners = new Set<(notification: Notification) => void>();
-  private handler: RequestHandler | undefined;
+  onNotification?: (method: string, params: Record<string, unknown>) => void;
+  onRequest?: RequestHandler;
   private open = true;
   private sequence?: EventCursor;
   private recovery?: Promise<void>;
-  private resolveClosed!: (error: Error) => void;
-  readonly closed = new Promise<Error>((resolve) => {
-    this.resolveClosed = resolve;
-  });
+  private readonly closure = Promise.withResolvers<Error>();
+  readonly closed = this.closure.promise;
 
   constructor(private readonly write: (message: unknown) => void) {}
   isOpen() {
@@ -94,18 +90,7 @@ class Channel {
   }
 
   notify(method: string, params: unknown) {
-    if (this.open) {
-      this.send({ jsonrpc: "2.0", method, params });
-    }
-  }
-
-  onNotification(listener: (notification: Notification) => void) {
-    this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
-  }
-
-  setRequestHandler(handler: RequestHandler | undefined) {
-    this.handler = handler;
+    this.send({ jsonrpc: "2.0", method, params });
   }
 
   receive(message: unknown) {
@@ -136,7 +121,6 @@ class Channel {
         new VibeRpcError(
           error.code,
           typeof error.message === "string" ? error.message : "Vibe request failed",
-          error.data,
         ),
       );
     } else {
@@ -153,22 +137,16 @@ class Channel {
       pending.reject(reason);
     }
     this.pending.clear();
-    this.handler = undefined;
-    this.listeners.clear();
-    this.resolveClosed(reason);
-  }
-
-  private emit(method: string, params: Record<string, unknown>) {
-    for (const listener of this.listeners) {
-      listener({ method, params });
-    }
+    this.onRequest = undefined;
+    this.onNotification = undefined;
+    this.closure.resolve(reason);
   }
 
   private receiveEvent(method: string, params: Record<string, unknown>) {
     const cursor = this.sequence;
     const id = params.eventId;
     if (!cursor || params.sessionId !== cursor.sessionId || typeof id !== "number" || id === 0) {
-      this.emit(method, params);
+      this.onNotification?.(method, params);
       return;
     }
     if (id <= cursor.applied) {
@@ -177,7 +155,7 @@ class Channel {
     cursor.latest = Math.max(cursor.latest, id);
     if (!this.recovery && id === cursor.applied + 1) {
       cursor.applied = id;
-      this.emit(method, params);
+      this.onNotification?.(method, params);
       return;
     }
     this.recovery ??= this.replay(cursor).catch(() => {
@@ -216,7 +194,7 @@ class Channel {
           throw new Error("Invalid Vibe event sequence");
         }
         cursor.applied++;
-        this.emit(event.method, event.params);
+        this.onNotification?.(event.method, event.params);
       }
     }
     this.recovery = undefined;
@@ -227,10 +205,10 @@ class Channel {
       if (this.recovery) {
         await this.recovery;
       }
-      if (!this.handler) {
+      if (!this.onRequest) {
         throw new Error(`No handler for ${method}`);
       }
-      const result = await this.handler(method, params);
+      const result = await this.onRequest(method, params);
       this.send({ jsonrpc: "2.0", id, result });
     } catch (error) {
       this.send({
@@ -272,6 +250,7 @@ function lines(receive: (line: string) => void) {
 export type VibeConnection = {
   channel: Channel;
   released: Promise<void>;
+  close: () => Promise<void>;
 };
 
 export function createVibeServerPool(graceMs: number) {
@@ -369,7 +348,14 @@ class VibeProcess {
       }
       await this.closing;
     });
-    return { channel, released };
+    return {
+      channel,
+      released,
+      close() {
+        channel.shutdown();
+        return released;
+      },
+    };
   }
 
   private write(channelId: string, message: unknown) {

@@ -11,25 +11,31 @@ import {
   type AgentMessage,
   type NormalizedUsage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  appendSessionTranscriptMessagesByIdentity,
+  publishSessionTranscriptUpdateByIdentity,
+} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 type Entry = Record<string, unknown>;
-type PatchOp = { op: string; path: string; value?: unknown };
 type VibeAssistant = Extract<AgentMessage, { role: "assistant" }>;
 
 const SETTLED_EFFECT = new Set(["completed", "failed", "cancelled", "denied", "error"]);
 export const CLIENT_TOOL_PREFIX = "openclaw.";
 
-function pointer(path: string) {
-  return path
-    .split("/")
-    .slice(1)
-    .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
+function appendText(current: unknown, value: unknown) {
+  return (typeof current === "string" ? current : "") + (typeof value === "string" ? value : "");
 }
 
-function applyPatch(entry: Entry, patch: readonly PatchOp[]) {
+function applyPatch(entry: Entry, patch: unknown[]) {
   for (const op of patch) {
-    const keys = pointer(op.path);
+    if (!isRecord(op) || typeof op.path !== "string" || typeof op.op !== "string") {
+      throw new Error("Invalid Vibe history patch");
+    }
+    const keys = op.path
+      .split("/")
+      .slice(1)
+      .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
     const last = keys.pop();
     if (last === undefined) {
       continue;
@@ -48,10 +54,7 @@ function applyPatch(entry: Entry, patch: readonly PatchOp[]) {
       if (op.op === "remove") {
         target.splice(index, 1);
       } else if (op.op === "append") {
-        target[index] =
-          `${typeof target[index] === "string" ? target[index] : ""}${typeof op.value === "string" ? op.value : ""}`;
-      } else if (op.op === "add" && last === "-") {
-        target.push(op.value);
+        target[index] = appendText(target[index], op.value);
       } else {
         target[index] = op.value;
       }
@@ -59,14 +62,16 @@ function applyPatch(entry: Entry, patch: readonly PatchOp[]) {
       if (op.op === "remove") {
         delete target[last];
       } else if (op.op === "append") {
-        const current = target[last];
-        target[last] =
-          `${typeof current === "string" ? current : ""}${typeof op.value === "string" ? op.value : ""}`;
+        target[last] = appendText(target[last], op.value);
       } else {
         target[last] = op.value;
       }
     }
   }
+}
+
+function blockText(block: unknown) {
+  return isRecord(block) && typeof block.text === "string" ? block.text : "";
 }
 
 function entryText(entry: Entry): string {
@@ -80,9 +85,7 @@ function entryText(entry: Entry): string {
   if (!Array.isArray(content)) {
     return "";
   }
-  return content
-    .map((block) => (isRecord(block) && typeof block.text === "string" ? block.text : ""))
-    .join("");
+  return content.map(blockText).join("");
 }
 
 function effectOutputText(state: Record<string, unknown>): string {
@@ -91,9 +94,7 @@ function effectOutputText(state: Record<string, unknown>): string {
   }
   const output = state.output;
   if (isRecord(output) && Array.isArray(output.content)) {
-    const text = output.content
-      .map((block) => (isRecord(block) && typeof block.text === "string" ? block.text : ""))
-      .join("\n");
+    const text = output.content.map(blockText).join("\n");
     if (text) {
       return text;
     }
@@ -121,19 +122,53 @@ function assistantMessage(
   };
 }
 
-type VibeTurnProjection = {
-  handle: (method: string, params: Record<string, unknown>) => void;
-  persistSteer: (save: () => Promise<void>) => Promise<void>;
-  flush: (usage?: NormalizedUsage, aborted?: boolean, error?: Error) => Promise<void>;
-  visibleTexts: () => string[];
-  readonly lastToolError: AgentHarnessAttemptResult["lastToolError"];
+export type TranscriptTarget = NonNullable<AgentHarnessAttemptParamsV2["sessionTarget"]> & {
+  sessionId: string;
+  sessionKey: string;
+  storePath: string;
 };
 
 export function projectVibeTurn(
   params: AgentHarnessAttemptParamsV2,
   turnId: () => string | undefined,
-  record: (entryId: string, messages: AgentMessage[]) => Promise<void>,
-): VibeTurnProjection {
+  transcriptTarget: TranscriptTarget,
+  sessionId: () => string | undefined,
+) {
+  const messages: AgentMessage[] = [];
+  let finalKey: string | undefined;
+  async function record(entryId: string, group: AgentMessage[]) {
+    const batch = group.map((message, index) => {
+      const idempotencyKey = `vibe:${sessionId()}:${entryId}:${index}`;
+      if (message.role === "assistant" && message.stopReason !== "toolUse") {
+        finalKey = idempotencyKey;
+      }
+      return {
+        message: { ...message, idempotencyKey, __openclaw: { runId: params.runId } },
+        idempotencyLookup: "scan" as const,
+      };
+    });
+    params.hostCapabilities.assertActive();
+    const written = await appendSessionTranscriptMessagesByIdentity({
+      ...transcriptTarget,
+      messages: batch,
+      config: params.config,
+    });
+    const committed = written.at(-1);
+    if (committed) {
+      await publishSessionTranscriptUpdateByIdentity({
+        ...transcriptTarget,
+        update: {
+          message: committed.message,
+          messageId: committed.messageId,
+          ...(committed.anchor ? { messageSeq: committed.anchor.activeMessagePosition + 1 } : {}),
+          runId: params.runId,
+          ...(committed.message.role === "assistant" ? { assistantItemIds: [entryId] } : {}),
+        },
+      });
+    }
+    messages.push(...group);
+  }
+
   const entries = new Map<string, Entry>();
   const emitted = new Map<string, number>();
   const started = new Set<string>();
@@ -297,7 +332,7 @@ export function projectVibeTurn(
       if (!entry || !Array.isArray(event.patch)) {
         return;
       }
-      const patch = event.patch.filter(isRecord) as PatchOp[];
+      const patch = event.patch;
       queue = queue.then(() => {
         applyPatch(entry, patch);
         return visit(id, entry);
@@ -307,7 +342,7 @@ export function projectVibeTurn(
 
   return {
     handle,
-    persistSteer: (save) => {
+    persistSteer: (save: () => Promise<void>) => {
       const done = Promise.withResolvers<void>();
       queue = queue.then(async () => {
         steers.push({ save, done });
@@ -316,7 +351,7 @@ export function projectVibeTurn(
       void queue.catch(done.reject);
       return done.promise;
     },
-    flush: async (usage, aborted, error) => {
+    flush: async (usage?: NormalizedUsage, aborted?: boolean, error?: Error) => {
       try {
         await queue;
         for (const id of streaming) {
@@ -339,7 +374,11 @@ export function projectVibeTurn(
         throw cause;
       }
     },
-    visibleTexts: () => texts,
+    texts,
+    messages,
+    get finalKey() {
+      return finalKey;
+    },
     get lastToolError() {
       return lastToolError;
     },

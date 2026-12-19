@@ -10,15 +10,10 @@ but keep separate sessions, tool calls and approvals.
 openclaw plugins install @openclaw/vibe
 ```
 
-Install Mistral Vibe separately on the Gateway host and make sure
-`vibe-app-server` is on the Gateway's `PATH`. Set `agentRuntime.id: "vibe"` on a
-`mistral/*` model to route it through Vibe.
+Install the latest [Mistral Vibe](https://github.com/mistralai/mistral-vibe/releases/latest)
+on the Gateway host. The Gateway needs `vibe-app-server` on its `PATH` with
+`--multiplex` and protocol 1 support. In **Models**, choose **Mistral AI →
+Mistral Vibe**, or set `agentRuntime.id: "vibe"` on a `mistral/*` model.
 
 See [Mistral Vibe agent runtime](https://docs.openclaw.ai/plugins/vibe) for
 approvals, sessions and limitations.
-
-## Package
-
-- Plugin id: `vibe`
-- Package: `@openclaw/vibe`
-- Tested with Mistral Vibe 3.2.2 and 3.2.7 (app-server protocol 1)

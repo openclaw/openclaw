@@ -26,7 +26,6 @@ import {
   type AgentHarnessCompactParams,
   type AgentHarnessCompactResult,
   type AgentHarnessV2,
-  type AgentMessage,
   type NormalizedUsage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { createNativeSessionCommitFinalizer } from "openclaw/plugin-sdk/agent-harness-session-runtime";
@@ -45,15 +44,11 @@ import { MAX_TIMER_TIMEOUT_MS } from "openclaw/plugin-sdk/number-runtime";
 import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
-import {
-  appendSessionTranscriptMessagesByIdentity,
-  publishSessionTranscriptUpdateByIdentity,
-} from "openclaw/plugin-sdk/session-transcript-runtime";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateWithMarker } from "openclaw/plugin-sdk/string-normalization-runtime";
 import vibePackage from "./package.json" with { type: "json" };
-import { projectVibeTurn } from "./src/history.js";
+import { projectVibeTurn, type TranscriptTarget } from "./src/history.js";
 import { ensureVibePluginRoot } from "./src/plugin-root.js";
 import {
   createVibeServerPool,
@@ -219,6 +214,15 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
   const catalogAbort = new AbortController();
   let disposed = false;
 
+  async function track<T>(operation: Promise<T>) {
+    inFlight.add(operation);
+    try {
+      return await operation;
+    } finally {
+      inFlight.delete(operation);
+    }
+  }
+
   const acquire = createVibeServerPool(interruptGraceMs);
   function startServer(builtinRoot: string, cwd: string, scope: string, apiKey?: string) {
     return acquire(
@@ -286,8 +290,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         ];
       });
     } finally {
-      server.channel.shutdown();
-      await server.released;
+      await server.close();
     }
   }
 
@@ -297,11 +300,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       return;
     }
     clearTimeout(open.idle);
-    open.server.channel.shutdown();
-    await open.server.released;
-    if (sessions.get(sessionId) === open) {
-      sessions.delete(sessionId);
-    }
+    await open.server.close();
   }
 
   function reportCleanupError(error: unknown) {
@@ -347,12 +346,10 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
     input.signal?.throwIfAborted();
     const server = await startServer(root.builtinRoot, input.workspace, input.scope, input.apiKey);
     const { channel } = server;
-    const holder: { open?: OpenSession } = {};
-    channel.onNotification(({ method, params }) =>
-      holder.open?.attempt?.onNotification(method, params),
-    );
-    channel.setRequestHandler(async (method, params) => {
-      const attempt = holder.open?.attempt;
+    let open: OpenSession | undefined;
+    channel.onNotification = (method, params) => open?.attempt?.onNotification(method, params);
+    channel.onRequest = async (method, params) => {
+      const attempt = open?.attempt;
       if (method === "tools/call") {
         if (!attempt) {
           return {
@@ -373,26 +370,27 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         if (!attempt || detail.kind !== "approval") {
           return { callbackId, accepted: false };
         }
-        void (async () => {
-          const answer = await attempt.approve(callback).catch((error: unknown) => {
+        void attempt
+          .approve(callback)
+          .catch((error: unknown) => {
             embeddedAgentLog.warn(
               `Vibe approval denied after an error: ${formatErrorMessage(error)}`,
             );
             return "deny" as const;
-          });
-          await channel
-            .request("callback/result", {
+          })
+          .then((decision) =>
+            channel.request("callback/result", {
               sessionId: callback.sessionId,
-              result: { callbackId, output: { type: "approval", decision: { type: answer } } },
-            })
-            .catch((error: unknown) =>
-              embeddedAgentLog.warn(`Vibe approval answer failed: ${formatErrorMessage(error)}`),
-            );
-        })();
+              result: { callbackId, output: { type: "approval", decision: { type: decision } } },
+            }),
+          )
+          .catch((error: unknown) =>
+            embeddedAgentLog.warn(`Vibe approval answer failed: ${formatErrorMessage(error)}`),
+          );
         return { callbackId, accepted: true };
       }
       throw new Error(`Unsupported Vibe request: ${method}`);
-    });
+    };
     try {
       const initialized = await initializeChannel(channel, {
         version: vibePackage.version,
@@ -429,21 +427,19 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         { agentConfig, model: input.modelId, sessionOnly: true },
         input.signal,
       );
-      const state = isRecord(result.state) ? result.state : {};
-      const session = isRecord(state.session) ? state.session : {};
-      if (typeof session.id !== "string") {
+      const session = isRecord(result.state) ? result.state.session : undefined;
+      if (!isRecord(session) || typeof session.id !== "string") {
         throw new Error("Vibe returned no session id.");
       }
       if (input.compactOnly && session.id !== input.resumeId) {
         throw new Error("Vibe resumed a different session for compaction.");
       }
-      const open: OpenSession = {
+      open = {
         server,
         vibeSessionId: session.id,
         counters: usageCounters(session),
         key: input.key,
       };
-      holder.open = open;
       sessions.set(input.sessionId, open);
       void server.released.then(() => {
         if (sessions.get(input.sessionId) === open) {
@@ -452,8 +448,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       }, reportCleanupError);
       return { open, fresh };
     } catch (error) {
-      server.channel.shutdown();
-      await server.released;
+      await server.close();
       throw error;
     }
   }
@@ -540,12 +535,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
 
   async function freshSessionContext(
     params: AgentHarnessAttemptParamsV2,
-    transcriptTarget: {
-      sessionId: string;
-      sessionKey: string;
-      storePath: string;
-      agentId?: string;
-    },
+    transcriptTarget: TranscriptTarget,
     agentId: string,
   ) {
     try {
@@ -678,9 +668,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
 
       const terminalTurns = new Map<string, Record<string, unknown>>();
-      let finalKey: string | undefined;
       let tools: VibeToolSurface | undefined;
-      const messages: AgentMessage[] = [];
       const lifecycle = createAgentHarnessAttemptLifecycle({
         attempt: params,
         backend: "vibe",
@@ -729,40 +717,8 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       const projection = projectVibeTurn(
         params,
         () => turnId,
-        async (entryId, group) => {
-          const entries = group.map((message, index) => {
-            const idempotencyKey = `vibe:${open?.vibeSessionId}:${entryId}:${index}`;
-            if (message.role === "assistant" && message.stopReason !== "toolUse") {
-              finalKey = idempotencyKey;
-            }
-            return {
-              message: { ...message, idempotencyKey, __openclaw: { runId: params.runId } },
-              idempotencyLookup: "scan" as const,
-            };
-          });
-          params.hostCapabilities.assertActive();
-          const written = await appendSessionTranscriptMessagesByIdentity({
-            ...transcriptTarget,
-            messages: entries,
-            config: params.config,
-          });
-          const committed = written.at(-1);
-          if (committed) {
-            await publishSessionTranscriptUpdateByIdentity({
-              ...transcriptTarget,
-              update: {
-                message: committed.message,
-                messageId: committed.messageId,
-                ...(committed.anchor
-                  ? { messageSeq: committed.anchor.activeMessagePosition + 1 }
-                  : {}),
-                runId: params.runId,
-                ...(committed.message.role === "assistant" ? { assistantItemIds: [entryId] } : {}),
-              },
-            });
-          }
-          messages.push(...group);
-        },
+        transcriptTarget,
+        () => open?.vibeSessionId,
       );
       const steer = async (
         text: string,
@@ -908,22 +864,38 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         const resumable =
           stored?.compatibility === compatibility && !params.initialReplayState?.replayInvalid;
 
-        const hooks: AttemptHooks = {
+        const opened = await openSession({
+          sessionId: params.sessionId,
+          apiKey,
+          key,
+          scope,
+          definitions: tools.definitions,
+          workspace,
+          modelId: params.modelId,
+          approvalPolicy,
+          resumeId: resumable ? stored?.sessionId : undefined,
+          signal,
+        });
+        const session = opened.open;
+        open = session;
+        if (params.thinkLevel) {
+          await applyThinking(session, params.thinkLevel, signal);
+        }
+        session.attempt = {
           tools,
           approve: createApprovalHandler(params, readOnly, signal, assertCurrent),
           onNotification: (method, event) => {
             if (
               method === "session/statsUpdated" &&
-              open &&
-              event.sessionId === open.vibeSessionId &&
+              event.sessionId === session.vibeSessionId &&
               isRecord(event.stats)
             ) {
               contextTokens = tokenCount(event.contextWindow) || contextTokens;
-              const update = readTurnUsage(event.stats, open.counters, attemptUsage);
+              const update = readTurnUsage(event.stats, session.counters, attemptUsage);
               if (!update) {
                 return;
               }
-              open.counters = update.counters;
+              session.counters = update.counters;
               attemptUsage = update.usage;
               const { outputDelta } = update;
               if (outputDelta && !signal.aborted) {
@@ -952,23 +924,6 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             }
           },
         };
-        const opened = await openSession({
-          sessionId: params.sessionId,
-          apiKey,
-          key,
-          scope,
-          definitions: tools.definitions,
-          workspace,
-          modelId: params.modelId,
-          approvalPolicy,
-          resumeId: resumable ? stored?.sessionId : undefined,
-          signal,
-        });
-        open = opened.open;
-        if (params.thinkLevel) {
-          await applyThinking(open, params.thinkLevel, signal);
-        }
-        open.attempt = hooks;
         assertCurrent();
         const sessionContext = opened.fresh
           ? await freshSessionContext(params, transcriptTarget, target.agentId ?? sessionAgentId)
@@ -1036,7 +991,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           throw error;
         }
         lifecycle.emitLifecycleTerminal({ phase: "end" });
-        return finish(projection.visibleTexts(), projection.lastToolError);
+        return finish(projection.texts, projection.lastToolError);
       } catch (error) {
         settled = true;
         if (signal.aborted && !failure) {
@@ -1095,6 +1050,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
               error: new Error(failureMessage, { cause: failure }),
             })
           : interruption;
+        const { messages, finalKey } = projection;
         const lastAssistant = messages.findLast((message) => message.role === "assistant");
         const clientCalls = new Set(tools?.toolMetas.map((meta) => meta.toolCallId));
         const toolMetas = [
@@ -1152,12 +1108,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         };
       }
     });
-    inFlight.add(operation);
-    try {
-      return await operation;
-    } finally {
-      inFlight.delete(operation);
-    }
+    return track(operation);
   }
 
   async function compact(
@@ -1273,12 +1224,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         }
       }
     });
-    inFlight.add(operation);
-    try {
-      return await operation;
-    } finally {
-      inFlight.delete(operation);
-    }
+    return track(operation);
   }
 
   return {
@@ -1296,15 +1242,9 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       }
     },
     async loadModelCatalog() {
-      const request = readCatalog(
-        AbortSignal.any([catalogAbort.signal, AbortSignal.timeout(30000)]),
+      return track(
+        readCatalog(AbortSignal.any([catalogAbort.signal, AbortSignal.timeout(30_000)])),
       );
-      inFlight.add(request);
-      try {
-        return await request;
-      } finally {
-        inFlight.delete(request);
-      }
     },
     executionEnvironment: "host-only",
     conversationToolPolicyNativeTools: ["exec", "read", "write", "edit"],
