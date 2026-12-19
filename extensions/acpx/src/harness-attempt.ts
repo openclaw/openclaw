@@ -1550,12 +1550,14 @@ export async function runAcpHarnessAttempt(params: {
       emitAgentEvent({ runId: input.runId, sessionKey, sessionId: input.sessionId, ...update });
       return input.onAgentEvent?.(update);
     };
+    let textBeforeTool = false;
     const publishText = async (next: string) => {
       if (next.length === publishedLength) {
         return;
       }
       const delta = next.slice(publishedLength);
       publishedLength = next.length;
+      textBeforeTool ||= Boolean(delta.trim());
       await emit({ stream: "assistant", data: { text: next, delta, itemId: assistantItemId } });
       assertActive();
       await input.onPartialReply?.({ text: next });
@@ -1563,6 +1565,11 @@ export async function runAcpHarnessAttempt(params: {
     const toolCalls = createAcpToolCallProjection({
       label: params.label,
       openclawToolTitles,
+      takeFollowsAssistantText: () => {
+        const follows = textBeforeTool;
+        textBeforeTool = false;
+        return follows;
+      },
       emit: async (update) => {
         await emit(update);
         assertActive();
