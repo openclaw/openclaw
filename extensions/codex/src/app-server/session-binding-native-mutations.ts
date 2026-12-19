@@ -23,6 +23,8 @@ export type CodexNativeSubagentBindingMutation =
   | {
       kind: "record-native-subagent-assignment";
       firstTurn?: CodexNativeSubagentPendingAssignment;
+      mode?: "complete";
+      recoverAdmission?: true;
       owner: CodexNativeSubagentHistoryOwner;
       assignment: CodexNativeSubagentPendingAssignment;
     }
@@ -77,7 +79,18 @@ export function mutateNativeSubagentBinding({
   if (isAssignment) {
     const { supersededBy, retiredTurnId, consumedSuccessor, acknowledge } =
       mutation.kind === "consume-native-subagent-assignment" ? mutation : {};
+    const recovery =
+      mutation.kind === "record-native-subagent-assignment" &&
+      mutation.mode === "complete" &&
+      mutation.recoverAdmission
+        ? readCodexNativeSubagentSubmissions(current.nativeSubagentSubmissions)
+        : undefined;
     const changed = mutateNativePendingAssignments({
+      recoverAdmission: Boolean(
+        recovery &&
+        matchesCodexNativeSubagentSubmissionOwner(recovery.owner, mutation.owner) &&
+        recovery.receipts.some((row) => isDeepStrictEqual(row, mutation.assignment.submission)),
+      ),
       firstTurn:
         mutation.kind === "record-native-subagent-assignment" ? mutation.firstTurn : undefined,
       supersededBy,
@@ -89,6 +102,7 @@ export function mutateNativeSubagentBinding({
       owner: mutation.owner,
       assignment: mutation.assignment,
       consume: mutation.kind === "consume-native-subagent-assignment",
+      mode: mutation.kind === "record-native-subagent-assignment" ? mutation.mode : undefined,
     });
     if (!changed.applied) {
       return {

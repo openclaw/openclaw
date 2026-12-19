@@ -678,8 +678,6 @@ host:
 - A role with `operator.write` or `operator.admin` can call `node.invoke` (for
   example `system.run`) on a paired node directly. Node command policy and
   approvals still apply. The stock guest preset lacks these scopes.
-- `worker-turn` cloud workers receive the agent's shared GitHub identity
-  regardless of `allowInSandbox`. Keep restricted people off worker profiles.
 - `sessions.others: "view"` exposes complete shared transcripts. Keep sensitive
   work in draft sessions.
 - Gateway-brokered GitHub publication uses the shared account. See

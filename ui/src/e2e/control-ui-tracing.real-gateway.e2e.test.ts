@@ -44,7 +44,25 @@ const suite = createControlUiE2eSuite({
       instance = await createOpenClawTestInstance({
         name: "control-ui-tracing",
         reserveIdlePort: false,
-        env: { OPENCLAW_TEST_MINIMAL_GATEWAY: undefined, VITEST: undefined, NODE_ENV: undefined },
+        env: {
+          ...Object.fromEntries(
+            Object.keys(process.env)
+              .filter(
+                (key) =>
+                  key.startsWith("OTEL_") ||
+                  key.startsWith("OPENCLAW_PROXY_") ||
+                  /^(?:https?|all|no)_proxy$/i.test(key) ||
+                  key === "NODE_USE_ENV_PROXY",
+              )
+              .map((key) => [key, undefined]),
+          ),
+          OPENCLAW_TEST_MINIMAL_GATEWAY: undefined,
+          VITEST: undefined,
+          NODE_ENV: undefined,
+          OPENCLAW_OTEL_PRELOADED: "0",
+          OTEL_SDK_DISABLED: "false",
+          OTEL_NODE_RESOURCE_DETECTORS: "none",
+        },
         config: {
           gateway: { controlUi: { enabled: true } },
           agents: {

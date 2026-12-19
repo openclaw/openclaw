@@ -49,6 +49,7 @@ is_probe() {
   filter_fetch=
   projection_fetch=
   fetch_stdin=
+  fetch_ref_update=
   ref_walk=
   multiple_fetch=
   explicit_filter=
@@ -77,10 +78,16 @@ is_probe() {
         while [ "$#" -gt 0 ]; do
           arg=$1; shift
           if [ "$skip_value" = 1 ]; then skip_value=; continue; fi
-          if [ -n "$fetch_separator" ]; then
-            [ -n "$fetch_remote" ] || fetch_remote=$arg
-            break
-          fi
+          case $fetch_separator:$arg in
+            :-?*) ;;
+            *)
+              if [ -z "$fetch_remote" ]; then
+                fetch_remote=$arg
+              else
+                case $arg in tag|*:?*) fetch_ref_update=1 ;; esac
+              fi
+              continue ;;
+          esac
           case $arg in
             --|--end-of-options)
               if [ "$command" = fetch ]; then fetch_separator=$((argument_count - $#)); fi
@@ -115,7 +122,6 @@ is_probe() {
               case $command:\${arg#"$flags"} in
                 fetch:[jo]|pull:[osX]) skip_value=1 ;;
               esac ;;
-            *) [ -n "$fetch_remote" ] || fetch_remote=$arg ;;
           esac
         done
         [ "$all_fetch" = 1 ] && multiple_fetch=1
@@ -1141,8 +1147,9 @@ fetch_defaults() {
       return 1
     fi
     query_repository register_remotes "$@" || return 1
-    if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ "$explicit_filter" = 1 ] &&
-        [ -z "$fetch_stdin$bundle_fetch" ]; then
+    # Git can inherit the promisor filter when a refspec updates a local ref.
+    if [ "$command" = fetch ] && [ "$single_remote" = 1 ] && [ -n "$explicit_filter$fetch_ref_update" ] &&
+        [ -z "$fetch_stdin$ref_walk" ]; then
       ref_walk=1
     fi
   elif [ "$command" = pull ]; then
