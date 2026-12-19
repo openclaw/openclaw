@@ -2,6 +2,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { canPrepareOrdinaryTemplate } from "./checkout-policy-key.js";
 import { isSandboxWritableWorktreeSource } from "./checkout-policy.js";
+import { requireGit } from "./git.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
 import { recentWorktreeTemplates } from "./run-end-lifecycle.js";
 
@@ -95,6 +96,14 @@ export async function prewarmRecentManagedTemplates(params: {
             base.warning ?? "default-branch fetch failed",
           );
           continue;
+        }
+        if (base.fetchSucceeded) {
+          const tip = await requireGit(
+            repoRoot,
+            ["rev-parse", "--verify", `${base.gitOperand}^{commit}`],
+            { signal: params.signal, beforeRun: commitGuard, idleIoPriority: true },
+          );
+          observe(repoRoot, tip);
         }
       }
       observed.set(repoRoot, recipe.targetCommit);
