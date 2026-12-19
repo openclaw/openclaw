@@ -7,7 +7,6 @@ import {
 import { upsertAcpSessionMeta } from "../../acp/runtime/session-meta.js";
 import * as thinking from "../../auto-reply/thinking.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
-import type { SessionEntry } from "../../config/sessions.js";
 import {
   appendTranscriptMessage,
   loadSessionEntry,
@@ -22,6 +21,7 @@ import {
   rotateDatabaseWorkers,
 } from "../../config/sessions/session-transcript-worker-resources.js";
 import { promptReport } from "../../config/sessions/system-prompt-report.test-support.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
@@ -52,7 +52,13 @@ function humanClient(): GatewayClient {
 const archivedBy = { type: "human", id: "perf-reviewer", label: "Performance Reviewer" };
 const normalizeSql = (sql: string) => sql.toLowerCase().replaceAll(/\s+/g, " ").trim();
 const sessionScope = (sessionKey: string) => ({ agentId: "main", sessionKey });
-const seedSession = (key: string, sessionId: string, entry: Partial<SessionEntry>) =>
+const fastModeDeclined = {
+  provider: "anthropic",
+  model: "claude-opus-5-5",
+  runtime: "claude-cli",
+  reason: "extra_usage_disabled",
+};
+const seedSession = (key: string, sessionId: string, entry: Partial<InternalSessionEntry>) =>
   upsertSessionEntryCore(sessionScope(key), { sessionId, ...entry });
 
 test.for([
@@ -86,6 +92,7 @@ test.for([
           updatedAt: 1,
           markedUnreadAt: 1,
           fastMode: patch.fastMode !== true,
+          _fastModeDeclined: fastModeDeclined,
           agentStatus: { note: "Synthetic status", expiresAt: Date.now() + 60_000 },
           skillsSnapshot,
           sessionDiffBaseline: baseline(key, "before"),
@@ -198,6 +205,10 @@ test.for([
         });
         expect(committed?.agentStatus).toBeUndefined();
         expect(committed?.fastMode).toBe(patch.fastMode === null ? undefined : true);
+        // Choosing a speed is the retry after a declined Fast; other field patches keep it.
+        expect(committed?._fastModeDeclined).toEqual(
+          patch.fastMode === undefined ? fastModeDeclined : undefined,
+        );
         expect(committed?.lifecycleRevision).toBe(stale && index === 1 ? "after" : "before");
         if (stale || noop) {
           expect(committed?.markedUnreadAt).toBe(1);

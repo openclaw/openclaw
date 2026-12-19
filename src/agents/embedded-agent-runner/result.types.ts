@@ -22,6 +22,8 @@ import type { NormalizedUsage } from "../usage.js";
 export type EmbeddedAgentMeta = {
   sessionId: string;
   requestedFastMode?: FastMode;
+  /** Provider refusal of Fast reported by the CLI runtime that ran this turn at standard speed. */
+  fastModeDeclined?: { runtime: string; reason: string };
   cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
   cyberAccessProgramFallback?: AccessProgramFallback;
   ultrafastFallback?: UltrafastFallback;

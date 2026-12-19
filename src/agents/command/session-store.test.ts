@@ -36,6 +36,18 @@ import { resolveSession } from "./session.js";
 
 const { loadSessionEntry } = sessionAccessor;
 
+const fastModeWarn = vi.hoisted(() => vi.fn());
+vi.mock("../../logging/subsystem.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../logging/subsystem.js")>();
+  return {
+    ...actual,
+    createSubsystemLogger: (subsystem: string) => {
+      const logger = actual.createSubsystemLogger(subsystem);
+      return subsystem === "fast-mode" ? { ...logger, warn: fastModeWarn } : logger;
+    },
+  };
+});
+
 vi.mock("../model-selection.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../model-selection.js")>()),
   isCliProvider: (provider: string, _cfg?: OpenClawConfig) =>
@@ -600,6 +612,64 @@ describe("updateSessionStoreAfterAgentRun", () => {
     for (const entry of [second.sessionEntry, s.read()]) {
       expect(entry).toMatchObject({ modelProvider: "claude-cli", model: "claude-sonnet-4-6" });
     }
+  });
+
+  it("records the Fast refusal a direct agent turn reports", async ({ s }) => {
+    await s.seed({ fastMode: true });
+    const declined = { runtime: "claude-cli", reason: "extra_usage_disabled" };
+    await s.update({
+      result: runResult({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        fastModeDeclined: declined,
+      }),
+    });
+    s.check({
+      fastMode: true,
+      _fastModeDeclined: { provider: "anthropic", model: "claude-opus-5-5", ...declined },
+    });
+  });
+
+  it("records the Fast refusal an approved exec continuation reports", async ({ s }) => {
+    await s.seed({ fastMode: true, modelProvider: "anthropic", model: "claude-opus-5-5" });
+    const declined = { runtime: "claude-cli", reason: "extra_usage_disabled" };
+    await s.update({
+      preserveUserFacingSessionModelState: true,
+      result: runResult({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        fastModeDeclined: declined,
+      }),
+    });
+    s.check({
+      fastMode: true,
+      modelProvider: "anthropic",
+      model: "claude-opus-5-5",
+      _fastModeDeclined: { provider: "anthropic", model: "claude-opus-5-5", ...declined },
+    });
+  });
+
+  it("does not record a continuation's Fast refusal on a replacement session", async ({ s }) => {
+    await s.seed({ fastMode: true, lifecycleRevision: "original" });
+    await s.persist({
+      sessionId: "replacement-session",
+      updatedAt: 1,
+      lifecycleRevision: "replacement",
+      fastMode: true,
+    });
+    fastModeWarn.mockClear();
+    await s.update({
+      preserveUserFacingSessionModelState: true,
+      result: runResult({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        fastModeDeclined: { runtime: "claude-cli", reason: "extra_usage_disabled" },
+      }),
+    });
+    expect(s.read()).not.toHaveProperty("_fastModeDeclined");
+    // The refusal was observed but not saved, so the warning must not promise later turns omit Fast.
+    expect(fastModeWarn).toHaveBeenCalledWith(expect.stringContaining("extra_usage_disabled"));
+    expect(fastModeWarn).not.toHaveBeenCalledWith(expect.stringContaining("stops requesting Fast"));
   });
 
   it("invalidates empty usage after compaction (#67667)", async ({ s }) => {

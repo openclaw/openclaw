@@ -12,7 +12,7 @@
     "openclaw-boundaries/no-recursive-readdir": "error",
     "curly": "error",
     "eslint/array-callback-return": "error",
-    "eslint/no-underscore-dangle": ["error", { "allow": ["__typename", "_meta"] }],
+    "eslint/no-underscore-dangle": ["error", { "allow": ["__typename", "_meta", "_fastModeDeclined"] }],
     "eslint-plugin-unicorn/prefer-array-find": "error",
     "eslint/no-array-constructor": "error",
     "eslint/no-await-in-loop": "off",

@@ -1204,6 +1204,26 @@ describe("prepared status", () => {
     expect(text).toContain("Cache: 90% hit");
   });
 
+  it("names the reason when the provider declined Fast for the session's model", async () => {
+    await expectText(
+      render({
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+        resolvedHarness: "claude-cli",
+        sessionEntry: entry({
+          fastMode: true,
+          _fastModeDeclined: {
+            provider: "anthropic",
+            model: "claude-opus-5-5",
+            runtime: "claude-cli",
+            reason: "extra_usage_disabled",
+          },
+        }),
+      }),
+      ["fast off (Anthropic declined Fast: usage credits are turned off for this account)"],
+    );
+  });
+
   it("uses the latest transcript until complete committed usage is available", async () => {
     const target = {
       agentId: "main",

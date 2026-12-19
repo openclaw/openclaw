@@ -1112,3 +1112,47 @@ it("records an unavailable diagnostic after preflight compaction without usage",
 });
 
 registerAccountingReplacementRaceCases(createFixture);
+
+it("records a declined Fast turn on the session so later turns run at standard speed", async () => {
+  const fixture = await createFixture();
+  await fixture.patch({ fastMode: true });
+  fixture.setMeta({
+    provider: "anthropic",
+    model: "claude-opus-5-5",
+    requestedFastMode: true,
+    fastModeDeclined: { runtime: "claude-cli", reason: "extra_usage_disabled" },
+  });
+
+  await finalizeReplyAgentRun(fixture.context);
+
+  expect(fixture.read()).toMatchObject({
+    fastMode: true,
+    _fastModeDeclined: {
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      runtime: "claude-cli",
+      reason: "extra_usage_disabled",
+    },
+  });
+});
+
+it("records a declined Fast from a scheduled run that reuses the session", async () => {
+  const fixture = await createFixture();
+  await fixture.patch({ fastMode: true });
+  fixture.context.followupRun.run.inputProvenance = {
+    kind: "internal_system",
+    sourceTool: "cron_execution",
+  };
+  fixture.setMeta({
+    provider: "anthropic",
+    model: "claude-opus-5-5",
+    fastModeDeclined: { runtime: "claude-cli", reason: "extra_usage_disabled" },
+  });
+
+  await finalizeReplyAgentRun(fixture.context);
+
+  expect(fixture.read()).toMatchObject({
+    fastMode: true,
+    _fastModeDeclined: { model: "claude-opus-5-5", reason: "extra_usage_disabled" },
+  });
+});

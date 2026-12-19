@@ -3,7 +3,7 @@ import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog
 import { resolveContextTokensForModel } from "../../agents/context.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../agents/defaults.js";
 import { hasRunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
-import { resolveFastModeState } from "../../agents/fast-mode.js";
+import { recordFastModeDeclined, resolveFastModeState } from "../../agents/fast-mode.js";
 import { prepareLiveModelSwitchAfterRun } from "../../agents/live-model-switch.js";
 import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliases.js";
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
@@ -416,6 +416,18 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     activeSessionEntry = patchBookkeeping(fallbackStateEntry, [
       { kind: "fallback-notice", notice: fallbackNotice },
       { kind: "activity", updatedAt: Date.now() },
+    ]);
+  }
+  // A refusal describes the route, not a user choice, so scheduled runs that reuse the session record it too.
+  const fastModeDeclined = recordFastModeDeclined({
+    agentMeta: runResult.meta?.agentMeta,
+    provider: providerUsed,
+    model: modelUsed,
+    session: sessionKey ?? followupRun.run.sessionId,
+  });
+  if (fastModeDeclined) {
+    activeSessionEntry = patchBookkeeping(fallbackStateEntry ?? activeSessionEntry, [
+      { kind: "fast-mode-declined", declined: fastModeDeclined },
     ]);
   }
   const runtimeContextTokens =

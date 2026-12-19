@@ -57,6 +57,7 @@ export type CliOutput = {
   sessionId?: string;
   resumeCheckpointId?: string | null;
   usage?: CliUsage;
+  fastModeDeclinedReason?: string;
   diagnosticUsage?: NormalizedUsage;
   childRuns?: { nativeSessionId?: string; runs: Array<[string, string] | null> };
   toolSummary?: ToolSummaryTrace;

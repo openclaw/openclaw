@@ -1,9 +1,14 @@
 import type { FastMode } from "@openclaw/normalization-core/string-coerce";
 import { normalizeFastMode } from "../auto-reply/thinking.shared.js";
-import type { SessionEntry } from "../config/sessions.js";
+import type { SessionFastModeDeclined, SessionFastModeFields } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeOpenAIServiceTier } from "../llm/providers/openai-fast-mode.js";
-import { type FastModeSource, resolveFastModeModelAutoOnSeconds } from "../shared/fast-mode.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  type FastModeSource,
+  formatFastModeDeclined,
+  resolveFastModeModelAutoOnSeconds,
+} from "../shared/fast-mode.js";
 import { sameModelRoute } from "../shared/model-key.js";
 import { readAgentConfigEntry } from "./agent-scope-config.js";
 import { resolveAliasedParamValue, resolveModelExtraParamSources } from "./model-extra-params.js";
@@ -26,6 +31,8 @@ type FastModeState = {
   enabled: boolean;
   source: FastModeSource;
   fastAutoOnSeconds: number;
+  /** Provider reason this model declined Fast for the session; the turn runs at standard speed. */
+  declinedReason?: string;
 };
 
 export function resolveFastModeState(params: {
@@ -33,8 +40,10 @@ export function resolveFastModeState(params: {
   provider: string;
   model: string | undefined;
   agentId?: string;
-  sessionEntry?: Pick<SessionEntry, "fastMode"> | undefined;
+  sessionEntry?: SessionFastModeFields | undefined;
   sessionModel?: { provider: string; model: string };
+  /** Runtime that will run the turn; a stored refusal applies only to the runtime that reported it. */
+  agentRuntimeId?: string;
 }): FastModeState {
   const { defaultParams, modelParams, agentModelParams, agentParams } =
     resolveModelExtraParamSources({
@@ -84,11 +93,54 @@ export function resolveFastModeState(params: {
     source = "config";
   }
 
+  const enabled = mode === "auto" || mode === true || mode === "ultrafast";
+  const declined = params.sessionEntry?._fastModeDeclined;
+  // A declined Fast request costs a rejected round trip and reports Fast that never ran.
+  if (
+    enabled &&
+    declined &&
+    params.model &&
+    params.agentRuntimeId === declined.runtime &&
+    sameModelRoute(params, declined)
+  ) {
+    return {
+      mode: false,
+      requestMode: false,
+      enabled: false,
+      source,
+      fastAutoOnSeconds,
+      declinedReason: declined.reason,
+    };
+  }
   return {
     mode: mode ?? false,
     requestMode,
-    enabled: mode === "auto" || mode === true || mode === "ultrafast",
+    enabled,
     source: mode === undefined ? "default" : source,
     fastAutoOnSeconds,
   };
+}
+
+const fastModeLog = createSubsystemLogger("fast-mode");
+
+/**
+ * Turns a CLI-reported Fast refusal into the session record, logging it once per turn.
+ * The warning states only the observed refusal; the caller may still skip saving it (e.g. replaced session).
+ */
+export function recordFastModeDeclined(params: {
+  agentMeta: { fastModeDeclined?: { runtime: string; reason: string } } | undefined;
+  provider: string | undefined;
+  model: string | undefined;
+  session: string | undefined;
+}): SessionFastModeDeclined | undefined {
+  // The CLI run reports a refusal only when it launched with Fast.
+  const declined = params.agentMeta?.fastModeDeclined;
+  if (!declined || !params.provider || !params.model) {
+    return undefined;
+  }
+  const { reason, runtime } = declined;
+  fastModeLog.warn(
+    `${formatFastModeDeclined({ provider: params.provider, reason })} (${reason}). ${params.provider}/${params.model} ran at standard speed on ${runtime} in session ${params.session ?? "unknown"}.`,
+  );
+  return { provider: params.provider, model: params.model, runtime, reason };
 }

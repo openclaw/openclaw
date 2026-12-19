@@ -68,6 +68,7 @@ async function createSession(name: string) {
     records: unknown[],
     mode: "exit" | "fail" | "hang" = "exit",
     stopWhenStreamed?: string,
+    fast?: { fastMode: boolean | "auto"; fastModeStartedAtMs?: number },
   ) => {
     turn += 1;
     const recordsFile = path.join(root, `records-${turn}.json`);
@@ -85,6 +86,7 @@ async function createSession(name: string) {
       storePath: target.storePath,
       persistAssistantTranscript: true,
       abortSignal: abort.signal,
+      ...fast,
     });
     Object.assign(context.preparedBackend.backend, {
       command: process.execPath,
@@ -102,9 +104,9 @@ async function createSession(name: string) {
       }
     });
     try {
-      await withTestRunAdmission(context.params, async (admitted) => {
+      return await withTestRunAdmission(context.params, async (admitted) => {
         context.params.admittedRunContext = admitted;
-        await runPreparedCliAgent(context).catch(() => undefined);
+        return await runPreparedCliAgent(context).catch(() => undefined);
       });
     } finally {
       unsubscribe();
@@ -191,4 +193,31 @@ it("keeps a partial snapshot once when the CLI process is killed by Stop", async
   const session = await createSession("partial-stop");
   await session.run([init("native-a"), reply("native-a", "a-1", "Hello", true)], "hang", "Hello");
   expect(await session.history()).toEqual([{ text: "Hello", stop: "aborted" }]);
+});
+
+it("reports a Fast refusal only for a run that launched with Fast", async () => {
+  const session = await createSession("fast-refusal");
+  // Claude Code 2.1.340 result for `--fast-mode on` on an account without usage credits,
+  // trimmed to the fields OpenClaw reads.
+  const declined = {
+    ...result("native-fast", "one"),
+    usage: { input_tokens: 2, output_tokens: 1, service_tier: "standard", speed: "standard" },
+    fast_mode_state: "off",
+    fast_mode_disabled_reason: "extra_usage_disabled",
+  };
+  const records = [init("native-fast"), reply("native-fast", "f-1", "one"), declined];
+
+  const withFast = await session.run(records, "exit", undefined, { fastMode: true });
+  expect(withFast?.meta.agentMeta?.fastModeDeclined).toEqual({
+    runtime: "claude-cli",
+    reason: "extra_usage_disabled",
+  });
+  const withoutFast = await session.run(records, "exit", undefined, { fastMode: false });
+  expect(withoutFast?.meta.agentMeta).not.toHaveProperty("fastModeDeclined");
+  // Auto past its Fast window launches at standard speed.
+  const lateAuto = await session.run(records, "exit", undefined, {
+    fastMode: "auto",
+    fastModeStartedAtMs: 0,
+  });
+  expect(lateAuto?.meta.agentMeta).not.toHaveProperty("fastModeDeclined");
 });

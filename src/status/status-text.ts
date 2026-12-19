@@ -515,6 +515,7 @@ export async function buildStatusReplyParts(
       model: selectedLookupModel,
       agentId: statusAgentId,
       sessionEntry,
+      agentRuntimeId: effectiveHarness,
     }).mode;
   const agentFallbacksOverride = resolveAgentModelFallbacksOverride(cfg, statusAgentId);
   const configuredDefaultRef = resolveDefaultModelForAgent({

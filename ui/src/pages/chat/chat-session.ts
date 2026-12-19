@@ -266,7 +266,8 @@ export function switchChatSetting(
   }
   if (selection.kind === "fastMode") {
     const next = normalizeChatFastModeInput(selection.value);
-    if (captured.settings.fastMode === next) {
+    // After a provider declined Fast, choosing the saved speed again is the retry.
+    if (captured.settings.fastMode === next && !captured.settings.fastModeDeclinedReason) {
       return Promise.resolve(true);
     }
     return applyChatSetting(host, targetSessionKey, captured, { fastMode: next ?? null }, "speed");
@@ -409,7 +410,8 @@ export async function switchChatModel(
         ? !isSessionRuntimePinned(activeRow?.agentRuntime)
         : isSessionRuntimePinned(activeRow?.agentRuntime) &&
           activeRow?.agentRuntime?.id === runtimeSelection));
-  if (currentOverride === nextModel && runtimeUnchanged) {
+  // After a provider declined Fast, choosing the current model again is a retry too.
+  if (currentOverride === nextModel && runtimeUnchanged && !activeRow?.fastModeDeclinedReason) {
     return true;
   }
   const modelOwnerAgentId = scopedAgentParamsForSession(host, targetSessionKey).agentId;

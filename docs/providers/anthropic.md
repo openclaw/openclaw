@@ -534,6 +534,8 @@ archives Claude sessions. See
 
     - Native fast mode (research preview, up to 2.5x output throughput) costs twice the standard rates, for example `$16/$80` per million input/output tokens for Fable 5.2, `$8/$40` for Opus 5.5, and `$10/$50` for Opus 5 and Opus 4.8. OpenClaw's estimate also doubles cache pricing.
     - On Claude CLI, `/fast on` launches Claude Code with `--fast-mode on` for models whose menu reports fast mode; Claude Code falls back to standard speed if refused.
+    - When Claude Code reports a confirmed refusal (for example, usage credits turned off), OpenClaw logs a `fast-mode` warning and remembers it for that session, model, and Claude CLI runtime. Later turns there, including scheduled runs, launch without `--fast-mode on`; the speed picker, `/fast status`, and `session_status` show Standard with the reason. The saved Fast preference stays unchanged, and other sessions, models, and runtimes keep requesting Fast. A temporary `pending` result is not remembered.
+    - To try Fast again, choose a speed in the picker or with `/fast`, or choose a model again, even the current one; a session reset also forgets the refusal. Unlike the API-key `speed` rejection, a Claude CLI refusal never stops OpenClaw from offering fast mode for the model.
     - OAuth/subscription-token API requests, proxies, Bedrock, Vertex, and Foundry never receive the beta or `speed` field.
     - Accounts need fast-mode access and a non-zero fast-mode rate limit; otherwise Anthropic returns a fast-specific `429`.
     - For other direct Anthropic models, `/fast on` maps to `service_tier: "auto"` and off to `service_tier: "standard_only"`. Explicit `serviceTier` or `service_tier` params override `/fast`.

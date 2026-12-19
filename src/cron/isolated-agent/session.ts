@@ -26,7 +26,7 @@ import {
   readSessionEntryInWorker,
   readSessionEntrySummariesInWorker,
 } from "../../config/sessions/session-entry-read-runtime.js";
-import type { SessionEntry } from "../../config/sessions/types.js";
+import type { SessionEntry, SessionFastModeFields } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
@@ -113,6 +113,13 @@ function sanitizeFreshCronSessionEntry(
   const next: Partial<SessionEntry> = {};
 
   copySessionFields(next, entry, FRESH_CRON_CARRIED_PREFERENCE_FIELDS);
+  // A confirmed Fast refusal names its provider, model and runtime, and the speed resolver applies
+  // it only there, so a fresh run keeps it instead of asking for Fast again on every run.
+  const carriedFast: SessionFastModeFields = entry;
+  if (carriedFast._fastModeDeclined) {
+    const nextFast: SessionFastModeFields = next;
+    nextFast._fastModeDeclined = globalThis.structuredClone(carriedFast._fastModeDeclined);
+  }
   if (entry.skillLibrarySelections) {
     next.skillLibrarySelections = entry.skillLibrarySelections.map((selection) => ({
       ...selection,

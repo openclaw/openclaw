@@ -11,6 +11,7 @@ import {
 import { isSameSessionOccurrence } from "../../config/sessions/session-archive-undo.js";
 import type { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
 import { adoptPersistedSessionSnapshot } from "../../config/sessions/session-snapshot-merge.js";
+import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import { isIncognitoSessionKey } from "../../routing/session-key.js";
 import { parseSessionLabel } from "../../sessions/session-label.js";
 import type { AgentDatabaseRegistryChange } from "../../state/openclaw-agent-db-contract.js";
@@ -111,7 +112,8 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
   ) {
     return undefined;
   }
-  const fields: Array<keyof SessionEntry> = ["pinnedAt", "snoozedUntil", "snoozedAt"];
+  const sidebarFields: Array<keyof SessionEntry> = ["pinnedAt", "snoozedUntil", "snoozedAt"];
+  const fields: Array<keyof InternalSessionEntry> = [...sidebarFields];
   const guardFields: Array<keyof SessionEntry> = [
     "pluginOwnerId",
     "spawnedBy",
@@ -119,7 +121,7 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
     "sidebarRoot",
     "$sidebarParentKey",
     "archivedAt",
-    ...fields,
+    ...sidebarFields,
   ];
   if (patch.unread !== undefined) {
     fields.push("markedUnreadAt");
@@ -129,7 +131,8 @@ function sessionPatchFields(targets: readonly PreparedPatchTarget[]) {
     guardFields.push("markedUnreadAt");
   }
   if (patch.fastMode !== undefined) {
-    fields.push("fastMode");
+    // Choosing a speed also clears a provider's declined Fast (`applySessionsPatchToStore`).
+    fields.push("fastMode", "_fastModeDeclined");
   }
   return {
     fields,
