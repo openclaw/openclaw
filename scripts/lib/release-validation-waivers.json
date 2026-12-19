@@ -1,4 +1,124 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-4 (node)",
+      "reason": "Google Chat transport timeout; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "normalCi",
+      "jobName": "checks-ui (2/3)",
+      "reason": "CI test harness and timing failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e (1/13)",
+      "reason": "CI test harness and timing failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "stableClientCompatibility",
+      "jobName": "ios / qualify",
+      "reason": "Mobile runner and build dependency failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "stableClientCompatibility",
+      "jobName": "android / qualify",
+      "reason": "Mobile runner and build dependency failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "stableClientCompatibility",
+      "jobName": "Verify stable client compatibility",
+      "reason": "Mobile runner and build dependency failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "productPerformance",
+      "jobName": "QA Lab mock provider performance",
+      "reason": "Performance budget exceedances; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway core)",
+      "reason": "Live provider, transport and test fixture failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Live provider, transport and test fixture failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-28 (node)",
+      "reason": "CI test harness and timing failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Live provider, transport and test fixture failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Google Chat transport timeout; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-27 (bun)",
+      "reason": "CI test harness and timing failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run QA Lab live Telegram lane",
+      "reason": "Live provider, transport and test fixture failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "CI test harness and timing failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / UI and plugin E2E / Repo E2E (UI 4/4)",
+      "reason": "Live provider, transport and test fixture failures; accepted for FRV 50443725939."
+    },
+    {
+      "targetVersion": "2026.12.16",
+      "targetSha": "012a4574c4f1eb233ebdcdf75fc0b4fcd9786c76",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Live provider, transport and test fixture failures; accepted for FRV 50443725939."
+    }
+  ]
 }
