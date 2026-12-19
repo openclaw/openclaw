@@ -145,8 +145,13 @@ ${sources.preservedIdentity}
     );
   const captchaRequired = Boolean(firstRaw(selectors.captcha)) ||
     /complete (?:the )?captcha|security check|verify (?:that )?you(?:'re| are) (?:a )?human/i.test(pageTextLower);
+  const cloudflareChallenge = identityVerifiedBeforeCall && !inCall && !lobbyWaiting &&
+    /^just a moment(?:…|[.]{3})$/i.test(document.title.trim()) &&
+    Boolean(document.querySelector('script[src^="/cdn-cgi/challenge-platform/"][src*="/orchestrate/chl_page/"]'));
   if (identityVerified && !inCall && passcodeRequired) {
     controlManualAction = manualActionFor("zoom-passcode-required", "Enter the Zoom meeting passcode in the OpenClaw browser profile, then retry joining.");
+  } else if (cloudflareChallenge) {
+    controlManualAction = manualActionFor("zoom-captcha-required", "Review the Cloudflare verification page in the OpenClaw browser profile, then retry joining.");
   } else if (identityVerified && !inCall && captchaRequired) {
     controlManualAction = manualActionFor("zoom-captcha-required", "Complete Zoom's security check in the OpenClaw browser profile, then retry joining.");
   }
