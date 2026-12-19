@@ -32,18 +32,27 @@ only after successful cleanup. Unavailable saved-model preferences can be
 replaced on that same owner before a healthy prompt; explicit reset and discard
 still take precedence. The plugin explicitly bundles both patched packages.
 
+Status adds optional, read-only `details.desiredModelId` from the existing saved
+model request, normalized by the preference helper. It is not the current model,
+authentication health, or proof of an accepted control. Native status retains its
+existing owner flush, and shared status remains a stored snapshot. No new saved
+field, locking layer, or atomic read-and-set guarantee is added. Explicit model
+controls and Pi reselection keep their existing behavior.
+
 The package is rebuilt from publisher commit
 `f052d68b046b7b77207f373a0f16ee345f879c5f` with Node 24.22.3,
 pnpm 11.28.12 and npm 11.19.1. The unmodified build reproduces the official
 tarball exactly. The patch SHA-256 is
-`a2c53cd5484fd15c814473c98e2aead770db260622c2558575bb03b4cb19128b`;
+`8cd4b606b41da817319bcb23b8a56c025ab128c3d5f04939f41dd464a26d726e`;
 the patched `dist/runtime.js` SHA-256 is
-`160d5df6e172be7cd63159776e8c308a79f531648524107fd7de3d2ba208e242`.
+`eed663ecf6df022755f6159247aa0151dba2f5eeb1829ac7fcd967ccf3aa8651`.
 
 Remove this patch, its registration, explicit bundle entry and exact-version
 guard when a published SDK preserves same-ID handoff and model replacement,
-keeps saved state intact across before/after-write failures, and passes the
-existing wrapper migration/replay and packaged recovery checks without it.
+keeps saved state intact across before/after-write failures, exposes saved model
+intent separately from the current model through status or an equivalent
+supported mechanism, and passes the existing wrapper migration/replay and
+packaged recovery checks without it.
 
 `@discord/embedded-app-sdk@2.5.0` has an approved patch for its vendored Zod 3
 runtime in both ESM and CJS. The upstream release backport is `0c38cbb44b5e`.

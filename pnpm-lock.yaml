@@ -220,7 +220,7 @@ patchedDependencies:
   '@novnc/novnc@1.7.0': bfde0e1bda172da3525f9f5014d85ad28073325b74f09609084598a65d2f412d
   '@shinyoshiaki/binary-data@0.6.1': 231e04c1ca6a2f66dda30dfe23c1178d2df9fbc2161d9eac7689e3a751a85a9b
   acorn@8.19.0: 2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a
-  acpx@0.26.0: a2c53cd5484fd15c814473c98e2aead770db260622c2558575bb03b4cb19128b
+  acpx@0.26.0: 8cd4b606b41da817319bcb23b8a56c025ab128c3d5f04939f41dd464a26d726e
   baileys@7.0.0-rc14: efd7d43463b1f7d50a7db35972c44f336e6913cc9373d1420b65cd131bea413a
   chrome-devtools-mcp@1.12.0: f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44
   ghostty-web@0.4.0: 69079832f150d9a2d8a1419682027cfbda833cd9c98ef77e80e8d2b5aae68a40
@@ -532,7 +532,7 @@ importers:
         version: 5.0.5(@vitest/browser@5.0.5)(vitest@5.0.5)
       acpx:
         specifier: 0.26.0
-        version: 0.26.0(patch_hash=a2c53cd5484fd15c814473c98e2aead770db260622c2558575bb03b4cb19128b)
+        version: 0.26.0(patch_hash=8cd4b606b41da817319bcb23b8a56c025ab128c3d5f04939f41dd464a26d726e)
       ajv:
         specifier: 8.20.0
         version: 8.20.0
@@ -699,7 +699,7 @@ importers:
         version: 0.28.2
       acpx:
         specifier: 0.26.0
-        version: 0.26.0(patch_hash=a2c53cd5484fd15c814473c98e2aead770db260622c2558575bb03b4cb19128b)
+        version: 0.26.0(patch_hash=8cd4b606b41da817319bcb23b8a56c025ab128c3d5f04939f41dd464a26d726e)
       pi-acp:
         specifier: 0.0.33
         version: 0.0.33(patch_hash=1bcfa401a2059df58298175cad13fd36b14867dd74bb6ca142497a55ce088231)
@@ -15181,7 +15181,7 @@ snapshots:
 
   acorn@8.19.0(patch_hash=2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a): {}
 
-  acpx@0.26.0(patch_hash=a2c53cd5484fd15c814473c98e2aead770db260622c2558575bb03b4cb19128b):
+  acpx@0.26.0(patch_hash=8cd4b606b41da817319bcb23b8a56c025ab128c3d5f04939f41dd464a26d726e):
     dependencies:
       '@agentclientprotocol/sdk': 1.9.0(zod@4.6.7)
       '@openclaw/fs-safe': 0.29.0

@@ -32,11 +32,6 @@ vi.mock("openclaw/plugin-sdk/acp-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/acp-runtime")>()),
   consumeAcpTurnStream: streamMock.consume,
 }));
-const transcriptMock = vi.hoisted(() => ({ appendStrict: vi.fn() }));
-vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/session-transcript-runtime")>()),
-  appendSessionTranscriptMessageByIdentityStrict: transcriptMock.appendStrict,
-}));
 
 let state: OpenClawTestState;
 beforeEach(async () => {
@@ -45,10 +40,6 @@ beforeEach(async () => {
   streamMock.consume
     .mockReset()
     .mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
-  transcriptMock.appendStrict.mockReset().mockImplementation(async (params: never) => ({
-    kind: "result" as const,
-    result: { message: (params as { message: unknown }).message, anchor: { entryId: "a1" } },
-  }));
 });
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -584,12 +575,6 @@ it.skipIf(process.platform === "win32")(
         typeof import("openclaw/plugin-sdk/acp-runtime")
       >("openclaw/plugin-sdk/acp-runtime");
       streamMock.consume.mockImplementation(consumeAcpTurnStream);
-      const { appendSessionTranscriptMessageByIdentityStrict } = await vi.importActual<
-        typeof import("openclaw/plugin-sdk/session-transcript-runtime")
-      >("openclaw/plugin-sdk/session-transcript-runtime");
-      transcriptMock.appendStrict.mockImplementation(
-        appendSessionTranscriptMessageByIdentityStrict,
-      );
       const replay = await resumeAfterInterruptedRequest(
         [
           input("original", "ORIGINAL Pi question", "run-0"),

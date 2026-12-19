@@ -2610,7 +2610,8 @@ describe("runAcpHarnessAttempt contained turns", () => {
 });
 
 describe("runAcpHarnessAttempt thinking level", () => {
-  function effortRuntime(values?: string[]) {
+  function effortRuntime(values?: string[], savedModelId?: string) {
+    let desiredModelId = savedModelId;
     let currentLevel = values?.includes("high") ? "high" : "low";
     const effort = (currentValue: string) => ({
       configOptions: values
@@ -2628,12 +2629,16 @@ describe("runAcpHarnessAttempt thinking level", () => {
     return Object.assign(makeRuntime(), {
       getStatus: vi.fn(async () => ({
         models: { currentModelId: "test-model" },
-        details: effort(currentLevel),
+        details: { ...effort(currentLevel), desiredModelId },
       })),
-      setModel: vi.fn(async () => {
+      setModel: vi.fn(async ({ model }: { model: string }) => {
+        desiredModelId = model;
         currentLevel = "low";
       }),
-      setConfigOption: vi.fn(async ({ value }: { value: string }) => {
+      setConfigOption: vi.fn(async ({ key, value }: { key: string; value: string }) => {
+        if (key !== "effort" || !values?.includes(value)) {
+          throw new Error("Unsupported thinking option");
+        }
         currentLevel = value;
         return effort(currentLevel);
       }),
@@ -2642,12 +2647,14 @@ describe("runAcpHarnessAttempt thinking level", () => {
 
   it("applies the requested level after same-model selection reconciles configuration", async () => {
     streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
-    const runtime = effortRuntime(["low", "high"]);
+    const runtime = effortRuntime(["low", "high"], "retired-model");
     const result = await runAttempt(makeInput({ requestedThinkLevel: "high" }), runtime);
     expect(result.terminal).toEqual({ kind: "ok" });
-    expect(runtime.setConfigOption).toHaveBeenCalledWith(
-      expect.objectContaining({ key: "effort", value: "high" }),
-    );
+    expect(await runtime.getStatus()).toMatchObject({
+      details: {
+        configOptions: [{ id: "effort", currentValue: "high" }],
+      },
+    });
   });
 
   it.each([
@@ -2673,11 +2680,16 @@ describe("runAcpHarnessAttempt thinking level", () => {
     expect(streamMock.consume).not.toHaveBeenCalled();
   });
 
-  it("runs a configured level unchanged on a model without thinking control", async () => {
+  it("preserves model defaults when configured thinking has no native control", async () => {
     streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    let defaultModelId = "other-model";
     const runtime = effortRuntime();
+    runtime.setModel.mockImplementation(async ({ model }) => {
+      defaultModelId = model;
+    });
     const result = await runAttempt(makeInput({ requestedThinkLevel: "medium" }), runtime);
     expect(result.terminal).toEqual({ kind: "ok" });
+    expect(defaultModelId).toBe("other-model");
     expect(runtime.setConfigOption).not.toHaveBeenCalled();
   });
 });
