@@ -10,6 +10,7 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import { createDashboardTool } from "../../agents/tools/dashboard-tool.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { callInProcessGatewayTool } from "../../agents/tools/in-process-gateway.js";
@@ -276,6 +277,60 @@ describe("sessions.patch", () => {
       expect(reachedCommitAdmission).toBe(true);
       expect(loadSessionEntry(scope)).toEqual(before);
       expect(requestContext.broadcastToConnIds).not.toHaveBeenCalled();
+    }));
+
+  it("preserves independent clears when an earlier model validates late", () =>
+    withSessionMutationState(async (state) => {
+      const sessionKey = "agent:main:late-validation";
+      const scope = { agentId: "main", env: state.env, sessionKey };
+      const guard = () =>
+        createAgentPatchedSessionModelRunGuard({
+          cfg: {},
+          agentId: "main",
+          sessionKey,
+          storePath: resolveSessionStorePathCore(undefined, scope),
+        });
+      const marker = {
+        prevProvider: "openai",
+        prevModel: "original",
+        prevThinkingLevel: "high",
+        prevContextWindow: "extended",
+        source: "agent-patch",
+      } as const;
+      await seedEntry(state.env, sessionKey, {
+        sessionId: "late-validation",
+        providerOverride: "openai",
+        modelOverride: "working",
+        thinkingLevel: "high",
+        contextWindow: "extended",
+        modelFallback: { ...marker, ts: 10 },
+      });
+      const earlier = await guard();
+      await patchSessionEntryCore(scope, () => ({
+        modelOverride: "pending",
+        modelFallback: { ...marker, ts: 20 },
+      }));
+      const later = await guard();
+      expectSuccess(
+        await mutate("sessions.patch", {
+          key: sessionKey,
+          thinkingLevel: null,
+          contextWindow: null,
+        }),
+        expect.any(Object),
+      );
+      await earlier.finish(true);
+      expect(loadSessionEntry(scope)?.modelFallback).toMatchObject({
+        prevModel: "working",
+        ts: 20,
+        lastValidatedPatchTs: 10,
+      });
+      await later.fail(new Error("missing"), "model_not_found");
+      const entry = loadSessionEntry(scope);
+      expect(entry?.modelOverride).toBe("working");
+      expect(entry?.thinkingLevel).toBeUndefined();
+      expect(entry?.contextWindow).toBeUndefined();
+      expect(entry?.modelFallback).toBeUndefined();
     }));
 
   it("persists preference clears with an agent model rollback marker", () =>

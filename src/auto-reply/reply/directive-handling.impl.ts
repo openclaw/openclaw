@@ -13,6 +13,7 @@ import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-s
 import { persistStickyModelSelectionBestEffort } from "../../agents/sticky-model-selection.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { realignModelFallbackPreferences } from "../../config/sessions/session-model-fallback.js";
 import { triggerSessionPatchHook } from "../../gateway/session-patch-hooks.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
@@ -426,6 +427,10 @@ export async function handleDirectiveOnly(
         allowPrivilegedPersistence,
         allowElevatedPersistence: elevatedEnabled && elevatedAllowed,
       });
+    if (!modelSelection && touchedSessionFields.includes("thinkingLevel")) {
+      realignModelFallbackPreferences(sessionEntry, touchedSessionFields);
+      touchedSessionFields.push("modelFallback");
+    }
     if (modelSelection) {
       const applied = applyModelOverrideWithAuthProfileCompatibility({
         cfg: params.cfg,

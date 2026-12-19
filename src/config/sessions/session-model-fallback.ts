@@ -1,3 +1,10 @@
+type SessionPreferences = {
+  thinkingLevel?: string;
+  contextWindow?: string;
+};
+
+const preferenceFields = ["thinkingLevel", "contextWindow"] as const;
+
 export type AgentPatchedSessionModelFallback = {
   prevModel: string;
   prevProvider: string;
@@ -12,6 +19,7 @@ export type AgentPatchedSessionModelFallback = {
   prevAuthProfileOverrideCompactionCount?: number;
   prevContextWindow?: string;
   prevThinkingLevel?: string;
+  preferencePatchTs?: Partial<Record<keyof SessionPreferences, number>>;
   lastValidatedPatchTs?: number;
   ts: number;
   source: "agent-patch";
@@ -63,4 +71,55 @@ export function createAgentPatchedSessionModelFallback(params: {
     ts: params.ts,
     source: "agent-patch",
   };
+}
+// Mark explicit preference edits with the pending switch that observed them.
+// Speed belongs to the selected route and must roll back with its model.
+function copyPreferences(
+  target: AgentPatchedSessionModelFallback,
+  source: SessionPreferences,
+  revision: (field: keyof SessionPreferences) => number | undefined,
+) {
+  const next = { ...target };
+  for (const key of preferenceFields) {
+    const ts = revision(key);
+    if (ts === undefined) {
+      continue;
+    }
+    next.preferencePatchTs = { ...next.preferencePatchTs, [key]: ts };
+    // Absent keys must compare equal after a reset and a storage round trip.
+    const previous = key === "thinkingLevel" ? "prevThinkingLevel" : "prevContextWindow";
+    if (source[key] === undefined) {
+      delete next[previous];
+    } else {
+      next[previous] = source[key];
+    }
+  }
+  return next;
+}
+
+export function realignModelFallbackPreferences(
+  entry: SessionPreferences & { modelFallback?: AgentPatchedSessionModelFallback },
+  fields: readonly string[],
+) {
+  const marker = entry.modelFallback;
+  if (marker?.source === "agent-patch" && preferenceFields.some((key) => fields.includes(key))) {
+    entry.modelFallback = copyPreferences(marker, entry, (key) =>
+      fields.includes(key) ? marker.ts : undefined,
+    );
+  }
+}
+
+export function promoteValidatedModelFallback(
+  validated: AgentPatchedSessionModelFallback,
+  marker: AgentPatchedSessionModelFallback,
+) {
+  // A late success can promote its model, never erase edits since that switch.
+  return copyPreferences(
+    { ...validated, ts: marker.ts, lastValidatedPatchTs: validated.ts },
+    { thinkingLevel: marker.prevThinkingLevel, contextWindow: marker.prevContextWindow },
+    (key) => {
+      const ts = marker.preferencePatchTs?.[key];
+      return ts !== undefined && ts >= validated.ts ? ts : undefined;
+    },
+  );
 }

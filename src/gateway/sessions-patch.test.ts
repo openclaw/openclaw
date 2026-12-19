@@ -872,11 +872,21 @@ describe("gateway sessions patch", () => {
       const entry = await patchOk({ store, ...patch });
       expect(entry.thinkingLevel).toBe(thinking);
       expect(entry.contextWindow).toBe(context);
+      if (!thinking) {
+        expect(entry.modelFallback).not.toHaveProperty("prevThinkingLevel");
+      }
+      if (!context) {
+        expect(entry.modelFallback).not.toHaveProperty("prevContextWindow");
+      }
+      expect(entry.modelFallback?.prevThinkingLevel).toBe(thinking);
+      expect(entry.modelFallback?.prevContextWindow).toBe(context);
       expect(entry.modelFallback).toMatchObject({
         prevModel: OPENAI_GPT_ID,
         prevProvider: "openai",
-        prevThinkingLevel: thinking,
-        prevContextWindow: context,
+        preferencePatchTs: {
+          ...("thinkingLevel" in patch ? { thinkingLevel: 1 } : {}),
+          ...("contextWindow" in patch ? { contextWindow: 1 } : {}),
+        },
         ts: 1,
         source: "agent-patch",
       });
