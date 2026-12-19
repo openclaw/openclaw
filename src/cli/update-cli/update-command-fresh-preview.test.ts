@@ -4,7 +4,6 @@ import path from "node:path";
 import { Command } from "commander";
 import { describe, expect, it, vi } from "vitest";
 import { mockSiblingSystemdGateway } from "../../daemon/managed-gateway-sibling.test-support.js";
-import * as gatewayService from "../../daemon/service.js";
 import * as serviceFiles from "../../daemon/systemd-service-files.js";
 import { fetchNpmPackageTargetStatus } from "../../infra/update-check-package-target.js";
 import { checkUpdateStatus } from "../../infra/update-check.js";
@@ -25,7 +24,6 @@ import {
   writeFreshJson,
 } from "./update-command-fresh.test-support.js";
 import * as commandRun from "./update-command-run.js";
-import type { PreManagedServiceStop } from "./update-command-service-context-types.js";
 import { updateCommand } from "./update-command.js";
 
 const { fixture, dirs } = installFreshUpdateFixture();
@@ -380,53 +378,42 @@ describe("update command admission with fresh state", () => {
   );
 
   it.each([
-    { kind: "unknown", reason: "unsafe-permissions", artifact: "service-file" } as const,
-    { kind: "writable" } as const,
-  ])("previews first release service definition capability $kind", async (capability) => {
+    'SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions] The service file "/u/50-x.conf" is group/world-writable.',
+    undefined,
+  ])("previews the first release service definition refusal %s", async (definitionRefusal) => {
     writeFreshJson(path.join(fixture.root, "package.json"), {
       name: "openclaw",
       version: "2026.9.1",
-    });
-    const entry = path.join(fixture.root, "dist", "index.js");
-    fs.mkdirSync(path.dirname(entry));
-    fs.writeFileSync(entry, "");
-    const command = { programArguments: [process.execPath, entry, "gateway"] };
-    const gateway = gatewayService.resolveGatewayService();
-    vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue({
-      ...gateway,
-      hasInstalledDefinition: async () => true,
-      readCommand: async () => command,
-      readDefinitionMutationCapability: async () => capability,
     });
     const inspect = vi.mocked(databaseContext.inspectUpdateDatabaseContexts);
     const inspectFresh = inspect.getMockImplementation()!;
     inspect.mockImplementation(async (params) => ({
       ...(await inspectFresh(params)),
       service: {
+        stopped: false,
+        running: false,
+        inspected: true,
+        runtimeInspected: true,
         serviceUpdateVerdict: {
           kind: "owned",
           root: fixture.root,
           fingerprint: "fixture",
-          refreshDefinition: capability.kind === "writable",
+          refreshDefinition: !definitionRefusal,
+          ...(definitionRefusal ? { definitionRefusal } : {}),
         },
-      } as PreManagedServiceStop,
+      },
     }));
 
     await updateCommand({ dryRun: true, json: true, yes: true });
 
-    const preview = vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0] as {
-      failures?: unknown[];
-    };
-    expect(preview.failures).toEqual(
-      capability.kind === "writable"
-        ? undefined
-        : [
-            {
-              reason: "service-definition",
-              message: expect.stringContaining("SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions]"),
-            },
-          ],
-    );
+    const preview = expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]);
+    if (definitionRefusal) {
+      preview.toMatchObject({
+        failures: [{ reason: "service-definition", message: definitionRefusal }],
+      });
+    } else {
+      preview.not.toHaveProperty("failures");
+    }
   });
 
   it("previews managed Git release preparation and launcher forwarding for a source checkout", async () => {

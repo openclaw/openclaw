@@ -4,7 +4,7 @@ import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { createConfigIO } from "../../config/io.js";
-import { resolveGatewayPort } from "../../config/paths.js";
+import { isNamedProfile, resolveGatewayPort } from "../../config/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveLegacyGatewayProfileUnit } from "../../daemon/constants.js";
 import { isBunRuntime } from "../../daemon/runtime-binary.js";
@@ -25,6 +25,7 @@ import {
 import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
 import {
   canPreserveGatewayServiceDefinitionOverrides,
+  formatServiceDefinitionRefusal,
   hasGatewayServiceDefinitionOverrides,
   resolveManagedGatewayServiceCommand,
   type GatewayServiceCommandConfig,
@@ -339,18 +340,27 @@ export async function inspectManagedGatewayServiceBeforeUpdate(params: {
     return { kind: "foreign" };
   }
   const fingerprint = sha256Hex(serialized);
-  return ownsRoot
-    ? {
-        kind: "owned",
-        root,
-        fingerprint,
-        refreshDefinition:
-          (state.definitionMutationCapability?.kind ?? "writable") === "writable" &&
-          (params.updateInstallKind === "package" ||
-            (!command.programArguments.some((arg) => path.basename(arg) === GIT_RELEASE_LAUNCHER) &&
-              !isForwardedServiceEntrypoint(command))),
-      }
-    : { kind: "unresolved", root, fingerprint };
+  if (!ownsRoot) {
+    return { kind: "unresolved", root, fingerprint };
+  }
+  const capability = state.definitionMutationCapability ?? { kind: "writable" };
+  const attached =
+    command.programArguments.some((arg) => path.basename(arg) === GIT_RELEASE_LAUNCHER) ||
+    isForwardedServiceEntrypoint(command);
+  return {
+    kind: "owned",
+    root,
+    fingerprint,
+    refreshDefinition:
+      capability.kind === "writable" && (params.updateInstallKind === "package" || !attached),
+    ...(params.updateInstallKind === "package" &&
+    !attached &&
+    capability.kind !== "writable" &&
+    (capability.kind === "unknown" ||
+      (capability.reason !== "system-owned" && isNamedProfile(state.env)))
+      ? { definitionRefusal: formatServiceDefinitionRefusal(capability) }
+      : {}),
+  };
 }
 
 export function readGatewayServiceStateForUpdate(

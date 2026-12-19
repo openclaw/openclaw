@@ -13,7 +13,6 @@ import {
 import { resolveDatabaseFamilyEngines } from "../../infra/database-engine/registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
-import { GIT_RELEASE_LAUNCHER } from "../../infra/git-release-paths.js";
 import { tryReadJson } from "../../infra/json-files.js";
 import { readPackageName } from "../../infra/package-json.js";
 import { checkGlobalPackageUpdateAdmission } from "../../infra/package-update-manager-preflight.js";
@@ -35,7 +34,6 @@ import {
 } from "../../infra/update-global.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
-import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
 import type { UpdateRecoveryStep } from "../../shared/update-outcome.js";
 import { UPDATE_GLOBAL_PERMISSION_REASON } from "../../shared/update-outcome.js";
@@ -46,7 +44,6 @@ import {
 } from "../../state/openclaw-schema-versions.js";
 import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { assertReleaseServiceDefinitionWritable } from "../../update/convert-service.js";
 import {
   gitPinDowngradeRisk,
   isNodeOnlyUpdateInstallation,
@@ -191,17 +188,8 @@ export async function previewUpdateCommand(params: {
       !(await findSystemServicePackageUnit(env, target.root)) &&
       !(await isNodeOnlyUpdateInstallation(env));
     const verdict = preflight.service?.serviceUpdateVerdict;
-    if (firstRelease && verdict?.kind === "owned" && !verdict.requiresInstallRootRefresh) {
-      await assertReleaseServiceDefinitionWritable({
-        runningRoot: target.root,
-        launcher: path.resolve(resolvePrefix(env), GIT_RELEASE_LAUNCHER),
-        env,
-      }).catch((error: unknown) => {
-        if (hasCommandProcessCleanupError(error)) {
-          throw error;
-        }
-        reportRefusal({ reason: "service-definition", message: formatErrorMessage(error) });
-      });
+    if (firstRelease && verdict?.kind === "owned" && verdict.definitionRefusal) {
+      reportRefusal({ reason: "service-definition", message: verdict.definitionRefusal });
     }
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
