@@ -106,7 +106,36 @@ export type ResearchResult = {
   };
 };
 
-export const researchToolSchema = Type.Union([
+export const RESEARCH_ACTIONS = [
+  "start",
+  "status",
+  "result",
+  "resume",
+  "cancel",
+  "capabilities",
+] as const;
+
+// Advertised input declaration. The Gateway tool policy narrows a tool's
+// actions by reading a top-level string `action` field, so the published
+// schema keeps every action on one flat object. Strict per-action argument
+// validation is enforced by `researchToolArgsSchema` at execution time.
+export const researchToolSchema = Type.Object(
+  {
+    action: Type.Enum(RESEARCH_ACTIONS, {
+      type: "string",
+      description: "Start, inspect, resume or cancel evidence-backed research.",
+    }),
+    idempotencyKey: Type.Optional(text(128)),
+    request: Type.Optional(researchRequestSchema),
+    jobId: Type.Optional(text(64)),
+  },
+  { additionalProperties: false },
+);
+
+// Strict per-action argument contract. Each action requires exactly the fields
+// it consumes (start needs idempotencyKey + request; status/result/resume/cancel
+// need jobId; capabilities needs none), preserving the original union semantics.
+export const researchToolArgsSchema = Type.Union([
   Type.Object(
     { action: Type.Literal("start"), idempotencyKey: text(128), request: researchRequestSchema },
     { additionalProperties: false },

@@ -3,7 +3,7 @@ import type {
   OpenClawPluginToolContext,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
-import { researchToolDefinition, researchToolSchema } from "./contract.js";
+import { researchToolArgsSchema, researchToolDefinition } from "./contract.js";
 import type { ResearchJobs } from "./jobs.js";
 import { managedClient } from "./managed.js";
 import { parseValue } from "./validation.js";
@@ -25,7 +25,7 @@ export function createResearchTool(
     ) {
       context.assertInvocationCurrent();
       signal?.throwIfAborted();
-      const input = parseValue(researchToolSchema, args);
+      const input = parseValue(researchToolArgsSchema, args);
       if (input.action === "capabilities") {
         let managed: unknown = {
           available: false,
