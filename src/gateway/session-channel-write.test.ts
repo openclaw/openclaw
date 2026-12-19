@@ -96,8 +96,12 @@ function authorize(params: {
   const denied =
     authorizeIncognitoSessionTarget({ client, sessionKey, target }) ??
     authorizeSessionAgentRun({ cfg, client, target }, { policy: policy.policy });
-  if (denied) return denied;
-  if (!policy.canReadDirectTarget(target)) return hiddenSessionNotFound(sessionKey);
+  if (denied) {
+    return denied;
+  }
+  if (!policy.canReadDirectTarget(target)) {
+    return hiddenSessionNotFound(sessionKey);
+  }
   const requestParams = params.method === "chat.send" ? { sessionKey } : { key: sessionKey };
   const participation = createSessionParticipationAuthorization({
     client,
@@ -115,7 +119,9 @@ function authorize(params: {
         policy,
       })
     : null;
-  if (ownOnly) return ownOnly;
+  if (ownOnly) {
+    return ownOnly;
+  }
   const admitted = participation.authorize({
     targetRef: { sessionKey },
     target,
@@ -143,8 +149,11 @@ it.each(["chat.send", "sessions.send"] as const)(
   (method) =>
     withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const result = authorize({ method, channelMember: true, visibility: "shared" });
-      if (method === "chat.send") expect(result).toBeNull();
-      else expect(result).not.toBeNull();
+      if (method === "chat.send") {
+        expect(result).toBeNull();
+      } else {
+        expect(result).not.toBeNull();
+      }
       expect(authorize({ method, channelMember: true, visibility: "read-only" })).not.toBeNull();
       expect(authorize({ method, channelMember: true, visibility: "suggest" })).not.toBeNull();
       expect(authorize({ method, channelMember: true, legacy: true })).not.toBeNull();

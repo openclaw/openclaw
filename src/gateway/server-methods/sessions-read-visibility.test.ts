@@ -150,7 +150,6 @@ test("session-only roles filter people within readable sessions without exposing
         activityPulse: { people: 2 },
       });
     }
-    // A member can request reduced socket scopes without becoming a guest.
     setUserProfileRole(viewer, "member");
     expect(
       (await read({ involvingProfileId: foreign })).sessions.map((row) => row.sessionId),
@@ -334,7 +333,6 @@ test("a hidden-foreign role cannot discover sessions through search, batch previ
       { agentId: "main", sessionKey, storePath },
       {
         sessionId,
-        // Post-write age-retention maintenance archives expired rows out of default lists.
         updatedAt: Date.now(),
         createdActor: { type: "human", source: "profile", id: actorId },
         visibility: "shared",

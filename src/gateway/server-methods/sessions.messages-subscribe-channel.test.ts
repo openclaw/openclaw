@@ -113,7 +113,9 @@ async function subscribe(
         ? `agent:editor123:telegram:direct:123${options.thread === undefined ? "" : `:thread:123:${options.thread}`}`
         : key;
       const entry = row(access);
-      if (options.incognito) entry.incognito = true;
+      if (options.incognito) {
+        entry.incognito = true;
+      }
       if (options.direct) {
         entry.delivery = {
           kind: "external",

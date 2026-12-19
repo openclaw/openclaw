@@ -2,10 +2,12 @@ import {
   getAgentEventLifecycleGeneration,
   isAgentEventLifecycleGenerationCurrent,
 } from "../../../infra/agent-events.js";
+import { throwIfSettledRejected } from "../../../infra/error-graph-internal.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
+import { retireExecYieldWake } from "../../bash-process-registry.js";
 import { subagentTerminalTransition } from "../completion/subagent-terminal-transition.js";
 import { clearPublishedSwarmCollectorOutput } from "../swarm/swarm-collector.js";
 import { holdQueuedSwarmRun } from "../swarm/swarm-scheduler.js";
@@ -172,15 +174,12 @@ class SubagentRunManager extends SubagentLaunchManager {
     childAgentId?: string;
     reason?: string;
     suppressTaskDelivery?: boolean;
-    /** A withdrawn queued input never owned the session's active execution metadata. */
     suppressSessionEffects?: boolean;
     session?: SubagentKillSession;
-    /** An acknowledged kill targets its recorded row even after the session rotates. */
     killClaim?: NonNullable<SubagentRunRecord["killIntent"]>;
     withdrawQueuedReservation?: () => void;
     assertCurrent?: () => void;
     assertPublicationCurrent?: () => void;
-    /** Retain the committed count while cleanup continues under current authority. */
     onPublished?: (count: number) => void;
     context?: OpenClawStateWorkerContext;
   }): Promise<number> => {
@@ -256,8 +255,6 @@ class SubagentRunManager extends SubagentLaunchManager {
       }
     }
     try {
-      // Completion capture and Stop write the same canonical row. Use its existing
-      // state/capture owner, with a stable order for multi-run termination.
       for (const runId of [...selected.keys()].toSorted()) {
         terminalReleases.push(await this.options.acquireTerminalCompletionLock(runId));
         assertSelectedCurrent(false);
@@ -292,6 +289,7 @@ class SubagentRunManager extends SubagentLaunchManager {
       let updated = 0;
       const entriesByChildSessionKey = new Map<string, SubagentRunRecord>();
       const queuedCollectorRunIds: string[] = [];
+      let wakeSettlement: Promise<PromiseSettledResult<void>[]> | undefined;
       const publishTermination = () =>
         mutateSubagentRuns(
           [...runIds],
@@ -334,13 +332,18 @@ class SubagentRunManager extends SubagentLaunchManager {
             context,
             assertCurrent,
             onPublished: (postimages) => {
+              const retiredWakes: Promise<void>[] = [];
               for (const [runId, entry] of postimages) {
                 if (entry) {
+                  retiredWakes.push(
+                    ...retireExecYieldWake(runId, entry.childSessionKey, entry.childAgentId),
+                  );
                   clearPublishedSwarmCollectorOutput(entry);
                 }
                 this.options.clearPendingLifecycleError(runId);
                 this.options.clearPendingLifecycleTimeout(runId);
               }
+              wakeSettlement = Promise.allSettled(retiredWakes);
               published = true;
               markParams.onPublished?.(updated);
             },
@@ -372,7 +375,6 @@ class SubagentRunManager extends SubagentLaunchManager {
           }
           log.warn(message, { err, runId: entry.runId, childSessionKey: entry.childSessionKey });
         };
-        // The termination caller joins this cleanup, including after shutdown closes admission.
         await Promise.all([
           persistSubagentSessionTiming(entry, {
             session: sessions.get(entry.runId),
@@ -395,8 +397,6 @@ class SubagentRunManager extends SubagentLaunchManager {
         await this.options.completeCleanupBookkeeping({
           runId: entry.runId,
           entry,
-          // A direct kill is provisional until the runner reports its final
-          // outcome. Keep delete-mode rows as reconciliation tombstones.
           cleanup: "keep",
           completedAt: now,
           preserveTranscript: true,
@@ -420,8 +420,6 @@ class SubagentRunManager extends SubagentLaunchManager {
               reconciliation.killedAt &&
             this.options.runs.get(entry.runId)?.killReconciliation?.supersededAt ===
               reconciliation.supersededAt;
-          // Join metadata publication before checking retained generation facts.
-          // The same row can receive an earlier completion while cleanup yields.
           await persistSubagentAbortedLastRun({
             childSessionKey: entry.childSessionKey,
             session,
@@ -435,6 +433,9 @@ class SubagentRunManager extends SubagentLaunchManager {
             },
           });
         }
+      }
+      if (wakeSettlement) {
+        throwIfSettledRejected(await wakeSettlement, "Failed to persist stopped command waits");
       }
       return updated;
     } finally {

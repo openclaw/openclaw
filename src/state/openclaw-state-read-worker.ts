@@ -140,7 +140,6 @@ function readRuntimes() {
               ),
             )
             .catch((error: unknown) => {
-              // The worker retains failed cleanup; canonical path close retries it.
               process.emitWarning(`Shared-state reader invalidation failed: ${String(error)}`);
             });
         }
@@ -150,7 +149,6 @@ function readRuntimes() {
   });
 }
 
-/** Retire cached workers only after every independently admitted reader has joined. */
 export async function retireIdleOpenClawStateReadWorkers(
   nativeSource: RetainedNativeWorkerSource,
 ): Promise<boolean> {
@@ -166,11 +164,9 @@ export async function retireIdleOpenClawStateReadWorkers(
 }
 
 function readPool(state: ReadRuntime, admitted: boolean, awaitedOnly: boolean) {
-  // Accepted owners may still need a final read while generation admission is sealed.
   if ((state.sealed && !admitted) || state.closing) {
     throw new WorkerTaskError("Shared-state readers are closing", "unavailable");
   }
-  // Explicit one-shot callers never inherit a retained pool from earlier ordinary reads.
   const role = getDatabaseProcessRole();
   const retained =
     role !== "cli-oneshot" && (!awaitedOnly || state.pool !== undefined || role === "gateway");
@@ -181,7 +177,6 @@ function readPool(state: ReadRuntime, admitted: boolean, awaitedOnly: boolean) {
   return { pool: state[key], retained };
 }
 
-/** Capture the execution source before snapshot preparation yields. */
 export function captureOpenClawStateReadSource(): Pick<StateReadSource, "createTransport" | "own"> {
   const captured = captureRuntimeWorkerSource(resolveRuntimeProcessEntrypointUrl("stateRead"));
   const nativeSource = captureRetainedNativeWorkerSource({
@@ -230,7 +225,6 @@ class StateReadSource {
 
   constructor(readonly state: ReadRuntime) {}
 
-  /** Adopts the producer's command; borrowed mutable inputs must be captured by that producer. */
   createTransport(
     command: OpenClawStateReadCommand,
     onChunk?: OpenClawStateReadOptions["onChunk"],
@@ -255,7 +249,6 @@ class StateReadSource {
     };
     state.operations.add(operation);
     admitted.add(operation);
-    // A rejected result can still own failed cleanup. Only its owner releases it.
     return () => {
       state.operations.delete(operation);
       admitted.delete(operation);
@@ -265,7 +258,6 @@ class StateReadSource {
 
 type ReadTask = ReturnType<ReadPool["runTask"]>;
 
-// Methods are shared; cancellation, command bytes, and failed cleanup remain per read.
 class StateReadTransport {
   private readonly tasks = new Map<ReadTask, { retire: boolean }>();
   private closed = false;
@@ -295,6 +287,7 @@ class StateReadTransport {
     expectedIdentity?: string,
     snapshotRoot?: string,
     postgresSnapshot?: string,
+    checkSnapshotRequirement?: true,
   ) {
     const { onChunk, onChunkAsync } = this;
     let releaseAdmission: (() => void) | undefined;
@@ -323,6 +316,7 @@ class StateReadTransport {
         expectedIdentity,
         snapshotRoot,
         postgresSnapshot,
+        checkSnapshotRequirement,
         command: readCommand,
       };
       const pool = readPool(this.source.state, this.source.ownsAdmission(), this.awaitedOnly);
@@ -331,7 +325,6 @@ class StateReadTransport {
         !getPluginExecutionFrame()?.canUseInteractiveStateReadCapacity
       ) {
         const { pendingTasks, maxWorkers } = pool.pool.getSnapshot();
-        // Leave two reads per worker for authenticated UI requests; the pool keeps its hard caps.
         if (pendingTasks >= DEFAULT_WORKER_PENDING_TASKS - 2 * maxWorkers) {
           throw new WorkerTaskError(
             "worker task capacity reached (shared-state interactive reserve)",
@@ -339,11 +332,8 @@ class StateReadTransport {
           );
         }
       }
-      // Maintenance reuses this reader; standalone inspection releases it before metadata loads.
       const retireAfterRead =
         !pool.retained && !context.maintenanceScope && readCommand.type !== "admit";
-      // A one-shot CLI keeps its reader isolate for later reads and releases only the native
-      // handles here; CLI cleanup closes the pool when the command ends.
       const releaseInPlace = retireAfterRead && getDatabaseProcessRole() === "cli-oneshot";
       const prepareDispatch = async () => {
         const physicalLocation = resolveSqliteDatabaseFilePath(location);
@@ -355,10 +345,8 @@ class StateReadTransport {
             releaseAdmission = await turn;
           }
           authority.assertCurrent();
-          // Queue admission can outlive the captured file at this pathname.
           if (expectedIdentity !== undefined) {
             const file = await stat(physicalLocation, { bigint: true });
-            // Only the opener's exclusive-create descriptor can bind an earlier absence.
             const created =
               expectedIdentity.startsWith("path:") && context.admission.createdIdentity;
             assertDatabaseFileIdentity(file, created || { key: expectedIdentity });
@@ -431,13 +419,21 @@ class StateReadTransport {
         }
         releaseAdmission?.();
         releaseAdmission = undefined;
-        // Native closes and quarantine cleanup can require exit even when the domain read succeeds.
         cleanup.retire ||= "error" in outcome;
-        if (retireAfterRead && !("error" in outcome)) {
-          await this.closeTask(task);
-          if (!cleanup.retire) {
-            // Joined before the result returns: no SQLite handle outlives a successful read.
-            await closeReadResources(pool.pool);
+        if (
+          !("error" in outcome) &&
+          (retireAfterRead || outcome.value.type === "source.snapshotRequired")
+        ) {
+          try {
+            await this.closeTask(task);
+            if (retireAfterRead && !cleanup.retire) {
+              await closeReadResources(pool.pool);
+            }
+          } catch (error) {
+            if (outcome.value.type === "source.snapshotRequired") {
+              return { error, sourceAdmitted: false };
+            }
+            throw error;
           }
         }
         return outcome;
@@ -481,6 +477,7 @@ class StateReadTransport {
       source.expectedIdentity,
       source.snapshotRoot,
       source.postgresSnapshot,
+      source.checkSnapshotRequirement,
     ).result;
   }
   startClose(): Promise<void> {
@@ -492,7 +489,6 @@ class StateReadTransport {
       const releases = await Promise.allSettled(
         [...this.tasks.keys()].map((task) => this.closeTask(task)),
       );
-      // Pool cancellation stops the worker, but an accepted host consumer still owns its data.
       if (this.pendingChunks > 0) {
         await new Promise<void>((resolve) => {
           this.chunksDrained = resolve;

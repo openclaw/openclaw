@@ -126,7 +126,6 @@ export function canReceiveSessionEvent(params: {
       : undefined;
   return sessionKeys.every((sessionKey) => {
     const target = params.prepared.target(sessionKey, params.agentId);
-    // Deleted rows fail closed; their unscoped catalog invalidation still refreshes readers.
     if (!target) {
       return false;
     }
@@ -216,9 +215,13 @@ export function prepareSessionSharing(
   });
   // Channel evidence extends only the exact verified read; the explicit session ACL still applies.
   const guardChannel = (filter: typeof originalEntryFilter): typeof originalEntryFilter => {
-    if (!identity || isGatewayAdmin(params.client)) return filter;
+    if (!identity || isGatewayAdmin(params.client)) {
+      return filter;
+    }
     return (key, entry, member) => {
-      if (filter?.(key, entry, member) !== false) return true;
+      if (filter?.(key, entry, member) !== false) {
+        return true;
+      }
       return Boolean(
         key &&
         params.cfg &&
@@ -363,7 +366,6 @@ export type PreparedSessionSharingTargetFacts = {
   memberAccess?: Readonly<Record<string, SessionMemberPermissionLevel>>;
 };
 
-/** Consume live authority or borrow prepared source facts in one synchronous frame. */
 export function createSessionSharingConsumption(params: {
   client: GatewayClient | null;
   sharing: PreparedMutationSharing | undefined;
@@ -430,7 +432,6 @@ export function createSessionSharingConsumption(params: {
         try {
           profiles?.readCurrent();
           if (typeof prepared === "function") {
-            // The reader validates its owner after the caller check, in this consuming frame.
             current.sharing = prepared();
           } else {
             prepared?.assertCurrent();
@@ -447,7 +448,6 @@ export function createSessionSharingConsumption(params: {
   });
 }
 
-/** Worker authorization also serves callers without a connection-owned profile projection. */
 export async function prepareSessionSharingProfiles(
   client: GatewayClient | null,
   mode: "selection" | "custody" = "selection",
@@ -531,7 +531,6 @@ export async function prepareSessionSharingProfiles(
   };
 }
 
-/** Refresh changed profile facts only before the synchronous consumer has begun effects. */
 async function withCurrentSessionSharingProfiles<T>(
   client: GatewayClient | null,
   read: (profiles: PreparedSessionSharingProfiles, beginConsume: () => void) => Promise<T>,
@@ -565,7 +564,6 @@ export function createSessionSharingInputAuthority(
     return undefined;
   }
   return {
-    // Transport/source custody owns lifetime; profile selection ends at input acceptance.
     assertLifetimeCurrent: () => {},
     prepareForSourceScope: () =>
       withCurrentSessionSharingProfiles(ownedParams.client, async (profiles) => {
@@ -678,7 +676,6 @@ export function prepareProjectedSessionSharing(params: {
     const viewer = params.owner ?? client ?? cfg;
     const previous = projectedSharingKeys.get(viewer);
     const facts = previous?.facts;
-    // Compare live authority directly; only misses need a new fact snapshot.
     if (
       facts &&
       facts[0] === cfg &&
@@ -762,7 +759,6 @@ export function prepareProjectedSessionSharing(params: {
       },
     ),
     policy,
-    /** Connection facts follow config/access publications, independently of row revisions. */
     getCacheKey() {
       snapshot ??= readSnapshot();
       return (snapshot.key ??= JSON.stringify([
@@ -876,7 +872,6 @@ export function createProfileSessionEntryFilter(
   },
   isCreator?: ReturnType<typeof prepareSessionCreatorProfile>,
 ) {
-  // Unprepared filters (notably preview) may survive yields and must read current aliases.
   const creatorMatches = isCreator ?? ((actor) => isSessionCreatorProfile(actor, params.profileId));
   return (
     sessionKey: string | undefined,
@@ -889,7 +884,6 @@ export function createProfileSessionEntryFilter(
     canReadSessionAccess(params.cfg, sessionKey, entry, creatorMatches) &&
     (creatorMatches(entry.createdActor) ||
       (params.sessionCap !== "none" &&
-        // Projection callbacks may pass metadata as the third argument; only true grants membership.
         (params.sessionCap !== "invited" || isMember === true) &&
         resolveSessionVisibility(entry) !== "draft"));
 }

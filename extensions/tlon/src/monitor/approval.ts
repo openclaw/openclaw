@@ -119,10 +119,6 @@ export function removePendingApproval(
   return pendingApprovals.filter((a) => a.id !== id);
 }
 
-/**
- * DM requests saved before sender provenance was recorded cannot be told apart from unverified
- * group DM claims, so their stored message is never replayed; the sender must send it again.
- */
 export function requiresResendAfterApproval(approval: PendingApproval): boolean {
   return (
     approval.type === "dm" &&

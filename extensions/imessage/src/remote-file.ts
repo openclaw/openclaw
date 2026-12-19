@@ -1,4 +1,3 @@
-// Stages gateway-local outbound files into a private directory on the Messages Mac.
 import { randomUUID } from "node:crypto";
 import path from "node:path";
 import { normalizeScpRemoteHost } from "openclaw/plugin-sdk/host-runtime";
@@ -80,7 +79,6 @@ rm -rf -- ${remoteDir}
     return await params.use(remotePath);
   } finally {
     try {
-      // Cleanup gets its own bounded attempt after allocation, upload, or handoff failure.
       await runChecked(
         "iMessage remote file cleanup",
         ["ssh", ...SSH_OPTIONS, "-T", "--", remoteHost, "sh -s"],

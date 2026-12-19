@@ -6,7 +6,13 @@ read_when:
   - You want one OpenAI-compatible API for Telnyx AI inference
 ---
 
-[Telnyx AI inference](https://developers.telnyx.com/docs/inference/getting-started) provides hosted, OpenAI-compatible access to open-weight models plus proxied frontier routes. The vendor-maintained external [`@telnyx/openclaw-provider`](https://github.com/team-telnyx/openclaw-telnyx-provider) plugin supplies the runtime; OpenClaw carries its catalog and onboarding metadata. Authenticated discovery follows the complete model set enabled for your Telnyx account, while the offline fallback contains the models available when that plugin release was built.
+[Telnyx AI inference](https://developers.telnyx.com/docs/inference/getting-started)
+provides hosted, OpenAI-compatible access to open-weight models plus proxied
+frontier routes. The vendor-maintained external
+[`@telnyx/openclaw-provider`](https://github.com/team-telnyx/openclaw-telnyx-provider)
+plugin supplies the runtime; OpenClaw carries its catalog and onboarding
+metadata. Follow [OpenAI-compatible providers](/providers/openai-compatible)
+for auth and config; Telnyx-specific values are below.
 
 | Property        | Value                                                            |
 | --------------- | ---------------------------------------------------------------- |
@@ -19,83 +25,35 @@ read_when:
 | Base URL        | `https://api.telnyx.com/v2/ai/openai`                            |
 | Default model   | `telnyx/moonshotai/Kimi-K3`                                      |
 
-## Requirements
+## Install
 
-The catalog pin for `@telnyx/openclaw-provider@0.2.0` requires OpenClaw `2026.8.1` or newer. Upgrade OpenClaw before installing the plugin:
-
-```bash
-openclaw update
-openclaw --version
-```
-
-## Install plugin
+`@telnyx/openclaw-provider@0.2.0` requires OpenClaw `2026.8.1` or newer. Run
+`openclaw update` first if needed, then:
 
 ```bash
 openclaw plugins install telnyx
 openclaw gateway restart
 ```
 
-## Getting started
+Create a key in the
+[Telnyx API keys portal](https://portal.telnyx.com/#/app/api-keys). Inference
+calls are usage-priced; see the Telnyx inference docs for current models and
+rates.
 
-<Steps>
-  <Step title="Create a Telnyx account and API key">
-    Create a key in the [Telnyx API keys portal](https://portal.telnyx.com/#/app/api-keys). Inference calls are usage-priced; see the [Telnyx inference docs](https://developers.telnyx.com/docs/inference/getting-started) for current models and rates.
-  </Step>
-  <Step title="Run onboarding">
-    <CodeGroup>
+## Models
 
-```bash Onboarding
-openclaw onboard --auth-choice telnyx-api-key
-```
-
-```bash Direct flag
-openclaw onboard --non-interactive --accept-risk \
-  --auth-choice telnyx-api-key \
-  --telnyx-api-key "$TELNYX_API_KEY"
-```
-
-```bash Env only
-export TELNYX_API_KEY=...
-```
-
-    </CodeGroup>
-
-    In an interactive run, pick the **Telnyx API key** choice. For non-interactive setup, read the [security guidance](/security) first; `--accept-risk` acknowledges that setup can write credentials and daemon configuration without prompting.
-
-  </Step>
-  <Step title="Verify the live catalog">
-    ```bash
-    openclaw models list --refresh --provider telnyx
-    ```
-
-    With usable auth, the plugin requests the authenticated `/models` endpoint and lists every model returned for the account. Without auth, it stays offline and uses the bundled fallback.
-
-  </Step>
-</Steps>
-
-## Default model
-
-`telnyx/moonshotai/Kimi-K3` is the default model. In OpenClaw it supports text and image input, tool calling, reasoning, a 1M-token context window, and up to 64k output tokens:
-
-```json5
-{
-  agents: {
-    defaults: {
-      model: { primary: "telnyx/moonshotai/Kimi-K3" },
-    },
-  },
-}
-```
-
+The default `telnyx/moonshotai/Kimi-K3` supports text and image input, tool
+calling, reasoning, a 1M-token context window, and up to 64k output tokens.
 Use `/model telnyx/moonshotai/Kimi-K3` to switch an existing chat.
 
-## Live model discovery
-
-The plugin fetches the authenticated `/models` endpoint and caches the result for five minutes, then merges those rows over the bundled catalog. Newly launched Telnyx models appear automatically without waiting for a plugin release, including proxied frontier routes such as `telnyx/openai/gpt-5.x`, `telnyx/anthropic/claude-haiku-4-5`, and `telnyx/google/gemini-2.5-flash`.
-
-## Bundled fallback catalog
-
-The authenticated live catalog is authoritative. These rows keep setup and model selection useful before discovery succeeds:
+With usable auth, the plugin fetches the authenticated `/models` endpoint,
+caches the result for five minutes, and merges those rows over the bundled
+catalog, so the list follows every model enabled for your Telnyx account. New Telnyx models appear without a plugin release, including proxied
+frontier routes such as `telnyx/openai/gpt-5.x`,
+`telnyx/anthropic/claude-haiku-4-5`, and `telnyx/google/gemini-2.5-flash`.
+Without auth, it stays offline and uses the bundled fallback below, which
+holds the models available when that plugin release was built. Refresh
+with `openclaw models list --refresh --provider telnyx`.
 
 | Model ref                           | Input       | Context | Max output |
 | ----------------------------------- | ----------- | ------: | ---------: |
@@ -114,64 +72,9 @@ The authenticated live catalog is authoritative. These rows keep setup and model
 | `telnyx/openai/gpt-5`               | text        |    400k |         8k |
 | `telnyx/anthropic/claude-haiku-4-5` | text        |    400k |         8k |
 
-All bundled models support tool calling and reasoning. The `openai/*` and `anthropic/*` ids are Telnyx-proxied frontier routes; the rest are Telnyx-hosted open-weight models. Streaming usage is reported on the final chunk.
-
-<Note>
-Telnyx can add, remove, or change hosted models independently of plugin releases. The plugin refreshes model ids, context limits, output limits, and pricing from the authenticated API while retaining model-specific transport policy.
-</Note>
-
-## Manual config
-
-Most setups only need the API key. To pin the provider explicitly:
-
-```json5
-{
-  env: { vars: { TELNYX_API_KEY: "..." } },
-  agents: {
-    defaults: {
-      model: { primary: "telnyx/moonshotai/Kimi-K3" },
-    },
-  },
-  models: {
-    mode: "merge",
-    providers: {
-      telnyx: {
-        baseUrl: "https://api.telnyx.com/v2/ai/openai",
-        apiKey: "${TELNYX_API_KEY}",
-        api: "openai-completions",
-        models: [
-          {
-            id: "moonshotai/Kimi-K3",
-            name: "Kimi K3",
-            reasoning: true,
-            input: ["text", "image"],
-            contextWindow: 1000000,
-            maxTokens: 64000,
-          },
-        ],
-      },
-    },
-  },
-}
-```
-
-<Note>
-If the Gateway runs as a daemon (launchd, systemd, Docker), make sure `TELNYX_API_KEY` is available to that process. A key exported only in an interactive shell is not visible to an already-running managed service.
-</Note>
-
-## Related
-
-<CardGroup cols={2}>
-  <Card title="Model providers" href="/concepts/model-providers" icon="layers">
-    Choosing providers, model refs, and failover behavior.
-  </Card>
-  <Card title="Thinking modes" href="/tools/thinking" icon="brain">
-    Select OpenClaw reasoning effort levels.
-  </Card>
-  <Card title="Models CLI" href="/cli/models" icon="terminal">
-    List, inspect, and select discovered models.
-  </Card>
-  <Card title="Models FAQ" href="/help/faq-models" icon="circle-question">
-    Auth profiles and model-selection troubleshooting.
-  </Card>
-</CardGroup>
+All bundled models support tool calling and reasoning. The `openai/*` and
+`anthropic/*` ids are Telnyx-proxied frontier routes; the rest are
+Telnyx-hosted open-weight models. Streaming usage is reported on the final
+chunk. The authenticated live catalog is authoritative: it refreshes model ids,
+context limits, output limits, and pricing while keeping model-specific
+transport policy.

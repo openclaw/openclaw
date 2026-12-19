@@ -1,4 +1,3 @@
-// Serves channel-owned conversation images without exposing media-store paths.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { err, ok, type Result } from "@openclaw/normalization-core/result";
 import { getRuntimeConfig } from "../config/io.js";
@@ -69,7 +68,6 @@ async function loadChannelAvatar(
       }
       const stored = await readMediaBuffer(resolved.id, "inbound", HTTP_IMAGE_MAX_BYTES);
       const image = await resolveHttpImageRepresentation(resolved.id, stored.buffer);
-      // A late older load can cause one cache miss, never return bytes for a different reference.
       if (image) {
         channelAvatarCache.set(sessionKey, { reference, image });
       }
@@ -79,7 +77,6 @@ async function loadChannelAvatar(
   );
 }
 
-/** Serves the current channel-avatar snapshot for an owner-visible session. */
 export async function handleChannelAvatarHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,

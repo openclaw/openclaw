@@ -160,9 +160,6 @@ async function buildContainedRoot(root: string): Promise<void> {
   const cliDir = path.join(geminiDir, "antigravity-cli");
   const cwd = path.join(root, "cwd");
   const token = path.join(os.homedir(), ".gemini", "antigravity-cli", AGY_TOKEN_FILE);
-  if (!(await exists(token))) {
-    throw containmentError(`${token} is missing. Sign in with \`agy --login\`, then retry.`);
-  }
   await Promise.all([
     fs.mkdir(path.join(geminiDir, "config"), { recursive: true }),
     fs.mkdir(cliDir, { recursive: true }),
@@ -178,7 +175,7 @@ async function buildContainedRoot(root: string): Promise<void> {
   await assertOutsideWorkspace(cwd);
 }
 
-function isNativeAgyLaunch(command: readonly string[]): boolean {
+export function isNativeAgyLaunch(command: readonly string[]): boolean {
   const native = resolveNativeCliLaunch("antigravity");
   return (
     native !== undefined &&

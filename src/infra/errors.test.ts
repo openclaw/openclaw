@@ -1,4 +1,5 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import * as loggingConfig from "../logging/config.js";
 import { attachErrorDiagnostic, formatErrorMessageForDisplay } from "./error-diagnostics.js";
 import * as errors from "./errors.js";
 
@@ -72,6 +73,23 @@ it("redacts HTTP client config secrets from formatted error chains", () => {
     ["POST /auth/v3/tenant_access_token failed", "appSecret:", "authorization:"],
     [appSecret, tenantToken],
   );
+});
+
+it("masks gateway tokens and URL credentials with custom redaction patterns", () => {
+  const config = vi.spyOn(loggingConfig, "readLoggingConfig").mockReturnValue({
+    redactPatterns: ["sk-.*"],
+  });
+  try {
+    expect(
+      errors.formatErrorMessage(
+        new Error(
+          "request to wss://bot:fake-password@example.test failed; x-openclaw-token: fake-token",
+        ),
+      ),
+    ).toBe("request to wss://bot:***@example.test failed; x-openclaw-token: ***");
+  } finally {
+    config.mockRestore();
+  }
 });
 
 it("uses message-only formatting for INVALID_CONFIG and stack formatting otherwise", () => {

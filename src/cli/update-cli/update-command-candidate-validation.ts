@@ -60,7 +60,6 @@ export async function validateUpdateCandidateWithProgress(
     config: OpenClawConfig;
     env: NodeJS.ProcessEnv;
     assertCurrent: () => void;
-    /** The service the updater will stop before activation, if any. */
     ownerService?: Pick<PreManagedServiceStop, "running" | "serviceUpdateVerdict">;
   },
   execution: {
@@ -102,7 +101,6 @@ export function assertUpdateCandidateSteps(steps: UpdateRunResult["steps"]): voi
   }
 }
 
-/** Reject candidates that cannot retain the installed updater's native authority. */
 export async function assertUpdateCandidateExecutor(params: {
   root: string;
   env: NodeJS.ProcessEnv;
@@ -148,7 +146,6 @@ export async function assertUpdateCandidateExecutor(params: {
   }
 }
 
-/** Staged package metadata owns database support; Git retains its inspected revision facts. */
 export async function admitUpdateCandidateDatabaseMetadata(
   root: string,
   installKind: "package" | "git",
@@ -168,7 +165,6 @@ export async function admitUpdateCandidateDatabaseMetadata(
   return parsePackageOpenClawSchemaVersions(manifest) ?? previousVersions;
 }
 
-/** Candidate proof belongs to the selected source contexts and precedes mutable preparation. */
 export function createUpdateDatabaseFamilyAdmission(
   execution: Pick<
     MutableUpdateExecutionParams,

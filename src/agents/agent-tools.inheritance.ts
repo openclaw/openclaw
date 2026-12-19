@@ -57,9 +57,6 @@ export function captureChildToolAllowlist(params: {
     capabilityProfile.policy.inheritancePolicies.some(hasRestrictiveAllowPolicy);
   const extraNames = options?.additionalInheritedToolNamesRef ?? [];
   extraNames.length = 0;
-  // A parent may have no repository while its child receives a worktree.
-  // Preserve publication only when the parent's policy permits it; the
-  // child's tool assembly checks its own repository.
   if (
     (captureAllowlist || options?.additionalInheritedToolNamesRef) &&
     params.includeOpenClawTools &&

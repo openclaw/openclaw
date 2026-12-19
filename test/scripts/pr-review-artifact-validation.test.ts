@@ -167,7 +167,6 @@ function runMergeVerification(
     'script_parent_dir=$(cd "$(dirname "$1")/.." && pwd)',
     'for module in common review worktree merge-outcome; do source "$script_parent_dir/pr-lib/$module.sh"; done',
     'repo_root() { printf "%s\\n" "$fixture_root"; }',
-    // common.sh defines these too; reinstall the fixture boundary after sourcing it.
     'enter_worktree() { cd "$fixture_root"; }',
     'require_artifact() { [ -s "$1" ]; }',
     "verify_prep_branch_matches_prepared_head() { :; }",

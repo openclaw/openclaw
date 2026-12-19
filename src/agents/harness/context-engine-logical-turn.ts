@@ -26,7 +26,6 @@ type EffectiveContextEngineRef = Readonly<{
 }>;
 
 export type ContextEngineLogicalTurnLease = {
-  /** Compatibility getter for internal callers while the single context object is threaded. */
   readonly engine: ContextEngine;
   readonly effectiveEngine: ContextEngine;
   readonly effectiveEngineId: string;
@@ -41,13 +40,7 @@ export type ContextEngineLogicalTurnLease = {
   }) => EffectiveContextEngineRef;
   degradeBeforeStart: (reason: string) => EffectiveContextEngineRef;
   begin: () => EffectiveContextEngineRef;
-  /**
-   * Hands a started turn to a reloaded plugin generation at a step boundary. It disposes
-   * this generation's engines now, so the reload can drain them, and keeps the turn's
-   * settlements for its end. `rebind()` then resolves the same engine id again.
-   */
   handOver: () => Promise<void>;
-  /** After `handOver()`, resolves the turn's engines from the current registry. */
   rebind: () => Promise<void>;
   onDispose: (key: string, settle: () => Promise<void>) => void;
   deferDisposalUntil: (promise: Promise<unknown>) => void;
@@ -137,15 +130,9 @@ export async function createContextEngineLogicalTurnLease(params: {
       return `host "${selection.host.id}" is missing ${support.missingCapabilities.join(", ")}`;
     }
     if (isBaselineEngineSelection) {
-      // Legacy delegates durable transcript ownership to SessionManager, so only its
-      // actual host requirements apply to repeated logical-turn selection.
       return undefined;
     }
     if (
-      // A recorder-backed turn will be admitted during the run, so the declaration is required
-      // whether or not the receipt exists yet at selection time. Gating this on the receipt alone
-      // would let an engine that declares durable advancement but omits current-turn fencing run
-      // on fresh turns, which the documented contract sends to legacy.
       selection.requiresDurableCommit &&
       getEffectiveEngineRef(resolution).engine.info.transcriptSemantics?.currentTurnFence !==
         "before-current-turn-entry-v1"
@@ -165,8 +152,6 @@ export async function createContextEngineLogicalTurnLease(params: {
     degradeBeforeStart(resolution.configuredFailure);
   }
 
-  // Dispose one resolution's distinct instances in parallel so their deadlines do not
-  // stack. The shared helper records each failure before one-shot cleanup checks ownership.
   const disposeEngines = async (resolved: typeof resolution) => {
     const engines = [resolved.configured.engine, resolved.fallback.engine];
     const distinctEngines = engines.filter((engine, index) =>
@@ -282,7 +267,6 @@ export async function createContextEngineLogicalTurnLease(params: {
       if (state === "disposed") {
         return;
       }
-      // A turn that ends before rebinding released its engines when it was handed over.
       const ownsEngines = state !== "handed-over";
       state = "disposed";
       resolution.fallbackLifetime?.abort();

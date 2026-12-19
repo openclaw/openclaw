@@ -138,7 +138,6 @@ describe("settings save indicator", () => {
     }
     button(label)?.click();
     await waitForSolid(() => expect(next[handler]).toHaveBeenCalledOnce());
-    // Reload after a conflict drops the unsaved edit, so it asks like Discard does.
     expect(showConfirmDialog).toHaveBeenCalledTimes(status === "conflict" ? 1 : 0);
     expect(next.onRetry).not.toHaveBeenCalled();
   });

@@ -26,9 +26,9 @@ import { sessionTranscriptIndexNeedsReconcile } from "./session-transcript-index
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { matchesPersistedClientRunId } from "./terminal-status.js";
+import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { transcriptEventNavigationSql, transcriptPredicateSql } from "./transcript-payload.js";
 
-/** Worker-only comparison evidence; recovered custody is claimed by the current host owner. */
 export function readPendingInputSourceInDatabase(
   database: Pick<OpenClawAgentDatabase, "agentId" | "path" | "db">,
   input: PendingInputSourceRequest["input"],
@@ -78,7 +78,6 @@ export function readPendingInputSourceInDatabase(
     source?.current_session_id !== input.sessionId ||
     (source.pending_bytes === null && source.committed_bytes === null)
   ) {
-    // A later accepted input belongs to the next submit/recovery lookup.
     return { kind: "source", current: source?.current_session_id === input.sessionId };
   }
   return runSqliteReadSnapshotSync(database.db, () => {
@@ -213,6 +212,19 @@ export function readPendingInputSourceInDatabase(
         identities
           .select(transcriptEventReadBytesSql("event").as("bytes"))
           .select("active.message_position")
+          .$if(input.requesterSettleOnly === true, (selection) =>
+            selection.select((eb) =>
+              eb
+                .case()
+                .when(
+                  eb.and([eb("event.event_json", "is", null), eb("event.event_zstd", "is", null)]),
+                )
+                .then(transcriptEventNavigationSql(database.db, "event"))
+                .else(null)
+                .end()
+                .as("cold_navigation"),
+            ),
+          )
           .where("identity.message_idempotency_key", "=", input.idempotencyKey)
           .orderBy("identity.seq", "desc")
           .limit(1),
@@ -223,6 +235,17 @@ export function readPendingInputSourceInDatabase(
       if (transcript) {
         if (sessionTranscriptIndexNeedsReconcile(database.db, input.sessionId)) {
           throw new SessionTranscriptProjectionUnavailableError(input.sessionId);
+        }
+        if (transcript.cold_navigation) {
+          const message = readTranscriptEventMessage(JSON.parse(transcript.cold_navigation));
+          if (
+            message?.role === "user" &&
+            readMessageIdempotencyKey(message) === input.idempotencyKey &&
+            asOptionalRecord(message.provenance)?.sourceTool === "subagent_settle"
+          ) {
+            // Only return positive evidence. A partial match still requires the original payload.
+            return { ...snapshot, committedRequesterSettle: true };
+          }
         }
         const committed = readTranscriptMessageByScopedIdempotencyKey(
           database,

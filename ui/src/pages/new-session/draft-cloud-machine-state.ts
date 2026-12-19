@@ -33,7 +33,6 @@ export class DraftCloudMachineState {
   selection(profileId: string, profiles: readonly DraftCloudProfile[]) {
     const profile = profiles.find((candidate) => candidate.id === profileId);
     const os = this.resolveOs(profileId) || (profile && defaultCloudOs(profile)) || "";
-    // Submit the choice shown by the picker, not a potentially different backend default.
     return {
       machineClass:
         this.resolve(profileId) || (profile && defaultCloudMachine(profile, os)?.id) || "",

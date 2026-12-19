@@ -7,7 +7,6 @@ import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
 import { createProfileSessionEntryFilter } from "./session-sharing-read.js";
 import { prepareSessionSharingRead } from "./session-sharing-target-read.js";
 
-/** Resource tickets narrow a read; they never replace the relay's selected person. */
 export async function prepareRemoteIngressSessionRead(
   principal: RemoteIngressPrincipalSnapshot | undefined,
   sessionKey: string,

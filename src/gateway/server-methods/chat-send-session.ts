@@ -176,7 +176,6 @@ async function loadChatSendSessionContext(params: {
   };
 }
 
-/** Load and validate the session/model facts shared by later admission and dispatch phases. */
 export async function prepareChatSendSession(params: {
   request: NormalizedChatSendRequest;
   context: GatewayRequestHandlerOptions["context"];
@@ -232,7 +231,6 @@ export async function prepareChatSendSession(params: {
       return { ok: false as const, error: creationError };
     }
   }
-  // Stop starts no turn, so it must not depend on reading the parent session.
   const resolvedSessionModel = request.stopCommand
     ? resolveSessionModelRef(cfg, entry, agentId)
     : await resolveGatewaySessionTurnModelRef({ cfg, agentId, sessionKey, entry });
@@ -287,7 +285,6 @@ export async function qualifyChatSendSession(
   };
 }
 
-/** Validate a worker-prepared admission row against the qualified session source. */
 function assertCurrentChatSendSession(
   session: PreparedChatSendSession,
   latest: Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
@@ -355,7 +352,6 @@ export function withCurrentChatSendSession<T>(params: {
         { ...session.sessionLoadOptions, includeMembership: params.includeMembership },
         transcript
           ? (latest, membership, assertSourceCurrent) => {
-              // Matches the facts qualified worker reads attach to their entry snapshot.
               const current = { ...latest, transcript };
               return consume(current, membership, assertSourceCurrent);
             }
@@ -395,7 +391,6 @@ export function withCurrentChatSendSession<T>(params: {
     assertConfigCurrent,
   }).catch((error: unknown) => {
     if (isSessionTranscriptProjectionUnavailableError(error)) {
-      // Read workers report readiness; the host owns deferred repair and retry.
       startSessionTranscriptIndexReconcile({
         agentId: session.agentId,
         path: session.sessionTarget.storePath,
@@ -406,7 +401,6 @@ export function withCurrentChatSendSession<T>(params: {
   });
 }
 
-/** Refuse before send admission so confirmation can retain the unsent composer. */
 export async function prepareChatSendNativeRuntimeRestriction(params: {
   request: NormalizedChatSendRequest;
   session: PreparedChatSendSession;
@@ -417,7 +411,6 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
 }): Promise<ErrorShape | undefined> {
   const { request, session, client, context } = params;
   const { entry, cfg, agentId, sessionKey, resolvedSessionModel } = session;
-  // Without a configured model there is no native runtime to restrict.
   if (
     !resolvedSessionModel ||
     request.turnKind !== "main" ||
@@ -480,8 +473,6 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
     return restriction;
   }
 
-  // The original authorized send initializes its real row, not its input or a run.
-  // Reuse reply initialization so consent can bind the existing incarnation contract.
   const [
     { loadReplySessionInitializationSnapshot, commitReplySessionInitialization },
     { recordSessionCreated },
@@ -506,8 +497,6 @@ export async function prepareChatSendNativeRuntimeRestriction(params: {
     agentId,
     getRuntimeConfig: context.getRuntimeConfig,
   });
-  // An uncreated session runs on the configured default unless it inherits a parent's pick,
-  // which a configuration change does not replace.
   const configuredModel = resolveSessionModelRef(cfg, undefined, agentId);
   const inheritsParentModel =
     configuredModel?.provider !== resolvedSessionModel.provider ||

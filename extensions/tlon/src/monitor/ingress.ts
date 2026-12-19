@@ -1,4 +1,3 @@
-// Tlon plugin module owns raw Urbit firehose durable ingress mapping and draining.
 import {
   createChannelIngressError,
   createChannelIngressMonitor,
@@ -46,9 +45,6 @@ const TlonIngressPermanentError = createChannelIngressError<"invalid-event" | "t
   { withReason: true },
 );
 
-// Raw Urbit events are attacker-shaped JSON. JSON.parse accepts nesting that
-// JSON.stringify cannot serialize, so durable storage must reject such events
-// instead of letting a stack overflow escape the awaited SSE callback.
 class TlonIngressUnserializableEventError extends Error {
   constructor(cause: unknown) {
     super("Tlon firehose event is too deeply nested to store.", { cause });
@@ -162,8 +158,6 @@ export function createTlonIngressMonitor(options: {
         accountId: options.accountId,
       }),
     inspect: ({ source, event }) => {
-      // Urbit SSE ids belong to a disposable HTTP channel. The message id inside
-      // each firehose envelope survives resubscription and preserves the retired guard key.
       if (source === "channels") {
         const message = decodeTlonChannelsEvent(event);
         const eventId = nonEmptyString(message?.messageId);
@@ -199,13 +193,11 @@ export function createTlonIngressMonitor(options: {
     },
     deliver: (raw, lifecycle) => options.dispatch(raw.source, raw.event, lifecycle),
     pollIntervalMs: 1_000,
-    // Preserve the retired process-local guard's full 2,000-message key window.
     retention: {
       completedTtlMs: undefined,
       completedMaxEntries: 2_000,
       failedMaxEntries: 2_000,
     },
-    // The Tlon firehose has always surfaced a failed append to its awaited callback.
     appendRetryDelaysMs: [0],
     drain: {
       resolveNonRetryableFailure: resolveTlonIngressNonRetryableFailure,
@@ -227,7 +219,6 @@ export function createTlonIngressMonitor(options: {
         return { kind: result.kind === "durable" ? "accepted" : "ignored" };
       } catch (error) {
         if (error instanceof TlonIngressUnserializableEventError) {
-          // Permanent poison: acknowledge it so the Urbit channel queue is not pinned.
           options.runtime.log?.(`tlon dropped ${source} event: ${error.message}`);
           return { kind: "dropped" };
         }

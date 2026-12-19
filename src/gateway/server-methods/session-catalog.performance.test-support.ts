@@ -204,13 +204,11 @@ export async function createComposedCatalogFixture(
     };
     await state.writeConfig(config);
     setRuntimeConfigSnapshot(config);
-    // Exercise the serving Gateway's admission path, including worker reads.
     stateOwner = acquireGatewayStateOwner({
       databasePath: resolveOpenClawStateSqlitePath(),
       payload: gatewayOwnerPayload(state, readGatewayLockProcessNamespace),
     });
     counters.observeOwnershipFile(stateOwner.path);
-    // These are resident catalog rows, not an age-pruning fixture.
     const localUpdatedAt = Date.now();
     const databasePath = runOpenClawAgentWriteTransaction(
       (database) => {
@@ -354,7 +352,6 @@ export async function createComposedCatalogFixture(
       });
       try {
         const result = await work.track(() => requestList({ ...params, progressId }));
-        // Warm responses can precede refresh publication; count that work in the same sample.
         return await work.runWhenIdle(() => {
           const current = result.catalogs.find((value) => value.id === "codex");
           return current?.pending ? (published ?? current) : current;
@@ -395,8 +392,6 @@ export async function createComposedCatalogFixture(
       setupList,
       setupMaintenance,
       async continueSession(hostId: string, threadId: string, sourceHomeId?: string) {
-        // Fresh adoptions reuse the first acknowledged maintenance deadline; subsequent
-        // no-op writes need not schedule another pass for the fixture to observe.
         const completed = (maintenanceReady ??= observeSessionMaintenanceCompletion(databasePath, {
           automatic: true,
         })).then(() => {

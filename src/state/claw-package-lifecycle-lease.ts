@@ -28,7 +28,6 @@ type ClawPackageLifecycleLeaseOptions = OpenClawStateDatabaseOptions & {
   required?: boolean;
 };
 
-/** Add holds this lease while it commits package references through the state worker. */
 export async function acquireClawPackageLifecycleLease(
   artifact: ClawPackageLifecycleArtifact,
   options: ClawPackageLifecycleLeaseOptions = {},
@@ -82,7 +81,6 @@ export async function acquireClawPackageLifecycleLease(
   }
 }
 
-/** Retain shared artifact ownership through asynchronous work and worker settlement. */
 export function withClawPackageLifecycleLease<T>(
   artifact: ClawPackageLifecycleArtifact,
   operation: (

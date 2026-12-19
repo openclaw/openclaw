@@ -17,7 +17,6 @@ type Request = <T = unknown>(method: string, params?: Record<string, unknown>) =
 export type CreatedNodeInvite = {
   inviteId: string;
   expiresAt: number;
-  /** Secret-bearing deep link; it stays in the creating browser dialog. */
   joinLink: string;
   commands: ReturnType<typeof buildNodeJoinCommands>;
 };
@@ -32,7 +31,6 @@ export async function createNodeInvite(
   const expiresAt = now + DEFAULT_NODE_INVITE_LIFETIME_SECONDS;
   const { invite_id, secret } = generateInviteSecret();
   const proofKey = await deriveInviteProofKey(secret);
-  // Validate browser link inputs before registering an otherwise unusable invitation.
   // SAFETY: Gateway rootPub is a formatted public key; fingerprint validates its encoding.
   const rootFp = await fingerprint(link.rootPub as PublicKeyText);
   const linkFields = {
@@ -56,7 +54,6 @@ export async function createNodeInvite(
     "openclawId.authority",
     { action: "register_node_invite", cap, proofKey: bytesToBase64url(proofKey) },
   );
-  // The link carries the Gateway's Discovery origin so a joining device needs no second input.
   const discoveryUrl =
     metadata.discoveryUrl && isNodeDiscoveryOrigin(metadata.discoveryUrl)
       ? metadata.discoveryUrl
@@ -73,7 +70,6 @@ export async function createNodeInvite(
   };
 }
 
-/** Only the exact request the owner reviewed can be approved; never auto-retry a write. */
 export async function decideNodeInvite(
   request: Request,
   link: Link,

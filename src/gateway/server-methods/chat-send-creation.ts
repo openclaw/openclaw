@@ -81,7 +81,7 @@ export async function prepareChatSendInitialEntry({
   client,
   context,
 }: {
-  request: Pick<NormalizedChatSendRequest, "systemInputProvenance" | "goalOperation">;
+  request: Pick<NormalizedChatSendRequest, "systemInputProvenance" | "goalStart">;
   session: {
     entry?: SessionEntry;
     requestedSessionId?: string;
@@ -101,7 +101,7 @@ export async function prepareChatSendInitialEntry({
       isAttendedControlUiSessionCreator(client) &&
       (!inputProvenance || inputProvenance.kind === "external_user"),
   }).access;
-  if (request.goalOperation?.action !== "start" && !access) {
+  if (!request.goalStart && !access) {
     return undefined;
   }
   return prepareChatSendSessionEntry({

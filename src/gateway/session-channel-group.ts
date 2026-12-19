@@ -47,7 +47,7 @@ export function resolveTelegramSessionGroup(
     : origin.nativeChannelId === target;
   if (
     !matchesOrigin ||
-    !(legacy ? matchesDestination(route.target?.to) : route.target?.to === `telegram:${target}`) ||
+    !matchesDestination(route.target?.to) ||
     (topic === undefined ? route.thread !== undefined : String(route.thread?.id) !== topic)
   ) {
     return undefined;

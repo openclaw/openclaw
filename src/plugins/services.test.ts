@@ -991,7 +991,6 @@ describe("startPluginServices", () => {
       } else {
         const expected = { reads: throwing ? 1 : 0, calls: kind === "thenable" ? 1 : 0 };
         if (kind === "sync" || kind === "promise") {
-          // Already-complete values must win against an exhausted stop budget.
           await expect(
             handle.stop({ strict: true, deadlineAtMs: Date.now() }),
           ).resolves.toBeUndefined();

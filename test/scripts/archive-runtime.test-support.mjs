@@ -9,8 +9,6 @@ import * as tarEsm from "tar/raw";
 
 const require = createRequire(import.meta.url);
 const tar = process.argv.includes("--commonjs") ? require("tar/raw") : tarEsm;
-// Dependencies have already observed a writable descriptor during import.
-// Protect the host's Buffer before using any archive operation.
 Object.defineProperty(Buffer, "concat", { writable: false });
 const root = await fs.mkdtemp(path.join(tmpdir(), "archive-runtime-"));
 try {

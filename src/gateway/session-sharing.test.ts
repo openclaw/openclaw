@@ -15,6 +15,7 @@ import { authorizeOperatorScopesForMethod } from "./method-scopes.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "./server-methods.js";
 import { authorizeGatewayRequestPreDispatch } from "./server-methods/request-authorization.js";
+import { seedSharedProfileSession } from "./server-methods/sessions-sharing-state.test-support.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/types.js";
 import { bindSessionRowProjection } from "./session-row-projection-access.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
@@ -156,12 +157,7 @@ describe("session sharing policy", () => {
             throw new Error("expected verified fixture profiles");
           }
           const scope = { agentId: "main", sessionKey: "agent:main:narrow-owned" };
-          await upsertSessionEntryCore(scope, {
-            sessionId: "narrow-owned",
-            updatedAt: 1,
-            visibility: "shared",
-            createdActor: { type: "human", source: "profile", id: ownerId },
-          });
+          await seedSharedProfileSession(scope.sessionKey, "narrow-owned", ownerId);
           const row = await resolveSessionSharingTargetAsync({ cfg, ...scope });
           if (!row) {
             throw new Error("expected persisted fixture session");
@@ -195,17 +191,14 @@ describe("session sharing policy", () => {
             })?.(scope.sessionKey, row.entry),
           ).toBe(true);
           expect((await mutation(member)).error).toMatchObject({ code: "FORBIDDEN" });
-          // The generic owner must not subtract an independently admitted capability.
           expect(
             await authorizeResolvedSessionMutationAsync({ cfg, client: member, ...scope }),
           ).toBeNull();
           owner.connect.scopes = ["operator.sessions.write"];
           const owned = await mutation(owner);
           expect(owned.error).toBeNull();
-          expect(owned.authorization).toBeDefined();
           expect(() => owned.authorization?.assertCurrent()).not.toThrow();
 
-          // A later scope upgrade or account switch must not release the captured own-row boundary.
           owner.connect.scopes = ["operator.write"];
           owner.authenticatedUserProfile = member.authenticatedUserProfile;
           expect(() => owned.authorization?.assertCurrent()).toThrow(
@@ -227,15 +220,7 @@ describe("session sharing policy", () => {
       const owner = ensureProfileForEmail("foreign-agent-owner@example.test");
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const sessionKey = "agent:main:existing-maintainer-session";
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey },
-        {
-          sessionId: "existing-maintainer-session",
-          updatedAt: 1,
-          visibility: "shared",
-          createdActor: { type: "human", source: "profile", id: owner.id },
-        },
-      );
+      await seedSharedProfileSession(sessionKey, "existing-maintainer-session", owner.id);
 
       expect(
         await authorizeResolvedSessionMutationAsync({
@@ -365,17 +350,8 @@ describe("session sharing policy", () => {
       using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
       const ownerId = owner.authenticatedUserProfile?.profileId;
       const sessionKey = "agent:main:team-shared";
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey },
-        {
-          sessionId: "session-team-shared",
-          updatedAt: 1,
-          visibility: "shared",
-          createdActor: { type: "human", source: "profile", id: ownerId! },
-        },
-      );
+      await seedSharedProfileSession(sessionKey, "session-team-shared", ownerId!);
       const sharedTarget = await resolveSessionSharingTargetAsync({ cfg, sessionKey });
-      expect(sharedTarget).not.toBeNull();
       if (!sharedTarget) {
         throw new Error("expected persisted team session");
       }
@@ -514,7 +490,6 @@ describe("session sharing policy", () => {
           },
         );
         const restricted = await resolveSessionSharingTargetAsync({ cfg, sessionKey });
-        expect(restricted).not.toBeNull();
         if (!restricted) {
           throw new Error("expected persisted restricted session");
         }
@@ -551,15 +526,7 @@ describe("session sharing policy", () => {
         createdActor: { type: "human" as const, source: "profile" as const, id: creatorId },
       };
       await upsertSessionEntryCore({ agentId: "main", sessionKey: foreignKey }, foreignEntry);
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey: ownKey },
-        {
-          sessionId: "session-team-own",
-          updatedAt: 1,
-          visibility: "shared",
-          createdActor: { type: "human", source: "profile", id: restrictedId },
-        },
-      );
+      await seedSharedProfileSession(ownKey, "session-team-own", restrictedId);
       addSessionMember(
         { agentId: "main", sessionKey: foreignKey },
         { identityId: restrictedId, addedBy: creatorId, expectedSessionId: foreignEntry.sessionId },
@@ -955,7 +922,6 @@ describe("session sharing policy", () => {
         [outsider, "progressCard.get", { sessionKey: "global", agentId: "main" }, true],
         [outsider, "progressCard.put", { sessionKey: "global", agentId: "main" }, true],
         [client({}), "chat.send", { sessionKey: "agent:main:solo-draft" }, true],
-        // A meeting plugin routes the call to another agent; the requester keeps its own agent.
         [
           client({}),
           "voicecall.start",

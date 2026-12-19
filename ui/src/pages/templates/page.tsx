@@ -53,12 +53,9 @@ export function TemplatesPage(props: { routeData: TemplatesRouteData | undefined
   const context = useApplication();
   const runtimeConfig = projectRuntimeConfig(context.runtimeConfig);
   const available = createMemo(() => isTemplatesAvailable(runtimeConfig.read().state));
-  // The catalog's sole runtime-config input is Templates availability. Retire its handoff
-  // on opt-out, not when bootstrap preferences refresh with the same availability.
   const overviewReturn = createMemo<TemplateOverviewHandoff | null>(() =>
     available() ? {} : null,
   );
-  // Keep filters while a detail replaces Explore, but never carry them to another Gateway identity.
   const [selection, setSelection] = createStore<TemplatesExploreSelection>({
     query: "",
     category: "",
@@ -74,7 +71,6 @@ export function TemplatesPage(props: { routeData: TemplatesRouteData | undefined
     getGateway: () => context.gateway,
     onIdentityChange: () => explore.onSelectionChange({ query: "", category: "" }),
   });
-  // Query changes select a different draft; gateway reconnects may only resume the same one.
   const draftSearch = createMemo(() => props.routeData?.location.search ?? "");
   const draftTarget = createMemo(() => templateDraftTargetFromSearch(draftSearch()));
   const connectedDraftTarget = () => (gateway.snapshot?.client ? draftTarget() : null);

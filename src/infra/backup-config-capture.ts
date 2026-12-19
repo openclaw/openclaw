@@ -1,4 +1,3 @@
-// Pins authored config dependencies before archive traversal, without writing live config.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -47,8 +46,6 @@ export async function resolveBackupConfigCapture(
 ): Promise<BackupConfigCapture> {
   const hasIncludes =
     containsConfigIncludeDirective(snapshot.parsed) || Boolean(snapshot.includedPaths?.length);
-  // The reader attaches provenance only after resolving the whole include graph,
-  // even when later schema validation fails. Keep that recovery path available.
   if (
     (hasIncludes && snapshot.includeProvenance === undefined) ||
     (snapshot.exists && snapshot.raw === null)
@@ -79,8 +76,6 @@ export async function resolveBackupConfigCapture(
       const stat =
         rootAlias || includeAliasesAllowed ? await fs.stat(sourcePath, { bigint: true }) : linkStat;
       if (rootAlias) {
-        // Existing root links keep the archive's ordinary link
-        // handling. Pin their payload and refuse a changed alias at publication.
         assertRootAlias = async () => {
           const current = await fs.lstat(sourcePath, { bigint: true });
           if (
@@ -93,8 +88,6 @@ export async function resolveBackupConfigCapture(
           }
         };
       }
-      // A common canonical parent (e.g. macOS /var -> /private/var) is portable.
-      // Archives need link projection; update rollback retains lexical path proofs instead.
       const projectedPath = path.resolve(
         canonicalConfigDir,
         path.relative(path.dirname(snapshot.path), sourcePath),
@@ -134,15 +127,12 @@ export async function resolveBackupConfigCapture(
           pluginValidation: options.pluginValidation,
           observe: false,
         }).readConfigFileSnapshotForWrite();
-      // Core-only revalidation pins config files without reading database state.
       const current = await (selectDatabaseEngine(
         { id: "state", postgres: true },
         snapshot.sourceConfig,
       ) === "postgres" && options.pluginValidation === "core-only"
         ? read()
         : withOpenClawStateDatabaseReadSnapshot(read, { env: options.env }));
-      // A file can be reached repeatedly during discovery. Comparing the resolved
-      // source as well as the last hashes prevents accepting mixed observations.
       if (
         current.snapshot.exists !== snapshot.exists ||
         current.snapshot.raw !== snapshot.raw ||

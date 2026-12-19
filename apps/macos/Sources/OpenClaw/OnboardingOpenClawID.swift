@@ -21,6 +21,7 @@ extension OnboardingOpenClawIDService {
 enum OnboardingOpenClawIDIntent { case makeReachable, connect, joinNode }
 
 enum OnboardingOpenClawIDAction {
+    case resumeV2, discardV2
     case signIn, switchAccount, selectClaw(String), saveRecoveryKit, confirmRecoveryKit, requestNode, checkApproval,
          requestChat
     case pasteNodeInvitation(discoveryOrigin: String)
@@ -28,7 +29,6 @@ enum OnboardingOpenClawIDAction {
     /// Member join: open the invite step, read the copied invite link, send the request, or stop
     /// waiting and forget this Mac's request keys.
     case joinWithInvite, pasteInvite, requestJoin, cancelJoin
-    /// The person's own comparison of the six digits on this Mac.
     case confirmCode(matches: Bool)
     /// The typed recovery code. It is passed straight to the enrollment and not kept in view state.
     case submitRecoveryKit(String)
@@ -38,7 +38,7 @@ struct OnboardingClaw: Identifiable, Equatable {
     let id: String
     let name: String
     let relationship: String
-    let online: Bool
+    let online: Bool?
 }
 
 enum OnboardingOpenClawIDStep: Equatable {
@@ -55,6 +55,12 @@ enum OnboardingOpenClawIDStep: Equatable {
     case reachable(hostname: String)
     /// The OpenClaw ID sign-in window is open.
     case signingIn
+    case requestV2(claw: String)
+    case compareV2(claw: String, code: String)
+    case kitV2(claw: String)
+    case outstandingV2(claw: String)
+    case pendingV2(claw: String)
+    case connectedV2(claw: String)
     /// The owner picks how this Mac becomes their device.
     case chooseApproval(claw: String, device: String)
     /// A member adds this Mac to their account from another of their devices.
@@ -103,7 +109,7 @@ extension OnboardingOpenClawIDStep {
     /// The join finished; completing it (primary connection, dashboard) may need a retry.
     var isJoined: Bool {
         switch self {
-        case .ownerConnected, .memberConnected: true
+        case .ownerConnected, .memberConnected, .connectedV2: true
         default: false
         }
     }
@@ -194,6 +200,7 @@ final class OnboardingOpenClawIDModel {
         self.step = step
         switch step {
         case let .nodeConnection(claw, true): self.onNodeConnected(claw)
+        case let .connectedV2(claw): try self.onJoined(claw)
         case let .ownerConnected(claw, _, _), let .memberConnected(claw, _, _): try self.onJoined(claw)
         case .deviceCompareCode, .memberPending: self.awaitApproval()
         default: break

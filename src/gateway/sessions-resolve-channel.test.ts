@@ -96,6 +96,7 @@ async function fixture(
     allowed?: boolean;
     direct?: boolean;
     legacyGrant?: boolean;
+    indexed?: boolean;
   },
   run: (args: {
     resolve: (params: SessionsResolveParams) => Promise<unknown[]>;
@@ -182,6 +183,7 @@ async function fixture(
       { agentId: "main", sessionKey },
       {
         ...sessionEntry,
+        ...(options.indexed ? { label: "target-topic" } : {}),
         ...(options.private ? { access: { mode: "creator" as const } } : {}),
         ...(options.source ? { access: { mode: "source" as const } } : {}),
       },
@@ -205,6 +207,21 @@ async function fixture(
           ]),
         ),
     );
+    if (options.indexed) {
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: "agent:main:telegram:group:-555555" },
+        {
+          ...entry,
+          sessionId: "unrelated-session",
+          label: "other-topic",
+          delivery: {
+            ...entry.delivery,
+            origin: { ...entry.delivery.origin, nativeChannelId: "-555555" },
+            route: { ...entry.delivery.route, target: { to: "telegram:-555555" } },
+          },
+        },
+      );
+    }
     const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
     try {
       await projection.ensureMaterialized();
@@ -316,6 +333,21 @@ it.each([
     expect(payload).not.toMatchObject({ ok: true, key });
   });
 });
+
+it.each(["sessionId", "label"] as const)(
+  "prepares membership only for indexed %s matches",
+  async (selector) => {
+    await fixture({ indexed: true }, async ({ resolve }) => {
+      const filter =
+        selector === "sessionId" ? { sessionId: entry.sessionId } : { label: "target-topic" };
+      const result = await resolve({ ...filter, agentId: "main" });
+      expect(result[0]).toBe(true);
+      expect(result[1]).toMatchObject({ ok: true, key, agentId: "main" });
+      expect(authority.prepare).toHaveBeenCalledOnce();
+      expect(authority.prepare.mock.calls[0]![0].groups).toEqual([group]);
+    });
+  },
+);
 
 it("honors an allowed source ACL without a broad role grant", async () => {
   await fixture({ source: true, allowed: true }, async ({ resolve }) => {

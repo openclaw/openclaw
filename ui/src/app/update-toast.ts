@@ -5,9 +5,8 @@ import { showToast, type ToastSeverity } from "../lib/toast.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { isNativeMobileHost } from "./native-web-chrome.ts";
 import type { ApplicationOverlays } from "./overlays-types.ts";
-import { resolveKnownUpdateGuidance } from "./update-overlay-helpers.ts";
+import { resolveKnownUpdateGuidance } from "./update-guidance.ts";
 
-/** The overlay owner reconciles the ledger on reconnect; the toast only presents its receipt. */
 export function bindUpdateToast(
   gateway: ApplicationGateway,
   overlays: ApplicationOverlays,

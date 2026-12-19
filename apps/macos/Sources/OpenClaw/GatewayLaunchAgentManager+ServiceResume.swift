@@ -87,7 +87,9 @@ extension GatewayLaunchAgentManager {
             usesGeneratedEnvironment: command.usesGeneratedEnvironment == true,
             hadRuntimePin: command.hadRuntimePin == true,
             isInferredLegacyInstall: command.isInferredLegacyInstall == true,
-            sourcePrefix: command.sourcePrefix)
+            sourcePrefix: command.sourcePrefix,
+            selectsRelease: command.sourcePrefix?.last == stateDirectory
+                .appendingPathComponent("git-install/openclaw/openclaw.mjs").path)
         if let error = self.serviceCommandPathError(for: cli) { throw GatewayHostingError(message: error) }
         return cli
     }
@@ -106,6 +108,7 @@ extension GatewayLaunchAgentManager {
             throw GatewayHostingError(
                 message: "The retained Gateway uses Node; update it through its existing installation.")
         }
+        if cli.selectsRelease { return cli }
         var environment = cli.environment
         environment["OPENCLAW_SQLITE_LIBRARY"] = runtime.sqliteLibrary.path
         // Resume reinstalls the new build on the stable service Bun, like an active-service update.

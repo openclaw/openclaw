@@ -95,7 +95,6 @@ export function resolveSessionCatalogVisibility(
 }
 
 export function isPublishedCatalogVisible(visibility: SessionCatalogVisibility): boolean {
-  // No role cap keeps adopted catalogs owner-only, but does not restrict publications.
   return (
     visibility.kind === "unrestricted" ||
     visibility.kind === "restricted-shared" ||
@@ -116,8 +115,6 @@ function visibleCatalogSessionEntry(params: {
     return undefined;
   }
   const entry = params.requestEntries.entryForSession(sessionKey);
-  // Provider rows omit privacy flags; only the request-owned canonical session snapshot can
-  // prove a foreign adopted thread is neither a draft nor incognito.
   return entry !== undefined &&
     entry.incognito !== true &&
     params.requestEntries.canReadAccess(sessionKey, params.visibility.isCreator) &&
@@ -253,8 +250,6 @@ export async function resolveSessionCatalogThreadVisibility(params: {
     if (!host) {
       return null;
     }
-    // Providers may populate planning entries before awaiting IO. Re-read privacy and caller
-    // policy after enumeration, before granting read or mutation authority.
     while (projection.needsSelectionPreparation()) {
       await projection.prepareSelection();
     }
@@ -286,8 +281,6 @@ export async function resolveSessionCatalogThreadVisibility(params: {
         (!params.sourceHomeId || candidate.sourceHomeId === params.sourceHomeId),
     );
     if (session) {
-      // Gateway-hosted catalogs already live inside this Gateway's trust domain.
-      // Method scopes and creation policy remain the read/mutation authority.
       if (params.audience === "gateway-operators") {
         return { visibility };
       }

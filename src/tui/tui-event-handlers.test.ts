@@ -14,23 +14,19 @@ import {
   retireTuiPrivateCommandDisplay,
 } from "./tui-session-projection.js";
 import { getPendingSubmitAcceptedRunId, type TuiPendingSubmit } from "./tui-submit-state.js";
-import type { BtwEvent, ChatEvent, TuiHistoryLoadResult } from "./tui-types.js";
+import type { BtwEvent, TuiHistoryLoadResult } from "./tui-types.js";
 
 type MockFn = ReturnType<typeof vi.fn>;
-function sendingSubmit(runId: string, draftText = "pending"): TuiPendingSubmit {
-  return { phase: "sending", runId, draftText };
+function sendingSubmit(runId: string): TuiPendingSubmit {
+  return { phase: "sending", runId, draftText: "pending" };
 }
 
-function acceptedSubmit(runId: string, draftText: string | null = "pending"): TuiPendingSubmit {
-  return { phase: "accepted", runId, draftText };
+function acceptedSubmit(runId: string): TuiPendingSubmit {
+  return { phase: "accepted", runId, draftText: "pending" };
 }
 
-function contentEvent(
-  runId: string,
-  content: string,
-  state: ChatEvent["state"] = "delta",
-): ChatEventOverrides {
-  return { runId, state, message: { content } };
+function contentEvent(runId: string, content: string): ChatEventOverrides {
+  return { runId, state: "delta", message: { content } };
 }
 
 describe("tui-event-handlers: handleAgentEvent", () => {

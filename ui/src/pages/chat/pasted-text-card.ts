@@ -2,14 +2,10 @@ import { base64ToBytes } from "../../lib/bytes-base64.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 
-// Leaf contract for pasted-text cards: composer, submission and admission import it
-// without loading transcript rendering.
-
 export function isPastedTextAttachment(
   attachment: Pick<ChatAttachment, "mimeType" | "fileName" | "origin">,
 ): boolean {
   const { mimeType, origin, fileName } = attachment;
-  // Persisted history, drafts and outbox entries can predate explicit upload origins.
   return (
     mimeType.split(";", 1)[0]?.trim().toLowerCase() === "text/plain" &&
     (origin === "paste" || (origin === undefined && /^pasted-text-\d+\.txt$/.test(fileName ?? "")))
@@ -32,7 +28,6 @@ function readTextFromDataUrl(dataUrl: string): string | null {
   }
 }
 
-/** Exact clipboard text of a pasted-text card, or null when its payload is unavailable. */
 export function readPastedText(attachment: ChatAttachment): string | null {
   const dataUrl = getChatAttachmentDataUrl(attachment);
   return dataUrl ? readTextFromDataUrl(dataUrl) : null;
@@ -45,11 +40,6 @@ export function appendPastedTextToDraft(draft: string, text: string): string {
   return `${draft.replace(/\s+$/u, "")}\n\n${text}`;
 }
 
-/**
- * Pasted-text cards are composer presentation only. Submission appends their exact
- * text to the sender's message, as "Show in text field" would, so a long paste keeps
- * the message's provenance, length and placement contract instead of uploading a file.
- */
 export function foldPastedTextAttachments<T extends ChatAttachment>(
   message: string,
   attachments: readonly T[],

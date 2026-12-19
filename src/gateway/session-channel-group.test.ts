@@ -42,11 +42,36 @@ describe("Telegram session group provenance", () => {
     });
   });
 
+  it("keeps the chat-only General route when native ingress refreshes the origin", () => {
+    const source = entry("-123456", "1");
+    if (source.delivery?.kind !== "external") {
+      throw new Error("expected external route");
+    }
+    const key = "agent:main:telegram:group:-123456:topic:1";
+    const { route, origin } = source.delivery;
+    route.target = { to: "telegram:-123456" };
+    expect(resolveTelegramSessionGroup(key, source)).toEqual({
+      accountId: "default",
+      groupId: "-123456",
+    });
+    origin.nativeChannelId = "-123456:topic:2";
+    expect(resolveTelegramSessionGroup(key, source)).toBeUndefined();
+    origin.nativeChannelId = "-123456:topic:1";
+    route.thread = { id: "2" };
+    expect(resolveTelegramSessionGroup(key, source)).toBeUndefined();
+    origin.nativeChannelId = "-123456:topic:2";
+    expect(
+      resolveTelegramSessionGroup("agent:main:telegram:group:-123456:topic:2", source),
+    ).toBeUndefined();
+  });
+
   it.each([undefined, "42", "1"])(
     "reads a projected legacy group with exact channel evidence (topic %s)",
     (topic) => {
       const source = entry("-123456", topic);
-      if (source.delivery?.kind !== "external") throw new Error("expected external route");
+      if (source.delivery?.kind !== "external") {
+        throw new Error("expected external route");
+      }
       const target = topic ? `-123456:topic:${topic}` : "-123456";
       const key = `agent:main:telegram:group:${target}`;
       const origin = source.delivery.origin;

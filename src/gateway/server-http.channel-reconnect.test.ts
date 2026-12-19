@@ -88,7 +88,6 @@ it("keeps op-7 resume degraded-ready, bounds failed resumes, and rejects fatal a
   vi.setSystemTime(1_000_000);
   const { createDiscordReadinessFixture } = await loadDiscordReadinessFixture();
   const discord = await createDiscordReadinessFixture();
-  // Exercise a settled Gateway, outside startup grace.
   vi.setSystemTime(Date.now() + 300_000);
   try {
     await withChannelProbe(
@@ -125,7 +124,6 @@ it("keeps op-7 resume degraded-ready, bounds failed resumes, and rejects fatal a
         expect(discord.snapshot.lastDisconnect).toMatchObject({ at: disconnectedAt });
         await probe(503, { ready: false, coreReady: true, failing: ["discord"] });
 
-        // Even a fresh reconnect window must not hide an upstream auth refusal.
         await vi.advanceTimersByTimeAsync(30_000);
         discord.currentSocket().emit("open");
         discord.currentSocket().payload(

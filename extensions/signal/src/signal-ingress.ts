@@ -111,7 +111,6 @@ function inspectSignalIngressEvent(
       ? dataMessage.reaction
       : null;
   if (!dataMessage && !reactionMessage) {
-    // Receipts, typing notifications, and other transport-only envelopes never dispatch.
     return null;
   }
   const senderUuid = normalizeRawString(envelope.sourceUuid);
@@ -158,8 +157,6 @@ function inspectSignalIngressEvent(
       reactionKey: reactionMessage.emoji,
       allowedDecisions: ["allow-once", "allow-always", "deny"],
     });
-  // Scheduling does not authorize a command or reaction. The existing handler still checks
-  // sender access, command authorization, and the exact live approval target.
   const control = isSignalActiveRunControlText(message) || approvalReaction;
   return {
     eventId: JSON.stringify([senderKey, timestamp]),
@@ -180,7 +177,6 @@ export type SignalIngressMonitor = {
   waitForIdle: () => Promise<void>;
 };
 
-/** Open the account queue, recover it, and keep newly appended rows draining. */
 export async function startSignalIngressMonitor(params: {
   accountId: string;
   queue?: ChannelIngressQueue<SignalIngressPayload>;
@@ -207,7 +203,6 @@ export async function startSignalIngressMonitor(params: {
     inspect: inspectSignalIngressEvent,
     payload: {
       version: 1,
-      // Parsed JSON remains transient; durable rows retain the exact raw event shape.
       serialize: ([event], { receivedAt }) => ({ receivedAt, event }),
       deserialize: (body) => [body.event, undefined],
       encode: ({ body }) => ({ version: 1, ...body }),
@@ -222,7 +217,6 @@ export async function startSignalIngressMonitor(params: {
       parsedPayload ? params.dispatch(event, lifecycle, parsedPayload) : undefined,
     pollIntervalMs: SIGNAL_INGRESS_DRAIN_INTERVAL_MS,
     retention: {
-      // Signal previously pruned before every enqueue rather than on a timed cadence.
       pruneIntervalMs: 0,
       completedMaxEntries: 2_000,
       failedMaxEntries: 1_000,
@@ -233,13 +227,11 @@ export async function startSignalIngressMonitor(params: {
         try {
           return inspectSignalIngressEvent([record.payload.event, undefined])?.laneKey;
         } catch {
-          // Delivery owns dead-lettering malformed persisted events.
           return record.laneKey;
         }
       },
       reconcileStoredLaneKey: (record, storedLaneKey, derivedLaneKey) => {
         const facts = inspectSignalIngressEvent([record.payload.event, undefined]);
-        // Retain accepted pre-upgrade controls, but never move them to another conversation.
         return (
           facts?.conversationLaneKey === storedLaneKey &&
           derivedLaneKey === `${storedLaneKey}:control`

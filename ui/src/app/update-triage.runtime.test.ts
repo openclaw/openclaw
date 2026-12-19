@@ -1,13 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSystemAgentSessionInvalidatedErrorDetails } from "../../../packages/gateway-protocol/src/system-agent-error-details.ts";
-import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
 import { CUSTODIAN_PANEL_TOGGLE_EVENT } from "../components/panel-toggle-contract.ts";
 import { custodianAlertStore } from "../pages/custodian/custodian-alert-store.ts";
 import { createContext } from "../pages/custodian/custodian-page.test-harness.ts";
 import { CustodianSessionStore } from "../pages/custodian/custodian-session-store.ts";
 import { createApplicationContextProvider } from "../test-helpers/application-context.ts";
 import { QUICK_ACTIONS_QUESTION } from "../test-helpers/custodian-quick-actions.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { createUpdateRunFixture } from "../test-helpers/update-run.ts";
@@ -89,9 +89,7 @@ describe("update triage presentation", () => {
         failMessage = false;
         const error =
           outcome === "session invalidation"
-            ? new GatewayRequestError({
-                code: "UNAVAILABLE",
-                message: "The diagnostic session expired.",
+            ? gatewayRequestError("UNAVAILABLE", "The diagnostic session expired.", {
                 details: buildSystemAgentSessionInvalidatedErrorDetails(),
               })
             : new Error("Diagnostic transport is unavailable");
@@ -149,7 +147,9 @@ describe("update triage presentation", () => {
         const recovery = request.mock.calls.at(-1)?.[1];
         expect(recovery?.sessionId).not.toBe(questions()[0]?.sessionId);
         expect(recovery).not.toHaveProperty("message");
-        expect(surface.textContent).toContain("started a fresh session");
+        expect(surface.textContent).toContain(
+          "The diagnostic session expired. Your next message will use a new session.",
+        );
       }
       typeComposerDraft(surface, draft);
     }

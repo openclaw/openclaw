@@ -8,7 +8,6 @@ import {
   assertRemoteControlUiIngressCurrent,
 } from "./ingress-attribution.js";
 
-/** This namespace contains only public preview documents and their generic brand media. */
 export function isControlUiSharePath(pathname: string, basePath: string): boolean {
   return pathname === `${basePath}/share` || pathname.startsWith(`${basePath}/share/`);
 }
@@ -21,8 +20,6 @@ export function serveControlUiShareDocument(
   publicOrigin?: string,
 ): void {
   const targetPath = url.pathname.slice(`${basePath}/share`.length);
-  // Reuse the session URL grammar without looking up state, even existence.
-  // Preserve the encoded path: keys may contain escaped slashes or spaces.
   const session = parseControlUiSessionPath(targetPath);
   if (!isReadHttpMethod(req.method) || url.href.length > 8192 || !session) {
     respondNotFound(res);
@@ -46,7 +43,6 @@ export function serveControlUiShareDocument(
       }
     }
   }
-  // Only routing fields survive. Never echo credentials, drafts, or arbitrary query text.
   const suffix = search.size ? `?${search}` : "";
   const target = escapeHtml(`${basePath}${targetPath}${suffix}`);
   const canonical = escapeHtml(`${origin}${url.pathname}${suffix}`);

@@ -1,4 +1,3 @@
-/** Tests plugin-provided secret provider integration presets and resolution. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -219,7 +218,6 @@ describe("secret provider integration presets", () => {
       fs.mkdirSync(path.join(rootDir, "bin"));
       writePluginManifest(rootDir, {
         id: `${origin}-secrets`,
-        ...(origin === "bundled" ? { enabledByDefault: true } : {}),
         secretProviderIntegrations: {
           vault: {
             providerAlias: "vault",
