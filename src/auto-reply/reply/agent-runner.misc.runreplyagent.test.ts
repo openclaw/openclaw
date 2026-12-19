@@ -3,6 +3,8 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { persistApprovedCliUserTurnTranscript } from "../../agents/cli-runner/cli-run-transcript.js";
+import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import { registerPendingAgentQuestion } from "../../agents/harness/gateway-question.js";
 import { modelDefinition, providerConfig } from "../../agents/model-auth.fixtures.test-support.js";
@@ -25,9 +27,14 @@ import { settlePendingFinalDelivery } from "../../infra/outbound/delivery-comple
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { peekSystemEvents } from "../../infra/system-events.js";
 import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import {
   registerMemoryCapability,
   type MemoryFlushPlanResolver,
 } from "../../plugins/memory-state.test-fixtures.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry.js";
 import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -37,6 +44,7 @@ import {
   getSessionControllerOperation,
   type ReplyOperation,
 } from "../../sessions/session-controller.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { getReplyPayloadMetadata, type ReplyPayload } from "../reply-payload.js";
 import {
@@ -1028,5 +1036,64 @@ it.each(["completed", "failed", "hidden"] as const)(
         : [[{ sessionKey: visible.childSessionKey, url: visible.sessionUrl, label: "Review" }]],
     );
     expect(order).toEqual(outcome === "hidden" ? ["final"] : ["visible-work", "final"]);
+  },
+);
+
+it.each([
+  ["group optional", "agent:main:whatsapp:group:123@g.us", true],
+  ["group deferred", "agent:main:whatsapp:group:123@g.us", true],
+  ["direct deferred", "agent:main:whatsapp:direct:+15550100", true],
+  ["default deferred", "main", true],
+  ["group immediate", "agent:main:whatsapp:group:123@g.us", false],
+] as const)(
+  "returns the CLI answer and saves its native session (%s)",
+  async (scenario, key, gated) => {
+    const registry = createEmptyPluginRegistry();
+    if (gated) {
+      registry.typedHooks.push({
+        pluginId: "allow-turn",
+        hookName: "before_agent_run",
+        handler: async () => ({ outcome: "pass" }),
+        source: "test",
+      });
+    }
+    initializeGlobalHookRunner(registry);
+    try {
+      const { scope, reply } = await storedSession({}, key);
+      const group = key.includes(":group:");
+      const userTurnTranscriptRecorder = createUserTurnTranscriptRecorder({
+        input: { text: "hello", idempotencyKey: "whatsapp:msg" },
+        target: { ...scope, sessionEntry: reply.sessionEntry },
+      });
+      runCliAgentMock.mockImplementationOnce(async (params: RunCliAgentParams) => {
+        expect(userTurnTranscriptRecorder.hasPersisted()).toBe(!gated);
+        await persistApprovedCliUserTurnTranscript(params);
+        return replyResult("hello back", {
+          agentMeta: {
+            provider: "claude-cli",
+            model: "opus-4.5",
+            sessionId: "native",
+            cliSessionBinding: { sessionId: "native" },
+          },
+        });
+      });
+      const result = await channelRun("whatsapp", group ? "123@g.us" : "+15550100", {
+        context: { ChatType: group ? "group" : "direct" },
+        followup: { userTurnTranscriptRecorder },
+        run: {
+          provider: "claude-cli",
+          model: "opus-4.5",
+          config:
+            scenario === "group optional"
+              ? { surfaces: { whatsapp: { silentReply: { group: "allow" } } } }
+              : {},
+        },
+        reply: { ...reply, defaultModel: "claude-cli/opus-4.5" },
+      }).run();
+      expectReplyText(result, "hello back");
+      expect(loadSessionEntry(scope)?.cliSessionBindings?.["claude-cli"]?.sessionId).toBe("native");
+    } finally {
+      resetGlobalHookRunner();
+    }
   },
 );

@@ -168,6 +168,16 @@ export async function persistApprovedCliUserTurnTranscript(
     recorder.markBlocked();
   }
   if (persisted && !reusingPersistedTurn) {
+    const working: InternalSessionEntry | undefined = params.sessionEntry;
+    const committed: InternalSessionEntry | undefined = persisted.sessionEntry;
+    if (
+      working &&
+      committed?.sessionId === working.sessionId &&
+      committed.activeWriterRunId === params.runId
+    ) {
+      working.lifecycleRevision = committed.lifecycleRevision;
+      working.activeWriterRunId = committed.activeWriterRunId;
+    }
     void notifyCliUserMessagePersisted(params, persisted.message, "CLI user turn persistence");
   }
   return persisted !== undefined || recorder.hasPersisted() || recorder.isBlocked();
