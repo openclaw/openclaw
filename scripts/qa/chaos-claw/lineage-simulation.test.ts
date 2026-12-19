@@ -740,7 +740,8 @@ describe("finite message-delivery lineage", () => {
         "a surviving cut is not a falsifier to replay as a new prediction",
       );
     }
-    const serialized: unknown = JSON.parse(JSON.stringify(result));
+    const traceJson = JSON.stringify(result);
+    const serialized: unknown = JSON.parse(traceJson);
     assert.ok(
       replayDelivery(structuredClone(dag), { ...limits }, serialized),
       "JSON evidence must reproduce in a fresh positive model",
@@ -754,7 +755,8 @@ describe("finite message-delivery lineage", () => {
     );
     substituted.proof.messages = [...initial.proof.messages];
     itemAt(substituted.run.rows, -1).parents = [...initial.proof.messages];
-    const otherProof: unknown = JSON.parse(JSON.stringify(wrong));
+    const alteredTraceJson = JSON.stringify(wrong);
+    const otherProof: unknown = JSON.parse(alteredTraceJson);
     assert.equal(
       replayDelivery(dag, limits, otherProof),
       false,
@@ -952,7 +954,8 @@ describe("finite message-delivery lineage", () => {
       { masks: 2, survives: 0, fails: 0, open: 2, conflict: false },
       "legal masks remain unclassified without a successful baseline",
     );
-    const recorded: unknown = JSON.parse(JSON.stringify(result));
+    const baselineJson = JSON.stringify(result);
+    const recorded: unknown = JSON.parse(baselineJson);
     assert.equal(
       replayDelivery(late, limits, recorded),
       false,
