@@ -36,6 +36,7 @@ describe("config schema", () => {
       type: "object",
       properties: {
         account: { $ref: "#/$defs/account" },
+        self: { type: "array", items: { $ref: "#" } },
         fallback: { type: "string", default: "#/$defs/not-a-ref" },
         inner: {
           $id: "https://example.test/inner",
@@ -63,7 +64,7 @@ describe("config schema", () => {
         );
     const refs: string[] = [];
     JSON.stringify(schema, (key, value: unknown) => {
-      if (key === "$ref" && typeof value === "string" && value.startsWith("#/")) {
+      if (key === "$ref" && typeof value === "string" && value.startsWith("#")) {
         refs.push(value);
       }
       return value;
@@ -74,11 +75,12 @@ describe("config schema", () => {
     const channel = resolve("#/properties/channels/properties/chat");
 
     for (const embedded of [config, channel] as Array<Record<string, any>>) {
+      expect(resolve(embedded.properties.self.items.$ref)).toBe(embedded);
       expect(embedded.properties.fallback.default).toBe("#/$defs/not-a-ref");
       expect(embedded.properties.inner.properties.token.$ref).toBe("#/$defs/token");
     }
     const rebased = refs.filter((ref) => ref !== "#/$defs/token");
-    expect(rebased).toHaveLength(4);
+    expect(rebased).toHaveLength(6);
     for (const ref of rebased) {
       expect(resolve(ref), ref).toBeDefined();
     }

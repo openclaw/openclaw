@@ -29,14 +29,14 @@ type ConfigSchema = Record<string, unknown>;
 
 type JsonSchemaNode = Record<string, unknown>;
 
-// Extension schemas are embedded under a sub-path, but their local "#/..." refs point at their own
+// Extension schemas are embedded under a sub-path, but their local "#" refs point at their own
 // root. Rebase them onto the embedding path so strict validators can resolve them. Refs inside a
 // nested `$id` resource resolve against that resource and stay as they are.
 function rebaseLocalSchemaRefs(schema: JsonSchemaNode, path: string[]): JsonSchemaNode {
   const base = path.map((key) => `/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`).join("");
   return mapJsonSchema(structuredClone(schema), (node, ancestors) =>
     typeof node.$ref === "string" &&
-    node.$ref.startsWith("#/") &&
+    (node.$ref === "#" || node.$ref.startsWith("#/")) &&
     ![...ancestors, node].some(
       ({ $id }) => typeof $id === "string" && $id !== "" && !$id.startsWith("#"),
     )
