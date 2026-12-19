@@ -30,6 +30,7 @@ import {
 } from "../../lib/cron/index.ts";
 import { isCronInventoryInvalidation } from "../../lib/cron/inventory-connection.ts";
 import { validateCronModelThinkingSelection } from "../../lib/cron/model-thinking-validation.ts";
+import { automationRecovery } from "../../lib/cron/reset-recovery.ts";
 import {
   loadCronRuns,
   retryCronRuns,
@@ -365,6 +366,9 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     }
     presentation.retire();
     routeSearch = search;
+    if (search === "?paused") {
+      onSettled(() => automationRecovery(context().gateway).review());
+    }
     const routeData = cronRoute.resolveCronRouteData(search);
     const job = cron.cronEditingJob;
     if (job && routeData.jobId === job.id && !routeData.clone) {

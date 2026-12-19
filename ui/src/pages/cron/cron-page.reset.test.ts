@@ -1,11 +1,13 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createApplicationConfigCapability } from "../../app/config.ts";
+import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { createStore } from "../../components/sidebar-attention-store.test-support.ts";
 import { SidebarAttentionStoreOwner } from "../../components/sidebar-attention-store.ts";
+import { automationRecovery } from "../../lib/cron/reset-recovery.ts";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { cronListResponse, operatorHello } from "./cron-page.test-support.tsx";
-import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
+import { cronRpc, emitEvent, mountCronPage } from "./cron-rpc.test-support.ts";
 import { createCronViewJob } from "./view.test-support.ts";
 
 const jobs = [
@@ -152,6 +154,56 @@ it("retires the review and its pending confirmation on access loss", async () =>
   expect(page.textContent).not.toContain("Morning digest");
   expect(request.mock.calls.some(([method]) => method === "cron.reauthorize")).toBe(false);
 });
+
+it.each(["reply finishes", "explicit review", "access lost"])(
+  "defers automatic suspended reads on reconnect: %s",
+  async (outcome) => {
+    const list = vi.fn(() => ({ jobs }));
+    const { client, gateway, page } = mountCronPage(cronRpc({ "cron.listSuspended": list }), {
+      render: false,
+    });
+    const bootstrap = createConnectionBootstrapCoordinator();
+    const owner = automationRecovery(gateway);
+    const stop = owner.subscribe(() => {});
+    try {
+      await vi.waitFor(() => expect(owner.state.jobs).toEqual(jobs));
+      gateway.emitSnapshot({ phase: "reconnecting", hello: null });
+      bootstrap.setForegroundRoute("main");
+      bootstrap.setForegroundPane(page, {
+        client,
+        sessionKey: "main",
+        ready: true,
+        replyRunId: () => "reply",
+      });
+      bootstrap.prioritizeReconnect(client);
+      gateway.emitSnapshot({ phase: "connected", hello: operatorHello(["operator.cron"]) });
+      expect(list).toHaveBeenCalledOnce();
+      emitEvent(gateway);
+      emitEvent(gateway, "openclawId.people.changed");
+      expect(list).toHaveBeenCalledOnce();
+      if (outcome === "explicit review") {
+        page.routeSearch = "?paused";
+        await vi.waitFor(() => expect(owner.state.jobs).toEqual(jobs));
+      } else if (outcome === "access lost") {
+        gateway.emitSnapshot({ hello: operatorHello(["operator.read"]) });
+      }
+      bootstrap.completeReply(["main"], "reply");
+      await page.settle();
+      if (outcome === "access lost") {
+        expect(list).toHaveBeenCalledOnce();
+        return;
+      }
+      await vi.waitFor(() => expect(owner.state.jobs).toEqual(jobs));
+      expect(list).toHaveBeenCalledTimes(2);
+      emitEvent(gateway, "openclawId.people.changed", { activityOnly: true });
+      expect(list).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+      bootstrap.reset();
+      page.remove();
+    }
+  },
+);
 
 it("ignores a delayed list from a previous owner on the same client", async () => {
   const stale = Promise.withResolvers<{ jobs: typeof jobs }>();

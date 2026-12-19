@@ -1,5 +1,7 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { operatorScopeSatisfied } from "../../../../src/shared/operator-scope-compat.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import type { SidebarAttentionItem } from "../../components/sidebar-attention-entries.ts";
@@ -75,13 +77,18 @@ function createRecovery(gateway: ApplicationGateway) {
     );
   }
 
-  async function refresh() {
+  async function refresh(source: "automatic" | "manual" = "manual") {
     if (!client || state.busy) {
       return;
     }
     const request = ++generation;
+    const connection = client;
+    const reply = source === "automatic" && pendingReconnectReply(connection);
+    if (reply && (!(await reply) || connection !== client || !current(request))) {
+      return;
+    }
     try {
-      const { jobs } = await client.request<{ jobs: SuspendedAutomation[] }>(
+      const { jobs } = await connection.request<{ jobs: SuspendedAutomation[] }>(
         "cron.listSuspended",
         {},
       );
@@ -111,7 +118,7 @@ function createRecovery(gateway: ApplicationGateway) {
     scope = identity;
     profileId = profile;
     publish({ jobs: [], busy: false });
-    void refresh();
+    void refresh("automatic");
   }
 
   return {
@@ -121,9 +128,13 @@ function createRecovery(gateway: ApplicationGateway) {
     subscribe(listener: () => void) {
       if (listeners.size === 0) {
         const disconnect = gateway.subscribe(synchronize);
-        const unsubscribe = gateway.subscribeEvents(({ event }) => {
-          if (event === "cron.inventory.changed" || event === "openclawId.people.changed") {
-            void refresh();
+        const unsubscribe = gateway.subscribeEvents(({ event, payload }) => {
+          if (
+            event === "cron.inventory.changed" ||
+            (event === "openclawId.people.changed" &&
+              asNullableRecord(payload)?.activityOnly !== true)
+          ) {
+            void refresh("automatic");
           }
         });
         stop = () => {
@@ -146,6 +157,11 @@ function createRecovery(gateway: ApplicationGateway) {
       };
     },
     refresh,
+    review() {
+      if (client && pendingReconnectReply(client)) {
+        void refresh();
+      }
+    },
     dismissResult() {
       publish({ ...state, result: undefined });
     },
