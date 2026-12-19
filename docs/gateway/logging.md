@@ -18,19 +18,25 @@ The Control UI **Logs** tab and `openclaw logs` tail the Gateway file log.
 
 ## Where logs live
 
-The Gateway writes one rolling log file per day under the selected state
-directory's `logs/` directory. The date uses the Gateway host's local timezone.
+For file logs, run `openclaw logs --limit 1 --plain` to see the active file path
+(`Log file:`) and up to one entry.
 
-| Profile       | Default path                                                   |
-| ------------- | -------------------------------------------------------------- |
-| Default       | `~/.openclaw/logs/openclaw-YYYY-MM-DD.log`                     |
-| Named profile | `~/.openclaw-<profile>/logs/openclaw-<profile>-YYYY-MM-DD.log` |
+The Gateway rolls its JSONL file daily (host local time).
 
-- The `--dev` shorthand writes `openclaw-dev-YYYY-MM-DD.log`.
-- `OPENCLAW_STATE_DIR` relocates both state and default logs.
-- The profile segment in the filename is lowercase letters, numbers, and dashes.
-  Case, underscores, and literal dashes use a reversible dash escape, so distinct
-  profiles never share a file. Very long values get a bounded hash suffix.
+| Platform and profile       | Default path                                                   |
+| -------------------------- | -------------------------------------------------------------- |
+| Windows, default           | `~/.openclaw/tmp/openclaw/openclaw-YYYY-MM-DD.log`             |
+| macOS/Linux, default       | `~/.openclaw/logs/openclaw-YYYY-MM-DD.log`                     |
+| macOS/Linux, named profile | `~/.openclaw-<profile>/logs/openclaw-<profile>-YYYY-MM-DD.log` |
+
+On Windows, `~/.openclaw/logs/` can still contain health and monitor logs.
+Named profiles use their own state directory and profile-qualified filename.
+
+- `--dev` writes `openclaw-dev-YYYY-MM-DD.log`.
+- `OPENCLAW_STATE_DIR` relocates state and default logs together.
+- The filename encodes profiles with lowercase letters, digits and dashes. Reversible dash
+  escapes distinguish case, underscores and literal dashes. Very long values get
+  a bounded hash suffix.
 - When `logs/` is unsafe or unwritable (wrong owner, world-writable, a symlink),
   and always on Windows, OpenClaw uses `tmp/openclaw-<uid>` under the same state
   directory (`tmp/openclaw` without a numeric user ID). It never writes to another
@@ -42,10 +48,9 @@ directory's `logs/` directory. The date uses the Gateway host's local timezone.
 - An explicit `logging.file` overrides all of these defaults. Distinct Gateways
   must use distinct `logging.file` paths.
 
-After upgrading from the host-wide `/tmp/openclaw/` default, run `openclaw logs`
-to discover the active path, and point external file collectors at the selected
-state directory. Existing old files are not moved or imported. The macOS `scripts/clawlog.sh`
-utility reads unified logs, not these JSONL files.
+When upgrading from `/tmp/openclaw/`, repoint collectors to the active
+state directory. Old files aren't moved or imported. On macOS,
+`scripts/clawlog.sh` reads unified logs instead of JSONL.
 
 If a group- or world-writable ancestor without the sticky bit blocks both log
 directories, the dropped-record warning names that ancestor. Remove group and
