@@ -103,6 +103,8 @@ describe("oMLX prefill memory pressure", () => {
 });
 
 describe("HTTP 413 request bodies without token wording (#194854)", () => {
+  const STRUCTURED_413 =
+    '413 {"error":{"type":"invalid_request_error","message":"Request entity too large"}}';
   const NGINX_413 =
     "413 <html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n<body>\r\n" +
     "<center><h1>413 Request Entity Too Large</h1></center>\r\n<hr><center>nginx</center>\r\n</body>\r\n</html>";
@@ -111,11 +113,21 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
     ["plain text", "413 request entity too large"],
     ["nginx HTML", NGINX_413],
     ["serverless gateway", "413 Request Entity Too Large: FUNCTION_PAYLOAD_TOO_LARGE"],
+    ["structured JSON", STRUCTURED_413],
   ])("does not treat a %s body-size rejection as context overflow", (_label, message) => {
     expect(isContextOverflowError(message)).toBe(false);
     expect(isLikelyContextOverflowError(message)).toBe(false);
     expect(classifyFailoverReason(message)).toBeNull();
     expect(matchesContextOverflowMessage(message, "request-body-too-large")).toBe(true);
+  });
+
+  it("does not let the generic invalid_request_error type turn a body-size 413 into format", () => {
+    expect(
+      classifyFailoverSignal(
+        { status: 413, errorType: "invalid_request_error", message: STRUCTURED_413 },
+        { providerPlugin: null },
+      ),
+    ).toBeNull();
   });
 
   it("does not read a 413 out of an unrelated number", () => {
