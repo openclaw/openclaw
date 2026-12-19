@@ -4,8 +4,14 @@ import { describe, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { seedUnindexedTranscriptForTest } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
+import {
+  resolveSqliteScope,
+  toDatabaseOptions,
+} from "../config/sessions/session-accessor.sqlite-scope.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { drainOpenClawAgentWriteQueuesForTest } from "../state/openclaw-agent-write-admission.test-support.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { openWs } from "./server.auth.test-helpers.js";
@@ -403,6 +409,58 @@ describe("gateway server chat", () => {
         "kept answer",
         "Reset",
         "new turn",
+      ]);
+    });
+  });
+
+  test("chat.history reads imported messages after a non-object legacy row", async () => {
+    await withMainSessionStore(async (dir) => {
+      const sessionId = "sess-main";
+      const scope = {
+        agentId: "main",
+        sessionKey: "agent:main:main",
+        storePath: path.join(dir, "sessions.json"),
+      };
+      await seedUnindexedTranscriptForTest({
+        ...scope,
+        entry: { sessionId, updatedAt: Date.now() },
+        events: [
+          { session_id: sessionId, seq: 0, event_json: "null", created_at: 0 },
+          {
+            session_id: sessionId,
+            seq: 1,
+            event_json: JSON.stringify({
+              type: "message",
+              id: "legacy-answer",
+              parentId: null,
+              message: assistantContent("Readable imported history", 1),
+            }),
+            created_at: 1,
+          },
+        ],
+      });
+      // Preserve imported bytes that the normal transcript writer would reject.
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => {
+          db.prepare(
+            "UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0",
+          ).run("null\0", sessionId);
+        },
+        toDatabaseOptions(resolveSqliteScope(scope)),
+      );
+
+      const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
+        sessionKey: "main",
+      });
+      expect(history.ok, JSON.stringify(history.error)).toBe(true);
+      expect(collectHistoryTextValues(history.payload?.messages ?? [])).toEqual([
+        "Readable imported history",
+      ]);
+      expect(history.payload?.messages).toMatchObject([
+        { __openclaw: { id: "legacy-answer", transcriptPosition: { rawSeq: 1 } } },
+      ]);
+      expect(history.payload?.messages).not.toMatchObject([
+        { __openclaw: { transcriptPosition: { inherited: true } } },
       ]);
     });
   });

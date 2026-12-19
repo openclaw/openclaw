@@ -69,13 +69,16 @@ export function positionTranscriptDisplayEvents<
       .orderBy("seq", "asc")
       .limit(1),
   );
-  const [through] =
+  let through: string | undefined;
+  if (
     header &&
     (header.navigation_valid !== 1 || header.event_type == null || header.event_type === "session")
-      ? readInheritedThrough(
-          safeParseJsonRecord(readProjectionTranscriptPayload(projection, header, header.seq)),
-        )
-      : [];
+  ) {
+    const payload = readProjectionTranscriptPayload(projection, header, header.seq);
+    [through] = readInheritedThrough(
+      header.event_type === "session" ? JSON.parse(payload) : safeParseJsonRecord(payload),
+    );
+  }
   if (through) {
     anchors.push(through);
   }

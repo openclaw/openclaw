@@ -125,6 +125,28 @@ it("resolves large anchor sets without parsing unrelated non-object legacy rows"
   expectNoIdentities();
 });
 
+it("rejects malformed session headers with inherited history", async () => {
+  const rows = await seedRows([
+    JSON.stringify({
+      type: "session",
+      version: 3,
+      id: scope.sessionId,
+      inheritedThrough: ["inherited"],
+    }),
+    JSON.stringify(messageEvent("inherited", null, "Copied question.")),
+    JSON.stringify(messageEvent("local", "inherited", "Local question.")),
+  ]);
+  const eventJson = `${rows[0]!.event_json}\0`;
+  const { db } = openDatabase();
+  expect(db.prepare("SELECT json_valid(?) AS valid").get(eventJson)).toEqual({ valid: 1 });
+  db.prepare("UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0").run(
+    eventJson,
+    scope.sessionId,
+  );
+
+  expect(() => readSessionTranscriptHistoryEvents(scope)).toThrow(SyntaxError);
+});
+
 it.each(["boundary", "paired-result"])(
   "reads imported reset history with SQLite-overdepth %s JSON",
   async (overdepth) => {
