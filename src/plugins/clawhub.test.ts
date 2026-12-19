@@ -35,6 +35,7 @@ const mocks = vi.hoisted(() => ({
   fetchArtifact: vi.fn(),
   fetchSecurity: vi.fn(),
   fetchVersion: vi.fn(),
+  listVersions: vi.fn(),
   download: vi.fn(),
   cleanup: vi.fn(),
   latestVersion: vi.fn(),
@@ -54,6 +55,7 @@ vi.mock("../infra/clawhub-packages.js", async (importOriginal) => ({
   fetchClawHubPackageArtifact: mocks.fetchArtifact,
   fetchClawHubPackageSecurity: mocks.fetchSecurity,
   fetchClawHubPackageVersion: mocks.fetchVersion,
+  listClawHubPackageVersions: mocks.listVersions,
   resolveLatestVersionFromPackage: mocks.latestVersion,
 }));
 
@@ -182,6 +184,7 @@ beforeEach(() => {
   mocks.latestVersion.mockReturnValue("2026.3.22");
   mocks.fetchVersion.mockResolvedValue(clawHubVersionMetadata({ sha256hash: DEMO_ARCHIVE_SHA256 }));
   mocks.fetchArtifact.mockImplementation((params) => mocks.fetchVersion(params));
+  mocks.listVersions.mockResolvedValue({ items: [], nextCursor: null });
   mocks.fetchSecurity.mockImplementation((params: { name?: string; version?: string }) =>
     Promise.resolve(clawHubSecurityResponse(params.name, params.version)),
   );
@@ -678,6 +681,56 @@ it.each([
 });
 
 it.each([
+  ["installs the newest compatible stable release", undefined, undefined, "2026.12.12"],
+  ["keeps the original error when a candidate cannot be read", undefined, "2026.12.14", undefined],
+  ["keeps an explicit version strict", "2026.12.15", undefined, undefined],
+] as const)("implicit latest fallback %s", async (_name, requested, unreadable, installed) => {
+  mocks.parseSpec.mockReturnValueOnce({ name: "demo", version: requested });
+  const firstPage = ["2026.12.15", "2026.12.18-beta.1", "2026.12.14"];
+  const secondPage = ["2026.12.13", "2026.12.12"];
+  mocks.latestVersion.mockReturnValue("2026.12.15");
+  mockPackage({ latestVersion: "2026.12.15", compatibility: { pluginApiRange: ">=2026.12.15" } });
+  mocks.hostVersion.mockReturnValue("2026.12.12");
+  mocks.listVersions.mockImplementation(async ({ cursor }: { cursor?: string }) => ({
+    items: (cursor ? secondPage : firstPage).map((version) => ({ version })),
+    nextCursor: cursor ? null : "page-2",
+  }));
+  mocks.fetchVersion.mockImplementation(async ({ version }: { version: string }) => {
+    if (version === unreadable) {
+      throw new Error("503 Service Unavailable");
+    }
+    return clawHubVersionMetadata({
+      version,
+      sha256hash: DEMO_ARCHIVE_SHA256,
+      compatibility: { pluginApiRange: `>=${version}`, minGatewayVersion: "2026.6.8" },
+    });
+  });
+  const logger = createLoggerSpies();
+  const spec = requested ? `clawhub:demo@${requested}` : "clawhub:demo";
+  const result = await installDemo({ spec, baseUrl: "https://clawhub.ai", logger });
+  if (installed) {
+    expectSuccessfulClawHubInstall(result);
+    expect(downloadCall().version).toBe(installed);
+    expect(logger.warn).toHaveBeenCalledWith(
+      "Resolved clawhub:demo to demo@2026.12.15, but that version is incompatible with this OpenClaw runtime (2026.12.12); using newest compatible demo@2026.12.12.",
+    );
+  } else {
+    expectInstallFailureFields(
+      result,
+      errors.INCOMPATIBLE_PLUGIN_API,
+      'Plugin "demo" requires plugin API >=2026.12.15, but this OpenClaw runtime exposes 2026.12.12. Upgrade OpenClaw or choose an explicit compatible plugin version.',
+    );
+    if (unreadable) {
+      expect(logger.warn).toHaveBeenCalledWith(
+        `Could not inspect demo@${unreadable} while looking for a compatible plugin version: 503 Service Unavailable`,
+      );
+    }
+    expect(mocks.download).not.toHaveBeenCalled();
+  }
+  expect(mocks.listVersions).toHaveBeenCalledTimes(requested ? 0 : 2);
+});
+
+it.each([
   ["beta API floor", "2026.5.27-beta.1", "2026.5.27", ">=2026.5.27", "2026.3.0"],
   ["prerelease minimum", "2026.8.1", "1.0.0-beta.3", ">=2026.7.2-beta.2", "2026.7.2-beta.2"],
 ] as const)("installs with %s", async (_name, host, version, pluginApiRange, minGatewayVersion) => {
@@ -1004,7 +1057,7 @@ it.each<[(typeof errors)[keyof typeof errors], string, RejectedInstall]>([
     }
     const result = await installDemo({ spec });
     expectInstallFailureFields(result, code, error);
-    expectUnused(mocks.download, mocks.installArchive, mocks.cleanup);
+    expectUnused(mocks.listVersions, mocks.download, mocks.installArchive, mocks.cleanup);
   },
 );
 
