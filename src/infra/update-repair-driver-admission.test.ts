@@ -36,7 +36,7 @@ it("points a pending activation at Gateway start instead of support", () => {
     }
   };
   const guidance =
-    "prepared and waiting for the next Gateway start; activate it with `openclaw --profile work gateway start` (`openclaw --profile work gateway restart` if the Gateway is running, `openclaw --profile work gateway run` without a Gateway service); if the new version cannot start, the previous version is restored. A node-only host never starts it; `openclaw --profile work update` retires it once the run has been inactive for 30 minutes";
+    "prepared and waiting for the next Gateway start; activate it with `openclaw --profile work gateway start` (`openclaw --profile work gateway restart` if the Gateway is running, `openclaw --profile work gateway run` without a Gateway service); if the new version cannot start, the previous version is restored. A node-only host never starts it; run `openclaw --profile work update` there instead";
   vi.stubEnv("OPENCLAW_PROFILE", "work");
 
   writeTrial("other-run");

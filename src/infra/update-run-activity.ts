@@ -60,7 +60,7 @@ function pendingActivationGuidance(record: UpdateRunRecord): string | undefined 
     !recordedUpdateRunDrivers(record).length &&
     trial?.phase === "pending" &&
     trial.runId === record.runId
-    ? `prepared and waiting for the next Gateway start; activate it with ${run("gateway start")} (${run("gateway restart")} if the Gateway is running, ${run("gateway run")} without a Gateway service); if the new version cannot start, the previous version is restored. A node-only host never starts it; ${run("update")} retires it once the run has been inactive for 30 minutes`
+    ? `prepared and waiting for the next Gateway start; activate it with ${run("gateway start")} (${run("gateway restart")} if the Gateway is running, ${run("gateway run")} without a Gateway service); if the new version cannot start, the previous version is restored. A node-only host never starts it; run ${run("update")} there instead`
     : undefined;
 }
 
