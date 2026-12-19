@@ -13,11 +13,7 @@ import {
   readCronCallerScope,
 } from "./cron-caller-scope.js";
 import { isDirectGatewayUserClient } from "./cron-creator-authority-admission.js";
-import {
-  canHumanManageCronJob,
-  cronTransferRecipient,
-  isHumanCronJobOwner,
-} from "./cron-human-owner.js";
+import { captureHumanCronAccess } from "./cron-human-owner.js";
 import { assertCronReadCurrent, respondInvalidCronParams } from "./cron-job-access.js";
 import { startCronListDiagnostics } from "./cron-list-diagnostics.js";
 import { projectCronListJobs } from "./cron-list-projection.js";
@@ -98,10 +94,11 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           visible.set(view.id, result);
           return result;
         });
+        const human = captureHumanCronAccess(client);
         for (const job of context.cron.getLoadedJobs() ?? []) {
           const view = visible.get(job.id);
           if (view && job.ownerProfileId === view.ownerProfileId) {
-            view.canManage = canHumanManageCronJob(client, job);
+            view.canManage = human.canManage(job);
             visible.delete(job.id);
           }
           if (!visible.size) {
@@ -127,12 +124,13 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           sortDir: p.sortDir,
           agentId: callerScope ? undefined : requestedAgentId?.value,
         };
-        const matchesRequestScope = (job: CronJob) => {
+        const matchesCurrentJob = (job: CronJob) => {
           const scope = readCronCallerScope(client);
           const currentScope = scope?.manageAll ? undefined : scope;
           const currentDefault = context.cron.getDefaultAgentId();
+          const personal = cronPersonalJobMatches(job, currentScope);
           if (
-            !cronPersonalJobMatches(job, currentScope) &&
+            !personal &&
             !cronJobMatchesCallerScope({
               job,
               callerScope: currentScope,
@@ -142,28 +140,32 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           ) {
             return false;
           }
-          if (!p.sessionKey) {
+          if (p.sessionKey) {
+            const bindingAgentId = resolveCronJobSessionBindings(job, {
+              cfg: context.getRuntimeConfig(),
+              defaultAgentId: currentDefault,
+            }).get(p.sessionKey);
+            if (
+              bindingAgentId === undefined ||
+              (sessionAgentId && bindingAgentId !== sessionAgentId.value)
+            ) {
+              return false;
+            }
+          }
+          if (personal) {
             return true;
           }
-          const bindingAgentId = resolveCronJobSessionBindings(job, {
-            cfg: context.getRuntimeConfig(),
-            defaultAgentId: currentDefault,
-          }).get(p.sessionKey);
+          const human = captureHumanCronAccess(client);
           return (
-            bindingAgentId !== undefined &&
-            (!sessionAgentId || bindingAgentId === sessionAgentId.value)
+            human.owns(job) ||
+            Boolean(human.transferRecipient(job)) ||
+            cronJobIsVisible(job, visibilityRead.resolve(), currentDefault)
           );
         };
         await visibilityRead.prepare();
         const cronVisibility = visibilityRead.resolve();
         diagnostics?.mark("listing");
         const selectedJobIds = new Set<string>();
-        const matchesCurrentJob = (job: CronJob) =>
-          matchesRequestScope(job) &&
-          (cronPersonalJobMatches(job, callerScope) ||
-            isHumanCronJobOwner(client, job) ||
-            Boolean(cronTransferRecipient(client, job)) ||
-            cronJobIsVisible(job, visibilityRead.resolve(), context.cron.getDefaultAgentId()));
         const assertPageCurrent = () => {
           assertCronReadCurrent(options);
           const currentScope = readCronCallerScope(client);

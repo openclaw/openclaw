@@ -22,7 +22,7 @@ import { cronRunsHandler } from "./cron-runs.js";
 export const cronRunHandler = scopedCronJobHandler(
   "cron.run",
   validateCronRunParams,
-  async (options, { jobId, callerScope, job }) => {
+  async (options, { human, jobId, callerScope, job }) => {
     const { params: p, respond, context, client } = options;
     if (
       p.expectedProcessInstanceId &&
@@ -34,11 +34,11 @@ export const cronRunHandler = scopedCronJobHandler(
     let result: Awaited<ReturnType<typeof context.cron.enqueueRun>>;
     const cfg = context.getRuntimeConfig();
     try {
-      assertHumanCronExecutionAccess(client, job);
+      assertHumanCronExecutionAccess(human, job);
       assertCronModelJobAllowed(client, cfg, job);
       const commitGuard = resolveCronMutationCommitGuard(
         options,
-        { callerScope, jobId, allowPersonalRun: true },
+        { human, callerScope, jobId, allowPersonalRun: true },
         {
           modelJobPolicy: { config: cfg, jobId },
         },

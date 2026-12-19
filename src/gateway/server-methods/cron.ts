@@ -70,9 +70,7 @@ import {
   CronPermissionRefusal,
   assertHumanCronExecutionAccess,
   assertHumanCronTargetAccess,
-  canHumanManageCronJob,
-  isHumanCronJobOwner,
-  cronTransferRecipient,
+  captureHumanCronAccess,
   prepareCronOwnerChange,
 } from "./cron-human-owner.js";
 import {
@@ -118,14 +116,12 @@ export const cronHandlers: GatewayRequestHandlers = {
   "cron.get": scopedCronJobHandler(
     "cron.get",
     validateCronGetParams,
-    ({ respond, client }, { job }) =>
+    ({ respond, client }, { human, job }) =>
       respond(
         true,
         {
           ...cronJobReadView(job),
-          ...(isDirectGatewayUserClient(client)
-            ? { canManage: canHumanManageCronJob(client, job) }
-            : {}),
+          ...(isDirectGatewayUserClient(client) ? { canManage: human.canManage(job) } : {}),
         },
         undefined,
       ),
@@ -174,6 +170,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       respondInvalidCronParams(respond, "cron.update", "patch did not normalize");
       return;
     }
+    const human = captureHumanCronAccess(client);
     const callerScope = readCronCallerScope(client);
     const jobId = resolveCronJobId(candidate);
     if (!jobId) {
@@ -203,10 +200,10 @@ export const cronHandlers: GatewayRequestHandlers = {
       candidate.expectedConfigRevision &&
       singleField &&
       patch.ownerProfileId &&
-      patch.ownerProfileId === cronTransferRecipient(client, currentJob)
+      patch.ownerProfileId === human.transferRecipient(currentJob)
         ? patch.ownerProfileId
         : undefined;
-    if (!canHumanManageCronJob(client, currentJob, acceptingOwner)) {
+    if (!human.canManage(currentJob, acceptingOwner)) {
       respondCronJobNotFound(respond, jobId);
       return;
     }
@@ -244,12 +241,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       (personalEdit || accountOnly ? resolveCronJobConfigRevision(currentJob) : undefined);
     let assertOwnerSelectionCurrent: (() => void) | undefined;
     try {
-      assertOwnerSelectionCurrent = await prepareCronOwnerChange(
-        client,
-        currentJob,
-        patch,
-        acceptingOwner,
-      );
+      assertOwnerSelectionCurrent = await prepareCronOwnerChange(client, patch);
     } catch (error) {
       respondUpdateError(error);
       return;
@@ -257,8 +249,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     let offerOwnerProfileId: string | null | undefined;
     const transferTo = patch.ownerProfileId;
     const changingOwner = Boolean(transferTo && transferTo !== currentJob.ownerProfileId);
-    const assigningSelf =
-      changingOwner && !callerScope && client?.authenticatedUserProfile?.profileId === transferTo;
+    const assigningSelf = changingOwner && !callerScope && human.profileId === transferTo;
     const assigningSharedOwner = assigningSelf && transferTo === GATEWAY_OWNER_PROFILE_ID;
     const takingOwnership = Boolean(
       acceptingOwner ||
@@ -360,17 +351,17 @@ export const cronHandlers: GatewayRequestHandlers = {
       | undefined;
     let deliveryPreview: CronDeliveryPreview | undefined;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
-      assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
+      assertHumanCronJobAccess(human, jobToUpdate, acceptingOwner);
       if (changingOwner && !acceptingOwner && transferTo === GATEWAY_OWNER_PROFILE_ID) {
         await assertSharedOwnerAssignment(
-          client,
+          human,
           jobToUpdate,
           patch,
-          context.getRuntimeConfig(),
+          cfg,
           assigningSharedOwner && singleField ? candidate.expectedConfigRevision : undefined,
         );
       }
-      assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
+      assertHumanCronExecutionAccess(human, jobToUpdate, takingOwnership ? undefined : patch);
       assertOwnerSelectionCurrent?.();
       assertCronModelJobAllowed(client, cfg, jobToUpdate, patch);
       const nextJob = await assertValidCronUpdatePatch({
@@ -389,6 +380,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       }
       await assertHumanCronTargetAccess(
         client,
+        human,
         cfg,
         jobToUpdate,
         nextJob,
@@ -571,11 +563,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         !currentJob.requiresOperatorSource &&
         nextJob.payload.kind === "agentTurn" &&
         patch.enabled !== false &&
-        isDirectGatewayUserClient(client) &&
-        !client?.internal?.agentToolCaller &&
         client?.internal?.authenticatedOperator === true &&
-        isHumanCronJobOwner(client, currentJob) &&
-        operatorScopeSatisfied("operator.write", client.connect.scopes ?? []);
+        human.directWriter &&
+        human.owns(currentJob);
       const captureSource =
         ownerSaving ||
         ownerDeviceAction === "replace" ||
@@ -671,7 +661,7 @@ export const cronHandlers: GatewayRequestHandlers = {
     }
     const commitGuard = resolveCronMutationCommitGuard(
       request,
-      { callerScope, jobId, allowPersonalEdit: true, acceptingOwner },
+      { human, callerScope, jobId, allowPersonalEdit: true, acceptingOwner },
       {
         assertCurrent: () => {
           assertOwnerSelectionCurrent?.();
@@ -861,7 +851,7 @@ export const cronHandlers: GatewayRequestHandlers = {
   "cron.remove": scopedCronJobHandler(
     "cron.remove",
     validateCronRemoveParams,
-    async (request, { jobId, callerScope, job }) => {
+    async (request, { human, jobId, callerScope, job }) => {
       const { params, respond, context, client } = request;
       const defaultAgentId = context.cron.getDefaultAgentId();
       const usesCurrentJobCapability = !cronJobMatchesCallerScope({
@@ -876,6 +866,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       let result: Awaited<ReturnType<typeof context.cron.remove>>;
       try {
         let commitGuard = resolveCronMutationCommitGuard(request, {
+          human,
           callerScope,
           jobId,
           allowCurrentJob: usesCurrentJobCapability,

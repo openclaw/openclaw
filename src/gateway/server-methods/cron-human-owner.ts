@@ -59,10 +59,7 @@ function directCronOwner(client: GatewayClient | null | undefined) {
 }
 
 export function isDirectCronOwnerClient(client: GatewayClient | null | undefined): boolean {
-  return (
-    operatorScopeSatisfied("operator.write", client?.connect?.scopes ?? []) &&
-    Boolean(directCronOwner(client))
-  );
+  return captureHumanCronAccess(client).directWriter;
 }
 
 export function matchesSharedCronOwner(
@@ -81,77 +78,57 @@ export function matchesSharedCronOwner(
   );
 }
 
-export function isHumanCronJobOwner(
-  client: GatewayClient | null | undefined,
-  job: CronStoredJob,
-): boolean {
+export function captureHumanCronAccess(client: GatewayClient | null | undefined) {
   const owner = directCronOwner(client);
-  if (!owner || !job.ownerProfileId) {
-    return false;
-  }
-  const { profileId, authority } = owner;
-  if (authority) {
-    return matchesSharedCronOwner(job, authority);
-  }
-  const ownerId = readResidentUserProfileId(job.ownerProfileId);
-  return Boolean(
-    ownerId &&
-    ownerId !== GATEWAY_OWNER_PROFILE_ID &&
-    ownerId === readResidentUserProfileId(profileId),
-  );
+  const scopes = client?.connect?.scopes ?? [];
+  const admin = scopes.includes("operator.admin");
+  const directWriter = Boolean(owner) && operatorScopeSatisfied("operator.write", scopes);
+  const canManageAny = !client?.connect || Boolean(client.internal?.agentRuntimeIdentity) || admin;
+  const owns = (job: CronStoredJob) => {
+    if (!owner || !job.ownerProfileId) {
+      return false;
+    }
+    if (owner.authority) {
+      return matchesSharedCronOwner(job, owner.authority);
+    }
+    const ownerId = readResidentUserProfileId(job.ownerProfileId);
+    return Boolean(
+      ownerId &&
+      ownerId !== GATEWAY_OWNER_PROFILE_ID &&
+      ownerId === readResidentUserProfileId(owner.profileId),
+    );
+  };
+  const transferRecipient = (job: CronJob) =>
+    directWriter &&
+    owner &&
+    job.pendingOwnerProfileId === owner.profileId &&
+    (owner.profileId !== GATEWAY_OWNER_PROFILE_ID || admin)
+      ? owner.profileId
+      : undefined;
+  return {
+    profileId: client?.authenticatedUserProfile?.profileId,
+    admin,
+    directWriter,
+    canManageAny,
+    owns,
+    transferRecipient,
+    canManage: (job: CronStoredJob, accepting?: string) =>
+      accepting
+        ? accepting === transferRecipient(job)
+        : canManageAny || (directWriter && owns(job)),
+  };
 }
 
-export function cronTransferRecipient(
-  client: GatewayClient | null | undefined,
-  job: CronJob,
-): string | undefined {
-  const id = client?.authenticatedUserProfile?.profileId;
-  return id &&
-    job.pendingOwnerProfileId === id &&
-    (id !== GATEWAY_OWNER_PROFILE_ID || client?.connect.scopes?.includes("operator.admin")) &&
-    isDirectCronOwnerClient(client)
-    ? id
-    : undefined;
-}
-
-export function canHumanManageCronJob(
-  client: GatewayClient | null | undefined,
-  job: CronStoredJob,
-  accepting?: string,
-): boolean {
-  if (accepting) {
-    return accepting === cronTransferRecipient(client, job);
-  }
-  if (
-    !client?.connect ||
-    client.internal?.agentRuntimeIdentity ||
-    client.connect.scopes?.includes("operator.admin")
-  ) {
-    return true;
-  }
-  return (
-    operatorScopeSatisfied("operator.write", client.connect.scopes ?? []) &&
-    isHumanCronJobOwner(client, job)
-  );
-}
+export type HumanCronAccess = ReturnType<typeof captureHumanCronAccess>;
 
 export class CronPermissionRefusal extends OperatorRefusalError {}
 
-function sharedAcceptanceRefusal() {
-  return new CronPermissionRefusal("automation-shared-acceptance-required", {
-    action: "accept this transfer",
-  });
-}
-
 export function assertHumanCronJobAccess(
-  client: GatewayClient | null | undefined,
+  human: HumanCronAccess,
   job: CronStoredJob,
   accepting?: string,
 ): void {
-  if (!canHumanManageCronJob(client, job, accepting)) {
-    if (accepting === GATEWAY_OWNER_PROFILE_ID && job.pendingOwnerProfileId === accepting) {
-      throw sharedAcceptanceRefusal();
-    }
+  if (!human.canManage(job, accepting)) {
     throw new TypeError(
       "Only the automation's human owner or an administrator can change or run it.",
     );
@@ -159,7 +136,7 @@ export function assertHumanCronJobAccess(
 }
 
 export async function assertSharedOwnerAssignment(
-  client: GatewayClient | null,
+  human: HumanCronAccess,
   job: CronStoredJob,
   patch: CronJobPatch,
   cfg: OpenClawConfig,
@@ -171,13 +148,19 @@ export async function assertSharedOwnerAssignment(
       if (actual !== acceptanceRevision) {
         throw new CronJobConfigRevisionConflictError(acceptanceRevision, actual);
       }
-      throw sharedAcceptanceRefusal();
+      throw new CronPermissionRefusal("automation-shared-acceptance-required", {
+        action: "accept this transfer",
+      });
     }
-    throw new TypeError("Use the current transfer offer to accept this automation.");
+    throw new TypeError(
+      human.profileId === GATEWAY_OWNER_PROFILE_ID && human.directWriter && human.admin
+        ? "Use the current transfer offer to accept this automation."
+        : "This transfer offer is pending. Please wait for the recipient to accept it.",
+    );
   }
   if (job.enabled && acceptanceRevision) {
     throw new TypeError(
-      "Refresh the automation and accept the current transfer offer. To assign without an offer, save its full settings.",
+      "Save the full settings to start a new transfer offer. The verified Shared owner administrator must accept it.",
     );
   }
   if (
@@ -188,7 +171,7 @@ export async function assertSharedOwnerAssignment(
       "Only paused agent turns can be assigned to Shared owner this way. Select an available personal profile.",
     );
   }
-  if (job.enabled || client?.authenticatedUserProfile?.profileId !== GATEWAY_OWNER_PROFILE_ID) {
+  if (job.enabled || human.profileId !== GATEWAY_OWNER_PROFILE_ID) {
     if (!isOpenClawIdEnabled(cfg.gateway?.openclawId)) {
       throw new TypeError(
         "OpenClaw ID is disabled. Select an available personal profile instead of Shared owner.",
@@ -209,7 +192,7 @@ export async function assertSharedOwnerAssignment(
       "To assign a paused agent turn without a transfer offer, save its full settings.",
     );
   }
-  if (!directCronOwner(client)?.authority || !client.connect.scopes?.includes("operator.admin")) {
+  if (!human.directWriter || !human.admin) {
     throw new CronPermissionRefusal("automation-shared-owner-required", {
       action: "assign this automation to Shared owner",
     });
@@ -218,9 +201,7 @@ export async function assertSharedOwnerAssignment(
 
 export async function prepareCronOwnerChange(
   client: GatewayClient | null | undefined,
-  job: CronJob,
   patch: CronJobPatch,
-  accepting?: string,
 ): Promise<(() => void) | undefined> {
   if (patch.ownerProfileId === undefined) {
     return undefined;
@@ -228,7 +209,6 @@ export async function prepareCronOwnerChange(
   if (client?.internal?.agentRuntimeIdentity) {
     throw new TypeError("Change the human owner from the Automations page.");
   }
-  assertHumanCronJobAccess(client, job, accepting);
   const selection = await prepareUserProfileSelectionAuthority(patch.ownerProfileId);
   if (!selection) {
     throw new TypeError("Select an existing human owner.");
@@ -242,15 +222,11 @@ export async function prepareCronOwnerChange(
 }
 
 export function assertHumanCronExecutionAccess(
-  client: GatewayClient | null | undefined,
+  human: HumanCronAccess,
   job: CronStoredJob,
   patch?: CronJobPatch,
 ): void {
-  if (
-    !client?.connect ||
-    client.internal?.agentRuntimeIdentity ||
-    client.connect.scopes?.includes("operator.admin")
-  ) {
+  if (human.canManageAny) {
     return;
   }
   const hostCommand =
@@ -289,13 +265,14 @@ export function assertHumanCronExecutionAccess(
 
 export async function assertHumanCronTargetAccess(
   client: GatewayClient | null,
+  human: HumanCronAccess,
   cfg: OpenClawConfig,
   previous: CronJob,
   next: CronStoredJob,
   defaultAgentId?: string,
   newExecution = false,
 ): Promise<void> {
-  if (!isDirectCronOwnerClient(client) || client?.connect?.scopes?.includes("operator.admin")) {
+  if (!human.directWriter || human.admin) {
     return;
   }
   if (
