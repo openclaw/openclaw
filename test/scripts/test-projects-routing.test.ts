@@ -375,16 +375,19 @@ describe("test-projects args", () => {
     ]);
   });
 
-  it("keeps boolean API switches out of positional selection", () => {
-    const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
-    const [spec] = runSpecs([config, "--", "--api.strictPort", "list", "--filesOnly"]);
-    const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
-    expect(args).toContain("list");
-    expect(args).not.toContain("run");
-    expect(parseCLI(["vitest", ...args]).options.api).toMatchObject({ strictPort: true });
-    const file = "src/commands/models.set.e2e.test.ts";
-    expect(parseArgs(["--api.strictPort", file]).targetArgs).toContain(file);
-  });
+  it.each(["--api.strictPort", "--coverage.enabled", "--coverage.clean"])(
+    "keeps boolean switch %s out of positional selection",
+    (flag) => {
+      const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
+      const [spec] = runSpecs([config, "--", flag, "list", "--filesOnly"]);
+      const args = spec!.pnpmArgs.slice(VITEST_NODE_PREFIX.length);
+      expect(args).toContain("list");
+      expect(args).not.toContain("run");
+      expect(parseCLI(["vitest", ...args]).filter).not.toContain("list");
+      const file = "src/commands/models.set.e2e.test.ts";
+      expect(parseArgs([flag, file]).targetArgs).toContain(file);
+    },
+  );
 
   it("keeps a literal list after the native separator in execution mode", () => {
     const config = "test/vitest/vitest.unit-fast-isolated.config.ts";

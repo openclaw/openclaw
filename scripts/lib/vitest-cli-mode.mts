@@ -1,68 +1,19 @@
+import { createCLI } from "vitest/node";
+
 const NON_RUN_VITEST_SUBCOMMANDS = new Set(["bench", "list", "related"]);
-const VITEST_OPTIONS_WITH_VALUE = new Set([
-  "--api",
-  "--api.host",
-  "--api.port",
-  "--attachmentsDir",
-  "--bail",
-  "--browser",
-  "--config",
-  "--configLoader",
-  "-c",
-  "--changed",
-  "--dir",
-  "--diff",
-  "--environment",
-  "--exclude",
-  "--execArgv",
-  "--fsModuleCachePath",
-  "--hookTimeout",
-  "--inspect",
-  "--inspectBrk",
-  "--json",
-  "--listTags",
-  "--maxConcurrency",
-  "--maxWorkers",
-  "--mergeReports",
-  "--mode",
-  "--outputFile",
-  "--pool",
-  "--project",
-  "-p",
-  "--reporter",
-  "--reporters",
-  "--repeats",
-  "--retry",
-  "--root",
-  "-r",
-  "--sequence",
-  "--sequence.hooks",
-  "--sequence.seed",
-  "--sequence.sequencer",
-  "--sequence.setupFiles",
-  "--shard",
-  "--silent",
-  "--slowTestThreshold",
-  "--staticParseConcurrency",
-  "--tagsFilter",
-  "--teardownTimeout",
-  "--testNamePattern",
-  "-t",
-  "--testTimeout",
-  "--update",
-  "-u",
-  "--vmMemoryLimit",
-]);
-const VITEST_DOTTED_OPTIONS_WITH_VALUE_PREFIXES = [
-  "--browser.",
-  "--coverage.",
-  "--diff.",
-  "--expect.",
-  "--experimental.",
-  "--outputFile.",
-  "--retry.",
-  "--typecheck.",
-];
+const VITEST_OPTION_TAKES_VALUE = (() => {
+  const cli = createCLI();
+  return new Map(
+    [cli.globalCommand, ...cli.commands].flatMap((command) =>
+      command.options.flatMap((option) =>
+        option.names.map(
+          (name) =>
+            [`${name.length === 1 ? "-" : "--"}${name}`, option.isBoolean !== true] as const,
+        ),
+      ),
+    ),
+  );
+})();
 
 export function vitestOptionConsumesNextArg(arg: string, nextArg?: string): boolean {
   const token = arg.replace(/[=]$/u, "");
@@ -79,12 +30,15 @@ export function vitestOptionConsumesNextArg(arg: string, nextArg?: string): bool
     /([a-z])-([a-z])/gu,
     (_, a: string, b: string) => a + b.toUpperCase(),
   );
-  return (
-    nextArg === "true" ||
-    nextArg === "false" ||
-    VITEST_OPTIONS_WITH_VALUE.has(option) ||
-    VITEST_DOTTED_OPTIONS_WITH_VALUE_PREFIXES.some((prefix) => option.startsWith(prefix))
-  );
+  if (nextArg === "true" || nextArg === "false") {
+    return true;
+  }
+  const takesValue = VITEST_OPTION_TAKES_VALUE.get(option);
+  if (takesValue !== undefined) {
+    return takesValue;
+  }
+  const dot = option.indexOf(".");
+  return dot >= 0 && VITEST_OPTION_TAKES_VALUE.has(option.slice(0, dot));
 }
 
 export const VITEST_SUBCOMMANDS = new Set([
