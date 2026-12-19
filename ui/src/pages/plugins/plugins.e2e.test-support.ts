@@ -547,7 +547,7 @@ async function captureScreenshot(
 
 async function newContext(
   viewport = desktopViewport,
-  options: Pick<BrowserContextOptions, "hasTouch" | "recordVideo"> = {},
+  options: Pick<BrowserContextOptions, "hasTouch" | "locale" | "recordVideo"> = {},
 ): Promise<BrowserContext> {
   return browser.newContext({
     locale: "en-US",
