@@ -9,9 +9,14 @@ import {
 } from "../../lib/chat/outbox-store-projection.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
-import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
+import {
+  visibleDeliverySessionMatches,
+  visibleSessionMatches,
+  visibleStoredSessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import {
   areStoredUiSessionKeysEquivalent,
+  areUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
   normalizeAgentId,
   resolveStoredUiConversationIdentity,
@@ -37,6 +42,17 @@ export function chatOutboxConversationKey(
     ? resolveUiConversationIdentity(host, item.routingSessionKey ?? scope.sessionKey, scope.agentId)
         .sessionKey
     : undefined;
+}
+
+export function chatOutboxDeliveryTarget(scope: StoredChatOutboxScope, item: ChatQueueItem) {
+  const reviewedRetry = item.retryLifecycleRevision !== undefined;
+  const storedSelection = item.routingSessionKey === undefined && !reviewedRetry;
+  return {
+    route: item.routingSessionKey ?? scope.sessionKey,
+    reviewedRetry,
+    matches: storedSelection ? visibleStoredSessionMatches : visibleSessionMatches,
+    keysMatch: storedSelection ? areStoredUiSessionKeysEquivalent : areUiSessionKeysEquivalent,
+  };
 }
 
 const recoveryPanes = new WeakMap<

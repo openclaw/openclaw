@@ -468,13 +468,8 @@ export function createKnowledgeService(
             }
             let source: { sha256?: string; offset?: number } | undefined = finishing?.file;
             if (finishing && decision) {
-              if (
-                !hasMemorySourceSelection(selection) ||
-                (learning && finishing.file.path === "DREAMS.md")
-              ) {
-                throw new Error(
-                  "Use the existing file-only or Dreaming diary workflow for this source.",
-                );
+              if (!hasMemorySourceSelection(selection)) {
+                throw new Error("Use the file-only import for this source.");
               }
               source = await verifyMemoryImportSource(
                 tool,
@@ -497,12 +492,7 @@ export function createKnowledgeService(
                 if (sha256 && checkpoint === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
-                if (
-                  !learning &&
-                  !reviewReason &&
-                  path !== "DREAMS.md" &&
-                  hasMemorySourceSelection(selection)
-                ) {
+                if (!learning && !reviewReason && hasMemorySourceSelection(selection)) {
                   throw new Error(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
@@ -669,8 +659,7 @@ export function createKnowledgeService(
               ? finishing?.file
               : undefined,
             requestedFiles?.map((file) => file.path),
-            async () =>
-              (await listSources())?.filter((file) => file !== "MEMORY.md" && file !== "DREAMS.md"),
+            async () => (await listSources())?.filter((file) => file !== "MEMORY.md"),
           );
           if (typeof nextAction === "string" && !("nextAction" in result)) {
             return { ...result, nextAction };

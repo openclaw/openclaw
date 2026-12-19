@@ -18,6 +18,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { pluginInstallOperations } from "./install-progress.ts";
 import type { PluginRowMessage } from "./plugin-row-message.tsx";
@@ -95,11 +96,7 @@ function createConsentHarness(
     message: (key: string) => messages.get(key),
     emit: (requestId: string, status = "started") => {
       for (const listener of listeners) {
-        listener({
-          type: "event",
-          event: "plugins.install.progress",
-          payload: activity(requestId, status),
-        });
+        listener(gatewayEventFrame("plugins.install.progress", activity(requestId, status)));
       }
     },
     refresh: refreshCatalog,

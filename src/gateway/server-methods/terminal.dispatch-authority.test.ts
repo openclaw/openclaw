@@ -13,6 +13,7 @@ import { createDirectChatContext } from "../server-chat.agent-events.test-helper
 import { createTerminalLaunchPolicy } from "../terminal/launch.js";
 import { TerminalSessionManager } from "../terminal/session-manager.js";
 import type { GatewayClient } from "./client-types.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { terminalUploadHandlers } from "./terminal-upload.js";
 import { openTerminalSession } from "./terminal.js";
 
@@ -260,11 +261,7 @@ it.each([
       await uploading;
       if (disabled && !trusted) {
         expect.soft(uploads).toEqual([]);
-        expect(respond).toHaveBeenCalledWith(
-          false,
-          undefined,
-          expect.objectContaining({ code: "FORBIDDEN", details: { code: "UPLOADS_DISABLED" } }),
-        );
+        expectRpcError(respond, { code: "FORBIDDEN", details: { code: "UPLOADS_DISABLED" } });
       } else {
         expect(uploads).toHaveLength(1);
         expect(JSON.stringify(uploads[0])).not.toContain("assertCommitAllowed");

@@ -15,14 +15,17 @@ import {
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import {
   createStagedAttachment,
   reloadChatDocumentStorage,
 } from "./chat-delivery-attachments.test-support.ts";
+import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
+import { groupedToolOutputReader } from "./chat-live-tool-output-demand.ts";
 import {
   resumeStoredChatOutboxes as resumeStoredWithDependencies,
   scheduleStoredChatOutboxDrain,
@@ -950,6 +953,132 @@ it.each([
   expect(listStoredChatOutboxes(host)).toEqual([]);
 });
 
+it.each(["original", "another"])(
+  "waits for the visible reply subscription after disconnecting in %s",
+  async (disconnected) => {
+    const { sent } = await loseGuardedAck();
+    const subscribed = createDeferred<{ key: string }>();
+    const host = makeChatHost({
+      currentSessionId: "original",
+      reconnectResumeSessionId: disconnected,
+      requestHandlers: {
+        "sessions.messages.subscribe": () => subscribed.promise,
+        "chat.send": ack("in_flight"),
+      },
+    });
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const ready = syncSelectedSessionMessageSubscription(host);
+    const replay = resumeStoredChatOutboxes(host);
+    try {
+      await vi.dynamicImportSettled();
+      expect(requestCalls(host.request, "sessions.messages.subscribe")).toHaveLength(1);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    } finally {
+      subscribed.resolve({ key: host.sessionKey });
+      await Promise.all([ready, replay]);
+    }
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toEqual([
+      disconnected === "original"
+        ? { ...requireRecord(sent, "original"), __controlUiReconnectResume: true }
+        : sent,
+    ]);
+  },
+);
+
+it.each(["failed", "superseded"] as const)(
+  "keeps a lost-ack replay queued for a new observer after a %s subscription",
+  async (outcome) => {
+    const { input } = await loseGuardedAck();
+    const initialReply = createDeferred<{ key: string }>();
+    const replacementReply = createDeferred<{ key: string }>();
+    const subscribe = vi
+      .fn(() => replacementReply.promise)
+      .mockImplementationOnce(() => initialReply.promise);
+    const host = makeChatHost({
+      currentSessionId: "original",
+      reconnectResumeSessionId: "original",
+      requestHandlers: { "sessions.messages.subscribe": subscribe, "chat.send": ack("in_flight") },
+    });
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const initial = syncSelectedSessionMessageSubscription(host);
+    const replay = resumeStoredChatOutboxes(host);
+    await vi.dynamicImportSettled();
+    if (outcome === "failed") {
+      initialReply.reject(new Error("Subscription failed"));
+      expect(await initial).toBe(false);
+      await replay;
+    }
+    const release = groupedToolOutputReader(host, vi.fn())();
+    if (release) {
+      onTestFinished(release);
+    }
+    const replacement = syncSelectedSessionMessageSubscription(host, { force: true });
+    if (outcome === "superseded") {
+      initialReply.resolve({ key: host.sessionKey });
+    }
+    try {
+      await vi.dynamicImportSettled();
+      expect(subscribe).toHaveBeenCalledTimes(2);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+      expect(host.chatQueue[0]).toMatchObject({ sendRunId: input.sendRunId, sendAttempts: 1 });
+    } finally {
+      replacementReply.resolve({ key: host.sessionKey });
+      await Promise.all([replacement, replay]);
+    }
+    expect(await initial).toBe(false);
+    expect(await replacement).toBe(true);
+    await waitForFast(() => expect(host.chatRunId).toBe(input.sendRunId));
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  },
+);
+
+it.each(["pending", "failed"] as const)(
+  "keeps the original retry when switching from a %s subscription to an unavailable chat",
+  async (phase) => {
+    const { sent } = await loseGuardedAck();
+    const original = createDeferred<{ key: string }>();
+    const other = "agent:main:other";
+    const host = makeChatHost({
+      currentSessionId: "original",
+      requestHandlers: {
+        "sessions.messages.subscribe": ({ key }: { key: string }) => {
+          if (key === other) {
+            throw new Error("Other conversation unavailable");
+          }
+          return original.promise;
+        },
+        "chat.send": ack("in_flight"),
+      },
+    });
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const key = host.sessionKey;
+    const initial = syncSelectedSessionMessageSubscription(host);
+    const replay = resumeStoredChatOutboxes(host);
+    await vi.dynamicImportSettled();
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    if (phase === "failed") {
+      original.reject(new Error("Original subscription unavailable"));
+      expect(await initial).toBe(false);
+      await replay;
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+    }
+    host.sessionKey = other;
+    host.currentSessionId = "other";
+    const replacement = syncSelectedSessionMessageSubscription(host, { force: true });
+    try {
+      expect(await replacement).toBe(false);
+      await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(1));
+    } finally {
+      if (phase === "pending") {
+        original.resolve({ key });
+      }
+      await Promise.all([initial, replay]);
+    }
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toEqual([sent]);
+    expect(host.chatRunId).toBeNull();
+  },
+);
+
 it("keeps a guarded send identical after losing the ACK and reconnecting without the capability", async () => {
   const { sent } = await loseGuardedAck();
   const next = makeChatHost({
@@ -1174,6 +1303,134 @@ it.each(["retry", "receipt", "unattempted"])(
   },
 );
 
+it.each(["failed history", "active run", "failed subscription", "an active roster entry"])(
+  "checks a reviewed legacy Retry against its own thread, not a sibling with %s",
+  async (siblingState) => {
+    const attempted = siblingState === "failed subscription";
+    const saved = idleChatHistory(second);
+    saved.sessionInfo.sessionId = "saved-session";
+    saved.sessionInfo.lifecycleRevision = "reviewed";
+    saved.sessionInfo.activeLeafEntryId = "saved-leaf";
+    const host = makeChatHost({
+      sessionKey: first,
+      sessionsResult:
+        siblingState === "an active roster entry"
+          ? sessionsResult([
+              { ...idleChatHistory(first).sessionInfo, hasActiveRun: true, status: "running" },
+            ])
+          : null,
+      chatQueue: [
+        queued("retry", "Retained retry", 1, attempted ? "waiting-reconnect" : "waiting-idle", {
+          sessionKey: second,
+          sessionId: "saved-session",
+          retryLifecycleRevision: "reviewed",
+          sendRunId: "saved-key",
+          sendAttempts: attempted ? 1 : 0,
+        }),
+      ],
+      requestHandlers: {
+        "sessions.messages.subscribe": () => {
+          throw new Error("No sibling subscription");
+        },
+        "chat.history": (params: unknown) => {
+          if (requireRecord(params, "history").sessionKey === second) {
+            return saved;
+          }
+          if (siblingState === "failed history") {
+            throw new GatewayRequestError({
+              code: "INVALID_REQUEST",
+              message: "No sibling history",
+            });
+          }
+          return { messages: [] };
+        },
+        "chat.send": ack("started"),
+      },
+    });
+    admitAndSubscribe(host);
+    await loadChatHistory(host, { deferBranches: true });
+    if (attempted) {
+      expect(await syncSelectedSessionMessageSubscription(host)).toBe(false);
+    }
+    const siblingRunId = siblingState === "active run" ? "sibling-run" : null;
+    host.chatRunId = siblingRunId;
+
+    await resumeStoredChatOutboxes(host);
+
+    expect(
+      requestCalls(host.request, "chat.history").map(
+        ([, params]) => requireRecord(params, "history").sessionKey,
+      ),
+    ).toEqual([first, second]);
+    const sends = requestCalls(host.request, "chat.send");
+    expect(sends).toHaveLength(1);
+    expect(sends[0]?.[1]).toMatchObject({
+      sessionKey: second,
+      sessionId: "saved-session",
+      expectedLeafEntryId: "saved-leaf",
+      idempotencyKey: "saved-key",
+    });
+    expect(host.chatRunId).toBe(siblingRunId);
+  },
+);
+
+it.each(["original", "replacement"])(
+  "replays a guarded legacy Matrix send only in the saved conversation (visible: %s)",
+  async (sessionId) => {
+    const sessionKey = "agent:main:matrix:direct:@alice:example.test:thread:$Ab";
+    const history = { ...idleChatHistory(sessionKey), sessionId };
+    history.sessionInfo.sessionId = sessionId;
+    const send = vi.fn(ack("ok")).mockImplementationOnce(ack("timeout"));
+    const host = makeChatHost({
+      sessionKey,
+      currentSessionId: "original",
+      chatQueue: [
+        queued("retained-input", "Lost receipt", 1, "waiting-reconnect", {
+          sendRunId: "retained-matrix-send",
+          sendAttempts: 1,
+          offlineTarget: "guarded",
+          sessionId: "original",
+          expectedLeafEntryId: "anchor",
+        }),
+      ],
+      requestHandlers: { "chat.history": history, "chat.send": send },
+    });
+    advertiseIdle(host);
+    admitAndSubscribe(host);
+    await resumeStoredChatOutboxes(host);
+    await loadChatHistory(host, { deferBranches: true });
+    expect(host.currentSessionId).toBe(sessionId);
+    const saved = listStoredChatOutboxes(host)[0]?.queue[0];
+    expect(saved).toMatchObject({
+      sendState: "held",
+      offlineTarget: "guarded",
+      sessionId: "original",
+    });
+    expect(saved?.routingSessionKey).toBeUndefined();
+    expect(saved?.retryAbortedAttempt).toBeUndefined();
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      sessionKey: sessionKey.toLowerCase(),
+      sessionId: "original",
+      expectedSessionId: "original",
+      requireIdle: true,
+      expectedLeafEntryId: "anchor",
+      idempotencyKey: "retained-matrix-send",
+    });
+
+    await retryQueuedChatMessage(host, "retained-input", { source: "user" });
+
+    if (sessionId === "replacement") {
+      expect(send).toHaveBeenCalledOnce();
+      expect(listStoredChatOutboxes(host)[0]?.queue[0]).toEqual(saved);
+      return;
+    }
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
+    expect(listStoredChatOutboxes(host)).toEqual([]);
+  },
+);
+
 it("flushes a stored folded Matrix DM outbox for its selected live conversation", async () => {
   const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
   const host = makeChatHost({
@@ -1200,6 +1457,77 @@ it("flushes a stored folded Matrix DM outbox for its selected live conversation"
     idempotencyKey: "retained-matrix-send",
   });
   await waitForFast(() => expect(host.chatQueue).toEqual([]));
+});
+
+it("keeps an unbound legacy attempt held until its saved thread is reviewed", async () => {
+  const host = makeChatHost({
+    sessionKey: first,
+    chatQueue: [
+      queued("unbound", "Retained input", 1, "waiting-reconnect", {
+        sessionKey: second,
+        sendRunId: "original-key",
+        sendAttempts: 1,
+      }),
+    ],
+    requestHandlers: {
+      "chat.history": ({ sessionKey }: { sessionKey: string }) => {
+        const history = { ...idleChatHistory(sessionKey), sessionId: "shared-id" };
+        history.sessionInfo.sessionId = history.sessionId;
+        return history;
+      },
+      "chat.send": ack("ok"),
+    },
+  });
+  const owner = admitAndSubscribe(host);
+  await resumeStoredChatOutboxes(host);
+  await loadChatHistory(host, { deferBranches: true });
+  const held = listStoredChatOutboxes(host)[0]?.queue[0];
+  expect(held).toMatchObject({ sendState: "held", sendRunId: "original-key" });
+  expect(held?.sessionId).toBeUndefined();
+  expect(held?.routingSessionKey).toBeUndefined();
+  expect(host.currentSessionId).toBe("shared-id");
+
+  await retryQueuedChatMessage(host, "unbound", { source: "user" });
+  expect(requestCalls(host.request, "chat.send")).toEqual([]);
+  expect(listStoredChatOutboxes(host)[0]?.queue[0]).toEqual(held);
+
+  host.sessionKey = second;
+  owner.syncHost(host);
+  await loadChatHistory(host, { deferBranches: true });
+  await retryQueuedChatMessage(host, "unbound", { source: "user" });
+  const sends = requestCalls(host.request, "chat.send");
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.[1]).toMatchObject({
+    sessionKey: second,
+    sessionId: "shared-id",
+    idempotencyKey: "original-key",
+  });
+  expect(listStoredChatOutboxes(host)).toEqual([]);
+});
+
+it("keeps the original unbound submission key after a local payload rejection", async () => {
+  const history = { ...idleChatHistory(), sessionId: "original" };
+  history.sessionInfo.sessionId = history.sessionId;
+  const send = vi.fn(ack("ok")).mockRejectedValueOnce(new GatewayPayloadLimitError(1000, 500));
+  const host = makeChatHost({
+    chatQueue: [
+      queued("unbound", "Lost receipt", 1, "held", {
+        sendAttempts: 1,
+        sendRunId: "original-key",
+      }),
+    ],
+    requestHandlers: { "chat.history": history, "chat.send": send },
+  });
+  admitAndSubscribe(host);
+  await loadChatHistory(host, { deferBranches: true });
+  await retryQueuedChatMessage(host, "unbound", { source: "user" });
+  expect(host.chatQueue[0]).toMatchObject({ sendState: "held", sendRunId: "original-key" });
+  await retryQueuedChatMessage(host, "unbound", { source: "user" });
+  expect(send).toHaveBeenCalledTimes(2);
+  for (const [params] of send.mock.calls) {
+    expect(params).toMatchObject({ sessionId: "original", idempotencyKey: "original-key" });
+  }
+  expect(listStoredChatOutboxes(host)).toEqual([]);
 });
 
 it("holds unbound attempted sends until review has a conversation identity", async () => {
@@ -1941,11 +2269,7 @@ describe("stored readiness owner and commit boundaries", () => {
           originalWrite(target, value);
         });
         restoreWrite = () => writer.mockRestore();
-        const frame = {
-          type: "event" as const,
-          event: "sessions.changed",
-          payload: { key: second },
-        };
+        const frame = gatewayEventFrame("sessions.changed", { key: second });
         joining = resumeStoredWithDependencies(peer, dependencies, frame);
         if (write === "rejection") {
           history.reject(
@@ -2070,11 +2394,11 @@ describe("stored delivery commit boundaries", () => {
       let joining: Promise<void> | undefined;
       try {
         await awaitGateBeforeSettlement(started.promise, draining, "first delivery did not start");
-        joining = resumeStoredWithDependencies(peer, dependencies, {
-          type: "event",
-          event: "sessions.changed",
-          payload: { key: second },
-        });
+        joining = resumeStoredWithDependencies(
+          peer,
+          dependencies,
+          gatewayEventFrame("sessions.changed", { key: second }),
+        );
         armed = phase === "attempt" || phase === "settings";
         settings.resolve(true);
         ready.resolve();

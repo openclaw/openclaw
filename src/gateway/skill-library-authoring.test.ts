@@ -82,8 +82,12 @@ const grantFor = (owner: SkillLibraryRequestOwner) =>
   decideTurnGrant(owner.client?.connect.scopes ?? []);
 const authoring = async (owner: SkillLibraryRequestOwner) =>
   (await prepareGatewaySkillAuthoring(owner, sessionKey, grantFor(owner)))!;
-const prepareTurn = (owner: SkillLibraryRequestOwner, prepare = async () => {}) =>
-  prepareGatewaySkillLibraryTurn({ owner, sessionKey, grant: grantFor(owner) }, prepare, () => {});
+const prepareTurn = (owner: SkillLibraryRequestOwner) =>
+  prepareGatewaySkillLibraryTurn(
+    { owner, sessionKey, grant: grantFor(owner) },
+    async () => {},
+    () => {},
+  );
 async function admitted(
   capability: NonNullable<Awaited<ReturnType<typeof prepareGatewaySkillAuthoring>>>,
   runId = "ordinary-turn",

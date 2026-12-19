@@ -935,6 +935,108 @@ describe("subagent registry lifecycle hardening", () => {
     },
   );
 
+  it("retries only the history settlement, also after a failed retry, once the requester's run ends", async () => {
+    vi.useFakeTimers();
+    const entry = createRunEntry({
+      endedAt: Date.now() - 1_000,
+      expectsCompletionMessage: true,
+      outcome: { status: "ok" },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+      retainAttachmentsOnKeep: true,
+    });
+    const runs = new Map([[entry.runId, entry]]);
+    const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+    settle
+      .mockResolvedValueOnce("requesterBusy")
+      .mockRejectedValueOnce(new Error("transcript append failed"));
+    const announce = vi.fn(async () => "undelivered" as const);
+    const controller = createLifecycleController({
+      entry,
+      runs,
+      runSubagentAnnounceFlow: announce,
+      resumeSubagentRun: (runId) => {
+        const current = runs.get(runId);
+        if (current) {
+          controller.startSubagentAnnounceCleanupFlow(current);
+        }
+      },
+    });
+    try {
+      const join = observeRootWork();
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join();
+      expect(settle).toHaveBeenCalledOnce();
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(settle).toHaveBeenCalledTimes(2);
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+      // The next retry timer is armed once the failed retry unwinds.
+      await vi.waitFor(
+        async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+      expect(settle).toHaveBeenCalledTimes(3);
+      expect(announce).toHaveBeenCalledOnce();
+    } finally {
+      controller.clearRuntimeState();
+      vi.useRealTimers();
+    }
+  });
+
+  it("finishes cleanup when a retried history settlement commits but cleanup fails", async () => {
+    vi.useFakeTimers();
+    const entry = createRunEntry({
+      endedAt: Date.now() - 1_000,
+      expectsCompletionMessage: true,
+      outcome: { status: "ok" },
+      endedReason: SUBAGENT_ENDED_REASON_COMPLETE,
+      delivery: { status: "pending", deadlineAt: Date.now() + 3_600_000 },
+      retainAttachmentsOnKeep: false,
+    });
+    const runs = new Map([[entry.runId, entry]]);
+    const settle = completionDeliveryMocks.settleSubagentCompletionInHistory;
+    // The fixture settlement commits the second call and returns false once delivered.
+    settle.mockResolvedValueOnce("requesterBusy");
+    const announce = vi.fn(async () => "undelivered" as const);
+    const controller = createLifecycleController({
+      entry,
+      runs,
+      runSubagentAnnounceFlow: announce,
+    });
+    const bookkeeping = vi
+      .spyOn(controller, "completeCleanupBookkeeping")
+      .mockRejectedValueOnce(new Error("cleanup bookkeeping failed"));
+    try {
+      const join = observeRootWork();
+      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+      await join();
+      await vi.advanceTimersByTimeAsync(1_000);
+      await waitForLifecycleState(() => expect(bookkeeping).toHaveBeenCalledOnce());
+      expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
+      expect(readLifecycleRun(entry).cleanupCompletedAt).toBeUndefined();
+      // The retry timer is armed once the failed cleanup unwinds.
+      await vi.waitFor(
+        async () => {
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(readLifecycleRun(entry).cleanupCompletedAt).toBeTypeOf("number");
+        },
+        { timeout: 10_000, interval: 50 },
+      );
+      expect(settle).toHaveBeenCalledTimes(3);
+      expect(readLifecycleRun(entry).delivery?.status).toBe("delivered");
+      expect(bookkeeping).toHaveBeenCalledTimes(2);
+      expect(announce).toHaveBeenCalledOnce();
+    } finally {
+      bookkeeping.mockRestore();
+      controller.clearRuntimeState();
+      vi.useRealTimers();
+    }
+  });
+
   it("hands a failed cleanup retry to descendant settlement after a late empty final", async () => {
     vi.useFakeTimers();
     const entry = createRunEntry({
