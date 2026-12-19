@@ -91,31 +91,34 @@ it("skips archive preparation for recent chats and picks up a newly eligible win
   });
 });
 
-it("falls back to archive preparation only when the idle reader is overloaded", async () => {
-  const root = tempDirs.make("openclaw-cold-busy-reader-");
-  const storePath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
-  databasePaths.push(storePath);
-  await createSessionColdStorageFixture(storePath);
-  const config = maintenanceConfig(storePath);
-  const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
-  const createReaders = historyReaders.createSessionHistoryWorkerReaders;
-  const unavailable = new WorkerTaskError("store draining", "unavailable");
-  const probe = vi
-    .fn<ReturnType<typeof createReaders>["isColdStoreIdle"]>()
-    .mockRejectedValueOnce(unavailable)
-    .mockRejectedValueOnce(new WorkerTaskError("reader busy", "overloaded"));
-  vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders").mockImplementation((run) => ({
-    ...createReaders(run),
-    isColdStoreIdle: probe,
-  }));
+it.each(["overloaded", "timeout"] as const)(
+  "falls back to archive preparation on idle reader %s but still rejects a draining store",
+  async (code) => {
+    const root = tempDirs.make("openclaw-cold-busy-reader-");
+    const storePath = path.join(root, "agents", "main", "agent", "openclaw-agent.sqlite");
+    databasePaths.push(storePath);
+    await createSessionColdStorageFixture(storePath);
+    const config = maintenanceConfig(storePath);
+    const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
+    const createReaders = historyReaders.createSessionHistoryWorkerReaders;
+    const unavailable = new WorkerTaskError("store draining", "unavailable");
+    const probe = vi
+      .fn<ReturnType<typeof createReaders>["isColdStoreIdle"]>()
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(new WorkerTaskError("reader busy", code));
+    vi.spyOn(historyReaders, "createSessionHistoryWorkerReaders").mockImplementation((run) => ({
+      ...createReaders(run),
+      isColdStoreIdle: probe,
+    }));
 
-  await expect(runSessionColdStorageMaintenance({ config })).rejects.toBe(unavailable);
-  expect(prepare).not.toHaveBeenCalled();
-  await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
-    archivedTranscripts: 1,
-  });
-  expect(prepare).toHaveBeenCalled();
-});
+    await expect(runSessionColdStorageMaintenance({ config })).rejects.toBe(unavailable);
+    expect(prepare).not.toHaveBeenCalled();
+    await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+      archivedTranscripts: 1,
+    });
+    expect(prepare).toHaveBeenCalled();
+  },
+);
 
 type Fixture = Awaited<ReturnType<typeof createFixture>>;
 

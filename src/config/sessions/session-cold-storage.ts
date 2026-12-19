@@ -132,7 +132,10 @@ async function archiveSessionColdBatch(
               )
               .catch((error: unknown) => {
                 // A busy reader can't rule out work. Leave selection to the archive process.
-                if (error instanceof WorkerTaskError && error.code === "overloaded") {
+                if (
+                  error instanceof WorkerTaskError &&
+                  (error.code === "overloaded" || error.code === "timeout")
+                ) {
                   return false;
                 }
                 throw error;
