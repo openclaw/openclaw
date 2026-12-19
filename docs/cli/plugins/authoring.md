@@ -81,10 +81,34 @@ entries whose `openclaw.plugin.json` is authored by hand (`definePluginEntry`,
 `defineChannelPluginEntry`, or a `register(api)` function). Native entries are
 checked without running `register`.
 
-`plugins pack` validates a built project, bundles its backend dependencies, and
-writes an archive containing compiled code and UI with no install scripts or
-runtime package dependencies. `--json` returns its absolute path, SHA-256 digest,
-and exact `plugin_activate_artifact` request. The output file must not exist.
+### Choose how to install a local plugin
+
+A `.tgz` file can be a package or a self-contained artifact. Choose the workflow
+before building the archive.
+
+| Who installs it                                            | What to prepare                                                                                                                     | What to review                                                                                                                                                    |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| You run [`openclaw plugins install`](/cli/plugins/install) | A local path, supported archive, or npm tarball (`npm-pack:<path.tgz>`). Use this route if the plugin needs separate runtime files. | Review the package source, dependencies, and requested capabilities.                                                                                              |
+| The system agent proposes `plugin_activate_artifact`       | A `.tgz` or `.tar.gz` from `openclaw plugins pack` with one compiled backend entry and bundled dependencies.                        | In direct chat, approve the exact archive and its capabilities. [Delegated requests](/gateway/permission-modes#delegated-setup-and-repair) follow session policy. |
+
+A SHA-256 digest identifies the exact bytes. Even with a matching digest,
+OpenClaw rejects an npm tarball that still declares runtime or optional
+dependencies. Artifact review also rejects package scripts, `node_modules`,
+and peers other than `openclaw`.
+
+`plugins pack` validates the built project and packs its compiled backend and UI.
+Run it from the plugin directory and choose an unused output path.
+
+```bash
+openclaw plugins pack --out ./review.tgz --json
+```
+
+Check the receipt's `pluginId`, absolute `path`, and `sha256`. Give the system
+agent the `activation` object from that receipt. If you rebuild the plugin,
+submit the new receipt for review. OpenClaw retains the reviewed bytes for
+installation. After installation, check runtime and Control UI activation
+separately.
+
 The default filename is `<plugin-id>.tgz` in the project root, with `/` replaced
 by `__` for scoped ids (for example, `@author__tools.tgz`). Use `--out` to choose
 another path. Packing follows the package's runtime entry selection, including
