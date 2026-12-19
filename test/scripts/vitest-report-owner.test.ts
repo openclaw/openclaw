@@ -334,18 +334,26 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
   );
 
   reportTest.for([
-    { mode: "changed-selection", filter: undefined },
-    { mode: "changed-selection", filter: "unmatched-filter" },
-    { mode: "changed-selection", filter: "models.set" },
-    { mode: "changed-package", filter: undefined },
+    { mode: "changed-selection", filter: undefined, project: false },
+    { mode: "changed-selection", filter: "unmatched-filter", project: false },
+    { mode: "changed-selection", filter: "models.set", project: false },
+    { mode: "changed-package", filter: undefined, project: false },
+    { mode: "changed-package", filter: "app-sdk", project: false },
+    { mode: "changed-package", filter: "app-sdk", project: true },
   ] as const)(
     "intersects a changed listing with its native filter: %j",
-    async ({ mode, filter }, { expect, reports }) => {
+    async ({ mode, filter, project }, { expect, reports }) => {
       const result = await reports.run(mode, {
         entry: "projects",
         report: false,
         wrapperArgs: ["--changed", "HEAD"],
-        nativeArgs: ["list", ...(filter ? [filter] : []), "--filesOnly", "--json"],
+        nativeArgs: [
+          "list",
+          ...(filter ? [filter] : []),
+          ...(project ? ["--project", "package-contract"] : []),
+          "--filesOnly",
+          "--json",
+        ],
         env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
       });
       expect(result.code, result.stderr).toBe(0);
@@ -362,6 +370,26 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
             ],
       );
       expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest(
+    "lists an inherited package glob without evaluating the E2E inventory",
+    async ({ expect, reports }) => {
+      const includeFile = path.join(reports.root, "package-includes.json");
+      fs.writeFileSync(includeFile, JSON.stringify(["packages/sdk/**/*.test.*"]));
+      const result = await reports.run("changed-package", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["test/vitest/vitest.package-contract.config.ts"],
+        nativeArgs: ["list", "--filesOnly", "--json"],
+        env: { OPENCLAW_VITEST_INCLUDE_FILE: includeFile, OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const files: { file: string }[] = JSON.parse(result.stdout);
+      expect(files.map(({ file }) => path.relative(reports.root, file))).toEqual([
+        path.normalize("packages/sdk/src/app-sdk-external-boundary.e2e.test.ts"),
+      ]);
     },
   );
 

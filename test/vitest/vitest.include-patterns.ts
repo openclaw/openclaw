@@ -228,21 +228,20 @@ export function intersectIncludePatterns(
     return null;
   }
 
-  const literalIncludes = includePatterns.every(isPlainRepoRelativePath)
-    ? new Set(includePatterns)
-    : null;
+  const literalIncludes = new Set(includePatterns.filter(isPlainRepoRelativePath));
+  const globIncludes = includePatterns.filter((pattern) => !isPlainRepoRelativePath(pattern));
   const result: string[] = [];
   for (const candidate of candidatePatterns) {
     if (!isPlainRepoRelativePath(candidate)) {
-      if (literalIncludes) {
-        result.push(...includePatterns.filter((include) => matchesGlob(include, candidate)));
+      result.push(...[...literalIncludes].filter((include) => matchesGlob(include, candidate)));
+      if (globIncludes.length === 0) {
         continue;
       }
-      if (includePatterns.includes(candidate)) {
+      if (globIncludes.includes(candidate)) {
         result.push(candidate);
         continue;
       }
-      const intersection = intersectDirectoryTestPattern(includePatterns, candidate, matchesGlob);
+      const intersection = intersectDirectoryTestPattern(globIncludes, candidate, matchesGlob);
       if (!intersection) {
         throw new Error(`cannot safely intersect non-literal include path: ${candidate}`);
       }
@@ -250,9 +249,8 @@ export function intersectIncludePatterns(
       continue;
     }
     if (
-      literalIncludes
-        ? literalIncludes.has(candidate)
-        : includePatterns.some((include) => matchesGlob(candidate, include))
+      literalIncludes.has(candidate) ||
+      globIncludes.some((include) => matchesGlob(candidate, include))
     ) {
       result.push(candidate);
     }

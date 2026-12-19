@@ -4603,13 +4603,11 @@ export function buildVitestRunPlans(
   );
   const hasE2eTarget =
     classifiedTargets.some(({ kind }) => kind === "e2e") ||
-    (!explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
+    (nativeCommand !== "list" &&
+      !explicitConfigTargets.includes(PACKAGE_CONTRACT_VITEST_CONFIG) &&
       hasPackageFileTarget &&
-      collectVitestFileFilters(
-        nativeCommand === "run" || nativeCommand === "list"
-          ? nonTargetArgs
-          : ["run", ...nonTargetArgs],
-      ).length > 0);
+      collectVitestFileFilters(nativeCommand === "run" ? nonTargetArgs : ["run", ...nonTargetArgs])
+        .length > 0);
   if (
     explicitConfigTargets.every(isVitestConfigFileTarget) &&
     impliedDatabaseWorkerTargets.length === 0

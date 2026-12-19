@@ -98,6 +98,23 @@ describe("specialized Vitest discovery", () => {
     expect(discover(config.test, root)).toEqual(pattern.includes("**") ? selected : [selected[0]]);
   });
 
+  it.each(["**/*.e2e.test.ts", "src/gateway/*.test.ts"])(
+    "matches literal E2E-owned files separately from globs: %s",
+    (pattern) => {
+      const root = tempDirs.make("openclaw-e2e-mixed-selection-");
+      const ordinary = "src/gateway/gateway.test.ts";
+      const gateway = "src/gateway/example.e2e.test.ts";
+      const unrelated = "src/commands/other.e2e.test.ts";
+      writeTestFiles(root, [ordinary, gateway, unrelated]);
+      const includeFile = path.join(root, "include.json");
+      fs.writeFileSync(includeFile, JSON.stringify([pattern]));
+      const config = createE2EVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile });
+      expect(discover(config.test, root)).toEqual(
+        (pattern.startsWith("**") ? [gateway, unrelated] : [ordinary, gateway]).toSorted(),
+      );
+    },
+  );
+
   it("preserves each Control UI E2E project inventory", () => {
     const root = tempDirs.make("openclaw-specialized-ui-");
     const files = [
