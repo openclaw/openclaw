@@ -8,6 +8,7 @@ import type { SessionCatalogProvider } from "../../plugins/session-catalog.js";
 import type { UserProfileIdentity } from "../../state/user-profiles.types.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { gatewayHandlerRequest } from "../request-frame.test-support.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import { catalogProvider } from "./session-catalog.fixtures.test-support.js";
 import { sessionCatalogHandlers } from "./session-catalog.js";
 
@@ -43,11 +44,7 @@ function launchContext(open = vi.fn(), agentId = "main", cwd = "/agent/workspace
 }
 type Respond = ReturnType<typeof vi.fn>;
 function expectError(respond: Respond, code: string | undefined, message: unknown) {
-  expect(respond).toHaveBeenCalledWith(
-    false,
-    undefined,
-    expect.objectContaining({ ...(code ? { code } : {}), message }),
-  );
+  expectRpcError(respond, { ...(code ? { code } : {}), message });
 }
 vi.mock("./session-catalog-provider-access.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-catalog-provider-access.js")>()),
