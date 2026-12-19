@@ -37,3 +37,12 @@ it("keeps known providers on fixed colors and folds overflow into the shared ton
   expect(assigned).not.toContain("var(--chart-series-1)");
   expect(colorOf("fresh-e")).toBe("var(--muted-strong)");
 });
+
+it.each(["constructor", "__proto__", "toString", "valueOf"])(
+  "assigns a chart series color when a provider name matches Object.prototype key %s",
+  (provider) => {
+    const series = buildProviderSeries([day(provider, 100)]);
+    expect(series).toHaveLength(1);
+    expect(series[0]?.color).toBe("var(--chart-series-1)");
+  },
+);
