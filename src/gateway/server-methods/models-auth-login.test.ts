@@ -151,20 +151,13 @@ function harness(config: OpenClawConfig = {}) {
   };
   const start = () =>
     invoke("models.authLogin", { sessionId: "login", authChoice: "fixture/fixture-device" });
-  let stepId: string | undefined;
-  const next = async (value?: string) => {
-    const respond = await invoke("wizard.next", {
-      sessionId: "login",
-      ...(value === undefined
-        ? {}
-        : { answer: { stepId: expectDefined(stepId, "wizard step"), value } }),
-    });
+  const next = async () => {
+    const respond = await invoke("wizard.next", { sessionId: "login" });
     const response = expectDefined(respond.mock.calls[0], "wizard response");
     expect(respond.mock.calls).toEqual([[true, expect.anything(), undefined]]);
     if (!validateWizardResult.Check(response[1])) {
       throw new Error("Expected a valid wizard response");
     }
-    stepId = response[1].step?.id;
     return response[1];
   };
   const session = () => expectDefined(tracker.wizardSessions.get("login"), "login session");
