@@ -103,4 +103,124 @@ describe("ingestMemoryWikiSource", () => {
       await Promise.allSettled([holder, ...(ingest ? [ingest] : [])]);
     }
   });
+
+  it("refuses to overwrite an ingested page from a different source until a distinct title is passed", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-collision-");
+    const [dirA, dirB] = [path.join(rootDir, "project-a"), path.join(rootDir, "project-b")];
+    await Promise.all([fs.mkdir(dirA, { recursive: true }), fs.mkdir(dirB, { recursive: true })]);
+    const [fileA, fileB, fileATxt, fileOther] = [
+      path.join(dirA, "notes.md"),
+      path.join(dirB, "notes.md"),
+      path.join(dirA, "notes.txt"),
+      path.join(dirB, "release.md"),
+    ];
+    await Promise.all([
+      fs.writeFile(fileA, "alpha source body\n", "utf8"),
+      fs.writeFile(fileB, "beta source body\n", "utf8"),
+      fs.writeFile(fileATxt, "txt source body\n", "utf8"),
+      fs.writeFile(fileOther, "other file body\n", "utf8"),
+    ]);
+    const { config, read } = await createVault({ rootDir: path.join(rootDir, "vault") });
+    const run = (inputPath: string, title?: string) =>
+      ingestMemoryWikiSource({ config, inputPath, title, nowMs: Date.UTC(2026, 3, 5, 12) });
+
+    expect(await run(fileA)).toMatchObject({ pagePath: "sources/notes.md", created: true });
+    const originalPage = await read("sources/notes.md");
+    const originalLog = await read(".openclaw-wiki/log.jsonl");
+
+    for (const [inputPath, title] of [[fileB], [fileATxt], [fileOther, "notes"]] as const) {
+      await expect(run(inputPath, title)).rejects.toThrow(
+        /Refusing to overwrite existing wiki page sources\/notes\.md.*--title/,
+      );
+      expect(await read("sources/notes.md")).toBe(originalPage);
+      expect(await read(".openclaw-wiki/log.jsonl")).toBe(originalLog);
+    }
+
+    expect(await run(fileB, "Project B Notes")).toMatchObject({
+      pagePath: "sources/project-b-notes.md",
+      created: true,
+    });
+    expect(await read("sources/notes.md")).toBe(originalPage);
+    expect(await read("sources/project-b-notes.md")).toContain("beta source body");
+
+    if (process.platform !== "win32") {
+      const aliasPath = path.join(rootDir, "notes-alias.md");
+      await fs.symlink(fileA, aliasPath);
+      await fs.writeFile(fileA, "alpha refreshed via symlink\n", "utf8");
+      expect((await run(aliasPath, "notes")).created).toBe(false);
+      expect(await read("sources/notes.md")).toContain("alpha refreshed via symlink");
+    }
+  });
+
+  it.each([
+    ["manual markdown", "# Handcrafted Notes\n\nKeep me.\n"],
+    ["empty file", ""],
+    ["malformed frontmatter", "---\n: [unclosed\n---\n\nKeep me.\n"],
+    [
+      "bridge page",
+      "---\npageType: source\nid: source.manual\ntitle: Manual\nsourceType: bridge\nsourcePath: /tmp/bridge.md\n---\n",
+    ],
+  ])(
+    "refuses to overwrite a pre-existing %s at the target source path",
+    async (_label, content) => {
+      const rootDir = await createTempDir("memory-wiki-ingest-existing-");
+      const inputPath = path.join(rootDir, "manual.md");
+      await fs.writeFile(inputPath, "incoming local file\n", "utf8");
+      const { config, read } = await createVault({
+        rootDir: path.join(rootDir, "vault"),
+        initialize: true,
+      });
+      await fs.writeFile(path.join(config.vault.path, "sources", "manual.md"), content, "utf8");
+
+      await expect(
+        ingestMemoryWikiSource({ config, inputPath, nowMs: Date.UTC(2026, 3, 5, 12) }),
+      ).rejects.toThrow(
+        /Refusing to overwrite existing wiki page sources\/manual\.md.*not a local-file/,
+      );
+      expect(await read("sources/manual.md")).toBe(content);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "preserves significant whitespace in sourcePath for same-file refresh and collision checks",
+    async () => {
+      const rootDir = await createTempDir("memory-wiki-ingest-ws-");
+      const trailingSpaceFile = path.join(rootDir, "notes.md ");
+      const trimmedFile = path.join(rootDir, "notes.md");
+      await fs.writeFile(trailingSpaceFile, "trailing space v1\n", "utf8");
+      await fs.writeFile(trimmedFile, "trimmed filename body\n", "utf8");
+      const { config, read } = await createVault({ rootDir: path.join(rootDir, "vault") });
+
+      expect(
+        await ingestMemoryWikiSource({
+          config,
+          inputPath: trailingSpaceFile,
+          title: "Notes",
+          nowMs: Date.UTC(2026, 3, 5, 12),
+        }),
+      ).toMatchObject({ pagePath: "sources/notes.md", created: true });
+
+      await fs.writeFile(trailingSpaceFile, "trailing space v2\n", "utf8");
+      expect(
+        await ingestMemoryWikiSource({
+          config,
+          inputPath: trailingSpaceFile,
+          title: "Notes",
+          nowMs: Date.UTC(2026, 3, 5, 13),
+        }),
+      ).toMatchObject({ pagePath: "sources/notes.md", created: false });
+      const refreshedPage = await read("sources/notes.md");
+      expect(refreshedPage).toContain("trailing space v2");
+
+      await expect(
+        ingestMemoryWikiSource({
+          config,
+          inputPath: trimmedFile,
+          title: "Notes",
+          nowMs: Date.UTC(2026, 3, 5, 14),
+        }),
+      ).rejects.toThrow(/Refusing to overwrite existing wiki page sources\/notes\.md.*--title/);
+      expect(await read("sources/notes.md")).toBe(refreshedPage);
+    },
+  );
 });
