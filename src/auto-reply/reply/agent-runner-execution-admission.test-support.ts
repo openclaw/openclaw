@@ -22,6 +22,7 @@ export async function getRawExecuteAgentTurnForTest() {
           sessionId: params.followupRun.run.sessionId,
           storePath: params.storePath,
           agentId: params.followupRun.run.agentId,
+          controllerInput: params.followupRun.controllerInput,
         },
         async (replyOperation) => {
           if (!replyOperation) {

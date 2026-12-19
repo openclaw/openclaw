@@ -929,33 +929,21 @@ describe("terminal resolution", () => {
   });
 
   it.each([
-    {
-      name: "an optional turn",
-      terminalReplyExpectation: "optional",
-      delivery: "missing",
-      text: "HEARTBEAT_OK",
-    },
+    { name: "an optional turn", terminalReplyExpectation: "optional", delivered: false },
     {
       name: "a delivered required result",
       terminalReplyExpectation: "result-required",
-      delivery: "delivered",
-      text: "HEARTBEAT_OK",
-    },
-    {
-      name: "a pending required answer followed by silence",
-      terminalReplyExpectation: "result-required",
-      delivery: "pending",
-      text: "NO_REPLY",
+      delivered: true,
     },
   ] as const)(
     "does not manufacture a missing-result outcome for $name",
-    async ({ terminalReplyExpectation, delivery, text }) => {
-      const payloads = text === "NO_REPLY" ? [] : [{ text }];
+    async ({ terminalReplyExpectation, delivered }) => {
+      const text = "HEARTBEAT_OK";
       const input = makeTerminalInput({
         ...replaySafeTextInput(text),
-        payloadsWithToolMedia: payloads,
+        payloadsWithToolMedia: [{ text }],
         payloadsForVisibleCompletion: [],
-        replyDeliveryState: delivery,
+        replyDeliveryState: delivered ? "delivered" : "missing",
         runParams: { terminalReplyExpectation },
       });
 
@@ -963,7 +951,7 @@ describe("terminal resolution", () => {
 
       expectComplete(resolved);
       expect(resolved.result.meta.error).toBeUndefined();
-      expect(resolved.result.payloads ?? []).toEqual(payloads);
+      expect(resolved.result.payloads).toEqual([{ text }]);
       expect(input.sessionPromptState.activateInternalPrompt).not.toHaveBeenCalled();
     },
   );

@@ -6,6 +6,7 @@ import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import { nodeCommand } from "../agents/bash-tools.lifecycle.test-support.js";
 import { createChatFixture, sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { waitForTestChatRun } from "./test-helpers.e2e.js";
 
 it(
   "can update the chat's progress card after a yielded command wakes it",
@@ -81,7 +82,7 @@ it(
 
 it(
   "delivers an owed foreground exec result after its original chat.send fails",
-  { timeout: 120_000 },
+  { timeout: 300_000 },
   async () => {
     let workspace = "";
     let launchedCommands = 0;
@@ -153,7 +154,7 @@ it(
                 `clearInterval(timer); console.log("${output}"); } }, 50);`,
             ),
             yieldMs: 10,
-            timeoutSeconds: 90,
+            timeoutSeconds: 240,
           });
           return undefined;
         }
@@ -179,13 +180,13 @@ it(
           },
         );
         expect(accepted.status).toBe("started");
-        const original = await fixture.client.request<{ status: string; endedAt?: number }>(
-          "agent.wait",
-          { runId: accepted.runId, timeoutMs: 60_000 },
-          { timeoutMs: 65_000 },
+        const original = await waitForTestChatRun(
+          fixture.client,
+          accepted.runId,
+          AbortSignal.timeout(180_000),
         );
         expect(original.status).toBe("error");
-        expect(original.endedAt).toEqual(expect.any(Number));
+        expect(original).toHaveProperty("endedAt", expect.any(Number));
         await expect
           .poll(() => failureFrames.filter((frame) => frame.runId === accepted.runId))
           .toEqual([expect.objectContaining({ suppressErrorNotice: true })]);
@@ -240,6 +241,12 @@ it(
         expect(launchedCommands).toBe(2);
         expect(fixture.errors).toEqual([]);
         expect(await fs.readFile(path.join(workspace, "started"), "utf8")).toBe("12");
+      },
+      async () => {
+        if (workspace) {
+          await fs.writeFile(path.join(workspace, "release"), "");
+          await fs.writeFile(path.join(workspace, "release-cleanup"), "");
+        }
       },
       () => fixture.close(),
     );

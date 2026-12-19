@@ -199,11 +199,14 @@ export async function settleAgentFallbackCycle(params: {
     ) {
       cycle.modelPatch.captureFailure(embeddedError ?? terminalError);
     }
-    const failureReason = projectChatErrorDetail(
-      deferredTerminal.metadata.errorObservation,
-    )?.failoverReason;
+    const failureObservation = settledLifecycleTerminal
+      ? settledLifecycleTerminal.getDeferredErrorObservation(deferredTerminal.metadata)
+      : projectChatErrorDetail(deferredTerminal.metadata.errorObservation);
+    const failureReason = failureObservation?.failoverReason;
     if (
-      (terminalOutcome.status === "timeout" ||
+      ((terminalOutcome.status === "timeout" &&
+        !Object.hasOwn(deferredTerminal.metadata, "errorObservation") &&
+        failureObservation === undefined) ||
         failureReason === "timeout" ||
         failureReason === "unknown") &&
       suppressPendingExecFailureNotice(turn, cycle.runId)

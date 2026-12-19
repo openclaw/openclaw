@@ -647,7 +647,9 @@ it.each([
 
 it("keeps observed inline account guidance after an automatic answer and a fresh host", () => {
   vi.stubGlobal("sessionStorage", createStorageMock());
-  onTestFinished(() => vi.unstubAllGlobals());
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
   const host = (): ChatComposerScope => ({
     connected: true,
     settings: { gatewayUrl: "ws://example.test" },
