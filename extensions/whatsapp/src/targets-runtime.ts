@@ -29,16 +29,17 @@ const WHATSAPP_FORMAT_CAPABILITIES = FormatCapabilityProfile.define({
   chunk: { limit: 4_096, unit: "chars" },
 });
 
-const WHATSAPP_STYLE_MARKERS = {
-  bold: { open: "*", close: "*" },
-  italic: { open: "_", close: "_" },
-  strikethrough: { open: "~", close: "~" },
+const WHATSAPP_CODE_MARKERS = {
   code: { open: "```", close: "```" },
   code_block: { open: "```\n", close: "```" },
 } as const;
 
 const WHATSAPP_INDENT_GUARD = "\u2060";
 const WHATSAPP_MARKERS = ["*", "_", "~", "`"] as const;
+const WHATSAPP_PLACEHOLDER_COUNT = WHATSAPP_MARKERS.length + 2;
+const WORD_CHARACTER_RE = /[\p{L}\p{M}\p{N}]/u;
+const CJK_CHARACTER_RE =
+  /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script_Extensions=Hangul}]/u;
 
 export type WebChannel = "web";
 
@@ -266,6 +267,27 @@ export async function resolveJidToE164(
   }, ` for ${jid}`);
 }
 
+function spaceCjkEmphasis(rendered: string, openGuard: string, closeGuard: string): string {
+  const chars = Array.from(rendered);
+  const isEdge = (char: string) =>
+    char === openGuard || char === closeGuard || WHATSAPP_MARKERS.some((marker) => marker === char);
+  return chars
+    .map((char, index) => {
+      if (char !== openGuard && char !== closeGuard) {
+        return char;
+      }
+      const inward = char === openGuard ? 1 : -1;
+      const outer = chars[index - inward] ?? "";
+      let cursor = index + inward;
+      while (isEdge(chars[cursor] ?? "")) {
+        cursor += inward;
+      }
+      const inner = chars[cursor] ?? "";
+      return WORD_CHARACTER_RE.test(outer) && CJK_CHARACTER_RE.test(outer + inner) ? " " : "";
+    })
+    .join("");
+}
+
 export function markdownToWhatsAppChunks(
   text: string,
   limit: number,
@@ -286,7 +308,7 @@ export function markdownToWhatsAppChunks(
   ] as const) {
     for (
       let codePoint = start;
-      codePoint <= end && placeholders.length < WHATSAPP_MARKERS.length;
+      codePoint <= end && placeholders.length < WHATSAPP_PLACEHOLDER_COUNT;
       codePoint += 1
     ) {
       const candidate = String.fromCodePoint(codePoint);
@@ -295,13 +317,24 @@ export function markdownToWhatsAppChunks(
       }
     }
   }
-  if (placeholders.length < WHATSAPP_MARKERS.length) {
+  if (placeholders.length < WHATSAPP_PLACEHOLDER_COUNT) {
     throw new Error("Unable to reserve WhatsApp formatting placeholders");
   }
   const escapedMarkers = WHATSAPP_MARKERS.map((marker, index) => ({
     source: `\\${marker}`,
     placeholder: placeholders[index] ?? "",
   }));
+  const [openGuard = "", closeGuard = ""] = placeholders.slice(WHATSAPP_MARKERS.length);
+  const guarded = (marker: string) => ({
+    open: `${openGuard}${marker}`,
+    close: `${marker}${closeGuard}`,
+  });
+  const styleMarkers = {
+    ...WHATSAPP_CODE_MARKERS,
+    bold: guarded("*"),
+    italic: guarded("_"),
+    strikethrough: guarded("~"),
+  };
   let protectedText = text;
   for (const { source, placeholder } of escapedMarkers) {
     protectedText = protectedText.replaceAll(source, placeholder);
@@ -326,20 +359,24 @@ export function markdownToWhatsAppChunks(
     ir.text = `${ir.text.trimEnd()}${trailingWhitespace}`;
   }
   const render = (chunk: MarkdownIR) =>
-    renderMarkdownWithMarkers(
-      chunk,
-      {
-        styleMarkers: WHATSAPP_STYLE_MARKERS,
-        blockquotePrefix: "> ",
-        escapeText: (value) => {
-          let restored = value;
-          for (const { source, placeholder } of escapedMarkers) {
-            restored = restored.replaceAll(placeholder, source);
-          }
-          return restored;
+    spaceCjkEmphasis(
+      renderMarkdownWithMarkers(
+        chunk,
+        {
+          styleMarkers,
+          blockquotePrefix: "> ",
+          escapeText: (value) => {
+            let restored = value;
+            for (const { source, placeholder } of escapedMarkers) {
+              restored = restored.replaceAll(placeholder, source);
+            }
+            return restored;
+          },
         },
-      },
-      WHATSAPP_FORMAT_CAPABILITIES,
+        WHATSAPP_FORMAT_CAPABILITIES,
+      ),
+      openGuard,
+      closeGuard,
     );
   function splitWhatsAppIRForChunkMode(): MarkdownIR[] {
     if (chunkMode !== "newline") {
