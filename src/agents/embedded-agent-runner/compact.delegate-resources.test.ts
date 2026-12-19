@@ -75,6 +75,7 @@ const modes = [
 type Mode = (typeof modes)[number];
 type Connection = { file: string; database: DatabaseSync; disposals: number };
 type Fixture = ReturnType<typeof createFixture> & {
+  mcpDenylist?: string[];
   source?: Connection;
   session?: AgentSession;
   context?: ExtensionContext;
@@ -336,6 +337,7 @@ vi.mock("../agent-bundle-mcp-tools.js", async (importOriginal) => {
             markUsed() {},
             peekCatalog: () => null,
             getCatalog: async () => {
+              current.mcpDenylist = input.toolDenylist;
               current.entered.resolve();
               await current.finish.promise;
               return { version: 1, generatedAt: 0, servers: {}, tools: [] };
@@ -485,6 +487,7 @@ describe("delegate compaction resource retirement", () => {
           },
         });
         Object.assign(config, {
+          ...(mcpCancelled ? { tools: { deny: ["files__*"] } } : {}),
           session: { store: state.path("transcripts", "openclaw-agent.sqlite") },
         });
         Object.assign(config.agents, { ownership: "explicit", entries: { main: {} } });
@@ -720,6 +723,9 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
               expect(current.envRestored).toBe(true);
               expect(current.disposals).toBe(preparationFailed ? 0 : 1);
               expect(listeners.size).toBe(listenersBefore);
+              if (mcpCancelled) {
+                expect(current.mcpDenylist).toContain("files__*");
+              }
               if (lspCancelled || mcpCancelled) {
                 expect(current.session).toBeUndefined();
                 expect(current.tools).toHaveLength(1);

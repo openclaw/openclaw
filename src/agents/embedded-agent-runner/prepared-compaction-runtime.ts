@@ -404,6 +404,7 @@ export async function buildPreparedCompactionRuntime(
       ? await createBundleMcpToolRuntime({
           workspaceDir: effectiveWorkspace,
           cfg: params.config,
+          toolDenylist: runtimeCapabilityProfile.policy.explicitToolDenylist,
           reservedToolNames: tools.map((tool) => tool.name),
         })
       : undefined;

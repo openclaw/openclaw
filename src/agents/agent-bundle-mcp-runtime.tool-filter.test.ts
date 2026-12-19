@@ -9,7 +9,10 @@ import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { projectBundleMcpServerCatalog } from "./agent-bundle-mcp-catalog-projection.js";
 import { createSessionMcpRuntime } from "./agent-bundle-mcp-runtime.js";
 import { writeListToolsMcpServer } from "./agent-bundle-mcp-stdio.test-support.js";
-import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-tools.js";
+import {
+  createBundleMcpToolRuntime,
+  materializeBundleMcpToolsForRun,
+} from "./agent-bundle-mcp-tools.js";
 import { createMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 import { summarizeServerCapabilities } from "./mcp-metadata.js";
 
@@ -19,6 +22,34 @@ beforeAll(async () => {
   receipts = await openFixtureReceiptChannel();
 });
 afterAll(() => receipts.close());
+
+it.each([
+  { policy: "omitted", deny: undefined, connects: true },
+  { policy: "empty", deny: [], connects: true },
+  { policy: "blank", deny: ["", "  "], connects: true },
+  { policy: "global", deny: ["bundle-mcp"], connects: false },
+  { policy: "plugins", deny: ["group:plugins"], connects: false },
+  { policy: "wildcard", deny: ["*"], connects: false },
+  { policy: "namespace", deny: ["files__*"], connects: false },
+  { policy: "normalized", deny: [" FILES__* "], connects: false },
+  { policy: "other", deny: ["docs__*"], connects: true },
+  { policy: "tool", deny: ["files__read"], connects: true },
+  { policy: "partial", deny: ["files__r*"], connects: true },
+  { policy: "disabled", deny: [], connects: false },
+])("checks $policy before private discovery", async ({ policy, deny, connects }) => {
+  const dir = tempDirs.make("mcp-discovery-");
+  const filePath = path.join(dir, "server.mjs");
+  const logPath = path.join(dir, "server.log");
+  await writeListToolsMcpServer({ filePath, logPath, tools: [] }, receipts.endpoint);
+  const files = { command: process.execPath, args: [filePath], enabled: policy !== "disabled" };
+  const runtime = await createBundleMcpToolRuntime({
+    workspaceDir: dir,
+    cfg: { plugins: { enabled: false }, mcp: { servers: { files } } },
+    toolDenylist: deny,
+  });
+  onTestFinished(() => runtime.dispose());
+  expect((await fs.readdir(dir)).includes("server.log")).toBe(connects);
+});
 
 it("admits the same model tools on a node and the Gateway", async () => {
   const dir = tempDirs.make("mcp-model-visibility-");
