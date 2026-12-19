@@ -343,7 +343,6 @@
   "ui/src/app/control-ui-environment-presentation.runtime.ts",
   "ui/src/app/control-ui-palette-style.ts",
   "ui/src/app/control-ui-presentation.ts",
-  "ui/src/app/control-ui-theme-colors.ts",
   "ui/src/app/custom-theme.ts",
   "ui/src/app/deleted-session-startup.ts",
   "ui/src/app/device-scope-upgrade-availability.ts",

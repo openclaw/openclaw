@@ -67,16 +67,24 @@ function inlineControlUiThemePresentation(html: string, inputs: Set<string>): st
       .map((file) => {
         inputs.add(file);
         const source = fs.readFileSync(file, "utf8");
-        if (!file.endsWith("/base.css")) return source;
+        if (!file.endsWith("/base.css")) {
+          return source;
+        }
         const tokens = postcss.parse(source);
         tokens.walkDecls((declaration) => {
-          if (!declaration.prop.startsWith("--")) declaration.remove();
+          if (!declaration.prop.startsWith("--")) {
+            declaration.remove();
+          }
         });
         tokens.walkRules((rule) => {
-          if (!rule.selector.startsWith(":root") || !rule.nodes.length) rule.remove();
+          if (!rule.selector.startsWith(":root") || !rule.nodes.length) {
+            rule.remove();
+          }
         });
         tokens.walkAtRules((rule) => {
-          if (!rule.nodes?.length) rule.remove();
+          if (!rule.nodes?.length) {
+            rule.remove();
+          }
         });
         tokens.walkComments((comment) => {
           comment.remove();
@@ -106,7 +114,9 @@ function inlineControlUiThemePresentation(html: string, inputs: Set<string>): st
     legalComments: "none",
   });
   for (const file of Object.keys(bundled.metafile.inputs)) {
-    if (file !== "<stdin>") inputs.add(path.resolve(here, file));
+    if (file !== "<stdin>") {
+      inputs.add(path.resolve(here, file));
+    }
   }
   const source = bundled.outputFiles[0]!.text;
   const cssLiteral = JSON.stringify(css).replaceAll("<", "\\u003c");

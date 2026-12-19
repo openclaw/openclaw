@@ -23,6 +23,7 @@ import {
   controlUiBundledSettingsStorageKey,
   installMockGateway,
 } from "../test-helpers/control-ui-e2e.ts";
+import { createImportedCustomThemeFixture } from "../test-helpers/custom-theme.ts";
 import { resolveRenderedColors } from "../test-helpers/rendered-colors.ts";
 import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
@@ -350,6 +351,7 @@ suite.define(() => {
         })
         .toSorted((a, b) => a - b);
       expect((luminances[1]! + 0.05) / (luminances[0]! + 0.05)).toBeGreaterThanOrEqual(4.5);
+      const importedTheme = createImportedCustomThemeFixture();
       await page.evaluate(
         ({ key, customTheme }) => {
           localStorage.setItem(
@@ -365,8 +367,14 @@ suite.define(() => {
             themeId: "ink",
             label: "Ink",
             importedAt: "2026-01-01T00:00:00Z",
-            light: createThemePaletteFixture({ background: "#ffeecc", foreground: "#112233" }),
-            dark: createThemePaletteFixture(),
+            light: {
+              ...importedTheme.light,
+              bg: "#ffeecc",
+              "bg-content": "#ffeecc",
+              text: "#112233",
+              "text-strong": "#112233",
+            },
+            dark: importedTheme.dark,
           },
         },
       );
@@ -494,17 +502,17 @@ suite.define(() => {
           await ready(page);
           const key = controlUiBundledSettingsStorageKey(suite.server.baseUrl) + ":palette";
           await page.waitForFunction(
-            ({ key, theme, writerMode }) => {
-              const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+            ({ key: storageKey, theme: expectedTheme, writerMode: expectedMode }) => {
+              const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
               return (
-                saved?.theme === theme &&
-                saved.resolvedMode === writerMode &&
+                saved?.theme === expectedTheme &&
+                saved.resolvedMode === expectedMode &&
                 saved.accentOverride === "#00ff00"
               );
             },
             { key, theme, writerMode },
           );
-          const raw = await page.evaluate((key) => localStorage.getItem(key), key);
+          const raw = await page.evaluate((storageKey) => localStorage.getItem(storageKey), key);
           await page.close();
           const reader = await context.newPage();
           await reader.emulateMedia({ colorScheme: mode });
@@ -566,7 +574,9 @@ suite.define(() => {
               () => Reflect.get(window, "canonicalPaletteFrames")?.length >= 2,
             );
             frames = await reader.evaluate(() => Reflect.get(window, "canonicalPaletteFrames"));
-            expect(await reader.evaluate((key) => localStorage.getItem(key), key)).toBe(raw);
+            expect(
+              await reader.evaluate((storageKey) => localStorage.getItem(storageKey), key),
+            ).toBe(raw);
           } finally {
             gate.resolve();
             await reader.unrouteAll({ behavior: "wait" });
@@ -575,9 +585,11 @@ suite.define(() => {
           await reader.goto(suite.server.baseUrl + "chat");
           await ready(reader);
           await reader.waitForFunction(
-            ({ theme, mode }) => {
+            ({ theme: expectedTheme, mode: expectedMode }) => {
               const root = document.documentElement;
-              return root.dataset.themeId === theme && root.dataset.themeMode === mode;
+              return (
+                root.dataset.themeId === expectedTheme && root.dataset.themeMode === expectedMode
+              );
             },
             { theme, mode },
           );
