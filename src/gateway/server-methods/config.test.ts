@@ -523,6 +523,38 @@ it.each([false, true])(
     expect(configWriteMocks.commitGatewayConfigWrite).toHaveBeenCalledOnce();
   },
 );
+it.each([false, true])(
+  "honors outer replacePaths for nested model array removal (replace=%s)",
+  async (replace) => {
+    storedConfig = configFor("custom", "https://example.invalid", {
+      models: [modelDefinition("one", { input: ["text", "image"] })],
+    });
+    const { respond } = await invokeConfigPatch({
+      raw: {
+        models: {
+          providers: {
+            custom: { models: [{ id: "one", name: "one", input: ["text"] }] },
+          },
+        },
+      },
+      baseHash: "base-hash",
+      ...(replace ? { replacePaths: ["models.providers.custom.models"] } : {}),
+    });
+    if (!replace) {
+      expectFailure(
+        respond,
+        expect.stringContaining(
+          "config.patch would remove entries from array path(s): " +
+            "models.providers.custom.models[].input",
+        ),
+      );
+      expect(configWriteMocks.commitGatewayConfigWrite).not.toHaveBeenCalled();
+      return;
+    }
+    expectSuccess(respond, expect.objectContaining({ ok: true, hash: "next-hash-1" }));
+    expect(storedConfig.models?.providers?.custom?.models?.[0]?.input).toEqual(["text"]);
+  },
+);
 it("uses write-snapshot policies before merging manifest-backed model IDs", async () => {
   modelNormalizationPluginMetadata = createPluginMetadataSnapshotFixture({
     plugins: [
