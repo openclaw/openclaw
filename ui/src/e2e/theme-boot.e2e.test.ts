@@ -2,6 +2,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "playwright";
 import { expect, it } from "vitest";
+import { renderPublicSessionDocument } from "../../../src/gateway/control-ui-public-session-render.js";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiBundledGatewayUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
@@ -127,6 +128,46 @@ async function assertThemeFrames(
     `Every painted frame must use the resolved palette: ${JSON.stringify({ stable, surfaces })}`,
   ).toEqual([]);
 }
+
+it("uses the native palette for the canonical loading canvas", async () => {
+  const index = await fetch(suite.server.baseUrl).then((response) => response.text());
+  const themeScript = index.match(
+    /<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u,
+  )?.[1];
+  expect(themeScript).toBeDefined();
+  await suite.withPage({ ...browserOptions, colorScheme: "light" }, async ({ page }) => {
+    await page.addInitScript(() => {
+      window.__OPENCLAW_NATIVE_EMBED__ = { platform: "ios", formFactor: "phone" };
+    });
+    await page.route("**/native-theme-reader", (route) =>
+      route.fulfill({
+        status: 404,
+        contentType: "text/html",
+        body: renderPublicSessionDocument({
+          title: "Conversation unavailable",
+          messages: [],
+          truncated: false,
+          latestUrl: "/native-theme-reader",
+          cardUrl: new URL("share/card.png", suite.server.baseUrl).href,
+          entryUrl: "/__openclaw__/session-entry",
+          assetBasePath: "",
+          unavailable: true,
+          themeScript,
+        }),
+      }),
+    );
+    await page.goto(`${suite.server.baseUrl}native-theme-reader`);
+    const canvas = await page
+      .locator("[data-public-unavailable]")
+      .evaluate((element) => getComputedStyle(element).backgroundColor);
+    const native = await page.evaluate(() =>
+      getComputedStyle(document.documentElement).getPropertyValue("--bg-content").trim(),
+    );
+    const colors = await page.evaluate(resolveRenderedColors, { canvas, native });
+    expect(colors.native?.alpha).toBe(1);
+    expect(colors.canvas).toEqual(colors.native);
+  });
+});
 
 async function checkStartup({
   system,

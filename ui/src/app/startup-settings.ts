@@ -17,7 +17,6 @@ import { createNativeGatewayConnectAuth } from "./native-gateway-auth.ts";
 import { setNativeControlHost } from "./native-web-chrome.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import {
-  loadUiPreferences,
   resolveGatewayCredentialsForUrlEdit,
   resolvePageGatewaySettings,
   type UiSettings,
@@ -152,7 +151,7 @@ export function resolveApplicationStartupSettings(
       };
     }
     updateSettings({
-      ...(gatewayUrl ? loadUiPreferences(gatewayUrl) : {}),
+      ...(gatewayUrl ? { gatewayUrl } : {}),
       ...(nativeAuth.nativeConnectAuth === true
         ? { token: "" }
         : nativeAuth.token === null || token

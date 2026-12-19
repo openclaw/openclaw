@@ -42,7 +42,6 @@ function writeStored(value: Record<string, unknown>, gatewayUrl = expectedGatewa
 describe("resolveApplicationStartupSettings", () => {
   beforeEach(() => {
     vi.stubGlobal("window", {});
-    setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/" });
   });
 
   afterEach(() => {
@@ -163,39 +162,24 @@ describe("gateway settings and layout persistence", () => {
     );
   });
 
-  it.each(["native", "page"])(
-    "loads destination appearance during %s handoff without writing settings",
-    (kind) => {
-      const target = expectedGatewayUrl("");
-      const source = makeUiSettings("wss://other.example.test", {
-        theme: "rose",
-        themeMode: "dark",
-        token: "source-only",
-      });
-      writeStored({ gatewayUrl: target, theme: "user/ink", themeMode: "light", accent: "#abcdef" });
-      const before = readStored();
-      if (kind === "native") {
-        window["__OPENCLAW_NATIVE_CONTROL_AUTH__"] = { gatewayUrl: target, token: null };
-      }
-      try {
-        const settings =
-          kind === "native"
-            ? resolveApplicationStartupSettings(source, { pathname: "/", search: "", hash: "" })
-                .settings
-            : resolvePageGatewaySettings(source);
-        expect(settings).toMatchObject({
-          gatewayUrl: target,
-          theme: "user/ink",
-          themeMode: "light",
-          accent: "#abcdef",
-          token: "",
-        });
-        expect(readStored()).toEqual(before);
-      } finally {
-        setNativeControlHost(false);
-      }
-    },
-  );
+  it("loads page-bound destination appearance without writing settings", () => {
+    const target = expectedGatewayUrl("");
+    const source = makeUiSettings("wss://other.example.test", {
+      theme: "rose",
+      themeMode: "dark",
+      token: "source-only",
+    });
+    writeStored({ gatewayUrl: target, theme: "user/ink", themeMode: "light", accent: "#abcdef" });
+    const before = readStored();
+    expect(resolvePageGatewaySettings(source)).toMatchObject({
+      gatewayUrl: target,
+      theme: "user/ink",
+      themeMode: "light",
+      accent: "#abcdef",
+      token: "",
+    });
+    expect(readStored()).toEqual(before);
+  });
 
   it("keeps development credentials scoped to the upstream when the Vite target changes", () => {
     setTestLocation({ protocol: "http:", host: "localhost:5173", pathname: "/" });

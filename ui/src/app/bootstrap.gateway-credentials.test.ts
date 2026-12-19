@@ -480,6 +480,7 @@ describe("pending Gateway credentials", () => {
   it("re-scopes credentials before confirming a changed Gateway URL", () => {
     const currentGatewayUrl = "wss://gateway.example/openclaw";
     const nextGatewayUrl = "wss://other-gateway.example/openclaw";
+    patchSettings({ theme: "rose", themeMode: "dark", accent: "#00ff00", textScale: 125 });
     persistSessionToken(nextGatewayUrl, "next-token");
     setNativeAuth({
       gatewayUrl: currentGatewayUrl,
@@ -488,6 +489,9 @@ describe("pending Gateway credentials", () => {
     });
     window.history.replaceState({}, "", `/#gatewayUrl=${encodeURIComponent(nextGatewayUrl)}`);
     runtime = bootstrapApplication();
+    expect(runtime.context.theme.settings).toMatchObject({ theme: "claw", themeMode: "system" });
+    expect(runtime.context.theme.settings.accent ?? "theme").toBe("theme");
+    expect(runtime.context.theme.settings.textScale ?? 100).toBe(100);
 
     runtime.confirmPendingGatewayConnection();
 
