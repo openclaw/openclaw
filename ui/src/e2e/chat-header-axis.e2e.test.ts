@@ -122,6 +122,30 @@ suite.define(() => {
     await expect.poll(() => title.textContent()).toBe(parentLabel);
   });
 
+  it("keeps the transcript search focus ring above the conversation frame", async () => {
+    const { page } = await chatFixture(
+      suite,
+      { sessions: chatSessionListResponse().sessions },
+      {
+        viewport: { width: 1440, height: 900 },
+      },
+    );
+    await page.goto(`${suite.server.baseUrl}chat`);
+    await page.locator(".agent-chat__composer-combobox > textarea").press("ControlOrMeta+f");
+    const bar = page.locator(".agent-chat__search-bar");
+    await bar.locator("input:focus-visible").waitFor();
+    const ring = await bar.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const width = Number.parseFloat(style.outlineWidth);
+      const bottom =
+        element.getBoundingClientRect().bottom + width + Number.parseFloat(style.outlineOffset);
+      return { width, bottom };
+    });
+    const frame = await page.locator(".chat-main__conversation-frame").boundingBox();
+    expect(ring.width).toBeGreaterThan(0);
+    expect(ring.bottom).toBeLessThanOrEqual(frame!.y);
+  });
+
   for (const viewport of [
     { height: 844, label: "portrait", width: 390 },
     { height: 393, label: "short landscape", width: 852 },
