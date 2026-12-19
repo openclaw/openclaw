@@ -35,13 +35,12 @@ it(
         const token = "synthetic-cli-context-token";
         let projection: projections.SessionRowProjection | undefined;
         const createProjection = projections.createSessionRowProjection;
-        using projectionObserver = vi
-          .spyOn(projections, "createSessionRowProjection")
-          .mockImplementation(async (params) => {
-            const created = await createProjection(params);
-            projection = created;
-            return created;
-          });
+        using projectionObserver = vi.spyOn(projections, "createSessionRowProjection");
+        projectionObserver.mockImplementation(async (params) => {
+          const created = await createProjection(params);
+          projection = created;
+          return created;
+        });
         let publishedTokens: number | undefined;
         const storePath = state.path("agent", "openclaw-agent.sqlite");
         const gateway = await startGatewayWithClient({
