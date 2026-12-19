@@ -120,7 +120,7 @@ async function withResearch(
         delegatedTools: ["web_search", "web_fetch"],
       };
       const llm = createRuntimeLlmFacade(context.getRuntimeConfig);
-      const asOriginal = async <T>(run: () => Promise<T>) => {
+      const asOriginal = async <T>(operation: () => Promise<T>) => {
         const original = await fixture.restore();
         try {
           return await work.track(() =>
@@ -135,7 +135,7 @@ async function withResearch(
                   },
                 },
               },
-              run,
+              operation,
             ),
           );
         } finally {
@@ -160,12 +160,14 @@ async function withResearch(
               ),
             ),
           checkRemainingTools: () =>
-            asOriginal(() =>
-              service.withCurrent(
-                { ...accepted, delegatedTools: ["web_fetch"] },
-                async () => "allowed",
-              ),
-            ),
+            asOriginal(async () => {
+              await service.admit({
+                ...accepted,
+                id: "remaining-tools",
+                delegatedTools: ["web_fetch"],
+              });
+              return "allowed";
+            }),
         });
       } finally {
         await work.drain();

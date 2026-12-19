@@ -41,7 +41,7 @@ it.each([
     context.backendResolved.classifyErrorCode = classifyErrorCode;
   }
   const receive = vi.fn();
-  context.params.isolatedCompletion = scenario !== "ordinary";
+  context.params.isolatedCompletion = scenario === "ordinary" ? undefined : true;
   context.params.outputTextPolicy = "strict-visible";
   if (scenario !== "ordinary") {
     context.params.onWebSearchResults = receive;
