@@ -3,10 +3,12 @@ import type { Component } from "solid-js";
 import { createMemo, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
+import { isBrowserPanelAvailable } from "../../app/panel-availability.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -62,6 +64,9 @@ registerEnglishCatalog(registerChatSessionEnglish);
 
 export type { ChatProps } from "./chat-view-frame.ts";
 
+const BrowserSignIn = lazy(() => import("./components/chat-browser-sign-in.tsx"), {
+  export: "BrowserSignIn",
+});
 const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-solid.tsx"), {
   export: "ExecApprovalCard",
 });
@@ -93,8 +98,33 @@ function ChatFooterContent(
 ) {
   const pendingInputs = () => input.frame.pendingInputs;
   const parentPresented = useContext(ContentPresentation);
-  const pullRequestSessionKey = () =>
+  const sessionArtifactKey = () =>
     scopedSessionArtifactKey(input.props.sessionKey, input.props.currentAgentId ?? undefined);
+  const application = useOptionalApplication();
+  const gateway = application && projectGateway(application.gateway);
+  const signInScope = createMemo(
+    () => {
+      const snapshot = gateway?.read().snapshot;
+      const client = snapshot?.client;
+      const sessionKey = sessionArtifactKey();
+      if (
+        !application ||
+        !snapshot ||
+        !client ||
+        !isBrowserPanelAvailable(snapshot) ||
+        !sessionKey ||
+        !input.presented ||
+        !parentPresented()
+      ) {
+        return null;
+      }
+      return { client, sessionKey, source: application.gateway, hello: snapshot.hello };
+    },
+    {
+      equals: (a, b) =>
+        a?.client === b?.client && a?.sessionKey === b?.sessionKey && a?.hello === b?.hello,
+    },
+  );
   const pullRequestRows = () => ({
     pullRequests: input.activities?.pullRequests ? [] : (input.props.pullRequests ?? []),
     branch: input.activities?.publication ? undefined : input.props.pullRequestsBranch,
@@ -103,6 +133,18 @@ function ChatFooterContent(
   });
   return (
     <>
+      <Show when={signInScope()} keyed>
+        {(scope) => (
+          <ChatLazyBoundary>
+            <BrowserSignIn
+              {...scope}
+              recover={
+                latestBrowserTabCards(input.props.messages, input.props.toolMessages).size > 0
+              }
+            />
+          </ChatLazyBoundary>
+        )}
+      </Show>
       <Show when={pendingInputs()?.error}>
         <div class="chat-pending-inputs" role="status">
           <span>{pendingInputs()?.error}</span>
@@ -138,7 +180,7 @@ function ChatFooterContent(
       <Show when={input.showComposerSessionCards && hasChatPullRequests(pullRequestRows())}>
         <ChatImportBoundary
           identity={[
-            pullRequestSessionKey(),
+            sessionArtifactKey(),
             input.props.pullRequestsSessionId,
             input.props.pullRequestsGateway,
           ]}
@@ -154,7 +196,7 @@ function ChatFooterContent(
             {...pullRequestRows()}
             gateway={input.props.pullRequestsGateway}
             sessionId={input.props.pullRequestsSessionId}
-            sessionKey={pullRequestSessionKey()}
+            sessionKey={sessionArtifactKey()}
             presented={input.props.presented ?? true}
             status={input.props.pullRequestsStatus ?? "ready"}
             onDismiss={(pullRequest) => input.props.onDismissPullRequest?.(pullRequest)}

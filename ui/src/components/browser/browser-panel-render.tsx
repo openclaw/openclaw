@@ -403,6 +403,8 @@ export function BrowserPanelChrome(
       fetchFavicon?: LinkFaviconFetcher;
     },
 ) {
+  const gateway = useOptionalApplication()?.gateway;
+  onSettled(() => gateway?.subscribeEvents(props.controller.handleGatewayEvent));
   const remoteInput = () =>
     props.controller.native.activeTab ? undefined : props.controller.input;
   onSettled(() => {
@@ -434,6 +436,13 @@ export function BrowserPanelChrome(
   async function closeTab(id: string) {
     await props.controller.closeTab(id);
   }
+  const loginSite = () => URL.parse(props.controller.view?.url ?? "")?.host ?? "";
+  const loginHere = () =>
+    Boolean(
+      props.controller.login &&
+      (props.controller.activeTargetId === props.controller.loginTab?.id ||
+        props.controller.activeTargetId === props.controller.login.tab.targetId),
+    );
   function BrowserTabs() {
     const sourceTabs = createMemo(() => props.controller.tabs);
     const tabs = createMemo(() =>
@@ -534,6 +543,46 @@ export function BrowserPanelChrome(
           <BrowserTabs />
           {!props.embedded ? <HeaderActions /> : null}
         </header>
+      ) : null}
+      {props.controller.login && (loginHere() || !props.controller.loginTab) ? (
+        <div class="bp-sign-in" role="dialog" aria-label={t("browser.signIn")}>
+          <div>
+            <strong>
+              {loginSite() ? t("browser.signInTo", { site: loginSite() }) : t("browser.signIn")}
+            </strong>
+            {props.controller.controlling || props.controller.login?.releaseElsewhere ? (
+              <span>
+                {t(
+                  props.controller.controlling
+                    ? "browser.signInRelease"
+                    : "browser.signInReleaseOther",
+                )}
+              </span>
+            ) : null}
+          </div>
+          <button
+            class="btn"
+            disabled={props.controller.login?.sending}
+            onClick={() => void props.controller.finishLogin(true)}
+          >
+            {t("common.cancel")}
+          </button>
+          {loginHere() &&
+          props.controller.loginTab &&
+          !props.controller.loginTab.urlUnavailableReason ? (
+            <button
+              class="btn primary"
+              disabled={
+                props.controller.controlling ||
+                props.controller.view?.targetId !== props.controller.activeTargetId ||
+                props.controller.login?.sending
+              }
+              onClick={() => void props.controller.finishLogin(false)}
+            >
+              {t("browser.handBack")}
+            </button>
+          ) : null}
+        </div>
       ) : null}
       <BrowserToolbar
         controller={props.controller}
