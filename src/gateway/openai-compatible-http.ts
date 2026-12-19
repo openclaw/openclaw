@@ -32,6 +32,8 @@ import {
 } from "./openai-tool-choice.js";
 import { decideTurnGrant } from "./operator-admission.js";
 
+export const OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS = 15_000;
+
 type StreamError = { message: string; type: string; code?: string };
 type StreamResult = {
   result: unknown;
@@ -158,8 +160,17 @@ export function startOpenAiCompatibleStream(params: {
   let unrepresentableReplacement = false;
   let settled: Omit<StreamResult, "text" | "delta" | "lifecycleError"> | undefined;
 
+  const keepalive = setInterval(() => {
+    if (closed || res.destroyed || res.writableEnded || res.writableNeedDrain) {
+      return;
+    }
+    res.write(": keepalive\n\n");
+  }, OPENAI_COMPATIBLE_SSE_KEEPALIVE_INTERVAL_MS);
+  keepalive.unref();
+
   const close = () => {
     closed = true;
+    clearInterval(keepalive);
     unsubscribe();
     params.signal.removeEventListener("abort", onAbort);
   };
