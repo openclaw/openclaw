@@ -615,6 +615,9 @@ function startPendingContinuationRecovery(params: {
     stopped = true;
     releaseStopWait();
     clearTimeout(timer);
+    if (!recovery) {
+      completeContinuationBootFenceGate();
+    }
     if (pruneTimer) {
       clearInterval(pruneTimer);
     }
