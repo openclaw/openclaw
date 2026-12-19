@@ -11,10 +11,8 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, describe, expect, it } from "vitest";
 import { createTelegramCallbackMessageActions } from "./bot-handlers.callback-actions.js";
-import {
-  handleTelegramInteractiveCallback,
-  type TelegramCallbackMessageRuntime,
-} from "./bot-handlers.callback-router-controls.js";
+import { handleTelegramInteractiveCallback } from "./bot-handlers.callback-router-controls.js";
+import type { TelegramChannelIngressResolver } from "./bot-message-context.types.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import type { TelegramContext } from "./bot/types.js";
 import type { TelegramInteractiveHandlerContext } from "./interactive-dispatch.js";
@@ -106,6 +104,9 @@ async function pressPluginButton(apiRoot: string, edit: CallbackEdit = { text: "
     message,
   } as CallbackQuery;
   const update = { update_id: 1, callback_query: callback } as Update;
+  const unresolvedIngress: TelegramChannelIngressResolver = async () => {
+    throw new Error("unexpected ingress resolution");
+  };
   const handled = await handleTelegramInteractiveCallback({
     accountId: "default",
     callback,
@@ -123,17 +124,20 @@ async function pressPluginButton(apiRoot: string, edit: CallbackEdit = { text: "
     isGroup: false,
     isForum: false,
     storeAllowFrom: [],
-    channelIngress: (async () => {
-      throw new Error("unexpected ingress resolution");
-    }) as never,
+    channelIngress: unresolvedIngress,
     actions: createTelegramCallbackMessageActions({
       bot,
       callbackMessage: message,
       threadSpec: { scope: "none" },
     }),
     messageRuntime: {
-      processMessageWithReplyChain: async () => "dropped",
-    } as unknown as TelegramCallbackMessageRuntime,
+      processMessageWithReplyChain: async () => {
+        throw new Error("unexpected reply dispatch");
+      },
+      resolveTelegramSessionState: async () => {
+        throw new Error("unexpected session resolution");
+      },
+    },
     authorizeCallback: async () => true,
     tableMode: "code",
   });
