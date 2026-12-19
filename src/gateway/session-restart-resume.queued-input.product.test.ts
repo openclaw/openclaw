@@ -44,6 +44,8 @@ it.for([false, true])(
       const wake = "The tomatoes need watering.";
       const wakeAnswer = "The garden check is complete.";
       const human = "OWNER_QUEUED";
+      const caseSuffix = humanFirst ? "-human-first" : "";
+      const queuedRunId = `owner-restart-queued${caseSuffix}`;
       const reached = createDeferred();
       const unavailable = createDeferred();
       const recovered = createDeferred();
@@ -188,7 +190,7 @@ it.for([false, true])(
             await fixture.client.request("chat.send", {
               ...target,
               message: "OWNER_RUNNING",
-              idempotencyKey: "owner-restart-running",
+              idempotencyKey: `owner-restart-running${caseSuffix}`,
             }),
           ).toMatchObject({ status: "started" });
           await withinTest(reached.promise, signal);
@@ -203,7 +205,7 @@ it.for([false, true])(
               ...target,
               message: human,
               queueMode: "followup",
-              idempotencyKey: "owner-restart-queued",
+              idempotencyKey: queuedRunId,
             });
           if (humanFirst) {
             await queueHuman();
@@ -302,7 +304,7 @@ it.for([false, true])(
             async () =>
               expect(
                 await fixture.client.request("agent.wait", {
-                  runId: "owner-restart-queued",
+                  runId: queuedRunId,
                   timeoutMs: 5_000,
                 }),
               ).toMatchObject({ status: "ok" }),
