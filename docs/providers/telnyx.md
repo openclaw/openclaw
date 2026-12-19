@@ -32,7 +32,6 @@ for auth and config; Telnyx-specific values are below.
 
 ```bash
 openclaw plugins install telnyx
-openclaw gateway restart
 ```
 
 Create a key in the
