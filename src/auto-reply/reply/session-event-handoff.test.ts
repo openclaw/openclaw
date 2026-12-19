@@ -62,9 +62,9 @@ import {
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
-import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { buildSessionEventContext } from "./session-event-context.js";
 import type { SessionEventOptions } from "./session-event-contract.js";
+import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import {
   assertSessionEventTargetCurrent as assertTargetCurrent,
   combineSessionEventTargetsForHost,

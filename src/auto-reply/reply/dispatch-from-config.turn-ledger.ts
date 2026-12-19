@@ -197,8 +197,6 @@ export function createReplyTurnLedger(
     canAttemptFallback: () =>
       !mayHaveDelivered() && !pendingDelivery && !outcomes.has("recovery-owned"),
     resolveTerminalDelivery: (): ReplyDeliveryState =>
-      terminalDelivery === "missing" && queuedTerminalDeliveries > 0
-        ? "pending"
-        : terminalDelivery,
+      terminalDelivery === "missing" && queuedTerminalDeliveries > 0 ? "pending" : terminalDelivery,
   };
 }

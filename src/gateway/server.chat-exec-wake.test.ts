@@ -157,9 +157,7 @@ it(
           });
           return undefined;
         }
-        response
-          .writeHead(418, { "content-type": "application/json" })
-          .end(JSON.stringify({ error: { message: "Fixture rejected this request." } }));
+        response.destroy();
         return undefined;
       },
     });

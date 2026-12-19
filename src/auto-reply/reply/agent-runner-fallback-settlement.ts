@@ -199,8 +199,9 @@ export async function settleAgentFallbackCycle(params: {
     ) {
       cycle.modelPatch.captureFailure(embeddedError ?? terminalError);
     }
-    const failureReason = projectChatErrorDetail(deferredTerminal.metadata.errorObservation)
-      ?.failoverReason;
+    const failureReason = projectChatErrorDetail(
+      deferredTerminal.metadata.errorObservation,
+    )?.failoverReason;
     if (
       (terminalOutcome.status === "timeout" ||
         failureReason === "timeout" ||
