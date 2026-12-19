@@ -15,6 +15,7 @@ import type { AgentRouteBinding } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { listPluginContributionIds } from "../plugins/plugin-registry.js";
 import {
+  DEFAULT_ACCOUNT_ID,
   normalizeAccountId,
   normalizeAgentId,
   normalizeOptionalAccountId,
@@ -39,9 +40,34 @@ function bindingMatchIdentityKey(match: AgentRouteBinding["match"]) {
   ]);
 }
 
+function bindingTargetKey({ agentId, match }: AgentRouteBinding) {
+  return JSON.stringify([normalizeAgentId(agentId), bindingMatchKey(match)]);
+}
+
+// A bare rule and an explicit :default share a routing key. Keep both forms when
+// choosing a stored record, independent of their order in the config.
+type BindingForms = { bare?: boolean; explicit?: boolean };
+
+function bindingForm(binding: AgentRouteBinding) {
+  return normalizeOptionalString(binding.match.accountId) ? "explicit" : "bare";
+}
+
+function indexBindingForms(routes: AgentRouteBinding[]) {
+  const targets = new Map<string, BindingForms>();
+  for (const route of routes) {
+    const key = bindingTargetKey(route);
+    const forms = targets.get(key) ?? {};
+    forms[bindingForm(route)] = true;
+    targets.set(key, forms);
+  }
+  return targets;
+}
+
 export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBinding[]) {
   const existingRoutes = [...listRouteBindings(cfg)];
   const nonRouteBindings = (cfg.bindings ?? []).filter((binding) => !isRouteBinding(binding));
+  const requestedTargets = new Set(bindings.map(bindingTargetKey));
+  const storedForms = indexBindingForms(existingRoutes);
   const existingMatchMap = new Map<string, string>();
   for (const binding of existingRoutes) {
     const key = bindingMatchKey(binding.match);
@@ -59,23 +85,27 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
     const agentId = normalizeAgentId(binding.agentId);
     const key = bindingMatchKey(binding.match);
     const existingAgentId = existingMatchMap.get(key);
-    if (existingAgentId) {
-      if (existingAgentId === agentId) {
-        skipped.push(binding);
-      } else {
-        conflicts.push({ binding, existingAgentId });
-      }
+    if (existingAgentId && existingAgentId !== agentId) {
+      conflicts.push({ binding, existingAgentId });
       continue;
     }
 
-    const upgradeIndex = normalizeOptionalString(binding.match.accountId)
-      ? existingRoutes.findIndex(
-          (candidate) =>
-            !normalizeOptionalString(candidate.match.accountId) &&
-            normalizeAgentId(candidate.agentId) === agentId &&
-            bindingMatchIdentityKey(candidate.match) === bindingMatchIdentityKey(binding.match),
-        )
-      : -1;
+    // An explicit :default has the same routing key as a bare rule, but must survive a later
+    // shorthand unbind of the named account. Record that intent on the existing rule.
+    const accountId = normalizeOptionalString(binding.match.accountId);
+    const recordDefault =
+      normalizeOptionalAccountId(accountId) === DEFAULT_ACCOUNT_ID &&
+      !storedForms.get(bindingTargetKey(binding))?.explicit;
+    const upgradeIndex =
+      accountId && (!existingAgentId || recordDefault)
+        ? existingRoutes.findIndex(
+            (candidate) =>
+              !normalizeOptionalString(candidate.match.accountId) &&
+              normalizeAgentId(candidate.agentId) === agentId &&
+              bindingMatchIdentityKey(candidate.match) === bindingMatchIdentityKey(binding.match) &&
+              (recordDefault || !requestedTargets.has(bindingTargetKey(candidate))),
+          )
+        : -1;
     if (upgradeIndex >= 0) {
       const current = existingRoutes[upgradeIndex];
       if (!current) {
@@ -87,16 +117,23 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
         agentId,
         match: {
           ...current.match,
-          accountId: binding.match.accountId?.trim(),
+          accountId,
         },
       };
       existingRoutes[upgradeIndex] = upgradedBinding;
       existingMatchMap.delete(previousKey);
       existingMatchMap.set(bindingMatchKey(upgradedBinding.match), agentId);
+      if (recordDefault) {
+        storedForms.set(bindingTargetKey(binding), { explicit: true });
+      }
       updated.push(upgradedBinding);
       continue;
     }
 
+    if (existingAgentId) {
+      skipped.push(binding);
+      continue;
+    }
     existingMatchMap.set(key, agentId);
     added.push({ ...binding, agentId });
   }
@@ -120,6 +157,7 @@ export function applyAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBind
 export function removeAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBinding[]) {
   const existingRoutes = listRouteBindings(cfg);
   const nonRouteBindings = (cfg.bindings ?? []).filter((binding) => !isRouteBinding(binding));
+  const storedForms = indexBindingForms(existingRoutes);
   const removeIndexes = new Set<number>();
   const removed: AgentRouteBinding[] = [];
   const missing: AgentRouteBinding[] = [];
@@ -128,6 +166,7 @@ export function removeAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBin
   for (const binding of bindings) {
     const desiredAgentId = normalizeAgentId(binding.agentId);
     const key = bindingMatchKey(binding.match);
+    const forms = storedForms.get(bindingTargetKey(binding));
     let matchedIndex = -1;
     let conflictingAgentId: string | null = null;
     for (const [i, current] of existingRoutes.entries()) {
@@ -139,6 +178,9 @@ export function removeAgentBindings(cfg: OpenClawConfig, bindings: AgentRouteBin
       }
       const currentAgentId = normalizeAgentId(current.agentId);
       if (currentAgentId === desiredAgentId) {
+        if (forms?.bare && forms.explicit && bindingForm(current) !== bindingForm(binding)) {
+          continue;
+        }
         matchedIndex = i;
         break;
       }
@@ -181,7 +223,9 @@ function buildChannelBinding(params: {
   config: OpenClawConfig;
   agentId: string;
   explicitAccountId?: string;
+  unbindTargets?: ReadonlyMap<string, BindingForms>;
 }): AgentRouteBinding {
+  const match: AgentRouteBinding["match"] = { channel: params.channel };
   let accountId = params.explicitAccountId?.trim();
   if (!accountId) {
     const plugin =
@@ -194,13 +238,29 @@ function buildChannelBinding(params: {
     });
     if (pluginAccountId?.trim()) {
       accountId = pluginAccountId.trim();
-    } else if (plugin && plugin.config.listAccountIds(params.config).length > 1) {
-      accountId = "*";
-    } else if (plugin?.meta.forceAccountBinding) {
-      accountId = resolveChannelDefaultAccountId({ plugin, cfg: params.config });
+    } else if (plugin) {
+      const accountConfig = { ...params.config, bindings: undefined };
+      const accountIds = plugin.config.listAccountIds(accountConfig);
+      const ownedForms = (id?: string) =>
+        params.unbindTargets?.get(
+          bindingTargetKey({ agentId: params.agentId, match: { ...match, accountId: id } }),
+        );
+      const soleAccount = accountIds[0];
+      if (accountIds.length > 1) {
+        accountId = "*";
+      } else if (plugin.meta.forceAccountBinding) {
+        accountId = resolveChannelDefaultAccountId({ plugin, cfg: accountConfig, accountIds });
+      } else if (
+        ownedForms("*") &&
+        !ownedForms(soleAccount) &&
+        plugin.config.listAccountIds(params.config).length > 1
+      ) {
+        accountId = "*";
+      } else if (soleAccount !== DEFAULT_ACCOUNT_ID && !ownedForms()?.bare) {
+        accountId = soleAccount;
+      }
     }
   }
-  const match: AgentRouteBinding["match"] = { channel: params.channel };
   if (accountId) {
     match.accountId = accountId;
   }
@@ -227,11 +287,14 @@ export function buildChannelBindings(params: {
 export function parseBindingSpecs(params: {
   agentId: string;
   specs?: string[];
+  operation?: "bind" | "unbind";
   config: OpenClawConfig;
 }): { bindings: AgentRouteBinding[]; errors: string[] } {
   const bindings: AgentRouteBinding[] = [];
   const errors: string[] = [];
   const specs = params.specs ?? [];
+  const unbindTargets =
+    params.operation === "unbind" ? indexBindingForms(listRouteBindings(params.config)) : undefined;
   const agentId = normalizeAgentId(params.agentId);
   let manifestChannelIds: Set<string> | undefined;
   for (const raw of specs) {
@@ -288,6 +351,7 @@ export function parseBindingSpecs(params: {
         config: params.config,
         agentId,
         explicitAccountId: accountId,
+        unbindTargets,
       }),
     );
   }

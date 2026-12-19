@@ -8,6 +8,34 @@ import { telegramSetupWizard } from "./setup-surface.js";
 
 describe("Telegram setup", () => {
   afterEach(() => vi.unstubAllGlobals());
+  it.each([
+    { telegram: { botToken: "fixture" }, expected: "*" },
+    { telegram: { tokenFile: "/fixture/telegram" }, expected: "*" },
+    { telegram: {}, expected: undefined },
+    { telegram: { accounts: { work: {} } }, expected: undefined },
+  ])(
+    "checks whether a bound account can inherit channel credentials for $telegram",
+    ({ telegram, expected }) => {
+      const accountId = telegramSetupContract.resolveBindingAccountId?.({
+        cfg: {
+          channels: { telegram },
+          bindings: [
+            {
+              agentId: "main",
+              match: {
+                channel: "telegram",
+                accountId: "alerts",
+                peer: { kind: "direct", id: "42" },
+              },
+            },
+          ],
+        },
+        agentId: "support",
+      });
+      expect(accountId).toBe(expected);
+    },
+  );
+
   it("enables environment credentials without authoring an inline or file token", () => {
     const input = {
       cfg: {},
