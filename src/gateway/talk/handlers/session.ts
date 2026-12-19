@@ -512,7 +512,7 @@ export const talkSessionHandlers: GatewayRequestHandlers = {
           );
         }
         const resolution = transcriptionConfig.file
-          ? { file: transcriptionConfig.file }
+          ? { file: { ...transcriptionConfig.file, sessionTarget: target } }
           : await resolveConfiguredRealtimeTranscriptionProvider({
               config: runtimeConfig,
               configuredProviderId: transcriptionConfig.provider,
