@@ -23,6 +23,7 @@ import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import {
   captureSessionTranscriptTargetBinding,
+  type SessionTranscriptTargetBinding,
   sessionModelContextMemoryOwner,
 } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
