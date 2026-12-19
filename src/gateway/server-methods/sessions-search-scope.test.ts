@@ -51,6 +51,7 @@ import {
   sessionReadHandlers,
   disposeSessionReadContexts,
 } from "./sessions-read-cache.test-support.js";
+import { resolveSessionSearchScope } from "./sessions-search-scope.js";
 import type { GatewayClient, GatewayRequestContext, RespondFn } from "./types.js";
 
 afterEach(() => vi.restoreAllMocks());
@@ -133,6 +134,19 @@ async function seed(
   }
   return sessionKey;
 }
+
+test("rejects an agentId that only selects a configured agent after rewriting", () => {
+  const cfg: OpenClawConfig = { agents: { entries: { main: {}, work: {} } } };
+
+  expect(resolveSessionSearchScope(cfg, { query: "plan", agentId: "work 中文" })).toMatchObject({
+    ok: false,
+    error: { code: "INVALID_REQUEST", message: 'Unknown agent id "work 中文"' },
+  });
+  expect(resolveSessionSearchScope(cfg, { query: "plan", agentId: "WORK" })).toMatchObject({
+    ok: true,
+    agentId: "work",
+  });
+});
 
 test("guides recall past a current-session echo to an earlier anchored hit", async () => {
   await withSearchState(async () => {

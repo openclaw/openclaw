@@ -528,6 +528,21 @@ export function claimSystemEventTurn(
       adopt(current);
     },
     settleStarted: () => adopt(currentEvents()),
+    rekeyForBatch(text: string) {
+      const [event] = currentEvents();
+      if (
+        events.length !== 1 ||
+        !event ||
+        !wakeEvents.has(event) ||
+        receiptSettlements.has(event)
+      ) {
+        return undefined;
+      }
+      // Reuse one occupied slot so waiters only see the capacity the batch actually frees.
+      event.id = generateSecureUuid();
+      event.text = text;
+      return cloneSystemEvent(event);
+    },
     cancel: () =>
       consumeSelectedSystemEventEntriesCore(key, currentEvents(), undefined, "cancelled").length >
       0,

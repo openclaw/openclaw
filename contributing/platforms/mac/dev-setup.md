@@ -213,7 +213,7 @@ replay and Bun-only smoke, plus the macOS runtime checks and two-binary test set
 Neither app nor CI advances when either gate fails. A Linux-only regression
 also stops the shared repin. Preserve the last tag admitted by both gates while
 investigating; a published prerelease alone is not admission. Record the exact
-tag and gate evidence in the PR. See [CI runtime selection](https://docs.openclaw.ai/ci/pipeline#test-runtime-selection).
+tag and gate evidence in the PR. See [CI runtime selection](../../ci/pipeline.md#test-runtime-selection).
 
 After the gates pass, download `manifest.json` and `SHA256SUMS` from that exact
 release and verify the manifest and asset checksums. Regenerate all six entries together:
@@ -343,11 +343,11 @@ node scripts/test-macos-native.mts named \
 
 Parallel CI invocations bound Swift Testing parallelism to the runner's logical
 CPU count, capped at 12, for both the app and OpenClawKit package suites. The app runs
-four disjoint partitions sequentially with coverage
-instrumentation: the default-profile suite, Dashboard experience, rendered Quick Chat,
-and named-profile fixtures. Quick Chat and Dashboard experience each use a fresh
-default-profile process so other suites cannot steal key status or reactivate the app
-during menu, backgrounding, and reopening assertions.
+five disjoint partitions sequentially with coverage instrumentation: the default-profile
+suite, Dashboard experience, Dashboard OpenClaw ID sign-in, rendered Quick Chat,
+and named-profile fixtures. Each Dashboard partition and Quick Chat use a fresh
+default-profile process. This isolates WebKit document loading from other suites'
+main-actor work and prevents interference with menu, backgrounding, and reopening assertions.
 The interactive Quick Chat and profile-chat fixtures use Swift Testing and start an
 AppKit-owned run loop before exercising native menus, so XCTest does not have to regain
 its outer wait loop afterward. Historical targets retain only partitions whose suites exist.

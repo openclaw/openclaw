@@ -29,6 +29,7 @@ import {
   type LogRecord,
   type TrajectoryLog,
   type TrajectoryLogRange,
+  type TrajectoryLogPrefix,
 } from "./runtime-log.js";
 import {
   GLOBAL_MAX_BYTES,
@@ -269,7 +270,7 @@ export async function appendTrajectoryLog(
     log: TrajectoryLog,
     retainedBytes: number,
     trimmed: boolean,
-    retained?: Awaited<ReturnType<typeof readRollingSuffix>>,
+    retained?: Awaited<ReturnType<typeof readRollingSuffix>> | TrajectoryLogPrefix,
   ) => {
     const invalidateBudget = () => {
       if (
@@ -322,7 +323,13 @@ export async function appendTrajectoryLog(
       prepared = records;
     }
   }
-  const existing = await readTrajectoryLog(file);
+  const active = new Set(input.events.map((event) => event.runId ?? null));
+  let prefix: TrajectoryLogPrefix | undefined;
+  const existing = await readTrajectoryLog(file, (row, range, index) => {
+    if (guard && process.platform !== "win32" && !prefix && active.has(row.runId)) {
+      prefix = { records: index, bytes: range.start, revision: range.revision };
+    }
+  });
   let log = existing;
   if (!log) {
     const source = await readSource(options, input.sessionId);
@@ -345,14 +352,27 @@ export async function appendTrajectoryLog(
     }
     archive = status;
   }
-  const count = log.records.length;
-  roll(log, limit, archive, new Set(additions.map((row) => row.runId)));
-  const trimmed = log.records.length !== count || (input.discardPrevious === true && !guard);
+  const original = log.records;
+  roll(log, limit, archive, active);
+  const trimmed =
+    log.records.length !== original.length || (input.discardPrevious === true && !guard);
   const retainedBytes = log.records.reduce((sum, row) => sum + row.bytes, 0);
   if (archive && existing && known?.nextSeq === seq && !trimmed) {
     await appendLogBatch(file, additions, assertPolicy);
   } else {
-    await publish(log, retainedBytes, trimmed);
+    // Rolling only removes rows. The previous runs still form a complete prefix if the
+    // last row before this turn kept its position. The active run can change in place.
+    const retain =
+      archive &&
+      trimmed &&
+      prefix &&
+      prefix.bytes >= limit &&
+      prefix.records > 0 &&
+      prefix.records < log.records.length &&
+      log.records[prefix.records - 1] === original[prefix.records - 1]
+        ? prefix
+        : undefined;
+    await publish(log, retainedBytes, trimmed, retain);
   }
   currentBudgetScans.get(database)?.changed.add(input.sessionId);
   return {

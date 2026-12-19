@@ -16,7 +16,7 @@ import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
   childSessionArchiveFilter,
   childSessionListQuery,
-} from "../lib/sessions/child-session-query.ts";
+} from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
 import { normalizeAgentId } from "../lib/sessions/session-key.ts";
 import type { SessionListScope } from "../lib/sessions/session-types.ts";
@@ -144,11 +144,10 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     ).then(
       ({ rosterActivityStore }) => {
         if (this.loadingRoster !== loading) {
-          return undefined;
+          return;
         }
         this.readRoster = rosterActivityStore;
         this.synchronize();
-        return this.roster?.refresh();
       },
       () => {
         if (this.loadingRoster === loading) {
@@ -736,7 +735,7 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
       if (!this.active || !this.sessionLineageVisible) {
         return;
       }
-      return this.loadRoster();
+      return this.loadRoster().then(() => this.roster?.refresh());
     }
     if (affectedAgentId !== undefined && normalizeAgentId(affectedAgentId) !== query.agentId) {
       return;

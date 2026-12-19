@@ -5,6 +5,7 @@ import {
   type ControlUiSessionPullRequestSnapshot,
 } from "../../../../src/gateway/control-ui-contract.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { collectUnreadHiddenRunRows } from "../../components/app-sidebar-session-parent.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isGatewayAvailable } from "../../lib/gateway-availability.ts";
@@ -57,7 +58,10 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     return this.readPullRequestSnapshot()?.status ?? "ready";
   }
 
-  deferredSessionHydration: { resume?: () => void } | null = null;
+  deferredSessionHydration: { resume?: () => void; detailsOnly?: true } | null = null;
+  protected get transcriptHydrationPending() {
+    return this.deferredSessionHydration !== null && !this.deferredSessionHydration.detailsOnly;
+  }
   private readonly hiddenRunReadRequests = new Map<
     string,
     { revision: number | null; guard: SessionUnreadPatchGuard }
@@ -76,7 +80,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       this.presented &&
       document.visibilityState !== "hidden" &&
       (explicit ||
-        (!this.deferredSessionHydration &&
+        (!this.transcriptHydrationPending &&
           (parseCatalogSessionKey(state.sessionKey) ||
             this.transcriptReady ||
             getAcceptedChatHistorySession(state)))),
@@ -250,7 +254,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     if (!state) {
       return;
     }
-    const hydration: NonNullable<ChatPaneSession["deferredSessionHydration"]> = {};
+    let hydration: NonNullable<ChatPaneSession["deferredSessionHydration"]> = {};
     this.deferredSessionHydration = hydration;
     const connectionGeneration = this.connectionGeneration;
     const client = state.client;
@@ -281,17 +285,31 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       hydration.resume = undefined;
       scheduleControlUiAfterPaint(state, () => {
         if (isCurrent() && this.presented && document.visibilityState !== "hidden") {
-          this.deferredSessionHydration = null;
-          this.syncSessionReactions();
-          if (historyCommitted) {
-            this.markSessionRead(selectedChatSessionRow(state));
+          if (!hydration.detailsOnly) {
+            hydration = { detailsOnly: true };
+            this.deferredSessionHydration = hydration;
+            this.syncSessionReactions();
+            if (historyCommitted) {
+              this.markSessionRead(selectedChatSessionRow(state));
+            }
           }
+          const reply = client && pendingReconnectReply(client);
+          if (reply) {
+            void reply.then((resume) => {
+              if (resume) {
+                scheduleHydration(false);
+              } else {
+                retireIfCurrent();
+              }
+            });
+            return;
+          }
+          retireIfCurrent();
           if (client) {
             void this.loadHeaderPlatform(client, connectionGeneration);
           }
           void refreshChatBranches(state, { ifStale: true });
           void this.probeSessionDiscussion(sessionKey);
-          this.hydrateSessionCompanion(sessionKey);
           void this.refreshSessionPullRequests();
         } else if (isCurrent()) {
           hydration.resume = () => scheduleHydration(historyCommitted);
@@ -310,7 +328,7 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       hydration.resume = undefined;
       resume?.();
     }
-    return this.deferredSessionHydration !== null;
+    return this.transcriptHydrationPending;
   }
 
   protected retireDeferredSessionHydration(): void {

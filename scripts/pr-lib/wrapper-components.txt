@@ -173,6 +173,7 @@ packages/openclaw-id-protocol/src/crypto.ts
 packages/openclaw-id-protocol/src/keys.ts
 packages/openclaw-id-protocol/src/statements/types.ts
 packages/openclaw-id-protocol/src/statements/validate.ts
+packages/openclaw-id-protocol/src/v2/generation.ts
 packages/openclaw-id-protocol/src/version.ts
 packages/plugin-package-contract/package.json
 packages/plugin-package-contract/src/categories.ts
@@ -431,7 +432,9 @@ src/agents/worktrees/checkout-apfs.ts
 src/agents/worktrees/checkout-git-config.ts
 src/agents/worktrees/checkout-inputs.ts
 src/agents/worktrees/checkout-materialize.ts
+src/agents/worktrees/checkout-inspection.ts
 src/agents/worktrees/checkout-policy-key.ts
+src/agents/worktrees/checkout-policy.ts
 src/agents/worktrees/checkout.ts
 src/agents/worktrees/errors.ts
 src/agents/worktrees/eviction.runtime.ts
@@ -446,6 +449,7 @@ src/agents/worktrees/git-worktree-operations.runtime.ts
 src/agents/worktrees/git.ts
 src/agents/worktrees/name.ts
 src/agents/worktrees/object-hydration.ts
+src/agents/worktrees/orphan-paths.ts
 src/agents/worktrees/owner.ts
 src/agents/worktrees/pending-slots.ts
 src/agents/worktrees/pending-slots.worker.ts
@@ -460,8 +464,12 @@ src/agents/worktrees/registry-read.ts
 src/agents/worktrees/registry-run-end.ts
 src/agents/worktrees/registry-run-end.worker.ts
 src/agents/worktrees/registry.ts
+src/agents/worktrees/removal-errors.ts
+src/agents/worktrees/removal-git.ts
 src/agents/worktrees/repository-errors.ts
 src/agents/worktrees/repository-paths.ts
+src/agents/worktrees/retired-worktree-cleanup-contract.ts
+src/agents/worktrees/retired-worktree-process-use.ts
 src/agents/worktrees/run-end-lifecycle.ts
 src/agents/sandbox/registry-lifecycle.ts
 src/agents/sandbox/registry-publication.ts
@@ -1001,6 +1009,8 @@ src/gateway/github-repository-publication-snapshot.ts
 src/gateway/model-account-connect-errors.ts
 src/gateway/operator-scopes.ts
 src/gateway/openclaw-id/member-role-presets.ts
+src/gateway/openclaw-id/schedule-lineage.ts
+src/gateway/openclaw-id/tunnel-channel-owner.ts
 src/gateway/openclaw-id/tunnel-principal-schema.ts
 src/gateway/openclaw-id/tunnel-principal.ts
 src/gateway/operator-refusal.ts
@@ -1911,6 +1921,7 @@ src/plugins/plugin-instance-scope.ts
 src/plugins/plugin-instance-settlement.ts
 src/plugins/plugin-instance-bindings.ts
 src/plugins/plugin-instance.ts
+src/plugins/plugin-forced-retirement-observer.ts
 src/plugins/plugin-recovery-source-copy.ts
 src/plugins/plugin-replacement-operation.ts
 src/plugins/plugin-replacement-watchers.ts

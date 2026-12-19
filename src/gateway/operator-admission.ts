@@ -68,6 +68,8 @@ import {
   prepareDeviceTokenBindingLookup,
 } from "./openclaw-id/device-token-binding.js";
 import {
+  browserChannelGuard,
+  isOpenClawIdScheduledPrincipalCurrent,
   isOpenClawIdTunnelPrincipalCurrent,
   readOpenClawIdTunnelPrincipal,
   openclawIdSubjectRolePolicy,
@@ -188,15 +190,11 @@ type Facts = (
       kind: "recorded";
       snapshot: Pick<
         AdmittedRunOperatorAuthority,
-        "profileId" | "requesterBound" | "openclawIdPrincipal" | "scopes" | "gatewayAccessGrant"
+        "profileId" | "openclawIdPrincipal" | "scopes" | "gatewayAccessGrant"
       > & { assignedRole: string | null; githubLogin?: string | null };
     }
   | { kind: "live"; authority: AdmittedRunOperatorAuthority }
-  | {
-      kind: "person";
-      snapshot: { profileId: string; requesterBound?: true };
-      operation?: "activity-summary";
-    }
+  | { kind: "person"; snapshot: { profileId: string }; operation?: "activity-summary" }
 ) & { agentId?: string; originStartGrant?: AdmittedRunOperatorAuthority["originStartGrant"] };
 type PreparedOperatorAdmission = {
   config: OpenClawConfig;
@@ -287,7 +285,7 @@ export async function prepareOperatorAdmission(
         : facts.kind === "recorded"
           ? facts.snapshot.openclawIdPrincipal
           : gateway?.openclawIdPrincipal;
-    if (principal) {
+    if (principal && !browserChannelGuard(principal)) {
       await prepareOpenClawIdTunnelPrincipalLookup().catch(() => {
         throw new GatewayOperatorAccessUnavailableError();
       });
@@ -511,13 +509,23 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
         throw new OperatorRefusalError("sign-in-ended");
       }
       try {
-        if (readOpenClawIdTunnelPrincipal(principal.peerKey) === null) {
+        if (
+          !browserChannelGuard(principal) &&
+          readOpenClawIdTunnelPrincipal(principal.peerKey) === null
+        ) {
           if (config.gateway?.openclawId?.enabled) {
             throw new GatewayOperatorAccessUnavailableError();
           }
           throw new OperatorRefusalError("sign-in-ended");
         }
-        if (!isOpenClawIdTunnelPrincipalCurrent(principal)) {
+        const current =
+          facts.originStartGrant === "operator.cron"
+            ? isOpenClawIdScheduledPrincipalCurrent(principal)
+            : isOpenClawIdTunnelPrincipalCurrent(principal);
+        if (current === null) {
+          throw new GatewayOperatorAccessUnavailableError();
+        }
+        if (!current) {
           throw new OperatorRefusalError("sign-in-ended");
         }
       } catch (error) {
@@ -756,12 +764,6 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
     );
     const authority = createAdmittedRunOperatorAuthority({
       profileId,
-      // A legacy gateway snapshot proves execution rights only. Linked channel
-      // recovery separately verifies the original sender before reaching here.
-      requesterBound:
-        facts.kind === "channel" || facts.kind === "person" || facts.kind === "recorded"
-          ? facts.snapshot.requesterBound
-          : (live?.requesterBound ?? gateway?.requesterBound),
       canonicalIdentity: identity ? { profileId } : null,
       openclawIdPrincipal: principal,
       device:

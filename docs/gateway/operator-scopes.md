@@ -263,12 +263,11 @@ access, **Settings > Profile > Your access** hides **Request admin**: ask an
 administrator to change the role, then reconnect. The optional
 `hello-ok.auth.roleAllowsAdmin` field reports this for presentation only.
 
-When `gateway.roles.default` is set, identity-authenticated operator connections
-do not receive reusable device or bootstrap tokens. Device-token or
-bootstrap-token authentication without a verified user identity is rejected for
-operator connections and HTTP requests. Reconnect through the trusted proxy or
-another verified identity, such as Tailscale; a device-token connection through
-Tailscale Serve carries the Tailscale identity. Node connections and
+With `gateway.roles.default`, operator device and bootstrap tokens require a
+verified identity over WebSocket and HTTP. For trusted proxy and Tailscale Serve
+sign-ins, the Control UI signs in again when a promotion unlocks approved device
+scopes. The old token gains no permissions. A promotion cannot restore scopes
+removed by rotating a personal token with narrower explicit scopes. Node and
 shared-secret/password access are unaffected.
 
 ### Access policy plugins
@@ -678,8 +677,6 @@ host:
 - A role with `operator.write` or `operator.admin` can call `node.invoke` (for
   example `system.run`) on a paired node directly. Node command policy and
   approvals still apply. The stock guest preset lacks these scopes.
-- `worker-turn` cloud workers receive the agent's shared GitHub identity
-  regardless of `allowInSandbox`. Keep restricted people off worker profiles.
 - `sessions.others: "view"` exposes complete shared transcripts. Keep sensitive
   work in draft sessions.
 - Gateway-brokered GitHub publication uses the shared account. See
