@@ -125,6 +125,87 @@ it("refuses derived image edit outputs colliding with inputs, allowing explicit 
   expect(await fs.readFile(input)).toEqual(image.buffer);
 });
 
+it("refuses derived image generate and edit outputs colliding with unrelated existing files", async () => {
+  const dir = tempDirs.make("image-derived-no-clobber-");
+  const image = { buffer: png, mimeType: "image/png" };
+
+  // Single-image extension rewrite: --output photo.jpg -> photo.png
+  const existingPng = path.join(dir, "photo.png");
+  await fs.writeFile(existingPng, "keep-photo-png");
+  mocks.generateImage.mockResolvedValueOnce({ images: [image] });
+  await expect(
+    runCapability(
+      "image",
+      "generate",
+      "--prompt",
+      "test",
+      "--output",
+      path.join(dir, "photo.jpg"),
+      "--json",
+    ),
+  ).rejects.toThrow("exit 1");
+  expect(mocks.runtime.error.mock.lastCall?.[0]).toContain(
+    "Refusing to overwrite existing file at derived output path",
+  );
+  expect(await fs.readFile(existingPng, "utf8")).toBe("keep-photo-png");
+
+  // Multi-image numbered suffix collision on the second file leaves the first unwritten
+  const existingSecond = path.join(dir, "poster-2.png");
+  await fs.writeFile(existingSecond, "keep-poster-2");
+  mocks.generateImage.mockResolvedValueOnce({ images: [image, image] });
+  await expect(
+    runCapability(
+      "image",
+      "generate",
+      "--prompt",
+      "test",
+      "--count",
+      "2",
+      "--output",
+      path.join(dir, "poster.png"),
+      "--json",
+    ),
+  ).rejects.toThrow("exit 1");
+  expect(mocks.runtime.error.mock.lastCall?.[0]).toContain(
+    "Refusing to overwrite existing file at derived output path",
+  );
+  expect(await fs.readFile(existingSecond, "utf8")).toBe("keep-poster-2");
+  await expect(fs.access(path.join(dir, "poster-1.png"))).rejects.toThrow();
+
+  // Image edit with an unrelated existing file at the rewritten extension
+  const sourceInput = path.join(dir, "source.png");
+  const unrelatedTarget = path.join(dir, "edited.png");
+  await Promise.all([
+    fs.writeFile(sourceInput, png),
+    fs.writeFile(unrelatedTarget, "keep-edited-png"),
+  ]);
+  mocks.generateImage.mockResolvedValueOnce({ images: [image] });
+  await expect(
+    runCapability(
+      "image",
+      "edit",
+      "--file",
+      sourceInput,
+      "--prompt",
+      "edit",
+      "--output",
+      path.join(dir, "edited.jpg"),
+      "--json",
+    ),
+  ).rejects.toThrow("exit 1");
+  expect(mocks.runtime.error.mock.lastCall?.[0]).toContain(
+    "Refusing to overwrite existing file at derived output path",
+  );
+  expect(await fs.readFile(unrelatedTarget, "utf8")).toBe("keep-edited-png");
+
+  // Explicit single-file target with matching extension still replaces cleanly
+  const explicit = path.join(dir, "explicit.png");
+  await fs.writeFile(explicit, "old-explicit");
+  mocks.generateImage.mockResolvedValueOnce({ images: [image] });
+  await runCapability("image", "generate", "--prompt", "test", "--output", explicit, "--json");
+  expect(await fs.readFile(explicit)).toEqual(png);
+});
+
 it.each([false, true])("passes image edit options and respects cancellation=%s", async (cancel) => {
   const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
   const scope = new AsyncWorkScope();
