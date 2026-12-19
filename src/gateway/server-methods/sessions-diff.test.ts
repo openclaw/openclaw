@@ -1371,46 +1371,83 @@ describe("loadSessionDiff", () => {
     }
   });
 
-  it("keeps a nested checkout's managed base only for its own explicit Git directory", async () => {
-    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
-    vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
-    seedRepo({ "base.txt": "original\n" });
-    repoGit("update-ref", "refs/remotes/origin/main", revision());
-    repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-    write("upstream.txt", "accepted\n");
-    commitFiles("accepted");
-    const baseCommit = revision();
-    repoGit("checkout", "-qb", "task");
-    const linked = tempDir("openclaw-linked-base-");
-    repoGit("worktree", "add", "-qb", "other", linked);
-    const other = git(linked, "rev-parse", "--absolute-git-dir").trim();
-    const root = path.join(repoRoot, "app");
-    const cwd = path.join(root, "src");
-    fs.mkdirSync(cwd, { recursive: true });
-    for (const name of ["base.txt", "upstream.txt"]) {
-      fs.copyFileSync(path.join(repoRoot, name), path.join(root, name));
-    }
-    vi.stubEnv("GIT_WORK_TREE", root);
-    for (const metadata of [other, path.join(repoRoot, ".git")]) {
-      vi.stubEnv("GIT_DIR", metadata);
-      const input = { cwd, workspaceRoot: repoRoot, baseCommit };
-      const files = metadata === other ? [{ path: "upstream.txt" }] : [];
-      expect
-        .soft(await captureSessionDiffBaseline({ ...input, sessionId: "s1" }))
-        .toMatchObject({ root, files });
-      for (const summaryOnly of [false, true]) {
-        expect
-          .soft(
-            await runGitReadOperation({ type: "checkout.diff", input: { ...input, summaryOnly } }),
-          )
-          .toMatchObject({
-            root,
-            files,
-            baseRef: metadata === other ? "main" : baseCommit,
-          });
+  it.each(["root", "nested", "resident", "below resident", "pointer"])(
+    "matches managed Git metadata (%s)",
+    async (layout) => {
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      seedRepo({ "base.txt": "original\n" });
+      repoGit("remote", "add", "origin", "https://github.com/example/managed.git");
+      repoGit("update-ref", "refs/remotes/origin/main", revision());
+      repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+      write("upstream.txt", "accepted\n");
+      commitFiles("accepted");
+      const baseCommit = revision();
+      repoGit("checkout", "-qb", "task");
+      write("task.txt", "authored\n");
+      commitFiles("task");
+      const linked = tempDir("openclaw-linked-base-");
+      repoGit("worktree", "add", "-qb", "other", linked);
+      const other = git(linked, "rev-parse", "--absolute-git-dir").trim();
+      const app = path.join(repoRoot, "app");
+      const root =
+        layout === "root" ? repoRoot : layout === "below resident" ? path.join(app, "child") : app;
+      const cwd = path.join(root, "src");
+      fs.mkdirSync(cwd, { recursive: true });
+      const managed = path.join(repoRoot, ".git");
+      if (layout === "resident" || layout === "below resident") {
+        initRepo(app);
+        git(app, "remote", "add", "origin", "https://github.com/example/resident.git");
+      } else if (layout === "pointer") {
+        fs.writeFileSync(path.join(app, ".git"), `gitdir: ${managed}\n`);
       }
-    }
-  });
+      if (root !== repoRoot) {
+        for (const name of ["base.txt", "upstream.txt", "task.txt"]) {
+          fs.copyFileSync(path.join(repoRoot, name), path.join(root, name));
+        }
+      }
+      vi.stubEnv("GIT_WORK_TREE", root);
+      for (const metadata of [other, layout === "pointer" ? undefined : managed]) {
+        vi.stubEnv("GIT_DIR", metadata);
+        const input = { cwd, workspaceRoot: repoRoot, baseCommit };
+        const branch = metadata === other ? "other" : "task";
+        const files = [
+          { path: "task.txt" },
+          ...(metadata === other ? [{ path: "upstream.txt" }] : []),
+        ];
+        expect.soft(await checkoutContext(cwd)).toMatchObject({ root, branch, repo: "managed" });
+        expect
+          .soft(await captureSessionDiffBaseline({ ...input, sessionId: "s1" }))
+          .toMatchObject({ root, files });
+        for (const summaryOnly of [false, true]) {
+          expect
+            .soft(
+              await runGitReadOperation({
+                type: "checkout.diff",
+                input: { ...input, summaryOnly },
+              }),
+            )
+            .toMatchObject({
+              root,
+              branch,
+              files,
+              baseRef: metadata === other ? "main" : baseCommit,
+            });
+          const accepted = await runGitReadOperation({
+            type: "checkout.diff",
+            input: { ...input, summaryOnly, scope: "commit", commit: baseCommit },
+          });
+          expect
+            .soft(accepted)
+            .toMatchObject(
+              metadata === other
+                ? { files: [{ path: "upstream.txt" }] }
+                : { files: [], unavailableReason: "unknown_commit" },
+            );
+        }
+      }
+    },
+  );
 
   it("ignores unrelated worktree publications during managed review-base reads while still rejecting selected removal", async () => {
     vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
@@ -1740,6 +1777,7 @@ describe("loadSessionDiff", () => {
     "reads the selected GIT_DIR when the %s root has its own repository",
     async (binding) => {
       seedRepo({ "note.txt": "resident\n" });
+      const baseCommit = revision();
       repoGit("remote", "add", "origin", "https://github.com/example/resident.git");
       const nested = path.join(repoRoot, "nested");
       fs.mkdirSync(nested);
@@ -1764,6 +1802,19 @@ describe("loadSessionDiff", () => {
       const checkout = { root: repoRoot, branch: "review" };
       mockSession(cwd);
       expect.soft(await checkoutContext(cwd)).toMatchObject({ ...checkout, repo: "selected" });
+      const input = { cwd, workspaceRoot: repoRoot, baseCommit };
+      expect.soft(await captureSessionDiffBaseline({ ...input, sessionId: "s1" })).toMatchObject({
+        root: repoRoot,
+        files: [{ path: "note.txt" }],
+      });
+      for (const summaryOnly of [false, true]) {
+        const diff = await runGitReadOperation({
+          type: "checkout.diff",
+          input: { ...input, summaryOnly },
+        });
+        expect.soft(diff.baseRef).not.toBe(baseCommit);
+        expect.soft(diff).toMatchObject({ ...checkout, files: [{ path: "note.txt" }] });
+      }
       expect.soft((await readDiff()).files[0]?.patch).toContain("-alternate");
       expect.soft(await useBaseline("s1", cwd)).toMatchObject({
         root: repoRoot,

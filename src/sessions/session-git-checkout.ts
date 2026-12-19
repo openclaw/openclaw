@@ -81,13 +81,17 @@ function findGitMarker(
   directory: string,
   discovery?: GitCheckoutDiscovery,
   worktreeRoot?: string,
+  search: "nearest" | "workspace" = "nearest",
 ): string | undefined {
   const ceilings = discoveryCeilings(discovery?.ceilings);
   const crossDevices = allowsCrossFilesystemDiscovery(discovery?.acrossFilesystem);
   let device: number | undefined;
   let current = directory;
   for (;;) {
-    if (fs.lstatSync(path.join(current, ".git"), { throwIfNoEntry: false })) {
+    if (
+      (search === "nearest" || current === worktreeRoot) &&
+      fs.lstatSync(path.join(current, ".git"), { throwIfNoEntry: false })
+    ) {
       return current;
     }
     const parent = path.dirname(current);
@@ -166,7 +170,14 @@ async function probeSessionCheckout(
   if (!selected || (marker && selected !== readGitMetadataDirectories(marker)?.gitDir)) {
     return undefined;
   }
-  return { checkout: { root: marker ? directory : selected, marker, head, objectFormat } };
+  return {
+    checkout: {
+      root: marker ? directory : selected,
+      gitDir: marker && !allowMetadataOverride ? selected : undefined,
+      head,
+      objectFormat,
+    },
+  };
 }
 
 let warnedMissingWorktree = false;
@@ -189,11 +200,24 @@ export async function readSessionGitCheckout(
     return undefined;
   }
   const marker = findGitMarker(directory, discovery, bound?.root ?? limit);
-  const selected = (checkout: typeof bound) =>
+  const ownsBase = async (checkout: NonNullable<typeof bound>, workspace: string) => {
+    if (marker !== workspace && !findGitMarker(directory, discovery, workspace, "workspace")) {
+      return false;
+    }
+    if (checkout.gitDir) {
+      return (
+        marker === workspace || checkout.gitDir === readGitMetadataDirectories(workspace)?.gitDir
+      );
+    }
+    return Boolean((await probeSessionCheckout(checkout.root, workspace))?.checkout);
+  };
+  const selected = async (checkout: typeof bound) =>
     checkout && {
       ...checkout,
       baseCommit:
-        !limit || (checkout.marker ?? checkout.root) === limit ? input.baseCommit : undefined,
+        input.baseCommit && limit && !(await ownsBase(checkout, limit))
+          ? undefined
+          : input.baseCommit,
     };
   if (marker) {
     if (bound && marker !== bound.root) {
@@ -209,16 +233,6 @@ export async function readSessionGitCheckout(
       return undefined;
     }
     return selected((await probeSessionCheckout(nested.root, marker))?.checkout);
-  }
-  if (
-    bound &&
-    input.baseCommit &&
-    limit &&
-    bound.root !== limit &&
-    findGitMarker(directory, discovery, limit) === limit
-  ) {
-    const verified = await probeSessionCheckout(bound.root, limit);
-    return selected(verified?.checkout ?? bound);
   }
   if (explicit?.missingWorktree && !warnedMissingWorktree) {
     warnedMissingWorktree = true;
