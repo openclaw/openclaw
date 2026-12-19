@@ -190,6 +190,15 @@ describe("redactSensitiveText", () => {
     );
   });
 
+  // A credential the assignment rules already masked used to pull the pairs after it into one
+  // hinted mask, because the password family re-masked from the placeholder to the end of the
+  // token. The recorded baseline kept the secret's first six characters for that reason.
+  it("keeps the pairs after a masked form credential readable", () => {
+    expect(redactSensitiveText("prefix_password=abcsecretdef&nextkey=1_suffix")).toBe(
+      "prefix_password=***&nextkey=1_suffix",
+    );
+  });
+
   it("preserves shell references, option prose, and ordinary token-like identifiers", () => {
     for (const input of [
       [
@@ -597,6 +606,15 @@ describe("redactSensitiveText", () => {
       patterns: [pattern],
     });
     expect(output).toBe("project_value=abc123…2345&confirm=abc123456789012345");
+  });
+
+  it("applies custom captures that contain a placeholder before a form pair", () => {
+    expect(
+      redactSensitiveText("capture ***&nextkey=synthetic-review-sentinel", {
+        mode: "tools",
+        patterns: [String.raw`capture ([^ ]+)`],
+      }),
+    ).toBe("capture ***&ne…inel");
   });
 
   it("masks Telegram bot tokens placed across former chunk boundaries", () => {
