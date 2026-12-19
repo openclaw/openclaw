@@ -255,7 +255,6 @@ export type ReplyPayloadMetadata = {
   ttsDirectivesParsed?: true;
   ttsExplicit?: true;
   assistantTranscriptMediaUrls?: string[];
-  assistantTranscriptStructuredMediaUrls?: readonly string[];
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
   imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
   replyMediaSelectionChanged?: true;
@@ -466,29 +465,7 @@ export function isReplyPayloadNonTerminalToolErrorWarning(payload: object): bool
 
 export function copyReplyPayloadMetadata<T extends object>(source: object, payload: T): T {
   const metadata = getReplyPayloadMetadata(source);
-  if (!metadata) {
-    return payload;
-  }
-  const selected =
-    metadata.assistantTranscriptStructuredMediaUrls !== undefined &&
-    metadata.assistantTranscriptSource
-      ? getReplyPayloadMetadata(payload)
-      : undefined;
-  const structuredSelection =
-    selected?.replyMediaSelectionChanged === true &&
-    selected.assistantTranscriptSource === metadata.assistantTranscriptSource
-      ? selected.assistantTranscriptStructuredMediaUrls
-      : undefined;
-  return setReplyPayloadMetadata(
-    payload,
-    structuredSelection !== undefined
-      ? {
-          ...metadata,
-          assistantTranscriptStructuredMediaUrls: structuredSelection,
-          replyMediaSelectionChanged: true,
-        }
-      : metadata,
-  );
+  return metadata ? setReplyPayloadMetadata(payload, metadata) : payload;
 }
 
 export function retainSilentFinalPayloads(payloads: readonly ReplyPayload[]): ReplyPayload[] {

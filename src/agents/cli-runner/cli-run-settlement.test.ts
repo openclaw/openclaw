@@ -582,25 +582,6 @@ it("never captures host-synthesized optional silence as model output", async () 
   expect(resolveDiagnosticModelResponse(result)).toBeUndefined();
 });
 
-it("preserves the result index when terminal formatting selects one part", async () => {
-  const result = testRunResult({
-    output: {
-      text: "Earlier\n<final>Later</final>",
-      textParts: ["Earlier", "<final>Later</final>"],
-      rawFinalText: "<final>Later</final>",
-      replySources: {
-        parts: [null, { unkeyed: true }],
-      },
-    },
-    assistantTranscriptOwned: true,
-    assistantTranscriptIdempotencyKey: "synthetic-turn",
-  });
-  expect(result.payloads).toEqual([{ text: "Later" }]);
-  const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
-  expect(getReplyPayloadMetadata(result.payloads![0]!)).toMatchObject({ assistantMessageIndex: 1 });
-  expect(getReplyPayloadMetadata(result.payloads![0]!)?.assistantTranscriptSource).toBeUndefined();
-});
-
 it("preserves completed result boundaries for independent final delivery", async () => {
   const output = {
     text: "First answer.\nLast answer.",

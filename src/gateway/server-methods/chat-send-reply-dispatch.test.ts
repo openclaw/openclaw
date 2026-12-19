@@ -5,17 +5,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, vi } from "vitest";
-import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { createClaudeParser, joinJsonlFrames } from "../../agents/cli-output.test-helpers.js";
-import { buildPreparedCliRunContext } from "../../agents/cli-runner.test-helpers.js";
-import { resolveCliAssistantRows } from "../../agents/cli-runner/assistant-identity.js";
-import { buildCliRunResult } from "../../agents/cli-runner/cli-run-settlement.js";
-import {
-  collectCliNativeReplies,
-  persistCliAssistantTranscript,
-} from "../../agents/cli-runner/cli-run-transcript.js";
-import { prepareCliRunTerminalReply } from "../../agents/cli-runner/terminal-reply.js";
 import { buildEmbeddedRunPayloads } from "../../agents/embedded-agent-runner/run/payloads.js";
 import { createSubscribedSessionHarness } from "../../agents/embedded-agent-subscribe.e2e-harness.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
@@ -29,7 +19,6 @@ import {
   getReplyPayloadMetadata,
   setReplyPayloadMetadata,
 } from "../../auto-reply/reply-payload.js";
-import { buildReplyPayloads } from "../../auto-reply/reply/agent-runner-payloads.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import type { ReplyDispatchOperation } from "../../auto-reply/reply/reply-dispatcher.types.js";
 import {
@@ -43,18 +32,14 @@ import { memorySessionActorOwners } from "../../config/sessions/session-actor-me
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import * as historyReaders from "../../config/sessions/session-transcript-worker-readers.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
-import { buildInboundReplyPayloadSendingBeforeDeliver } from "../../infra/outbound/deliver-hooks.js";
 import { createStructuredOutboundPayloadPlan } from "../../infra/outbound/payloads.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
-import * as hookRunnerGlobal from "../../plugins/hook-runner-global.js";
-import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
 import {
   attachSessionTranscriptRunId,
   emitSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { projectChatDisplayMessage, projectChatDisplayMessages } from "../chat-display-projection.js";
-import { listManagedImageRecordEntries } from "../managed-image-record-store.js";
+import { projectChatDisplayMessage } from "../chat-display-projection.js";
 import { buildAssistantReplyContentFromInputs } from "./chat-assistant-content.js";
 import {
   buildTranscriptReplyTextFromInputs,
@@ -836,173 +821,3 @@ it.each([
     });
   },
 );
-
-it("keeps CLI commentary, plural final media, and accepted hook media on their chat.send rows", async () => {
-  await withReplyTranscript(async ({ dispatch, scope, runId, userTurnRecorder }, state) => {
-    await mkdir(state.workspaceDir, { recursive: true });
-    const paths = ["progress.png", "first.png", "second.png"].map((name) =>
-      path.join(state.workspaceDir, name),
-    );
-    const hookMedia = path.join(state.workspaceDir, "hook.png");
-    for (const filename of [...paths, hookMedia]) {
-      await writeFile(filename, createSolidPngBuffer(1, 1, { r: 24, g: 64, b: 128 }));
-    }
-    const texts = [
-      `Working\nMEDIA:${paths[0]}`,
-      `First answer\nMEDIA:${paths[1]}`,
-      `Second answer\nMEDIA:${paths[2]}`,
-    ];
-    let originals: unknown[] = [];
-    await dispatch.runAgentMediaTranscript(admission, async () => {
-      dispatch.captureAgentTranscriptStart();
-      const context = buildPreparedCliRunContext({
-        sessionTarget: scope,
-        workspaceDir: state.workspaceDir,
-        runId,
-      });
-      Object.assign(context.params, {
-        storePath: scope.storePath,
-        persistAssistantTranscript: true,
-        userTurnTranscriptRecorder: userTurnRecorder,
-        prepareAssistantTranscriptMessage: dispatch.prepareAssistantTranscriptMessage,
-      });
-      const native = collectCliNativeReplies(context.params, context.modelId);
-      const parser = createClaudeParser(native.callbacks);
-      parser.push(
-        joinJsonlFrames(
-          {
-            type: "assistant",
-            session_id: "native",
-            uuid: "progress",
-            message: {
-              id: "work",
-              role: "assistant",
-              stop_reason: "tool_use",
-              content: [
-                { type: "text", text: texts[0] },
-                { type: "tool_use", id: "read", name: "Read", input: { file_path: "input.txt" } },
-              ],
-            },
-          },
-          {
-            type: "user",
-            message: {
-              role: "user",
-              content: [{ type: "tool_result", tool_use_id: "read", content: "Read." }],
-            },
-          },
-          ...texts.slice(1).map((text, index) => ({
-            type: "assistant",
-            session_id: "native",
-            uuid: `answer-${index}`,
-            message: {
-              id: "answers",
-              role: "assistant",
-              stop_reason: index === 1 ? "end_turn" : null,
-              content: [{ type: "text", text }],
-            },
-          })),
-          { type: "result", subtype: "success", result: texts.join("\n\n") },
-        ),
-      );
-      parser.finish();
-      const output = parser.getOutput();
-      assert(output);
-      expect(output.text).toContain(texts[0]);
-      const receipt = await persistCliAssistantTranscript({
-        runParams: context.params,
-        ...resolveCliAssistantRows({
-          output,
-          cliSessionId: output.sessionId,
-          nativeReplies: [...native.replies.values()],
-          sourceReplyWasDelivered: false,
-        }),
-        modelId: context.modelId,
-        stopReason: "stop",
-      });
-      originals = loadTranscriptEventsSync(scope).flatMap((event) => {
-        const message = asOptionalRecord(asOptionalRecord(event)?.message);
-        return message?.role === "assistant" ? [structuredClone(message.content)] : [];
-      });
-      const result = buildCliRunResult({
-        context,
-        output,
-        preparedReply: prepareCliRunTerminalReply(context, output),
-        assistantTranscriptOwned: receipt.owned,
-        assistantTranscriptIdempotencyKey: receipt.idempotencyKey,
-        assistantTranscriptSources: receipt.sources,
-        usedHistoryPrompt: false,
-        userTurnHandled: true,
-        sessionBindingDisabled: true,
-        preparedContextAgentMeta: {},
-      });
-      expect(result.payloads?.map(({ text }) => text)).toEqual([output.text]);
-      const { replyPayloads } = await buildReplyPayloads({
-        payloads: result.payloads ?? [],
-        blockStreamingEnabled: false,
-        blockReplyPipeline: null,
-        replyToMode: "off",
-      });
-      expect(replyPayloads[0]?.mediaUrls).toEqual(paths);
-      const hook = createHookRunnerWithRegistry([
-        {
-          hookName: "reply_payload_sending",
-          handler: (event: unknown) => {
-            const payload = asOptionalRecord(asOptionalRecord(event)?.payload);
-            assert(payload);
-            expect(payload.mediaUrls).toEqual(paths);
-            return { payload: { ...payload, mediaUrls: [...paths, hookMedia] } };
-          },
-        },
-      ]).runner;
-      using _ = vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(hook);
-      const dispatcher = createReplyDispatcher({
-        ...dispatch.dispatcherOptions,
-        beforeDeliver: buildInboundReplyPayloadSendingBeforeDeliver(
-          { Provider: "webchat", Surface: "webchat", SessionKey: scope.sessionKey },
-          { runId },
-        ),
-      });
-      for (const payload of replyPayloads) {
-        dispatcher.sendFinalReply(payload);
-      }
-      dispatcher.markComplete();
-      await dispatcher.waitForIdle();
-    });
-    const rows = loadTranscriptEventsSync(scope).flatMap((event) => {
-      const row = asOptionalRecord(event);
-      const message = asOptionalRecord(row?.message);
-      return message?.role === "assistant" ? [{ id: row?.id, message }] : [];
-    });
-    expect(rows).toHaveLength(3);
-    expect(rows.map(({ message }) => message.content)).toEqual(originals);
-    expect(
-      rows.map(({ message }) =>
-        asOptionalRecord(Array.isArray(message.content) ? message.content[0] : undefined)?.text,
-      ),
-    ).toEqual(texts);
-    const records = await listManagedImageRecordEntries({ sessionKey: scope.sessionKey });
-    expect(records).toHaveLength(4);
-    for (const [index, row] of rows.entries()) {
-      const owned = records.filter(({ record }) => record.messageId === row.id);
-      const labels = [path.basename(paths[index]!), ...(index === 2 ? ["hook.png"] : [])];
-      expect(owned).toHaveLength(labels.length);
-      expect(owned.map(({ record }) => record.alt)).toEqual(expect.arrayContaining(labels));
-    }
-    for (const includeCommentaryFallbacks of [false, true]) {
-      const projected = projectChatDisplayMessages(rows.map(({ message }) => message), {
-        includeCommentaryFallbacks,
-      });
-      const images = projected.flatMap((message) =>
-        Array.isArray(message.content)
-          ? message.content.map(asOptionalRecord).filter((block) => block?.type === "image")
-          : [],
-      );
-      expect(images.map((block) => block?.alt)).toEqual(
-        includeCommentaryFallbacks
-          ? ["progress.png", "first.png", "second.png", "hook.png"]
-          : ["first.png", "second.png", "hook.png"],
-      );
-    }
-  });
-});

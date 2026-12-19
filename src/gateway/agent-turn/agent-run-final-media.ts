@@ -2,23 +2,31 @@ import { selectSourceDeliverablePayloads } from "../../agents/command/delivery-r
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
 import { getRuntimeConfig } from "../../config/io.js";
 import { retainPreparedSessionEntryPredicate } from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
-import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
+import {
+  SessionTranscriptWriterClaimReboundError,
+  withSessionTranscriptWriteAssertion,
+} from "../../config/sessions/transcript-write-context.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { executeOpenClawStateWorker } from "../../state/openclaw-state-worker-store.js";
-import { captureWebchatReplyMediaAuthority } from "../server-methods/chat-reply-media.js";
+import {
+  attachManagedOutgoingMediaToMessage,
+  removeManagedOutgoingMediaBlocks,
+} from "../managed-image-attachments.js";
+import { hasAssistantDisplayMediaContent } from "../server-methods/chat-assistant-content.js";
+import {
+  captureWebchatReplyMediaAuthority,
+  prepareWebchatReplyMediaForDisplay,
+} from "../server-methods/chat-reply-media.js";
 import type { createAssistantCommentaryMediaCustody } from "../server-methods/chat-send-commentary-media.js";
 import {
-  settleAssistantTranscriptMediaGroups,
-  settleCommittedAssistantMedia,
-} from "../server-methods/chat-transcript-media-enrichment.js";
-import {
-  planAssistantTranscriptMedia,
-  readCommittedCliReplyMediaOwners,
-  readCommittedSourceReplyContent,
-} from "../server-methods/chat-transcript-source-reply-owner.js";
+  enrichAssistantTranscriptMediaForRun,
+  publishAssistantTranscriptRewrite,
+} from "../server-methods/chat-transcript-persistence.js";
+import { readCommittedSourceReplyContent } from "../server-methods/chat-transcript-source-reply-owner.js";
 import { withGatewaySessionEntry } from "../session-utils-store.js";
 import {
   capturePlacementReplicaRead,
@@ -28,7 +36,6 @@ import {
 export async function finalizeAgentRunMedia(
   params: Parameters<typeof createAssistantCommentaryMediaCustody>[0] & {
     options: AgentCommandGatewayIngressOpts;
-    hasCliReplies: boolean;
   },
   reply: NonNullable<
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
@@ -166,36 +173,70 @@ export async function finalizeAgentRunMedia(
         ),
       );
       prepared.assertCurrent();
-      const cli = params.hasCliReplies
-        ? await readCommittedCliReplyMediaOwners({
-            scope: {
-              ...scope,
-              agentId: prepared.readSource.agentId,
-              storePath: prepared.readSource.path,
-            },
-            payloads: plan.map(({ payload }) => payload),
-            runId,
-            abortSignal: params.abortSignal,
-            assertCurrent: prepared.assertCurrent,
-          })
-        : undefined;
-      await settleAssistantTranscriptMediaGroups({
-        runId,
-        groups: planAssistantTranscriptMedia({
-          plan: plan.filter((_, index) => !committedSourceContent[index]),
-          owners: cli,
-          originalPayloads: reply.payloads,
-        }),
-        scope,
-        mediaScope: prepared,
-        abortSignal: params.abortSignal,
-        settle: (settlement) =>
-          settleCommittedAssistantMedia({
-            ...settlement,
-            runId,
-            expectedLifecycleRevision: reply.lifecycleRevision ?? null,
-          }),
-      });
+      const uncommitted = plan.filter((_, index) => !committedSourceContent[index]);
+      if (!uncommitted.some(({ parts }) => parts.mediaUrls.length > 0)) {
+        return;
+      }
+      const { persistedAssistantContent: content, mediaBySource } =
+        await prepareWebchatReplyMediaForDisplay({
+          scope: prepared,
+          storePath: scope.storePath,
+          inputs: uncommitted.map((entry) => ({ kind: "prepared", plan: entry })),
+          abortSignal: params.abortSignal,
+          includeSensitiveMedia: false,
+          includeSensitiveDisplay: false,
+        });
+      if (!content || !hasAssistantDisplayMediaContent(content)) {
+        throw new Error("WebChat final media could not be prepared");
+      }
+      let retained = false;
+      try {
+        const rewritten = await withSessionTranscriptWriteAssertion(
+          scope,
+          prepared.assertCurrent,
+          () =>
+            enrichAssistantTranscriptMediaForRun({
+              scope,
+              readSource: prepared.readSource,
+              runId,
+              expectedLifecycleRevision: reply.lifecycleRevision ?? null,
+              content,
+              mediaBySource,
+              mediaUrls: uncommitted.flatMap((entry) => entry.parts.mediaUrls),
+            }),
+        );
+        if (!rewritten) {
+          throw new Error("WebChat final media has no owning assistant transcript message");
+        }
+        retained = true;
+        if (
+          content.some(
+            (block) =>
+              block.type === "image" ||
+              block.type === "audio" ||
+              block.type === "video" ||
+              block.type === "attachment",
+          ) &&
+          !(await attachManagedOutgoingMediaToMessage({
+            messageId: rewritten.messageId,
+            blocks: content,
+          }))
+        ) {
+          throw new Error("WebChat final media ownership could not be persisted");
+        }
+        await publishAssistantTranscriptRewrite({
+          scope,
+          readSource: prepared.readSource,
+          rewritten: [rewritten],
+        });
+      } catch (error) {
+        retained ||= hasSqliteWorkerOutcomeUnknown(error);
+        throw error;
+      } finally {
+        if (!retained) {
+          await removeManagedOutgoingMediaBlocks({ blocks: content, messageId: null });
+        }
+      }
     })();
     await work;
   } finally {

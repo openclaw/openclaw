@@ -38,11 +38,7 @@ import {
   createChatSendReplyFinalizationAuthority,
   type ChatSendReplyFinalizationParams,
 } from "./chat-send-delivery-authority.js";
-import {
-  isCommittedCliMediaPayload,
-  settleCliAssistantTranscriptMedia,
-  type BoundCommittedMediaSettlement,
-} from "./chat-transcript-media-enrichment.js";
+import type { BoundCommittedMediaSettlement } from "./chat-transcript-media-enrichment.js";
 import {
   assistantTranscriptScope,
   publishAssistantTranscriptRewrite,
@@ -155,7 +151,6 @@ export function createChatSendLateReplyFinalizer(
         terminalEntry: broadcastParams.terminalEntry,
         emitFirstAssistantServerTiming: () => {},
         inputs: payloads.map((payload) => ({ kind: "raw", payload })),
-        runtimeRunId,
         isCurrent,
         session: { ...session, clientRunId: runId },
         suppressFinal: completion.kind === "failed" || completion.kind === "aborted",
@@ -277,7 +272,6 @@ export function createChatSendLateReplyFinalizer(
 async function finalizeChatSendAgentReplyPayloads(
   params: ChatSendReplyFinalizationParams & {
     inputs: readonly ReplyDispatchOperation[];
-    runtimeRunId?: string;
     suppressFinal?: boolean;
     publishMessage?: (
       message: Record<string, unknown> | undefined,
@@ -351,74 +345,51 @@ async function finalizeChatSendAgentReplyPayloads(
     );
     mediaScope.assertCurrent();
     const hasCommittedSourceReply = committedSourceContent.some(Boolean);
-    const cliInputs =
-      sourceReplyScope && params.runtimeRunId && params.settleCommittedMedia
-        ? inputs.filter((input) => isCommittedCliMediaPayload(readChatSendReplyPayload(input)))
-        : [];
-    if (!authorizeDelivery("transcript finalization")) {
-      return { kind: "dropped", reason: "no-visible-content" };
-    }
-    const cliContent =
-      sourceReplyScope && params.runtimeRunId && params.settleCommittedMedia && cliInputs.length
-        ? await settleCliAssistantTranscriptMedia({
-            inputs: cliInputs,
-            runId: params.runtimeRunId,
-            scope: sourceReplyScope,
-            mediaScope,
-            settle: params.settleCommittedMedia,
-            abortSignal: params.abortSignal,
-          })
-        : undefined;
-    const sourceReplyContentStates: SourceReplyContentState[] = [];
-    const pendingInputs: ReplyDispatchOperation[] = [];
-    const pendingIndices: number[] = [];
-    for (const [index, input] of inputs.entries()) {
-      const committedContent = committedSourceContent[index];
-      const settledContent = cliContent?.get(input);
-      if (committedContent || settledContent) {
-        const content = settledContent ?? committedContent ?? [];
-        sourceReplyContentStates[index] = {
-          broadcastContent: settledContent ?? [],
-          persistedContent: content,
-          hasManagedOutgoingContent: hasManagedOutgoingAssistantContent(content),
-          backedManagedOutgoingContent: true,
-        };
-      } else {
-        pendingInputs.push(input);
-        pendingIndices.push(index);
-      }
-    }
-    if (pendingInputs.length) {
-      await withPreparedWebchatReplyMedia(
-        {
-          scope: mediaScope,
-          storePath: latestStorePath,
-          inputs: pendingInputs,
-          abortSignal: params.abortSignal,
-          includeSensitiveMedia: false,
-          logGateway: context.logGateway,
-        },
-        async ({ payloads: normalizedPayloads, inputsByIndex, buildContent }) => {
-          for (const [inputIndex, replyIndex] of pendingIndices.entries()) {
-            if (!normalizedPayloads[inputIndex]) {
-              continue;
-            }
-            const {
-              persistedAssistantContent: persistedContent,
-              broadcastContent: replyBroadcastContent,
-              mediaBySource,
-            } = await buildContent(inputsByIndex[inputIndex] ?? []);
-            sourceReplyContentStates[replyIndex] = {
-              broadcastContent: replyBroadcastContent ?? [],
-              persistedContent: persistedContent ?? [],
-              ...(mediaBySource ? { mediaBySource } : {}),
-              hasManagedOutgoingContent: hasManagedOutgoingAssistantContent(persistedContent),
-              backedManagedOutgoingContent: false,
+    const sourceReplyContentStates = await withPreparedWebchatReplyMedia(
+      {
+        scope: mediaScope,
+        storePath: latestStorePath,
+        inputs: inputs.filter((_, index) => !committedSourceContent[index]),
+        abortSignal: params.abortSignal,
+        includeSensitiveMedia: false,
+        logGateway: context.logGateway,
+      },
+      async ({ payloads: normalizedPayloads, inputsByIndex, buildContent }) => {
+        const contentStates: SourceReplyContentState[] = [];
+        let preparedIndex = 0;
+        for (const [replyIndex] of agentRunReplyPayloads.entries()) {
+          const committedContent = committedSourceContent[replyIndex];
+          if (committedContent) {
+            contentStates[replyIndex] = {
+              broadcastContent: [],
+              persistedContent: committedContent,
+              hasManagedOutgoingContent: hasManagedOutgoingAssistantContent(committedContent),
+              backedManagedOutgoingContent: true,
             };
+            continue;
           }
-        },
-      );
-    }
+          const inputIndex = preparedIndex++;
+          const finalPayload = normalizedPayloads[inputIndex];
+          if (!finalPayload) {
+            continue;
+          }
+          const {
+            persistedAssistantContent: persistedContent,
+            broadcastContent: replyBroadcastContent,
+            mediaBySource,
+          } = await buildContent(inputsByIndex[inputIndex] ?? []);
+          const state: SourceReplyContentState = {
+            broadcastContent: replyBroadcastContent ?? [],
+            persistedContent: persistedContent ?? [],
+            ...(mediaBySource ? { mediaBySource } : {}),
+            hasManagedOutgoingContent: hasManagedOutgoingAssistantContent(persistedContent),
+            backedManagedOutgoingContent: false,
+          };
+          contentStates[replyIndex] = state;
+        }
+        return contentStates;
+      },
+    );
 
     if (
       !sourceReplyContentStates.some((state) => state.broadcastContent.length) &&
@@ -461,6 +432,9 @@ async function finalizeChatSendAgentReplyPayloads(
       }
     }
 
+    if (!authorizeDelivery("transcript finalization")) {
+      return { kind: "dropped", reason: "no-visible-content" };
+    }
     if (sourceReplyScope && sourceReplyPersistenceRequests.length > 0) {
       const rewritten = await rewriteSourceReplyTranscriptMirrors({
         candidates: sourceReplyMirrorCandidates,

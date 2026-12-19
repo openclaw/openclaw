@@ -18,7 +18,6 @@ import type { CapturedSessionEntryReadSource } from "../../config/sessions/sessi
 import { bindCliDeliveryMirrorCheckpoint } from "../../config/sessions/session-message-rewrite.js";
 import { resolvePersistedSessionStoreOwnerForTarget } from "../../config/sessions/session-store-owner.js";
 import { withSessionTranscriptHydrationCaller } from "../../config/sessions/session-transcript-hydration-caller.js";
-import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import {
   captureOwnedTranscriptWriteAssertion,
   SessionTranscriptWriterClaimReboundError,
@@ -253,12 +252,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
   return cost ? { usage: { ...counters, cost }, costUsd: cost.total } : { usage: counters };
 }
 
-export type CliAssistantTranscriptSources = {
-  native: ReadonlyMap<string, TranscriptEntryAnchor>;
-  unkeyed?: { anchor: TranscriptEntryAnchor; kind: "aggregate" | "terminal" };
-};
-
-type CliAssistantTranscriptParams = {
+export async function persistCliAssistantTranscript(params: {
   runParams: RunCliAgentParams;
   text: string;
   narrationOffset?: number;
@@ -273,40 +267,15 @@ type CliAssistantTranscriptParams = {
   aborted?: true;
   timestamp?: number;
   nativeReplies?: Iterable<CliNativeReply | CliPreToolText>;
-  unkeyedReply?: "aggregate" | "terminal";
   /** The switch view this run's reseed was served; the final reply records it. */
   contextHandoff?: ContextHandoffRecord;
-};
-
-type CliAssistantTranscriptReceipt = {
+}): Promise<{
   owned: boolean;
   cliUsageWrite?: EmbeddedAgentMeta["cliUsageWrite"];
   idempotencyKey?: string;
   committedCheckpointId?: string;
-  terminalAnchor?: TranscriptEntryAnchor;
-};
-
-export async function persistCliAssistantTranscript(
-  params: CliAssistantTranscriptParams,
-): Promise<CliAssistantTranscriptReceipt & { sources: CliAssistantTranscriptSources }> {
-  const native = new Map<string, TranscriptEntryAnchor>();
-  const receipt = await persistCliAssistantRows(params, native);
-  const sources: CliAssistantTranscriptSources = { native };
-  const anchor = receipt.owned && receipt.idempotencyKey ? receipt.terminalAnchor : undefined;
-  if (anchor) {
-    if (params.nativeIdentity) {
-      native.set(params.nativeIdentity.externalId, anchor);
-    } else if (params.unkeyedReply) {
-      sources.unkeyed = { anchor, kind: params.unkeyedReply };
-    }
-  }
-  return { ...receipt, sources };
-}
-
-async function persistCliAssistantRows(
-  params: CliAssistantTranscriptParams,
-  native: Map<string, TranscriptEntryAnchor>,
-): Promise<CliAssistantTranscriptReceipt> {
+  terminalAnchor?: import("../../config/sessions/session-accessor.js").TranscriptEntryAnchor;
+}> {
   const { runParams } = params;
   const stopReason = params.aborted ? "aborted" : params.stopReason;
   const writeTarget = {
@@ -349,33 +318,22 @@ async function persistCliAssistantRows(
       ) {
         continue;
       }
-      const persisted = await persistCliAssistantRows(
-        {
-          runParams,
-          text: reply.text,
-          modelId: params.modelId,
-          ...("offset" in reply
-            ? { narrationOffset: reply.offset }
-            : {
-                nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
-                interim: true as const,
-                phase: reply.phase,
-                aborted: reply.aborted,
-              }),
-          stopReason: params.stopReason,
-          timestamp: reply.timestamp,
-          contextHandoff: params.contextHandoff,
-        },
-        native,
-      );
-      if (
-        !("offset" in reply) &&
-        persisted.owned &&
-        persisted.idempotencyKey &&
-        persisted.terminalAnchor
-      ) {
-        native.set(reply.externalId, persisted.terminalAnchor);
-      }
+      await persistCliAssistantTranscript({
+        runParams,
+        text: reply.text,
+        modelId: params.modelId,
+        ...("offset" in reply
+          ? { narrationOffset: reply.offset }
+          : {
+              nativeIdentity: { cliSessionId: reply.cliSessionId, externalId: reply.externalId },
+              interim: true as const,
+              phase: reply.phase,
+              aborted: reply.aborted,
+            }),
+        stopReason: params.stopReason,
+        timestamp: reply.timestamp,
+        contextHandoff: params.contextHandoff,
+      });
     }
   }
   const admission = usageOnly

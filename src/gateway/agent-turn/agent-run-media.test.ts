@@ -6,16 +6,6 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { observeParentSqlite } from "../../../test/helpers/sqlite-parent-observer.js";
-import type { CliNativeReply, CliOutput } from "../../agents/cli-output-contracts.js";
-import { createClaudeParser, joinJsonlFrames } from "../../agents/cli-output.test-helpers.js";
-import { buildPreparedCliRunContext } from "../../agents/cli-runner.test-helpers.js";
-import { resolveCliAssistantRows } from "../../agents/cli-runner/assistant-identity.js";
-import { buildCliRunResult } from "../../agents/cli-runner/cli-run-settlement.js";
-import {
-  collectCliNativeReplies,
-  persistCliAssistantTranscript,
-} from "../../agents/cli-runner/cli-run-transcript.js";
-import { prepareCliRunTerminalReply } from "../../agents/cli-runner/terminal-reply.js";
 import { makeRunAgentAttemptParams } from "../../agents/command/attempt-execution.cli.test-support.js";
 import { runAgentAttempt } from "../../agents/command/attempt-execution.js";
 import type { AgentCommandGatewayIngressOpts } from "../../agents/command/types.js";
@@ -23,7 +13,7 @@ import { createEmbeddedAttemptTranscriptLifecycle } from "../../agents/embedded-
 import { buildSourceReplyPayloadState } from "../../agents/embedded-agent-runner/run/source-reply-payloads.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-message-fixtures.js";
-import { getReplyPayloadMetadata, type ReplyPayload } from "../../auto-reply/reply-payload.js";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { setRuntimeConfigSnapshot } from "../../config/io.js";
 import {
   appendTranscriptMessageSync,
@@ -32,12 +22,9 @@ import {
   publishTranscriptUpdate,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
-import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
-import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import { withOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AssistantMessage } from "../../llm/types.js";
-import { normalizeMediaReferenceForComparison } from "../../media/media-reference-comparison.js";
 import * as hookRunnerGlobal from "../../plugins/hook-runner-global.js";
 import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -50,14 +37,8 @@ import {
   withOpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
-import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { resolveManagedImageOriginalPath } from "../managed-image-attachments.custody.js";
-import {
-  attachManagedOutgoingMediaToMessage,
-  createManagedOutgoingMediaBlocks,
-  prepareOutgoingMediaFromReplyPayload,
-  resolveManagedOutgoingMediaArtifactDownload,
-} from "../managed-image-attachments.js";
+import { resolveManagedOutgoingMediaArtifactDownload } from "../managed-image-attachments.js";
 import { listManagedImageRecordEntries } from "../managed-image-record-store.js";
 import * as replyMedia from "../server-methods/chat-reply-media.js";
 import * as transcriptMedia from "../server-methods/chat-transcript-persistence.js";
@@ -123,19 +104,11 @@ async function storedImage(sessionKey: string, png?: Buffer) {
 
 type MediaFinal = {
   payloads?: ReplyPayload[];
-  cli?: {
-    output: CliOutput;
-    replies: CliNativeReply[];
-    attachments?: ReplyPayload["attachments"];
-    attachmentsByPart?: ReplyPayload["attachments"][];
-    decorateTerminalMedia?: string;
-  };
   committedMirror?: Record<string, unknown>;
   options?: Partial<AgentCommandGatewayIngressOpts>;
   incognito?: boolean;
   changeAfterPreparation?: "abort" | "permission" | "placement" | "route";
   abortAfterCommit?: boolean;
-  rewriteCliSource?: "before-finalization" | "after-preparation";
   retargetBeforeNormalization?: boolean;
 };
 const runFinalTurn = (state: OpenClawTestState, imagePath: string, final: MediaFinal) =>
@@ -192,17 +165,6 @@ async function runMediaTurn(
   expect(await listManagedImageRecordEntries({ sessionKey })).toEqual([]);
   const lifecycle = createEmbeddedAttemptTranscriptLifecycle({ runId, sessionId });
   let finalizationStatements = 0;
-  let payloadsAtFinal: ReplyPayload[] = [];
-  let cliTerminalAnchor: TranscriptEntryAnchor | undefined;
-  let predecoratedContent: Record<string, unknown>[] = [];
-  const rewriteCliSource = async (anchor: TranscriptEntryAnchor) => {
-    expect(
-      await rewritePreparedTranscriptMessageAtAnchor(anchor, (message) => ({
-        ...asOptionalRecord(message),
-        content: [{ type: "text", text: "Revised answer" }],
-      })),
-    ).not.toBeNull();
-  };
   const placements =
     final.changeAfterPreparation === "placement" ? createWorkerSessionPlacementStore() : undefined;
   if (final.retargetBeforeNormalization || final.changeAfterPreparation) {
@@ -241,18 +203,12 @@ async function runMediaTurn(
       },
     );
   }
-  if (final.abortAfterCommit || final.rewriteCliSource === "after-preparation") {
+  if (final.abortAfterCommit) {
     const enrich = transcriptMedia.enrichAssistantTranscriptMediaForRun;
     vi.spyOn(transcriptMedia, "enrichAssistantTranscriptMediaForRun").mockImplementationOnce(
       async (params) => {
-        if (final.rewriteCliSource === "after-preparation") {
-          assert(params.source);
-          await rewriteCliSource(params.source.anchor);
-        }
         const rewritten = await enrich(params);
-        if (final.abortAfterCommit) {
-          controller.abort();
-        }
+        controller.abort();
         return rewritten;
       },
     );
@@ -272,29 +228,10 @@ async function runMediaTurn(
       opts: options,
     });
     const result = await runAgentAttempt(attempt);
-    if (final.cli) {
-      expect(result.payloads?.map(({ text }) => text)).toEqual(
-        final.cli.output.textParts ?? [final.cli.output.text],
-      );
-    }
-    if (final.rewriteCliSource === "before-finalization") {
-      assert(cliTerminalAnchor);
-      await rewriteCliSource(cliTerminalAnchor);
-    }
     const statements = observeParentSqlite();
-    payloadsAtFinal = final.payloads ?? result.payloads ?? [];
-    if (final.cli) {
-      for (const [index, payload] of payloadsAtFinal.entries()) {
-        const attachments =
-          final.cli.attachmentsByPart?.[index] ?? (index === 0 ? final.cli.attachments : undefined);
-        if (attachments) {
-          payload.attachments = attachments;
-        }
-      }
-    }
     try {
       await options.beforeTerminalDelivery?.({
-        payloads: payloadsAtFinal,
+        payloads: final.payloads ?? [],
         sessionId,
         lifecycleRevision: sessionEntry.lifecycleRevision,
         storePath: scope.storePath,
@@ -306,7 +243,6 @@ async function runMediaTurn(
     return { payloads: [], meta: result.meta };
   });
   mocks.embedded.mockImplementationOnce(async (options) => {
-    let cliResult: ReturnType<typeof buildCliRunResult> | undefined;
     try {
       await withOwnedSessionTranscriptWrites(
         {
@@ -315,74 +251,6 @@ async function runMediaTurn(
           withTranscriptWrite: (operation) => lifecycle.withTranscriptWrite(operation),
         },
         async () => {
-          if (final.cli) {
-            const cliContext = buildPreparedCliRunContext({
-              provider: "claude-cli",
-              sessionTarget: scope,
-              workspaceDir: state.workspaceDir,
-              runId,
-            });
-            Object.assign(cliContext.params, {
-              config: cfg,
-              storePath: scope.storePath,
-              persistAssistantTranscript: true,
-              prepareAssistantTranscriptMessage: options.prepareAssistantTranscriptMessage,
-            });
-            const output = final.cli.output;
-            const receipt = await persistCliAssistantTranscript({
-              runParams: cliContext.params,
-              ...resolveCliAssistantRows({
-                output,
-                cliSessionId: output.sessionId,
-                nativeReplies: final.cli.replies,
-                sourceReplyWasDelivered: false,
-              }),
-              modelId: cliContext.modelId,
-              stopReason: "stop",
-            });
-            cliTerminalAnchor = receipt.terminalAnchor;
-            if (final.cli.decorateTerminalMedia) {
-              const mediaUrls = [final.cli.decorateTerminalMedia];
-              predecoratedContent = await createManagedOutgoingMediaBlocks({
-                sessionKey,
-                agentId: scope.agentId,
-                localRoots: [state.workspaceDir],
-                items: prepareOutgoingMediaFromReplyPayload({ mediaUrls }),
-              });
-              const rewritten = await transcriptMedia.enrichAssistantTranscriptMediaForRun({
-                scope,
-                runId,
-                expectedLifecycleRevision: sessionEntry.lifecycleRevision,
-                content: predecoratedContent,
-                mediaBySource: new Map([
-                  [normalizeMediaReferenceForComparison(mediaUrls[0]!), predecoratedContent],
-                ]),
-                mediaUrls,
-              });
-              assert(rewritten);
-              expect(rewritten.messageId).toBe(cliTerminalAnchor?.entryId);
-              expect(
-                await attachManagedOutgoingMediaToMessage({
-                  messageId: rewritten.messageId,
-                  blocks: predecoratedContent,
-                }),
-              ).toBe(true);
-              await fs.unlink(final.cli.decorateTerminalMedia);
-            }
-            cliResult = buildCliRunResult({
-              context: cliContext,
-              output,
-              preparedReply: prepareCliRunTerminalReply(cliContext, output),
-              assistantTranscriptOwned: receipt.owned,
-              assistantTranscriptIdempotencyKey: receipt.idempotencyKey,
-              assistantTranscriptSources: receipt.sources,
-              usedHistoryPrompt: false,
-              userTurnHandled: true,
-              sessionBindingDisabled: true,
-              preparedContextAgentMeta: {},
-            });
-            return;
-          }
           if (final.committedMirror) {
             expect(
               appendTranscriptMessageSync(scope, {
@@ -404,12 +272,7 @@ async function runMediaTurn(
     } finally {
       await lifecycle.dispose();
     }
-    return (
-      cliResult ?? {
-        payloads: [],
-        meta: { durationMs: 0, terminalReply: { disposition: "empty" } },
-      }
-    );
+    return { payloads: [], meta: { durationMs: 0, terminalReply: { disposition: "empty" } } };
   });
   const readMessage = () =>
     asOptionalRecord(
@@ -417,13 +280,6 @@ async function runMediaTurn(
         .map(asOptionalRecord)
         .find((candidate) => candidate?.type === "message" && candidate.id === "progress")?.message,
     );
-  const readMessages = () =>
-    loadTranscriptEventsSync(transcriptScope).flatMap((event) => {
-      const row = asOptionalRecord(event);
-      const message = asOptionalRecord(row?.message);
-      return row?.type === "message" && message ? [{ id: row.id, message }] : [];
-    });
-  let messagesAtFinal: ReturnType<typeof readMessages> = [];
   let messageAtFinal: Record<string, unknown> | undefined;
   const result = await dispatchAgentRunWithMedia(
     {
@@ -447,7 +303,6 @@ async function runMediaTurn(
         emitAcceptance: vi.fn(),
         emitFinal: () => {
           messageAtFinal = readMessage();
-          messagesAtFinal = readMessages();
         },
       },
       context,
@@ -482,10 +337,6 @@ async function runMediaTurn(
     sessionKey,
     message: readMessage(),
     messageAtFinal,
-    messages: readMessages(),
-    messagesAtFinal,
-    payloadsAtFinal,
-    predecoratedContent,
     finalizationStatements,
     retargetedEntry: logicalStore
       ? (await loadSessionEntryAsync(sessionKey, { agentId: "main" })).entry
@@ -718,500 +569,3 @@ it("publishes a Markdown file-link ZIP as a managed download and retains the aut
     );
     expect(JSON.stringify(turn.messageAtFinal?.openclawDisplayContent)).not.toContain("file://");
   }));
-
-it.each([
-  "commentary",
-  "multiple finals",
-  "final only",
-  "tool media",
-  "decorated tool media",
-  "unkeyed terminal",
-] as const)(
-  "keeps native CLI %s media on its committed source rows through finalization",
-  (scenario) =>
-    withImage(async (state, { imagePath }) => {
-      const { imagePath: secondImage } = await writeMediaImage(state, "second.png");
-      const { imagePath: hookImage } = await writeMediaImage(state, "hook.png");
-      const native = (
-        externalId: string,
-        text: string,
-        phase: CliNativeReply["phase"],
-      ): CliNativeReply => ({
-        externalId,
-        text,
-        phase,
-        cliSessionId: "native",
-        timestamp: 1,
-      });
-      const hasToolMedia = scenario === "tool media" || scenario === "decorated tool media";
-      const commentary = native("progress", `Checking\nMEDIA:${imagePath}`, "commentary");
-      const first = native("first", `First answer\nMEDIA:${imagePath}`, "final_answer");
-      const last = native(
-        "last",
-        scenario === "multiple finals"
-          ? `Last answer\nMEDIA:${secondImage}`
-          : scenario === "final only" || hasToolMedia || scenario === "unkeyed terminal"
-            ? `Done\nMEDIA:${imagePath}`
-            : "Done",
-        "final_answer",
-      );
-      const rows =
-        scenario === "multiple finals"
-          ? [commentary, first, last]
-          : scenario === "commentary" || scenario === "unkeyed terminal"
-            ? [commentary, last]
-            : [last];
-      const replies = scenario === "unkeyed terminal" ? [commentary] : rows;
-      const textParts =
-        scenario === "multiple finals"
-          ? [`${commentary.text}\n\n${first.text}`, last.text]
-          : undefined;
-      const output: CliOutput = {
-        text: textParts?.join("\n") ?? rows.map(({ text }) => text).join("\n\n"),
-        textParts,
-        rawFinalText: last.text,
-        replySources: {
-          parts:
-            scenario === "multiple finals"
-              ? [
-                  { nativeReplyIds: [first.externalId], primaryNativeReplyId: first.externalId },
-                  { nativeReplyIds: [last.externalId], primaryNativeReplyId: last.externalId },
-                ]
-              : [
-                  scenario === "unkeyed terminal"
-                    ? { unkeyed: true }
-                    : { nativeReplyIds: [last.externalId], primaryNativeReplyId: last.externalId },
-                ],
-        },
-        ...(scenario === "unkeyed terminal"
-          ? { pendingNativeText: last.text }
-          : { finalNativeReplyId: last.externalId }),
-        sessionId: "native",
-        ...(hasToolMedia ? { toolMediaUrls: [imagePath, secondImage] } : {}),
-      };
-      vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
-        createHookRunnerWithRegistry([
-          {
-            hookName: "before_message_write",
-            handler: (event: unknown) => {
-              const message = asOptionalRecord(asOptionalRecord(event)?.message);
-              const block = Array.isArray(message?.content)
-                ? asOptionalRecord(message.content[0])
-                : undefined;
-              if (typeof block?.text === "string") {
-                block.text += `\nMEDIA:${hookImage}`;
-              }
-            },
-          },
-        ]).runner,
-      );
-      const preparation = hasToolMedia
-        ? vi.spyOn(replyMedia, "prepareWebchatReplyMediaForDisplay")
-        : undefined;
-      const turn = await runMediaTurn(state, assistantText(), {
-        cli: {
-          output,
-          replies,
-          ...(scenario === "decorated tool media" ? { decorateTerminalMedia: imagePath } : {}),
-        },
-        ...(scenario === "unkeyed terminal"
-          ? { options: { suppressPromptPersistence: true } }
-          : {}),
-      });
-      expectSuccess(turn);
-      const records = await listManagedImageRecordEntries({ sessionKey: turn.sessionKey });
-      const counts =
-        scenario === "multiple finals"
-          ? [1, 1, 1]
-          : scenario === "commentary"
-            ? [1, 0]
-            : scenario === "unkeyed terminal"
-              ? [1, 1]
-              : [hasToolMedia ? 2 : 1];
-      expect(records).toHaveLength(counts.reduce((sum, count) => sum + count, 0));
-      if (preparation) {
-        expect(preparation).toHaveBeenCalledTimes(1);
-      }
-      if (scenario === "decorated tool media") {
-        expect(turn.predecoratedContent).toHaveLength(1);
-        expect(turn.messagesAtFinal[0]?.message.openclawDisplayContent).toEqual(
-          expect.arrayContaining(turn.predecoratedContent),
-        );
-      }
-      expect(turn.messages).toHaveLength(rows.length);
-      if (scenario === "unkeyed terminal") {
-        expect(
-          getReplyPayloadMetadata(turn.payloadsAtFinal[0]!)?.assistantTranscriptSource,
-        ).toEqual({
-          committedMessageId: turn.messages.at(-1)?.id,
-        });
-      }
-      for (const [index, reply] of rows.entries()) {
-        const row = turn.messages[index]!;
-        expect(row.message).toMatchObject({
-          content: [{ type: "text", text: `${reply.text}\nMEDIA:${hookImage}` }],
-        });
-        if (scenario === "unkeyed terminal" && reply === last) {
-          expect(asOptionalRecord(row.message["__openclaw"])?.externalId).toBeUndefined();
-        } else {
-          expect(row.message["__openclaw"]).toMatchObject({
-            importedFrom: "claude-cli",
-            externalId: reply.externalId,
-          });
-        }
-        const atFinal = turn.messagesAtFinal.find(({ id }) => id === row.id);
-        expect(atFinal?.message.content).toEqual(row.message.content);
-        expect(records.filter(({ record }) => record.messageId === row.id)).toHaveLength(
-          counts[index]!,
-        );
-        if (reply.phase === "final_answer") {
-          if (counts[index]) {
-            expectDisplay(atFinal?.message, managedImage());
-          } else {
-            expect(atFinal?.message.openclawDisplayContent).toBeUndefined();
-          }
-        }
-      }
-      const messages = turn.messages.map(({ message }) => message);
-      const imageCount = (includeCommentaryFallbacks: boolean) =>
-        projectChatDisplayMessages(messages, { includeCommentaryFallbacks })
-          .flatMap((message) => (Array.isArray(message.content) ? message.content : []))
-          .filter((block: unknown) => asOptionalRecord(block)?.type === "image").length;
-      expect(imageCount(true)).toBe(records.length);
-      expect(imageCount(false)).toBe(
-        scenario === "commentary"
-          ? 0
-          : scenario === "final only" || scenario === "unkeyed terminal"
-            ? 1
-            : 2,
-      );
-    }),
-);
-
-it("uses the committed aggregate fallback without native events", () =>
-  withImage(async (state, { imagePath }) => {
-    const turn = await runMediaTurn(state, assistantText(), {
-      cli: { output: { text: `Done\nMEDIA:${imagePath}` }, replies: [] },
-    });
-    expectSuccess(turn);
-    expect(turn.messagesAtFinal).toHaveLength(1);
-    const row = turn.messagesAtFinal[0]!;
-    expect(getReplyPayloadMetadata(turn.payloadsAtFinal[0]!)?.assistantTranscriptSource).toEqual({
-      committedMessageId: row.id,
-    });
-    expect(asOptionalRecord(row.message["__openclaw"])?.externalId).toBeUndefined();
-    expectDisplay(row.message, managedImage());
-    const records = await listManagedImageRecordEntries({ sessionKey: turn.sessionKey });
-    expect(records).toHaveLength(1);
-    expect(records[0]?.record.messageId).toBe(row.id);
-  }));
-
-it("keeps held results with the same clip bound to their own flags and descriptors", () =>
-  withOpenClawTestState({ label: "cli-held-media-owners" }, async (state) => {
-    await fs.mkdir(state.workspaceDir, { recursive: true });
-    const clip = path.join(state.workspaceDir, "clip.wav");
-    const wav = Buffer.from(
-      "524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000",
-      "hex",
-    );
-    await fs.writeFile(clip, wav);
-    const context = buildPreparedCliRunContext();
-    const native = collectCliNativeReplies(context.params, context.modelId);
-    const parser = createClaudeParser(native.callbacks);
-    const texts = [`First\nMEDIA:${clip}\n[[audio_as_voice]]`, `Second\nMEDIA:${clip}`];
-    for (const [index, text] of texts.entries()) {
-      parser.push(
-        joinJsonlFrames(
-          ...(index === 0
-            ? [
-                {
-                  type: "assistant",
-                  session_id: "native",
-                  uuid: "reply-0-prefix",
-                  message: {
-                    id: "response-0",
-                    role: "assistant",
-                    stop_reason: null,
-                    content: [{ type: "text", text: "First section." }],
-                  },
-                },
-              ]
-            : []),
-          {
-            type: "assistant",
-            session_id: "native",
-            uuid: `reply-${index}`,
-            message: {
-              id: `response-${index}`,
-              role: "assistant",
-              stop_reason: "end_turn",
-              content: [{ type: "text", text }],
-            },
-          },
-          { type: "result", subtype: "success", result: text, openclaw_interim_result: true },
-          "",
-        ),
-      );
-    }
-    parser.push(joinJsonlFrames({ type: "result", subtype: "success", result: texts[1] }));
-    parser.finish();
-    const output = parser.getOutput();
-    assert(output);
-    const turn = await runMediaTurn(state, assistantText(), {
-      cli: {
-        output: { ...output, toolTrustedLocalMedia: true },
-        replies: [...native.replies.values()],
-        attachmentsByPart: [
-          [{ name: "first-voice.wav", mimeType: "audio/wav", trustedLocalMedia: true }],
-          [{ name: "second-file.wav", mimeType: "audio/wav", trustedLocalMedia: true }],
-        ],
-      },
-    });
-    expectSuccess(turn);
-    expect(turn.messagesAtFinal).toHaveLength(3);
-    const [prefix, ...answers] = turn.messagesAtFinal;
-    expect(prefix?.message["__openclaw"]).toMatchObject({ externalId: "reply-0-prefix" });
-    expect(prefix?.message.openclawDisplayContent).toBeUndefined();
-    const records = await listManagedImageRecordEntries({ sessionKey: turn.sessionKey });
-    expect(records).toHaveLength(2);
-    for (const [index, row] of answers.entries()) {
-      expect(row.message["__openclaw"]).toMatchObject({ externalId: `reply-${index}` });
-      const blocks = row.message.openclawDisplayContent;
-      assert(Array.isArray(blocks));
-      const audio = blocks.map(asOptionalRecord).filter((block) => block?.type === "audio");
-      expect(audio).toHaveLength(1);
-      expect(audio[0]?.isVoiceNote === true).toBe(index === 0);
-      const filename = index === 0 ? "first-voice.wav" : "second-file.wav";
-      expect(audio[0]?.fileName).toBe(filename);
-      const owned = records.filter(({ record }) => record.messageId === row.id);
-      expect(owned).toHaveLength(1);
-      expect(owned[0]?.record.original.filename).toBe(filename);
-      expect(await fs.readFile(resolveManagedImageOriginalPath(owned[0]!.record))).toEqual(wav);
-    }
-    expect(getReplyPayloadMetadata(turn.payloadsAtFinal[0]!)?.assistantTranscriptSource).toEqual({
-      committedMessageId: answers[0]?.id,
-      committedMessageIds: [prefix?.id, answers[0]?.id],
-    });
-    expect(getReplyPayloadMetadata(turn.payloadsAtFinal[1]!)?.assistantTranscriptSource).toEqual({
-      committedMessageId: answers[1]?.id,
-    });
-  }));
-
-it("keeps secondary native and independent tool media when the primary append is blocked", () =>
-  withImage(async (state, { imagePath }) => {
-    const { imagePath: secondImage } = await writeMediaImage(state, "second.png");
-    const replies = [
-      { id: "first", text: `First\nMEDIA:${imagePath}` },
-      { id: "second", text: `Second\nMEDIA:${secondImage}` },
-      { id: "blocked", text: "Blocked primary" },
-    ];
-    const context = buildPreparedCliRunContext();
-    const native = collectCliNativeReplies(context.params, context.modelId);
-    const parser = createClaudeParser(native.callbacks);
-    parser.push(
-      joinJsonlFrames(
-        ...replies.map(({ id, text }) => ({
-          type: "assistant",
-          session_id: "native",
-          uuid: id,
-          message: {
-            id: "response",
-            role: "assistant",
-            stop_reason: id === "blocked" ? "end_turn" : null,
-            content: [{ type: "text", text }],
-          },
-        })),
-        {
-          type: "result",
-          subtype: "success",
-          result: replies.map(({ text }) => text).join("\n\n"),
-        },
-      ),
-    );
-    parser.finish();
-    const output = parser.getOutput();
-    assert(output);
-    vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
-      createHookRunnerWithRegistry([
-        {
-          hookName: "before_message_write",
-          handler: (event: unknown) => {
-            const message = asOptionalRecord(asOptionalRecord(event)?.message);
-            return asOptionalRecord(message?.["__openclaw"])?.externalId === "blocked"
-              ? { block: true }
-              : undefined;
-          },
-        },
-      ]).runner,
-    );
-    const turn = await runMediaTurn(state, assistantText(), {
-      cli: {
-        output: { ...output, toolMediaUrls: [imagePath] },
-        replies: [...native.replies.values()],
-      },
-    });
-    expectSuccess(turn);
-    expect(turn.messagesAtFinal).toHaveLength(2);
-    const records = await listManagedImageRecordEntries({ sessionKey: turn.sessionKey });
-    expect(records).toHaveLength(3);
-    for (const [index, row] of turn.messagesAtFinal.entries()) {
-      expect(row.message["__openclaw"]).toMatchObject({ externalId: replies[index]!.id });
-      expect(row.message.content).toEqual([{ type: "text", text: replies[index]!.text }]);
-      expectDisplay(row.message, managedImage());
-      const display = row.message.openclawDisplayContent;
-      assert(Array.isArray(display));
-      const images = display.map(asOptionalRecord).filter((block) => block?.type === "image");
-      const labels = index === 0 ? ["image.png"] : ["second.png", "image.png"];
-      expect(images.map((block) => block?.alt)).toEqual(labels);
-      const owned = records.filter(({ record }) => record.messageId === row.id);
-      expect(owned).toHaveLength(labels.length);
-      expect(owned.map(({ record }) => record.alt)).toEqual(expect.arrayContaining(labels));
-    }
-    const metadata = getReplyPayloadMetadata(turn.payloadsAtFinal[0]!);
-    expect(metadata?.assistantTranscriptIdempotencyKey).toBeUndefined();
-    expect(metadata?.assistantTranscriptSource).toEqual({
-      committedMessageIds: turn.messagesAtFinal.map(({ id }) => id),
-    });
-  }));
-
-it("withholds result ownership when delayed native completion is ambiguous", () =>
-  withOpenClawTestState({ label: "cli-ambiguous-media-owner" }, async (state) => {
-    const context = buildPreparedCliRunContext();
-    const native = collectCliNativeReplies(context.params, context.modelId);
-    const parser = createClaudeParser(native.callbacks);
-    parser.push(
-      joinJsonlFrames(
-        {
-          type: "assistant",
-          session_id: "native",
-          uuid: "first",
-          message: {
-            id: "first",
-            content: [{ type: "text", text: "Earlier" }],
-            stop_reason: "end_turn",
-          },
-        },
-        {
-          type: "assistant",
-          session_id: "native",
-          uuid: "second",
-          message: {
-            id: "second",
-            content: [{ type: "text", text: "Later" }],
-            stop_reason: "end_turn",
-          },
-        },
-        { type: "result", subtype: "success", result: "Earlier" },
-      ),
-    );
-    parser.finish();
-    const output = parser.getOutput();
-    assert(output);
-    expect(output.replySources?.parts).toEqual([null]);
-    const turn = await runMediaTurn(state, assistantText(), {
-      cli: { output, replies: [...native.replies.values()] },
-    });
-    expectSuccess(turn);
-    expect(turn.messages.map(({ message }) => message.content)).toEqual([
-      [{ type: "text", text: "Earlier" }],
-      [{ type: "text", text: "Later" }],
-    ]);
-    for (const payload of turn.payloadsAtFinal) {
-      expect(getReplyPayloadMetadata(payload)?.assistantTranscriptSource).toBeUndefined();
-    }
-  }));
-
-it("preserves normalized CLI voice flags and positional attachment ownership", () =>
-  withImage(async (state, { imagePath }) => {
-    const voicePath = path.join(state.workspaceDir, "voice.wav");
-    const wav = Buffer.from(
-      "524946462600000057415645666d74201000000001000100401f0000803e00000200100064617461020000000000",
-      "hex",
-    );
-    await fs.writeFile(voicePath, wav);
-    const text = `Done\nMEDIA:${imagePath}\n[[audio_as_voice]]`;
-    const preparation = vi.spyOn(replyMedia, "prepareWebchatReplyMediaForDisplay");
-    const turn = await runMediaTurn(state, assistantText(), {
-      cli: {
-        output: {
-          text,
-          finalNativeReplyId: "answer",
-          sessionId: "native",
-          replySources: {
-            parts: [{ nativeReplyIds: ["answer"], primaryNativeReplyId: "answer" }],
-          },
-          toolMediaUrls: [voicePath],
-          toolTrustedLocalMedia: true,
-        },
-        replies: [
-          {
-            externalId: "answer",
-            cliSessionId: "native",
-            phase: "final_answer",
-            text,
-            timestamp: 1,
-          },
-        ],
-        attachments: [{ name: "spoken-summary.wav", mimeType: "audio/wav" }],
-      },
-    });
-    expectSuccess(turn);
-    expect(preparation).toHaveBeenCalledTimes(1);
-    expect(turn.messagesAtFinal).toHaveLength(1);
-    const row = turn.messagesAtFinal[0]!;
-    expectDisplay(
-      row.message,
-      expect.objectContaining({ type: "image", alt: "image.png" }),
-      expect.objectContaining({
-        type: "audio",
-        isVoiceNote: true,
-        fileName: "spoken-summary.wav",
-        artifactId: expect.any(String),
-      }),
-    );
-    const records = await listManagedImageRecordEntries({ sessionKey: turn.sessionKey });
-    expect(records).toHaveLength(2);
-    expect(records.every(({ record }) => record.messageId === row.id)).toBe(true);
-    const voice = records.find(({ record }) => record.original.filename === "spoken-summary.wav");
-    assert(voice);
-    expect(await fs.readFile(resolveManagedImageOriginalPath(voice.record))).toEqual(wav);
-  }));
-
-it.each(["before-finalization", "after-preparation"] as const)(
-  "preserves a CLI source rewrite %s without retaining stale media",
-  (rewriteCliSource) =>
-    withImage(async (state, { imagePath }) => {
-      const text = `Done\nMEDIA:${imagePath}`;
-      const turn = await runMediaTurn(state, assistantText(), {
-        cli: {
-          output: {
-            text,
-            finalNativeReplyId: "answer",
-            sessionId: "native",
-            replySources: {
-              parts: [{ nativeReplyIds: ["answer"], primaryNativeReplyId: "answer" }],
-            },
-          },
-          replies: [
-            {
-              externalId: "answer",
-              cliSessionId: "native",
-              phase: "final_answer",
-              text,
-              timestamp: 1,
-            },
-          ],
-        },
-        rewriteCliSource,
-      });
-      if (rewriteCliSource === "before-finalization") {
-        expectSuccess(turn);
-      } else {
-        expect(turn.result.terminalOutcome.status).toBe("error");
-      }
-      expect(turn.messages).toHaveLength(1);
-      expect(turn.messages[0]?.message.content).toEqual([{ type: "text", text: "Revised answer" }]);
-      expect(turn.messages[0]?.message.openclawDisplayContent).toBeUndefined();
-      expect(await listManagedImageRecordEntries({ sessionKey: turn.sessionKey })).toEqual([]);
-    }),
-);

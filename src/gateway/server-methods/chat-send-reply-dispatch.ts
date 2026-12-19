@@ -65,8 +65,6 @@ import { retainCommittedChatReplyMedia } from "./chat-send-reply-finalization.js
 import { createChatReplySessionReader, type ChatReplySession } from "./chat-send-reply-session.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import {
-  isCommittedCliMediaPayload,
-  settleCliAssistantTranscriptMedia,
   settleCommittedAssistantMedia,
   type BoundCommittedMediaSettlement,
 } from "./chat-transcript-media-enrichment.js";
@@ -120,24 +118,13 @@ export function createChatSendReplyDispatch(params: {
     return transcriptStart !== undefined;
   };
   const settleBoundCommittedMedia: BoundCommittedMediaSettlement = async (settlement) => {
-    const boundRunId = agentRunId;
     const transcriptStart = assistantTranscriptRewriteState;
     const settled = await settleCommittedAssistantMedia({
       ...settlement,
-      runId: boundRunId,
+      runId: agentRunId,
       expectedLifecycleRevision: transcriptStart?.lifecycleRevision ?? null,
-      ...("source" in settlement
-        ? {
-            assertCurrent: () => {
-              settlement.assertCurrent();
-              if (settlement.runId !== boundRunId || agentRunId !== boundRunId) {
-                throw new Error("Chat media run is no longer current.");
-              }
-            },
-          }
-        : {}),
     });
-    if (settled?.generation && transcriptStart) {
+    if (settled && transcriptStart) {
       transcriptStart.generation = settled.generation;
     }
     return settled;
@@ -342,14 +329,6 @@ export function createChatSendReplyDispatch(params: {
     Boolean(getReplyPayloadMetadata(payload)?.assistantMediaFailures?.length);
   const agentMediaTranscriptKey = (payload: ReplyPayload): string => {
     const metadata = getReplyPayloadMetadata(payload);
-    const source = metadata?.assistantTranscriptSource;
-    if (isCommittedCliMediaPayload(payload) && source) {
-      return JSON.stringify([
-        "cli",
-        source.committedMessageIds ?? [source.committedMessageId],
-        metadata?.assistantMessageIndex,
-      ]);
-    }
     const ownedIdempotencyKey =
       metadata?.assistantTranscriptOwned === true
         ? metadata.assistantTranscriptIdempotencyKey?.trim()
@@ -671,72 +650,7 @@ export function createChatSendReplyDispatch(params: {
       }
       latestPayloadByKey.set(agentMediaTranscriptKey(payload), input);
     }
-    const cliInputs = [...latestPayloadByKey.values()].filter((input) => {
-      const payload = readChatSendReplyPayload(input);
-      return (
-        isAgentRunStarted() &&
-        isCommittedCliMediaPayload(payload) &&
-        !finalizedAgentMediaTranscriptKeys.has(agentMediaTranscriptKey(payload))
-      );
-    });
-    if (cliInputs.length) {
-      const runId = agentRunId;
-      const transcriptStart = assistantTranscriptRewriteState;
-      let mediaScope: Awaited<ReturnType<typeof captureWebchatReplyMediaScope>> | undefined;
-      try {
-        mediaScope = await captureWebchatReplyMediaScope({
-          requesterContext: params.requesterContext,
-          cfg,
-          sessionKey: session.sessionKey,
-          agentId: session.agentId,
-          sessionLoadOptions,
-          accountId,
-          assertCurrent: () => {
-            params.abortSignal?.throwIfAborted();
-            if (
-              agentRunId !== runId ||
-              assistantTranscriptRewriteState !== transcriptStart ||
-              (params.isRunCurrent && !params.isRunCurrent())
-            ) {
-              throw new Error("Chat media run is no longer current.");
-            }
-          },
-        });
-        const current = await readCurrentSession();
-        const scope = assistantTranscriptScope({
-          sessionKey: session.sessionKey,
-          agentId: session.agentId,
-          sessionId: current.entry?.sessionId ?? backingSessionId ?? clientRunId,
-          storePath: current.storePath,
-        });
-        if (!scope) {
-          throw new Error("WebChat CLI media transcript is unavailable");
-        }
-        await settleCliAssistantTranscriptMedia({
-          inputs: cliInputs,
-          runId,
-          scope,
-          mediaScope,
-          settle: settleBoundCommittedMedia,
-          abortSignal: params.abortSignal,
-        });
-        for (const input of cliInputs) {
-          finalizedAgentMediaTranscriptKeys.add(
-            agentMediaTranscriptKey(readChatSendReplyPayload(input)),
-          );
-        }
-      } catch (error) {
-        logGateway.warn(
-          describeTranscriptCorrectionFailure("webchat media finalization", error, formatForLog),
-        );
-      } finally {
-        mediaScope?.release();
-      }
-    }
     for (const input of latestPayloadByKey.values()) {
-      if (cliInputs.includes(input)) {
-        continue;
-      }
       try {
         await appendWebchatAgentMediaTranscriptIfNeeded(input);
       } catch (error) {

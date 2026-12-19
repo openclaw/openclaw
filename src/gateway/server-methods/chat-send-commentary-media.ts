@@ -70,7 +70,6 @@ export function createAssistantCommentaryMediaCustody(
 ) {
   let preparingTranscript = false;
   let lastRewrite: CommentaryMediaRewrite | undefined;
-  let observer: ReturnType<typeof observeChatSendCommentaryMedia> | undefined;
   const prepareAssistantTranscriptMessage: PrepareAssistantTranscriptMessage = (
     message,
     sourceText,
@@ -89,20 +88,15 @@ export function createAssistantCommentaryMediaCustody(
     get lastRewrite() {
       return lastRewrite;
     },
-    async flushCliMedia(): Promise<boolean> {
-      return (await observer?.flushCliMedia()) ?? false;
-    },
     async run<T>(this: void, operation: () => Promise<T>): Promise<T> {
       lastRewrite = undefined;
       preparingTranscript = true;
-      const activeObserver = observeChatSendCommentaryMedia(params);
-      observer = activeObserver;
+      const observer = observeChatSendCommentaryMedia(params);
       try {
         return await operation();
       } finally {
         preparingTranscript = false;
-        observer = undefined;
-        lastRewrite = await activeObserver.close();
+        lastRewrite = await observer.close();
       }
     },
   };
@@ -110,8 +104,6 @@ export function createAssistantCommentaryMediaCustody(
 
 function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyParams) {
   const { session } = params;
-  const runId = params.getRunId();
-  let hasCliReplies = false;
   const seen = new Set<string>();
   let pending = Promise.resolve();
   let uncertainRewrite = false;
@@ -131,18 +123,9 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       target.agentId !== session.agentId ||
       !messageId ||
       message?.role !== "assistant" ||
-      readSessionTranscriptRunId(message) !== runId ||
-      params.getRunId() !== runId ||
+      readSessionTranscriptRunId(message) !== params.getRunId() ||
       !params.isCurrent() ||
-      params.abortSignal?.aborted ||
-      uncertainRewrite
-    ) {
-      return;
-    }
-    if (message.api === "cli") {
-      hasCliReplies = true;
-    }
-    if (
+      uncertainRewrite ||
       !Array.isArray(message.content) ||
       Array.isArray(message[ASSISTANT_DISPLAY_CONTENT_FIELD])
     ) {
@@ -178,6 +161,7 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       return;
     }
     seen.add(key);
+    const runId = params.getRunId();
     const scope = {
       ...target,
       storePath:
@@ -379,12 +363,6 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
     ).catch(reportPreparationFailure);
   });
   return {
-    async flushCliMedia() {
-      if (hasCliReplies) {
-        await pending;
-      }
-      return hasCliReplies;
-    },
     async close() {
       unsubscribe();
       await pending;

@@ -27,7 +27,7 @@ export function createClaudeNativeReplies(
   let resultScopeAmbiguous = false;
   let responseAborted = false;
   let responsePhase: AssistantPhase | undefined;
-  const setPhase = (phase: AssistantPhase, acceptedIds?: readonly string[]) => {
+  const setPhase = (phase: AssistantPhase) => {
     if (responsePhase === phase) {
       return undefined;
     }
@@ -35,7 +35,7 @@ export function createClaudeNativeReplies(
     if (!responseIds.size) {
       return undefined;
     }
-    const externalIds = acceptedIds ?? [...responseIds];
+    const externalIds = [...responseIds];
     callbacks.onNativeReplyPhase?.(externalIds, phase);
     return externalIds.at(-1);
   };
@@ -127,9 +127,7 @@ export function createClaudeNativeReplies(
       ) {
         return undefined;
       }
-      const nativeReplyIds = [...responseIds];
-      const finalNativeReplyId = setPhase("final_answer", nativeReplyIds);
-      return { messageId, nativeReplyIds, finalNativeReplyId };
+      return { messageId, finalNativeReplyId: setPhase("final_answer") };
     },
     record(
       record: Record<string, unknown>,

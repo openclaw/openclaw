@@ -11,8 +11,6 @@ import {
   listenLoopback,
 } from "../../../test/helpers/gateway-integration-fixtures.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { persistCliAssistantTranscript } from "../../agents/cli-runner/cli-run-transcript.js";
-import { loadCliSessionContextEngineMessages } from "../../agents/cli-runner/session-history.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "../../agents/embedded-agent-runner/run/attempt-transcript-lifecycle.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../../agents/stream-message-shared.js";
@@ -84,7 +82,6 @@ afterAll(disposeStoreRemoteFixtures);
 
 it.for([
   "image",
-  "native-cli",
   "cache-miss",
   "worktree",
   "file-link",
@@ -112,7 +109,6 @@ it.for([
     const abortedResponseClosed = createDeferred<boolean>();
     const abortController = new AbortController();
     const imageResponse = createDeferred();
-    const nativeCli = scenario === "native-cli";
     const gcDuringPreparation = scenario.startsWith("gc-");
     const revoked = scenario === "revoked";
     const aborted = scenario === "aborted";
@@ -219,7 +215,6 @@ it.for([
       ).toMatchObject({ ok: true });
     }
     const runId = "commentary-run";
-    let progressRow = "progress-row";
     const commentarySettled = createDeferred();
     const warn = vi.fn(() => commentarySettled.resolve());
     let current = true;
@@ -274,7 +269,7 @@ it.for([
         : []),
     ];
     const hookSpy =
-      scenario === "image" || nativeCli
+      scenario === "image"
         ? vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
             createHookRunnerWithRegistry([
               {
@@ -296,7 +291,7 @@ it.for([
       loadTranscriptEventsSync(scope)
         .map(asOptionalRecord)
         .filter((entry) => entry?.type === "message");
-    const readEvent = (messageId = progressRow) =>
+    const readEvent = (messageId = "progress-row") =>
       expectDefined(
         readMessages().find((entry) => entry?.id === messageId),
         "persisted commentary row",
@@ -305,7 +300,7 @@ it.for([
       expectDefined(asOptionalRecord(readEvent().message), "assistant message");
     const readDisplayed = () => {
       const anchor = expectDefined(
-        readActiveTranscriptEntryAnchor({ ...scope, entryId: progressRow }),
+        readActiveTranscriptEntryAnchor({ ...scope, entryId: "progress-row" }),
         "committed transcript anchor",
       );
       return projectChatDisplayMessages(
@@ -317,7 +312,7 @@ it.for([
     const stopUpdates = onInternalSessionTranscriptUpdate((update) => {
       if (
         update.target?.sessionId === scope.sessionId &&
-        update.messageId === progressRow &&
+        update.messageId === "progress-row" &&
         update.message === undefined
       ) {
         rewriteUpdate = update;
@@ -335,10 +330,7 @@ it.for([
     let expectedContent: unknown;
     const expectMaterialized = () => {
       expect(readMessage()).toHaveProperty("openclawDisplayContent");
-      expect(readMessage()).toMatchObject({
-        content: expectedContent,
-        stopReason: nativeCli ? "stop" : "toolUse",
-      });
+      expect(readMessage()).toMatchObject({ content: expectedContent, stopReason: "toolUse" });
     };
     const rewrite = messageRewrite.rewritePreparedTranscriptMessageAtAnchor;
     const rewriteSpy =
@@ -372,43 +364,6 @@ it.for([
     const publishCommentary = async () => {
       try {
         dispatch.captureAgentTranscriptStart();
-        if (nativeCli) {
-          const result = await persistCliAssistantTranscript({
-            runParams: {
-              ...scope,
-              provider: "claude-cli",
-              runId,
-              config: cfg,
-              sessionFile: "sqlite://agents/main/commentary-session",
-              workspaceDir: state.workspaceDir,
-              prompt: "Inspect the chart",
-              timeoutMs: 1_000,
-              persistAssistantTranscript: true,
-              prepareAssistantTranscriptMessage: dispatch.prepareAssistantTranscriptMessage,
-            },
-            text: progressText,
-            modelId: "fixture-model",
-            stopReason: "stop",
-            phase: "commentary",
-            nativeIdentity: { cliSessionId: "native-session", externalId: "native-progress" },
-          });
-          expect(result.owned).toBe(true);
-          progressRow = String(expectDefined(readMessages()[0], "native persisted row").id);
-          expectedContent = [
-            textBlock(`${progressText}\nMEDIA:https://media.example.test/hook-added`),
-          ];
-          expect(readMessage()).toMatchObject({
-            content: expectedContent,
-            phase: "commentary",
-            __openclaw: { importedFrom: "claude-cli", externalId: "native-progress" },
-          });
-          expect(readDisplayed()).toMatchObject([
-            { openclawStreamFallback: { source: "segment", itemId: result.idempotencyKey } },
-          ]);
-          expect(projectChatDisplayMessages([readMessage()])).toEqual([]);
-          imageResponse.resolve();
-          return;
-        }
         const message = runAgentHarnessBeforeMessageWriteHook({
           message: attachSessionTranscriptRunId(
             buildAssistantMessage({
@@ -590,33 +545,6 @@ it.for([
         imageResponse.resolve();
       }
       await run;
-      if (nativeCli) {
-        expectMaterialized();
-        const displayed = readDisplayed();
-        expect(displayed).toHaveLength(1);
-        expect(displayed[0]).toMatchObject({
-          openclawStreamFallback: { source: "segment", itemId: `cli-assistant:${runId}` },
-          __openclaw: {
-            id: progressRow,
-            importedFrom: "claude-cli",
-            externalId: "native-progress",
-          },
-        });
-        expect(displayBlocks(displayed)).toEqual([
-          textBlock("Before"),
-          outgoingImage({ mimeType: "image/png" }),
-          textBlock("After"),
-          textBlock("MEDIA:https://media.example.test/hook-added"),
-        ]);
-        expect(fetchedUrls).toEqual([mediaUrl]);
-        expect(projectChatDisplayMessages([readMessage()])).toEqual([]);
-        expect(await loadCliSessionContextEngineMessages({ sessionTarget: scope })).toMatchObject([
-          { content: expectedContent },
-        ]);
-        expect((await readManaged()).map(({ record }) => record.messageId)).toEqual([progressRow]);
-        expect(readMessages()).toHaveLength(1);
-        expect(rewriteUpdate).toBeDefined();
-      }
       if (gcDuringPreparation) {
         await cleanupManagedOutgoingMediaRecords({
           nowMs: Date.now() + 7 * 24 * 60 * 60 * 1000,

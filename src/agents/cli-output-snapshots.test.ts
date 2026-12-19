@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import type { CliNativeReply } from "./cli-output-contracts.js";
 import {
   createClaudeParser,
   claudeStopHookFeedback,
@@ -7,7 +6,6 @@ import {
   claudeTextDelta,
   joinJsonlFrames,
 } from "./cli-output.test-helpers.js";
-import { resolveCliAssistantRows } from "./cli-runner/assistant-identity.js";
 
 function claudePartialSnapshot(id: string, content: unknown[]) {
   return { type: "assistant", message: { id, content, stop_reason: null } };
@@ -144,6 +142,35 @@ describe("Claude CLI assistant snapshots", () => {
     expect(parser.getOutput()?.text).toBe("Hi there");
   });
 
+  it("keeps commentary, tools, and later assistant text in their lanes", () => {
+    const commentary: string[] = [];
+    const tools: string[] = [];
+    const deltas: Array<{ text: string; delta: string }> = [];
+    const parser = createClaudeParser({
+      onAssistantDelta: ({ text, delta }) => deltas.push({ text, delta }),
+      onCommentaryText: (text) => commentary.push(text),
+      onToolUseStart: (tool) => tools.push(tool.name),
+    });
+
+    parser.push(
+      joinJsonlFrames(
+        claudePartialSnapshot("msg-before-tool", [{ type: "text", text: "Inspecting now." }]),
+        claudePartialSnapshot("msg-before-tool", [
+          { type: "text", text: "Inspecting now." },
+          { type: "tool_use", id: "tool-1", name: "Read", input: {} },
+        ]),
+        claudePartialSnapshot("msg-after-tool", [{ type: "text", text: "Done." }]),
+        { type: "result", subtype: "success", result: "Done." },
+      ),
+    );
+    parser.finish();
+
+    expect(commentary).toEqual(["Inspecting now."]);
+    expect(tools).toEqual(["Read"]);
+    expect(deltas).toEqual([{ text: "Done.", delta: "Done." }]);
+    expect(parser.getOutput()?.text).toBe("Done.");
+  });
+
   it("keeps same-response server-tool commentary separate from the final answer", () => {
     const commentary: string[] = [];
     const tools: string[] = [];
@@ -216,107 +243,6 @@ describe("Claude CLI assistant snapshots", () => {
     );
     parser.finish();
     expect(parser.getOutput()?.text).toBe("Hello");
-  });
-
-  it.each([false, true])("keeps held reply ownership across acknowledgments (%s)", (native) => {
-    const replies: CliNativeReply[] = [];
-    const parser = createClaudeParser({
-      onNativeReply: (reply) => replies.push(reply),
-      onNativeReplyPhase: (ids, phase) => {
-        for (const reply of replies) {
-          if (ids.includes(reply.externalId)) {
-            reply.phase = phase;
-          }
-        }
-      },
-    });
-    parser.push(
-      joinJsonlFrames(
-        {
-          ...claudePartialSnapshot("note-response", [{ type: "text", text: "Checking." }]),
-          session_id: "native",
-          uuid: "note",
-        },
-        claudeStreamEvent({ type: "message_delta", delta: { stop_reason: "tool_use" } }),
-        claudeStreamEvent({ type: "message_start", message: { id: "answer-response" } }),
-        ...(native
-          ? [
-              {
-                ...claudePartialSnapshot("answer-response", [{ type: "text", text: "Answer." }]),
-                session_id: "native",
-                uuid: "answer",
-              },
-            ]
-          : []),
-        { type: "result", subtype: "success", result: "Answer.", openclaw_interim_result: true },
-        "",
-      ),
-    );
-    const heldSource = parser.getOutput()?.replySources;
-    parser.push(
-      joinJsonlFrames(
-        { type: "result", subtype: "success", result: "", openclaw_interim_result: true },
-        { type: "result", subtype: "success", result: "Answer." },
-      ),
-    );
-    parser.finish();
-    const output = parser.getOutput();
-    if (!output) {
-      throw new Error("Expected completed CLI output");
-    }
-    const rows = resolveCliAssistantRows({
-      output,
-      cliSessionId: "native",
-      nativeReplies: replies,
-      sourceReplyWasDelivered: false,
-    });
-    expect(rows.text).toBe("Answer.");
-    expect(rows.nativeIdentity).toEqual(
-      native ? { cliSessionId: "native", externalId: "answer" } : undefined,
-    );
-    expect(output.replySources).toBe(heldSource);
-    expect(output.replySources).toEqual({
-      parts: [
-        native ? { nativeReplyIds: ["answer"], primaryNativeReplyId: "answer" } : { unkeyed: true },
-      ],
-    });
-    expect(rows.nativeReplies).toMatchObject([
-      { text: "Checking.", externalId: "note", phase: "commentary" },
-      ...(native ? [{ text: "Answer.", externalId: "answer", phase: "final_answer" }] : []),
-    ]);
-  });
-
-  it("retains distinct native owners when completed words repeat without live callbacks", () => {
-    const parser = createClaudeParser();
-    const snapshot = (id: string, uuid: string, text: string) => ({
-      ...claudePartialSnapshot(id, [{ type: "text", text }]),
-      session_id: "native",
-      uuid,
-    });
-    parser.push(
-      joinJsonlFrames(
-        snapshot("first", "first-a", "One"),
-        snapshot("first", "first-b", "Two"),
-        { type: "result", subtype: "success", result: "OneTwo", openclaw_interim_result: true },
-        "",
-      ),
-    );
-    const first = parser.getOutput();
-    expect(first?.replySources).toEqual({
-      parts: [{ nativeReplyIds: ["first-a", "first-b"], primaryNativeReplyId: "first-b" }],
-    });
-    parser.push(
-      joinJsonlFrames(
-        snapshot("second", "second", first!.text),
-        { type: "result", subtype: "success", result: first!.text, openclaw_interim_result: true },
-        { type: "result", subtype: "success", result: first!.text },
-      ),
-    );
-    parser.finish();
-    expect(parser.getOutput()?.text).toBe(first?.text);
-    expect(parser.getOutput()?.replySources).toEqual({
-      parts: [{ nativeReplyIds: ["first-a", "first-b", "second"], primaryNativeReplyId: "second" }],
-    });
   });
 
   it("preserves tool-split snapshots when commentary is disabled", () => {
