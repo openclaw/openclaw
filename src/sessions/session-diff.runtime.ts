@@ -759,7 +759,11 @@ function provesEarlierMove(
       continue;
     }
     const match = comparison.matches.get(path);
-    if (!comparison.complete || (match && comparison.conflicts.has(source))) {
+    const separateRemoval =
+      !comparison.conflicts.has(path) &&
+      !original?.matchedSources.has(source) &&
+      !managed?.matchedSources.has(source);
+    if (!comparison.complete || ((match || separateRemoval) && comparison.conflicts.has(source))) {
       return false;
     }
     if (

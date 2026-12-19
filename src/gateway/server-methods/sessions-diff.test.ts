@@ -943,6 +943,81 @@ describe("loadSessionDiff", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps the later source removal after a partial commit (reversed=%s)",
+    async (reversed) => {
+      vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+      vi.stubEnv("GIT_CONFIG_GLOBAL", os.devNull);
+      await drainGlobalSingletonLifecycleState("restart");
+      const stateRoot = tempDir("openclaw-review-partial-");
+      vi.stubEnv("OPENCLAW_STATE_DIR", stateRoot);
+      try {
+        openOpenClawStateDatabase();
+        const shorter = "01\n02\n03\n04\n05\n06\n07\n08\n09\n";
+        const longer = shorter + "10\n";
+        const first = { "a.txt": longer };
+        const second = { "b.txt": longer, "c.txt": shorter };
+        seedRepo(reversed ? second : first);
+        repoGit("branch", "original");
+        repoGit("update-ref", "refs/remotes/origin/main", revision());
+        repoGit("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+        repoGit("rm", "-q", ...Object.keys(reversed ? second : first));
+        for (const [name, data] of Object.entries(reversed ? first : second)) {
+          write(name, data);
+        }
+        commitFiles("accepted base");
+        const baseCommit = revision();
+        repoGit("branch", "accepted");
+        repoGit("checkout", "-qb", "task");
+        if (!reversed) {
+          repoGit("rm", "-q", "c.txt");
+        }
+        write("a.txt", longer);
+        write("b.txt", longer);
+        commitFiles("task head");
+        repoGit("rm", "-q", "a.txt");
+        write("c.txt", shorter);
+        repoGit("add", "c.txt");
+        const prior = reversed ? await baseline() : await captureAt(baseCommit);
+        expect(filePaths(prior)).toEqual(["c.txt"]);
+        repoGit("restore", "--staged", "c.txt");
+        repoGit("commit", "-qm", "remove only a");
+        expect(repoGit("show", "--name-status", "--format=", "HEAD").trim()).toBe("D\ta.txt");
+        repoGit("add", "c.txt");
+        repoGit("rm", "-q", "b.txt");
+        expect(await singleComparison(reversed ? "accepted" : "original")).toEqual(prior);
+        const worktree = { id: randomUUID(), repoRoot, branch: "task" };
+        await seedManagedReview(
+          worktree,
+          { sessionKey: "agent:main:s1", sessionId: "s1" },
+          stateRoot,
+          baseCommit,
+        );
+        const check = async (sessionDiffBaseline: typeof prior, later: boolean) => {
+          mockSession(repoRoot, { worktree, sessionDiffBaseline });
+          for (const summaryOnly of [false, true]) {
+            expect.soft(await readDiff({ scope: "all", summaryOnly })).toMatchObject({
+              files: later && !reversed ? [changedFile("b.txt", "deleted", 0, 10)] : [],
+              additions: 0,
+              deletions: later && !reversed ? 10 : 0,
+            });
+            expect.soft(await readDiff({ scope: "uncommitted", summaryOnly })).toMatchObject({
+              files: later ? [{ ...changedFile("c.txt", "renamed", 0, 1), oldPath: "b.txt" }] : [],
+              additions: 0,
+              deletions: later ? 1 : 0,
+            });
+          }
+        };
+        await check(prior, true);
+        await check(prior && { ...prior, truncated: true }, true);
+        await check(await captureAt(baseCommit), false);
+      } finally {
+        await closeOpenClawStateDatabaseAsync();
+        await drainGlobalSingletonLifecycleState("restart");
+      }
+    },
+  );
+
   it.each(["copies", "rewritten", "restored", "replaced", "existing destination"])(
     "keeps a later source removal across managed comparisons (%s)",
     async (history) => {
