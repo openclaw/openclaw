@@ -1,10 +1,10 @@
 import type { AnyMessageContent, WAMessage } from "baileys";
 import { resolveWhatsAppDocumentFileName } from "../document-filename.js";
 import { addWhatsAppImagePreviewFields } from "../image-preview.js";
-import { isWhatsAppNewsletterJid } from "../normalize-target.js";
 import { buildQuotedMessageOptions } from "../quoted-message.js";
 import type { WhatsAppSocketOperationAdapter } from "../socket-timing.js";
-import { toWhatsappJid, toWhatsappJidWithLid } from "../targets-runtime.js";
+import { requireWhatsAppTargetFacts } from "../target-facts.js";
+import { toWhatsappJid } from "../targets-runtime.js";
 import {
   addWhatsAppOutboundMentionsToContent,
   type WhatsAppOutboundMentionResolution,
@@ -44,10 +44,13 @@ export function createWebSendApi(params: {
   }) => Promise<WhatsAppOutboundMentionResolution> | WhatsAppOutboundMentionResolution;
   authDir?: string;
 }) {
+  const resolveOutboundTargetFacts = (recipient: string) =>
+    requireWhatsAppTargetFacts({
+      target: recipient,
+      lidOptions: params.authDir ? { authDir: params.authDir } : undefined,
+    });
   const resolveOutboundJid = (recipient: string): string =>
-    params.authDir
-      ? toWhatsappJidWithLid(recipient, { authDir: params.authDir })
-      : toWhatsappJid(recipient);
+    resolveOutboundTargetFacts(recipient).wireDelivery.jid;
   const resolveMentions = async (
     jid: string,
     text: string,
@@ -96,7 +99,7 @@ export function createWebSendApi(params: {
       sendOptions?: ActiveWebSendOptions,
     ): Promise<WhatsAppSendResult> => {
       let mediaType = mediaTypeInput;
-      const jid = resolveOutboundJid(to);
+      const { jid, requestedJid } = resolveOutboundTargetFacts(to).wireDelivery;
       let payload: AnyMessageContent;
       if (mediaBuffer) {
         mediaType ??= "application/octet-stream";
@@ -142,7 +145,7 @@ export function createWebSendApi(params: {
         ...sendOptions?.quotedMessageKey,
         messageId: sendOptions?.quotedMessageKey?.id,
         destinationJid: jid,
-        requestedJid: toWhatsappJid(to),
+        requestedJid,
       });
       const kind = mediaBuffer ? "media" : "text";
       const accountId = sendOptions?.accountId ?? params.defaultAccountId;
@@ -241,11 +244,11 @@ export function createWebSendApi(params: {
       return normalizeWhatsAppSendResult(result, "reaction");
     },
     sendComposingTo: async (to: string): Promise<void> => {
-      const jid = resolveOutboundJid(to);
-      if (isWhatsAppNewsletterJid(jid)) {
+      const facts = resolveOutboundTargetFacts(to);
+      if (!facts.wireDelivery.shouldSendComposingPresence) {
         return;
       }
-      await params.sock.sendPresenceUpdate("composing", jid);
+      await params.sock.sendPresenceUpdate("composing", facts.wireDelivery.jid);
     },
   } as const;
 }

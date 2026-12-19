@@ -7,8 +7,23 @@ import {
   normalizeWhatsAppAllowFromEntries,
   normalizeWhatsAppMessagingTarget,
   normalizeWhatsAppTarget,
+  resolveWhatsAppCommandOwnerKey,
 } from "./normalize-target.js";
 import { resolveWhatsAppOutboundTarget } from "./resolve-outbound-target.js";
+
+describe("resolveWhatsAppCommandOwnerKey", () => {
+  it.each([
+    ["+5511987654321", "phone:+551187654321"],
+    ["551187654321:4@s.whatsapp.net", "phone:+551187654321"],
+    ["551187654321@c.us", "phone:+551187654321"],
+    ["551187654321@lid", undefined],
+    ["551187654321:4@lid", undefined],
+    ["551187654321@hosted.lid", undefined],
+    ["551187654321:4@hosted", undefined],
+  ] as const)("resolves the command-owner identity for %s", (target, expected) => {
+    expect(resolveWhatsAppCommandOwnerKey(target)).toBe(expected);
+  });
+});
 
 describe("normalizeWhatsAppTarget", () => {
   it("preserves group JIDs", () => {
@@ -47,9 +62,13 @@ describe("normalizeWhatsAppTarget", () => {
     expect(normalizeWhatsAppTarget("41796666864@s.whatsapp.net")).toBe("+41796666864");
   });
 
-  it("normalizes LID JIDs to E.164", () => {
-    expect(normalizeWhatsAppTarget("123456789@lid")).toBe("+123456789");
-    expect(normalizeWhatsAppTarget("123456789@LID")).toBe("+123456789");
+  it.each([
+    ["123456789@lid", "123456789@lid"],
+    ["123456789:4@LID", "123456789@lid"],
+    ["123456789:4@HOSTED.LID", "123456789@hosted.lid"],
+    ["123456789:4@hosted", "+123456789"],
+  ])("normalizes direct identity %s", (target, expected) => {
+    expect(normalizeWhatsAppTarget(target)).toBe(expected);
   });
 
   it("rejects invalid targets", () => {
