@@ -372,7 +372,8 @@ export function startWorktreeMaintenance(params: {
                   await updateStoragePressure();
                   const assertScratchCurrent = () => {
                     assertBetweenRemovals();
-                    if (storagePressure) {
+                    // Artifact cleanup may start a host backoff while scratch is checking or deleting.
+                    if (storagePressure || scheduler.now() < pressureBackoffUntil) {
                       throw scratchDeferred;
                     }
                   };

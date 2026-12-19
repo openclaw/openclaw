@@ -1271,3 +1271,42 @@ it.each<[string, OpenClawConfig, boolean?, boolean?]>([
     expect(onComplete).toHaveBeenCalledOnce();
   },
 );
+
+it("defers scratch cleanup when artifact cleanup observes host pressure during pressure check", async () => {
+  const entered = createDeferred();
+  const release = createDeferred();
+  const probe = vi.fn().mockResolvedValue(false);
+  vi.mocked(hostIoPressure.createHostIoPressureProbe).mockReturnValue(probe);
+  vi.mocked(hostIoPressure.createBtrfsReservationProbe).mockReturnValue(
+    vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        return false;
+      })
+      .mockResolvedValue(false),
+  );
+  vi.mocked(prepareScratchMaintenanceTargets).mockClear();
+  await using fixture = maintenanceFixture();
+  let admitted: boolean | undefined;
+  vi.spyOn(managedWorktrees, "collectArtifacts").mockImplementationOnce(async (params) => {
+    await entered.promise;
+    probe.mockResolvedValueOnce(true);
+    try {
+      admitted = await params.admitOrphanRemoval!(false);
+    } finally {
+      release.resolve();
+    }
+    return completedResult();
+  });
+  fixture.start();
+  void fixture.run();
+  void fixture.run();
+  await vi.waitFor(() => expect(fixture.onComplete).toHaveBeenCalledOnce());
+  expect(admitted).toBe(false);
+  expect(prepareScratchMaintenanceTargets).not.toHaveBeenCalled();
+  expect(fixture.onComplete).toHaveBeenCalledWith(
+    expect.objectContaining({ scratchDeferred: "io-pressure" }),
+  );
+});
