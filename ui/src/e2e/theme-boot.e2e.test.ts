@@ -273,7 +273,9 @@ suite.define(() => {
     expect(themeScript).toBeDefined();
     await suite.withPage({ ...browserOptions, colorScheme: "light" }, async ({ page }) => {
       await page.addInitScript(() => {
-        window.__OPENCLAW_NATIVE_EMBED__ = { platform: "ios", formFactor: "phone" };
+        Object.assign(window, {
+          __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor: "phone" },
+        });
       });
       await page.route("**/native-theme-reader", (route) =>
         route.fulfill({
