@@ -115,7 +115,8 @@ update path.
 
 An independently managed [Node Gateway](/install/node) is an alternative to the
 bundled Gateway. Connect the app to it after installation. This is also an option
-for unbundled development setups.
+for unbundled development setups. To hand an existing app-managed Gateway over to
+npm, see [Switch an app-managed Gateway to npm](/platforms/mac/switch-to-npm).
 
 1. Find the app version in **About OpenClaw**, or run
    `openclaw-mac status --json` to see its version and build.
