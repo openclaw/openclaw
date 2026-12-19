@@ -161,13 +161,42 @@ const linked = (pid, id) => rows.some(row => row._SYSTEMD_USER_UNIT === unit && 
 const native = starts.length === 2 && starts.every(row => row.USER_UNIT === unit && row._UID === uid) &&
   ids.every(id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)) && new Set(ids).size === 3 &&
   invocations[1] === after && linked(replacement?.pid, invocations[0]) && linked(newPid, after);
-const lifecycle = boots.length === 3 && boots.every(row => Number.isSafeInteger(row.pid) && row.pid > 0) &&
-  new Set(boots.map(row => row.pid)).size === 3 &&
-  String(old.pid) === oldPid && String(current.pid) === newPid && old.outcome === 'planned_restart' &&
-  old.reason?.startsWith(`gateway.installation_replaced: Installation replaced: running 2026.11.33 build ${previous}; on-disk 2026.11.34 build ${build}.`) === true &&
-  old.started_at_ms < old.completed_at_ms && old.completed_at_ms <= replacement.started_at_ms &&
-  replacement.outcome === 'clean_stop' && replacement.started_at_ms < replacement.completed_at_ms &&
-  replacement.completed_at_ms <= current.started_at_ms && current.outcome === null && current.completed_at_ms === null;
+const failures = [];
+function outcome(label, actual, expected) {
+  if (actual === expected) return;
+  const known = ['planned_restart', 'clean_stop', 'forced_stop', 'startup_failed', 'startup_failure_repaired'];
+  failures.push(`${label}-outcome:${actual == null ? 'missing' : known.includes(actual) ? actual : 'other'}`);
+}
+function timing(label, row, next) {
+  if (row.completed_at_ms == null) failures.push(`${label}-end:missing`);
+  else if (!(row.started_at_ms < row.completed_at_ms)) failures.push(`${label}-duration:invalid`);
+  else if (row.completed_at_ms > next.started_at_ms) {
+    failures.push(label === 'old' ? 'old-to-middle:overlap' : 'middle-to-current:overlap');
+  }
+}
+if (boots.length !== 3) {
+  failures.push(boots.length < 3 ? 'rows:missing' : 'rows:extra');
+} else {
+  if (!boots.every(row => Number.isSafeInteger(row.pid) && row.pid > 0)) failures.push('pid:invalid');
+  if (new Set(boots.map(row => row.pid)).size !== 3) failures.push('pid:duplicate');
+  if (String(old.pid) !== oldPid) failures.push('old-pid:mismatch');
+  if (String(current.pid) !== newPid) failures.push('current-pid:mismatch');
+  outcome('old', old.outcome, 'planned_restart');
+  outcome('middle', replacement.outcome, 'clean_stop');
+  const prefix = 'gateway.installation_replaced: Installation replaced: running ';
+  const expected = `${prefix}2026.11.33 build ${previous}; on-disk `;
+  if (!old.reason) failures.push('reason:missing');
+  else if (!old.reason.startsWith(prefix)) failures.push('reason:unexpected');
+  else if (!old.reason.startsWith(expected)) failures.push('running:mismatch');
+  else if (old.reason.startsWith(`${expected}runtime chunks unavailable.`)) failures.push('disk:chunks-unavailable');
+  else if (!old.reason.startsWith(`${expected}2026.11.34 build ${build}.`)) failures.push('disk:mismatch');
+  if (!boots.every(row => Number.isSafeInteger(row.started_at_ms))) failures.push('start:invalid');
+  timing('old', old, replacement);
+  timing('middle', replacement, current);
+  if (current.outcome !== null) failures.push('current-outcome:present');
+  if (current.completed_at_ms !== null) failures.push('current-end:present');
+}
+const lifecycle = failures.length === 0;
 const log = bounded('installer.log').split(/\r?\n/);
 const markers = [
   'WARNING: The running Gateway restarted itself for the replaced installation during this stop; its service was inspected again and the restarted process is drained and stopped instead.',
@@ -179,7 +208,7 @@ const markers = [
 const doctor = markers.every((line, i) => log.indexOf(line) > (i ? log.indexOf(markers[i-1]) : -1) &&
   log.indexOf(line) === log.lastIndexOf(line));
 const observed = ids.map(id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id) ? id.slice(0, 8) : 'unknown');
-console.error(`Published-running: invocations=${observed.join('->')} starts=${starts.length} boots=${boots.length} native=${native} lifecycle=${lifecycle} doctor=${doctor} replacement-correlated=${native && lifecycle && doctor}`);
+console.error(`Published-running: invocations=${observed.join('->')} starts=${starts.length} boots=${boots.length} native=${native} lifecycle=${lifecycle} lifecycle-failures=${failures.join(',') || 'none'} doctor=${doctor} replacement-correlated=${native && lifecycle && doctor}`);
 NODE
 }
 running() {
