@@ -401,7 +401,11 @@ it.each([
 ])("reports %s as a typed Google generation failure", async (finishReason) => {
   // SDK 2.32 does not declare these wire values yet.
   const chunk = partialFinish(FinishReason.OTHER, "Provider rejected output");
-  Object.assign(chunk.candidates[0], { finishReason });
+  const candidate = chunk.candidates[0];
+  if (!candidate) {
+    throw new Error("Expected a Google finish candidate");
+  }
+  Object.assign(candidate, { finishReason });
   const { result, events } = await runFixture([chunk]);
   expect(result).toMatchObject({
     stopReason: "error",

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { Value } from "typebox/value";
 import { describe, expect, it, vi } from "vitest";
 import { projectProviderError } from "../../packages/ai/src/utils/provider-error.js";
