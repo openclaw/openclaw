@@ -267,6 +267,25 @@ it("finalizes a native pre-tool failure when no item arrives", async () => {
   ]);
 });
 
+function replyPayloads(
+  attempt: ReturnType<Awaited<ReturnType<typeof createProjector>>["buildResult"]>,
+  params: Awaited<ReturnType<typeof createParams>>,
+) {
+  return buildContractReplyPayloads({
+    attempt,
+    runParams: {
+      sessionId: params.sessionId,
+      runId: params.runId,
+      workspaceDir: params.workspaceDir,
+      prompt: params.prompt,
+      timeoutMs: params.timeoutMs,
+      config: params.config,
+      provider: params.provider,
+      model: params.modelId,
+    },
+  });
+}
+
 it.each([true, false])(
   "preserves an unanswered denial across a successful sibling (denialFirst=%s)",
   async (denialFirst) => {
@@ -349,23 +368,26 @@ it.each([true, false])(
     expect(
       attempt.messagesSnapshot.filter((message) => message.role === "toolResult"),
     ).toMatchObject(denialFirst ? results : results.toReversed());
-    expect(
-      buildContractReplyPayloads({
-        attempt,
-        runParams: {
-          sessionId: params.sessionId,
-          runId: params.runId,
-          workspaceDir: params.workspaceDir,
-          prompt: params.prompt,
-          timeoutMs: params.timeoutMs,
-          config: params.config,
-          provider: params.provider,
-          model: params.modelId,
-        },
-      }),
-    ).toEqual([{ text: "⚠️ Bash blocked", isError: true }]);
+    expect(replyPayloads(attempt, params)).toEqual([{ text: "⚠️ Bash blocked", isError: true }]);
   },
 );
+
+it("stays silent when a failed command is followed by NO_REPLY", async () => {
+  const params = await createParams();
+  const projector = await createProjector(params);
+  await notify(projector, command("failed", "inProgress", null), true);
+  await notify(projector, { ...command("failed", "failed"), exitCode: 2 });
+  await notify(projector, {
+    type: "agentMessage",
+    id: "msg-1",
+    phase: "final_answer",
+    text: "NO_REPLY",
+  });
+  await projector.handleNotification(turnCompleted());
+  const attempt = projector.buildResult(buildEmptyToolTelemetry());
+  expect(attempt.lastToolError).toMatchObject({ toolName: "bash" });
+  expect(replyPayloads(attempt, params)).toEqual([]);
+});
 
 async function createObservedProjector(options?: Parameters<typeof createProjector>[1]) {
   const afterToolCall = vi.fn();
