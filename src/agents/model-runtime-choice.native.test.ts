@@ -716,3 +716,127 @@ it("rejects a stale native observation without renewing it", async () => {
   });
   expect(reload).not.toHaveBeenCalled();
 });
+
+it.each([
+  { chat: true, apiTwin: false },
+  { chat: false, apiTwin: false },
+  { chat: true, apiTwin: true },
+  { chat: false, apiTwin: true },
+])(
+  "checks native alias chat=$chat with an opposite API twin=$apiTwin",
+  async ({ chat, apiTwin }) => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          modelPolicy: { allow: ["fixture/*"] },
+          models: {
+            "fixture/voice": { alias: "shared", agentRuntime: { id: "native-test" } },
+          },
+        },
+      },
+    };
+    const base = { provider: "fixture", name: "Shared", nativeRuntime: "native-test" };
+    const entries: ModelCatalogEntry[] = [
+      { ...base, id: "shared", inference: { chat: true } },
+      { ...base, id: "voice", inference: { chat } },
+      { ...base, id: "backup" },
+    ];
+    const opposite = {
+      provider: base.provider,
+      id: "voice",
+      name: "API",
+      inference: { chat: !chat },
+    };
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+      pluginRegistry: harnessRegistry("native-test", {
+        authBootstrap: "harness",
+        readModelCatalogReadiness: () => ({ accountType: "oauth" }),
+      }),
+      modelCatalog: {
+        entries: apiTwin
+          ? entries.map((entry) => (entry.id === opposite.id ? opposite : entry))
+          : entries,
+        routeVariants: apiTwin ? [opposite, ...entries] : entries,
+      },
+    });
+    bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+    published.owner = owner;
+    const choice = await prepareModelChoice({
+      cfg,
+      agentId: "main",
+      raw: "shared",
+      source: "override",
+    });
+    expect(choice).toMatchObject(
+      chat
+        ? { kind: "resolved", ref: { provider: "fixture", model: "voice" } }
+        : { kind: "unavailable", error: expect.stringContaining("doesn't support chat") },
+    );
+    const publishedChoice = await preparePublishedModelRuntimeChoice({
+      ...request,
+      cfg,
+      model: "voice",
+      runtimeId: "native-test",
+    });
+    expect(publishedChoice).toMatchObject(
+      chat
+        ? { kind: "ready", runtimeId: "native-test" }
+        : { kind: "unavailable", message: expect.stringContaining("doesn't support chat") },
+    );
+    const automatic = await prepareModelChoice({
+      cfg,
+      agentId: "main",
+      source: "automatic",
+      raw: "shared",
+      fallbacks: ["fixture/backup"],
+    });
+    expect(automatic).toMatchObject({
+      kind: chat ? "resolved" : "automatic",
+      ref: { provider: "fixture", model: "voice" },
+    });
+  },
+);
+
+it.each([true, false])(
+  "checks the selected API twin when a native row leads (chat=%s)",
+  async (chat) => {
+    const makeOwner = (apiChat: boolean) => {
+      const native = {
+        provider: "fixture",
+        name: "Native",
+        id: "model",
+        nativeRuntime: "native-test",
+        inference: { chat: !apiChat },
+      };
+      const api: ModelCatalogEntry = {
+        provider: "fixture",
+        id: "model",
+        name: "API",
+        api: "openai-completions",
+        inference: { chat: apiChat },
+      };
+      return createModelRuntimeChoiceOwnerFixture(custom, () => true, {
+        modelCatalog: { entries: [native], routeVariants: [native, api] },
+      });
+    };
+    const owner = makeOwner(chat);
+    published.owner = owner;
+    const choice = await preparePublishedModelRuntimeChoice({
+      ...request,
+      cfg: custom,
+      runtimeId: "openclaw",
+    });
+    if (!chat) {
+      expect(choice).toMatchObject({
+        kind: "unavailable",
+        message: expect.stringContaining("doesn't support chat"),
+      });
+      return;
+    }
+    expect(choice.kind).toBe("ready");
+    if (choice.kind !== "ready") {
+      throw new Error("API twin unavailable");
+    }
+    expect(choice.validate()).toBeUndefined();
+  },
+);
