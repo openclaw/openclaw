@@ -117,16 +117,37 @@ export async function readLinuxProcessGroupMemberAsync(pid: number) {
   };
 }
 
+function currentDarwinGroupPids(budgetMs: number): number[] | undefined {
+  const result = spawnSync("/usr/bin/pgrep", ["-a", "-g", String(process.pid)], {
+    encoding: "utf8",
+    timeout: Math.max(1, Math.floor(budgetMs / 2)),
+  });
+  if (
+    result.error ||
+    result.status !== 0 ||
+    result.stderr ||
+    !/^(?:[1-9]\d*\n)+$/.test(result.stdout)
+  ) {
+    return undefined;
+  }
+  const pids = result.stdout.trimEnd().split("\n").map(Number);
+  return pids.includes(process.pid) && pids.every((pid) => pid <= 0x7fff_ffff) ? pids : undefined;
+}
+
 export function* readProcessGroupMembers(
   timeoutMs: number,
-  commandInspection?: {
-    readDarwinCommand: (
+  {
+    readDarwinCommand,
+    darwinPids,
+  }: {
+    readDarwinCommand?: (
       pid: number,
       owner: "same" | "different" | "unknown",
     ) => ProcessCommand | undefined;
-  },
+    darwinPids?: "current-group" | readonly number[];
+  } = {},
 ): Generator<ProcessGroupMember> {
-  const includeCommand = commandInspection !== undefined;
+  const includeCommand = readDarwinCommand !== undefined;
   if (process.platform === "linux") {
     const deadline = Date.now() + timeoutMs;
     for (const name of readdirSync("/proc")) {
@@ -204,14 +225,16 @@ export function* readProcessGroupMembers(
     return;
   }
   if (process.platform === "darwin") {
-    for (const member of readDarwinProcessCensus(timeoutMs)) {
+    const deadline = performance.now() + timeoutMs;
+    const pids = darwinPids === "current-group" ? currentDarwinGroupPids(timeoutMs) : darwinPids;
+    for (const member of readDarwinProcessCensus(deadline - performance.now(), pids)) {
       const row = { pid: member.pid, pgid: member.pgid, state: member.state };
       let command: ProcessCommand | undefined;
       try {
         command = includeCommand
           ? member.state.startsWith("Z") || member.pid === 0
             ? { argv: [] }
-            : commandInspection?.readDarwinCommand(member.pid, member.owner)
+            : readDarwinCommand(member.pid, member.owner)
           : undefined;
       } catch (error) {
         if (
