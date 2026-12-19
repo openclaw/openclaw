@@ -4,7 +4,8 @@ import { EditorView } from "@codemirror/view";
 import { createRoot } from "solid-js";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { userEvent } from "vitest/browser";
-import { iconData } from "../../../components/icon-data.ts";
+import { COMMAND_GLYPH_STROKE } from "../../components/command-glyph.ts";
+import { iconData } from "../../components/icon-data.ts";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import {
   buildFallbackSlashCommands,
@@ -139,11 +140,15 @@ it("renders a registered command pill with the slash menu's own icon", async () 
     },
   ]);
   await expect.poll(f.chip).not.toBeNull();
-  const chip = f.chip()!;
+  const chip = f.chip()! as HTMLElement;
   expect(chip.textContent).toBe("/steer");
   expect(chip.dataset.skillName).toBe("steer");
   expect(chip.querySelector("svg")?.getAttribute("viewBox")).toBe(iconData.send.attributes.viewBox);
   expect(chip.querySelector("path")?.getAttribute("d")).toBe("m22 2-7 20-4-9-9-4ZM22 2 11 13");
+  // Drawn at the menu row's stroke, not the icon default.
+  expect(chip.querySelector("svg")?.getAttribute("stroke-width")).toBe(
+    String(COMMAND_GLYPH_STROKE),
+  );
 });
 
 it("keeps plain typing native, then activates on a completed or pasted known skill", async () => {

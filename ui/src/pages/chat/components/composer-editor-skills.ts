@@ -1,5 +1,6 @@
 import { StateEffect, StateField, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType } from "@codemirror/view";
+import { COMMAND_GLYPH_STROKE } from "../../../components/command-glyph.ts";
 import type { IconName } from "../../../components/icon-data.ts";
 import { createIconElement } from "../../../components/markdown-icon.ts";
 import { SLASH_COMMANDS } from "../../../lib/chat/commands.ts";
@@ -26,7 +27,10 @@ class SkillChip extends WidgetType {
     const node = document.createElement("span");
     node.className = "chat-composer-skill";
     node.dataset.skillName = this.name;
-    node.append(createIconElement(this.icon, node.ownerDocument), this.label);
+    const glyph = createIconElement(this.icon, node.ownerDocument);
+    // Same stroke as the menu row that offered this command.
+    glyph.setAttribute("stroke-width", String(COMMAND_GLYPH_STROKE));
+    node.append(glyph, this.label);
     return node;
   }
   override ignoreEvent() {
@@ -81,9 +85,7 @@ function decorations(value: string, editingAt?: number, maxCommandNameLength?: n
         editing = reference;
         return [];
       }
-      return [
-        Decoration.replace({ widget: new SkillChip(name, label, icon) }).range(start, end),
-      ];
+      return [Decoration.replace({ widget: new SkillChip(name, label, icon) }).range(start, end)];
     }),
   );
   return {

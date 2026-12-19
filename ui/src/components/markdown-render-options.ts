@@ -1,5 +1,6 @@
 import type { HumanMention } from "@openclaw/gateway-protocol";
 import type { AgentReference } from "../lib/chat/agent-references.ts";
+import type { IconName } from "./icon-data.ts";
 
 export type MarkdownHumanMentionToken = {
   marker: string;
@@ -20,7 +21,9 @@ export type MarkdownRenderOptions = {
   humanMentions?: readonly HumanMention[];
   /** Persisted agent spans over the markdown source; never derived from prose. */
   agentMentions?: readonly AgentReference[];
-  skillReferences?: readonly (readonly [source: string, label: string])[];
+  skillReferences?: readonly (readonly [source: string, label: string, icon?: IconName])[];
+  /** User messages: a leading `@<pluginId> ` (the plugin prompt slot) renders as a plugin pill. */
+  pluginReferences?: boolean;
   interactiveImages?: boolean;
   linkFavicons?: boolean;
   progressBars?: boolean;
@@ -50,6 +53,7 @@ export function normalizeMarkdownRenderOptions(
     humanMentions: options.humanMentions ?? [],
     agentMentions: options.agentMentions ?? [],
     skillReferences: options.skillReferences ?? [],
+    pluginReferences: options.pluginReferences ?? false,
     interactiveImages: options.interactiveImages ?? false,
     linkFavicons: options.linkFavicons ?? false,
     progressBars: options.progressBars ?? false,

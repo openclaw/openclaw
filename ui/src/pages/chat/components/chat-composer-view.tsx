@@ -1,6 +1,7 @@
 import { dynamic } from "@solidjs/web";
 import { createMemo, createSignal, lazy, onSettled, Show } from "solid-js";
 import { createFooterControlRef } from "../../../app/shell-layout-traits-solid.tsx";
+import { COMMAND_GLYPH_STROKE } from "../../../components/command-glyph.ts";
 import { createMemberWelcomeSlot } from "../../../components/openclaw-id/member-welcome-slot.tsx";
 import { createBackgroundLayoutRef } from "../../../components/session-background-layout-context.tsx";
 import { IconButton } from "../../../components/solid/icon-button.tsx";
@@ -41,6 +42,7 @@ import "../../../styles/chat/mention-menu.css";
 import { ChatComposerDisabledBanner } from "./chat-composer-disabled-banner.tsx";
 import { focusComposerFromChrome, paneDomId } from "./chat-composer-dom.ts";
 import type { createChatComposerContext } from "./chat-composer-frame.ts";
+import { readComposerHintPrefix } from "./chat-composer-hint-prefix.ts";
 import { createComposerMobileInteraction } from "./chat-composer-mobile-interaction.tsx";
 import { ChatComposerPluginContributions } from "./chat-composer-plugin-contributions.tsx";
 import { ChatComposerPlusMenu } from "./chat-composer-plus-menu.tsx";
@@ -51,7 +53,6 @@ import { renderFallbackIndicatorSolid } from "./chat-composer-status.tsx";
 import { ComposerTaskSlot } from "./chat-composer-task-slot.tsx";
 import { renderComposerTextarea, type ComposerTextareaProps } from "./chat-composer-textarea.tsx";
 import type { ChatComposerProps, ChatComposerState } from "./chat-composer-types.ts";
-import { readComposerHintPrefix } from "./chat-composer-hint-prefix.ts";
 import { ComposerWidthEdge, prepareComposerWidthEdge } from "./chat-composer-width-ref.tsx";
 import { ChatLazyBoundary } from "./chat-lazy-boundary.tsx";
 import { ChatPermissionPicker } from "./chat-permission-picker.tsx";
@@ -665,7 +666,10 @@ export function renderChatComposerView(
                               prefix.kind === "chip" ? (
                                 <>
                                   <span class="chat-composer-skill" data-skill-name={prefix.name}>
-                                    <Icon name={prefix.icon ?? "sparkles"} />
+                                    <Icon
+                                      name={prefix.icon ?? "sparkles"}
+                                      style={{ "stroke-width": String(COMMAND_GLYPH_STROKE) }}
+                                    />
                                     {prefix.label}
                                   </span>
                                   {prefix.rest}

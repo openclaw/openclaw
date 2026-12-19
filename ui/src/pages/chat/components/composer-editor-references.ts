@@ -8,6 +8,7 @@ import {
   mountMentionComposerEditor,
   type ComposerMentionSnapshot,
 } from "./composer-editor-mentions.tsx";
+import { composerPluginExtension } from "./composer-editor-plugins.tsx";
 import { composerSessionExtension, sessionLinkDecorations } from "./composer-editor-sessions.ts";
 import { composerSkillExtension } from "./composer-editor-skills.ts";
 
@@ -43,6 +44,13 @@ export function mountReferenceComposerEditor(
   ) {
     return undefined;
   }
+  // A leading `@id` the agent layer chips (and sends as an agent span) stays the agent's.
+  const claimedByAgent = (id: string) => {
+    const roster = agentSource?.();
+    return Boolean(
+      roster && hasAgentReferences(`@${id} `, roster.agents, roster.selfAgentId, roster.pluginIds),
+    );
+  };
   return mountMentionComposerEditor(
     input,
     mentions,
@@ -56,6 +64,7 @@ export function mountReferenceComposerEditor(
     [
       composerSkillExtension(input),
       composerSessionExtension(input, application?.basePath ?? ""),
+      composerPluginExtension(input, { application, claimedByAgent }),
       ...(agentSource
         ? [
             composerAgentExtension(input, {

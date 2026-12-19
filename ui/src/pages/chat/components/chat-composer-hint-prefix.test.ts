@@ -38,7 +38,7 @@ describe("readComposerHintPrefix", () => {
       kind: "chip",
       name: "review-pr",
       label: "Review PR",
-      icon: undefined,
+      icon: "sparkles",
       rest: " ",
     });
   });

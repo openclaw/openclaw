@@ -1,8 +1,6 @@
 import type { IconName } from "../../../components/icon-data.ts";
-import {
-  readComposerSkillReferences,
-  type SlashCommandDef,
-} from "../../../lib/chat/skill-references.ts";
+import type { SlashCommandDef } from "../../../lib/chat/commands.ts";
+import { readComposerSkillReferences } from "../../../lib/chat/skill-references.ts";
 
 export type ComposerHintPrefix =
   | { kind: "text"; text: string }
