@@ -513,6 +513,7 @@ export async function renameForumTopicTelegram(
 
 type TelegramCreateForumTopicOpts = TelegramApiCallOpts &
   Pick<TelegramMessageActionOpts, "assertPlatformSendAuthorized"> & {
+    expectedBotUserId?: number;
     iconColor?: TelegramCreateForumTopicParams["icon_color"];
     iconCustomEmojiId?: string;
   };

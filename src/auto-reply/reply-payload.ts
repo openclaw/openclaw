@@ -265,6 +265,9 @@ export type ReplyPayloadMetadata = {
   responsePrefix?: string;
   responseUsageLine?: string;
   channelReplyTransformOwner?: object;
+  bindDeliveryChannelData?: (
+    payload: Readonly<ReplyPayload>,
+  ) => NonNullable<ReplyPayload["channelData"]>;
   replyDispatcherNormalizationOwner?: object;
   commandReply?: true;
   inlineCommandReply?: true;

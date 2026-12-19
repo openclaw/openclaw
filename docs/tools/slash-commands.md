@@ -101,33 +101,41 @@ do not rewrite transcript history.
 
 ## Fork a conversation
 
-Use /fork [title] in a Telegram forum topic to create a sibling topic in the
-same supergroup. Thread bindings must be enabled and the bot needs **Manage
-Topics**. DMs, channel-direct topics, and unthreaded groups are not supported.
-The original topic keeps its session; future replies in the new topic use the
-copied session. The new topic has the same supergroup audience.
+In Telegram, use `/fork [title]` in a forum topic or your own private bot topic.
+OpenClaw creates a sibling topic in the same chat. **Everyone who can see the
+new topic can read its recap.** Channel inboxes and unthreaded chats cannot fork.
 
-A new fork of a group or channel session records that room; scheduled runs the
-fork owns use the room's tool policy.
+Thread bindings and `actions.createForumTopic` are enabled by default.
+Check for an account or channel override if creation is disabled.
+In supergroups, the bot needs **Manage Topics**. In private chats, enable bot
+topics and run the command as the bot's direct conversation partner.
 
-The new topic starts with a literal recap of the last three available visible
-text messages. This recap is not the context limit: the session fork inherits the
-existing conversation snapshot. Hidden reasoning and tool output are not posted.
-Links and mentions in copied excerpts do not notify people or expand previews.
-A busy source forks through its last completed turn, not an in-flight partial
-answer. A fork does not clone the workspace or undo file and external effects.
+The original session stays intact. Replies in the new topic use a copy through
+the last completed turn. The recap quotes up to three recent visible text
+messages. It omits tool output and hidden reasoning. Copied mentions do not
+notify people, and links have no previews. The session inherits the full
+conversation snapshot. Scheduled runs owned by a group or channel fork
+use the source room's tool policy. Forking leaves the workspace and external
+changes intact.
 
-In the Control UI, typed `/fork [title]` uses the same operation as **Fork
-conversation** and selects the new session. Inherited messages already appear in
-history, so the UI does not insert a duplicate recap. **Fork from here** remains
-the separate message-level action that cuts before the selected user message.
+OpenClaw checks the Bot API endpoint before creating the topic and binding
+the session. Disabling the account or changing `apiRoot` stops a queued recap.
+Recovery warns and skips older recaps without a verified endpoint. An older
+reply that a hook rewrote can also be skipped if the queue saved no requester
+and the reply is indistinguishable from a recap. Plain text SDK replies
+without ambiguous-send retries remain eligible for recovery. If a hook
+disabled previews or added an attachment, recovery can discard the only
+queued copy. Check the destination and use the original to resend.
 
-Session ancestry and the exact inherited history cut use the existing session
-fork records. Channel setup and recap delivery can fail independently: the
-command reports whether the copied session, native thread, and recap were
-confirmed. A known copied session or created thread is retained after a later
-failure. Check that outcome and the thread list before retrying; do not assume a
-failed acknowledgment means nothing was created.
+The command reports which steps succeeded. A copied session or new topic
+survives a later failure. Check the result and thread list before retrying.
+If recap delivery is uncertain, inspect the new topic and copied session
+before sharing history.
+
+In the Control UI, `/fork [title]` and **Fork conversation** select the new
+session. History already shows inherited messages, so the UI omits the recap.
+**Fork from here** copies history up to, but excluding, the selected user
+message.
 
 <a id="config" />
 

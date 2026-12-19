@@ -1,4 +1,5 @@
 import type { Message } from "grammy/types";
+import type { ChannelMessageDurableFinalAdapter } from "openclaw/plugin-sdk/channel-outbound";
 import {
   copyReplyPayloadMetadata,
   resolveSendableOutboundReplyParts,
@@ -21,9 +22,43 @@ function parseTranscriptMessageId(value: unknown): string | undefined {
   return typeof id === "string" && id.trim() ? id : undefined;
 }
 
+// Classify the hook's output before restoring routing. The queue records
+// the decision once. Equal-looking stored metadata cannot opt into a retry.
+const textOnlyRecaps = new WeakSet<object>();
+
+export function bindTelegramRecapDelivery(
+  payload: Readonly<ReplyPayload>,
+  {
+    expectedApiEndpointId,
+    expectedBotUserId,
+  }: {
+    expectedApiEndpointId: string;
+    expectedBotUserId?: number;
+  },
+) {
+  const data = payload.channelData?.telegram;
+  const telegram = isRecord(data) ? data : {};
+  if (payload.location || telegram.reaction !== undefined) {
+    throw new Error(
+      "Keep the Telegram fork recap as a message. Check reply hooks for reactions or locations.",
+    );
+  }
+  const bound = {
+    ...payload.channelData,
+    telegram: { ...telegram, linkPreview: false, expectedApiEndpointId, expectedBotUserId },
+  };
+  if (payload.channelData === undefined || isTelegramTextOnlyChannelData(payload.channelData)) {
+    textOnlyRecaps.add(bound);
+  }
+  return bound;
+}
+
 function isTelegramTextOnlyChannelData(
   channelData: NonNullable<ReplyPayload["channelData"]>,
 ): boolean {
+  if (textOnlyRecaps.has(channelData)) {
+    return true;
+  }
   if (Object.keys(channelData).length !== 1 || !isRecord(channelData.telegram)) {
     return false;
   }
@@ -199,6 +234,60 @@ export function resolveCompleteTelegramPromptContextProjectionIds(
   return complete;
 }
 
+// v2026.12.15 sent a fenced recap without a requester or an endpoint.
+// Reply hooks could replace everything. Message hooks could replace only
+// the text, leaving the disabled preview as evidence of a possible recap.
+function isUnattributedForkRecap(
+  payload: ReplyPayload,
+  replyHookChanged: boolean,
+  messageHookChanged: boolean,
+) {
+  const data = payload.channelData?.telegram;
+  if (isRecord(data) && data.expectedApiEndpointId !== undefined) {
+    return false;
+  }
+  if (replyHookChanged) {
+    return true;
+  }
+  if (!isRecord(data) || data.linkPreview !== false) {
+    return false;
+  }
+  if (messageHookChanged) {
+    return true;
+  }
+  const text = payload.text ?? "";
+  const header =
+    "Forked from the original thread. Earlier context is copied; new messages stay here.\n\nRecent messages:\n";
+  const fence = text.slice(text.lastIndexOf("\n") + 1);
+  return /^`{3,}$/u.test(fence) && text.includes(fence + "\n" + header);
+}
+
 export const telegramDurableFinalPolicy = {
   isTextOnlyChannelData: isTelegramTextOnlyChannelData,
-};
+  admitDeferredDelivery: ({ phase, threadId, queued }) => {
+    if (
+      phase === "recovery" &&
+      threadId != null &&
+      queued &&
+      !queued.deliveryBindingsApplied &&
+      !queued.hasRequester &&
+      // The released recap producer always declared a group. A scheduled
+      // session event on the same fork key can run the same hooks without one.
+      queued.conversationType === "group" &&
+      /^agent:[^:]+:fork:[^:]+$/u.test(queued.sessionKey ?? "") &&
+      // From v2026.11.10, /fork routed a final reply. If a hook left only
+      // plain text, it retained the retry flag. SDK sends could omit it.
+      queued.plainTextRetry !== false &&
+      queued.entries.some(({ payload, replyHookChanged, messageHookChanged }) =>
+        isUnattributedForkRecap(payload, replyHookChanged, messageHookChanged),
+      )
+    ) {
+      return {
+        status: "permanent_rejection",
+        reason:
+          "A queued Telegram reply may contain a fork recap with no saved Bot API endpoint. Check the topic and copied session before resending.",
+      };
+    }
+    return { status: "allowed" };
+  },
+} satisfies ChannelMessageDurableFinalAdapter;

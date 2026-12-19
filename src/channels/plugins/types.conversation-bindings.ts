@@ -1,6 +1,7 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SessionBindingRecord } from "../../infra/outbound/session-binding.types.js";
+import type { PluginHookChannelContext } from "../../plugins/hook-channel-context.types.js";
 
 export type ChannelConversationBindingSupport = {
   prepareFork?: (params: {
@@ -8,6 +9,7 @@ export type ChannelConversationBindingSupport = {
     accountId: string;
     source: { conversationId: string; parentConversationId?: string; threadId?: string };
     sourceMessageId?: string;
+    channelContext?: PluginHookChannelContext;
     isGroup: boolean;
     senderId?: string;
     title?: string;
@@ -19,6 +21,10 @@ export type ChannelConversationBindingSupport = {
         ok: true;
         assertCurrent?: () => void;
         formatRecap?: (text: string) => Pick<ReplyPayload, "text" | "channelData" | "presentation">;
+        /** Restore immutable routing fields after presentation hooks, before queue acceptance. */
+        bindRecapDelivery?: (
+          payload: Readonly<ReplyPayload>,
+        ) => NonNullable<ReplyPayload["channelData"]>;
         create: (targetSessionKey: string) => Promise<{
           binding: SessionBindingRecord;
           url?: string;

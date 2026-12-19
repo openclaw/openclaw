@@ -148,6 +148,7 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         accountId: conversation.accountId,
         source: conversation,
         sourceMessageId: params.ctx.MessageSidFull ?? params.ctx.MessageSid,
+        channelContext: params.ctx.ChannelContext,
         isGroup: params.isGroup,
         senderId: params.command.senderId,
         title,
@@ -327,6 +328,11 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
       if (!plan) {
         throw new Error("Could not prepare the fork recap");
       }
+      if (prepared.bindRecapDelivery) {
+        setReplyPayloadMetadata(plan.payload, {
+          bindDeliveryChannelData: prepared.bindRecapDelivery,
+        });
+      }
       const sent = await routePreparedReply({
         plan,
         channel: conversation.channel,
@@ -336,8 +342,7 @@ export const handleForkCommand: CommandHandler = defineAuthorizedTextCommand(
         cfg: params.cfg,
         agentId,
         sessionKey: childKey,
-        policyConversationType: "group",
-        isGroup: true,
+        policyConversationType: params.isGroup ? "group" : "direct",
         mirror: true,
         replyKind: "final",
         assertCurrent,

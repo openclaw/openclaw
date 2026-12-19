@@ -3,9 +3,13 @@ import {
   resolveThreadBindingLifecycle,
   unregisterSessionBindingAdapter,
 } from "openclaw/plugin-sdk/conversation-runtime";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { resolveNonNegativeIntegerOption } from "openclaw/plugin-sdk/number-runtime";
 import { normalizeAccountId } from "openclaw/plugin-sdk/routing";
+import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { runQueuedStoreWrite } from "openclaw/plugin-sdk/sqlite-runtime";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -16,6 +20,7 @@ import {
   warnPluginSdkDeprecation,
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import { mergeTelegramAccountConfig } from "./account-config.js";
+import { telegramTopicCreationBlock } from "./accounts.js";
 import { telegramApiEndpointId } from "./api-root.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramRuntime } from "./runtime.types.js";
@@ -77,11 +82,17 @@ type TelegramThreadBindingManagerParams = {
   prepareAcpSession?: Parameters<typeof reconcileTelegramAcpBindingsOnStartup>[0]["prepareSession"];
 };
 
+class TelegramTopicCreationDisabledError extends PlatformMessageNotDispatchedError {
+  constructor(message: string) {
+    super(message, { cause: undefined, retryable: false });
+  }
+}
+
 export async function createTelegramThreadBindingManager(
   params: TelegramThreadBindingManagerParams,
 ): Promise<TelegramThreadBindingManager> {
   const accountId = normalizeAccountId(params.accountId);
-  const prepared = { ...params };
+  const prepared = { ...params, readConfig: createRuntimeConfigReader(params.cfg) };
   return await queueBindingWork(accountId, () =>
     initializeThreadBindingManager(prepared, accountId),
   );
@@ -97,7 +108,7 @@ function queueBindingWork<T>(accountId: string, fn: () => Promise<T>): Promise<T
 }
 
 async function initializeThreadBindingManager(
-  params: TelegramThreadBindingManagerParams,
+  params: TelegramThreadBindingManagerParams & { readConfig: () => OpenClawConfig },
   accountId: string,
 ): Promise<TelegramThreadBindingManager> {
   const existingManager = getThreadBindingsState().managersByAccountId.get(accountId);
@@ -280,6 +291,8 @@ async function initializeThreadBindingManager(
   const activeBindings = () => listBindingsForAccount(accountId, params.cfg, explicitOwner);
   const manager: TelegramThreadBindingManager = {
     accountId,
+    topicEndpoint: endpoint,
+    currentBotUserId,
     shouldPersistMutations: () => persist,
     getIdleTimeoutMs: () => idleTimeoutMs,
     getMaxAgeMs: () => maxAgeMs,
@@ -444,6 +457,12 @@ async function initializeThreadBindingManager(
       return mutate(async () => {
         const assertCurrent = () => {
           prepared.assertCurrent?.();
+          if (prepared.placement === "child") {
+            const blocked = telegramTopicCreationBlock({ cfg: params.readConfig(), accountId });
+            if (blocked) {
+              throw new TelegramTopicCreationDisabledError(blocked);
+            }
+          }
           if (privateTopic && (!botUserId || botUserId !== currentBotUserId())) {
             throw new Error(
               "Telegram bot unavailable or changed. Check the account and retry binding.",
@@ -460,7 +479,7 @@ async function initializeThreadBindingManager(
         const lookup = prepareLookup(botUserId ? { botUserId } : undefined);
         const placement = prepared.placement === "child" ? "child" : "current";
         assertCurrent();
-        const metadata = { ...prepared.metadata };
+        const { metadata } = prepared;
         const existingBinding =
           placement === "current" ? lookup(prepared.conversation.conversationId) : undefined;
         const previous =
@@ -523,6 +542,9 @@ async function initializeThreadBindingManager(
             });
             nativeTopicCreated = true;
           } catch (err) {
+            if (err instanceof TelegramTopicCreationDisabledError) {
+              throw err;
+            }
             logVerbose(
               `telegram: child thread-binding failed for ${chatId}: ${formatErrorMessage(err)}`,
             );

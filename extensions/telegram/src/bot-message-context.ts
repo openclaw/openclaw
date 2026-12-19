@@ -471,6 +471,13 @@ export const buildTelegramMessageContext = async ({
     isForum,
     dmThreadId,
     dmTopicId,
+    botUserId,
+    botApiEndpointId,
+    dmTopicIsFork:
+      dmTopicId != null &&
+      bindingMode.kind === "runtime-bound" &&
+      conversationRoute.runtimeBinding?.targetKind === "session" &&
+      conversationRoute.runtimeBinding.metadata?.privateTopicFork === true,
     dmThreadHasOwnSession: hasTelegramDmThreadSession({
       bindingMode,
       dmThreadId,

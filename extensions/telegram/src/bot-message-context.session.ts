@@ -416,7 +416,9 @@ export async function buildTelegramInboundContextPayload(
   const replaysPersistedSessionTurns =
     previousTimestamp !== undefined && visibleReplyChain.length === 0 && !visibleReplyTarget;
   const shouldSuppressPersistedDmChatWindowContext =
-    !isGroup && (dmThreadId == null || dmThreadHasOwnSession) && replaysPersistedSessionTurns;
+    !isGroup &&
+    (dmThreadId == null || dmThreadHasOwnSession || params.dmTopicIsFork) &&
+    replaysPersistedSessionTurns;
   const sessionTranscriptDeliveryOnly =
     shouldSuppressPersistedDmChatWindowContext || (isGroup && replaysPersistedSessionTurns);
   const baseVisiblePromptContext = shouldSuppressPersistedDmChatWindowContext
@@ -588,6 +590,12 @@ export async function buildTelegramInboundContextPayload(
     },
     channelContext: {
       chat: {
+        ...(params.dmTopicId != null
+          ? { topicId: params.dmTopicId, botUserId: params.botUserId }
+          : {}),
+        ...(params.dmTopicId != null || (isForum && threadSpec.id != null)
+          ? { botApiEndpointId: params.botApiEndpointId }
+          : {}),
         commandSource: executableSource,
         commandInvocationText: normalizeCommandBody(nativeCommandBody ?? executableSource.text, {
           botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),

@@ -1267,6 +1267,25 @@ describe("Telegram conversation bindings", () => {
     }
   });
 
+  it.each([
+    ["private", "456:topic:77"],
+    ["forum", "-1001:topic:77"],
+  ])("preserves caller metadata on a %s binding", async (_, conversationId) => {
+    const accountId = "default";
+    const cfg = config({ botToken: "123456:active", accounts: defaultAccounts });
+    const manager = await fixture.createManager({ cfg, accountId, enableSweeper: false });
+    const metadata = { expectedBotUserId: 654321, threadName: "From plugin" };
+    await getSessionBindingService().bind({
+      conversation: { channel: "telegram", accountId, conversationId },
+      targetSessionKey: "agent:main:session:plugin",
+      targetKind: "session",
+      placement: "current",
+      metadata,
+    });
+    expect(manager.getByConversationId(conversationId)?.metadata).toMatchObject(metadata);
+    expect(await fixture.storedBindings()).toMatchObject([{ conversationId, metadata }]);
+  });
+
   it("keeps an attributed private route inactive across bot replacement and reactivates it on return", async () => {
     const accountId = "default";
     const conversation = { channel: "telegram", accountId, conversationId: "456:topic:77" };

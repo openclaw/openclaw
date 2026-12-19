@@ -10,13 +10,15 @@ import { redactSensitiveText } from "openclaw/plugin-sdk/logging-core";
 import { parseStrictInteger } from "openclaw/plugin-sdk/number-runtime";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { createChannelApiRetryRunner, type RetryConfig } from "openclaw/plugin-sdk/retry-runtime";
+import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
+import { hasTelegramAccountConfig } from "./account-config.js";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { getOrCreateAccountThrottler, runAuthorizedTelegramRequest } from "./account-throttler.js";
 import { type ResolvedTelegramAccount, resolveTelegramAccount } from "./accounts.js";
 import { formatTelegramTransportDiagnostics, withTelegramApiErrorLogging } from "./api-logging.js";
-import { normalizeTelegramApiRoot } from "./api-root.js";
+import { normalizeTelegramApiRoot, telegramApiEndpointId } from "./api-root.js";
 import { asTelegramClientFetch, createTelegramClientFetch } from "./client-fetch.js";
 import { resolveTelegramTransport, type TelegramTransport } from "./fetch.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
@@ -40,6 +42,7 @@ import {
   TELEGRAM_INVALID_TOPIC_ID_MESSAGE,
 } from "./targets.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
+import { isTelegramTopicBotCurrent } from "./token.js";
 
 export type TelegramApi = Bot["api"];
 export type TelegramApiOverride = Partial<TelegramApi>;
@@ -268,6 +271,8 @@ export type TelegramApiContext = {
 };
 
 type TelegramApiContextOptions = {
+  expectedBotUserId?: number;
+  expectedApiEndpointId?: string;
   token?: string;
   accountId?: string;
   api?: TelegramApiOverride;
@@ -293,6 +298,49 @@ export function prepareTelegramApiContext(opts: TelegramApiContextOptions) {
   });
   const token = resolveToken(opts.token, account);
   const botUserId = resolveTelegramBotUserIdFromToken(token);
+  if (
+    opts.expectedApiEndpointId !== undefined &&
+    opts.expectedApiEndpointId !== telegramApiEndpointId(account.config.apiRoot)
+  ) {
+    throw new PlatformMessageNotDispatchedError(
+      "The Telegram Bot API endpoint changed. Start again in the original topic.",
+      { cause: new Error("Topic endpoint mismatch"), retryable: false },
+    );
+  }
+  if (opts.expectedBotUserId !== undefined && opts.expectedBotUserId !== botUserId) {
+    throw new PlatformMessageNotDispatchedError(
+      "The Telegram bot changed. Start again in a topic owned by the active bot.",
+      { cause: new Error("Private topic owner mismatch"), retryable: false },
+    );
+  }
+  // A queued recap retains its recipient but loses the live command guard.
+  // Recheck it after throttling and at HTTP dispatch, including config shutdown.
+  const pinned = opts.expectedApiEndpointId !== undefined || opts.expectedBotUserId !== undefined;
+  const readTopicConfig =
+    pinned && getRuntimeConfigSnapshot() ? getRuntimeConfigSnapshot : () => cfg;
+  function assertTopicOwner() {
+    const current = readTopicConfig();
+    if (
+      !account.enabled ||
+      !current ||
+      !hasTelegramAccountConfig(current, account.accountId) ||
+      !isTelegramTopicBotCurrent(
+        current,
+        account.accountId,
+        opts.expectedBotUserId,
+        undefined,
+        opts.expectedApiEndpointId,
+      )
+    ) {
+      throw new PlatformMessageNotDispatchedError(
+        "Telegram account disabled or changed. Check the account and original topic before resending.",
+        { cause: undefined, retryable: false },
+      );
+    }
+  }
+  if (pinned) {
+    assertTopicOwner();
+  }
   return { accountId: account.accountId, botUserId, apiRoot: account.config.apiRoot, run };
 
   async function run<T>(
@@ -322,24 +370,34 @@ export function prepareTelegramApiContext(opts: TelegramApiContextOptions) {
         retryable: false,
       });
     }
+    const assertCurrent =
+      pinned || opts.assertPlatformSendAuthorized
+        ? () => {
+            opts.signal?.throwIfAborted();
+            opts.assertPlatformSendAuthorized?.();
+            if (pinned) {
+              assertTopicOwner();
+            }
+          }
+        : undefined;
     let api: TelegramApi;
     if (opts.api) {
       api = opts.api as TelegramApi;
     } else {
       const client = resolveTelegramClientOptions(account);
       const fetch = client.clientOptions.fetch;
-      const clientOptions = opts.assertPlatformSendAuthorized
+      const clientOptions = assertCurrent
         ? {
             ...client.clientOptions,
-            fetch: bindTelegramRequestAuthority(fetch, opts.assertPlatformSendAuthorized),
+            fetch: bindTelegramRequestAuthority(fetch, assertCurrent),
           }
         : client.clientOptions;
       const bot = new Bot(token, { client: clientOptions });
       bot.api.config.use(telegramUploadTimeoutTransformer);
-      if (opts.signal || opts.assertPlatformSendAuthorized) {
+      if (opts.signal || assertCurrent) {
         bot.api.config.use((prev, method, payload, signal) => {
           opts.signal?.throwIfAborted();
-          opts.assertPlatformSendAuthorized?.();
+          assertCurrent?.();
           return prev(method, payload, signal).catch((error: unknown) => {
             const rejection =
               error instanceof HttpError
@@ -362,12 +420,6 @@ export function prepareTelegramApiContext(opts: TelegramApiContextOptions) {
       ownerAgentId,
       api,
     };
-    const assertCurrent = opts.assertPlatformSendAuthorized
-      ? () => {
-          opts.signal?.throwIfAborted();
-          opts.assertPlatformSendAuthorized?.();
-        }
-      : undefined;
     return await runAuthorizedTelegramRequest(assertCurrent, () => operation(context));
   }
 }
