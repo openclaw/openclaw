@@ -90,8 +90,11 @@ export async function sendMessageTelegram(
     const withTopicRoute = (result: TelegramSendResult): TelegramSendResult => {
       // Aggregating chunks drops per-message metadata. A username can change owners,
       // so retain the route from this send instead of resolving it again later.
-      if (!result.receipt?.threadId || result.meta?.telegramPreparedRoute ||
-          normalizeTelegramChatId(parseTelegramTarget(to).chatId)) {
+      if (
+        !result.receipt?.threadId ||
+        result.meta?.telegramPreparedRoute ||
+        normalizeTelegramChatId(parseTelegramTarget(to).chatId)
+      ) {
         return result;
       }
       const route = deliveryResults.at(-1)?.meta?.telegramPreparedRoute;
