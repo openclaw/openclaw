@@ -57,7 +57,7 @@ function inlineControlUiThemePresentation(html: string, inputs: Set<string>): st
     ...fs
       .readdirSync(themeDir)
       .filter((name) => name.endsWith(".css"))
-      .sort()
+      .toSorted()
       .map((name) => path.join(themeDir, name)),
     path.join(here, "src/styles/theme-colors.css"),
   ];
@@ -687,7 +687,6 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
 }
 
 function compactControlUiDocument(html: string): string {
-  const { transformSync }: typeof import("esbuild") = require("esbuild");
   const scripts = html.replace(
     /<script\b([^>]*)>([\s\S]*?)<\/script>/gu,
     (element, attributes: string, source: string) => {

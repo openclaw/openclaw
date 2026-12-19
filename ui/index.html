@@ -192,7 +192,8 @@
               var requestedAccent =
                 accentPreference === "theme"
                   ? null
-                  : typeof accentPreference === "string" && /^#?[0-9a-f]{6}$/i.test(accentPreference.trim())
+                  : typeof accentPreference === "string" &&
+                      /^#?[0-9a-f]{6}$/i.test(accentPreference.trim())
                     ? "#" + accentPreference.trim().replace(/^#/, "").toLowerCase()
                     : undefined;
               var palette = colors(saved[mode]);
@@ -228,7 +229,10 @@
           },
           save: function (key, theme, mode, palette, fixedMode, accentOverride, expectedRaw) {
             try {
-              if (expectedRaw !== undefined && localStorage.getItem(key + ":palette") !== expectedRaw)
+              if (
+                expectedRaw !== undefined &&
+                localStorage.getItem(key + ":palette") !== expectedRaw
+              )
                 return;
               var saved = {
                 theme: theme,
@@ -341,6 +345,10 @@
             document.documentElement.setAttribute("data-openclaw-boot-send-shortcut", "modifier");
           }
         } catch (e) {}
+        if (reader && !nativeIOS && !s) {
+          document.getElementById("openclaw-theme-tokens")?.remove();
+          return;
+        }
         try {
           var t = nativeIOS ? "claw" : s && s.theme;
           var m = nativeIOS ? "system" : s && s.themeMode;
@@ -379,10 +387,18 @@
             root.setAttribute("data-theme-mode", nextMode);
             root.setAttribute("data-theme-resolved", nextMode);
             if (!nativeIOS) {
-              window.__OPENCLAW_THEME_CACHE__.apply(settingsKey, t || "claw", nextMode, true, s?.accent);
+              window.__OPENCLAW_THEME_CACHE__.apply(
+                settingsKey,
+                t || "claw",
+                nextMode,
+                true,
+                s?.accent,
+              );
               if (bootPresentation && !cacheComputed) {
                 bootPresentation.applyControlUiThemeAccent(
-                  s?.accent === "theme" ? undefined : (s?.accent ?? cacheAccentOverride ?? undefined),
+                  s?.accent === "theme"
+                    ? undefined
+                    : (s?.accent ?? cacheAccentOverride ?? undefined),
                 );
                 bootPresentation.syncControlUiThemeLinks();
               }

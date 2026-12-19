@@ -6,7 +6,10 @@ import {
   BUILTIN_THEMES,
   type ThemeDescriptor,
 } from "../../../packages/gateway-protocol/src/theme.ts";
-import { renderPublicSessionDocument } from "../../../src/gateway/control-ui-public-session-render.js";
+import {
+  buildPublicSessionContentSecurityPolicy,
+  renderPublicSessionDocument,
+} from "../../../src/gateway/control-ui-public-session-render.js";
 import {
   createThemeDefinitionFixture,
   createThemePaletteFixture,
@@ -397,7 +400,7 @@ suite.define(() => {
           await ready(page);
           await setSeam("#00ff00");
           await page.waitForFunction(
-            (theme) => document.documentElement.dataset.themeId === theme,
+            (themeId) => document.documentElement.dataset.themeId === themeId,
             theme,
           );
           await expect
@@ -417,33 +420,39 @@ suite.define(() => {
           const key = `openclaw.control.settings.v1:${controlUiBundledGatewayUrl(suite.server.baseUrl)}:palette`;
           const waitForSaved = async (accent: string) => {
             await page.waitForFunction(
-              ({ key, accent, theme }) => {
-                const saved = JSON.parse(localStorage.getItem(key) ?? "null");
+              ({ storageKey, expectedAccent, themeId }) => {
+                const saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
                 if (
-                  saved?.theme !== theme ||
+                  saved?.theme !== themeId ||
                   saved.resolvedMode !== "dark" ||
-                  saved.accentOverride !== accent ||
-                  saved.colors["--accent"] !== accent
-                )
+                  saved.accentOverride !== expectedAccent ||
+                  saved.colors["--accent"] !== expectedAccent
+                ) {
                   return false;
+                }
                 const style = getComputedStyle(document.documentElement);
                 return ["--primary-foreground", "--ring", "--link", "--link-on-tint"].every(
                   (token) => saved.colors[token] === style.getPropertyValue(token).trim(),
                 );
               },
-              { key, accent, theme },
+              { storageKey: key, expectedAccent: accent, themeId: theme },
             );
           };
           await waitForSaved(inherited ? "#123456" : "#00ff00");
           if (inherited) {
-            const before = await page.evaluate((key) => localStorage.getItem(key), key);
+            const before = await page.evaluate(
+              (storageKey) => localStorage.getItem(storageKey),
+              key,
+            );
             const revision = await evaluateControlUiContext(
               page,
               (app) => app.theme.appliedPalette?.revision,
             );
             await setSeam("#00ff00");
             await waitForSaved("#00ff00");
-            expect(await page.evaluate((key) => localStorage.getItem(key), key)).not.toBe(before);
+            expect(
+              await page.evaluate((storageKey) => localStorage.getItem(storageKey), key),
+            ).not.toBe(before);
             expect(
               await evaluateControlUiContext(page, (app) => app.theme.appliedPalette?.revision),
             ).toBe(revision);
@@ -451,10 +460,13 @@ suite.define(() => {
               await evaluateControlUiContext(page, (app) => app.theme.settings.accent),
             ).toBeUndefined();
           }
-          const raw = await page.evaluate((key) => localStorage.getItem(key), key);
+          const raw = await page.evaluate((storageKey) => localStorage.getItem(storageKey), key);
           expect(JSON.parse(raw!).resolvedMode).toBe("dark");
-          if (theme === "rose") expect(JSON.parse(raw!).light).toEqual({});
-          else expect(JSON.parse(raw!).light["--bg"]).toBeDefined();
+          if (theme === "rose") {
+            expect(JSON.parse(raw!).light).toEqual({});
+          } else {
+            expect(JSON.parse(raw!).light["--bg"]).toBeDefined();
+          }
           await page.close();
 
           const reader = await context.newPage();
@@ -483,7 +495,9 @@ suite.define(() => {
             };
             requestAnimationFrame(sample);
           }, tokens);
-          const index = await fetch(suite.server.baseUrl).then((response) => response.text());
+          const index = await fetch(suite.server.baseUrl).then((indexResponse) =>
+            indexResponse.text(),
+          );
           const themeScript = index.match(
             /<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u,
           )?.[1];
@@ -535,7 +549,9 @@ suite.define(() => {
               body: expected["--bg"],
             });
           }
-          expect(await reader.evaluate((key) => localStorage.getItem(key), key)).toBe(raw);
+          expect(await reader.evaluate((storageKey) => localStorage.getItem(storageKey), key)).toBe(
+            raw,
+          );
           const screenshot = await takeControlUiScreenshotFrame(
             reader,
             reader.locator("[data-public-unavailable]"),
