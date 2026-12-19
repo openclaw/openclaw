@@ -7,8 +7,15 @@ import {
   resolveDefaultAgentId,
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
-import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
+import {
+  isValidAgentId,
+  normalizeAgentId,
+  normalizeAgentIdStrict,
+} from "../../routing/session-key.js";
+import {
+  includesOpenClawAgentDatabasePath,
+  isSameOpenClawAgentDatabasePath,
+} from "../../state/openclaw-agent-db.paths.js";
 import {
   resolveSessionStoreCompatibilityAgentId,
   tryResolveLegacyCompatibilityAgentId,
@@ -385,6 +392,27 @@ export function resolveConfiguredAgentDatabaseCandidatePaths(
       ),
     ]),
   ];
+}
+
+export function selectConfiguredAgentDatabaseOwner(
+  targets: readonly { agentId: string; path: string }[],
+  pathname: string,
+  registeredAgentId: string | undefined,
+): string | undefined {
+  const owners = new Set(
+    targets
+      .filter((target) => includesOpenClawAgentDatabasePath([target.path], pathname))
+      .map((target) => target.agentId),
+  );
+  if (owners.size > 0) {
+    return owners.size === 1 ? [...owners][0] : undefined;
+  }
+  return registeredAgentId &&
+    isValidAgentId(registeredAgentId) &&
+    normalizeAgentId(registeredAgentId) === registeredAgentId &&
+    !targets.some((target) => target.agentId === registeredAgentId)
+    ? registeredAgentId
+    : undefined;
 }
 
 function nativeAgentDatabasePath(cfg: OpenClawConfig, agentId: string, env: NodeJS.ProcessEnv) {

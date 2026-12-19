@@ -105,6 +105,8 @@ export type BrowserPanelTab = {
   title: string;
   url: string;
   favicon?: string;
+  muted?: boolean;
+  audible?: boolean;
   urlUnavailableReason?: "navigation_blocked" | "navigation_check_failed";
 };
 
@@ -223,6 +225,10 @@ function normalizeTab(value: unknown): BrowserPanelTab | null {
     id: tabId || targetId,
     targetId,
     title: stringOrEmpty(record?.title),
+    ...(typeof record?.muted === "boolean" && {
+      muted: record.muted,
+      audible: record.audible === true,
+    }),
     url: stringOrEmpty(record?.url),
     ...(record?.urlUnavailableReason === "navigation_blocked" ||
     record?.urlUnavailableReason === "navigation_check_failed"
@@ -281,6 +287,25 @@ export async function openBrowserTab(
       body: { url },
     }),
   );
+}
+
+export async function muteBrowserTab(
+  client: BrowserRequestClient,
+  targetId: string,
+  muted: boolean,
+) {
+  const result = asRecord(
+    await browserRequest(client, {
+      method: "POST",
+      path: "/tabs/mute",
+      query: OPERATOR_INPUT,
+      body: { targetId, muted },
+    }).catch(() => null),
+  );
+  if (result?.muted !== muted) {
+    return null;
+  }
+  return { muted, audible: result.audible === true };
 }
 
 export async function focusBrowserTab(client: BrowserRequestClient, targetId: string) {

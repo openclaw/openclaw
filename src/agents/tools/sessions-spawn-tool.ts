@@ -1,3 +1,4 @@
+import { Value } from "typebox/value";
 import { isAcpRuntimeSpawnAvailable } from "../../acp/runtime/availability.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -72,6 +73,7 @@ import {
 import { readSessionsSpawnCyberAccessProgram } from "./sessions-spawn-access-program.js";
 import { resolveSessionsSpawnAcpUnavailableMessage } from "./sessions-spawn-acp-availability.js";
 import { describeSessionsSpawnAgentId } from "./sessions-spawn-agent-id.js";
+import { readInheritedChildPlacement } from "./sessions-spawn-cloud.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { resolveSessionsSpawnThreadAvailability } from "./sessions-spawn-thread-availability.js";
 import { createSessionsSpawnToolSchema } from "./sessions-spawn-tool.schema.js";
@@ -135,6 +137,13 @@ export function createSessionsSpawnTool(
     sessionId: opts?.expectedParentSessionId,
   });
   const effectiveConfig = opts?.config ?? getRuntimeConfig();
+  // A placed parent's children keep main's worker-tool contract: a visible child on the
+  // parent's exact profile, with only the placed spawn fields.
+  const readPlacedParent = () =>
+    opts?.workerPlacement || opts?.independent
+      ? undefined
+      : readInheritedChildPlacement(opts?.agentSessionKey?.trim());
+  const placedContract = opts?.workerPlacement === true || readPlacedParent() !== undefined;
   const acpAvailable = isAcpRuntimeSpawnAvailable({
     config: effectiveConfig,
     sandboxed: opts?.sandboxed,
@@ -165,7 +174,7 @@ export function createSessionsSpawnTool(
     collectDefaultAgentId: swarmConfig.enabled ? swarmConfig.defaultAgentId : undefined,
     spawnContext: opts,
   });
-  const parameters = opts?.workerPlacement
+  const parameters = placedContract
     ? PlacedSessionsSpawnSchema
     : createSessionsSpawnToolSchema({
         acpAvailable,
@@ -179,7 +188,7 @@ export function createSessionsSpawnTool(
     displaySummary: acpAvailable
       ? SESSIONS_SPAWN_TOOL_DISPLAY_SUMMARY
       : SESSIONS_SPAWN_SUBAGENT_TOOL_DISPLAY_SUMMARY,
-    description: opts?.workerPlacement
+    description: placedContract
       ? PLACED_SESSIONS_SPAWN_DESCRIPTION
       : describeSessionsSpawnTool({
           independent: opts?.independent,
@@ -209,7 +218,16 @@ export function createSessionsSpawnTool(
           [operatorSelection.assertCurrent, opts?.assertActive],
           assertSpawnSource.bind(undefined, executionSignal),
         );
-        const params = args as Record<PropertyKey, unknown>;
+        const inheritedPlacement = readPlacedParent();
+        let params = args as Record<PropertyKey, unknown>;
+        if (inheritedPlacement) {
+          if (!Value.Check(PlacedSessionsSpawnSchema, args)) {
+            throw new ToolInputError(
+              "sessions_spawn from a placed session accepts only task, label, agentId, model, and runTimeoutSeconds.",
+            );
+          }
+          params = { ...args, visible: true, worktree: true };
+        }
         if (opts?.swarmCollector && params.collect !== true) {
           throw new ToolInputError(
             "sessions_spawn from a collector requires collect=true so approvals stay non-interactive.",
@@ -335,6 +353,7 @@ export function createSessionsSpawnTool(
           assertActive();
           return maybeSpawnVisibleSession({
             raw: params,
+            inheritedPlacement,
             task,
             taskName,
             label,
@@ -559,7 +578,5 @@ export function createSessionsSpawnTool(
       }),
     ),
   };
-  return opts?.workerPlacement
-    ? tool
-    : bindCollectorSpawnTool(tool, parameters.properties, opts?.signal);
+  return placedContract ? tool : bindCollectorSpawnTool(tool, parameters.properties, opts?.signal);
 }

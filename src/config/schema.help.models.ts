@@ -165,9 +165,9 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "agents.defaults.workspace":
     "Default agent workspace for bootstrap and memory files. Also used as the working directory when agents.defaults.cwd is unset. Set this explicitly when running from wrappers so path resolution stays consistent.",
   "agents.defaults.workspaceFileMode":
-    'New memory-core DREAMS.md, MEMORY.md, and memory/dreaming report permissions: "0600", "0620", "0640", or "0660". Unset keeps exact 0600; configured modes respect the writing host\'s umask. Existing files, daily memory, session corpus, and private state are unchanged. Directory traversal and default ACLs must be provisioned separately.',
+    "Legacy memory file mode retained for compatibility. The bundled writer retired with Dreaming. New session imports are private (0600); existing permissions are unchanged.",
   "agents.entries.*.workspaceFileMode":
-    "Overrides agents.defaults.workspaceFileMode for this agent's newly created human-readable memory outputs. Existing file permissions are preserved; the writing host applies its own umask.",
+    "Legacy per-agent memory file mode. Bundled memory no longer uses this setting. New session imports are private (0600).",
   "agents.defaults.cwd":
     "Working directory for agent reply runs, separate from workspace bootstrap and memory files. Agent-specific cwd and session-spawned cwd take precedence. Supports ~ and relative paths; a distinct cwd requires an unsandboxed run.",
   "agents.defaults.skipBootstrap":
@@ -230,7 +230,7 @@ export const MODEL_FIELD_HELP: Record<string, string> = {
   "memory.search.extraPaths":
     "Adds extra directories or .md files to the memory index beyond default memory files. Entries may be path strings or objects with a root-relative glob pattern. When multimodal memory is enabled, matching image/audio files under these paths are also eligible for indexing.",
   "memory.search.excludePaths":
-    'Optional workspace-relative globs excluded from memory indexing and file watching, for example ["memory/archive/**"]. Dreaming reports under memory/dreaming/ are always excluded. Changing the list changes the index scope: the next memory search or sync rebuilds the index and drops rows for excluded files, which can re-embed content; openclaw memory index rebuilds on demand.',
+    'Optional workspace-relative globs excluded from memory indexing and file watching, for example ["memory/archive/**"]. Historical reports under memory/dreaming/ are always excluded. Changing the list changes the index scope: the next memory search or sync rebuilds the index and drops rows for excluded files, which can re-embed content; openclaw memory index rebuilds on demand.',
   "memory.search.extraPaths.*.path":
     "Sets the extra memory directory or file. Relative paths resolve from the agent workspace; direct file entries are indexed exactly.",
   "memory.search.extraPaths.*.pattern":

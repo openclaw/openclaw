@@ -6,7 +6,7 @@ import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import type { AgentEventRuntimePayload } from "../../src/infra/agent-events.types.js";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startConnectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -135,11 +135,7 @@ try {
   const results = [];
   for (let sample = 0; sample < samples; sample++) {
     if (values.allocation) {
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 32_768,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startConnectedHeapSampling(inspector, 32_768);
     }
     frames = 0;
     lifecycleLookups = 0;

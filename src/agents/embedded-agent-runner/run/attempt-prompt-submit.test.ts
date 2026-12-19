@@ -111,6 +111,39 @@ function toolResult(
 }
 
 describe("submitEmbeddedAttemptPrompt", () => {
+  it("records the first request's preparation waits before invoking the stream", async () => {
+    const { session } = await createTestSession({ sessionManager: SessionManager.inMemory() });
+    const waits: string[] = [];
+    const requests: string[][] = [];
+    streamMocks.streamSimple.mockImplementation((model) => {
+      requests.push([...waits]);
+      return createAssistantResultStream(createAssistant(model, "done"));
+    });
+    const transformContext = session.agent.transformContext;
+    await submitSession(session, {
+      beforePrompt: async () => {},
+      recordPrepWait: (name) => waits.push(name),
+      prepareRequestTokenPressure: () => ({ systemTokens: 0, toolTokens: 0 }),
+      compactBeforeRequest: async () => {},
+      startProviderRequestPreparation: () => waits.push("provider-entry"),
+    });
+
+    expect(requests).toEqual([
+      [
+        "model-dispatch.before-prompt",
+        "model-dispatch.prompt-preflight",
+        "model-dispatch.prompt-submission",
+        "model-dispatch.agent-loop-context",
+        "model-dispatch.stream-history-transform",
+        "model-dispatch.transcript-persistence",
+        "model-dispatch.token-pressure",
+        "model-dispatch.compaction-check",
+        "provider-entry",
+      ],
+    ]);
+    expect(session.agent.transformContext).toBe(transformContext);
+  });
+
   it("withholds the model prompt when a scheduled notice cannot be handed off", async () => {
     const input = createBaseInput();
     const failure = new Error("Notice inbox is busy");

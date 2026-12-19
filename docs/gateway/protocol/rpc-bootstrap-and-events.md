@@ -22,6 +22,13 @@ Calling with `{}` preserves the acknowledgment-only response
 List parameters select the snapshot; they do not filter the connection's session
 event subscription.
 
+When `hello-ok.features.capabilities` includes `session-list-exclude-subagent-keys`,
+send `excludeSubagentKeys: true` on `sessions.list` to skip worker keys before
+pagination while keeping ordinary spawned chats. Use `excludeCronKeys: true` to
+skip scheduled session keys while keeping named chats created by scheduled jobs.
+`excludeCron: true` also excludes those chats. Omit both key filters when the
+capability is absent. Keep the same filters for every page in a window.
+
 `sessions.subscribe` also accepts `includeMessageBodies: true` to retain complete
 roster `session.message` bodies on that connection, or `false` to release that
 preference. Omitting the option preserves the current preference. This option

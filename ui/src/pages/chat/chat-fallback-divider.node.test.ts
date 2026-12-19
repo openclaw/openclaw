@@ -281,6 +281,50 @@ describe("model fallback transcript dividers", () => {
       expect(items[0]).not.toHaveProperty("handoffDetail");
     });
 
+    it("labels the running turn's switch from its live handoff until a reply records it", () => {
+      const prompt = (message: object, tokens: number) => ({
+        ...message,
+        usage: { contextUsage: { state: "available", promptTokens: tokens } },
+      });
+      const live = {
+        runId: "run-live",
+        route: "fixture/b",
+        previousModel: "fixture/a",
+        omitted: 12,
+        sentAt: 2500,
+      };
+      const build = (messages: unknown[], runId: string | null) =>
+        buildItems({ messages, runId, liveContextHandoff: live }).flatMap((item) =>
+          item.kind === "notice" || item.kind === "divider" ? [item] : [],
+        );
+      const running = [prompt(reply("a", 1000), 182_400), switchTo("b", "a", 2000)];
+      expect(build(running, "run-live")).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffDetail: "Context handoff sent",
+        }),
+      ]);
+      expect(build(running, "run-other")).toEqual([
+        expect.objectContaining({ label: "Model changed from fixture/a to fixture/b." }),
+      ]);
+      expect(build([prompt(reply("a", 1000), 182_400), userTurn(2000)], "run-live")).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffDetail: "Context handoff sent",
+        }),
+      ]);
+      const saved = [
+        ...running,
+        prompt(reply("b", 3000, { previousModel: "fixture/a", omitted: 12 }), 24_100),
+      ];
+      expect(build(saved, null)).toEqual([
+        expect.objectContaining({
+          label: "Context handoff fixture/a → fixture/b",
+          handoffMetric: "182.4k → 24.1k tokens",
+        }),
+      ]);
+    });
+
     it("compares the prompt sizes without implying a share when the prompt grows", () => {
       const prompt = (message: object, tokens: number) => ({
         ...message,

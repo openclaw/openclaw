@@ -300,6 +300,32 @@ it.each<[string, ProgressResult[], boolean, string]>([
   expectResponseText(await requestProgress("responses", prompt, results), expected);
 });
 
+it("preserves the Telegram current-session answer through the candidate completion check", async () => {
+  const server = await startMockServer();
+  const turn = userInputs(
+    "Telegram current session_status QA check. Call session_status with sessionKey set to current, then reply with the exact QA marker and resolved session key.",
+    functionCall(
+      "dispatch_action",
+      { id: "session_status", args: { sessionKey: "current" } },
+      "status",
+    ),
+    makeToolOutputWithCallId(
+      "status",
+      "🧵 Session: agent:qa:telegram:group:-123 • updated just now",
+    ),
+  );
+  const final = await respond(server, turn);
+  expectResponseText(final, "QA-TELEGRAM-CURRENT-SESSION-OK agent:qa:telegram:group:-123");
+  const check = await respond(server, [
+    ...turn,
+    ...outputItems(final),
+    ...userInputs(
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+    ),
+  ]);
+  expectResponseText(check, "NO_REPLY");
+});
+
 it("selects commentary, exec, and final delivery for the actual Telegram scenario prompt", async () => {
   const server = await startMockServer();
   const captured = new Error("captured the scenario's provider input");

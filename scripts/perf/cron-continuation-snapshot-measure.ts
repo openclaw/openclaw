@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -10,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { MutableCronSession } from "../../src/cron/isolated-agent/run-session-state.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -155,8 +154,7 @@ try {
   await nextTurn();
   assert.equal(attemptedWrites, 0);
   assert.deepEqual(loadSessionEntry({ storePath, sessionKey: runSessionKey }), storedBefore);
-  const sampledBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + sampledBytes(child), 0);
+  const sampledBytes = profile ? sumSampledHeapBytes(profile.head) : undefined;
   const report = {
     scope: "Real cron continuation owner; unchanged syncs after acknowledged SQLite initialization",
     mode: values.mode,
@@ -172,12 +170,13 @@ try {
     processCpuUsPerOperation: (cpuUsed.user + cpuUsed.system) / operations,
     threadCpuUsPerOperation: threadUsed ? (threadUsed.user + threadUsed.system) / operations : null,
     memory: { before: memoryBefore, after: memoryAfter },
-    allocation: profile
-      ? {
-          sampledBytes: sampledBytes(profile.head),
-          bytesPerOperation: sampledBytes(profile.head) / operations,
-        }
-      : null,
+    allocation:
+      sampledBytes !== undefined
+        ? {
+            sampledBytes,
+            bytesPerOperation: sampledBytes / operations,
+          }
+        : null,
     counts: values.mode === "counts" ? { cloneCalls, continuationCloneCalls } : null,
   };
   if (profile) {

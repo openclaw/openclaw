@@ -469,18 +469,42 @@ describe("applyNonInteractiveAuthChoice", () => {
     );
   });
 
-  it.each([Response.json({ data: [] }), new Response("unavailable", { status: 503 })])(
-    "requires a manual model when discovery returns no usable ids (%#)",
-    async (response) => {
-      mockDiscovery(response);
-      const result = await applyCustom();
-      expect(result).toBeNull();
-      expect(runtime.error).toHaveBeenCalledWith(
-        "No models could be discovered from the custom provider. Check the base URL and credentials, or pass --custom-model-id explicitly.",
-      );
-      expect(runtime.exit).toHaveBeenCalledWith(1);
-    },
-  );
+  it("uses only eligible chat models for discovered defaults", async () => {
+    mockDiscovery(
+      Response.json({
+        data: [
+          { id: "disabled", available: false },
+          { id: "vectors", inference: { chat: false } },
+          { id: "vectors" },
+          { model: "deployment/z" },
+          { id: "another" },
+        ],
+      }),
+    );
+    const result = await applyCustom({ customProviderId: "local" });
+
+    expect(provider(result, "local")?.models.map((model) => model.id)).toEqual([
+      "another",
+      "deployment/z",
+    ]);
+    expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe(
+      "local/deployment/z",
+    );
+  });
+
+  it.each([
+    Response.json({ data: [] }),
+    Response.json({ data: [{ id: "rank", task: "reranking" }] }),
+    new Response("unavailable", { status: 503 }),
+  ])("requires a manual model when discovery returns no usable ids (%#)", async (response) => {
+    mockDiscovery(response);
+    const result = await applyCustom();
+    expect(result).toBeNull();
+    expect(runtime.error).toHaveBeenCalledWith(
+      "No models could be discovered from the custom provider. Check the base URL and credentials, or pass --custom-model-id explicitly.",
+    );
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+  });
 
   registerCustomCatalogImportTests(applyChoice);
 

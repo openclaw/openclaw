@@ -135,6 +135,11 @@ describe("gateway tool defaults", () => {
     timeoutMs: "5000",
   };
 
+  it("advertises batch support when discovering a remote computer", async () => {
+    await callGatewayTool("computer.status", {}, { probe: false });
+    expect(capturedGatewayCall().caps).toContain("computer-run-steps");
+  });
+
   it("ignores per-call Gateway URL and token arguments", async () => {
     vi.stubEnv("OPENCLAW_GATEWAY_TOKEN", "fallback-token");
     mocks.config = {

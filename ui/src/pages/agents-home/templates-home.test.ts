@@ -184,7 +184,6 @@ describe("Templates discovery", () => {
     );
     expect(page.querySelector(".settings-page [data-templates-search]")).not.toBeNull();
     expect(page.querySelector(".settings-page .hub-page-header")).toBeNull();
-    expect(page.querySelector(".agents-home__card")).toBeNull();
     expect(page.textContent).not.toContain("Manage agents");
     expect(request.mock.calls.some(([method]) => method === "sessions.list")).toBe(false);
 

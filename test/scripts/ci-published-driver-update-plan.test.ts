@@ -77,6 +77,7 @@ it.each<
   ["pull_request", "src/infra/update-managed-service-handoff.ts", false],
   ["pull_request", "scripts/install.sh", true],
   ["pull_request", "scripts/install-policy.sh", true],
+  ["pull_request", "scripts/e2e/install-npm-resident-systemd.sh", true],
   ["pull_request", ".github/workflows/ci.yml", true],
   ["pull_request", "src/daemon/systemd.ts", true],
   ["push", "src/agents/context-window-guard.ts", true],
@@ -149,7 +150,7 @@ it("passes the candidate companion registry through the native installer job", (
   const download = requiredWorkflowStep(steps, "Download matching prerelease companion registry");
   expect(evaluateWorkflowExpression(download.with["artifact-ids"], context)).toBe("987654");
   expect(evaluateWorkflowExpression(download.with["run-id"], context)).toBe("123456");
-  const run = requiredWorkflowStep(steps, "Upgrade running and stopped systemd snapshots");
+  const run = requiredWorkflowStep(steps, "Exercise native shell installer");
   expect(evaluateWorkflowExpression(run.env.REGISTRY_IDENTITY_JSON, context)).toBe(registryJson);
 });
 

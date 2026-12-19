@@ -5,7 +5,6 @@ import { GATEWAY_CLIENT_IDS } from "../../../../packages/gateway-protocol/src/cl
 import type { NodeListNode } from "../../../../src/shared/node-list-types.js";
 import type { PresenceEntry } from "../../api/types.ts";
 import { CopyButton } from "../../components/solid/copy-button.tsx";
-import { Icon } from "../../components/solid/icon.tsx";
 import {
   SettingsStatus,
   SettingsSection,
@@ -34,6 +33,7 @@ import { accessPageHref } from "../access/access-location.ts";
 import { CapabilityList } from "./capability-list.tsx";
 import { deviceDesktopEnvironment, DeviceEntryActions } from "./entry-actions.tsx";
 import { HostPressure, HostStats } from "./host-stats.tsx";
+import { SshNodeEntry } from "./ssh-machines.tsx";
 import { PendingDeviceRows, PendingNode } from "./view-pending.tsx";
 import {
   CommandFact,
@@ -67,35 +67,36 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
   const stale = createMemo(() => listStaleInventoryEntries(groups()));
   const loading = () =>
     props.loading || (!props.devicesList && (props.pending || props.devicesLoading));
-  const actions = (
-    <>
-      {stale().length > 0 ? (
-        <button
-          class="btn"
-          title={
-            props.connected && !props.canManagePairing
-              ? t("devices.readOnly.pairingRequiredTooltip")
-              : ""
-          }
-          disabled={props.inventorySaving || !props.connected || !props.canManagePairing}
-          onClick={() => props.onInventoryCleanup(stale().map(toRemovalRequest))}
-        >
-          {t("devices.inventory.cleanupStale", { count: String(stale().length) })}
-        </button>
-      ) : undefined}
+  const actions = () =>
+    stale().length > 0 ? (
       <button
-        class="btn device-entry__pair"
-        title={props.connected && !props.canPairDevice ? t("devices.pairing.adminRequired") : ""}
-        disabled={!props.connected || !props.canPairDevice}
-        onClick={() => props.onDevicePairSetupOpen()}
+        class="btn"
+        title={
+          props.connected && !props.canManagePairing
+            ? t("devices.readOnly.pairingRequiredTooltip")
+            : ""
+        }
+        disabled={props.inventorySaving || !props.connected || !props.canManagePairing}
+        onClick={() => props.onInventoryCleanup(stale().map(toRemovalRequest))}
       >
-        <Icon name="plus" /> {t("devices.pairing.button")}
+        {t("devices.inventory.cleanupStale", { count: String(stale().length) })}
       </button>
-    </>
-  );
+    ) : undefined;
   const groupedRows = (
     <For each={groups()} keyed={(group) => group.key}>
-      {(group) => <InventoryGroup group={group()} devices={props} />}
+      {(group) => (
+        <Show
+          when={group().primary.id.startsWith("ssh:")}
+          fallback={<InventoryGroup group={group()} devices={props} />}
+        >
+          <SshNodeEntry
+            name={group().primary.name}
+            onEdit={props.onEditSsh}
+            config={props.sshConfig}
+            saved={props.canAdmin ? props.savedConfig : null}
+          />
+        </Show>
+      )}
     </For>
   );
   const deviceRows = (
@@ -125,7 +126,14 @@ export function DeviceInventoryContent(props: DevicesProps & { pending: boolean 
           </For>
         </SettingsSection>
       ) : undefined}
-      <SettingsSection title={t("devices.inventory.title")} actions={actions}>
+      <SettingsSection
+        title={t(
+          nodes().some((node) => node.nodeId.startsWith("ssh:"))
+            ? "devices.inventory.withSsh"
+            : "devices.inventory.title",
+        )}
+        actions={actions()}
+      >
         {deviceRows}
       </SettingsSection>
       {unpairedPresence().length > 0 ? (

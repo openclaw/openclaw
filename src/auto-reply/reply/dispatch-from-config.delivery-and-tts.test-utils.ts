@@ -1828,8 +1828,6 @@ describe("dispatchReplyFromConfig", () => {
     await dispatchReplyFromConfig({ ctx, cfg: emptyConfig, dispatcher, replyResolver });
 
     expect(blockReplySentTexts).toEqual(["Intro ", " visible"]);
-    expect(blockReplySentTexts.join("")).not.toContain("[[tts");
-    expect(blockReplySentTexts.join("")).not.toContain("hidden");
     const ttsCall = ttsMocks.maybeApplyTtsToPayload.mock.calls
       .map(([call]) => call as { kind?: unknown; payload?: ReplyPayload })
       .find((call) => call.kind === "final");

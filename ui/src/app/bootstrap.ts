@@ -51,6 +51,7 @@ import {
   subscribeWarmBootConnection,
 } from "./bootstrap-warm-boot.ts";
 import { startBrowserAuthRecovery } from "./browser-auth-recovery.tsx";
+import { startBrowserTelemetryWhenEnabled } from "./browser-telemetry.ts";
 import { createChatAttachmentHandoff } from "./chat-attachment-handoff.ts";
 import { createChatSubmissions } from "./chat-submissions.ts";
 import { createApplicationConfigCapability } from "./config.ts";
@@ -569,6 +570,7 @@ export function bootstrapApplication(
         },
         () => startGatewayPageActivation(gateway, document, window),
         () => startGatewayPresenceActivity(gateway, document),
+        () => startBrowserTelemetryWhenEnabled(gateway, config, basePath, isDocumentGateway),
         () => guestWelcome?.start(),
         () => {
           let stopLanding: (() => void) | undefined;

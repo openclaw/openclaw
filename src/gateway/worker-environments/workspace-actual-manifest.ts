@@ -197,6 +197,7 @@ type ActualWorkspaceManifestOptions = {
   includePaths?: ReadonlySet<string>;
   buildCacheInputs?: ReadonlySet<string>;
   gitIgnore?: { paths: ReadonlySet<string>; retainedPaths: ReadonlySet<string> };
+  checkDiscoveredCount?: (count: number) => void;
   signal?: AbortSignal;
 };
 
@@ -558,12 +559,17 @@ export async function scanActualWorkspaceManifest(
       await walk("");
     });
   }
+  // Directory entries, links and memoized files are already counted. Each
+  // pending file can contribute at most one more entry to the final manifest.
+  params.checkDiscoveredCount?.(entryCount + filePaths.length);
   await runScans(0, filePaths.length, (index) => addFile(filePaths[index]!));
   scanSignal.throwIfAborted();
 }
 
 export async function readActualWorkspaceManifestImpl(
-  params: ActualWorkspaceManifestOptions,
+  params: ActualWorkspaceManifestOptions & {
+    checkFileDigest?: (path: string, sha256: string) => void;
+  },
   reuseFile?: Parameters<typeof scanActualWorkspaceManifest>[0]["reuseFile"],
   observeFile?: (path: string, identity: string, reusable?: boolean) => void,
 ): Promise<{ manifest: WorkerWorkspaceManifest; manifestRef: string; rawManifest: string }> {
@@ -576,6 +582,9 @@ export async function readActualWorkspaceManifestImpl(
       if (entry.type === "directory") {
         directories.push(entry.path);
       } else {
+        if (entry.type === "file") {
+          params.checkFileDigest?.(entry.path, entry.sha256);
+        }
         entries.push(entry);
       }
       if (identity !== undefined) {

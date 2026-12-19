@@ -35,6 +35,7 @@ import { retireSkillWorkshopProposals } from "./doctor-skill-workshop-retire-pro
 const LEGACY_STATE_STEPS = [
   "config-machine-state",
   "transcript-directives",
+  "worker-placement-execution-mode",
   "orphan-session-keys",
   "shared-auth-store",
   "delivery-queues",

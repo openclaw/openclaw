@@ -18,7 +18,7 @@ scenario:
     - User-authored Markdown never receives the assistant-only transcript marker.
   docsRefs:
     - docs/concepts/qa-e2e-automation.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/web/control-ui.md
   codeRefs:
     - packages/markdown-core/src/assistant-transcript.ts

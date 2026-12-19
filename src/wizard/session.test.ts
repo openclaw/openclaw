@@ -2,7 +2,11 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, onTestFinished, test, vi } from "vitest";
 import { ProviderAuthFailure } from "../plugins/provider-auth-failure.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { DEVICE_CODE_PHISHING_WARNING, type WizardPrompter } from "./prompts.js";
+import {
+  DEVICE_CODE_PHISHING_WARNING,
+  WizardCancelledError,
+  type WizardPrompter,
+} from "./prompts.js";
 import { WizardSession, wizardStepAwaitsInput, type WizardStep } from "./session.js";
 
 async function nextStep(session: WizardSession, expected: Partial<WizardStep> = {}) {
@@ -40,6 +44,45 @@ function textSession(options: Parameters<WizardPrompter["text"]>[0] = { message:
 }
 
 describe("WizardSession", () => {
+  test.each(["cancel", "close"] as const)(
+    "%s dismisses optional text without cancelling a completed operation",
+    async (action) => {
+      let skipped = false;
+      const session = new WizardSession(async (prompter, signal, runner) => {
+        runner.lockCancellationForPreparation();
+        const ask = expectDefined(prompter.optionalText, "optional wizard text input");
+        await expect(
+          ask({ message: "Name the account", initialValue: "Example" }),
+        ).rejects.toBeInstanceOf(WizardCancelledError);
+        expect(signal.aborted).toBe(false);
+        skipped = true;
+      });
+      cleanupSession(session);
+      await nextStep(session, { type: "text", initialValue: "Example" });
+      if (action === "cancel") {
+        session.cancel();
+      } else {
+        session.close(new Error("Terminal input unavailable"));
+      }
+      await expectTerminal(session);
+      expect(skipped).toBe(true);
+    },
+  );
+
+  test("dismissing an optional plain note does not cancel a completed operation", async () => {
+    const session = new WizardSession(async (prompter, signal) => {
+      const plain = expectDefined(prompter.plain, "plain wizard note");
+      await expect(plain("Account connected.", { optional: true })).rejects.toBeInstanceOf(
+        WizardCancelledError,
+      );
+      expect(signal.aborted).toBe(false);
+    });
+    cleanupSession(session);
+    await nextStep(session, { type: "note", format: "plain" });
+    session.cancel();
+    await expectTerminal(session);
+  });
+
   test.each([true, "false"])("only literal true confirms a wire answer (%j)", async (answer) => {
     let confirmed: boolean | undefined;
     const session = new WizardSession(async (prompter) => {

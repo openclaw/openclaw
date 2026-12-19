@@ -1,8 +1,15 @@
 {
   "id": "crabbox",
-  "categories": ["infrastructure"],
+  "categories": [
+    "infrastructure"
+  ],
   "doctorContract": {
-    "stateMigrations": [{ "id": "crabbox-warm-profile-v3", "doctorOnly": true }]
+    "stateMigrations": [
+      {
+        "id": "crabbox-warm-profile-v3",
+        "doctorOnly": true
+      }
+    ]
   },
   "name": "Crabbox Worker Provider",
   "description": "Cloud worker provider and lease-backed sandbox backend for the Crabbox CLI.",
@@ -15,31 +22,81 @@
   ],
   "activation": {
     "onStartup": false,
-    "onCommands": ["crabbox"],
-    "onConfigPaths": ["plugins.entries.crabbox.config.sandbox"]
+    "onCommands": [
+      "crabbox"
+    ],
+    "onConfigPaths": [
+      "plugins.entries.crabbox.config.sandbox",
+      "plugins.entries.crabbox.config.console"
+    ]
   },
-  "commandAliases": [{ "name": "crabbox", "kind": "cli" }],
+  "commandAliases": [
+    {
+      "name": "crabbox",
+      "kind": "cli"
+    }
+  ],
   "contracts": {
-    "workerProviders": ["crabbox"],
-    "workerProfileSuggestions": ["crabbox"],
-    "tools": ["crabbox"]
+    "workerProviders": [
+      "crabbox"
+    ],
+    "workerProfileSuggestions": [
+      "crabbox"
+    ],
+    "tools": [
+      "crabbox",
+      "crabbox_fleet",
+      "crabbox_lease",
+      "crabbox_run",
+      "crabbox_history",
+      "crabbox_access",
+      "crabbox_desktop",
+      "crabbox_artifacts",
+      "crabbox_storage",
+      "crabbox_automation",
+      "crabbox_pool",
+      "crabbox_admin",
+      "crabbox_hosts",
+      "crabbox_setup",
+      "crabbox_guide",
+      "crabbox_activity",
+      "crabbox_overview"
+    ]
   },
-  "skills": ["./skills"],
+  "skills": [
+    "./skills"
+  ],
   "toolMetadata": {
-    "crabbox": { "profiles": ["coding"] }
+    "crabbox": {
+      "profiles": [
+        "coding"
+      ]
+    }
   },
   "configGroups": [
     {
       "id": "sandbox",
       "title": "Sandbox",
       "order": 10,
-      "properties": ["sandbox"]
+      "properties": [
+        "sandbox"
+      ]
     },
     {
       "id": "warm-images",
       "title": "Warm images",
       "order": 20,
-      "properties": ["warmImages"]
+      "properties": [
+        "warmImages"
+      ]
+    },
+    {
+      "id": "console",
+      "title": "CLI console",
+      "order": 30,
+      "properties": [
+        "console"
+      ]
     }
   ],
   "configSchema": {
@@ -98,12 +155,133 @@
           },
           "keepPrevious": {
             "type": "integer",
-            "enum": [0, 1],
+            "enum": [
+              0,
+              1
+            ],
             "default": 0,
             "description": "Retain one previous checkpoint generation for rollback. Pinned predecessors are always retained. Requires Gateway restart."
           }
         }
+      },
+      "console": {
+        "description": "Opt in to direct Crabbox CLI tools for owners. Session placement uses the existing Gateway permissions.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "binary": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Absolute path of a trusted Crabbox executable or wrapper. Defaults to crabbox on PATH."
+          },
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Absolute path to a trusted project. Required for reviewed operations. Never use an untrusted checkout."
+          },
+          "provider": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:@+-]{0,159}$",
+            "description": "Default provider for commands with --provider."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "observe",
+              "review",
+              "guarded"
+            ],
+            "default": "observe",
+            "description": "Observe only permits reads. Review asks for each change. Guarded routes fresh unsynced runs to a dedicated launcher."
+          },
+          "guardedRun": {
+            "type": "string",
+            "minLength": 1,
+            "description": "In guarded mode, an absolute launcher that accepts -- followed by guest argv."
+          },
+          "requireDoctor": {
+            "type": "boolean",
+            "default": false,
+            "description": "Require a green doctor before changes. Always on for guarded runs."
+          },
+          "timeoutSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400,
+            "default": 900,
+            "description": "Maximum time in seconds for an operation."
+          },
+          "maxConcurrent": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 16,
+            "default": 4,
+            "description": "Maximum active Crabbox processes."
+          },
+          "maxOutputKiB": {
+            "type": "integer",
+            "minimum": 16,
+            "maximum": 4096,
+            "default": 512,
+            "description": "Retained standard output per operation, in KiB. Stderr has a separate cap of 128 KiB."
+          },
+          "passEnv": {
+            "type": "array",
+            "maxItems": 64,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Z][A-Z0-9_]{0,95}$"
+            },
+            "description": "Additional environment variable names only. Prefer a trusted credential wrapper; never put values here."
+          }
+        }
       }
     }
+  },
+  "uiHints": {
+    "console.binary": {
+      "label": "CLI executable",
+      "placeholder": "/usr/local/bin/crabbox"
+    },
+    "console.workspace": {
+      "label": "Trusted project",
+      "placeholder": "/srv/projects/demo"
+    },
+    "console.mode": {
+      "label": "Access mode"
+    },
+    "console.provider": {
+      "label": "Default provider",
+      "placeholder": "proxmox"
+    },
+    "console.guardedRun": {
+      "label": "Guarded run launcher",
+      "advanced": true
+    },
+    "console.passEnv": {
+      "label": "Environment names",
+      "advanced": true
+    },
+    "console.maxOutputKiB": {
+      "label": "Output per run (KiB)"
+    },
+    "console.maxConcurrent": {
+      "label": "Parallel operations"
+    },
+    "console.timeoutSeconds": {
+      "label": "Timeout (seconds)"
+    },
+    "console.requireDoctor": {
+      "label": "Check provider before changes"
+    }
+  },
+  "controlUi": {
+    "panelIcon": "assets/console.svg",
+    "navigationIcon": "assets/console.svg",
+    "entry": "dist/control-ui/5571edd75c7884107eb64993549b489a6fb4bf82d7514776d435ef39ed87afa3/index.js",
+    "styles": [
+      "dist/control-ui/5571edd75c7884107eb64993549b489a6fb4bf82d7514776d435ef39ed87afa3/index.css"
+    ]
   }
 }

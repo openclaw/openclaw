@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createCipheriv, createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { readFileSync, statSync, writeFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import type { TranscriptEvent } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -113,8 +113,6 @@ const writer = {
 const usage = { input: 4096, output: 64 };
 const inspector = new Session();
 let inputActor: Awaited<ReturnType<typeof acquireSessionInputActor>>;
-const sumAllocation = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-  node.selfSize + node.children.reduce((sum, child) => sum + sumAllocation(child), 0);
 const stats = (numbers: number[]) => {
   const sorted = numbers.toSorted((a, b) => a - b);
   return {
@@ -335,7 +333,9 @@ try {
           writeMs: stats(writeMs),
           processCpuMs: (usedCpu.user + usedCpu.system) / 1000,
           mainThreadCpuMs: (usedMainCpu.user + usedMainCpu.system) / 1000,
-          mainThreadAllocatedBytes: allocation ? sumAllocation(allocation.profile.head) : undefined,
+          mainThreadAllocatedBytes: allocation
+            ? sumSampledHeapBytes(allocation.profile.head)
+            : undefined,
           memory: process.memoryUsage(),
           reservations,
           hostLoad: loadavg(),

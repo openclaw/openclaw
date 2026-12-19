@@ -218,10 +218,6 @@ vi.mock("../agents/prepared-model-runtime.js", () => ({
   ) => refreshPreparedModelRuntimeSnapshotsMock(...args),
 }));
 
-vi.mock("../agents/defaults.js", () => ({
-  DEFAULT_PROVIDER: "openai",
-}));
-
 vi.mock("../agents/model-selection.js", () => ({
   resolveThinkingDefault: (...args: Parameters<typeof resolveThinkingDefault>) =>
     resolveThinkingDefaultMock(...args),

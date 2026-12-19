@@ -23,7 +23,17 @@ function collectConfigDiffPaths(
   ) {
     const prevRecord = prevIsPlainObject ? prev : {};
     const nextRecord = nextIsPlainObject ? next : {};
-    const keys = new Set([...Object.keys(prevRecord), ...Object.keys(nextRecord)]);
+    const previousKeys = Object.keys(prevRecord);
+    const nextKeys = Object.keys(nextRecord);
+    const keys = new Set([...previousKeys, ...nextKeys]);
+    if (
+      prefix === "models.providers" &&
+      previousKeys.length === keys.size &&
+      nextKeys.length === keys.size &&
+      previousKeys.some((key, index) => key !== nextKeys[index])
+    ) {
+      paths.push(prefix);
+    }
     if (keys.size === 0 && prevIsPlainObject !== nextIsPlainObject) {
       emptyParents?.push(prefix || "<root>");
     }
@@ -87,7 +97,15 @@ export function diffGatewayConfigPaths(
   reloadPrefixes: Iterable<string>,
 ) {
   const refinementPrefixes = new Set(reloadPrefixes);
+  const refineChannelModels = [...refinementPrefixes].some((prefix) =>
+    prefix.startsWith("channels.modelByChannel.*."),
+  );
   for (const config of [prevConfig, nextConfig]) {
+    if (refineChannelModels) {
+      for (const channel of Object.keys(config.channels?.modelByChannel ?? {})) {
+        refinementPrefixes.add(`channels.modelByChannel.${channel}.*`);
+      }
+    }
     for (const pluginId of Object.keys(config.plugins?.entries ?? {})) {
       refinementPrefixes.add(`plugins.entries.${pluginId}`);
     }

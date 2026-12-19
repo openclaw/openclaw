@@ -8,6 +8,7 @@ import {
 } from "../../../packages/gateway-protocol/src/index.js";
 import { validateAgentIdInput } from "../../agents/agent-create.js";
 import { AgentSharedStoreOwnerError } from "../../agents/agent-delete-databases.js";
+import { resolveAgentIdForDeletion } from "../../agents/agent-delete-safety.js";
 import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   createAgentIdentityConfig,
@@ -446,12 +447,11 @@ export const agentsHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    const normalized = normalizeAgentIdStrict(params.agentId);
-    if (!normalized.ok) {
+    const agentId = resolveAgentIdForDeletion(params.agentId);
+    if (!agentId) {
       respondAgentNotFound(respond, params.agentId);
       return;
     }
-    const agentId = normalized.value;
 
     const requestedDeleteFiles = params.deleteFiles ?? true;
     const application = createAgentConfigApplication(respond);

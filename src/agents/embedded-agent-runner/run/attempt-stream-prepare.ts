@@ -24,6 +24,7 @@ import { cancelPendingAgentQuestionForSession } from "../../harness/gateway-ques
 import type { QuestionInputAuthority as InputAuthority } from "../../harness/host-private-capabilities.js";
 import { runAgentHarnessBeforeAgentFinalizeHook } from "../../harness/lifecycle-hook-helpers.js";
 import { bindAgentHarnessHookMessages } from "../../harness/lifecycle-hook-messages.js";
+import { isEchoedAssistantMessage } from "../../recovery-nudge-text.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
 import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
@@ -71,7 +72,6 @@ import {
   resolveReportedModelRef,
 } from "./helpers.js";
 import { resolveProviderRefusal } from "./provider-refusal.js";
-import { isEchoedAssistantMessage } from "../../recovery-nudge-text.js";
 
 export function prepareEmbeddedAttemptStream(input: PrepareEmbeddedAttemptStreamInput) {
   return withEmbeddedAttemptSteeringAdmission(

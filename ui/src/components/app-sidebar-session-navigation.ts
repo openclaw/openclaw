@@ -372,10 +372,11 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
     }
   }
 
-  childSessionParents(): Set<string> {
+  childSessionParents(moved?: Set<string>): Set<string> {
     return this.sessionProjection.childSessionParents(
       [...this.visibleSessionRowsInOrder(), ...this.catalogSessionRows().values()],
       this,
+      moved,
     );
   }
 

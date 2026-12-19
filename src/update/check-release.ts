@@ -34,13 +34,8 @@ export type CheckReleaseResult = {
   warnings?: { code: string; message: string }[];
 };
 
-export async function checkRelease(
-  options: {
-    env?: NodeJS.ProcessEnv;
-    configPath?: string;
-  } = {},
-): Promise<CheckReleaseResult> {
-  const env = { ...(options.env ?? process.env) };
+export async function checkRelease(): Promise<CheckReleaseResult> {
+  const env = { ...process.env };
   const surfaces: ReleaseSurface[] = [];
   const warnings: NonNullable<CheckReleaseResult["warnings"]> = [];
   const refuse = (reason: string): CheckReleaseResult => ({
@@ -60,7 +55,7 @@ export async function checkRelease(
     }
   }
   try {
-    const deps = normalizeConfigIoDeps({ env, configPath: options.configPath, observe: false });
+    const deps = normalizeConfigIoDeps({ env, observe: false });
     const configPath = resolveConfigPathForDeps(deps);
     const parsed = parseConfigJson5(readConfigFileIfPresent(deps, configPath) ?? "{}");
     if (!parsed.ok) {

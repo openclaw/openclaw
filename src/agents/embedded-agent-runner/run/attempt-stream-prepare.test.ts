@@ -1144,16 +1144,12 @@ describe("prepareEmbeddedAttemptStream", () => {
         });
         await listener({ type: "message_end", message: echoed });
       }
-      expect(
-        onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant"),
-      ).toEqual([]);
+      expect(onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant")).toEqual([]);
       for (const listener of listeners) {
         await listener({ type: "agent_end", messages: [echoed], willRetry: false });
       }
       await prepared.subscription.waitForPendingEvents();
-      expect(
-        onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant"),
-      ).toEqual([]);
+      expect(onAgentEvent.mock.calls.filter(([event]) => event.stream === "assistant")).toEqual([]);
     } finally {
       prepared.subscription.unsubscribe();
     }

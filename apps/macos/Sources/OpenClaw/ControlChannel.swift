@@ -30,10 +30,12 @@ struct ControlAgentEvent: Codable, Identifiable {
 
 enum ControlChannelError: Error, LocalizedError {
     case badResponse(String)
+    case unreadableRemoteSignIn
 
     var errorDescription: String? {
         switch self {
         case let .badResponse(msg): msg
+        case .unreadableRemoteSignIn: ControlChannel.storedGatewayTokenMessage
         }
     }
 }
@@ -333,6 +335,7 @@ final class ControlChannel {
     }
 
     func acquireServerLease(retryRejectedConnection: Bool = false) async throws -> GatewayConnection.ServerLease {
+        if retryRejectedConnection { await GatewayEndpointStore.shared.retryRemoteSignIn() }
         let generation = self.synchronizeRouteGeneration()
         return try await self.performRequest {
             let connected = await self.gateway.captureServerLease()
@@ -436,7 +439,7 @@ final class ControlChannel {
         return message
     }
 
-    static let storedGatewayTokenMessage = String(localized:
+    nonisolated static let storedGatewayTokenMessage = String(localized:
         "OpenClaw can't connect because this app can't read its saved sign-in details. Choose Learn more for steps to reconnect.")
 
     static let tokenHelpURL =
@@ -446,7 +449,7 @@ final class ControlChannel {
     static func protectedTokenFailure(
         _ state: ConnectionState, in mode: AppState.ConnectionMode, healthSummary: String? = nil) -> String?
     {
-        guard mode == .local else { return nil }
+        guard mode != .unconfigured else { return nil }
         let message = self.storedGatewayTokenMessage
         return state == .degraded(message) || healthSummary == message ? message : nil
     }
@@ -721,6 +724,11 @@ final class ControlChannel {
             self.refreshGatewayAccent(delivery: delivery)
         case .snapshot:
             self.reconcileCurrentConnection(generation: self.synchronizeRouteGeneration())
+            self.refreshProfileAccent(delivery: delivery)
+            self.refreshGatewayAccent(delivery: delivery)
+        case .seqGap:
+            // Lost events may include accent changes or a heartbeat; reread them.
+            self.refreshHeartbeat(delivery: delivery)
             self.refreshProfileAccent(delivery: delivery)
             self.refreshGatewayAccent(delivery: delivery)
         default:

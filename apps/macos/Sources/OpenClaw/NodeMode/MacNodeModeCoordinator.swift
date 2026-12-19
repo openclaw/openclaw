@@ -168,7 +168,7 @@ final class MacNodeModeCoordinator: NSObject {
         runtime: MacNodeRuntime,
         selectionStore: MacNodeOpenClawIDSelectionStore? = nil,
         endpointProvider: @escaping @Sendable () async throws -> GatewayConnection.EndpointSnapshot = {
-            try await GatewayEndpointStore.shared.requireEndpoint()
+            try await GatewayEndpointStore.shared.requireEndpoint(for: .node)
         },
         nodeHostWorker: (any MacNodeHostWorking)? = nil,
         presenceReporter: MacNodePresenceReporter = MacNodePresenceReporter(),

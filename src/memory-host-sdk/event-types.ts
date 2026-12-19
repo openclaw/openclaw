@@ -1,5 +1,3 @@
-import type { MemoryDreamingPhaseName } from "./dreaming-report-types.js";
-
 type MemoryHostEventStorageMetadata = {
   storageTruncated?: true;
 };
@@ -53,7 +51,7 @@ type MemoryDreamOutcome = "completed" | "failed";
 type MemoryHostDreamCompletedEvent = MemoryHostEventStorageMetadata & {
   type: "memory.dream.completed";
   timestamp: string;
-  phase: MemoryDreamingPhaseName;
+  phase: "light" | "deep" | "rem";
   outcome?: MemoryDreamOutcome;
   error?: string;
   inlinePath?: string;

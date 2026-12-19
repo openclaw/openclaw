@@ -219,7 +219,7 @@ function recordDiagnosticEvent(
       const labels = {
         channel: normalizeDiagnosticValue(evt.channel),
         error_category:
-          evt.type === "harness.run.error"
+          evt.type === "harness.run.error" || evt.outcome === "error"
             ? normalizeDiagnosticValue(evt.errorCategory, "other")
             : "none",
         harness: normalizeDiagnosticValue(evt.harnessId),

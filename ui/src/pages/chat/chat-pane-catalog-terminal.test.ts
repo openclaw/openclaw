@@ -1,17 +1,13 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { buildCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { catalogList } from "./chat-pane-catalog.test-support.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-} from "./components/chat-transcript.test-support.ts";
+import { useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it.each([
   { allowed: true, pending: false },

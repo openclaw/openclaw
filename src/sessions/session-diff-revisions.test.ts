@@ -145,9 +145,12 @@ it.each([undefined, "--show-object-format", "unknown-format"])(
 
 it.each([
   ["feature", "origin/trunk", ["origin/trunk", "main"], "trunk"],
+  ["trunk", "origin/trunk", ["origin/trunk", "main"], "HEAD"],
+  ["release/v2", "origin/release/v2", ["origin/release/v2", "origin/main"], "HEAD"],
   ["feature", null, ["main", "master", "origin/main", "origin/master"], "main"],
   ["feature", null, ["master", "origin/main", "origin/master"], "master"],
   ["feature", null, ["origin/main", "origin/master"], "origin/main"],
+  ["feature", null, ["origin/master"], "origin/master"],
   [undefined, null, ["origin/main", "origin/master"], "HEAD"],
   ["main", null, ["origin/main", "origin/master"], "HEAD"],
   ["master", null, ["origin/main", "origin/master"], "HEAD"],

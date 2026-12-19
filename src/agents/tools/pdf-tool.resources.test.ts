@@ -30,6 +30,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { getSessionMcpRequestSignal } from "../agent-bundle-mcp-request-context.js";
 import { makeModel } from "../embedded-agent-runner/model.test-harness.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import * as modelAuth from "../model-auth.js";
 import * as preparedRuntime from "../prepared-model-runtime.js";
 import { closePreparedModelRuntimeSnapshots } from "../prepared-model-runtime.lifecycle.js";
@@ -372,21 +373,19 @@ it.each(["result", "late-rejection"] as const)(
       state.holdCreation = mode === "late-rejection";
       state.reject = mode === "late-rejection";
       state.watchCancellation = true;
-      const downloading = createDeferredCore();
-      const finishDownload = createDeferredCore();
+      const downloadGate = createEnteredGate();
       vi.mocked(webMedia.loadWebMediaRaw).mockImplementationOnce(async () => {
-        downloading.resolve();
-        await finishDownload.promise;
+        await downloadGate.hold();
         return FAKE_PDF_MEDIA;
       });
       const abort = new AbortController();
       try {
         const result = fixture.execute({ signal: abort.signal });
-        await downloading.promise;
+        await downloadGate.entered;
         await lease[Symbol.asyncDispose]();
         await setImmediate();
         expect(state.connections[0]?.database.isOpen).toBe(true);
-        finishDownload.resolve();
+        downloadGate.release();
         await Promise.race([
           state.started.promise,
           result.then(() => {
@@ -423,7 +422,7 @@ it.each(["result", "late-rejection"] as const)(
         expect(state.cancellation.afterRegistry).toBe(lease.snapshot.pluginRegistry);
         expect(state.connections[0]?.cleanupReads).toBe(1);
       } finally {
-        finishDownload.resolve();
+        downloadGate.release();
       }
     });
   },

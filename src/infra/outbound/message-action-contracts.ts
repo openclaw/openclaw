@@ -34,6 +34,7 @@ import type {
   OutboundMessageGatewayOptionsInput,
 } from "./message-gateway-options.js";
 import type { MessagePollResult, MessageSendResult } from "./message.js";
+import type { OutboundSessionRoute } from "./outbound-session.js";
 import type { ResolvedMessagingTarget } from "./target-resolver.js";
 
 export type MessageActionGateway = Omit<
@@ -108,6 +109,8 @@ export type MessageActionInput = Pick<
   gatewayOwnedDelivery?: boolean;
   /** @internal Bypass provider-native action dispatch so core durable delivery owns the send. */
   forceCoreDelivery?: boolean;
+  /** @internal Vets the session route this send resolved; throwing stops the send before any post. */
+  checkSessionRoute?: (route: OutboundSessionRoute | null) => Promise<void>;
   /** @internal Fail before platform I/O unless the core delivery queue persisted the intent. */
   requireQueuePersistence?: boolean;
   /** @internal Captured conversation storage facts, excluded from plugins and durable payloads. */
@@ -162,6 +165,7 @@ export type MessageActionResult =
       deliveredPayloads?: ReplyPayload[];
       toolResult?: AgentToolResult<unknown>;
       sendResult?: MessageSendResult;
+      sessionRoute?: { sessionKey: string; threadId?: string };
       dryRun: boolean;
     }
   | {

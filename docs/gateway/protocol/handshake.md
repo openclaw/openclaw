@@ -305,6 +305,11 @@ infer support from the protocol version or method list. Examples:
 
 - `chat-input-custody-v1`: chat queue modes and exact input receipts; see
   [Chat input reconciliation](/gateway/protocol/rpc-session-control#chat-input-reconciliation).
+- `chat.send.requireIdle`: send an ordinary message only when the session is idle.
+  Set `requireIdle: true` with matching `sessionId` and `expectedSessionId` and a
+  nonempty `expectedLeafEntryId` on the active branch. Omit queue modes and intents.
+  A retryable `UNAVAILABLE` with `details.reason: "chat-session-busy"` means the
+  Gateway did not accept the input. Retry the same request and key when idle.
 - `chat-send-routing-contract`: chat send routing; see
   [Session control](/gateway/protocol/rpc-session-control).
 - `ios-agent-finished-v1`: opt-in agent completion alerts for the [iOS app](/platforms/ios#agent-finished-alerts).
@@ -315,6 +320,9 @@ infer support from the protocol version or method list. Examples:
 
 Declare optional capabilities in `connect.params.caps`. Older Gateways ignore
 unsupported capability declarations.
+
+Offer `long-operation-receipts-v1` only if the client waits for the final response
+after a [long-operation receipt](/gateway/protocol/transport#long-operation-receipts).
 
 | Capability                 | Effect                                                                                                                                                                                 |
 | -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

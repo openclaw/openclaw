@@ -73,7 +73,14 @@ function createRequiredWorkerSessionPreparation(
     undefined,
     options,
   );
-  return createRequiredPreparation({ getConfig: options.getConfig, dispatch });
+  const { sandboxExecTargetError } = options.environments as {
+    sandboxExecTargetError?: (profileId: string) => string | undefined;
+  };
+  return createRequiredPreparation({
+    getConfig: options.getConfig,
+    dispatch,
+    ...(sandboxExecTargetError ? { targetError: sandboxExecTargetError } : {}),
+  });
 }
 
 const skipPlacement: NonNullable<SessionPlacementAdmissionProvider["withRequiredSession"]> = async (
@@ -224,7 +231,7 @@ test.each(["channel", "incognito", "shared"] as const)(
         profiles: {
           "dedicated-native": {
             provider: "device",
-            settings: { device: "test-node", inference: "worker" },
+            settings: { device: "test-node", inference: "gateway" },
           },
         },
       },
@@ -368,7 +375,7 @@ test.each(["channel", "incognito", "shared"] as const)(
       });
       expect(placements.get(identity.sessionId)).toMatchObject({
         state: "requested",
-        executionMode: "worker-turn",
+        executionMode: "remote-exec",
         sessionKey: key,
       });
       expect(dispatch.mock.calls[0]?.[0]).toMatchObject({
@@ -595,6 +602,111 @@ test.each(["unchanged", "caller", "runtime"] as const)(
   },
 );
 
+test("required worker-inference profiles are refused before dispatch", async () => {
+  const config = await getGatewayConfigModule();
+  await config.writeConfigFile({
+    cloudWorkers: {
+      requiredProfile: "dedicated-native",
+      profiles: {
+        "dedicated-native": {
+          provider: "device",
+          settings: { device: "new-node", inference: "worker" },
+        },
+      },
+    },
+  });
+  const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+  const prepare = createRequiredWorkerSessionPreparation({
+    getConfig: config.getRuntimeConfig,
+    placements: createWorkerSessionPlacementStore(),
+    environments: { get: () => undefined } as never,
+    warn: vi.fn(),
+    redispatchPlacement: vi.fn(),
+    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+  });
+  const task = vi.fn();
+  await expect(
+    prepare(
+      { agentId: "main", sessionKey: "agent:main:worker-inference", sessionId: "worker-inference" },
+      task,
+    ),
+  ).rejects.toThrow('Required profile "dedicated-native" uses worker-local inference');
+  expect(task).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+test("required profiles on a native Windows target are refused before provisioning", async () => {
+  const config = await getGatewayConfigModule();
+  await config.writeConfigFile({
+    cloudWorkers: {
+      requiredProfile: "dedicated-windows",
+      profiles: {
+        "dedicated-windows": {
+          provider: "device",
+          settings: { device: "windows-node", inference: "gateway" },
+        },
+      },
+    },
+  });
+  const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+  const sandboxExecTargetError = vi.fn(() => "targets native Windows");
+  const prepare = createRequiredWorkerSessionPreparation({
+    getConfig: config.getRuntimeConfig,
+    placements: createWorkerSessionPlacementStore(),
+    environments: { get: () => undefined, sandboxExecTargetError } as never,
+    warn: vi.fn(),
+    redispatchPlacement: vi.fn(),
+    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+  });
+  const task = vi.fn();
+  await expect(
+    prepare({ agentId: "main", sessionKey: "agent:main:windows", sessionId: "windows" }, task),
+  ).rejects.toThrow("targets native Windows");
+  expect(sandboxExecTargetError).toHaveBeenCalledWith("dedicated-windows");
+  expect(task).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
+test("required preparation asks for the Doctor fix on an unmigrated placement", async () => {
+  const { storePath } = await createSessionStoreDir();
+  const config = await getGatewayConfigModule();
+  await config.writeConfigFile({
+    cloudWorkers: {
+      requiredProfile: "dedicated-native",
+      profiles: {
+        "dedicated-native": {
+          provider: "device",
+          settings: { device: "new-node", inference: "gateway" },
+        },
+      },
+    },
+  });
+  const identity = {
+    agentId: "main",
+    sessionKey: "agent:main:required-legacy",
+    sessionId: "required-legacy",
+  };
+  await upsertSessionEntryCore(
+    { ...identity, storePath },
+    { sessionId: identity.sessionId, updatedAt: Date.now() },
+  );
+  const placements = createWorkerSessionPlacementStore();
+  await placements.startDispatch({ ...identity, executionMode: "worker-turn" });
+  const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>();
+  const prepare = createRequiredWorkerSessionPreparation({
+    getConfig: config.getRuntimeConfig,
+    placements,
+    environments: { get: () => undefined } as never,
+    warn: vi.fn(),
+    redispatchPlacement: vi.fn(),
+    dispatch: { dispatch, waitForInitialPlacement: vi.fn() } as never,
+  });
+  const task = vi.fn();
+  await expect(prepare(identity, task)).rejects.toThrow("openclaw doctor --fix");
+  expect(task).not.toHaveBeenCalled();
+  expect(dispatch).not.toHaveBeenCalled();
+});
+
 test.each(["unallocated", "missing", "different", "matching"] as const)(
   "required retry respects a failed placement with %s recorded environment",
   async (record) => {
@@ -606,7 +718,7 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
         profiles: {
           "dedicated-native": {
             provider: "device",
-            settings: { device: "new-node", inference: "worker" },
+            settings: { device: "new-node", inference: "gateway" },
           },
         },
       },
@@ -621,7 +733,7 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
       { sessionId: identity.sessionId, updatedAt: Date.now() },
     );
     const placements = createWorkerSessionPlacementStore();
-    const requested = await placements.startDispatch({ ...identity, executionMode: "worker-turn" });
+    const requested = await placements.startDispatch({ ...identity, executionMode: "remote-exec" });
     const provisioning = await placements.transition({
       sessionId: identity.sessionId,
       from: "requested",
@@ -638,7 +750,7 @@ test.each(["unallocated", "missing", "different", "matching"] as const)(
     const dispatch = vi.fn<WorkerPlacementDispatchService["dispatch"]>(async () => {
       throw reached;
     });
-    const profileSnapshot = { settings: { device: "original-node", inference: "worker" } };
+    const profileSnapshot = { settings: { device: "original-node", inference: "gateway" } };
     const prepare = createRequiredWorkerSessionPreparation({
       getConfig: config.getRuntimeConfig,
       placements,
@@ -722,7 +834,7 @@ test.each(["failed", "reclaimed"] as const)(
     );
     const database = openOpenClawStateDatabase();
     const placements = createWorkerSessionPlacementStore({ database });
-    const profileSnapshot = { settings: { device: "original-node", inference: "worker" } };
+    const profileSnapshot = { settings: { device: "original-node", inference: "gateway" } };
     const originalEnvironment = {
       environmentId: "environment-placement-claim-close",
       state: "attached" as const,

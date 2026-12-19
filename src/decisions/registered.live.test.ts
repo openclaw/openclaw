@@ -154,7 +154,6 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
               };
               const reply = await tool.execute("live-decision", batch);
               const outcome = reply.details as DecisionOutcome;
-              expect(outcome.status).toBe("ok");
               if (outcome.status !== "ok") {
                 throw new Error("Decision unavailable: " + outcome.reason);
               }
@@ -202,7 +201,6 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
                 ...batch,
               });
               const outcome = reply.details as DecisionOutcomeV2;
-              expect(outcome.status).toBe("ok");
               if (outcome.status !== "ok") {
                 throw new Error("Image Decision unavailable: " + outcome.reason);
               }

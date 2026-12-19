@@ -30,6 +30,7 @@ import {
   writeConsolidatedPack,
 } from "./git-pack-consolidation.js";
 import * as git from "./git.js";
+import { isOwnedScratchRepository } from "./orphan-paths.js";
 import { readRegistryWorktrees } from "./registry-read.js";
 import type { ManagedWorktreeGcResult } from "./types.js";
 
@@ -575,7 +576,7 @@ export function createWorktreeGitMaintenance(
     });
     for (const repoRoot of new Set(records.map((record) => record.repoRoot))) {
       assertCurrent();
-      if (`${repoRoot}${path.sep}`.includes(`${path.sep}.openclaw${path.sep}tmp${path.sep}`)) {
+      if (isOwnedScratchRepository(repoRoot)) {
         continue;
       }
       try {

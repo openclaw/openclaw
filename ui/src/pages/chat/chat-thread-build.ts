@@ -281,6 +281,27 @@ export function buildChatItems(
     sizes
       ? t("chat.systemNotice.idleCompactedTokens", sizes)
       : t("chat.systemNotice.idleCompacted");
+  const addHandoff = (
+    handoff: ContextHandoffFact,
+    shown: { detail: string } | { metric: string },
+    key: string,
+    timestamp: number,
+  ) => {
+    handoffs.set(handoff.route, { ...handoff, ...shown });
+    const to = handoff.route;
+    if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
+      const change = { from: handoff.previousModel, to };
+      transitions.push({ index: items.length, timestamp, ...change, added: true });
+      items.push({
+        kind: "notice",
+        key,
+        timestamp,
+        label: t("chat.systemNotice.modelChanged", change),
+        modelChange: change,
+        text: "",
+      });
+    }
+  };
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
     const record = asRecord(msg);
@@ -305,26 +326,14 @@ export function buildChatItems(
         });
       } else if (handoff && !handoffs.has(handoff.route)) {
         const sizes = handoffSizes(record!);
-        handoffs.set(handoff.route, {
-          ...handoff,
-          ...(sizes
+        addHandoff(
+          handoff,
+          sizes
             ? { metric: t("chat.systemNotice.contextHandoffSizes", sizes) }
-            : { detail: t("chat.systemNotice.contextHandoffDone") }),
-        });
-        const to = handoff.route;
-        if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
-          const change = { from: handoff.previousModel, to };
-          const timestamp = rawMessageTimestamp(msg) ?? Date.now();
-          transitions.push({ index: items.length, timestamp, ...change, added: true });
-          items.push({
-            kind: "notice",
-            key: `notice:context-handoff:${itemKey}`,
-            timestamp,
-            label: t("chat.systemNotice.modelChanged", change),
-            modelChange: change,
-            text: "",
-          });
-        }
+            : { detail: t("chat.systemNotice.contextHandoffDone") },
+          `notice:context-handoff:${itemKey}`,
+          rawMessageTimestamp(msg) ?? Date.now(),
+        );
       }
       // A reply that reports no usable prompt size ends the baseline; rows without usage (notices)
       // were no model request and keep it.
@@ -517,6 +526,16 @@ export function buildChatItems(
       hideSearchMiss(inline.message, inline.key);
       items.push(inline);
     }
+  }
+  // The latest turn shows the view its running request was sent until a saved reply records it.
+  const live = props.liveContextHandoff;
+  if (live && (!props.runId || props.runId === live.runId) && !handoffs.has(live.route)) {
+    addHandoff(
+      live,
+      { detail: t("chat.systemNotice.contextHandoffSent") },
+      `notice:context-handoff:${live.runId}`,
+      live.sentAt,
+    );
   }
   settleHandoff();
   const group = (source: ChatItem[], onset?: Extract<ChatItem, { kind: "stream" }>) =>

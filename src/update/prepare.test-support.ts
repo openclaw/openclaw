@@ -44,7 +44,7 @@ beforeEach(async () => {
     }
     return access(file, mode);
   });
-  for (const key of ["container", "DOCKER_CONTAINER", "OPENCLAW_CONTAINER", "IN_NIX_SHELL"]) {
+  for (const key of ["container", "DOCKER_CONTAINER", "OPENCLAW_CONTAINER", "OPENCLAW_NIX_MODE"]) {
     vi.stubEnv(key, "");
   }
   const tmp = path.join(root, "tmp");

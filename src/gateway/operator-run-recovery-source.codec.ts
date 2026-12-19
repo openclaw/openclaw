@@ -171,6 +171,29 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 
+// Main builds from 2026-12-18 recorded `requesterBound: true` in these
+// snapshots. Cron jobs and queued work saved then must still decode, so the
+// key is dropped before strict validation.
+function withoutRequesterBound(snapshot: unknown): unknown {
+  if (
+    !snapshot ||
+    typeof snapshot !== "object" ||
+    (snapshot as { requesterBound?: unknown }).requesterBound !== true
+  ) {
+    return snapshot;
+  }
+  const { requesterBound: _, ...rest } = snapshot as Record<string, unknown>;
+  return rest;
+}
+
+function withoutSnapshotRequesterBound(source: unknown): unknown {
+  if (!source || typeof source !== "object" || !("snapshot" in source)) {
+    return source;
+  }
+  const snapshot = withoutRequesterBound(source.snapshot);
+  return snapshot === source.snapshot ? source : { ...source, snapshot };
+}
+
 export type QueuedOperatorRecoverySource = z.infer<typeof queuedSourceSchema>;
 
 export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperatorRecoverySource {
@@ -178,7 +201,7 @@ export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperat
   if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
     throw new Error("Queued operator recovery source exceeds its storage bound.");
   }
-  const parsed = queuedSourceSchema.safeParse(value);
+  const parsed = queuedSourceSchema.safeParse(withoutSnapshotRequesterBound(value));
   if (!parsed.success) {
     throw new Error("Queued operator recovery source is invalid; submit a new request.");
   }
@@ -194,7 +217,7 @@ export function decodeGatewayOperatorRecoverySource(value: unknown): RestartReco
   if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
     throw new Error("Restart recovery operator source exceeds its storage bound.");
   }
-  const parsed = sourceSchema.safeParse(value);
+  const parsed = sourceSchema.safeParse(withoutSnapshotRequesterBound(value));
   if (!parsed.success) {
     throw new Error("Restart recovery operator source is invalid; start a new user turn.");
   }
@@ -208,7 +231,9 @@ export function normalizeGatewayOperatorRecoverySnapshot(
   if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
     return undefined;
   }
-  const parsed = operatorRunRecoverySnapshotSchema.safeParse(JSON.parse(json));
+  const parsed = operatorRunRecoverySnapshotSchema.safeParse(
+    withoutRequesterBound(JSON.parse(json)),
+  );
   return parsed.success ? freezeJsonSnapshot(parsed.data) : undefined;
 }
 

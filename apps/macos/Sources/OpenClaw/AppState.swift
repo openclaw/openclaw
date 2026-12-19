@@ -1323,7 +1323,8 @@ extension AppState {
 
     func setPrimaryGateway(
         _ configuration: PrimaryGatewayControlConfiguration,
-        replacing snapshot: PrimaryGatewaySnapshot? = nil) throws
+        replacing snapshot: PrimaryGatewaySnapshot? = nil,
+        preservingReferences: Set<GatewayEndpointStore.Credential> = []) throws
     {
         guard self.gatewayConfigSyncIsEnabled, !self.isInitializing else {
             throw PrimaryGatewayControlError.unavailable
@@ -1344,6 +1345,7 @@ extension AppState {
         let replacement = try configuration.replacingRoot(
             currentRoot,
             effectiveLocalPort: RemotePortTunnel.localPort(root: currentRoot),
+            preservingReferences: preservingReferences,
             reservedLocalPort: self.hostsLocalGatewayWithRemotePrimary
                 ? GatewayEnvironment.gatewayPort(root: currentRoot) : nil)
         try self.persistGatewayReplacement(replacement, currentRoot: currentRoot, previousSyncState: previousSyncState)

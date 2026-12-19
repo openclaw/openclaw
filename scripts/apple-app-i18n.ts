@@ -5,6 +5,7 @@ import { decodeXml } from "../src/shared/xml.ts";
 import { selectDeterministicTranslation } from "./android-app-i18n.ts";
 import { compareAscii as compareCodeUnits } from "./lib/canonical-json.mjs";
 import {
+  expandNativeTranslations,
   type NativeI18nInventoryEntry,
   parseNativeI18nInventory,
 } from "./native-i18n-inventory.ts";
@@ -659,7 +660,10 @@ async function readNativeTranslations(): Promise<NativeTranslationArtifact[]> {
           `native Apple translation artifact ${locale} declares locale ${artifact.locale}`,
         );
       }
-      return artifact;
+      return {
+        ...artifact,
+        translations: expandNativeTranslations(locale, artifact.version, artifact.translations),
+      };
     }),
   );
 }

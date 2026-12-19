@@ -86,6 +86,8 @@ Hosting mutually untrusted users? Run a separate Gateway for each trust boundary
 
     With a custom `OPENCLAW_GATEWAY_PORT`, replace port `18789` in the printed URL with your host port before opening it in the browser; keep the rest of the URL intact. Dashboard commands inside either container use the internal listener port.
 
+    The Compose file passes the published host port to the Gateway. With current images and `gateway.controlUi.allowedOrigins` unset, the dashboard accepts `gateway.publicOrigin` plus `http://localhost:<port>` and `http://127.0.0.1:<port>` for your host port. Localhost defaults require a localhost-accessible mapping and auth mode other than `trusted-proxy`. They apply at runtime and are never written to config. An explicit `allowedOrigins` list, including `[]`, replaces these defaults; if an older setup saved a list for a different port, update it or remove it to use the defaults.
+
   </Step>
 
   <Step title="Configure channels (optional)">
@@ -280,7 +282,7 @@ docker build \
 docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
   dist/index.js onboard --mode local --no-install-daemon
 docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
-  dist/index.js config set --batch-json '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"},{"path":"gateway.controlUi.allowedOrigins","value":["http://localhost:18789","http://127.0.0.1:18789"]}]'
+  dist/index.js config set --batch-json '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"}]'
 docker compose up -d openclaw-gateway
 ```
 

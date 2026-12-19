@@ -16,6 +16,7 @@ import {
   REAL_PNG,
   REAL_PNG_DATA_URL,
   getAgentTestMocks,
+  localOwnerCliClient,
   operatorWriteCliClient,
   operatorWriteGatewayClient,
   makeContext,
@@ -828,6 +829,34 @@ describe("gateway agent handler", () => {
       expectRespondError(respond, { message: "missing scope: operator.admin" });
     },
   );
+
+  it("delivers an owner-attributed worker message of /reset as text", async () => {
+    mockMainSessionEntry({ sessionId: "existing-session-id" });
+    mocks.performGatewaySessionReset.mockClear();
+    mockSuccessfulAgentCommand();
+    const owner = localOwnerCliClient();
+
+    await invokeAgent(
+      { message: "/reset", sessionKey: "agent:main:main", idempotencyKey: "test-worker-reset" },
+      {
+        reqId: "4d",
+        client: {
+          ...owner,
+          internal: {
+            ...owner.internal,
+            agentToolCaller: {
+              agentId: "main",
+              sessionKey: "agent:main:boss",
+              workerMessageOwner: "gateway-owner",
+            },
+          },
+        },
+      },
+    );
+
+    expect(mocks.performGatewaySessionReset).not.toHaveBeenCalled();
+    expect((await waitForAgentCommandCall<{ message?: string }>()).message).toBe("/reset");
+  });
 
   it("rejects malformed session keys in agent.identity.get", async () => {
     const respond = await invokeAgentIdentityGet(

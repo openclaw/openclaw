@@ -591,7 +591,7 @@ async function createSessionStoreBackup(params: {
   const { createVerifiedSqliteSnapshot } = await import("../infra/sqlite-snapshot.js");
   const { captureBackupSqliteSourceGroup, planBackupSqliteSourceGroups } =
     await import("../infra/backup-sqlite-source-groups.js");
-  const { embedSessionColdArchivesInSnapshot } =
+  const { prepareSessionArchiveSnapshot } =
     await import("../config/sessions/session-cold-storage-backup.js");
   const { withSessionColdBackupCustody } = await import("../infra/session-cold-backup-custody.js");
   const storePath = path.resolve(params.storePath);
@@ -618,13 +618,12 @@ async function createSessionStoreBackup(params: {
     const physicalPath = await fs.realpath(sourcePath);
     const groups = await planBackupSqliteSourceGroups([{ path: physicalPath, identity }]);
     await captureBackupSqliteSourceGroup(groups.get(physicalPath)!, () =>
-      withSessionColdBackupCustody(() =>
+      withSessionColdBackupCustody(async () =>
         createVerifiedSqliteSnapshot({
           sourcePath: physicalPath,
           targetPath,
           preserveRowIds: true,
-          transform: (database) =>
-            embedSessionColdArchivesInSnapshot({ database, sourceStorePath: storePath }),
+          transform: await prepareSessionArchiveSnapshot(sqlitePath),
         }),
       ),
     );

@@ -54,9 +54,15 @@ export function createSessionRosterProjection(
     });
   };
   const prepareProjection = (requestedRows?: readonly GatewaySessionRow[]) => {
-    const sessionIds =
-      requestedRows &&
-      new Set(requestedRows.flatMap((row) => (row.sessionId?.trim() ? [row.sessionId] : [])));
+    let sessionIds: Set<string> | undefined;
+    if (requestedRows) {
+      sessionIds = new Set();
+      for (const { sessionId } of requestedRows) {
+        if (sessionId?.trim()) {
+          sessionIds.add(sessionId);
+        }
+      }
+    }
     const { state, primaryRows, observedRows } = captureHeldRows(sessionIds);
     const projectFields = (
       row: GatewaySessionRow,

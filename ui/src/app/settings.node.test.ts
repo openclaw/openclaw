@@ -26,6 +26,7 @@ import {
   loadUiPreferences,
   patchSettings,
   persistSessionToken,
+  readSettingsForGateway,
   resolvePageGatewaySettings,
   saveSettings,
 } from "./settings.ts";
@@ -582,6 +583,12 @@ describe("gateway settings and layout persistence", () => {
       theme.dispose();
       gateway.stop();
     }
+  });
+
+  it("rejects non-object settings instead of caching them as a gateway record", () => {
+    const gatewayUrl = expectedGatewayUrl("");
+    localStorage.setItem(`openclaw.control.settings.v1:${gatewayUrl}`, "[]");
+    expect(readSettingsForGateway(localStorage, gatewayUrl)).toBeNull();
   });
 
   it("normalizes persisted text scale to the nearest supported stop", () => {

@@ -1,14 +1,22 @@
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createThrowingTestRuntime } from "../../commands/test-runtime-config-helpers.js";
+import {
+  setRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
+  clearRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as globalHooks from "../../plugins/hook-runner-global.js";
+import { createHookRunnerWithRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import * as runtimeConfig from "../agent-runtime-config.js";
 import { AgentSelectionRequiredError } from "../agent-scope.js";
 import { testing as cliBackendsTesting } from "../cli-backends.test-support.js";
 import {
   buildDefaultTestCliBackend,
+  wrappedPluginSystemContext,
   createCliRunnerPrepareFixture,
   createTestMcpLoopbackClientGrant,
   createTestMcpLoopbackServer,
@@ -232,8 +240,8 @@ describe("direct CLI command continuity", () => {
     },
   );
 
-  it("sends a first-only profile again only when the effective prompt changes", async () => {
-    const backend = buildDefaultTestCliBackend();
+  function captureResumes(systemPromptWhen: "first" | "always" | "never" = "first") {
+    const backend = buildDefaultTestCliBackend({ systemPromptWhen });
     cliBackendsTesting.setDepsForTest({
       resolvePluginSetupCliBackend: () => undefined,
       resolveRuntimeCliBackends: () => [
@@ -253,6 +261,145 @@ describe("direct CLI command continuity", () => {
       spawn.onStdout?.("ok");
       return createManagedRun({ ...createSuccessfulProcessExit(), stdout: "ok" });
     });
+    return commands;
+  }
+  const runTurn = async (
+    binding?: ReturnType<typeof nativeBinding>,
+    overrides: Partial<RunCliAgentParams> = {},
+  ) => {
+    const context = await cli.prepare({
+      sessionKey: cli.session.sessionTarget.sessionKey,
+      trigger: "user",
+      cliSessionBinding: binding,
+      ...overrides,
+    });
+    try {
+      const reuse = context.reusableCliSession;
+      await executePreparedCliRun(
+        context,
+        reuse.mode === "reuse" || reuse.mode === "reuse-with-drift" ? reuse.sessionId : undefined,
+      );
+      return { binding: nativeBinding(context), mode: reuse.mode, system: context.systemPrompt };
+    } finally {
+      await context.preparedBackend.cleanup?.();
+    }
+  };
+
+  it("refreshes first-only CLI instructions when a hook changes its system rules", async () => {
+    const commands = captureResumes();
+    const previous = getRuntimeConfigSnapshot();
+    setRuntimeConfigSnapshot({});
+    onTestFinished(() => {
+      if (previous) {
+        setRuntimeConfigSnapshot(previous);
+      } else {
+        clearRuntimeConfigSnapshot();
+      }
+    });
+    const rules = {
+      systemPrompt: "Policy A",
+      prependSystemContext: "Before",
+      appendSystemContext: "After",
+      prependContext: "ordinary turn",
+    };
+    const { runner } = createHookRunnerWithRegistry([
+      { hookName: "before_prompt_build", handler: () => ({ ...rules }) },
+    ]);
+    vi.spyOn(globalHooks, "getGlobalHookRunner").mockReturnValue(runner);
+    let binding: ReturnType<typeof nativeBinding> | undefined;
+    let personality = "friendly";
+    let extraSystemPrompt = "Caller A";
+    const turn = async (changes: Partial<typeof rules> = {}) => {
+      Object.assign(rules, changes);
+      binding = (
+        await runTurn(binding, {
+          extraSystemPrompt,
+          model: "gpt-5",
+          modelProvider: "openai",
+          config: {
+            agents: { defaults: { modelProfile: "auto" } },
+            plugins: { entries: { openai: { config: { personality } } } },
+          },
+        })
+      ).binding;
+      const argv = commands.at(-1)!;
+      const index = argv.indexOf("--system-prompt");
+      return index === -1 ? undefined : argv[index + 1];
+    };
+    const expected = () =>
+      [
+        wrappedPluginSystemContext(rules.prependSystemContext),
+        rules.systemPrompt.trim(),
+        wrappedPluginSystemContext(rules.appendSystemContext),
+      ].join("\n\n");
+    expect(await turn()).toContain(expected());
+    expect(
+      await turn({ prependContext: "other turn", systemPrompt: " Policy A " }),
+    ).toBeUndefined();
+    personality = "off";
+    expect(await turn()).toBeUndefined();
+    extraSystemPrompt = "Caller B";
+    expect(await turn()).toBeUndefined();
+    expect(await turn({ systemPrompt: "Policy B" })).toContain(expected());
+    expect(await turn({ prependSystemContext: "New before" })).toContain(expected());
+    expect(await turn({ appendSystemContext: "New after" })).toContain(expected());
+    const restored = await turn({
+      systemPrompt: "",
+      prependSystemContext: "",
+      appendSystemContext: "",
+    });
+    expect(restored).toBeTruthy();
+    expect(restored).not.toContain("Policy B");
+    expect(restored).toContain("Caller B");
+    expect(restored).not.toContain("Caller A");
+    expect(restored).toContain("<persona_latch>");
+    expect(restored).not.toContain("Warm, collaborative, quietly supportive teammate.");
+    expect(await turn()).toBeUndefined();
+    expect(
+      commands
+        .slice(1)
+        .every((argv) => argv.includes("--resume") && argv.includes("native-cli-session")),
+    ).toBe(true);
+  });
+
+  it("keeps a never-send session when only a bootstrap warning changes", async () => {
+    const commands = captureResumes("never");
+    const pathName = path.join(cli.session.dir, "AGENTS.md");
+    let injected = "policy ".repeat(100);
+    setCliRunnerPrepareTestDeps({
+      resolveBootstrapContextForRun: async () => ({
+        bootstrapFiles: [
+          { name: "AGENTS.md", path: pathName, content: "policy ".repeat(100), missing: false },
+        ],
+        contextFiles: [{ path: pathName, content: injected }],
+      }),
+    });
+    const initial = await runTurn();
+    injected = "policy ".repeat(10);
+    const truncated = await runTurn(initial.binding);
+    injected = "policy ".repeat(100);
+    const restored = await runTurn(truncated.binding);
+    expect(truncated.system).toContain("[Bootstrap truncation warning]");
+    expect(restored.system).not.toContain("[Bootstrap truncation warning]");
+    expect([truncated.mode, restored.mode]).toEqual(["reuse", "reuse"]);
+    expect(commands.slice(1).map((argv) => argv.includes("--resume"))).toEqual([true, true]);
+    // v2026.12.13 bound the warning even on never-send backends.
+    const published = {
+      ...initial.binding,
+      extraSystemPromptHash: hashCliSessionText(
+        JSON.stringify([initial.binding.extraSystemPromptHash ?? null, "none", true]),
+      ),
+    };
+    const upgraded = await runTurn(published);
+    expect(upgraded.mode).toBe("reuse");
+    expect((await runTurn(upgraded.binding, { extraSystemPrompt: "changed" })).mode).toBe(
+      "invalidate",
+    );
+    expect(commands.flat()).not.toContain("--system-prompt");
+  });
+
+  it("sends a first-only profile again only when the effective prompt changes", async () => {
+    const commands = captureResumes();
     let binding: ReturnType<typeof nativeBinding> | undefined;
     const turn = async (modelProfile: string, personality = "friendly") => {
       const context = await cli.prepare({

@@ -138,7 +138,14 @@ export async function agentsUpdateBindingsCommand(
       ? result.added.length > 0 || result.updated.length > 0
       : result.removed.length > 0;
   if (changed) {
-    await replaceConfigFile({ sourceConfig: result.config, ...writeSnapshot });
+    await replaceConfigFile({
+      sourceConfig: result.config,
+      ...writeSnapshot,
+      writeOptions:
+        operation === "unbind"
+          ? { ...writeSnapshot.writeOptions, allowConfigSizeDrop: true }
+          : writeSnapshot.writeOptions,
+    });
     if (!opts.json) {
       logConfigUpdated(runtime);
     }

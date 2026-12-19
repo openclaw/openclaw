@@ -451,7 +451,7 @@ empty (so a `when` guard or a `|fallback` keeps the piece clean).
 | `usage.input_tokens` / `usage.output_tokens` / `usage.total_tokens`                 | turn aggregate                                                                                       |
 | `usage.cache_read_tokens` / `usage.cache_write_tokens`                              | cache-read and cache-write tokens for the turn                                                       |
 | `usage.has_tokens` / `usage.has_split_tokens` / `usage.has_total_only_tokens`       | token display guards                                                                                 |
-| `usage.cache_hit_pct`                                                               | cache-read share of total prompt tokens                                                              |
+| `usage.cache_hit_pct`                                                               | share of measured prompt tokens read from cache. Omits unmeasured calls. Empty without a sample      |
 | `usage.last.input_tokens` / `usage.last.output_tokens` / `usage.last.cache_hit_pct` | final model call only (also has `cache_read_tokens`, `cache_write_tokens`, `total_tokens`)           |
 | `cost.turn_usd` / `cost.available`                                                  | estimated turn cost / whether a cost table resolved                                                  |
 | `timing.duration_ms`                                                                | wall-clock turn duration                                                                             |
@@ -579,6 +579,10 @@ provider-neutral for CLI, app, and Control UI consumers.
   Shows provider-reported token periods, including weekly windows, and monthly
   tool quotas. Reset countdowns accept epoch milliseconds or date strings;
   missing or invalid resets leave the quota visible without a countdown.
+
+## Control UI Usage page
+
+**Usage** shows session-derived tokens and estimated cost separately from provider billing (`usage.status` cards). Filter by provider, model, channel, tool, or `key:value` terms. Results that time out are marked partial; narrow the range and **Refresh**. Exports require complete usage data.
 
 ## Related
 

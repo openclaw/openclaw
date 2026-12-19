@@ -149,6 +149,7 @@ export function installEmbeddedAttemptStreamGuards(
       cacheRetention: effectivePromptCacheRetention,
       streamStrategy,
       transport: effectiveAgentTransport,
+      prepareHistoryPressure: attempt.sessionForkRequest !== undefined,
       getSystemPromptSeries: () => input.prepared.sessionRuntime.state.systemPromptSeries,
     },
     (observation, snapshot) => {
@@ -341,6 +342,7 @@ export function installEmbeddedAttemptStreamGuards(
   }
   const modelCallSequence = (attempt.modelCallSequence ??= { value: 0 });
   const firstModelCallNumber = modelCallSequence.value + 1;
+  let providerRequestStartedAt: number | undefined;
   let modelResponseTerminal = false;
   let activeModelCallId: string | undefined;
   installStreamWrapper(wrapStreamFnWithDiagnosticModelCallEvents, {
@@ -389,6 +391,12 @@ export function installEmbeddedAttemptStreamGuards(
       activeModelCallId = callId;
       modelResponseTerminal = false;
       if (modelCallSequence.value === firstModelCallNumber) {
+        if (providerRequestStartedAt !== undefined) {
+          input.setup.recordPrepWait?.(
+            "model-dispatch.provider-request-preparation",
+            providerRequestStartedAt,
+          );
+        }
         input.setup.prepStages.mark("model-dispatch");
         input.setup.emitPrepStageSummary("model-dispatch");
       }
@@ -403,6 +411,11 @@ export function installEmbeddedAttemptStreamGuards(
   });
   return {
     normalizeToolCallIds,
+    startProviderRequestPreparation: () => {
+      if (modelCallSequence.value < firstModelCallNumber) {
+        providerRequestStartedAt = Date.now();
+      }
+    },
     onModelRequest: async (
       ...args: [
         ...Parameters<typeof cacheObserver.onModelRequest>,
@@ -411,7 +424,12 @@ export function installEmbeddedAttemptStreamGuards(
       ]
     ) => {
       const previous = cacheObserver.getContextUsage();
+      const measurePrepWait = modelCallSequence.value < firstModelCallNumber;
+      const cacheStartedAt = measurePrepWait ? Date.now() : undefined;
       const request = await cacheObserver.onModelRequest(args[0], args[1], args[2]);
+      if (cacheStartedAt !== undefined) {
+        input.setup.recordPrepWait?.("model-dispatch.prompt-cache", cacheStartedAt);
+      }
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
       const prefixKept =
         request.prefixUnchanged &&
@@ -424,11 +442,15 @@ export function installEmbeddedAttemptStreamGuards(
         (request.requestIndex === 1 && prefixKept && request.systemPromptSeries === "pinned"
           ? resolvePersistedRequestAnchor(args[1].messages, args[0])
           : undefined);
+      const accountingStartedAt = measurePrepWait ? Date.now() : undefined;
       const pressure = await contextGuards.observeRequestPressure({
         context: args[1],
         fixedTokenPressure: args[3],
         previousRequest,
       });
+      if (accountingStartedAt !== undefined) {
+        input.setup.recordPrepWait?.("model-dispatch.context-accounting", accountingStartedAt);
+      }
       if (args[0].api === "openai-completions") {
         measuredRequestPressure.set(
           args[0],

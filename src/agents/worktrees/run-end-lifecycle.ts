@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isNativeError } from "node:util/types";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
+import { LruCache } from "../../infra/lru-cache.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
   SqliteWorkerError,
@@ -14,7 +15,7 @@ import type { ForegroundSweep } from "./capacity-contract.js";
 import { createPreparedWorktreePathIndex } from "./gc-dependencies.js";
 import {
   worktreeTemplateMutationKey,
-  type WorktreeWarmPoolRequest,
+  type ManagedTemplateRequest,
   type RecentWorktreeTemplate,
 } from "./template-registry.js";
 
@@ -25,6 +26,7 @@ type RunEndOperation = {
 };
 const current = new AsyncLocalStorage<RunEndOperation>();
 const lifetimes = new Map<string, ReturnType<typeof createLifetime>>();
+const MAX_RECENT_TEMPLATES = 32;
 
 export type WorktreeRegistryField =
   | "identity"
@@ -50,7 +52,9 @@ const mutationAuthority = new AsyncLocalStorage<MutationAuthority>();
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const foregroundSweep: ForegroundSweep = { users: 0, repositories: new Map() };
   const recentTemplates = new Map<string, RecentWorktreeTemplate>();
-  let warmPoolListener: ((request: WorktreeWarmPoolRequest) => void) | undefined;
+  // A failed fetch drops every recipe for the repository, but its cooldown still applies.
+  const discoveryByRepo = new LruCache<RecentWorktreeTemplate["discovery"]>(MAX_RECENT_TEMPLATES);
+  let templateUseListener: ((repoRoot: string) => void) | undefined;
   let retired = false;
   let uncertain = false;
   const cleanupFailures = new Map<object, unknown>();
@@ -93,36 +97,39 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       }
       return recentTemplates;
     },
-    onWarmPoolNeeded(listener: (request: WorktreeWarmPoolRequest) => void) {
-      warmPoolListener = listener;
+    hasTemplateRefreshOwner() {
+      return templateUseListener !== undefined;
+    },
+    onTemplateUsed(listener: (repoRoot: string) => void) {
+      templateUseListener = listener;
       return () => {
-        if (warmPoolListener === listener) {
-          warmPoolListener = undefined;
+        if (templateUseListener === listener) {
+          templateUseListener = undefined;
         }
       };
     },
-    requestWarmPool(request: WorktreeWarmPoolRequest) {
+    recordTemplateUse(request: ManagedTemplateRequest) {
       owner.assertRegistryAdmission();
       const recipes = owner.recentTemplates();
       const key = worktreeTemplateMutationKey(request.template.cacheKey);
-      let nextFetchAt = 0;
-      for (const recipe of recipes.values()) {
-        if (recipe.request.template.repoRoot === request.template.repoRoot) {
-          nextFetchAt = Math.max(nextFetchAt, recipe.nextFetchAt);
-        }
-      }
+      const { repoRoot } = request.template;
+      // A live recipe can outlast the cache entry if other repositories keep failing.
+      const discovery = discoveryByRepo.peek(repoRoot) ??
+        [...recipes.values()].find((recipe) => recipe.request.template.repoRoot === repoRoot)
+          ?.discovery ?? { nextFetchAt: 0 };
+      discoveryByRepo.set(repoRoot, discovery);
       recipes.delete(key);
       recipes.set(key, {
         request,
         usedAt: Date.now(),
-        nextFetchAt,
+        discovery,
         targetCommit: request.template.sourceCommit,
         preparedCommit: request.template.sourceCommit,
       });
-      if (recipes.size > 32) {
+      if (recipes.size > MAX_RECENT_TEMPLATES) {
         recipes.delete(recipes.keys().next().value!);
       }
-      warmPoolListener?.(request);
+      templateUseListener?.(repoRoot);
     },
     prepareSourcePaths: createPreparedWorktreePathIndex(),
     assertRegistryAdmission(settlement = false) {
@@ -311,15 +318,21 @@ export function captureWorktreeRunEndContext(env: NodeJS.ProcessEnv): OpenClawSt
   };
 }
 
-export function onWorktreeWarmPoolNeeded(
+export function onManagedTemplateUsed(
   env: NodeJS.ProcessEnv,
-  listener: (request: WorktreeWarmPoolRequest) => void,
+  listener: (repoRoot: string) => void,
 ): () => void {
-  return lifetime(captureWorktreeRunEndContext(env)).onWarmPoolNeeded(listener);
+  return lifetime(captureWorktreeRunEndContext(env)).onTemplateUsed(listener);
 }
 
-export function requestWorktreeWarmPool(env: NodeJS.ProcessEnv, request: WorktreeWarmPoolRequest) {
-  lifetime(captureWorktreeRunEndContext(env)).requestWarmPool(request);
+// Background refresh runs only inside a Gateway with worktree maintenance; without it a stale
+// template would never advance.
+export function hasManagedTemplateRefreshOwner(env: NodeJS.ProcessEnv) {
+  return lifetime(captureWorktreeRunEndContext(env)).hasTemplateRefreshOwner();
+}
+
+export function recordManagedTemplateUse(env: NodeJS.ProcessEnv, request: ManagedTemplateRequest) {
+  lifetime(captureWorktreeRunEndContext(env)).recordTemplateUse(request);
 }
 
 export function worktreeForegroundSweep(env: NodeJS.ProcessEnv) {

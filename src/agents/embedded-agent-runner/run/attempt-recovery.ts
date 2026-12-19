@@ -9,11 +9,15 @@ import { isRetryableAssistantError, isTerminalAssistantError } from "../../../ll
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { buildAssistantFailoverSignal } from "../../embedded-agent-helpers/assistant-message-failures.js";
 import {
+  describeFailoverError,
   findCliTerminalStopError,
   recordModelFallbackStop,
   resolveFailoverClassificationFromError,
 } from "../../failover-error.js";
-import { failoverReasonFromClassification } from "../../failover/classification-rules.js";
+import {
+  failoverReasonFromClassification,
+  inferSignalStatus,
+} from "../../failover/classification-rules.js";
 import { classifyFailoverSignal } from "../../failover/classify.js";
 import { getFailoverErrorCode } from "../../failover/error.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
@@ -41,12 +45,15 @@ import type {
 } from "./compaction-runtime.js";
 import type { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 import type { PreparedEmbeddedRunInput } from "./execution-context.js";
-import type { createEmbeddedRunFailoverRetryController } from "./failover-retry-controller.js";
+import {
+  isConnectionFailureCode,
+  type createEmbeddedRunFailoverRetryController,
+} from "./failover-retry-controller.js";
 import { buildErrorAgentMeta } from "./helpers.js";
 import {
   canContinueSettledTranscript,
   isEmptyLengthStop,
-  needsReplyAfterFailedModelStep,
+  resolveReplyAfterFailedModelStep,
   resolveSettledToolBatchEvidence,
   settledToolsAllowContinuation,
 } from "./incomplete-turn-recovery.js";
@@ -71,6 +78,13 @@ type Dispatch = Awaited<ReturnType<typeof prepareAndDispatchEmbeddedRunAttempt>>
 type SessionPromptState = Awaited<ReturnType<typeof createEmbeddedRunSessionPromptState>>;
 type FailoverRetryController = ReturnType<typeof createEmbeddedRunFailoverRetryController>;
 type CompactionRuntime = ReturnType<typeof createEmbeddedRunCompactionRuntime>;
+
+type StoppedOutputDeclinedReason =
+  | "stopped_output_retry_used"
+  | "retries_disabled"
+  | "reply_delivered"
+  | "reply_handed_off"
+  | "reply_composed";
 
 export async function recoverEmbeddedRunAttempt(input: {
   runInput: PreparedEmbeddedRunInput;
@@ -157,6 +171,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       | typeof REPETITIVE_OUTPUT_ERROR_CODE
       | "item_conflict"
       | "replay_unsafe"
+      | StoppedOutputDeclinedReason
       | "settled_tools_fallback"
       | "overflow_recovery"
       | "overflow_unrecoverable"
@@ -191,7 +206,8 @@ export async function recoverEmbeddedRunAttempt(input: {
   const recoveryAssistant = currentAttemptCompletedAssistant ?? attemptAssistant;
   const emptyLengthStop = isEmptyLengthStop(recoveryAssistant, runtime.contextTokenBudget, attempt);
   const emptyLengthNeedsContinuation =
-    emptyLengthStop && (await needsReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery));
+    emptyLengthStop &&
+    (await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery)) === "owed";
   if (emptyLengthStop) {
     runInput.laneController.throwIfAborted();
   }
@@ -475,35 +491,40 @@ export async function recoverEmbeddedRunAttempt(input: {
           !input.contextRecoveryState.repetitiveOutputContinueAttempted
         ? REPETITIVE_OUTPUT_ERROR_CODE
         : undefined;
-  if (
-    stoppedOutputCode &&
-    params.retryTransientErrors !== false &&
-    attempt.providerRetryMaxRetries !== 0 &&
-    canContinueTranscript &&
-    !promptError &&
-    canRecoverSettledToolResults &&
-    (await needsReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery))
-  ) {
-    runInput.laneController.throwIfAborted();
-    if (stoppedOutputCode === DEGENERATE_OUTPUT_ERROR_CODE) {
-      input.contextRecoveryState.degenerateOutputRetryAttempted = true;
-    } else {
-      input.contextRecoveryState.repetitiveOutputContinueAttempted = true;
+  let stoppedOutputDeclined: StoppedOutputDeclinedReason | undefined;
+  if (!stoppedOutputCode) {
+    const retryUsed =
+      recoveryAssistant?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE ||
+      (recoveryAssistant?.errorCode === REPETITIVE_OUTPUT_ERROR_CODE &&
+        preparedRuntime.continueAfterRepetition);
+    stoppedOutputDeclined = retryUsed ? "stopped_output_retry_used" : undefined;
+  } else if (params.retryTransientErrors === false || attempt.providerRetryMaxRetries === 0) {
+    stoppedOutputDeclined = "retries_disabled";
+  } else if (canContinueTranscript && !promptError && canRecoverSettledToolResults) {
+    const reply = await resolveReplyAfterFailedModelStep(attempt, params.resolveReplyDelivery);
+    if (reply === "owed") {
+      runInput.laneController.throwIfAborted();
+      if (stoppedOutputCode === DEGENERATE_OUTPUT_ERROR_CODE) {
+        input.contextRecoveryState.degenerateOutputRetryAttempted = true;
+      } else {
+        input.contextRecoveryState.repetitiveOutputContinueAttempted = true;
+      }
+      sessionPromptState.markOwnedTranscriptRetry();
+      sessionPromptState.continueFromCurrentTranscript({
+        unsettledTail: true,
+        transcript: attempt.messagesSnapshot,
+        ...(stoppedOutputCode === REPETITIVE_OUTPUT_ERROR_CODE ? { afterRepetition: true } : {}),
+      });
+      await emitRetryStatus({
+        attempt: 1,
+        maxRetries: 1,
+        delayMs: 0,
+        reason: stoppedOutputCode,
+      });
+      recordRecoveryDecision("accepted", stoppedOutputCode);
+      return retry();
     }
-    sessionPromptState.markOwnedTranscriptRetry();
-    sessionPromptState.continueFromCurrentTranscript({
-      unsettledTail: true,
-      transcript: attempt.messagesSnapshot,
-      ...(stoppedOutputCode === REPETITIVE_OUTPUT_ERROR_CODE ? { afterRepetition: true } : {}),
-    });
-    await emitRetryStatus({
-      attempt: 1,
-      maxRetries: 1,
-      delayMs: 0,
-      reason: stoppedOutputCode,
-    });
-    recordRecoveryDecision("accepted", stoppedOutputCode);
-    return retry();
+    stoppedOutputDeclined = `reply_${reply}`;
   }
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
@@ -541,6 +562,14 @@ export async function recoverEmbeddedRunAttempt(input: {
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       failoverEligible: currentAttemptReplaySafe,
+      connectionFailureReplaySafe:
+        isConnectionFailureCode(retryCode) &&
+        currentAttemptReplaySafe &&
+        (Boolean(promptError) || providerTransportFailed === true) &&
+        inferSignalStatus(
+          promptError ? describeFailoverError(promptError) : (assistantSignal ?? {}),
+        ) === undefined &&
+        isEmbeddedRunReplaySafe(normalizedAttempt.replayState, attempt),
       onRetry: emitRetryStatus,
     }))
   ) {
@@ -609,7 +638,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     return { action: "refresh_runtime" };
   }
   if (!currentAttemptReplaySafe && !canRecoverSettledToolResults) {
-    recordRecoveryDecision("rejected", "replay_unsafe");
+    recordRecoveryDecision("rejected", stoppedOutputDeclined ?? "replay_unsafe");
     return { action: "proceed" };
   }
 
@@ -668,7 +697,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       attempt.itemLifecycle.activeCount !== 0 ||
       terminalAssistantError
     ) {
-      recordRecoveryDecision("rejected", "replay_unsafe");
+      recordRecoveryDecision("rejected", stoppedOutputDeclined ?? "replay_unsafe");
       return { action: "proceed" };
     }
     const continuation = {
@@ -752,6 +781,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     recordRecoveryDecision("accepted", "prompt_recovery");
     return retry(promptFailureOutcome);
   }
-  recordRecoveryDecision("rejected", "no_recovery");
+  recordRecoveryDecision("rejected", stoppedOutputDeclined ?? "no_recovery");
   return { action: "proceed" };
 }

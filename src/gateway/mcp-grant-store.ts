@@ -52,6 +52,7 @@ export type McpCurrentConversationOrigin = "run-bound-grant" | "server-session" 
 export type McpLoopbackRequestContext = {
   requester?: PluginHookToolRequesterContext;
   requesterOrigin?: RequesterOrigin;
+  toolPolicyCeilingOrigin?: RequesterOrigin;
   operatorProfileId?: string;
   conversationId?: string | null;
   chatType?: ChatType;

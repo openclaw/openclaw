@@ -21,10 +21,14 @@ function suspendRepositoryDiscovery(
   );
 }
 
+// Creates snapshot templates as they are; this pass owns their fetch, advance and validation.
+// The idle pass runs it for every recent repository, and maintenance runs it for one after a
+// create, because a host that is never idle would otherwise leave templates behind origin.
 export async function prewarmRecentManagedTemplates(params: {
   getConfig: () => OpenClawConfig;
   signal: AbortSignal;
   shouldDefer?: () => Promise<boolean>;
+  repoRoot?: string;
 }): Promise<Map<string, string>> {
   const config = params.getConfig();
   const observed = new Map<string, string>();
@@ -55,10 +59,13 @@ export async function prewarmRecentManagedTemplates(params: {
   using _ = observeWorktreeBase(observe);
   for (const recipe of recipes.values()) {
     commitGuard();
+    const repoRoot = recipe.request.template.repoRoot;
+    if (params.repoRoot !== undefined && repoRoot !== params.repoRoot) {
+      continue;
+    }
     if (await params.shouldDefer?.()) {
       break;
     }
-    const repoRoot = recipe.request.template.repoRoot;
     if (await isSandboxWritableWorktreeSource(recipe.request.template, config, process.env)) {
       commitGuard();
       continue;
@@ -67,13 +74,9 @@ export async function prewarmRecentManagedTemplates(params: {
     observed.set(repoRoot, recipe.targetCommit);
     let discovering = false;
     try {
-      if (Date.now() >= recipe.nextFetchAt) {
-        const nextFetchAt = Date.now() + 120_000;
-        for (const other of recipes.values()) {
-          if (other.request.template.repoRoot === repoRoot) {
-            other.nextFetchAt = nextFetchAt;
-          }
-        }
+      const now = Date.now();
+      if (now >= recipe.discovery.nextFetchAt) {
+        recipe.discovery.nextFetchAt = now + 120_000;
         discovering = true;
         const base = await resolveWorktreeBase(
           repoRoot,

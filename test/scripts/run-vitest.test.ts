@@ -13,6 +13,8 @@ import {
   resolveDefaultVitestNoOutputTimeoutMs,
   resolveRunVitestSpawnEnv,
   resolveSharedVitestCompilerEnv,
+  resolveVitestNativeWorkerEnv,
+  withVitestNativeWorkers,
 } from "../../scripts/lib/vitest-process-env.mts";
 import * as testRuntime from "../../scripts/lib/vitest-test-runtime.mts";
 import {
@@ -785,6 +787,96 @@ registerHooks({resolve(specifier, context, nextResolve) {
       ...expected,
       ...PINNED_LOCALE,
     });
+  });
+
+  it.each([
+    { args: ["--maxWorkers=1"], expected: "1" },
+    { args: ["--max-workers", "2"], expected: "2" },
+    { args: ["--maxWorkers", "8"], expected: "4" },
+    { args: ["--maxWorkers=50%"], expected: undefined },
+    { args: ["--maxWorkers=2x"], expected: undefined },
+    { args: ["--maxWorkers=1", "--maxWorkers=2"], expected: undefined },
+    { args: ["--", "--maxWorkers=1"], expected: undefined },
+  ])("sets native limits before the parser loads for $args", ({ args, expected }) => {
+    expect(resolveVitestNativeWorkerEnv({}, args)).toEqual(
+      expected ? { RAYON_NUM_THREADS: expected, TOKIO_WORKER_THREADS: expected } : {},
+    );
+  });
+
+  it("respects native overrides and the lower project or CLI budget", () => {
+    expect(
+      resolveVitestNativeWorkerEnv(
+        { RAYON_NUM_THREADS: "6", OPENCLAW_TEST_WORKERS: "3" },
+        ["file.test.ts", "--", "--maxWorkers=1"],
+        "projects",
+      ),
+    ).toEqual({ RAYON_NUM_THREADS: "6", TOKIO_WORKER_THREADS: "1" });
+    expect(
+      resolveVitestNativeWorkerEnv({ OPENCLAW_TEST_PROJECTS_SERIAL: "1" }, ["--maxWorkers=2"]),
+    ).toEqual({ RAYON_NUM_THREADS: "1", TOKIO_WORKER_THREADS: "1" });
+  });
+
+  it("forwards the extension batch separator but respects Vitest's own separator", () => {
+    const args = ["fixture", "--", "--maxWorkers=1"];
+    expect(resolveVitestNativeWorkerEnv({}, args, "extensions")).toEqual({
+      RAYON_NUM_THREADS: "1",
+      TOKIO_WORKER_THREADS: "1",
+    });
+    expect(resolveVitestNativeWorkerEnv({}, args)).toEqual({});
+    expect(
+      resolveVitestNativeWorkerEnv({}, ["fixture", "--", "--", "--maxWorkers=1"], "extensions"),
+    ).toEqual({});
+  });
+
+  it("only treats the direct wrapper separator as options for delegated tests", async () => {
+    vi.stubEnv("RAYON_NUM_THREADS", undefined);
+    vi.stubEnv("TOKIO_WORKER_THREADS", undefined);
+    vi.stubEnv("OPENCLAW_TEST_WORKERS", undefined);
+    vi.stubEnv("OPENCLAW_VITEST_MAX_WORKERS", undefined);
+    vi.stubEnv("OPENCLAW_TEST_PROJECTS_SERIAL", undefined);
+    try {
+      const args = ["run", "test/scripts/run-vitest.test.ts", "--", "--maxWorkers=1"];
+      await withVitestNativeWorkers(args, "profile", async () => {
+        expect(process.env.RAYON_NUM_THREADS).toBeUndefined();
+        expect(process.env.TOKIO_WORKER_THREADS).toBeUndefined();
+      });
+      await withVitestNativeWorkers(args, "vitest", async () => {
+        expect(process.env.RAYON_NUM_THREADS).toBe("1");
+        expect(process.env.TOKIO_WORKER_THREADS).toBe("1");
+      });
+      await withVitestNativeWorkers(
+        ["--config", "vitest.config.ts", ...args],
+        "vitest",
+        async () => {
+          expect(process.env.RAYON_NUM_THREADS).toBeUndefined();
+          expect(process.env.TOKIO_WORKER_THREADS).toBeUndefined();
+        },
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("lowers only CLI defaults for narrower child shards and restores the environment", async () => {
+    vi.stubEnv("RAYON_NUM_THREADS", "4");
+    vi.stubEnv("TOKIO_WORKER_THREADS", undefined);
+    vi.stubEnv("OPENCLAW_TEST_WORKERS", undefined);
+    vi.stubEnv("OPENCLAW_VITEST_MAX_WORKERS", undefined);
+    vi.stubEnv("OPENCLAW_TEST_PROJECTS_SERIAL", undefined);
+    try {
+      await withVitestNativeWorkers(["--maxWorkers=4"], "projects", async () => {
+        expect(process.env.TOKIO_WORKER_THREADS).toBe("4");
+        const shard = resolveVitestSpawnParams(
+          { ...process.env, OPENCLAW_VITEST_MAX_WORKERS: "1" },
+          "linux",
+        );
+        expect(shard.env).toMatchObject({ RAYON_NUM_THREADS: "4", TOKIO_WORKER_THREADS: "1" });
+      });
+      expect(process.env.RAYON_NUM_THREADS).toBe("4");
+      expect(process.env.TOKIO_WORKER_THREADS).toBeUndefined();
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("suppresses only plugin timing noise on stderr", () => {

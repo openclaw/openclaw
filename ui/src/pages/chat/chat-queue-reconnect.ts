@@ -1,4 +1,5 @@
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionScopeHost } from "../../lib/sessions/index.ts";
 import {
@@ -10,6 +11,14 @@ import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { updateQueuedMessage, type ChatQueueScopedSessionHost } from "./chat-queue.ts";
 import { isQueuedMessageBeingEdited } from "./queued-message-edit.ts";
+
+function disconnectedSend(item: ChatQueueItem): ChatQueueItem {
+  return {
+    ...item,
+    sendState:
+      item.offlineTarget === "guarded" && item.retryAbortedAttempt ? "held" : "waiting-reconnect",
+  };
+}
 
 export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSessionHost) {
   const items = chatOutboxOwner(host).allItems(host);
@@ -31,16 +40,10 @@ export function markQueuedChatSendsWaitingForReconnect(host: ChatQueueScopedSess
       continue;
     }
     if (chatOutboxOwner(host).hasVolatile(host, item.id)) {
-      chatOutboxOwner(host).change(host, item.id, (current) => ({
-        ...current,
-        sendState: "waiting-reconnect",
-      }));
+      chatOutboxOwner(host).change(host, item.id, disconnectedSend);
       continue;
     }
-    updateQueuedMessage(host, item.id, (current) => ({
-      ...current,
-      sendState: "waiting-reconnect",
-    }));
+    updateQueuedMessage(host, item.id, disconnectedSend);
   }
 }
 

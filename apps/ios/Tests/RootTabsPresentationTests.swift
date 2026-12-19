@@ -49,7 +49,7 @@ struct RootTabsPresentationTests {
             .activity: .dashboard("/activity"), .workboard: .dashboard("/workboard"),
             .systems: .dashboard("/systems"),
             .skillWorkshop: .dashboard("/skills/workshop"), .instances: .dashboard("/settings/devices"),
-            .dreaming: .dashboard("/settings/memory/dreams"), .usage: .usage,
+            .usage: .usage,
             .cron: .automations,
         ]
         #expect(Set(expected.keys) == Set(RootTabs.SidebarDestination.allCases))
@@ -337,7 +337,6 @@ struct RootTabsPresentationTests {
             .skillWorkshop,
             .instances,
             .files,
-            .dreaming,
             .desktop,
             .terminal,
         ])
@@ -350,7 +349,6 @@ struct RootTabsPresentationTests {
             "instances",
             "sessions",
             "files",
-            "dreaming",
             "usage",
             "cron",
             "desktop",
@@ -840,7 +838,7 @@ struct RootTabsPresentationTests {
         #expect(RootTabs.pinnedSidebarPagesStorage([]) == "none")
 
         // Storage order is the user's pin order (web parity).
-        let parsed = RootTabs.pinnedSidebarPages(from: "usage,overview,docs,agents")
+        let parsed = RootTabs.pinnedSidebarPages(from: "usage,dreaming,overview,docs,agents")
         #expect(parsed == [.usage])
 
         let storage = RootTabs.pinnedSidebarPagesStorage([.sessions, .activity, .usage])

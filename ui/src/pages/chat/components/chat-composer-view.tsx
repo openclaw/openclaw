@@ -469,8 +469,8 @@ export function renderChatComposerView(
             aria-busy={props.disabledReasonBusy ? "true" : "false"}
             data-composer-layout={mobileResting() ? "single-line" : undefined}
             data-incognito={props.incognito ? "true" : undefined}
-            onOpenclaw-composer-dismiss-invocations={() => {
-              context().state.slashMenu.reset();
+            onOpenclaw-composer-dismiss-invocations={(event) => {
+              context().state.slashMenu.dismiss(event.detail);
               context().state.skillMenu.reset();
               context().state.mentionMenu.close();
               context().state.emojiMenu.dismiss(context().state.composerTextarea);

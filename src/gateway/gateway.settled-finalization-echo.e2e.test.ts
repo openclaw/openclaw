@@ -15,9 +15,7 @@ type TextBlock = { type?: string; text?: string };
 type HistoryMessage = { role?: string; content?: string | TextBlock[] };
 type EchoMode = "echo-then-answer" | "two-echoes";
 
-function extractInputItemText(
-  content: string | Array<{ text?: string }> | undefined,
-): string {
+function extractInputItemText(content: string | Array<{ text?: string }> | undefined): string {
   if (typeof content === "string") {
     return content;
   }
@@ -175,7 +173,11 @@ async function runEchoGatewayScenario(params: {
         }
         if (event.event === "chat") {
           turn.chatEvents.push(payload);
-          if (payload.state === "final" || payload.state === "error" || payload.state === "aborted") {
+          if (
+            payload.state === "final" ||
+            payload.state === "error" ||
+            payload.state === "aborted"
+          ) {
             turn.terminal.resolve(payload);
           }
         }

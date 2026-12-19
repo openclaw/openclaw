@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -9,7 +9,7 @@ import { parseArgs } from "node:util";
 import { isMainThread, parentPort, type MessagePort } from "node:worker_threads";
 import type { TranscriptEvent } from "../../src/config/sessions/session-accessor.sqlite-contract.js";
 import type { ChatHistoryPageCursor } from "../../src/config/sessions/session-history-types.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { registerPerfOwnerReplacement } from "../lib/perf-owner-replacement.ts";
 
 if (isMainThread) {
@@ -283,8 +283,6 @@ try {
               if (profile) {
                 inspector.disconnect();
               }
-              const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-                node.selfSize + node.children.reduce((n, child) => n + sum(child), 0);
               const io = JSON.parse(String(probe.prepare("SELECT buf696_io() AS io").get()!.io));
               assert.equal(hash("sha256", JSON.stringify(page)), hash("sha256", bytes));
               const sample = {
@@ -293,7 +291,7 @@ try {
                 iteration: i,
                 wallMs,
                 cpuMs: (total.user - cpu.user + total.system - cpu.system) / 1000,
-                allocatedBytes: profile ? sum(profile.profile.head) : undefined,
+                allocatedBytes: profile ? sumSampledHeapBytes(profile.profile.head) : undefined,
                 io,
                 replyBytes: page.encodedResponse!.messages.byteLength,
                 sha256: hash("sha256", bytes),

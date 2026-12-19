@@ -3,6 +3,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import pLimit from "p-limit";
 import type {
   ModelChoice,
   ModelRuntimeChoice,
@@ -15,7 +16,7 @@ import { readAcpSessionMetaForEntries } from "../acp/runtime/session-meta-readon
 import { resolveCurrentSessionAgentRuntimeMetadata } from "../agents/agent-runtime-metadata.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
-import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js";
+import { createModelCatalogView } from "../agents/model-catalog-view.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../agents/model-catalog.types.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
 import { prepareCliProviderClassifier } from "../agents/model-selection.js";
@@ -172,7 +173,8 @@ export async function sessionsCommand(
 ) {
   const signal = getAsyncWorkSignal();
   const aggregateAgents = opts.allAgents === true;
-  const cfg = await captureRuntimeConfigAsyncReader()();
+  // Saved catalogs can reuse the derived plugin index only with a captured configuration.
+  const { config: cfg } = await captureRuntimeConfigAsyncReader({ capture: true })();
   const { resolveModelContextTokenProjection } = await import("../agents/context.js");
   const { loadPreparedModelCatalogSnapshot } = await import("../agents/prepared-model-catalog.js");
   const { callGateway, isImplicitLocalGatewayTarget } = await import("../gateway/call.js");
@@ -202,6 +204,7 @@ export async function sessionsCommand(
       agentId: target.agentId,
       storePath: target.storePath,
       projection: "list",
+      clone: false,
     })
       .filter(({ entry }) => activeSince === undefined || entry.updatedAt >= activeSince)
       .map(({ sessionKey, entry }) => ({ agentId: target.agentId, entry, sessionKey }));
@@ -229,7 +232,15 @@ export async function sessionsCommand(
       entry,
     })),
   });
-  const catalogs = new Map<string, Promise<ModelCatalogSnapshot | undefined>>();
+  const prepareCatalog = (snapshot: ModelCatalogSnapshot | undefined) => {
+    if (!snapshot) {
+      return undefined;
+    }
+    const { entries, routeVariants } = snapshot;
+    return { entries, view: createModelCatalogView({ cfg, catalog: entries, routeVariants }) };
+  };
+  const catalogs = new Map<string, Promise<ReturnType<typeof prepareCatalog>>>();
+  const limitSavedCatalog = pLimit(1);
   let catalogWarningShown = false;
   const warnCatalogUnavailable = () => {
     if (!catalogWarningShown) {
@@ -248,195 +259,232 @@ export async function sessionsCommand(
           return undefined;
         })
       : undefined;
-  const rows = await Promise.all(
-    sessionEntries.map(async ({ acpSessionKey, agentId, entry, row }, index) => {
-      const acpMeta = acpSessionMetadata[index];
-      const acpRuntime = acpMeta != null;
-      let modelRef = resolveSessionDisplayModelRef(cfg, row, classifyCliProvider, agentId);
-      if (acpRuntime && isAcpSessionKey(acpSessionKey)) {
-        const acpAgentId = parseAgentSessionKey(acpSessionKey)?.agentId ?? "acp";
-        modelRef = { provider: "acpx", model: `${acpAgentId}-acp` };
-      }
-      if (!modelRef) {
-        return Object.assign(row, {
-          agentId,
-          acpRuntime,
-          agentRuntime: undefined,
-          contextTokens: undefined,
-          displayModelRef: undefined,
-          kind: classifySessionKind(row.key, entry),
-          runtimePolicySessionKey: undefined,
-          runtimeLabel: "",
-        });
-      }
-      const agentRuntime = resolveCurrentSessionAgentRuntimeMetadata({
-        cfg,
-        agentId,
-        sessionEntry: entry,
-        provider: modelRef.provider,
-        model: modelRef.model,
-        sessionKey: acpSessionKey,
-        acpRuntime,
-        acpBackend: acpMeta?.backend,
-      });
-      const catalogKey = `${agentId}\0${entry.spawnedWorkspaceDir ?? ""}\0${modelRef.provider}`;
-      let pendingCatalog = catalogs.get(catalogKey);
-      if (!pendingCatalog) {
-        const readSavedCatalog = () =>
-          loadPreparedModelCatalogSnapshot({
+  const prepareRow = (session: (typeof sessionEntries)[number], index: number) => {
+    const { acpSessionKey, agentId, entry, row } = session;
+    const acpMeta = acpSessionMetadata[index];
+    const acpRuntime = acpMeta != null;
+    let modelRef = resolveSessionDisplayModelRef(cfg, row, classifyCliProvider, agentId);
+    if (acpRuntime && isAcpSessionKey(acpSessionKey)) {
+      const acpAgentId = parseAgentSessionKey(acpSessionKey)?.agentId ?? "acp";
+      modelRef = { provider: "acpx", model: `${acpAgentId}-acp` };
+    }
+    if (!modelRef) {
+      return { session, index, acpRuntime, modelRef: undefined, pendingCatalog: undefined };
+    }
+    const agentRuntime = resolveCurrentSessionAgentRuntimeMetadata({
+      cfg,
+      agentId,
+      sessionEntry: entry,
+      provider: modelRef.provider,
+      model: modelRef.model,
+      sessionKey: acpSessionKey,
+      acpRuntime,
+      acpBackend: acpMeta?.backend,
+    });
+    const catalogKey = `${agentId}\0${entry.spawnedWorkspaceDir ?? ""}\0${modelRef.provider}`;
+    let pendingCatalog = catalogs.get(catalogKey);
+    if (!pendingCatalog) {
+      const readSavedCatalog = () =>
+        limitSavedCatalog(() => {
+          if (signal?.aborted) {
+            return undefined;
+          }
+          return loadPreparedModelCatalogSnapshot({
             config: cfg,
             agentId,
             workspaceDir: entry.spawnedWorkspaceDir,
             readOnly: true,
             providerDiscoveryProviderIds: [modelRef.provider],
           }).catch(() => undefined);
-        const useGatewayCatalog =
-          gatewayOwner &&
-          (!entry.spawnedWorkspaceDir ||
-            entry.spawnedWorkspaceDir === resolveAgentWorkspaceDir(cfg, agentId));
-        pendingCatalog = useGatewayCatalog
-          ? callGateway<ModelsListResult>({
-              config: cfg,
-              localPortOverride: gatewayOwner.port,
-              signal,
-              method: "models.list",
-              params: {
-                agentId,
-                provider: modelRef.provider,
-                view: "all",
-                includeDetails: true,
-                includeDefaultModels: false,
-                preparedOnly: true,
-              },
-            })
-              .then(({ models }) => ({
-                entries: models.map((model) => toSessionCatalogEntry(model)),
-                routeVariants: models.flatMap((model) =>
-                  [model, ...(model.runtimeChoices ?? [])].map((choice) =>
-                    toSessionCatalogEntry(model, choice),
-                  ),
+        });
+      const useGatewayCatalog =
+        gatewayOwner &&
+        (!entry.spawnedWorkspaceDir ||
+          entry.spawnedWorkspaceDir === resolveAgentWorkspaceDir(cfg, agentId));
+      const snapshot = useGatewayCatalog
+        ? callGateway<ModelsListResult>({
+            config: cfg,
+            localPortOverride: gatewayOwner.port,
+            signal,
+            method: "models.list",
+            params: {
+              agentId,
+              provider: modelRef.provider,
+              view: "all",
+              includeDetails: true,
+              includeDefaultModels: false,
+              preparedOnly: true,
+            },
+          })
+            .then(({ models }) => ({
+              entries: models.map((model) => toSessionCatalogEntry(model)),
+              routeVariants: models.flatMap((model) =>
+                [model, ...(model.runtimeChoices ?? [])].map((choice) =>
+                  toSessionCatalogEntry(model, choice),
                 ),
-              }))
-              .catch(() => {
-                if (signal?.aborted) {
-                  return undefined;
-                }
-                warnCatalogUnavailable();
-                return readSavedCatalog();
-              })
-          : readSavedCatalog();
-        catalogs.set(catalogKey, pendingCatalog);
-      }
-      const catalog = await pendingCatalog;
-      const logicalEntry = findModelInCatalog(
-        catalog?.entries ?? [],
-        modelRef.provider,
-        modelRef.model,
-      );
-      if (agentRuntime.id === "auto") {
-        agentRuntime.id = resolveEffectiveAgentRuntime({
-          cfg,
-          agentScope: { kind: "prepared", agentId },
-          sessionKey: acpSessionKey,
-          sessionEntry: entry,
-          provider: modelRef.provider,
-          modelId: modelRef.model,
-          modelApi: logicalEntry?.api,
-          modelBaseUrl: logicalEntry?.baseUrl,
-        });
-      }
-      const catalogEntry =
-        logicalEntry &&
-        selectModelCatalogRuntimeEntry({
-          entry: logicalEntry,
-          routeVariants: catalog?.routeVariants ?? [],
-          runtimeId: agentRuntime.id,
-          allowApiFallback: false,
-        }).entry;
-      const modelContext = resolveModelContextTokenProjection({
-        cfg,
-        provider: modelRef.provider,
-        model: modelRef.model,
-        modelContextWindow: resolveModelContextWindowProfile({
-          catalogEntry,
-          selected: entry.contextWindow,
-        }).contextTokens,
-        modelContextTokens: catalogEntry?.contextTokens,
-        allowCacheLookup: false,
-        allowAsyncLoad: false,
-      });
-      const contextTokens = resolveProjectedSessionContextTokens({
-        entry,
-        provider: modelRef.provider,
-        model: modelRef.model,
-        agentHarnessId: agentRuntime.id,
-        resolvedContextTokens: modelContext.contextTokens,
-        authoredContextTokens: modelContext.authoredContextTokens,
-      });
-      const kind = classifySessionKind(row.key, entry);
-      const key = row.key;
-      const origin = sessionDeliveryOrigin(entry);
-      const deliveryContext = deliveryContextFromSession(entry);
-      const chatType = normalizeChatType(origin?.chatType ?? entry.chatType);
-      let runtimePolicySessionKey: string | undefined;
-      if (chatType === "direct") {
-        const channel = normalizeOptionalString(
-          origin?.provider ?? deliveryContext?.channel ?? origin?.surface,
-        );
-        const to = normalizeOptionalString(origin?.to ?? deliveryContext?.to);
-        const from = normalizeOptionalString(origin?.from);
-        const nativeDirectUserId = normalizeOptionalString(origin?.nativeDirectUserId);
-        const peerId =
-          nativeDirectUserId ??
-          stripChannelRecipientPrefix(to, channel) ??
-          stripChannelRecipientPrefix(from, channel);
-
-        const resolvedPolicySessionKey = resolveRuntimePolicySessionKey({
+              ),
+            }))
+            .catch(() => {
+              if (signal?.aborted) {
+                return undefined;
+              }
+              warnCatalogUnavailable();
+              return readSavedCatalog();
+            })
+        : readSavedCatalog();
+      pendingCatalog = snapshot.then(prepareCatalog);
+      catalogs.set(catalogKey, pendingCatalog);
+    }
+    return { session, index, acpRuntime, modelRef, agentRuntime, pendingCatalog };
+  };
+  type RowPlan = ReturnType<typeof prepareRow>;
+  const projectRow = (plan: RowPlan, catalog: ReturnType<typeof prepareCatalog>) => {
+    const { agentId, acpSessionKey, entry, row } = plan.session;
+    const { acpRuntime, modelRef, agentRuntime } = plan;
+    if (!modelRef) {
+      return {
+        row: Object.assign(row, {
           agentId,
-          cfg,
-          sessionKey: key,
-          ctx: {
-            SessionKey: key,
-            AgentId: agentId,
-            Provider: channel,
-            Surface: normalizeOptionalString(origin?.surface),
-            AccountId: normalizeOptionalString(origin?.accountId ?? deliveryContext?.accountId),
-            ChatType: chatType,
-            NativeDirectUserId: nativeDirectUserId,
-            SenderId: peerId,
-            OriginatingTo: to,
-            From: from,
-            To: to,
-          },
-        });
-        runtimePolicySessionKey =
-          resolvedPolicySessionKey && resolvedPolicySessionKey !== key
-            ? resolvedPolicySessionKey
-            : undefined;
-      }
-      let runtimeLabel = "";
-      if (!opts.json) {
-        const modelProvider = modelRef.provider;
-        const id = normalizeOptionalLowercaseString(agentRuntime.id);
-        const resolvedHarness = id && id !== "openclaw" && id !== "auto" ? id : undefined;
-        runtimeLabel = resolveAgentRuntimeLabel({
-          config: cfg,
-          sessionEntry: entry,
-          resolvedHarness,
-          fallbackProvider: modelProvider,
-          classifyCliProvider,
-        });
-      }
-      return Object.assign(row, {
+          acpRuntime,
+          agentRuntime: undefined,
+          contextTokens: undefined,
+          kind: classifySessionKind(row.key, entry),
+          runtimePolicySessionKey: undefined,
+        }),
+        displayModelRef: undefined,
+        runtimeLabel: "",
+      };
+    }
+    const logicalEntry =
+      catalog && findModelInCatalog(catalog.entries, modelRef.provider, modelRef.model);
+    if (agentRuntime.id === "auto") {
+      agentRuntime.id = resolveEffectiveAgentRuntime({
+        cfg,
+        agentScope: { kind: "prepared", agentId },
+        sessionKey: acpSessionKey,
+        sessionEntry: entry,
+        provider: modelRef.provider,
+        modelId: modelRef.model,
+        modelApi: logicalEntry?.api,
+        modelBaseUrl: logicalEntry?.baseUrl,
+      });
+    }
+    const catalogEntry =
+      logicalEntry &&
+      catalog.view.selectRuntimeEntry({
+        entry: logicalEntry,
+        runtimeId: agentRuntime.id,
+        allowApiFallback: false,
+      }).entry;
+    const modelContext = resolveModelContextTokenProjection({
+      cfg,
+      provider: modelRef.provider,
+      model: modelRef.model,
+      modelContextWindow: resolveModelContextWindowProfile({
+        catalogEntry,
+        selected: entry.contextWindow,
+      }).contextTokens,
+      modelContextTokens: catalogEntry?.contextTokens,
+      allowCacheLookup: false,
+      allowAsyncLoad: false,
+    });
+    const contextTokens = resolveProjectedSessionContextTokens({
+      entry,
+      provider: modelRef.provider,
+      model: modelRef.model,
+      agentHarnessId: agentRuntime.id,
+      resolvedContextTokens: modelContext.contextTokens,
+      authoredContextTokens: modelContext.authoredContextTokens,
+    });
+    const kind = classifySessionKind(row.key, entry);
+    const key = row.key;
+    const origin = sessionDeliveryOrigin(entry);
+    const deliveryContext = deliveryContextFromSession(entry);
+    const chatType = normalizeChatType(origin?.chatType ?? entry.chatType);
+    let runtimePolicySessionKey: string | undefined;
+    if (chatType === "direct") {
+      const channel = normalizeOptionalString(
+        origin?.provider ?? deliveryContext?.channel ?? origin?.surface,
+      );
+      const to = normalizeOptionalString(origin?.to ?? deliveryContext?.to);
+      const from = normalizeOptionalString(origin?.from);
+      const nativeDirectUserId = normalizeOptionalString(origin?.nativeDirectUserId);
+      const peerId =
+        nativeDirectUserId ??
+        stripChannelRecipientPrefix(to, channel) ??
+        stripChannelRecipientPrefix(from, channel);
+
+      const resolvedPolicySessionKey = resolveRuntimePolicySessionKey({
+        agentId,
+        cfg,
+        sessionKey: key,
+        ctx: {
+          SessionKey: key,
+          AgentId: agentId,
+          Provider: channel,
+          Surface: normalizeOptionalString(origin?.surface),
+          AccountId: normalizeOptionalString(origin?.accountId ?? deliveryContext?.accountId),
+          ChatType: chatType,
+          NativeDirectUserId: nativeDirectUserId,
+          SenderId: peerId,
+          OriginatingTo: to,
+          From: from,
+          To: to,
+        },
+      });
+      runtimePolicySessionKey =
+        resolvedPolicySessionKey && resolvedPolicySessionKey !== key
+          ? resolvedPolicySessionKey
+          : undefined;
+    }
+    let runtimeLabel = "";
+    if (!opts.json) {
+      const modelProvider = modelRef.provider;
+      const id = normalizeOptionalLowercaseString(agentRuntime.id);
+      const resolvedHarness = id && id !== "openclaw" && id !== "auto" ? id : undefined;
+      runtimeLabel = resolveAgentRuntimeLabel({
+        config: cfg,
+        sessionEntry: entry,
+        resolvedHarness,
+        fallbackProvider: modelProvider,
+        classifyCliProvider,
+      });
+    }
+    return {
+      row: Object.assign(row, {
         agentId,
         acpRuntime,
         agentRuntime,
         contextTokens,
-        displayModelRef: modelRef,
         kind,
         runtimePolicySessionKey,
-        runtimeLabel,
-      });
+      }),
+      displayModelRef: modelRef,
+      runtimeLabel,
+    };
+  };
+
+  // A catalog can serve thousands of sessions. Wait once per request and preserve listing order by index.
+  const groups = new Map<RowPlan["pendingCatalog"], RowPlan[]>();
+  sessionEntries.forEach((session, index) => {
+    const plan = prepareRow(session, index);
+    const batch = groups.get(plan.pendingCatalog);
+    if (batch) {
+      batch.push(plan);
+    } else {
+      groups.set(plan.pendingCatalog, [plan]);
+    }
+  });
+  catalogs.clear();
+  const rows: ReturnType<typeof projectRow>[] = [];
+  rows.length = sessionEntries.length;
+  await Promise.all(
+    Array.from(groups, async ([request, batch]) => {
+      const catalog = await request;
+      groups.delete(request);
+      for (const plan of batch) {
+        rows[plan.index] = projectRow(plan, catalog);
+      }
     }),
   );
   if (signal?.aborted) {
@@ -461,9 +509,12 @@ export async function sessionsCommand(
       limitApplied: limit ?? null,
       hasMore,
       activeMinutes: activeMinutes ?? null,
-      sessions: rows.map(({ displayModelRef: modelRef, runtimeLabel, ...row }) => {
-        void runtimeLabel;
+      sessions: rows.map(({ row, displayModelRef: modelRef }) => {
         return Object.assign(row, {
+          createdActor: row.createdActor && structuredClone(row.createdActor),
+          owner: row.owner && structuredClone(row.owner),
+          participants: row.participants && structuredClone(row.participants),
+          usageReport: row.usageReport && structuredClone(row.usageReport),
           totalTokens: resolveSessionTotalTokens(row) ?? null,
           totalTokensFresh: resolveFreshSessionTotalTokens(row) !== undefined,
           contextTokens: row.contextTokens ?? null,
@@ -519,13 +570,13 @@ export async function sessionsCommand(
       ].map((column) =>
         Object.assign(column, { header: colorize(rich, theme.heading, column.header) }),
       ),
-      rows: rows.map((row) => ({
+      rows: rows.map(({ row, displayModelRef, runtimeLabel }) => ({
         agent: colorize(rich, theme.accentBright, terminalText`${row.agentId}`),
         kind: formatKindCell(row.kind, rich),
         key: formatSessionKeyCell(row.key, rich),
         age: formatSessionAgeCell(row.updatedAt, rich),
-        model: formatSessionModelCell(row.displayModelRef?.model, rich),
-        runtime: colorize(rich, theme.info, terminalText`${row.runtimeLabel}`),
+        model: formatSessionModelCell(displayModelRef?.model, rich),
+        runtime: colorize(rich, theme.info, terminalText`${runtimeLabel}`),
         tokens: formatTokensCell(
           resolveSessionTotalTokens(row),
           resolveFreshSessionTotalTokens(row),

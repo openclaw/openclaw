@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import * as execApprovals from "../infra/exec-approvals.js";
+import * as updateStatusState from "../infra/update-status-state.js";
+import * as egressProxy from "../secrets/egress-proxy/registry.js";
 import { withMockedPlatform } from "../test-utils/vitest-spies.js";
+import * as durableExec from "./bash-process-durable.js";
 import {
   buildRuntimeContextCustomMessage,
   buildSystemUpdateMessage,
@@ -8,7 +11,11 @@ import {
 import { projectRuntimeContextFragments } from "./internal-runtime-context.js";
 import type { MediaGenerationOperation } from "./media-generation-activity.js";
 import * as mediaActivity from "./media-generation-activity.js";
-import { buildRuntimeFactsContext, omitCarriedSnapshots } from "./runtime-facts-prompt.js";
+import {
+  buildRuntimeFactsContext,
+  omitCarriedSnapshots,
+  pendingUpdateExecHint,
+} from "./runtime-facts-prompt.js";
 
 const params = {
   capabilityToolNames: new Set(["exec"]),
@@ -220,4 +227,86 @@ it("omits snapshots the request already carries unchanged, in either stored carr
   expect(omitCarriedSnapshots([carriers[0]])(await buildRuntimeFactsContext(input))).toEqual([
     fact("## Media Generation Tasks\n- tool=image_generate; none"),
   ]);
+});
+
+it("adds the pending-update background hint only when an unheld campaign and durable exec apply", async () => {
+  const now = Date.parse("2026-12-17T22:00:00Z");
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  const schedule = vi.spyOn(updateStatusState, "getUpdateSchedule");
+  const canStart = vi.spyOn(durableExec, "canStartDurableExecProcess").mockResolvedValue(true);
+  const egress = vi.spyOn(egressProxy, "isSecretEgressProxyActive").mockReturnValue(false);
+  const withCampaign = (overrides: Record<string, unknown> = {}) =>
+    schedule.mockReturnValue({
+      campaign: {
+        id: "c1",
+        state: "waiting-for-idle",
+        announcedAtMs: now,
+        forceAtMs: now + 900_000,
+        updatedAtMs: now,
+        ...overrides,
+      },
+    } as ReturnType<typeof updateStatusState.getUpdateSchedule>);
+  const input = {
+    ...params,
+    sessionKey: "agent:main:main",
+    capabilityToolNames: new Set(["exec", "process"]),
+  };
+  const needle = "A Gateway update restart is pending.";
+  const hasHint = async (override: Partial<Parameters<typeof pendingUpdateExecHint>[0]> = {}) =>
+    (await pendingUpdateExecHint({ ...input, ...override }))?.includes(needle) === true;
+
+  schedule.mockReturnValue(null);
+  expect(await hasHint()).toBe(false);
+  withCampaign({ holdUntilMs: now + 60_000 });
+  expect(await hasHint()).toBe(false);
+
+  withCampaign({ state: "countdown", applyAtMs: now + 60_000 });
+  expect(await hasHint({ capabilityToolNames: new Set(["exec"]) })).toBe(false);
+  expect(await hasHint({ sessionKey: undefined })).toBe(false);
+  expect(await hasHint({ cfg: { tools: { exec: { host: "node" } } } })).toBe(false);
+  expect(await hasHint({ cfg: { tools: { exec: { host: "sandbox" } } } })).toBe(false);
+  expect(await hasHint({ sandboxAvailable: true })).toBe(false);
+  expect(
+    await hasHint({
+      cfg: { tools: { exec: { host: "gateway" } } },
+      execOverrides: { host: "node" },
+    }),
+  ).toBe(false);
+  expect(
+    await hasHint({
+      cfg: { agents: { entries: { main: { tools: { exec: { host: "node" } } } } } },
+    }),
+  ).toBe(false);
+  egress.mockReturnValueOnce(true);
+  expect(await hasHint()).toBe(false);
+  expect(canStart).not.toHaveBeenCalled();
+
+  expect(await hasHint()).toBe(true);
+  expect(
+    await hasHint({
+      sandboxAvailable: true,
+      bashElevated: { enabled: true, allowed: true, defaultLevel: "on" },
+    }),
+  ).toBe(true);
+  expect(
+    await hasHint({
+      cfg: { tools: { exec: { host: "node" } } },
+      execOverrides: { host: "gateway" },
+    }),
+  ).toBe(true);
+  expect(
+    (await buildRuntimeFactsContext(input)).some(
+      (f) => f.kind === "runtime-instruction" && f.text.includes(needle),
+    ),
+  ).toBe(true);
+  expect(
+    (await buildRuntimeFactsContext({ ...input, executionHost: false })).some((f) =>
+      f.text.includes(needle),
+    ),
+  ).toBe(false);
+
+  canStart.mockResolvedValueOnce(false);
+  expect(await hasHint()).toBe(false);
+  schedule.mockReturnValue(null);
+  expect(await hasHint()).toBe(false);
 });

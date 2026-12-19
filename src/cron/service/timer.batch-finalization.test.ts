@@ -384,7 +384,8 @@ describe("cron batch outcome finalization", () => {
       const persisted = await persistedJob(storePath, unstarted.id);
       expect(persisted?.state.queuedAtMs).toBeUndefined();
       expect(persisted?.state.runningAtMs).toBeUndefined();
-      expect(persisted?.state.nextRunAtMs).toBe(DUE_AT + 5_000);
+      expect(persisted?.state.nextRunAtMs).toBe(DUE_AT);
+      expect(persisted?.state.admissionDeferred?.retryAtMs).toBe(DUE_AT + 5_000);
       expectInactive(first.id, unstarted.id);
     } finally {
       allowWrites();

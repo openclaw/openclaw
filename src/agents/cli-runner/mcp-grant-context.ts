@@ -194,6 +194,9 @@ export function buildCliMcpGrantContext(params: {
     sessionKey,
     ...(Object.keys(requester).length > 0 ? { requester } : {}),
     requesterOrigin: captureRequesterOrigin({ ...params.run, sessionKey }),
+    ...(params.run.toolPolicyCeilingOrigin
+      ? { toolPolicyCeilingOrigin: structuredClone(params.run.toolPolicyCeilingOrigin) }
+      : {}),
     operatorProfileId: params.run.operatorProfileId,
     conversationId: params.run.conversationId,
     chatType: params.run.chatType,

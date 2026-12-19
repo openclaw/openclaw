@@ -12,6 +12,7 @@ import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { requestCurrentGitHubOAuthRefresh } from "../github-oauth-lifecycle.js";
 import { personalGitHubStatusAsync as personalGitHubStatus } from "../github-personal-status.js";
 import * as publicationAvailability from "../github-publication-availability.js";
+import * as publicationRead from "./github-personal-authorization.js";
 import {
   expectFailure,
   expectReply,
@@ -195,9 +196,15 @@ it.for(["token", "native"] as const)(
   },
 );
 
-it.each(["refresh", "personal", "receipt"] as const)(
+it.each([
+  ["session", "session"],
+  ["refresh", "identity"],
+  ["personal", "personalStatus"],
+  ["receipt", "sharedReceipt"],
+  ["pending", "pendingPersonal"],
+] as const)(
   "bounds a stalled %s read and prevents late work or a second response",
-  async (phase) => {
+  async (phase, expectedPending) => {
     await withPersonalReadFixture(async (fixture) => {
       const entered = createDeferredCore();
       const pending = createDeferredCore();
@@ -205,7 +212,19 @@ it.each(["refresh", "personal", "receipt"] as const)(
         entered.resolve();
         await pending.promise;
       };
-      if (phase === "refresh") {
+      if (phase === "session") {
+        vi.spyOn(publicationRead, "prepareGitHubPublicationOptionsRead").mockImplementationOnce(
+          async () => {
+            await hold();
+            throw new Error("late session read");
+          },
+        );
+      } else if (phase === "pending") {
+        fixture.personalPending.mockImplementationOnce(async () => {
+          await hold();
+          return null;
+        });
+      } else if (phase === "refresh") {
         vi.mocked(
           publicationAvailability.prepareCurrentGitHubPublicationOptionsIdentity,
         ).mockRestore();
@@ -230,11 +249,26 @@ it.each(["refresh", "personal", "receipt"] as const)(
         await vi.advanceTimersByTimeAsync(4_999);
         expect(respond).not.toHaveBeenCalled();
         await vi.advanceTimersByTimeAsync(1);
-        expectFailure(respond, {
+        const timeout = {
           code: "UNAVAILABLE",
           message: "GitHub publication options timed out after 5 seconds; retry the request.",
           retryable: true,
+        };
+        expect(respond).toHaveBeenCalledWith(false, undefined, timeout, expect.any(Object));
+        const meta: unknown = respond.mock.calls[0]?.[3];
+        expect(meta).toEqual({
+          githubOptionsPending: expect.stringContaining(expectedPending),
+          sessionMs: expect.any(Number),
+          ...(phase === "session"
+            ? {}
+            : {
+                identityMs: expect.any(Number),
+                personalStatusMs: expect.any(Number),
+                pendingPersonalMs: expect.any(Number),
+                sharedReceiptMs: expect.any(Number),
+              }),
         });
+        const atDeadline = structuredClone(meta);
         expect(respond).toHaveBeenCalledOnce();
         await request;
         pending.resolve();
@@ -243,8 +277,9 @@ it.each(["refresh", "personal", "receipt"] as const)(
         if (phase === "refresh") {
           expect(mocks.runCommandBuffered).not.toHaveBeenCalled();
         }
-        expect(fixture.personalConnectionStatus).toHaveBeenCalledOnce();
-        expect(fixture.latestShared).toHaveBeenCalledOnce();
+        expect(meta).toEqual(atDeadline);
+        expect(fixture.personalConnectionStatus).toHaveBeenCalledTimes(phase === "session" ? 0 : 1);
+        expect(fixture.latestShared).toHaveBeenCalledTimes(phase === "session" ? 0 : 1);
       } finally {
         pending.resolve();
         await vi.advanceTimersByTimeAsync(0);

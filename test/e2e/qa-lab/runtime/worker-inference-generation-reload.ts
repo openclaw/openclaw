@@ -766,7 +766,7 @@ export async function runWorkerInferenceGeneration(
       sourcePath: `qa/scenarios/runtime/${SCENARIO_ID}.yaml`,
       docsRefs: ["docs/gateway/cloud-workers.md", "docs/concepts/qa-e2e-automation.md"],
       codeRefs: [
-        "src/gateway/worker-environments/inference-runtime.ts",
+        "src/gateway/worker-environments/inference.ts",
         "src/agents/simple-completion-runtime.ts",
         "test/e2e/qa-lab/runtime/worker-inference-generation-reload.ts",
       ],

@@ -292,10 +292,11 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       }
     }
   }
+  const lastAttempt = recentRuns.find((run) => run.reason !== "dry-run");
   const recoveryRuns = activeRuns.length
     ? activeRuns
-    : lastRun && isFreshUnacknowledgedAbandonedUpdateRun(lastRun)
-      ? [lastRun]
+    : lastAttempt && isFreshUnacknowledgedAbandonedUpdateRun(lastAttempt)
+      ? [lastAttempt]
       : [];
   const recoverySinceMs = recoveryRuns.length
     ? Math.min(...recoveryRuns.map((run) => run.createdAtMs))

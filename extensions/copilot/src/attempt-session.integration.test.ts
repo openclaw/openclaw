@@ -426,7 +426,9 @@ describe("Copilot canonical session persistence", () => {
     expect(nativeHistory.map((entry) => entry.id)).toEqual(["user-1", "assistant-1"]);
     const afterEchoRows = journal.transcriptMessages(await readSessionTranscriptEvents(target));
     expect(
-      afterEchoRows.some((row) => JSON.stringify(row.message).includes("Give results, not progress")),
+      afterEchoRows.some((row) =>
+        JSON.stringify(row.message).includes("Give results, not progress"),
+      ),
     ).toBe(false);
 
     const retryAttempt = await copilot.runCopilotAttempt(

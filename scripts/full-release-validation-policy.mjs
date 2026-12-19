@@ -1910,8 +1910,20 @@ export function planReleaseChildRerun({ childKey, jobs }) {
     return { failed, jobName: npmLeaf[0], mode: "single-job" };
   }
   if (failed.length !== 1) {
+    const gate = "openclaw/ci-gate";
+    const primary = failed.filter(
+      (name) => name !== gate && name !== FULL_RELEASE_CHILD_EVIDENCE_JOB,
+    );
+    const dependency =
+      childKey === "normalCi" &&
+      failed.length === 2 &&
+      failed.includes(gate) &&
+      primary.length === 1 &&
+      blockingJobs.every((job) => job.conclusion === "failure")
+        ? `1 primary failure: ${primary[0]} -> ${gate} must be recomputed; `
+        : "";
     throw new Error(
-      `${childKey} has ${failed.length} blocking failed jobs; refusing a multi-job rerun because GitHub can create persistent duplicate jobs. Start a fresh all-group FRV instead`,
+      `${childKey} has ${failed.length} blocking failed jobs; ${dependency}refusing a multi-job rerun because GitHub can create persistent duplicate jobs. Start a fresh all-group FRV instead`,
     );
   }
   return { failed, jobName: failed[0], mode: "single-job" };
@@ -3205,6 +3217,7 @@ export function qualificationChildDispatchInputs(
     return releaseChildDispatchInputs(workflowSource, args);
   } else if (role === "productPerformance") {
     add("target_ref", target);
+    add("mode", "qa-lab");
     add("profile", "release");
     add("repeat", 3);
     add("deep_profile", false);

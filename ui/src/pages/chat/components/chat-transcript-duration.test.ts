@@ -147,8 +147,9 @@ it("keeps consecutive plain replies tied to their own timing facts", async () =>
   ];
   const props = propsFor("second", messages);
   props.selectedSession = session("second", 20_000);
-  const { container, rerender } = mount(props);
-  await flushDeferredRowPrune();
+  const { container, transcript, rerender } = mount(props);
+  // Initial placement starts at the last row and can yield before mounting earlier replies.
+  await expect.poll(() => transcript.isPositionSettled).toBe(true);
   const durations = () =>
     [...container.querySelectorAll(".msg-meta__duration")].map((node) => node.textContent);
   expect(durations()).toEqual(["Worked for 8s", "Worked for 5s"]);

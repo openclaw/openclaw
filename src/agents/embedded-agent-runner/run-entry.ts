@@ -41,7 +41,6 @@ import { settleFailedRequesterRun, settleRequesterRun } from "../requester-run-s
 import { resolveAgentRunAbortLifecycleFields } from "../run-termination.js";
 import {
   resolveSessionPlacementRuntimeOverride,
-  sessionPlacementUsesWorkerInference,
   withRequiredSessionPlacement,
 } from "../session-placement-admission.js";
 import { buildCompletedAgentUsageMeta, mergeCompletedAgentUsage } from "./completed-usage.js";
@@ -131,6 +130,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   const operatorAuthority = readPreparedRunOperatorAuthority(params.preparedRunAdmission);
   const lifecycleGeneration = captureAgentRunLifecycleGeneration(params.identity.runId);
   const runContext = getAgentRunContext(params.identity.runId);
+  const modelWorkState = { hasModelWork: false };
   const placementRuntime = await resolveSessionPlacementRuntimeOverride(params.identity);
   const assertCurrent = () => {
     params.abortSignal?.throwIfAborted();
@@ -355,7 +355,6 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
         operatorAuthority,
         stickyRefusalFallback: cyberFailover.mode === "auto",
         stickySessionFallback,
-        skipAuthProfileRuntime: await sessionPlacementUsesWorkerInference(params.identity),
         abortSignal: params.abortSignal,
         resolveAgentHarnessRuntimeOverride: resolveCandidateRuntime,
         prepareCandidateChain: async (candidates) => {
@@ -555,7 +554,11 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             const candidate = { runtime: plan.runtime, cli: route.kind === "cli" };
             const result = await params
               .runCandidate(provider, model, {
+                modelWorkState,
                 observeMeteredPhase: (phase) => {
+                  if (phase === "assistant_output_started" || phase === "tool_execution_started") {
+                    modelWorkState.hasModelWork = true;
+                  }
                   if (
                     phase === "model_call_started" ||
                     phase === "assistant_output_started" ||

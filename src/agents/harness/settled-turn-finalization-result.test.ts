@@ -180,9 +180,12 @@ it("refuses complete echoes of the injected recovery instruction and strips reje
     contract,
   ]) {
     try {
-      assertSettledTurnFinalizationResult(safeResult({ content: [{ type: "text", text: echoed }] }), {
-        injectedInstruction,
-      });
+      assertSettledTurnFinalizationResult(
+        safeResult({ content: [{ type: "text", text: echoed }] }),
+        {
+          injectedInstruction,
+        },
+      );
       throw new Error(`expected recovery-echo classification for: ${echoed}`);
     } catch (error) {
       expect(error).toBeInstanceOf(EmptySettledTurnFinalizationError);
@@ -251,9 +254,12 @@ it("rejects standalone contract and base echoes when trailing recovery notices f
   ]) {
     for (const echoed of [contract, baseInstruction, baseWithContract, promptWithNotices]) {
       expect(() =>
-        assertSettledTurnFinalizationResult(safeResult({ content: [{ type: "text", text: echoed }] }), {
-          injectedInstruction: promptWithNotices,
-        }),
+        assertSettledTurnFinalizationResult(
+          safeResult({ content: [{ type: "text", text: echoed }] }),
+          {
+            injectedInstruction: promptWithNotices,
+          },
+        ),
       ).toThrow(EmptySettledTurnFinalizationError);
     }
 

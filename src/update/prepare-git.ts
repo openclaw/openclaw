@@ -1,7 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { isBunRuntime } from "../daemon/runtime-binary.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveExecutablePathAsync } from "../infra/executable-path.js";
@@ -24,6 +23,7 @@ import { prepareGitCandidateNodeRuntime } from "../infra/update-runner-git-node-
 import type { RunStepOptions } from "../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../infra/update-step-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { runsOnBun } from "./preflight.js";
 import { addGitCandidateWorktree } from "./target.js";
 
 export type PrepareResult =
@@ -117,7 +117,6 @@ export async function prepareGit(params: {
     runCommand(gitCommandArgv(cwd, args), {
       cwd,
       env: gitReadOnlyEnvironment(args, { ...env, GIT_OPTIONAL_LOCKS: "0" }),
-      timeoutMs: remaining(),
     });
   const step = (name: string, argv: string[], cwd: string): RunStepOptions => ({
     name,
@@ -142,7 +141,7 @@ export async function prepareGit(params: {
   });
   try {
     // Bun can shadow the Node that pnpm needs when its own directory leads PATH.
-    if (isBunRuntime(params.node) || (params.node === process.execPath && process.versions.bun)) {
+    if (runsOnBun(params.node)) {
       const runtime = await prepareGitCandidateNodeRuntime(
         params.replayedRoot ?? params.checkout,
         env,
@@ -167,7 +166,6 @@ export async function prepareGit(params: {
       const result = await runCommand(["pnpm", name, ...args], {
         cwd: releaseRoot,
         env: commandEnv,
-        timeoutMs: remaining(),
       });
       if (result.code !== 0 || result.killed || result.signal) {
         throw new Error(result.stderr || result.stdout || `${name} exited ${result.code}`);

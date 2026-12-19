@@ -32,10 +32,21 @@ if [[ ${1:-} == --vm ]]; then
   trap 'cleanup' EXIT
   useradd --create-home --shell /bin/bash --groups systemd-journal openclaw-e2e
   uid="$(id -u openclaw-e2e)"
+  install -d -m 755 -o "$uid" -g "$(id -g openclaw-e2e)" /home/openclaw-e2e/.local
 
   payload=/home/openclaw-e2e/installer-payload
+  test_script="$0"
+  test_args=("$payload/candidate.tgz" "$payload/install.sh")
+  case "${3:-snapshots}" in
+    snapshots) ;;
+    resident)
+      test_script="$(dirname "$0")/install-npm-resident-systemd.sh"
+      test_args=(2026.12.11 2026.12.12 "$payload/candidate.tgz" running "$payload/install.sh")
+      ;;
+    *) echo "Unknown installer scenario: $3" >&2; exit 1 ;;
+  esac
   install -d -m 755 "$payload"
-  install -m 644 "$0" "$payload/test.sh"
+  install -m 644 "$test_script" "$payload/test.sh"
   install -m 644 "$1" "$payload/candidate.tgz"
   install -m 644 "$2" "$payload/install.sh"
   registry_env=()
@@ -54,7 +65,7 @@ if [[ ${1:-} == --vm ]]; then
   cd /home/openclaw-e2e
   runuser -u openclaw-e2e -- env -i HOME="$PWD" USER=openclaw-e2e LOGNAME=openclaw-e2e PATH="$PATH" \
     XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
-    "${registry_env[@]}" bash "$payload/test.sh" "$payload/candidate.tgz" "$payload/install.sh" </dev/null
+    "${registry_env[@]}" bash "$payload/test.sh" "${test_args[@]}" </dev/null
   exit
 fi
 pkg="$(realpath "${1:?expected a packed candidate}")"

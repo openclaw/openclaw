@@ -22,6 +22,7 @@ import {
 } from "../routing/session-key.js";
 import {
   createAgentDatabaseAdmissionErrorShape,
+  prepareAgentDatabaseReadAdmissions,
   readAgentDatabaseAdmissionRefusal,
   readAgentDatabaseReadAdmissionRefusal,
 } from "../state/agent-database-admission.js";
@@ -31,6 +32,11 @@ import { resolveSessionSubscriptionKeys } from "./session-subscription-keys.js";
 type RequestedSessionAgentIdResolution =
   | { ok: true; agentId: string }
   | { ok: false; error: ErrorShape };
+
+type RequestedSessionAgentAdmission =
+  | "read"
+  | "write"
+  | ReturnType<typeof prepareAgentDatabaseReadAdmissions>;
 
 export function resolveChatSendSessionKey(
   cfg: OpenClawConfig,
@@ -44,12 +50,14 @@ export function resolveChatSendSessionKey(
 
 function admitRequestedAgent(
   agentId: string,
-  admission: "read" | "write",
+  admission: RequestedSessionAgentAdmission,
 ): RequestedSessionAgentIdResolution {
   const refusal =
-    admission === "read"
-      ? readAgentDatabaseReadAdmissionRefusal(agentId)
-      : readAgentDatabaseAdmissionRefusal(agentId);
+    typeof admission === "function"
+      ? admission(agentId)
+      : admission === "read"
+        ? readAgentDatabaseReadAdmissionRefusal(agentId)
+        : readAgentDatabaseAdmissionRefusal(agentId);
   return refusal
     ? {
         ok: false,
@@ -147,7 +155,7 @@ export function resolveRequestedSessionAgentId(
   cfg: OpenClawConfig,
   key: string | undefined,
   explicitAgentId?: string,
-  admission: "read" | "write" = "write",
+  admission: RequestedSessionAgentAdmission = "write",
 ): RequestedSessionAgentIdResolution {
   const input = resolveRequestedSessionAgentInput(key, explicitAgentId);
   if (!input.ok) {

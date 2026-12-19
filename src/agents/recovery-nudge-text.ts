@@ -13,7 +13,11 @@ export function withAnswerOnlyRecoveryContract(instruction: string): string {
 }
 
 function normalizeExactInstructionText(value: string): string {
-  let normalized = value.trim().replace(/^[>\s]+/gm, "").replace(/\s+/g, " ").trim();
+  let normalized = value
+    .trim()
+    .replace(/^[>\s]+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
   while (normalized.length >= 2) {
     const first = normalized[0];
     if (!first || !OUTER_QUOTE_CHARS.has(first) || normalized.at(-1) !== first) {
@@ -73,7 +77,10 @@ export function isRecoveryInstructionEcho(
     return false;
   }
   const normalizedText = normalizeExactInstructionText(text);
-  return Boolean(normalizedText) && buildCompleteInstructionCandidates(injectedInstruction).has(normalizedText);
+  return (
+    Boolean(normalizedText) &&
+    buildCompleteInstructionCandidates(injectedInstruction).has(normalizedText)
+  );
 }
 
 /**

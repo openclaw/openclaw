@@ -145,6 +145,7 @@ import { GatewayClient } from "./client.js";
 import { enterIsolatedGatewayLiveDiscoveryState } from "./gateway-models.profiles.live.discovery.test-helpers.js";
 import { toLiveModelConfig } from "./gateway-models.profiles.live.model-config.test-helpers.js";
 import {
+  checkGatewayLiveRead,
   createExplicitLiveFallbackModel,
   createGatewayLiveTestModel,
   formatGatewayLiveFailureDiagnostic,
@@ -3690,16 +3691,13 @@ async function requestGatewayAgentText(params: {
       baselineMessageCount,
       params.message,
     );
-    const toolResults = turn.filter(isRecord).filter((msg) => msg.role === "toolResult");
-    expect(
-      toolResults.some((msg) => {
-        const text = extractTranscriptMessageText(msg);
-        return msg.isError !== true && toolOnlyReadMarkers.every((marker) => text.includes(marker));
-      }),
-      `${params.context}: expected a successful tool result containing both file markers ` +
-        `(turn rows: ${turn.length}; tool results: ${toolResults.length}; ` +
-        `failed tool results: ${toolResults.filter((msg) => msg.isError === true).length})`,
-    ).toBe(true);
+    const failure = checkGatewayLiveRead(params.context, turn, (msg) => {
+      const text = extractTranscriptMessageText(msg);
+      return toolOnlyReadMarkers.every((marker) => text.includes(marker));
+    });
+    if (failure) {
+      throw failure;
+    }
     const assistantEntries = sessionAssistantEntriesForLiveProbe(turn, params.modelKey);
     expect(
       assistantEntries.some(({ text }) =>

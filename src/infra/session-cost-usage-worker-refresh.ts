@@ -487,7 +487,7 @@ async function scanJsonlUsageRollup(
   const previousCheckpoint =
     params.previous?.checkpoint.kind === "jsonl" ? params.previous.checkpoint : undefined;
   const archive = params.file.sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX);
-  const readPath = archive ? params.file.sourcePath : params.file.filePath;
+  const readPath = params.file.sourcePath;
   const identityMatches =
     !archive &&
     previousCheckpoint &&
@@ -496,7 +496,7 @@ async function scanJsonlUsageRollup(
     previousCheckpoint.parsedOffset <= params.file.size &&
     params.file.size > previousCheckpoint.observedSize;
   const previousAnchor = identityMatches
-    ? await readJsonlAnchorHash(params.file.filePath, previousCheckpoint.parsedOffset)
+    ? await readJsonlAnchorHash(readPath, previousCheckpoint.parsedOffset)
     : undefined;
   const appendOnly = Boolean(
     identityMatches && previousAnchor === previousCheckpoint?.anchorHash && params.previous,
@@ -628,6 +628,7 @@ async function scanSqliteUsageRollup(params: RollupScanInput): Promise<UsageCost
       mtimeMs: params.file.mtimeMs,
       anchorHash,
       ...(generation !== undefined ? { generation } : {}),
+      rewriteUpdatedAtMs: params.file.rewriteUpdatedAtMs,
       ...(visibleLeafId ? { visibleLeafId } : {}),
     });
   });
@@ -705,7 +706,7 @@ async function scanJsonlLatencyFrom(
   offset: number | undefined,
 ): Promise<boolean> {
   const anchorHash =
-    offset === undefined ? undefined : await readJsonlAnchorHash(params.file.filePath, offset);
+    offset === undefined ? undefined : await readJsonlAnchorHash(params.file.sourcePath, offset);
   if (offset === undefined || !anchorHash) {
     return false;
   }
@@ -757,7 +758,7 @@ export async function rescanJsonlQuarterLatency(
 ): Promise<boolean> {
   const find = (role: "user" | undefined) =>
     findJsonlLineBefore(
-      params.file.filePath,
+      params.file.sourcePath,
       params.endOffset,
       params.quarterStartMs,
       role,

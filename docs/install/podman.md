@@ -173,6 +173,8 @@ Keep the generated `--bind lan`. Bind modes `loopback` and `tailnet` select host
 
 The launch script and Quadlet bind-mount host state into the container: `OPENCLAW_CONFIG_DIR` -> `/home/node/.openclaw`, `OPENCLAW_WORKSPACE_DIR` -> `/home/node/.openclaw/workspace`. By default those are host directories, not anonymous container state, so `openclaw.json`, shared and per-agent SQLite auth stores, channel/provider state, sessions, and workspace survive container replacement. Setup also seeds `gateway.controlUi.allowedOrigins` for `127.0.0.1` and `localhost` on the published gateway port so the local dashboard works with the container's non-loopback bind.
 
+When `gateway.publicOrigin` is set and `allowedOrigins` is unset, setup leaves the list unset; the manual launcher passes the published address to the Gateway. With current images, localhost publishing, and auth mode other than `trusted-proxy`, the Gateway accepts the public origin plus `localhost` and `127.0.0.1` on that port for that run.
+
 Useful env vars for the manual launcher (persist these in `~/.openclaw/.env`; the launcher reads that file before finalizing container/image defaults):
 
 | Var                                        | Default          | Effect                                 |
