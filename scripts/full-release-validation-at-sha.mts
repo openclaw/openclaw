@@ -13,6 +13,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -251,6 +252,9 @@ always performs read-only reconciliation. --reconcile-request refuses a missing 
 --resume-request continues an admitted candidate request before its first Q workflow
 POST, reusing an exact existing Q ref after interrupted creation. After a
 qualification POST it is observation-only, never a redispatch.
+Fresh validation checks committed mock exports before dispatch. For older tooling or
+historical candidates, --skip-local-mock-preflight logs and skips only this local check.
+Build-only and retained requests are unchanged.
 Retain the artifact until operator cleanup; its loss never proves non-execution.
 Frozen tooling must declare FULL_RELEASE_DISPATCH_WITNESS_CONTRACT=1 before a new request.
 Prints the frozen candidate/tooling, effective profile, group, and soak selection
@@ -473,6 +477,7 @@ export function parseArgs(argv: string[]) {
     specifiedInputs: [] as string[],
     pinAdmissionWorkflow: false,
     keepBranch: false,
+    skipLocalMockPreflight: false,
     dryRun: false,
     inputs,
   };
@@ -514,6 +519,10 @@ export function parseArgs(argv: string[]) {
     }
     if (arg === "--keep-branch") {
       args.keepBranch = true;
+      continue;
+    }
+    if (arg === "--skip-local-mock-preflight") {
+      args.skipLocalMockPreflight = true;
       continue;
     }
     if (arg === "--dry-run") {
@@ -942,17 +951,18 @@ function validatePublishCandidateChangelog(
   console.log(`Release notes and contribution record pass the ${releaseTag} candidate gates`);
 }
 
-function targetVersionForTarget(targetSha: string): string {
-  let version: unknown;
+function targetManifest(targetSha: string) {
+  let manifest: { version?: unknown; scripts?: Record<string, unknown> };
   try {
-    version = JSON.parse(run("git", ["show", `${targetSha}:package.json`])).version;
+    manifest = JSON.parse(run("git", ["show", `${targetSha}:package.json`]));
   } catch {
     throw new Error(`Could not read package.json from target SHA ${targetSha}`);
   }
+  const { version, scripts } = manifest;
   if (typeof version !== "string" || !/^[0-9]{4}\.[0-9]+\.[0-9]+(?:-.+)?$/u.test(version)) {
     throw new Error(`Target SHA ${targetSha} has an invalid package version`);
   }
-  return version;
+  return { version, hasMockCheck: Boolean(scripts?.["check:test-mock-exports"]) };
 }
 
 export function releaseProfileForVersion(version: string): "beta" | "stable" {
@@ -2429,6 +2439,25 @@ function previewEvidenceReuse({
   }
 }
 
+// Retained artifact discovery parses the frozen workflow in a detached checkout without dependencies.
+function prepareReleaseVerifierYaml(worktree: string) {
+  const manifest = JSON.parse(readFileSync(join(worktree, "package.json"), "utf8")) as {
+    dependencies?: Record<string, string>;
+  };
+  const pinned = manifest.dependencies?.yaml;
+  if (!pinned) {
+    return;
+  }
+  const yamlManifest = fileURLToPath(import.meta.resolve("yaml/package.json"));
+  const { version } = JSON.parse(readFileSync(yamlManifest, "utf8")) as { version: string };
+  if (pinned !== version) {
+    throw new Error(`Release verifier requires yaml ${pinned}, but the controller has ${version}.`);
+  }
+  const modules = join(worktree, "node_modules");
+  mkdirSync(modules);
+  symlinkSync(dirname(yamlManifest), join(modules, "yaml"), "junction");
+}
+
 function verifyReleaseEvidence(
   parentRunId: string,
   workflowSha: string,
@@ -2440,6 +2469,7 @@ function verifyReleaseEvidence(
     run("git", ["worktree", "add", "--detach", verifierWorktree, workflowSha], {
       stdio: ["ignore", "ignore", "inherit"],
     });
+    prepareReleaseVerifierYaml(verifierWorktree);
     const verifier = releaseEvidenceVerifierPath(verifierWorktree);
     const evidence: unknown = JSON.parse(
       run(process.execPath, [
@@ -2579,7 +2609,7 @@ async function main() {
   );
   const targetSha = resolveTargetSha(args.sha, args.targetRef);
   preflightTargetShaFetch(targetSha);
-  const targetVersion = targetVersionForTarget(targetSha);
+  const { version: targetVersion, hasMockCheck } = targetManifest(targetSha);
   const targetProfile = releaseProfileForVersion(targetVersion);
   const publicationIntent = normalizePublicationIntent(
     args.inputs.validation_purpose,
@@ -2627,6 +2657,19 @@ async function main() {
     : undefined;
   if (admissionWorkflowSha) {
     assertAdmissionContract(admissionWorkflowSha, args.inputs.preflight_first === "true");
+  }
+  if (args.inputs.rerun_group !== "build-only") {
+    if (args.skipLocalMockPreflight) {
+      console.warn(
+        `Skipping local mock-export preflight for ${targetSha} (--skip-local-mock-preflight)`,
+      );
+    } else if (hasMockCheck) {
+      const { checkFrozenMockExports } = await import("./check-test-mock-exports.mts");
+      requireDispatch(
+        checkFrozenMockExports(process.cwd(), targetSha) === 0,
+        `Local mock-export preflight failed for ${targetSha}; no workflow was dispatched. Fix the candidate or use --skip-local-mock-preflight to defer to hosted validation.`,
+      );
+    }
   }
   if (candidateOwned) {
     warnCandidateToolingLag(workflowSha);

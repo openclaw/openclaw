@@ -169,6 +169,7 @@ export type CronServiceDeps = {
       contextKey?: string;
       deliver?: false;
       skipRepairAfterPost?: true;
+      plainOnly?: true;
       requireExactSessionKey?: true;
       deliveryContext?: DeliveryContext;
       expectedTarget?: SessionEventTarget;
@@ -332,6 +333,7 @@ export type CronServiceDeps = {
 export type CronFailureRepairRequest = {
   jobId: string;
   repairId: string;
+  onAccepted?: () => void;
   timeoutMs: number;
   agentId?: string;
   sessionKey: string;

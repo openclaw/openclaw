@@ -154,7 +154,7 @@ describe("candidate update admission", () => {
     expect(readVerdict()).toMatchObject({
       verdict: "admit",
       reasons: [],
-      warnings: [{ code: "config-warning", message: expect.stringContaining("legacy fields") }],
+      warnings: [],
       facts: { checks: expect.arrayContaining([{ name: "config", status: "warn" }]) },
     });
     expect(snapshotFiles()).toEqual(before);
@@ -756,8 +756,8 @@ describe("candidate update admission", () => {
         ...(verdict === "admit"
           ? {
               reasons: [],
-              warnings: expect.arrayContaining([
-                { code: "config-warning", message: expect.stringContaining("legacy fields") },
+              warnings: expect.not.arrayContaining([
+                expect.objectContaining({ message: expect.stringContaining("legacy fields") }),
               ]),
             }
           : { reasons: [expect.objectContaining({ code: "invalid-config" })] }),
@@ -875,7 +875,7 @@ module.exports = {
     expect(verdict).toMatchObject({
       verdict: "refuse",
       reasons: [expect.objectContaining({ code: "database-schema-preflight" })],
-      warnings: [{ code: "config-warning", message: expect.stringContaining("legacy fields") }],
+      warnings: [],
     });
     expect(verdict.facts.checks.filter(({ name }) => name === "database-schema")).toEqual([
       { name: "database-schema", status: "refuse", detail: expect.any(String) },

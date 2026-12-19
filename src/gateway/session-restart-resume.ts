@@ -219,7 +219,13 @@ async function persistRunningSessions(
               !session.interruptedOperation &&
               !session.sourceRunId &&
               isCompletedRequesterSettleTurn(entry);
-            if (!session.needsResume || completedSettleWait) {
+            const completedSelectedRun =
+              session.sourceRunId &&
+              entry.status === "done" &&
+              entry.lastRunId === session.sourceRunId &&
+              !entry.lifecycleRunId &&
+              (!entry.activeWriterRunId || entry.activeWriterRunId === session.sourceRunId);
+            if (!session.needsResume || completedSettleWait || completedSelectedRun) {
               preserve.push(savedSession);
               summary.record(
                 session.agentId,
@@ -716,10 +722,16 @@ async function resumeRestartStore(
                     event: {
                       runId: orphanedRun,
                       ts: Date.now(),
-                      data: { phase: "end", aborted: true, stopReason: "restart" },
+                      data:
+                        reason === "reply-completed"
+                          ? { phase: "end" }
+                          : { phase: "end", aborted: true, stopReason: "restart" },
                     },
                   })
-                : {}),
+                : reason === "reply-completed" &&
+                    (selected.abortedLastRun || selected.status === "killed")
+                  ? { status: "done" as const, abortedLastRun: false }
+                  : {}),
             };
             return {
               result: marker ? { entry, marker, parked, skip, childResume } : undefined,

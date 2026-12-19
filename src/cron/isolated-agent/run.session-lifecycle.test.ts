@@ -6,6 +6,7 @@ import { resolvePreparedRunAdmission } from "../../agents/admitted-run-context.j
 import type { RunCliAgentParams } from "../../agents/cli-runner/types.js";
 import { createAttemptNestedToolActivityState } from "../../agents/embedded-agent-runner/run/attempt-nested-tool-activity.js";
 import { prepareEmbeddedAttemptStream } from "../../agents/embedded-agent-runner/run/attempt-stream-prepare.js";
+import type { RunEmbeddedAgentInternalParams } from "../../agents/embedded-agent-runner/run/internal-params.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../../agents/embedded-agent-runner/runs.test-support.js";
 import { createStubSessionHarness } from "../../agents/embedded-agent-subscribe.e2e-harness.js";
@@ -205,6 +206,59 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
       ).toBeUndefined();
     },
   );
+
+  it("keeps the compacted transcript and original run key across a restart", async () => {
+    const actual = await vi.importActual<typeof import("./session.js")>("./session.js");
+    resolveCronSessionMock.mockImplementation(actual.prepareCronSession);
+    loadSessionEntryMock.mockImplementation(actual.loadCronSessionEntryLatest);
+    patchSessionEntryMock.mockImplementation(accessor.patchSessionEntryCore);
+    const storePath = path.join(sessionDirs.make(), "openclaw-agent.sqlite");
+    const run = (state = {}) =>
+      runCronIsolatedAgentTurn(
+        makeIsolatedAgentParamsFixture({
+          agentId: "main",
+          cfg: { session: { store: storePath } },
+          sessionKey: "cron:report",
+          trigger: "cron",
+          job: makeIsolatedAgentJobFixture({ id: "report", delivery: { mode: "none" }, state }),
+        }),
+      );
+    const sessionId = "compacted-report";
+    runEmbeddedAgentMock.mockImplementationOnce(async (params: RunEmbeddedAgentInternalParams) => {
+      assert(params.sessionKey);
+      const target = { agentId: "main", storePath, sessionKey: params.sessionKey, sessionId };
+      await accessor.patchSessionEntryCore(target, () => ({ sessionId }));
+      params.onCompactionAccounting?.({
+        kind: "durable",
+        count: 1,
+        hostCompactionCommitted: true,
+        previousSessionId: params.sessionId,
+        target,
+      });
+      throw createAgentRunRestartAbortError();
+    });
+    const interrupted = await run();
+    expect(interrupted.interruptedByRestart).toBe(true);
+    expect(interrupted.sessionId).toBe(sessionId);
+    runEmbeddedAgentMock.mockResolvedValueOnce({
+      payloads: [{ text: "done" }],
+      meta: { durationMs: 1 },
+    });
+    const resumed = await run({
+      restartRetryConsumed: { sessionId },
+      restartResume: {
+        receiptId: "scheduled-report",
+        phase: "running",
+        sessionId,
+        remainingTimeoutMs: 30000,
+      },
+    });
+    expect(resumed.status).toBe("ok");
+    expect(runEmbeddedAgentMock.mock.lastCall?.[0]).toMatchObject({
+      sessionId,
+      sessionKey: interrupted.sessionKey,
+    });
+  });
 
   it("keeps attempt timeouts separate from the cron budget across a restart resume", async () => {
     const actualSession = await vi.importActual<typeof import("./session.js")>("./session.js");

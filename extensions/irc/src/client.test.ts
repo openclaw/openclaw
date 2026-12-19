@@ -89,6 +89,9 @@ async function startLoopbackIrcServer(options?: {
   return {
     ...server,
     lines,
+    get connected() {
+      return connected;
+    },
     quitReceived: quitReceived.promise,
     get socketClosed() {
       return connected ? socketClosed.promise : Promise.resolve();
@@ -147,6 +150,33 @@ describe("irc client nickserv", () => {
     });
 
     expect(result.lines).toContain(String.raw`PRIVMSG NickServ :IDENTIFY pa\tss\new\x41 JOIN #bad`);
+  });
+
+  it("skips NickServ GHOST, IDENTIFY, and REGISTER during status probes", async () => {
+    const server = await startLoopbackIrcServer({ rejectInitialNick: true });
+    const result = await probeIrc({
+      channels: {
+        irc: {
+          host: "127.0.0.1",
+          port: server.port,
+          tls: false,
+          nick: "bot",
+          nickserv: {
+            enabled: true,
+            password: "secret",
+            register: true,
+            registerEmail: "bot@example.com",
+          },
+        },
+      },
+    });
+    expect(result.ok).toBe(true);
+    await withTimeout(server.quitReceived, 1000, "IRC probe quit");
+    expect(server.lines.filter((line) => line.startsWith("PRIVMSG "))).toEqual([]);
+    expect(server.lines.filter((line) => line.startsWith("NICK "))).toEqual([
+      "NICK bot",
+      expect.stringMatching(/^NICK bot_\d*$/),
+    ]);
   });
 });
 
@@ -719,6 +749,17 @@ describe("IRC formatted text on the wire", () => {
       },
     });
     cfg = { channels: { irc: { host: "127.0.0.1", port: server.port, tls: false, nick: "bot" } } };
+  });
+
+  it.each(["account", "channel"])("rejects a disabled %s before connecting", async (scope) => {
+    const irc = cfg.channels!.irc!;
+    irc.enabled = scope !== "channel";
+    irc.accounts = { work: { enabled: scope !== "account" } };
+    await expect(send("hello", { accountId: "work" })).rejects.toThrow(
+      'IRC is disabled for account "work".',
+    );
+    expect(server.connected).toBe(false);
+    expect(server.lines).toEqual([]);
   });
 
   it.each([undefined, "parent-1"])("rejects sanitized-empty (%s)", async (replyToId) => {
