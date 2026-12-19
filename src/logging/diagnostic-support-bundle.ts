@@ -35,12 +35,16 @@ export function textSupportBundleFile(
   };
 }
 
-export function supportBundleContents(files: readonly DiagnosticSupportBundleFile[]) {
-  return files.map((file) => ({
+function describeSupportBundleFile(file: DiagnosticSupportBundleFile) {
+  return {
     path: file.path,
     mediaType: file.mediaType,
     bytes: Buffer.byteLength(file.content, "utf8"),
-  }));
+  };
+}
+
+export function supportBundleContents(files: readonly DiagnosticSupportBundleFile[]) {
+  return files.map(describeSupportBundleFile);
 }
 
 function assertSafeBundleRelativePath(pathName: string): string {
@@ -73,12 +77,14 @@ export async function writeSupportBundleDirectory(params: {
 }) {
   await fsp.mkdir(path.dirname(params.outputDir), { recursive: true, mode: 0o700 });
   await fsp.mkdir(params.outputDir, { mode: 0o700 });
-  const contents = supportBundleContents(params.files);
+  const contents = [];
   let buffer: Uint8Array | undefined;
-  for (const [index, file] of params.files.entries()) {
+  for (const file of params.files) {
     const filePath = resolveSupportBundleFilePath(params.outputDir, file.path);
     await fsp.mkdir(path.dirname(filePath), { recursive: true, mode: 0o700 });
-    if (contents[index].bytes <= DIRECTORY_WRITE_BUFFER_BYTES) {
+    const item = describeSupportBundleFile(file);
+    contents.push(item);
+    if (item.bytes <= DIRECTORY_WRITE_BUFFER_BYTES) {
       await fsp.writeFile(filePath, file.content, { encoding: "utf8", flag: "wx", mode: 0o600 });
       continue;
     }

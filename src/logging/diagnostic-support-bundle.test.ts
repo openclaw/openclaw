@@ -84,7 +84,7 @@ it("reuses one bounded UTF-8 buffer across large directory files", async () => {
     const expected = Buffer.from(file.content);
     expect(fs.readFileSync(target).equals(expected)).toBe(true);
     expect(fs.statSync(target).mode & 0o777).toBe(0o600);
-    expect(contents[index].bytes).toBe(expected.length);
+    expect(contents[index]?.bytes).toBe(expected.length);
   }
 });
 
