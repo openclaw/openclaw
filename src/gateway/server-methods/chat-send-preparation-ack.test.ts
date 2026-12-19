@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
@@ -107,6 +108,9 @@ it("records settled Memory input completion through directly committed chat cust
   const dispatch = dispatchInboundMessageMock.getMockImplementation()!;
   dispatchInboundMessageMock.mockImplementationOnce(async (params) => {
     const result = await dispatch(params);
+    if (!isRecord(result)) {
+      throw new Error("Expected a record from the dispatch fixture");
+    }
     params.replyOptions?.onAgentRunTerminalOutcome?.("completed");
     return recordAgentRunTerminalOutcome(result, "completed");
   });
@@ -123,7 +127,11 @@ it("records settled Memory input completion through directly committed chat cust
     expect(original?.completion).toMatchObject({ status: "ok", reason: "completed" });
     const transcript = structuredClone(fixture.readTranscript());
     const userRows = transcript?.filter(
-      (entry) => entry.type === "message" && entry.message.role === "user",
+      (entry) =>
+        isRecord(entry) &&
+        entry.type === "message" &&
+        isRecord(entry.message) &&
+        entry.message.role === "user",
     );
     expect(userRows).toHaveLength(1);
     const dispatches = dispatchInboundMessageMock.mock.calls.length;

@@ -300,23 +300,17 @@ export async function importAgentMemories(host: ControlUiHost, base: Page["base"
         }
         let report = statusFromText(result.terminalReply?.text ?? "");
         if (replayed || !result.terminalReply) {
-          const history = await host.request<
-            Parameters<typeof memoryReport>[3] & {
-              sessionInfo?: ScribeSnapshot["session"] & { hasActiveRun?: boolean };
-            }
-          >("chat.history", { sessionKey: session.key, agentId: id, limit: 100 });
-          const current = history.sessionInfo;
-          if (
-            replayed &&
-            (!current ||
-              current.sessionId !== session.sessionId ||
-              current.hasActiveRun !== false ||
-              history.inFlightRun)
-          ) {
+          const history = await host.request<Parameters<typeof memoryReport>[3]>("chat.history", {
+            sessionKey: session.key,
+            agentId: id,
+            limit: 100,
+          });
+          if (replayed && history.sessionId !== session.sessionId) {
             continue;
           }
-          report = (await memoryReport(host, session, id, history, true, runId)).result;
-          if (!report && (!Array.isArray(history.messages) || history.olderCursor)) {
+          const recovered = await memoryReport(host, session, id, history, true, runId);
+          report = recovered.result;
+          if (!report && recovered.needsOlder) {
             throw new ScribeActionError(t("knowledge.scribes.actionFailed"));
           }
         }

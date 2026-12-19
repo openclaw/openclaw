@@ -223,6 +223,7 @@ const isUser = (message: unknown) => isRecord(message) && message.role === "user
 const lastSent = (messages: readonly unknown[]) => messages.findLastIndex(isUser);
 
 type ScribeHistory = {
+  sessionId?: string;
   olderCursor?: string;
   messages?: unknown[];
   pendingInputs?: {
@@ -441,6 +442,29 @@ export async function memoryReport(
   runId?: string,
 ) {
   const first = selectMemoryReport(session, history, visible, Boolean(history.olderCursor), runId);
+  if (runId) {
+    let page: ScribeHistory | undefined = history;
+    let cursor: string | undefined;
+    while (page) {
+      if (
+        !session.sessionId ||
+        page.sessionId !== session.sessionId ||
+        !Array.isArray(page.messages)
+      ) {
+        break;
+      }
+      const selected = selectMemoryReport(session, page, visible, Boolean(page.olderCursor), runId);
+      if (selected.result || !page.olderCursor) {
+        return { ...selected, needsOlder: false };
+      }
+      if (page.olderCursor === cursor) {
+        break;
+      }
+      cursor = page.olderCursor;
+      page = await readHistory(host, session, agentId, cursor);
+    }
+    return { ...first, result: undefined, needsOlder: true };
+  }
   if (!first.needsOlder || !history.olderCursor) {
     return first;
   }

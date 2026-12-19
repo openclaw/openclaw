@@ -245,7 +245,11 @@ function memoryImportFixture(
     stopped: false,
     terminalLost: false,
     birchReport: "needs attention" as string | undefined,
-    historyState: "done" as "done" | "running" | "unknown",
+    historyState: "done" as "done" | "running" | "unknown" | "replaced",
+    historyPages: undefined as
+      | { sessionId?: string; messages?: unknown[]; olderCursor?: string }[]
+      | undefined,
+    historyRequests: [] as { sessionKey: unknown; agentId: unknown; cursor: unknown }[],
     historyLastRunId: undefined as string | undefined,
     reportReads: 0,
     historyFailure: undefined as "initial" | "older" | undefined,
@@ -309,20 +313,56 @@ function memoryImportFixture(
           input.sessionKey === params.sessionKey && input.expectedSessionId === session?.sessionId,
       )?.idempotencyKey;
       const recovering = state.recovery && params.agentId === state.recoveryAgent;
+      if (recovering && !params.inputRunIds) {
+        state.historyRequests.push({
+          sessionKey: params.sessionKey,
+          agentId: params.agentId,
+          cursor: params.cursor,
+        });
+      }
       if (
         recovering &&
         !params.inputRunIds &&
-        (state.historyFailure === "initial" || params.cursor)
+        (state.historyFailure === "initial" || (state.historyFailure === "older" && params.cursor))
       ) {
         if (params.cursor) {
           state.olderHistoryFailures += 1;
         }
         throw new Error("Report history unavailable");
       }
+      if (recovering && !params.inputRunIds && state.historyPages) {
+        const previous = params.cursor
+          ? state.historyPages.findIndex((page) => page.olderCursor === params.cursor)
+          : -1;
+        if (params.cursor && previous === -1) {
+          throw new Error("Unknown history page cursor");
+        }
+        const page = state.historyPages[previous + 1];
+        if (!page) {
+          throw new Error("Read past the exact report");
+        }
+        return {
+          sessionInfo: {
+            ...session,
+            lastRunId: state.historyLastRunId ?? runId,
+            status: "done",
+            hasActiveRun: false,
+            activeRunIds: [],
+          },
+          ...page,
+        };
+      }
       const active = recovering && state.historyState === "running";
+      const activeRunId = state.historyLastRunId ?? runId;
+      const sessionId =
+        recovering && !params.inputRunIds && state.historyState === "unknown"
+          ? undefined
+          : recovering && !params.inputRunIds && state.historyState === "replaced"
+            ? "replacement-session"
+            : session?.sessionId;
       const report = params.agentId === "ember" ? "done" : state.birchReport;
       return {
-        sessionId: session?.sessionId,
+        sessionId,
         inputReceipts: runId
           ? [{ runId, cancelled: state.stopped && params.agentId === "birch" }]
           : [],
@@ -331,13 +371,14 @@ function memoryImportFixture(
           : {
               sessionInfo: {
                 ...sessions.get(String(params.sessionKey)),
+                sessionId,
                 lastRunId: active ? undefined : (state.historyLastRunId ?? runId),
                 status: active ? "running" : "done",
                 hasActiveRun: Boolean(active),
-                activeRunIds: active ? [runId] : [],
+                activeRunIds: active ? [activeRunId] : [],
               },
             }),
-        ...(active ? { inFlightRun: { runId } } : {}),
+        ...(active ? { inFlightRun: { runId: activeRunId } } : {}),
         ...(recovering && state.historyFailure === "older" ? { olderCursor: "older-report" } : {}),
         messages: runId
           ? [
@@ -524,7 +565,7 @@ it.each([
   expect(state.creationReceiptMisses).toBe(2);
 });
 
-it("recovers completed exact-run imports when native wait cannot restore the result", async () => {
+it("recovers completed exact-run imports while unrelated later work is active", async () => {
   const { invoke, state, sessions, inputs, sends } = memoryImportFixture({}, true);
   state.queued = false;
   state.birchReport = "done";
@@ -533,6 +574,7 @@ it("recovers completed exact-run imports when native wait cannot restore the res
   state.recovery = "done";
   state.recoveryAgent = "ember";
   state.historyLastRunId = "unrelated-run";
+  state.historyState = "running";
   await expect(invoke()).resolves.toBeUndefined();
   expect(state.recoveryWaits).toBe(1);
   expect(inputs).toHaveLength(2);
@@ -541,6 +583,7 @@ it("recovers completed exact-run imports when native wait cannot restore the res
   expect(state.preflights).toBe(2);
 
   state.recoveryAgent = "birch";
+  state.historyState = "done";
   for (const report of ["needs attention", undefined]) {
     state.recoveryWaits = 0;
     state.birchReport = report;
@@ -569,7 +612,7 @@ it("recovers completed exact-run imports when native wait cannot restore the res
   state.terminalLost = false;
   state.recovery = "live";
   state.replayStatus = "ok";
-  for (const historyState of ["running", "unknown"] as const) {
+  for (const historyState of ["replaced", "unknown"] as const) {
     state.historyState = historyState;
     state.recoveryWaits = 0;
     state.liveWait = Promise.withResolvers<unknown>();
@@ -595,6 +638,72 @@ it("recovers completed exact-run imports when native wait cannot restore the res
   expect(sends.every((send) => send.model === undefined)).toBe(true);
   expect(sends.every((send) => send.requireIdle === undefined)).toBe(true);
   expect(sends.every((send) => send.retryAbortedAttempt === undefined)).toBe(true);
+});
+
+it("recovers an exact original report beyond the display history budget", async () => {
+  const { invoke, state, inputs, sends, sessions } = memoryImportFixture({}, true);
+  state.queued = false;
+  state.birchReport = "done";
+  await expect(invoke()).rejects.toThrow("Connection closed");
+  const original = inputs[0]!;
+  const sessionId = String(original.expectedSessionId);
+  const cursor = (messageId: string) =>
+    `history-page:${Buffer.from(
+      JSON.stringify({ sessionId, source: "transcript", messageId, direction: "older" }),
+    ).toString("base64url")}`;
+  const report = (runId: unknown, status = "done") => ({
+    role: "assistant",
+    __openclaw: { runId },
+    content: [{ type: "text", text: `Scribe status: ${status} — Files checked.` }],
+  });
+  const pages = [
+    { sessionId, olderCursor: cursor("newest"), messages: [report("unrelated-newest")] },
+    { sessionId, olderCursor: cursor("middle"), messages: [report("unrelated-middle")] },
+    {
+      sessionId,
+      olderCursor: cursor("original"),
+      messages: [report(original.idempotencyKey)],
+    },
+  ];
+  state.recovery = "done";
+  state.recoveryAgent = "ember";
+  state.historyPages = pages;
+  await expect(invoke()).resolves.toBeUndefined();
+  expect(state.recoveryWaits).toBe(1);
+  expect(state.historyRequests).toEqual(
+    [undefined, cursor("newest"), cursor("middle")].map((value) => ({
+      sessionKey: original.sessionKey,
+      agentId: "ember",
+      cursor: value,
+    })),
+  );
+  expect(inputs).toHaveLength(2);
+  expect(sends).toHaveLength(3);
+  expect(sessions.size).toBe(2);
+  expect(state.preflights).toBe(2);
+
+  for (const messages of [
+    [report("unrelated-oldest")],
+    [report(original.idempotencyKey, "needs attention")],
+  ]) {
+    state.recoveryWaits = 0;
+    state.historyRequests = [];
+    state.historyPages = [...pages.slice(0, 2), { sessionId, messages }];
+    await expect(invoke()).rejects.toMatchObject({ name: "MemoryImportError" });
+    expect(state.historyRequests).toHaveLength(3);
+  }
+  for (const page of [
+    { sessionId, olderCursor: cursor("middle") },
+    { sessionId: "replacement-session", messages: [report(original.idempotencyKey)] },
+  ]) {
+    state.recoveryWaits = 0;
+    state.historyRequests = [];
+    state.historyPages = [pages[0]!, page];
+    await expect(invoke()).rejects.not.toMatchObject({ name: "MemoryImportError" });
+    expect(state.historyRequests).toHaveLength(2);
+  }
+  expect(inputs).toHaveLength(2);
+  expect(state.preflights).toBe(2);
 });
 
 it("requires an observed original completion before settling a replayed memory import", async () => {
