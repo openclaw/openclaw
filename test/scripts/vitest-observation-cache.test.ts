@@ -325,15 +325,24 @@ for (const name of ["seed", "first", "second"]) {
 it.skipIf(process.platform !== "linux")(
   "rejects benchmark output inside either cache before writing or resetting it",
   () => {
-    const root = workspace("vitest-benchmark-output-");
     const script = "scripts/perf/ci-observation-cache-measure.py";
     const declaration = "scripts/lib/ci-test-observation-paths.mts";
-    for (const file of [script, declaration]) {
-      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-      fs.copyFileSync(new URL(`../../${file}`, import.meta.url), path.join(root, file));
-    }
     const key = createHash("sha256").update("test/vitest/vitest.unit-fast.config.ts").digest("hex");
-    for (const directory of ["node_modules/.vite", `.cache/vitest/observations/${key}`]) {
+    for (const [directory, linked] of [
+      ["node_modules/.vite", false],
+      [`.cache/vitest/observations/${key}`, false],
+      ["node_modules/.vite", true],
+      [`.cache/vitest/observations/${key}`, true],
+    ] as const) {
+      const root = workspace("vitest-benchmark-output-");
+      for (const file of [script, declaration]) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.copyFileSync(new URL(`../../${file}`, import.meta.url), path.join(root, file));
+      }
+      if (linked) {
+        fs.mkdirSync(path.join(root, "storage"));
+        fs.symlinkSync(path.join(root, "storage"), path.join(root, directory.split("/")[0]!));
+      }
       const cache = path.join(root, directory);
       fs.mkdirSync(cache, { recursive: true });
       fs.writeFileSync(path.join(cache, "retained"), "existing cache");

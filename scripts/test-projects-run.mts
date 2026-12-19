@@ -292,14 +292,27 @@ async function runVitestSpecs(
     run: async (spec, index) => {
       let result: Awaited<ReturnType<typeof runLoggedVitestSpec>>;
       try {
-        result = await withCacheSlot(spec, (assigned) =>
-          runLoggedVitestSpec(assigned, reports, (outcome) => {
+        result = await withCacheSlot(spec, (assigned) => {
+          if (termination.signal) {
+            cleanupVitestRunSpec(assigned);
+            const code = signalExitCode(termination.signal);
+            termination.exitCode = mergeVitestExitCodes(termination.exitCode, code);
+            return Promise.resolve({
+              code,
+              signal: termination.signal,
+              exitedNormally: false,
+              noOutputTimedOut: false,
+              groupJoined: true,
+              timing: null,
+            });
+          }
+          return runLoggedVitestSpec(assigned, reports, (outcome) => {
             termination.exitCode = mergeVitestExitCodes(termination.exitCode, outcome.code);
             if (!outcome.noOutputTimedOut) {
               termination.signal ??= outcome.signal;
             }
-          }),
-        );
+          });
+        });
       } catch (error) {
         stopScheduling = true;
         throw error;

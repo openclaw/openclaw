@@ -1550,6 +1550,47 @@ describe("test-projects build admission", () => {
     },
   );
 
+  it.each(["direct", "projects"])(
+    "honors cancellation after cache preparation before the %s reader starts",
+    async (route) => {
+      const existingListeners = new Set(process.listeners("SIGTERM"));
+      const cacheOwner = await import("../../scripts/lib/vitest-cache-slots.mts");
+      const prerequisites = await import("../../scripts/lib/vitest-build-prerequisites.mts");
+      const selection = await import("../../scripts/lib/vitest-runtime-selection.mts");
+      const runtime = await import("../../scripts/lib/vitest-test-runtime.mts");
+      vi.spyOn(prerequisites, "prepareVitestRuntime").mockResolvedValue(0);
+      vi.spyOn(selection, "shouldPrepareVitestCoreWorkers").mockReturnValue(false);
+      const launch = vi.spyOn(runtime, "resolveVitestTestCommand").mockImplementation(() => {
+        throw new Error("Cancelled reader reached process launch");
+      });
+      vi.spyOn(cacheOwner, "createVitestCacheSlots").mockImplementation(() => async (spec, run) => {
+        await Promise.resolve();
+        const listeners = process
+          .listeners("SIGTERM")
+          .filter((listener) => !existingListeners.has(listener));
+        expect(listeners).toHaveLength(1);
+        listeners[0]!.call(process, "SIGTERM");
+        const result = await run(spec);
+        expect(result.groupJoined).toBe(true);
+        return result;
+      });
+      const exitBySignal = vi.fn(async () => {});
+      if (route === "direct") {
+        const entry = await vi.importActual<typeof import("../../scripts/run-vitest.mts")>(
+          "../../scripts/run-vitest.mts",
+        );
+        await entry.runVitest(exitBySignal, runConfig("tooling"), process.env);
+      } else {
+        const { runTestProjects } = await import("../../scripts/test-projects-run.mts");
+        await runTestProjects(exitBySignal, [configPath("tooling")]);
+      }
+      expect(commands.reader).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+      expect(exitBySignal).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+      expect(process.listeners("SIGTERM")).toEqual([...existingListeners]);
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["related", "bench"])(
     "keeps %s on native Vite cache with scheduled transforms",
     async (command) => {
