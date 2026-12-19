@@ -116,7 +116,10 @@ it("explains why an existing secret's name is read-only", () => {
   });
   const name = container.querySelector<HTMLInputElement>('input[name="name"]');
   expect(name?.readOnly).toBe(true);
-  expect(name?.closest("label")?.textContent).toContain("Names can’t be changed");
+  const note = name?.closest("label")?.textContent ?? "";
+  expect(note).toContain("Names can’t be changed");
+  // Deleting the old entry first would leave existing SecretRefs pointing at a missing name.
+  expect(note).toMatch(/point those references and commands to it before you delete this one/);
 });
 
 it("keeps a new secret's name editable without the read-only note", () => {
