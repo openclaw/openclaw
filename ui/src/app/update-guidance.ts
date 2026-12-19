@@ -26,6 +26,8 @@ const UPDATE_FAILURE_REASON_KEYS: Record<string, string> = {
   "homebrew-install": "updates.failureReasons.homebrew",
   "nix-install": "updates.failureReasons.nix",
   "downgrade-confirmation-required": "updates.failureReasons.confirmDowngrade",
+  "service-pins-release": "updates.failureReasons.pinnedService",
+  "package-not-writable": "updates.failureReasons.packageOwner",
   "already-current": "updates.failureReasons.alreadyCurrent",
   "managed-service-handoff-already-running":
     "updates.failureReasons.managedServiceHandoffAlreadyRunning",

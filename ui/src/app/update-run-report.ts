@@ -185,15 +185,16 @@ function recoveryMessage(
     run.verification.coreReady;
   const previous = revision(run.before.version, run.before.sha, run.target.version);
   const version = serving ?? (readyAfterRollback ? runningVersion : undefined);
-  if (version && !uncertain && serviceRunning !== false && version === run.before.version) {
-    return t(historical ? "updates.run.recordedServing" : "updates.run.serving", {
-      version: previous ?? version,
-    });
-  }
-  if (serving && !uncertain && serviceRunning !== false && !restored) {
-    return t(historical ? "updates.run.recordedServing" : "updates.run.running", {
-      version: serving,
-    });
+  if (version && !uncertain && serviceRunning !== false) {
+    const unchanged = version === run.before.version && version !== run.target.version;
+    return t(
+      historical
+        ? "updates.run.recordedServing"
+        : unchanged
+          ? "updates.run.serving"
+          : "updates.run.running",
+      { version },
+    );
   }
   const restoredMessage = restored
     ? previous

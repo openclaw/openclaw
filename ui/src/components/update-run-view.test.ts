@@ -970,3 +970,33 @@ it("keeps downgrade confirmation on the original target and profile", () => {
   });
   expect(view.report.lines.join(" ")).toContain("same target and profile");
 });
+
+it("does not infer a Git revision from a verified version shared by two builds", () => {
+  const view = project({
+    phase: "finished",
+    status: "failed",
+    before: { version: "1.0.0", sha: "f2e43360" },
+    target: { kind: "git", version: "1.0.0", sha: "240b40c0" },
+    verification: {
+      recovery: { serviceRestartSafe: true, service: "healthy", version: "1.0.0", buildId: "new" },
+    },
+    steps: [makeStep("verifying", "failed")],
+  });
+  const message = view.report.lines.join(" ");
+  expect(message).toContain("OpenClaw v1.0.0 is running.");
+  expect(message).not.toContain("f2e4336");
+});
+
+it.each([
+  ["already-current", "already installed"],
+  ["package-not-writable", "owns the installation"],
+  ["service-pins-release", "Reload the systemd manager"],
+])("shows a remedy grounded in the recorded preflight result for %s", (reason, advice) => {
+  const view = project({
+    phase: "finished",
+    status: reason === "already-current" ? "skipped" : "failed",
+    reason,
+    steps: [],
+  });
+  expect(view.report.lines.join(" ")).toContain(advice);
+});
