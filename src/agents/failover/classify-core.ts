@@ -188,6 +188,12 @@ function classifyFailoverDetailCandidates(
   requestBodyTooLarge: boolean,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
+    if (
+      requestBodyTooLarge &&
+      classifyFailoverReasonFromCode(parseApiErrorInfo(detail)?.code ?? detail) === "format"
+    ) {
+      return toReasonClassification("format");
+    }
     const classification = classifyFailoverClassificationFromMessage(
       detail,
       provider,

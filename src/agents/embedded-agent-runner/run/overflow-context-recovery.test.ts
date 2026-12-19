@@ -527,6 +527,25 @@ describe("request body too large (#194854)", () => {
     },
   );
 
+  it("uses image recovery for a thrown 413 with a Content-Length byte limit", async () => {
+    const manager = SessionManager.inMemory("/work/fixture");
+    await seedViewImage(manager, 2);
+    await withRecovery(manager, "run-413-bytes", async (input) => {
+      const compact = vi.spyOn(input.contextEngine, "compact");
+      const outcome = await recoverEmbeddedRunOverflow({
+        ...input,
+        promptError: new Error(
+          "413 Request too large: Content-Length exceeds the limit of 1048576 bytes",
+        ),
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        requestModel: visionModel,
+      });
+      expect(compact).not.toHaveBeenCalled();
+      expect(outcome).toEqual({ action: "retry" });
+      expect(JSON.stringify(sentToolResults(manager))).toContain("HTTP 413");
+    });
+  });
+
   it("keeps the tool images when a 413 explicitly rejects image input", async () => {
     const manager = SessionManager.inMemory("/work/fixture");
     await seedViewImage(manager, 2);

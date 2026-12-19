@@ -52,6 +52,10 @@ export function isLikelyContextOverflowError(errorMessage?: string): boolean {
     isContextOverflowError(errorMessage) ||
     (!normalizeLowercaseStringOrEmpty(errorMessage).includes("prompt template") &&
       !matchesContextOverflowMessage(errorMessage, "rate-limit-hint") &&
-      matchesContextOverflowMessage(errorMessage, "failover-hint"))
+      matchesContextOverflowMessage(errorMessage, "failover-hint") &&
+      !(
+        matchesContextOverflowMessage(errorMessage, "request-body-too-large") &&
+        /[0-9]\s*bytes?\b/i.test(errorMessage)
+      ))
   );
 }

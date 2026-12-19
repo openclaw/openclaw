@@ -170,6 +170,19 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
     ).toBeNull();
   });
 
+  it("keeps a format code carried only by the assistant error body", () => {
+    const assistant = buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorMessage: "413 Request entity too large",
+      errorBody: JSON.stringify({
+        error: { type: "invalid_request_error", code: "unknown_parameter" },
+      }),
+    });
+    expect(
+      classifyFailoverSignal(buildAssistantFailoverSignal(assistant), { providerPlugin: null }),
+    ).toMatchObject({ kind: "reason", reason: "format" });
+  });
+
   it("does not read a 413 out of an unrelated number", () => {
     expect(
       matchesContextOverflowMessage("400: image width 4130 is too large", "request-body-too-large"),
