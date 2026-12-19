@@ -29,6 +29,20 @@ it("fails closed on incomplete gates, missing keys, and malformed profiles", () 
     "must be reduced or full",
   );
 });
+it("targets the compaction window within one observed pair of dense turns", () => {
+  const full = settings();
+  if (!full.enabled) {
+    throw new Error("expected enabled settings");
+  }
+  const { profile } = full;
+  // Run 50455733584: pressure repeatedly fell after two 900k-character turns.
+  // Scale only the dense portion of the lowest and highest pair peaks, not the seed.
+  const seed = 14_645;
+  const scale = profile.denseTurnChars / 900_000;
+  expect(seed + (551_736 - seed) * scale).toBeGreaterThan(profile.compactThreshold);
+  expect(seed + (611_674 - seed) * scale).toBeLessThan(profile.contextTokens);
+  expect(profile.maxDenseTurns).toBe(2);
+});
 it("rejects a full-profile threshold mismatch", () => {
   const full = settings();
   if (!full.enabled) {
