@@ -74,7 +74,7 @@ export function createSessionTranscriptHistoryPool(
     ) {
       let dispatched = false;
       try {
-        return await owned().run(() => {
+        return await this.run(() => {
           const input = prepare();
           dispatched = true;
           activeDatabaseReads++;

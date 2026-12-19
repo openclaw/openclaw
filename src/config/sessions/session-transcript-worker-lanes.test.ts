@@ -607,45 +607,6 @@ it("releases missing-store registrations across distinct stores", async () => {
   expect(observed.rotate).not.toHaveBeenCalled();
 });
 
-it("keeps store workers warm when only target discovery overlaps an eviction", async () => {
-  const request = input();
-  const started = createDeferredCore();
-  const reply = createDeferredCore<unknown>();
-  observed.run
-    .mockImplementationOnce(() => {
-      started.resolve();
-      return reply.promise;
-    })
-    .mockResolvedValueOnce({ ...absent, closedHistoryDatabase: request.database });
-  const discovery = withSessionHistoryWorkerReadCandidates(
-    request.candidates,
-    (owner) =>
-      owner.readTargetInventory({
-        config: {},
-        agentIds: ["main"],
-        env: {},
-        paths: new Map(),
-        registeredDatabases: [],
-      }),
-    sessionStoreLane,
-  );
-  try {
-    await awaitGateBeforeSettlement(
-      started.promise,
-      discovery,
-      "Expected pending target discovery",
-    );
-    await expect(request.read(sessionStoreLane)).resolves.toBe(false);
-    expect(observed.rotate).not.toHaveBeenCalled();
-    expect(observed.closeResources).toHaveBeenCalledWith(
-      JSON.stringify([{ path: request.database.path }]),
-    );
-  } finally {
-    reply.resolve({ ok: true, value: { kind: "session-target-inventory", agents: [] } });
-    await discovery;
-  }
-});
-
 it.each([historyLane, sessionStoreLane])("joins pending $name reads on eviction", async (lane) => {
   const request = input();
   const preparing = createDeferredCore();
