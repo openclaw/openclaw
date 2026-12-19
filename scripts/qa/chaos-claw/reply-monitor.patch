@@ -1,0 +1,118 @@
+--- a/ui/src/app/browser-telemetry.spans.test.ts
++++ b/ui/src/app/browser-telemetry.spans.test.ts
+@@ -3,6 +3,7 @@
+ import { GatewayPayloadLimitError } from "@openclaw/gateway-client/browser";
+ import { afterEach, expect, it, vi } from "vitest";
+ import { createDeferred } from "../../../test/helpers/promise.js";
++import { GatewayChatEvents } from "../api/gateway-chat-events.ts";
+ import { traceChatReply, traceGatewayRequest } from "../api/gateway-request-trace.ts";
+ import { startBrowserTelemetry } from "./browser-telemetry.runtime.ts";
+ import { BROWSER_TELEMETRY_EXPORT_METHOD } from "./browser-telemetry.ts";
+@@ -237,6 +238,107 @@
+         .filter((event) => event.name === "payload")
+         .map((event) => event.attributes?.index),
+     ).toEqual(["0", "1"]);
++
++    // Keep these probes out of the transport stress cases above. Each window has one send
++    // identity; without a UI interaction its RPC span must be a child of its reply wait.
++    await vi.advanceTimersByTimeAsync(10_000);
++    for (const [scenario, terminal, expected] of [
++      ["stream-final", "final", "first_output"],
++      ["stream-error", "error", "first_output"],
++      ["stream-abort", "aborted", "first_output"],
++      ["final-only", "final", "final"],
++      ["error-only", "error", "error"],
++      ["abort-only", "aborted", "aborted"],
++      ["late-final", "final", "timeout"],
++      ["resend", "final", "final"],
++    ] as const) {
++      const windowBatches: TraceBatch[] = [];
++      exportBatch = async (batch) => {
++        windowBatches.push(batch);
++      };
++      const observed: string[] = [];
++      const chat = new GatewayChatEvents(() => {
++        throw new Error("unexpected projection gap");
++      });
++      const runId = `fixture-${scenario}`;
++      const send = (status: "started" | "completed") =>
++        chat.request(
++          {
++            request<T>() {
++              settle(traceGatewayRequest("chat.send"), true);
++              return Promise.resolve({ status, runId } as T);
++            },
++          },
++          "chat.send",
++          { idempotencyKey: runId },
++        );
++      const event = (state: "delta" | "final" | "error" | "aborted") =>
++        chat.dispatch(
++          {
++            type: "event",
++            event: "chat",
++            payload: {
++              runId,
++              sessionKey: "main",
++              state,
++              seq: state === "delta" ? 1 : 2,
++              message: { role: "assistant", content: state === "delta" ? "Part" : "Finished" },
++              ...(state === "error" ? { errorMessage: "fixture error" } : {}),
++            },
++          },
++          (frame) => {
++            expect(frame.payload).toMatchObject({ runId, state });
++            observed.push(state);
++          },
++        );
++      const readSpans = () =>
++        windowBatches.flatMap((batch) =>
++        (batch.traces?.resourceSpans ?? []).flatMap((resource) =>
++            (resource.scopeSpans ?? []).flatMap((scope) => scope.spans ?? []),
++          ),
++        );
++      const expectOneReply = () => {
++        const replies = readSpans().filter((span) => span.name === "ui.chat.reply");
++        expect(replies).toHaveLength(1);
++        const [reply] = replies;
++        expect(reply?.events?.map((item) => item.name)).toEqual(["accepted"]);
++        expect(reply?.attributes?.filter(({ key }) => key === "ui.chat.outcome")).toEqual([
++          { key: "ui.chat.outcome", value: { stringValue: expected } },
++        ]);
++        expect(reply?.status?.code ?? 0).toBe(expected === "error" ? 2 : 0);
++        expect(reply?.spanId).toBeTruthy();
++        return reply;
++      };
++      await send("started");
++      await vi.advanceTimersByTimeAsync(10_000);
++      expect(readSpans().filter((span) => span.name === "ui.chat.reply")).toHaveLength(0);
++      if (scenario.startsWith("stream-")) {
++        event("delta");
++      } else if (scenario === "late-final") {
++        await vi.advanceTimersByTimeAsync(120_001);
++      } else if (scenario === "resend") {
++        publish({ phase: "reconnecting" });
++        chat.clear();
++        publish({ phase: "connected" });
++        await vi.advanceTimersByTimeAsync(10_000);
++        expect(readSpans().filter((span) => span.name === "ui.chat.reply")).toHaveLength(0);
++        await send("completed");
++      }
++      if (scenario.startsWith("stream-") || scenario === "resend" || scenario === "late-final") {
++        await vi.advanceTimersByTimeAsync(10_000);
++        expect(observed).toEqual(scenario.startsWith("stream-") ? ["delta"] : []);
++        expectOneReply();
++      }
++      event(terminal);
++      await vi.advanceTimersByTimeAsync(10_000);
++      expect(observed).toEqual(scenario.startsWith("stream-") ? ["delta", terminal] : [terminal]);
++      const reply = expectOneReply();
++      const rpcs = readSpans().filter((span) => span.name === "gateway.rpc chat.send");
++      expect(rpcs).toHaveLength(scenario === "resend" ? 2 : 1);
++      for (const rpc of rpcs) {
++        expect(rpc.parentSpanId).toBe(reply?.spanId);
++      }
++    }
+   } finally {
+     stop();
+   }

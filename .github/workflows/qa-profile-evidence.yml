@@ -131,7 +131,7 @@ jobs:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
-            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage"].includes(process.env.CHECK_PROFILE) &&
+            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor"].includes(process.env.CHECK_PROFILE) &&
                 (context.eventName !== "workflow_dispatch" ||
                  context.ref !== "refs/heads/validation/chaos-claw-healthy-abe3dc4a" ||
                  callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref ||
@@ -930,10 +930,126 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  monitor_controls:
+    name: Check chat reply span semantics
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-monitor' &&
+      needs.authorize_actor.outputs.authorized == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify approved harness and save only the fixture delta
+        env:
+          REQUESTED: ${{ inputs.ref }}
+          EXPECTED: ${{ inputs.expected_sha }}
+          PARENT: ${{ inputs.trusted_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
+          [[ "$PARENT" == 478b651b26dfd5fe628bdd83bd1915403428c27c && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          out="$RUNNER_TEMP/cc-monitor"
+          mkdir -m 0700 "$out"
+          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
+          git diff --name-only "$PARENT" HEAD > "$out/changed"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/reply-monitor.patch | cmp - "$out/changed"
+          test ! -L scripts/qa/chaos-claw/reply-monitor.patch
+          echo '804c698e718e2454186bd19bc0799dcb8c32937892b1f99f293d1caa6867a89e  scripts/qa/chaos-claw/reply-monitor.patch' | sha256sum -c -
+          sha256sum .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/reply-monitor.patch > "$out/harness.sha256"
+          cp scripts/qa/chaos-claw/reply-monitor.patch "$RUNNER_TEMP/fixture.patch"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 2e352f473ba70534f7d47d20d2bd14cec083fdf9
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify public upstream input
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == 2e352f473ba70534f7d47d20d2bd14cec083fdf9 ]]
+          [[ "$(git rev-parse 'HEAD^{tree}')" == 737ca484569ea78993c50937cb395ec8f5a4b962 ]]
+          git rev-parse HEAD > "$RUNNER_TEMP/cc-monitor/product"
+          echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum -c -
+          echo 'ed3afe65bbf948f0176de8dee4dab4acc3fc38b08687c3043d2aca23810abd0a  ui/src/app/browser-telemetry.runtime.ts' | sha256sum -c -
+          git diff --exit-code --quiet HEAD
+      - uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.24.0"
+          frozen-lockfile: "true"
+          install-bun: "false"
+          cache-mode: "off"
+      - name: Verify pristine and extended export assertions
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cc-monitor"
+          file=ui/src/app/browser-telemetry.spans.test.ts
+          patch="$RUNNER_TEMP/fixture.patch"
+          title='exports the chat reply wait, aborts without error status and each reconnect'
+          git diff --exit-code --quiet HEAD
+          echo "804c698e718e2454186bd19bc0799dcb8c32937892b1f99f293d1caa6867a89e  $patch" | sha256sum -c -
+          echo "01032314ff33794e2f584536cec2b4e326e96b35a7d807324cf9317d56530d66  $file" | sha256sum -c -
+          for phase in pristine comparison; do
+            if [[ "$phase" == comparison ]]; then
+              git apply --check "$patch"
+              git apply "$patch"
+              [[ "$(git diff --name-only HEAD)" == "$file" ]]
+              echo "394f819573d9d3b773139bcb848d70b23d125a6ebb767b97b672a48e815c6160  $file" | sha256sum -c -
+            fi
+            work=$(mktemp -d)
+            sha256sum "$file" > "$out/$phase.sha256"
+            code=0
+            env -i PATH="$PATH" HOME="$work" CI=true RUNNER_TEMP="$work" TMPDIR="$work" \
+              node scripts/ui.js test --project unit --isolate --maxWorkers=1 --no-file-parallelism \
+                src/app/browser-telemetry.spans.test.ts -t "^$title$" --reporter=json \
+                --outputFile.json="$work/results.json" >"$work/stdout" 2>"$work/stderr" || code=$?
+            printf '%s\n' "$code" > "$out/$phase.exit"
+            sha256sum -c "$out/$phase.sha256"
+            node --input-type=module - "$work/results.json" "$out/$phase.json" "$file" "$title" <<'NODE'
+          import assert from "node:assert/strict";
+          import {readFileSync, writeFileSync} from "node:fs";
+          import {resolve} from "node:path";
+          const [report,dest,file,title]=process.argv.slice(2);
+          const doc=JSON.parse(readFileSync(report,'utf8'));
+          assert.equal(doc.testResults.length,1);
+          const [row]=doc.testResults;
+          assert.equal(resolve(row.name),resolve(file));
+          assert.equal(row.assertionResults.length,1);
+          const [test]=row.assertionResults;
+          assert.equal(test.title,title);
+          const status=['passed','failed','skipped','pending'].includes(test.status)?test.status:'unknown';
+          writeFileSync(dest,JSON.stringify({file,title,status})+'\n',{flag:'wx'});
+          assert.equal(status,'passed');assert.equal(row.status,'passed');
+          assert.equal(doc.numPassedTests,1);assert.equal(doc.numTotalTests,1);
+          assert.equal(doc.success,true);
+          NODE
+            test "$code" = 0
+            if [[ "$phase" == pristine ]]; then git diff --exit-code --quiet HEAD; fi
+          done
+          [[ "$(git diff --name-only HEAD)" == "$file" ]]
+          echo 'ed3afe65bbf948f0176de8dee4dab4acc3fc38b08687c3043d2aca23810abd0a  ui/src/app/browser-telemetry.runtime.ts' | sha256sum -c -
+          echo "$GITHUB_SHA" > "$out/checked"
+      - name: Retain only source bindings and assertion outcomes
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-monitor-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cc-monitor/
+          if-no-files-found: error
+          retention-days: 7
+
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}
