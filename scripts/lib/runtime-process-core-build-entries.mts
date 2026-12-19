@@ -56,6 +56,8 @@ const taskWorkerBuildEntries = createRuntimeProcessBuildEntries([
 const storageWorkerBuildEntries = createRuntimeProcessBuildEntries([
   runtimeProcessEntrypoints.cronReadOnly,
   runtimeProcessEntrypoints.sessionTranscriptReconcile,
+  runtimeProcessEntrypoints.pluginModelCatalogRead,
+  runtimeProcessEntrypoints.gitOperations,
 ]);
 
 const bundledFileWorkerBuildEntries = createRuntimeProcessBuildEntries([
@@ -65,9 +67,7 @@ const bundledFileWorkerBuildEntries = createRuntimeProcessBuildEntries([
 
 const privateChunkRuntimeProcessEntrypoints = [
   runtimeProcessEntrypoints.stateLeaseHeartbeat,
-  runtimeProcessEntrypoints.pluginModelCatalogRead,
   runtimeProcessEntrypoints.serviceChildGroupAnchor,
-  runtimeProcessEntrypoints.gitOperations,
   runtimeProcessEntrypoints.spawnBroker,
   {
     ...pluginRuntimeProcessManifest.codexCatalogPage,
