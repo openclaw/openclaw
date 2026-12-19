@@ -3,6 +3,7 @@ import {
   createSetupTranslator,
   type DmPolicy,
   type WizardPrompter,
+  type WizardSelectParams,
 } from "openclaw/plugin-sdk/setup";
 import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import type { ResolvedWhatsAppAccount } from "./accounts.js";
@@ -131,23 +132,32 @@ export async function promptWhatsAppDmAccess(params: {
     return access;
   }
 
-  const mode = await prompter.select({
-    message: t("wizard.whatsapp.allowFromPrompt"),
-    options: [
-      ...(existingAllowFrom.length > 0
-        ? [{ value: "keep", label: t("wizard.whatsapp.keepCurrentAllowFrom") }]
-        : []),
-      {
-        value: "unset",
-        label: t(
-          existingAllowFrom.length > 0
-            ? "wizard.whatsapp.unsetAllowFromPairing"
-            : "wizard.whatsapp.unsetAllowFromDefault",
-        ),
-      },
-      { value: "list", label: t("wizard.whatsapp.setAllowFromNumbers") },
-    ],
-  });
+  const allowFromOptions: WizardSelectParams<"keep" | "unset" | "list">["options"] = [];
+  if (existingAllowFrom.length > 0) {
+    allowFromOptions.push({ value: "keep", label: t("wizard.whatsapp.keepCurrentAllowFrom") });
+  }
+  const pairing = policy === "pairing";
+  if (pairing) {
+    allowFromOptions.push({
+      value: "unset",
+      label: t(
+        existingAllowFrom.length > 0
+          ? "wizard.whatsapp.unsetAllowFromPairing"
+          : "wizard.whatsapp.unsetAllowFromDefault",
+      ),
+    });
+  }
+  allowFromOptions.push({ value: "list", label: t("wizard.whatsapp.setAllowFromNumbers") });
+
+  const mode =
+    allowFromOptions.length === 1
+      ? "list"
+      : await prompter.select({
+          message: t(
+            pairing ? "wizard.whatsapp.allowFromPrompt" : "wizard.whatsapp.allowlistTitle",
+          ),
+          options: allowFromOptions,
+        });
 
   if (mode === "keep") {
     return access;

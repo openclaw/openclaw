@@ -102,7 +102,7 @@ export function createWhatsAppAllowlistModeInput(): {
   textValues: string[];
 } {
   return {
-    selectValues: ["separate", "allowlist", "list"],
+    selectValues: ["separate", "allowlist"],
     textValues: [`${WHATSAPP_OWNER_NUMBER_INPUT}, ${WHATSAPP_OWNER_NUMBER}, *`],
   };
 }

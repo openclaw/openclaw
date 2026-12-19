@@ -51,18 +51,46 @@ describe("WhatsApp setup access", () => {
     expectWhatsAppOpenPolicySetup(result.cfg, harness);
   });
 
-  it("normalizes allowFrom entries when list mode is selected", async () => {
+  it("asks for numbers directly when an allowlist has no senders", async () => {
     const harness = createQueuedWizardPrompter({
       confirmValues: [false],
       ...createWhatsAppAllowlistModeInput(),
     });
     const result = await runFinalizeWithHarness({ harness });
 
+    expect(harness.select).toHaveBeenCalledTimes(2);
     expectWhatsAppAllowlistModeSetup(result.cfg);
   });
 
   it.each([
-    [["separate", "allowlist", "list"], "Invalid WhatsApp allowFrom list"],
+    { policy: "allowlist", mode: "keep", expected: ["+15555550123"] },
+    { policy: "allowlist", mode: "list", expected: ["15555550124"] },
+    { policy: "pairing", mode: "unset", expected: undefined },
+  ])(
+    "offers the sender choices for $policy and applies $mode",
+    async ({ policy, mode, expected }) => {
+      const harness = createSeparatePhoneHarness(["separate", policy, mode]);
+      if (mode === "list") {
+        harness.text.mockResolvedValueOnce("+15555550124");
+      }
+      const result = await runFinalizeWithHarness({
+        harness,
+        cfg: createWhatsAppRootAllowFromConfig(),
+      });
+
+      const choices = policy === "pairing" ? ["keep", "unset", "list"] : ["keep", "list"];
+      expect(harness.select).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          options: choices.map((value) => expect.objectContaining({ value })),
+        }),
+      );
+      expect(result.cfg.channels?.whatsapp?.dmPolicy).toBe(policy);
+      expect(result.cfg.channels?.whatsapp?.allowFrom).toEqual(expected);
+    },
+  );
+
+  it.each([
+    [["separate", "allowlist"], "Invalid WhatsApp allowFrom list"],
     [["personal"], "Invalid WhatsApp owner number"],
   ] as const)("rejects undefined input for %j", async (selectValues, error) => {
     const harness = createSeparatePhoneHarness([...selectValues]);
