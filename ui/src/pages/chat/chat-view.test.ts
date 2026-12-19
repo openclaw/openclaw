@@ -1317,6 +1317,7 @@ describe("chat voice controls", () => {
   });
 
   it("keeps the fallback meter and Stop usable when decorative canvas is unavailable", async () => {
+    await import("./talk/microphone-meter.ts");
     const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     const inputLevel = new RealtimeTalkLevelSignal();
     const onToggleRealtimeTalk = vi.fn();
