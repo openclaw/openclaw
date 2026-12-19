@@ -625,10 +625,10 @@ export function createStreamingReplyResolver(): StreamingReplyResolver {
       params.next.endsWith(params.appendDelta) &&
       !params.appendDelta.includes("[[") &&
       !params.appendDelta.endsWith("[") &&
-      !/(?:^|[\r\n])[^\S\r\n]*[*_`]{0,2}MEDIA:/iu.test(
+      !/(?:^|[\r\n])[^\S\r\n]*(?:[*_]{1,2}|`+[ \t]*)?MEDIA:/iu.test(
         settledDirectiveSource.slice(-1) + params.appendDelta,
       ) &&
-      !/(?:^|[\r\n])[\t ]*[*_`]{0,2}(?:M|ME|MED|MEDI|MEDIA)$/iu.test(
+      !/(?:^|[\r\n])[\t ]*(?:[*_]{1,2}|`+[ \t]*)?(?:M|ME|MED|MEDI|MEDIA)$/iu.test(
         settledDirectiveSource.slice(-1) + params.appendDelta,
       )
     ) {

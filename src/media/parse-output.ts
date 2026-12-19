@@ -17,15 +17,28 @@ import { parseInboundMediaUri } from "./inbound-media-uri.js";
 
 const MEDIA_TOKEN_RE = /\bMEDIA:\s*`?([^\n]+)`?/i;
 
-function mediaDirectiveLine(line: string): string | undefined {
+function mediaDirectiveLine(
+  line: string,
+  offset: number,
+  inlineEnds: ReadonlyMap<number, number>,
+): string | undefined {
   if (/^\s*MEDIA:/i.test(line)) {
     return line;
   }
-  const marker = /^\s*(\*{1,2}|_{1,2}|`{1,2})MEDIA:/i.exec(line)?.[1];
+  const trimmed = line.trim();
+  if (trimmed.startsWith("`")) {
+    const start = offset + line.length - line.trimStart().length;
+    if (inlineEnds.get(start) !== start + trimmed.length) {
+      return undefined;
+    }
+    const width = trimmed.search(/[^`]/u);
+    const content = trimmed.slice(width, -width).trim();
+    return /^MEDIA:/i.test(content) ? content : undefined;
+  }
+  const marker = /^(\*{1,2}|_{1,2})MEDIA:/i.exec(trimmed)?.[1];
   if (!marker) {
     return undefined;
   }
-  const trimmed = line.trim();
   if (!trimmed.endsWith(marker)) {
     return undefined;
   }
@@ -425,7 +438,11 @@ export function splitMediaOutput(
     }
   };
 
-  const codeBlocks = findCodeRegions(trimmedRaw).filter((region) => region.block);
+  const codeRegions = findCodeRegions(trimmedRaw);
+  const codeBlocks = codeRegions.filter((region) => region.block);
+  const inlineEnds = new Map(
+    codeRegions.filter((region) => !region.block).map(({ start, end }) => [start, end]),
+  );
 
   const lines = trimmedRaw.split(/(\r\n|\r|\n)/);
   const keptLines: string[] = [];
@@ -451,7 +468,9 @@ export function splitMediaOutput(
     let line = expectDefined(lines[lineIndex], "media output line");
     lineSeparator = lines[lineIndex + 1] ?? "";
     let lineEnd = lineOffset + line.length;
-    const directive = extractMediaDirectives ? mediaDirectiveLine(line) : undefined;
+    const directive = extractMediaDirectives
+      ? mediaDirectiveLine(line, lineOffset, inlineEnds)
+      : undefined;
     const lineMedia: InlineMediaMatch[] = [];
     for (; inlineMediaIndex < inlineMedia.length; inlineMediaIndex += 1) {
       const match = expectDefined(inlineMedia[inlineMediaIndex], "Markdown image span");

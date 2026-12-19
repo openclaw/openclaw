@@ -67,6 +67,15 @@ describe("splitMediaFromOutput", () => {
     },
   );
 
+  it("accepts padded code spans only when they cover the whole line", () => {
+    for (const marker of ["`", "``", "```", "````"]) {
+      const line = `${marker} MEDIA:deliveries/clip.mp4 ${marker}`;
+      expectAcceptedMediaPathCase("deliveries/clip.mp4", line);
+      expectUnrecognizedMediaTextCase(`Example: ${line}`);
+      expectUnrecognizedMediaTextCase(`~~~md\n${line}\n~~~`);
+    }
+  });
+
   it("keeps a single underscore in a directory inside a double-underscore wrapper", () => {
     expectAcceptedMediaPathCase(
       "deliveries/render_/my__clip.mp4",

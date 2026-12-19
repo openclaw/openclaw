@@ -75,7 +75,6 @@ const pendingLiveAssistantTailFilter: TextFilter = {
     let openBrackets = false;
     let possibleMediaLine = true;
     let mediaPrefixLength = 0;
-    let markerLength = 0;
     return createConditionalTextProjector(stripPendingLiveAssistantTail, (input) => {
       for (const char of input.delta ?? input.text) {
         if (previousChar === "[" && char === "[") {
@@ -87,13 +86,11 @@ const pendingLiveAssistantTailFilter: TextFilter = {
         if (char === "\n") {
           possibleMediaLine = true;
           mediaPrefixLength = 0;
-          markerLength = 0;
         } else if (possibleMediaLine && mediaPrefixLength < 5) {
           if (mediaPrefixLength === 0 && /\s/u.test(char)) {
             continue;
           }
-          if (mediaPrefixLength === 0 && markerLength < 2 && "*_`".includes(char)) {
-            markerLength += 1;
+          if (mediaPrefixLength === 0 && "*_`".includes(char)) {
             continue;
           }
           possibleMediaLine = char.toUpperCase() === "MEDIA"[mediaPrefixLength];
