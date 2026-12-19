@@ -229,6 +229,7 @@ Notes:
 - Requires an interactive TTY.
 - Targets secret-bearing fields in `openclaw.json` plus the selected agent's auth profile store. The supported fields are listed in [SecretRef Credential Surface](/reference/secretref-credential-surface).
 - Supports creating new auth profile mappings directly in the picker flow.
+- For an API-key profile, choose `Reuse models.providers.<provider>.apiKey reference` under **Secret source** to use the same SecretRef as the matching model provider. Both read the same secret when you rotate its value. Changing the reference in Models later does not change the profile.
 - Runs preflight resolution before apply.
 - Generated plans enable `scrubEnv` and `scrubAuthProfilesForProviderTargets`. `scrubLegacyAuthJson` stays disabled, because Doctor owns legacy `auth.json` migration. Apply is one-way for scrubbed plaintext values.
 - `--plan-out` refuses to create a plan whose UTF-8 serialized form exceeds 16 MiB (16,777,216 bytes), matching the `apply --from` input limit.
@@ -253,6 +254,8 @@ openclaw secrets apply --from /tmp/openclaw-secrets-plan.json --json
 `--dry-run` validates preflight without writing files. Exec SecretRef checks are skipped by default in dry-run. Write mode rejects plans containing exec SecretRefs/providers unless `--allow-exec`. Use `--allow-exec` to opt in to exec provider checks/execution in either mode.
 
 `--from` must point to a regular file containing valid UTF-8 no larger than 16 MiB (16,777,216 bytes). The byte limit applies to the complete serialized file, including whitespace.
+
+If an older or hand-written plan specifies an `authProfileProvider` that conflicts with the stored profile's provider, `apply` stops before writing any changes. Provider IDs are case-insensitive. To regenerate the plan, run `openclaw secrets configure --agent <id> --plan-out new-plan.json` and select the intended profile. For a different provider, create a mapping with a new profile ID. Decline the immediate apply prompt and check the new plan with `openclaw secrets apply --from new-plan.json --dry-run` before applying it.
 
 What `apply` may update:
 
