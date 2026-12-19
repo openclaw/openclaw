@@ -56,7 +56,10 @@ import {
   readNumberEnv,
   resolveArgs,
 } from "./config-utils.js";
-import { readCodexAppServerConfigOptions } from "./launch-args.js";
+import {
+  assertCodexAppServerArgsLaunchable,
+  readCodexAppServerConfigOptions,
+} from "./launch-args.js";
 import type { CodexSandboxMode, CodexSandboxPolicy } from "./protocol.js";
 
 export function resolveCodexAppServerHomeScope(params: {
@@ -121,6 +124,16 @@ export function createCodexAppServerConfig({
       assertCodexAppServerCommandHasNoInlineArgs({ command, source: commandSource });
     }
     const args = resolveArgs(config.args, env.OPENCLAW_CODEX_APP_SERVER_ARGS);
+    assertCodexAppServerArgsLaunchable({
+      transport,
+      command,
+      args,
+      workerHostedCloud: config.workerHostedCloud === true,
+      configPath:
+        config.args === undefined
+          ? "OPENCLAW_CODEX_APP_SERVER_ARGS"
+          : "plugins.entries.codex.config.appServer.args",
+    });
     const headers = normalizeHeaders(config.headers);
     const clearEnv = normalizeTrimmedStringList(config.clearEnv);
     const authToken = normalizeResolvedSecretInputString({
