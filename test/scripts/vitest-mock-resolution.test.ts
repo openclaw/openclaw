@@ -267,12 +267,13 @@ it.each([
 );
 
 it.each([
-  { relative: false, failedFirst: true },
-  { relative: false, failedFirst: false },
-  { relative: true, failedFirst: true },
+  { relative: false, failedFirst: true, missingSecond: false },
+  { relative: false, failedFirst: false, missingSecond: false },
+  { relative: true, failedFirst: true, missingSecond: false },
+  { relative: true, failedFirst: true, missingSecond: true },
 ])(
-  "isolates copies with relative=$relative and failedFirst=$failedFirst",
-  async ({ relative, failedFirst }) => {
+  "isolates copies with relative=$relative, failedFirst=$failedFirst, missingSecond=$missingSecond",
+  async ({ relative, failedFirst, missingSecond }) => {
     const root = tempDirs.make("vitest-copies-", import.meta.dirname);
     const modulePath = relative ? "adapter.mjs" : "node_modules/example-dep/index.mjs";
     async function install(copy: string): Promise<{
@@ -287,7 +288,7 @@ it.each([
       if (!relative) {
         fs.writeFileSync(path.join(dep, "package.json"), '{"exports":"./index.mjs"}');
       }
-      if (!relative || copy !== "first") {
+      if (!relative || (copy !== "first" && !missingSecond)) {
         fs.writeFileSync(file, `export default ${JSON.stringify(copy)};`);
       }
       const helper = path.join(dir, "helper.ts");
@@ -310,15 +311,17 @@ it.each([
     first.register();
     try {
       await expect(__vitest_mocker__.resolveMocks()).rejects.toBe(failure);
-      const leading = failedFirst ? first.load() : second.load();
-      const trailing = failedFirst ? second.load() : first.load();
-      const [failed, healthy] = await Promise.allSettled(
-        failedFirst ? [leading, trailing] : [trailing, leading],
-      );
-      expect
-        .soft(failed)
-        .toMatchObject({ status: "rejected", reason: { message: failure.message } });
-      expect.soft(healthy).toMatchObject({ status: "fulfilled", value: { default: "second" } });
+      if (!missingSecond) {
+        const leading = failedFirst ? first.load() : second.load();
+        const trailing = failedFirst ? second.load() : first.load();
+        const [failed, healthy] = await Promise.allSettled(
+          failedFirst ? [leading, trailing] : [trailing, leading],
+        );
+        expect
+          .soft(failed)
+          .toMatchObject({ status: "rejected", reason: { message: failure.message } });
+        expect.soft(healthy).toMatchObject({ status: "fulfilled", value: { default: "second" } });
+      }
       second.clear();
       await expect.soft(__vitest_mocker__.resolveMocks()).rejects.toBe(failure);
       await expect.soft(loadFirst()).rejects.toThrow(failure.message);

@@ -96,7 +96,7 @@ runner, so no standalone runner dependency or patch remains. The published
 package integrity is
 `sha512-VIa2wXV208WraXUbzH+dQUrGcFpPuaiRA8HlhXS8R6/sy9cynw6OMqGj8fmAlH1hot7huTCtWUE14+FdXU3eLw==`.
 The patch SHA-256 is
-`ce4450b24996f98f16c3cf7a2b5cfd2b33bd2270ee3ba5b7496e0b86aa562cce`
+`f119abd88b6373948d74acf8a968f878fed4cc8d71e94212c23e0054809350d2`
 and it changes exactly these eleven published files:
 
 | Target | Published SHA-256 | Patched SHA-256 |
@@ -104,7 +104,7 @@ and it changes exactly these eleven published files:
 | `dist/chunks/cac.DnNTZKhD.js` | `aa4bac4020e4a3865bd2d84141a43e1278c4e1da69ccc59a5060ad502ebb9c99` | `59c45ccb054f66c39fd71f66a2267f0a17d8867b4580f7c8ad2f6934d57cfe40` |
 | `dist/chunks/cli-api.9v9AxcPO.js` | `ec71037bf16a77c400fa6d0226c00d98f1960fb4de80930793c1fafeb70483ac` | `9ab37bac743098fc2e8ce01e4bacb1a4d400cb48698939a60a064019832f70c7` |
 | `dist/chunks/index.6pLw0FLK.js` | `cc5776f799b5b26a95ba1c203b5f5a4f5a1dfd3cc6a7c1ea9227bc8a16c53477` | `e2c7a6963e917e33a726bfb1fef837a72557522b9c3afd1566aabb5231b7b9c6` |
-| `dist/chunks/index.C7Nn66Gy.js` | `1a2d8609e46aec5834a7b8cb7e90abe8b8455d767305852d885fe3067c421ae3` | `ee8ba66a7c20687688c57e2c82ed994609841ca44d4108e0871f13c1f5958081` |
+| `dist/chunks/index.C7Nn66Gy.js` | `1a2d8609e46aec5834a7b8cb7e90abe8b8455d767305852d885fe3067c421ae3` | `2a8c998c16b85df0c9980db9df4cde6566728c7cf034b849b8d2373f54493df7` |
 | `dist/chunks/index.D5jWOaqm.js` | `4f7bf24ce16cc35efc5a5fdd463d4357049d8af142f3e9c10c38f28d59063654` | `25f01c20fd3054d180f7d73d1cd927c067af5f9a8b4924d19c6477dfc565caa8` |
 | `dist/chunks/init-forks.q4IoGYZe.js` | `e665b8262cd16ddb31f68db362673004939fbd052bc2c9890366b575468090ee` | `017cd6d236ad5314d4ac022ed6cfebae5cd2487fb0dc036e6bdfa7dd6089ee65` |
 | `dist/chunks/init.dGO4K2C0.js` | `13ec59ab69989fb154d1f27eec5822d6156e2f9223fd082dd592e10b5484511b` | `9013e2ebb557e84ab05bbfa471d4481b6c4d0ed9e03f4dc61ddddd1a8dc6fccd` |
@@ -145,7 +145,7 @@ The patch owns these temporary invariants and removal gates:
   share the error. Computed bare imports resolve with their importer before
   Vite coalesces module fetches, so simultaneous requests for different installed
   copies cannot share an error or exports. Unresolved relative URLs also keep
-  their importing file when matching failures.
+  their importing file when matching or clearing failures.
   Other mocks register in queue order. Shared-worker cleanup reports failures
   even when it joins a registration with an empty queue.
   Remove this hunk when stock Vitest passes `test/scripts/vitest-mock-resolution.test.ts`
