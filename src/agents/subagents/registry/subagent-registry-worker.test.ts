@@ -15,6 +15,7 @@ import {
   weakControl,
 } from "../../../gateway/session-collection.test-support.js";
 import { GatewayScheduler } from "../../../infra/gateway-scheduler.js";
+import { openNodeSqliteDatabase } from "../../../infra/node-sqlite.js";
 import * as snapshotSource from "../../../infra/sqlite-snapshot-source.js";
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import * as operationAdmission from "../../../infra/sqlite-worker-operation-admission.js";
@@ -754,12 +755,27 @@ it.each(["accepted", "revoked"] as const)(
           write: (operation, options) => {
             expect(stages).toEqual(["transaction"]);
             timeouts.push(options?.busyTimeoutMs);
-            if (timeouts.length === 1) {
-              throw busy;
+            const attempt = () =>
+              operationAdmission.withSqliteWorkerOperationAdmission({ port: port1 }, () =>
+                runOpenClawStateWriteTransaction(
+                  operation,
+                  { database },
+                  {
+                    ...options,
+                    busyTimeoutMs: options?.busyTimeoutMs ?? 0,
+                  },
+                ),
+              );
+            if (timeouts.length > 1) {
+              return attempt();
             }
-            return operationAdmission.withSqliteWorkerOperationAdmission({ port: port1 }, () =>
-              runOpenClawStateWriteTransaction(operation, { database }, options),
-            );
+            using blocker = openNodeSqliteDatabase(database.path);
+            blocker.exec("BEGIN IMMEDIATE");
+            try {
+              return attempt();
+            } finally {
+              blocker.exec("ROLLBACK");
+            }
           },
         },
       );
