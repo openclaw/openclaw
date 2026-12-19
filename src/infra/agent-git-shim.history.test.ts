@@ -354,16 +354,18 @@ it.skipIf(skipHistoryLock)("paces local bundle fetches without waiting on standa
 
 it.skipIf(process.platform === "win32")("keeps filtered directory imports recoverable", () =>
   withHistoryFixture(async ({ origin, reader, git }) => {
-    const { linked, invoke, requests } = await reader();
-    const rejected = await invoke(["fetch", "--filter=blob:none", origin, "main"]);
-    expect(rejected.code).toBe(2);
-    expect(rejected.stderr).toContain("Use a named remote with --filter");
-    expect(await requests()).toEqual([]);
-    expect(git(linked, ["config", "--local", "--name-only", "--list"])).not.toContain(
-      `remote.${origin}.`,
-    );
-
+    const { base, linked, invoke, requests } = await reader();
     git(linked, ["remote", "add", "peer", origin]);
+    const config = path.join(base, ".git", "config");
+    const before = await fs.readFile(config);
+    for (const command of ["fetch", "pull"]) {
+      const rejected = await invoke([command, "--filter=blob:none", origin, "main"]);
+      expect(rejected.code).toBe(2);
+      expect(rejected.stderr).toContain("Use a named remote with --filter");
+      expect(await requests()).toEqual([]);
+      expect(await fs.readFile(config)).toEqual(before);
+    }
+
     const fetched = await invoke(["fetch", "--filter=blob:none", "peer", "main"]);
     expect(fetched.code, fetched.stderr).toBe(0);
     expect(git(linked, ["rev-parse", "FETCH_HEAD"])).toBe(git(origin, ["rev-parse", "main"]));

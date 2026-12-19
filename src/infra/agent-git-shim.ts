@@ -330,21 +330,22 @@ EOF
           ! "$git" "$@" config --get-all "remotes.$fetch_remote" >/dev/null 2>&1; then
         single_remote=1
       fi
-      if [ "$command" = fetch ] && [ "$single_remote" = 1 ]; then
-        remotes=$fetch_remote
-      else
-        remotes=$("$git" "$@" remote) || return 1
-        if [ "$single_remote" = 1 ]; then
-          case "
+      # Check a filtered absolute pull before registering any other remote.
+      case $single_remote:$command:$explicit_filter:$fetch_remote in
+        1:fetch:*|1:pull:1:/*) remotes=$fetch_remote ;;
+        *)
+          remotes=$("$git" "$@" remote) || return 1
+          if [ "$single_remote" = 1 ]; then
+            case "
 $remotes
 " in *"
 $fetch_remote
 "*) ;;
-            *) remotes="$remotes
+              *) remotes="$remotes
 $fetch_remote" ;;
-          esac
-        fi
-      fi
+            esac
+          fi ;;
+      esac
       if [ "$command" = fetch ] && [ "$explicit_filter" = 1 ]; then
         if [ "$all_fetch" = 1 ]; then
           [ -z "$fetch_remote" ] || return 0
