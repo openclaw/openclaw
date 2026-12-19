@@ -571,16 +571,23 @@ it.each([
             registry,
           );
         const startServices = async () => {
+          const detail = vi.fn();
           await startPluginServices({
             registry,
             config: cfg,
             scheduler,
             previous: services,
-            throwOnStartError: true,
+            startupTrace: { detail, measure: async (_name, run) => await run() },
+            // Cold Gateway startup is not a replacement candidate. Keep strict custody on restart.
+            throwOnStartError: services !== undefined,
             onHandle: (handle) => {
               services = handle;
             },
           });
+          expect(detail).toHaveBeenCalledWith(
+            "sidecars.plugin-services.summary",
+            expect.arrayContaining([["failedCount", 0]]),
+          );
         };
         await startServices();
         expect(network).not.toHaveBeenCalled();
