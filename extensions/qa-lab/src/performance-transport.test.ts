@@ -56,7 +56,8 @@ it(
       },
     });
     expect(transport).toBeDefined();
-    cleanups.push(() => transport!.stop());
+    let stopped = false;
+    cleanups.push(() => (stopped ? Promise.resolve() : transport!.stop()));
     const cli = path.join(root, "openclaw.mjs");
     await fs.writeFile(
       cli,
@@ -114,12 +115,17 @@ process.stdout.write(JSON.stringify({pid:process.pid,config:process.env.OPENCLAW
     expect(
       JSON.parse(await fs.readFile(path.join(stateDir, "auth-profiles.json"), "utf8")),
     ).toEqual({ mock: "sk-qa-mock-only\n" });
+    await expect(fs.stat(path.join(outputDir, "profiling"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await transport!.stop({ keepTemp: true });
+    expect((await fs.stat(transport!.project(tempRoot))).isDirectory()).toBe(true);
+    await transport!.stop();
+    stopped = true;
     const profiles = await fs.readdir(path.join(outputDir, "profiling"));
     expect(profiles.some((file) => file.endsWith(".cpuprofile"))).toBe(true);
     expect(profiles.some((file) => file.endsWith(".heapsnapshot.br"))).toBe(true);
     expect(target.pid).toBeGreaterThan(1);
-    await transport!.stop({ keepTemp: true });
-    expect((await fs.stat(transport!.project(tempRoot))).isDirectory()).toBe(true);
   },
 );
 
@@ -293,10 +299,10 @@ it("exports final artifacts without recreating an already finalized runtime", as
   expect(await fs.readFile(artifact, "utf8")).toBe("final evidence");
 });
 
-it(
-  "reads diagnostic contents individually instead of embedding them in the manifest",
+it.each([false, true])(
+  "transfers diagnostic contents in one binary snapshot (malformed=%s)",
   { timeout: 30_000 },
-  async () => {
+  async (malformed) => {
     const root = await directory();
     const outputDir = path.join(root, "output");
     const tempRoot = path.join(root, "runtime");
@@ -311,8 +317,12 @@ import { spawnSync } from "node:child_process";
 const input = fs.readFileSync(0);
 const request = JSON.parse(input.toString());
 fs.appendFileSync(${JSON.stringify(requests)}, JSON.stringify({op:request.op,path:request.path})+"\\n");
-const result = spawnSync(process.argv[2],process.argv.slice(3),{input,stdio:["pipe","inherit","inherit"]});
-process.exitCode = result.status ?? 1;
+if (${JSON.stringify(malformed)} && request.op === "snapshot" && !request.profiles) {
+  process.stdout.write(JSON.stringify({path:"artifacts/diagnostic.bin",size:1024})+String.fromCharCode(10)+"short");
+} else {
+  const result = spawnSync(process.argv[2],process.argv.slice(3),{input,stdio:["pipe","inherit","inherit"]});
+  process.exitCode = result.status ?? 1;
+}
 `,
     );
     const transport = await createQaPerformanceTransport({
@@ -330,24 +340,31 @@ process.exitCode = result.status ?? 1;
     });
     cleanups.push(() => transport!.stop());
     const artifact = path.join(outputDir, "diagnostic.bin");
-    const result = await transport!.run(
+    const pending = transport!.run(
       nodeExecPath,
       [
         "-e",
-        "require('node:fs').writeFileSync(process.argv[1], Buffer.alloc(32 * 1024, 0xab))",
+        "const fs=require('node:fs'); const bytes=Buffer.alloc(32*1024); for(let i=0;i<bytes.length;i++) bytes[i]=i%256; fs.writeFileSync(process.argv[1],bytes); fs.writeFileSync(process.argv[1]+'.second','end')",
         artifact,
       ],
       { OPENCLAW_QA_TEMP_ROOT: tempRoot },
       root,
     );
-    expect(result.code).toBe(0);
+    if (malformed) {
+      await expect(pending).rejects.toThrow("invalid candidate readback size");
+      await expect(fs.stat(artifact)).rejects.toMatchObject({ code: "ENOENT" });
+      return;
+    }
+    expect((await pending).code).toBe(0);
     const bytes = await fs.readFile(artifact);
     expect(bytes.length).toBe(32 * 1024);
-    expect(bytes.every((value) => value === 0xab)).toBe(true);
+    expect(bytes.every((value, index) => value === index % 256)).toBe(true);
+    expect(await fs.readFile(`${artifact}.second`, "utf8")).toBe("end");
     const recorded = (await fs.readFile(requests, "utf8"))
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(recorded).toContainEqual({ op: "read", path: "artifacts/diagnostic.bin" });
+    expect(recorded.filter((request) => request.op === "snapshot")).toHaveLength(1);
+    expect(recorded.filter((request) => request.op === "read")).toHaveLength(0);
   },
 );

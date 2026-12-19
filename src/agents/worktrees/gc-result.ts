@@ -11,6 +11,7 @@ export function formatWorktreeGcResult(
     .join("; ");
   const omitted = result.issueCount - result.issues.length;
   const backlog = result.retiredCheckoutBacklog;
+  const pressure = result.removalPressure;
   return (
     [
       `Managed worktree cleanup ${outcome}: removed ${result.removed.length}`,
@@ -23,7 +24,8 @@ export function formatWorktreeGcResult(
       result.scratch &&
         `scratch (24 h): removed ${result.scratch.entriesRemoved} entries / ${result.scratch.bytesRemoved} bytes, skipped-live ${result.scratch.skippedLive}, deferred ${result.scratch.deferred}`,
       ...(result.scratch?.errors ?? []).map((error) => `scratch cleanup deferred: ${error}`),
-      result.scratchDeferred === "io-pressure" && "scratch cleanup deferred: host IO pressure",
+      result.scratchDeferred === "io-pressure" &&
+        "scratch cleanup deferred: host IO pressure or Btrfs metadata reservations",
       result.gitMaintenance &&
         `Git ${result.gitMaintenance.stage}: ${result.gitMaintenance.repoRoot}`,
       result.gitMaintenance?.packsBefore !== undefined &&
@@ -32,8 +34,16 @@ export function formatWorktreeGcResult(
       result.eligibleCount !== undefined && `eligible ${result.eligibleCount}`,
       result.deferredCount !== undefined && `deferred ${result.deferredCount}`,
       result.failedCount !== undefined && `failed ${result.failedCount}`,
+      ...Object.entries(result.failuresByStage ?? {}).map(
+        ([stage, count]) => `${stage} (${count} failed)`,
+      ),
       `protected ${result.protectedCount}`,
       ...Object.entries(result.protectionReasons).map(([reason, count]) => `${reason}: ${count}`),
+      result.idleSkips &&
+        `not yet idle ${result.idleSkips.notIdle}; not idle-collected by owner kind ${result.idleSkips.ownerKind}`,
+      pressure &&
+        pressure.waits > 0 &&
+        `removal waited ${Math.round(pressure.waitedMs / 1000)} s across ${pressure.waits} host IO pressure backoffs${pressure.waitingSince === null ? "" : ", waiting now"}`,
       `limits ${limits}`,
       ...Object.entries(result.evictions ?? {}).map(([reason, count]) => `${reason}: ${count}`),
       shown && `${shown}${omitted > 0 ? `; plus ${omitted} more` : ""}`,
@@ -42,6 +52,8 @@ export function formatWorktreeGcResult(
       .join("; ") + "."
   );
 }
+
+export const retainedCreationIssues = new WeakSet<ManagedWorktreeGcResult["issues"][number]>();
 
 const STALL_PASSES = 2;
 const LIVE_PROTECTIONS = ["owner is active", "run lease is active", "live-refused"];
@@ -57,7 +69,7 @@ export function createWorktreeGcStallMonitor() {
       (issue) =>
         issue.outcome !== "retired" &&
         issue.stage !== "git-maintenance" &&
-        !LIVE_ISSUE.test(issue.reason),
+        (retainedCreationIssues.has(issue) || !LIVE_ISSUE.test(issue.reason)),
     );
     const live = LIVE_PROTECTIONS.reduce(
       (total, reason) => total + (result.protectionReasons[reason] ?? 0),
@@ -89,7 +101,9 @@ export function createWorktreeGcStallMonitor() {
     warned = true;
     const counts = new Map<string, { count: number; sample?: string }>();
     for (const issue of actionable) {
-      const reason = issue.reason.split("\n")[0]!.slice(0, 160) || issue.stage;
+      const reason = retainedCreationIssues.has(issue)
+        ? "Interrupted worktree creation awaiting manual recovery"
+        : issue.reason.split("\n")[0]!.slice(0, 160) || issue.stage;
       const entry = counts.get(reason) ?? { count: 0, sample: issue.id };
       entry.count += 1;
       counts.set(reason, entry);
@@ -100,6 +114,9 @@ export function createWorktreeGcStallMonitor() {
         ? `Managed worktree reclamation stalled for ${stalledPasses} passes: removed 0, eligible ${result.eligibleCount}, failed ${result.failedCount}, deferred ${result.deferredCount}`
         : `Managed worktree retired backlog grew for ${Math.round(growingMs / 60_000)} min to ${directories} directories`,
       reason && `top reason (${top?.count}): ${reason}`,
+      top &&
+        result.issueCount > result.issues.length &&
+        `based on ${result.issues.length} of ${result.issueCount} issues`,
       top?.sample && `sample: ${top.sample}`,
       "run openclaw worktrees gc and inspect the listed issues",
     ]

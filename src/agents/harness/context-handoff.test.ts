@@ -45,8 +45,8 @@ const selectSwitchView = (params: Parameters<typeof selectView>[0]) => {
 
 it.each([
   [200_000, undefined, 64_000],
-  [1_000_000, undefined, 64_000],
-  [2_000_000, undefined, 64_000],
+  [1_000_000, undefined, 320_000],
+  [2_000_000, undefined, 640_000],
   [32_000, undefined, 10_240],
   [200_000, 5_000, 5_000],
 ] as const)(
@@ -112,7 +112,7 @@ it("normalizes configured handoff byte sizes and active transcript limits", () =
   ).toBe(131_072);
 });
 
-it("keeps full switch history when contextHandoff.maxBytes raises or disables the cap", () => {
+it("scales switch history to the destination unless maxBytes overrides it", () => {
   const history: AgentMessage[] = [
     userTurn("initial goal"),
     reply("openai/gpt-5", "a".repeat(30_000)),
@@ -120,34 +120,20 @@ it("keeps full switch history when contextHandoff.maxBytes raises or disables th
     reply("openai/gpt-5", "b".repeat(45_000)),
     userTurn("resume"),
   ];
-  const defaultCut = selectNativeSwitchHistory({
-    messages: history,
-    route: "google/gemini-3",
-    sessionKey: "agent:main:test",
-    historyTool: true,
-    contextTokens: 1_000_000,
-  });
-  expect(defaultCut?.record?.omitted).toBeGreaterThan(0);
-
-  const raised = selectNativeSwitchHistory({
-    messages: history,
-    route: "google/gemini-3",
-    sessionKey: "agent:main:test",
-    historyTool: true,
-    contextTokens: 1_000_000,
-    config: { agents: { defaults: { contextHandoff: { maxBytes: "256kb" } } } },
-  });
-  expect(raised).toBeUndefined();
-
-  const disabled = selectNativeSwitchHistory({
-    messages: history,
-    route: "google/gemini-3",
-    sessionKey: "agent:main:test",
-    historyTool: true,
-    contextTokens: 1_000_000,
-    config: { agents: { defaults: { contextHandoff: { maxBytes: 0 } } } },
-  });
-  expect(disabled).toBeUndefined();
+  const select = (contextTokens: number, maxBytes?: number | string) =>
+    selectNativeSwitchHistory({
+      messages: history,
+      route: "google/gemini-3",
+      sessionKey: "agent:main:test",
+      historyTool: true,
+      contextTokens,
+      config: { agents: { defaults: { contextHandoff: { maxBytes } } } },
+    });
+  expect(select(200_000)?.record?.omitted).toBeGreaterThan(0);
+  expect(select(1_000_000)).toBeUndefined();
+  expect(select(1_000_000, 64_000)?.record?.omitted).toBeGreaterThan(0);
+  expect(select(200_000, "256kb")).toBeUndefined();
+  expect(select(200_000, 0)).toBeUndefined();
 });
 
 let clock = 1_000;
@@ -333,6 +319,51 @@ it("prices every switch view from what it sends, after a held summary is gone to
     transcript.push(pending, measured(`reply ${turn} ${"b".repeat(5_000)}`));
   }
   expect(seen).toEqual({ repacked: true, appended: true, summaryGone: true });
+});
+
+it("keeps the conversation of a tool-heavy history ahead of older tool output", () => {
+  const history = Array.from({ length: 12 }, (_, index) => [
+    userTurn(`ASK ${index}`),
+    reply(A, `checking ${index}`, `call-${index}`),
+    toolResult(`call-${index}`, `out ${index} ${"r".repeat(3_500)}`),
+    reply(A, `DONE ${index}`),
+  ]).flat();
+  const view = viewOf(history, B)!;
+  const sent = JSON.stringify(view.messages);
+  expect(view.omitted).toBeGreaterThan(0);
+  for (let index = 0; index < 12; index++) {
+    expect(sent).toContain(`ASK ${index}`);
+    expect(sent).toContain(`DONE ${index}`);
+  }
+  // The newest tool work stays; the oldest is what gives way.
+  expect(sent).toContain("out 11 ");
+  expect(sent).not.toContain("out 0 ");
+});
+
+it("includes older tool work only while the entire 1M handoff fits in 64 KB", () => {
+  const toolIds = (turns: number, size: number) => {
+    const history = Array.from({ length: turns }, (_, index) => [
+      userTurn(`ASK ${index}`),
+      reply(A, "checking", `call-${index}`),
+      toolResult(`call-${index}`, "r".repeat(3_500)),
+      reply(A, `DONE ${index} ${"a".repeat(size)}`),
+    ]).flat();
+    const view = selectNativeSwitchHistory({
+      messages: history,
+      route: B,
+      sessionKey: "agent:main:test",
+      historyTool: true,
+      contextTokens: 1_000_000,
+    });
+    const sent = view?.messages ?? history;
+    expect(
+      sent.filter((row) => row.role === "assistant" && row.stopReason === "stop"),
+    ).toHaveLength(turns);
+    return sent.filter((row) => row.role === "toolResult").map((row) => row.toolCallId);
+  };
+  expect(toolIds(2, 1_000)).toEqual(["call-0", "call-1"]);
+  expect(toolIds(3, 25_000)).toEqual(["call-2"]);
+  expect(toolIds(3, 18_000)).toEqual(["call-1", "call-2"]);
 });
 
 it("never splits a tool call from its result", () => {

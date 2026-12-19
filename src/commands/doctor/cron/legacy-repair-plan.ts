@@ -7,6 +7,7 @@ import { tryResolveAmbientOwnerAgentId } from "../../../agents/agent-scope-confi
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import type { CronQuarantinedJob, QuarantinedCronConfigJob } from "../../../cron/store.js";
 import type { CronStoreFile } from "../../../cron/types.js";
+import { classifyDreamingCronJob } from "../../../memory-host-sdk/retired-dreaming-cron.js";
 import { prepareProviderModelPolicySurfaces } from "../../../plugins/provider-model-routes.js";
 import type { LegacyCodexModelIdentity } from "../shared/codex-route-model-ref.js";
 import {
@@ -96,6 +97,17 @@ export async function planLegacyCronStoreRepair(params: LegacyCronStoreRepairPar
   if (quarantineRecovery.recoveredJobs.length > 0) {
     state.rawJobs.push(...quarantineRecovery.recoveredJobs);
   }
+  const retirementChanges: string[] = [];
+  const beforeRetirement = state.rawJobs.length;
+  state.rawJobs = state.rawJobs.filter((job) => {
+    const kind = classifyDreamingCronJob(job);
+    return !kind || kind === "ambiguous";
+  });
+  if (beforeRetirement !== state.rawJobs.length) {
+    retirementChanges.push(
+      `Retired ${beforeRetirement - state.rawJobs.length} managed Dreaming automation(s).`,
+    );
+  }
   const runtimePolicyPlan =
     params.migrateCodexModelRefs === true
       ? planCronCodexRefRewriteAgainstPersistedConfig({
@@ -135,7 +147,6 @@ export async function planLegacyCronStoreRepair(params: LegacyCronStoreRepairPar
     legacyWebhook,
   });
   warnings.push(...notifyMigration.warnings);
-  const retirementChanges: string[] = [];
   if (resolveRetired) {
     for (const job of state.rawJobs) {
       if (!canRepairCronDeliveryForDoctor(job.delivery)) {

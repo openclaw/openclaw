@@ -111,6 +111,10 @@ type SessionForkRunParams = SessionForkTurnInput & {
   currentContext?: boolean;
   prompt: string;
   readOnly?: boolean;
+  /** Session history and search tools read only the source session. */
+  sourceReadsOnly?: true;
+  /** The person whose request started the fork; downstream Gateway tools act as them. */
+  operatorAuthority?: AdmittedRunOperatorAuthority;
   tools: readonly string[];
   /** Subset of `tools` the parent request need not list for the fork to replay it. */
   optionalTools?: readonly string[];
@@ -190,6 +194,35 @@ export function resolveSessionForkModel(params: {
       ...(sessionProfile ? { authProfileId: sessionProfile } : {}),
     },
   };
+}
+
+export function resolveSessionForkExecutionWorkspace(params: {
+  config: OpenClawConfig;
+  agentId: string;
+  sessionKey?: string;
+  entry?: SessionEntry;
+  workspaceDir: string;
+}): string {
+  const { config, agentId, sessionKey, entry, workspaceDir } = params;
+  if (
+    !sessionKey ||
+    !entry?.worktree ||
+    !resolveSandboxRuntimeStatus({
+      cfg: config,
+      agentId,
+      sessionKey,
+      preparedSessionEntry: entry,
+    }).sandboxed
+  ) {
+    return workspaceDir;
+  }
+  return (
+    resolveIngressWorkspaceOverrideForSessionRun({
+      spawnedBy: entry.spawnedBy,
+      workspaceDir: entry.spawnedWorkspaceDir,
+      cwd: entry.spawnedCwd,
+    }) ?? workspaceDir
+  );
 }
 
 export async function prepareSessionFork(params: {
@@ -319,12 +352,20 @@ export async function readSessionForkPin(
     typeof data.prefix !== "string" ||
     data.historyId !== historyId ||
     route?.provider !== model.provider ||
-    route.model !== model.model
+    route.model !== model.model ||
+    typeof route.wireModel !== "string"
   ) {
     return undefined;
   }
   return {
     prefix: data.prefix,
+    target: {
+      id: route.wireModel,
+      ...(typeof route.api === "string" ? { api: route.api } : {}),
+      ...(typeof route.baseUrl === "string" || route.baseUrl === null
+        ? { baseUrl: route.baseUrl }
+        : {}),
+    },
     modelToolsEnabled: route.surface !== MODEL_WITHOUT_TOOLS_SURFACE,
     tools: data.tools,
     unresolvedToolNames: data.unresolvedToolNames,
@@ -555,9 +596,18 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     if (!sourceEntry) {
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
-    return { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent };
+    return {
+      scoped,
+      sourceEntry,
+      sessionManager,
+      pin,
+      assertPhysicalCurrent,
+      fileBacked: fileIdentityKey !== undefined,
+    };
   };
-  const { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent } =
+  // Memory-backed (incognito) sources have no SQLite write receipts; their owner's assertCurrent,
+  // part of assertPhysicalCurrent, fences them instead.
+  const { scoped, sourceEntry, sessionManager, pin, assertPhysicalCurrent, fileBacked } =
     await withSessionTranscriptReadSource(
       source,
       ({ scope, expectedIdentity, assertCurrent }) => {
@@ -597,12 +647,15 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
   };
   const assertReceiptCurrent = (token: string | undefined) => {
     assertScopeCurrent();
-    if (token === undefined || readWriteToken() !== token) {
+    if (fileBacked && (token === undefined || readWriteToken() !== token)) {
       throw new SessionTranscriptReadFenceError("Session transcript changed during context read");
     }
   };
   const prepareSource = async (): Promise<PreparedSessionSourceAuthority> => {
     assertScopeCurrent();
+    if (!fileBacked) {
+      return { assertCurrent: assertScopeCurrent, checks: [], release: () => {} };
+    }
     const release = retainSqliteDatabaseWriteScopesForPath(scoped.storePath, writeScopes);
     if (!release) {
       throw new SessionTranscriptReadFenceError("Session fork source is unavailable");
@@ -661,6 +714,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     },
     assertSourceCurrent,
     executionGrant: { permissionMode },
+    ...(params.operatorAuthority ? { operatorAuthority: params.operatorAuthority } : {}),
   });
   const entry = await readSessionEntryReadOnlyInWorker({
     agentId,
@@ -669,20 +723,13 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     projection: "list",
   });
   const agentDir = resolveAgentDir(config, agentId);
-  const executionWorkspaceDir =
-    entry?.worktree &&
-    resolveSandboxRuntimeStatus({
-      cfg: config,
-      agentId,
-      sessionKey,
-      preparedSessionEntry: entry,
-    }).sandboxed
-      ? (resolveIngressWorkspaceOverrideForSessionRun({
-          spawnedBy: entry.spawnedBy,
-          workspaceDir: entry.spawnedWorkspaceDir,
-          cwd: entry.spawnedCwd,
-        }) ?? workspaceDir)
-      : workspaceDir;
+  const executionWorkspaceDir = resolveSessionForkExecutionWorkspace({
+    config,
+    agentId,
+    sessionKey,
+    entry,
+    workspaceDir,
+  });
 
   const fastModeState = resolveFastModeState({
     cfg: config,
@@ -723,6 +770,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       sessionKey: forkSession.sessionKey,
       sandboxSessionKey: sessionKey,
       sandboxAgentId: agentId,
+      ...(params.sourceReadsOnly ? { sessionReadScopeKey: sessionKey } : {}),
       ...sessionConversationFacts(entry),
       ...(routePeerId ? { conversationRoutePeerId: routePeerId } : {}),
       ...params.requester,
@@ -774,12 +822,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
           sessionId: sourceEntry.sessionId,
           cliHistoryBoundary: sourceEntry.cliHistoryBoundary,
         },
-        ...(live?.preparedRequest
-          ? {
-              preparedRequest: live.preparedRequest,
-              preparedModelToolsEnabled: live.preparedModelToolsEnabled,
-            }
-          : {}),
+        ...live,
         ...(pin ? { pin } : {}),
         ownOutputLimit: params.maxTokens !== undefined,
         ...(params.cachePrewarm ? { cachePrewarm: true as const } : {}),
@@ -790,7 +833,6 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
         ...(params.toolRefusalNote ? { toolRefusalNote: params.toolRefusalNote } : {}),
         ...(params.optionalTools?.length ? { optionalTools: params.optionalTools } : {}),
       },
-      ...(live?.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
       ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
       thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
       fastMode: fastModeState.requestMode,
@@ -832,6 +874,7 @@ export async function forkSessionLatestTurn<T>(
     entryId?: string;
     prompt: string;
     readOnly?: boolean;
+    sourceReadsOnly?: true;
     tools: readonly string[];
     optionalTools?: readonly string[];
     requester?: SessionForkRequester;
@@ -970,6 +1013,8 @@ export async function forkSessionLatestTurn<T>(
           resolveEffectiveSessionReadOnly({
             participationCeiling: input.operatorAuthority?.participationCeiling,
           }),
+        ...(input.sourceReadsOnly ? { sourceReadsOnly: true } : {}),
+        ...(input.operatorAuthority ? { operatorAuthority: input.operatorAuthority } : {}),
         images: input.images,
         onBlockReply: input.onBlockReply,
         blockReplyChunking: input.blockReplyChunking,

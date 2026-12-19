@@ -4,7 +4,9 @@ scenario:
   id: qa-channel-failed-tool-terminal-finalization
   surface: channel
   coverage:
-    primary: [channels.qa-channel-final-reply]
+    primary:
+      - agent-runtime.code-mode-failure-continuation
+      - channels.qa-channel-final-reply
     secondary: [agent-runtime.failure-recovery-retry-policy]
   regressionRefs:
     - openclaw/openclaw#118274

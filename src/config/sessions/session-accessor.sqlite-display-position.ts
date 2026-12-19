@@ -1,7 +1,11 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import type { TranscriptDisplayPosition } from "../../chat/transcript-display-position.js";
-import { executeSqliteQuerySync, sqliteStringSet } from "../../infra/kysely-sync.js";
+import {
+  executeSqliteQuerySync,
+  executeSqliteQueryTakeFirstSync,
+  sqliteStringSet,
+} from "../../infra/kysely-sync.js";
 import { readNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import {
   createTranscriptDisplayPositionFromActivity,
@@ -11,9 +15,11 @@ import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { iterateUnindexedTranscriptNavigation } from "./session-accessor.sqlite-history-navigation.js";
 import {
   getActiveTranscriptKysely,
+  readProjectionTranscriptPayload,
   type CurrentTranscriptProjection,
 } from "./session-accessor.sqlite-projection-read.js";
 import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
+import { readInheritedThrough } from "./transcript-header.js";
 
 export function readTranscriptDisplaySource(
   projection: CurrentTranscriptProjection,
@@ -45,6 +51,23 @@ export function positionTranscriptDisplayEvents<
     ({ event }) => readNestedToolActivity(asOptionalRecord(event)?.message)?.details,
   );
   const anchors = [...new Set(activities.flatMap((activity) => activity?.afterEntryId ?? []))];
+  const header = executeSqliteQueryTakeFirstSync(
+    projection.database.db,
+    getActiveTranscriptKysely(projection.database)
+      .selectFrom("transcript_events")
+      .select(["seq", "event_json", "event_zstd", "event_utf8_bytes"])
+      .where("session_id", "=", projection.resolved.sessionId)
+      .orderBy("seq", "asc")
+      .limit(1),
+  );
+  const [through] = header
+    ? readInheritedThrough(
+        JSON.parse(readProjectionTranscriptPayload(projection, header, header.seq)),
+      )
+    : [];
+  if (through) {
+    anchors.push(through);
+  }
   const sequences = new Map<string, number>();
   const beforeRawSeq = resolveSqliteSessionTranscriptReadFence({
     database: projection.database,
@@ -90,6 +113,7 @@ export function positionTranscriptDisplayEvents<
       row.eventSeq,
       activities[index],
       (id) => sequences.get(id),
+      through ? sequences.get(through) : undefined,
     ),
   }));
 }
