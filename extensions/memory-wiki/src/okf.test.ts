@@ -395,4 +395,56 @@ describe("importMemoryWikiOkfBundle", () => {
     const files = await fs.readdir(path.join(config.vault.path, "concepts"));
     expect(files.filter((f) => f !== "index.md")).toHaveLength(2);
   });
+
+  it("preserves persisted fallback OKF page identity and Notes after BOM index upgrade", async () => {
+    const { bundlePath, config, run, page, read, write } = await createImport("upgrade-bom-okf");
+    await write("tables/customers.md", "Rows v1.\n");
+    const preUpgrade = await run();
+    const pagePath = page(preUpgrade.pagePaths);
+    const originalRaw = await read(pagePath);
+    const { frontmatter: beforeFm } = parseWikiMarkdown(originalRaw);
+    const emptyBlock = "<!-- openclaw:human:start -->\n<!-- openclaw:human:end -->";
+    await fs.writeFile(
+      pagePath,
+      originalRaw.replace(
+        emptyBlock,
+        "<!-- openclaw:human:start -->\nKeep upgrade note.\n<!-- openclaw:human:end -->",
+      ),
+    );
+    await fs.writeFile(
+      path.join(bundlePath, "index.md"),
+      '\uFEFF---\nid: sales-okf\nokf_version: "0.1"\n---\n# Sales\n',
+    );
+    await write("tables/customers.md", "Rows v2.\n");
+
+    const firstUpgraded = await run(Date.UTC(2026, 5, 12, 11));
+    const secondUpgraded = await run(Date.UTC(2026, 5, 12, 12));
+
+    expect(firstUpgraded).toMatchObject({
+      okfVersion: "0.1",
+      importedCount: 1,
+      updatedCount: 1,
+      removedCount: 0,
+      pagePaths: preUpgrade.pagePaths,
+    });
+    expect(secondUpgraded).toMatchObject({
+      okfVersion: "0.1",
+      importedCount: 1,
+      updatedCount: 0,
+      removedCount: 0,
+      pagePaths: preUpgrade.pagePaths,
+    });
+    const afterRaw = await read(pagePath);
+    expect(afterRaw).toContain("Rows v2.");
+    expect(afterRaw).toContain("Keep upgrade note.");
+    expect(parseWikiMarkdown(afterRaw).frontmatter).toMatchObject({
+      id: beforeFm.id,
+      sourceIds: beforeFm.sourceIds,
+      okf: expect.objectContaining({
+        bundleKey: (beforeFm.okf as { bundleKey: string }).bundleKey,
+      }),
+    });
+    const files = await fs.readdir(path.join(config.vault.path, "concepts"));
+    expect(files.filter((f) => f !== "index.md")).toHaveLength(1);
+  });
 });
