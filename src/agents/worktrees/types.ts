@@ -156,7 +156,7 @@ export type CreateManagedWorktreeParams = {
   admitCreation?: (target: ManagedWorktreeCreationTarget) => Promise<void>;
   runSetupScript?: boolean;
   canStartSetup?: {
-    matchesRepository: (repository: ResolvedRepository) => Promise<boolean>;
+    matchesRepository: (repository: ResolvedRepository, worktreePath: string) => Promise<boolean>;
     allows: () => boolean;
   };
   provisionIgnoredFiles?: boolean;

@@ -12,6 +12,7 @@ import { resolveRepository } from "../agents/worktrees/repository-paths.js";
 import { ManagedWorktreeService } from "../agents/worktrees/service.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry-replace.js";
 import {
   readSessionEntryReadOnlyInWorker,
@@ -21,6 +22,7 @@ import * as storeCandidates from "../config/sessions/session-store-read-candidat
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as cloneRuntime from "../projects/project-clone-runtime.js";
 import * as projectClone from "../projects/project-clone.js";
+import { findProjectsByCanonicalGitUrl } from "../projects/project-registry.js";
 import { registerClonedProjectRegistry } from "../projects/project-registry.test-support.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -195,6 +197,8 @@ it.for(
       "missing consent",
       "cancelled",
       "replaced",
+      "identity write failed",
+      "checkout lease lost",
     ].map((source) => ({
       store,
       source,
@@ -207,6 +211,8 @@ it.for(
       const { client, setup, cfg, target, entry, operatorSource, selected, setupDatabaseIdentity } =
         await prepareRestartSetup(store, stateDir, workspaceDir);
       const gitUrl = "https://github.com/example/restart.git";
+      const failedObservation =
+        source === "identity write failed" || source === "checkout lease lost";
       await requireGit(selected, ["config", "protocol.https.allow", "never"]);
       await requireGit(selected, ["remote", "add", "origin", gitUrl]);
       await requireGit(selected, ["branch", "chosen"]);
@@ -216,7 +222,7 @@ it.for(
         projectRequester: projectRequesterForClient(client, cfg),
         projectGitUrl: gitUrl,
         name: "restart-clone",
-        baseRef: source === "before base" ? undefined : "chosen",
+        baseRef: source === "before base" || failedObservation ? undefined : "chosen",
         deferWorktree: true,
         hasInitialTurn: true,
         titleSource: "",
@@ -243,11 +249,26 @@ it.for(
       const cancellation = new AbortController();
       const materialize = projectClone.materializeProjectClone;
       using clone = vi.spyOn(projectClone, "materializeProjectClone");
-      if (source === "cancelled" || source === "replaced") {
+      if (source === "cancelled" || source === "replaced" || failedObservation) {
         clone.mockImplementationOnce((input, options) =>
           materialize(input, {
             ...options,
             observeFreshClone: async (project, assertOwned) => {
+              const observe = options?.observeFreshClone;
+              if (!observe) {
+                throw new Error("Expected a fresh clone observer");
+              }
+              if (source === "identity write failed") {
+                using write = vi.spyOn(sessionAccessor, "patchSessionEntryCore");
+                write.mockRejectedValueOnce(new Error(source));
+                return await observe(project, assertOwned);
+              }
+              if (source === "checkout lease lost") {
+                return await observe(project, async () => {
+                  await assertOwned();
+                  throw new Error(source);
+                });
+              }
               if (source === "cancelled") {
                 cancellation.abort();
               } else {
@@ -258,21 +279,21 @@ it.for(
                   updatedAt: Date.now(),
                 });
               }
-              await options?.observeFreshClone?.(project, assertOwned);
+              await observe(project, assertOwned);
             },
           }),
         );
       }
-      using base = vi
-        .spyOn(projectClone, "prepareProjectCloneDefaultBase")
-        .mockImplementationOnce(async () => {
+      using base = vi.spyOn(projectClone, "prepareProjectCloneDefaultBase").mockResolvedValue({
+        baseRef: "origin/main",
+        baseCommit: await requireGit(selected, ["rev-parse", "HEAD"]),
+      });
+      if (source === "before base") {
+        base.mockImplementationOnce(async () => {
           cancellation.abort();
           throw cancellation.signal.reason;
-        })
-        .mockResolvedValue({
-          baseRef: "origin/main",
-          baseCommit: await requireGit(selected, ["rev-parse", "HEAD"]),
         });
+      }
       using transport = vi
         .spyOn(cloneRuntime, "cloneProjectCheckout")
         .mockImplementation(async ({ target: destination }) => {
@@ -290,7 +311,10 @@ it.for(
             Boolean(
               params.runSetupScript &&
               check &&
-              (await check.matchesRepository(await resolveRepository(params.repoRoot))) &&
+              (await check.matchesRepository(
+                await resolveRepository(params.repoRoot),
+                params.repoRoot,
+              )) &&
               check.allows(),
             ),
           );
@@ -313,13 +337,14 @@ it.for(
           operatorSource,
         },
       });
+      const warn = vi.fn();
       const resume = (runSignal: AbortSignal) => {
         const context = createContext([], () => currentConfig);
         context.resolveGatewayContext = () => context;
         return restartResume.resumeMarkedSessions({
           context,
           signal: runSignal,
-          log: { warn: vi.fn() },
+          log: { warn },
         });
       };
       const first = resume(AbortSignal.any([signal, cancellation.signal]));
@@ -327,6 +352,26 @@ it.for(
         await expect(first).rejects.toMatchObject({ name: "AbortError" });
       } else {
         await first;
+      }
+      if (failedObservation) {
+        const projects = await findProjectsByCanonicalGitUrl(cfg, gitUrl);
+        if (projects.length !== 1 || !projects[0]) {
+          throw new Error("Expected the registered checkout to survive failed observation");
+        }
+        expect(await requireGit(projects[0].repoRoot, ["rev-parse", "HEAD"])).toBe(
+          await requireGit(selected, ["rev-parse", "HEAD"]),
+        );
+        expect(base).not.toHaveBeenCalled();
+        expect(checkout).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(source));
+        const stopped = await readSessionEntryReadOnlyInWorker(target);
+        expect(stopped?.pendingWorktree).toEqual(workspace.pendingWorktree);
+        expect(stopped?.resumeAfterRestart).toBeUndefined();
+        await resume(signal);
+        expect(clone).toHaveBeenCalledOnce();
+        expect(transport).toHaveBeenCalledOnce();
+        expect(starts).toEqual([]);
+        return;
       }
       if (source === "cancelled" || source === "replaced") {
         const stopped = await readSessionEntryReadOnlyInWorker(target);

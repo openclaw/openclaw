@@ -148,8 +148,8 @@ test.each([
 ])(
   "sessions.create prepares an explicit worktree for a $caller",
   async ({ scopes, synthetic, sandbox, setup }) => {
-    await workspaceFixture("worktree-setup", sandbox);
-    using checkout = vi.spyOn(ManagedWorktreeService.prototype, "createWithOutcome");
+    const { workspace } = await workspaceFixture("worktree-setup", sandbox);
+    using launch = await observeSetup(workspace, true);
     const key = "agent:main:dashboard:explicit-worktree";
     try {
       await createRun(
@@ -161,7 +161,7 @@ test.each([
           },
         },
       );
-      expect(checkout).toHaveBeenCalledWith(expect.objectContaining({ runSetupScript: setup }));
+      expect(launch.start).toHaveBeenCalledTimes(setup ? 1 : 0);
       expect(await managedWorktrees.findLiveByOwner("session", key)).toBeDefined();
     } finally {
       await removeOwnedSessionWorktree(key);
@@ -499,6 +499,70 @@ test.each([
         expect(preparation.mock.calls[0]?.[3].runRepositorySetup).toBe(true);
       }
       expect(setup.start).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    } finally {
+      await cleanupRun(context, storePath, key);
+    }
+  },
+);
+
+test.each([
+  { origin: "https:github.com/openclaw/openclaw.git", transport: "ssh", allowed: false },
+  { origin: "https:/github.com/openclaw/openclaw.git", transport: "ssh", allowed: false },
+  { origin: "https://github.com:443/OpenClaw/OpenClaw", transport: "https", allowed: true },
+  { origin: "git@github.com:OpenClaw/OpenClaw.git", transport: "ssh", allowed: true },
+  { origin: "ssh://git@github.com:22/openclaw/openclaw.git", transport: "ssh", allowed: true },
+  { origin: gitUrl, transport: "https", allowed: false },
+] as const)(
+  "managed setup checks the Git transport and branch configuration for $origin",
+  async ({ origin, transport, allowed }) => {
+    const { root, storePath } = await workspaceFixture("setup-transport");
+    const repo = await initializeRepository(root, "selected");
+    await git(repo, "branch", "base");
+    await git(repo, "config", "protocol.ssh.allow", "never");
+    await git(repo, "config", "protocol.https.allow", "never");
+    await git(repo, "remote", "set-url", "origin", origin);
+    await expect(
+      execFileAsync("git", ["-C", repo, "ls-remote", "origin"], {
+        env: { ...process.env, GIT_ALLOW_PROTOCOL: "", LC_ALL: "C" },
+      }),
+    ).rejects.toMatchObject({
+      stderr: expect.stringContaining(`transport '${transport}' not allowed`),
+    });
+    const branchRewrite = origin === gitUrl;
+    if (branchRewrite) {
+      const included = path.join(root, "branch.config");
+      await git(repo, "config", "--file", included, `url.${otherOrigin}.insteadOf`, gitUrl);
+      await git(repo, "config", "includeIf.onbranch:openclaw/**.path", included);
+    }
+    const selected = await registerClonedProjectRegistry({
+      path: repo,
+      name: "Selected",
+      originUrl: gitUrl,
+    });
+    const context = runContext();
+    const key = "agent:main:dashboard:setup-transport";
+    using launch = await observeSetup(repo, true);
+    try {
+      await createRun(
+        {
+          key,
+          projectId: selected.id,
+          worktreeName: "transport",
+          worktreeBaseRef: "base",
+          ...(branchRewrite ? { message: "start" } : {}),
+        },
+        { client: operatorClient(), context },
+      );
+      if (branchRewrite) {
+        await settleWorkspaceRuns(context, storePath, key);
+      }
+      const owned = await managedWorktrees.findLiveByOwner("session", key);
+      expect(owned).toBeDefined();
+      expect((await git(repo, "remote", "get-url", "origin")).stdout.trim()).toBe(origin);
+      expect((await git(owned!.path, "remote", "get-url", "origin")).stdout.trim()).toBe(
+        branchRewrite ? otherOrigin : origin,
+      );
+      expect(launch.start).toHaveBeenCalledTimes(allowed ? 1 : 0);
     } finally {
       await cleanupRun(context, storePath, key);
     }

@@ -237,21 +237,19 @@ export function canInitializeSessionRepository(params: SessionSetupCaller) {
   return Boolean(params.client) && isSessionSetupOperator(params, true);
 }
 
+const SETUP_GIT_URL =
+  /^(?:https:\/\/[A-Za-z0-9.-]+(?::443)?\/|ssh:\/\/git@[A-Za-z0-9.-]+(?::22)?\/|git@[A-Za-z0-9.-]+:)[\w.-]+\/[\w.-]+\/?$/u;
+
 function setupGitUrl(value: string | undefined) {
-  if (!value || /[\r\n]/u.test(value)) {
-    return undefined;
-  }
-  const endpoint = URL.parse(value);
-  if (endpoint?.protocol === "https:" && endpoint.port) {
-    return undefined;
-  }
-  return parseConfiguredProjectGitUrl(value)?.url;
+  return value && SETUP_GIT_URL.test(value) ? parseConfiguredProjectGitUrl(value)?.url : undefined;
 }
+
+type SetupCheckout = ResolvedRepository & { worktreePath: string };
 
 export async function captureSessionSetupRepository(
   workspace: string,
   clone?: { gitUrl?: string; project: ProjectRegistryRecord },
-  checkout?: ResolvedRepository,
+  checkout?: SetupCheckout,
 ) {
   try {
     const directory = await fs.realpath(workspace);
@@ -279,10 +277,12 @@ export async function captureSessionSetupRepository(
       ) {
         return undefined;
       }
-      const origins = await runGit(sourceRoot, ["remote", "get-url", "--all", "origin"]);
-      const effective = requireGitCommandOutput("git remote get-url --all origin", origins);
-      if (setupGitUrl(effective.replace(/\r?\n$/u, "")) !== registered) {
-        return undefined;
+      for (const cwd of checkout ? [sourceRoot, checkout.worktreePath] : [sourceRoot]) {
+        const origins = await runGit(cwd, ["remote", "get-url", "--all", "origin"]);
+        const effective = requireGitCommandOutput("git remote get-url --all origin", origins);
+        if (setupGitUrl(effective.replace(/\r?\n$/u, "")) !== registered) {
+          return undefined;
+        }
       }
     }
     const roots = await Promise.all(
@@ -315,7 +315,7 @@ export async function captureSessionSetupRepository(
 export async function requestedSetupRepository(
   cfg: OpenClawConfig,
   workspace: string,
-  selection: { projectId?: string; projectGitUrl?: string; checkout?: ResolvedRepository },
+  selection: { projectId?: string; projectGitUrl?: string; checkout?: SetupCheckout },
 ) {
   const { projectId, projectGitUrl, checkout } = selection;
   if (!projectGitUrl) {
@@ -599,12 +599,12 @@ export async function prepareSessionWorktree(params: {
           runSetupScript: setup && setup.allows(),
           canStartSetup: setup
             ? {
-                matchesRepository: async (checkout) =>
+                matchesRepository: async (checkout, worktreePath) =>
                   setup.repository ===
                   (await requestedSetupRepository(params.cfg, workspace, {
                     projectId: target.projectId,
                     projectGitUrl: setup.projectGitUrl,
-                    checkout,
+                    checkout: { ...checkout, worktreePath },
                   })),
                 allows: setup.allows,
               }

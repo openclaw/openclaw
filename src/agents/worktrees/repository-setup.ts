@@ -104,7 +104,10 @@ async function runSetupScript(
   let result: Awaited<ReturnType<typeof runCommandWithTimeout>>;
   try {
     const operation = await withWorktreeSource(params, async (current) => {
-      if (params.canStartSetup && !(await params.canStartSetup.matchesRepository(repository))) {
+      if (
+        params.canStartSetup &&
+        !(await params.canStartSetup.matchesRepository(repository, worktreePath))
+      ) {
         return undefined;
       }
       current.signal?.throwIfAborted();

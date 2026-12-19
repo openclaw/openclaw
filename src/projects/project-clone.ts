@@ -207,10 +207,8 @@ export async function materializeProjectClone(
                 assertCloneCurrent();
                 checkoutLease.assertCurrent();
               };
-              try {
-                await assertOwned();
-                await options.observeFreshClone(project, assertOwned);
-              } catch {}
+              await assertOwned();
+              await options.observeFreshClone(project, assertOwned);
             }
             return project;
           } catch (error) {
