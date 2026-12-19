@@ -285,6 +285,7 @@ function assembleWorkspaceSkillCommandSpecs(
       if (!activationState.activated) {
         continue;
       }
+      const seenFiles = new Set<string>();
       for (const relativeRoot of readBundleCommandPaths(record.rootDir, record.bundleFormat)) {
         const commandRoot = path.resolve(record.rootDir, relativeRoot);
         if (!fs.existsSync(commandRoot)) {
@@ -293,7 +294,24 @@ function assembleWorkspaceSkillCommandSpecs(
         if (!isPathInsideWithRealpath(record.rootDir, commandRoot, { requireRealpath: true })) {
           continue;
         }
-        for (const filePath of listMarkdownFilesRecursive(commandRoot)) {
+        const rootStat = fs.statSync(commandRoot);
+        const directFile = rootStat.isFile();
+        let files: string[] = [];
+        if (rootStat.isDirectory()) {
+          files = listMarkdownFilesRecursive(commandRoot);
+        } else if (
+          directFile &&
+          !path.basename(commandRoot).startsWith(".") &&
+          path.extname(commandRoot).toLowerCase() === ".md"
+        ) {
+          files = [commandRoot];
+        }
+        for (const filePath of files) {
+          const canonicalFile = canonicalizePath(filePath);
+          if (seenFiles.has(canonicalFile)) {
+            continue;
+          }
+          seenFiles.add(canonicalFile);
           let raw: string;
           try {
             raw = readRegularFileSync({
@@ -316,7 +334,9 @@ function assembleWorkspaceSkillCommandSpecs(
           }
           const rawName =
             normalizeOptionalString(frontmatter.name) ||
-            toDefaultCommandName(commandRoot, filePath);
+            (directFile
+              ? path.basename(filePath, path.extname(filePath))
+              : toDefaultCommandName(commandRoot, filePath));
           if (!rawName) {
             continue;
           }
