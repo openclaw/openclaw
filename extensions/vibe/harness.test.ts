@@ -518,20 +518,24 @@ describe("Vibe app-server harness", () => {
     expect(resume?.params.sessionId).toBe(saved);
   });
 
-  it("steers a running turn and commits the steered input", async () => {
+  it("refuses a withdrawn steer before sending the next authorized input", async () => {
     let handle: Parameters<typeof AgentHarnessRuntime.setActiveEmbeddedRun>[1] | undefined;
     vi.spyOn(AgentHarnessRuntime, "setActiveEmbeddedRun").mockImplementation((_id, registered) => {
       handle = registered;
       return undefined;
     });
     const { run, params, requests } = setup();
-    const running = run({ prompt: "slow", model: { ...params.model, input: ["text", "image"] } });
-    const injection = await vi.waitFor(() => {
-      if (!handle?.messageInjectionV2?.isAvailable()) {
-        throw new Error("turn not started yet");
-      }
-      return handle.messageInjectionV2;
+    const started = Promise.withResolvers<void>();
+    const running = run({
+      prompt: "slow",
+      model: { ...params.model, input: ["text", "image"] },
+      onExecutionStarted: () => started.resolve(),
     });
+    await Promise.race([started.promise, running]);
+    const injection = handle?.messageInjectionV2;
+    if (!injection?.isAvailable() || !injection.queueMessageAsync) {
+      throw new Error("Missing asynchronous steering");
+    }
     let persisted = false;
     const recorder = {
       resolveMessage: async () => ({ role: "user", content: "also this", timestamp: Date.now() }),
@@ -542,7 +546,21 @@ describe("Vibe app-server harness", () => {
       markSentToProvider: vi.fn(),
     } as unknown as NonNullable<AgentHarnessAttemptParamsV2["userTurnTranscriptRecorder"]>;
     const onQueueAccepted = vi.fn();
-    const outcome = await injection.queueMessage(
+    const onQueueSettled = vi.fn();
+    const authority = {
+      prepareCurrent: vi
+        .fn()
+        .mockRejectedValueOnce(new Error("steer withdrawn"))
+        .mockResolvedValue(undefined),
+      assertCurrent: vi.fn(),
+      compatAssertCurrent: vi.fn(),
+    };
+    await expect(
+      injection.queueMessageAsync("withdrawn", { onQueueSettled }, authority, "run"),
+    ).rejects.toThrow("steer withdrawn");
+    expect(onQueueSettled).toHaveBeenCalledOnce();
+    expect((await requests()).some((request) => request.method === "turn/steer")).toBe(false);
+    const outcome = await injection.queueMessageAsync(
       "also this",
       {
         userTurnTranscriptRecorder: recorder,
@@ -556,9 +574,10 @@ describe("Vibe app-server harness", () => {
           },
         ],
       },
-      () => undefined,
+      authority,
       "run",
     );
+    expect(authority.prepareCurrent).toHaveBeenCalledTimes(2);
     expect(outcome).toBeUndefined();
     expect(onQueueAccepted).toHaveBeenCalledWith(true);
     expect(recorder.persistApproved).toHaveBeenCalledOnce();

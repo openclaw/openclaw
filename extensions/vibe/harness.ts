@@ -57,6 +57,7 @@ import { projectVibeTurn } from "./src/history.js";
 import { ensureVibePluginRoot } from "./src/plugin-root.js";
 import { initializeChannel, VibeRpcError, VibeServer } from "./src/server.js";
 import { buildVibeToolSurface, type VibeToolSurface } from "./src/tools.js";
+import { readTurnUsage, tokenCount, usageCounters } from "./src/usage.js";
 
 export type VibeSessionBinding = { sessionId: string; compatibility: string; compactKey: string };
 type VibeHarnessOptions = {
@@ -98,6 +99,54 @@ function clip(text: string, max: number) {
   return truncateWithMarker(text, max, { marker: "...", reserve: 3, trimEnd: false });
 }
 
+function createApprovalHandler(
+  params: AgentHarnessAttemptParamsV2,
+  readOnly: boolean,
+  signal: AbortSignal,
+  assertCurrent: () => void,
+): AttemptHooks["approve"] {
+  const runInAttemptContext = AsyncLocalStorage.snapshot();
+  return (callback) =>
+    runInAttemptContext(async () => {
+      assertCurrent();
+      const detail = isRecord(callback.detail) ? callback.detail : {};
+      const choices = Array.isArray(detail.choices) ? detail.choices : [];
+      if (readOnly || !choices.includes("approve")) {
+        return "deny";
+      }
+      const effect = isRecord(detail.effect) ? detail.effect : {};
+      const display = isRecord(effect.display) ? effect.display : {};
+      const toolName = typeof effect.toolName === "string" ? effect.toolName : "vibe_tool";
+      const input = JSON.stringify(effect.input ?? {});
+      const subject = typeof display.summary === "string" ? display.summary : input;
+      const timeoutMs = Math.min(APPROVAL_TIMEOUT_MS, params.timeoutMs);
+      const answer = await params.hostCapabilities.requestApproval({
+        title: clip(`Vibe: ${toolName}`, 80),
+        description: clip(subject, 512),
+        detail: clip(input, 16_384),
+        toolName,
+        toolCallId:
+          typeof callback.relatedEntryId === "string" ? callback.relatedEntryId : undefined,
+        severity: "warning",
+        allowedDecisions: ["allow-once", "deny"],
+        timeoutMs,
+        signal,
+      });
+      let decision = answer?.decision;
+      if (answer?.id && decision == null) {
+        decision = (
+          await params.hostCapabilities.waitForApproval({
+            approvalId: answer.id,
+            timeoutMs,
+            signal,
+          })
+        )?.decision;
+      }
+      assertCurrent();
+      return decision === "allow-once" ? "approve" : "deny";
+    });
+}
+
 function readThinkingLevels(model: Record<string, unknown> | undefined): string[] {
   return Array.isArray(model?.thinkingLevels)
     ? model.thinkingLevels.filter((item): item is string => typeof item === "string")
@@ -119,19 +168,6 @@ function compactKey(
   profile: string | undefined,
 ) {
   return JSON.stringify([workspace, model, profile, apiKey ? sha256(apiKey) : "vibe-login"]);
-}
-
-function tokenCount(value: unknown) {
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : 0;
-}
-
-function usageCounters(session: Record<string, unknown>) {
-  const usage = isRecord(session.tokenUsage) ? session.tokenUsage : {};
-  return {
-    prompt: tokenCount(usage.inputTokens),
-    output: tokenCount(usage.outputTokens),
-    cached: tokenCount(usage.cachedInputTokens),
-  };
 }
 
 function vibeMessage(text: string, images: AgentHarnessAttemptParamsV2["images"]) {
@@ -645,10 +681,8 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         emitEvent: (event) =>
           emitAgentHarnessAttemptEvent(params, event, { label: "Vibe", log: embeddedAgentLog }),
       });
-      let resolveEnd!: (turn: Record<string, unknown>) => void;
-      const ended = new Promise<Record<string, unknown>>((resolve) => {
-        resolveEnd = resolve;
-      });
+      const { promise: ended, resolve: resolveEnd } =
+        Promise.withResolvers<Record<string, unknown>>();
       const stop = async () => {
         if (!open || !turnId || settled) {
           return;
@@ -688,13 +722,16 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         text: string,
         injection: Parameters<ActiveRunInjection["queueMessage"]>[1],
         assertInjection: () => void,
+        prepareCurrent?: () => Promise<void>,
       ) => {
         try {
           if (!open || !turnId || settled || signal.aborted) {
             throw new Error("Vibe is not accepting input for this turn");
           }
           assertCurrent();
-          assertInjection();
+          if (!prepareCurrent) {
+            assertInjection();
+          }
           const prepared = await detectAndLoadAgentHarnessPromptImages({
             prompt: text,
             workspaceDir: workspace,
@@ -710,8 +747,12 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           if (prepared.failedMediaCount) {
             throw new Error("Vibe could not load an image for steering.");
           }
+          await prepareCurrent?.();
           assertCurrent();
           assertInjection();
+          if (settled) {
+            throw new Error("Vibe is not accepting input for this turn");
+          }
           const response = await open.server.channel.request(
             "turn/steer",
             {
@@ -755,6 +796,8 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         version: 2 as const,
         isAvailable: () => Boolean(open && turnId) && !settled && !signal.aborted,
         queueMessage: (text, injection, assertInjection) => steer(text, injection, assertInjection),
+        queueMessageAsync: (text, injection, preparation) =>
+          steer(text, injection, preparation.assertCurrent, preparation.prepareCurrent),
       } satisfies ActiveRunInjection;
       const handle = {
         kind: "embedded" as const,
@@ -805,7 +848,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         const stored = await options.sessionStore.lookup(params.sessionId);
         const resumable =
           stored?.compatibility === compatibility && !params.initialReplayState?.replayInvalid;
-        const surface = tools;
+
         const projection = projectVibeTurn(
           params,
           () => turnId,
@@ -846,50 +889,9 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             messages.push(...group);
           },
         );
-        const runInAttemptContext = AsyncLocalStorage.snapshot();
         const hooks: AttemptHooks = {
-          tools: surface,
-          approve: (callback) =>
-            runInAttemptContext(async () => {
-              assertCurrent();
-              const detail = isRecord(callback.detail) ? callback.detail : {};
-              const choices = Array.isArray(detail.choices) ? detail.choices : [];
-              if (readOnly || !choices.includes("approve")) {
-                return "deny";
-              }
-              const effect = isRecord(detail.effect) ? detail.effect : {};
-              const display = isRecord(effect.display) ? effect.display : {};
-              const toolName = typeof effect.toolName === "string" ? effect.toolName : "vibe_tool";
-              const subject =
-                typeof display.summary === "string"
-                  ? display.summary
-                  : JSON.stringify(effect.input ?? {});
-              const timeoutMs = Math.min(APPROVAL_TIMEOUT_MS, params.timeoutMs);
-              const answer = await params.hostCapabilities.requestApproval({
-                title: clip(`Vibe: ${toolName}`, 80),
-                description: clip(subject, 512),
-                detail: clip(JSON.stringify(effect.input ?? {}), 16_384),
-                toolName,
-                toolCallId:
-                  typeof callback.relatedEntryId === "string" ? callback.relatedEntryId : undefined,
-                severity: "warning",
-                allowedDecisions: ["allow-once", "deny"],
-                timeoutMs,
-                signal,
-              });
-              let decision = answer?.decision;
-              if (answer?.id && decision == null) {
-                decision = (
-                  await params.hostCapabilities.waitForApproval({
-                    approvalId: answer.id,
-                    timeoutMs,
-                    signal,
-                  })
-                )?.decision;
-              }
-              assertCurrent();
-              return decision === "allow-once" ? "approve" : "deny";
-            }),
+          tools,
+          approve: createApprovalHandler(params, readOnly, signal, assertCurrent),
           onNotification: (method, event) => {
             if (
               method === "session/statsUpdated" &&
@@ -897,40 +899,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
               event.sessionId === open.vibeSessionId &&
               isRecord(event.stats)
             ) {
-              const stats = event.stats;
               contextTokens = tokenCount(event.contextWindow) || contextTokens;
-              const prompt = tokenCount(stats.sessionPromptTokens);
-              const output = tokenCount(stats.sessionCompletionTokens);
-              const cached = tokenCount(stats.sessionCachedTokens);
-              const previous = open.counters;
-              if (
-                prompt < previous.prompt ||
-                output < previous.output ||
-                cached < previous.cached
-              ) {
+              const update = readTurnUsage(event.stats, open.counters, attemptUsage);
+              if (!update) {
                 return;
               }
-              const inputDelta = prompt - previous.prompt;
-              const outputDelta = output - previous.output;
-              if (!inputDelta && !outputDelta) {
-                return;
-              }
-              open.counters = { prompt, output, cached };
-              const cacheDelta = Math.min(inputDelta, cached - previous.cached);
-              const totalTokens = tokenCount(stats.contextTokens);
-              attemptUsage = {
-                input: (attemptUsage?.input ?? 0) + inputDelta - cacheDelta,
-                cacheRead: (attemptUsage?.cacheRead ?? 0) + cacheDelta,
-                output: (attemptUsage?.output ?? 0) + outputDelta,
-                total: (attemptUsage?.total ?? 0) + inputDelta + outputDelta,
-                contextUsage: totalTokens
-                  ? {
-                      state: "available",
-                      promptTokens: tokenCount(stats.lastTurnPromptTokens),
-                      totalTokens,
-                    }
-                  : { state: "unavailable" },
-              };
+              open.counters = update.counters;
+              attemptUsage = update.usage;
+              const { outputDelta } = update;
               if (outputDelta && !signal.aborted) {
                 try {
                   params.hostCapabilities.reportOutputTokens?.(outputDelta);
@@ -961,7 +937,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           sessionId: params.sessionId,
           apiKey,
           key,
-          definitions: surface.definitions,
+          definitions: tools.definitions,
           workspace,
           modelId: params.modelId,
           approvalPolicy,
