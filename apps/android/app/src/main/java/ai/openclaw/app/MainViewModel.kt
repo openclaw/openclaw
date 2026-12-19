@@ -530,6 +530,7 @@ class MainViewModel internal constructor(
   val gatewayConnectionDisplay: StateFlow<GatewayConnectionDisplay> =
     runtimeState(initial = GatewayConnectionDisplay(false, "Offline", null)) { it.gatewayConnectionDisplay }
   val operatorAdminScopeAvailable: StateFlow<Boolean> = runtimeState(initial = false) { it.operatorAdminScopeAvailable }
+  val operatorRoleAllowsAdmin: StateFlow<Boolean?> = runtimeState(initial = null) { it.operatorRoleAllowsAdmin }
   internal val systemAgentChatState: StateFlow<SystemAgentChatState> =
     runtimeState(initial = SystemAgentChatState()) { it.systemAgentChatController.state }
   val serverName: StateFlow<String?> = runtimeState(initial = null) { it.serverName }
