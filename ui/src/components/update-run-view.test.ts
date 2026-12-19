@@ -1109,3 +1109,22 @@ it.each([
   expect(report).not.toMatch(/move your saved data|Gateway service check failed/);
   expect(view.details).toContain("recorded details");
 });
+
+it("names the write check before an installation can start", () => {
+  const view = project({
+    phase: "finished",
+    status: "failed",
+    reason: "package-not-writable",
+    steps: [],
+    origin: { cause: "install-failed" },
+  });
+  expect(view.report.lines.join(" ")).toContain("couldn’t write to the installation directory");
+});
+
+it.each([
+  ["update-running", "Wait for the earlier update"],
+  ["unrecognized", "openclaw update status"],
+])("keeps guidance for a skipped %s without a recorded action", (reason, advice) => {
+  const view = project({ phase: "finished", status: "skipped", reason, steps: [] });
+  expect(view.report.lines.join(" ")).toContain(advice);
+});

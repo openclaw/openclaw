@@ -142,7 +142,14 @@ export function projectUpdateRun(
     }
   } else {
     const completion = updateCompletionGuidance(run);
-    const customGuidance = completion || partial || managedByOcm || run.status === "skipped";
+    const skippedGuidance =
+      run.status === "skipped"
+        ? run.reason === "update-running"
+          ? t("updates.run.waitForUpdate")
+          : (resolveKnownUpdateGuidance(run.reason) ??
+            (run.origin.nextAction ? t("updates.run.inspect") : undefined))
+        : undefined;
+    const customGuidance = completion || partial || managedByOcm || skippedGuidance;
     reportLines.push(
       ...summaryLines.filter((line) => line && !(customGuidance && line === UPDATE_RUN_DETAILS)),
     );
@@ -153,13 +160,8 @@ export function projectUpdateRun(
       reportLines.push(next ?? t("updates.run.followUp"));
     } else if (managedByOcm) {
       reportLines.push(t("updates.run.ocm"));
-    } else if (run.status === "skipped") {
-      const guidance = resolveKnownUpdateGuidance(run.reason);
-      if (guidance) {
-        reportLines.push(guidance);
-      } else if (run.origin.nextAction) {
-        reportLines.push(t("updates.run.inspect"));
-      }
+    } else if (skippedGuidance) {
+      reportLines.push(skippedGuidance);
     }
   }
   if (!historical) {

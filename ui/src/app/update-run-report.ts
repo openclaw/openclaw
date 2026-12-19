@@ -331,13 +331,15 @@ export function describeUpdateFailure(run: UpdateRunRecord) {
   const facts = failed.flatMap((step) => step.failureFacts ?? []);
   const shared = formatSharedInstallGatewayFailure({ reason: run.reason, steps: failed });
   const prerequisite =
-    run.reason === "database-schema-preflight"
-      ? t("updates.run.checkDatabase")
-      : run.reason === "service-pins-release"
-        ? t("updates.run.pinnedRelease")
-        : run.reason === "update-running"
-          ? t("updates.run.pendingUpdate")
-          : undefined;
+    run.reason === "package-not-writable"
+      ? t("updates.history.cause.permission-denied")
+      : run.reason === "database-schema-preflight"
+        ? t("updates.run.checkDatabase")
+        : run.reason === "service-pins-release"
+          ? t("updates.run.pinnedRelease")
+          : run.reason === "update-running"
+            ? t("updates.run.pendingUpdate")
+            : undefined;
   const cause: UpdateRunCause = prerequisite ? "refused" : primaryFailureCause(run, failed, facts);
   const plugin = facts.find((fact) => fact.check === "plugins" && fact.pluginId)?.pluginId;
   const stopped =

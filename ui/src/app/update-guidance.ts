@@ -6,6 +6,8 @@ import {
 import type { UpdateRunRecord } from "../../../src/infra/update-run-record.ts";
 import { UPDATE_INSTALL_SKIP_GUIDANCE } from "../../../src/shared/update-outcome.ts";
 import { t } from "../i18n/index.ts";
+import { registerUpdateToastEnglish } from "../i18n/locales/en-update-toast.ts";
+import { registerEnglishCatalog } from "../lib/reactive/i18n.ts";
 
 const UPDATE_FAILURE_REASON_KEYS: Record<string, string> = {
   dirty: "updates.failureReasons.dirty",
@@ -41,6 +43,7 @@ const UPDATE_FAILURE_REASON_KEYS: Record<string, string> = {
 };
 
 export function resolveKnownUpdateGuidance(reason: string | null): string | undefined {
+  registerEnglishCatalog(registerUpdateToastEnglish);
   return reason && Object.hasOwn(UPDATE_FAILURE_REASON_KEYS, reason)
     ? t(UPDATE_FAILURE_REASON_KEYS[reason]!)
     : reason && Object.hasOwn(UPDATE_INSTALL_SKIP_GUIDANCE, reason)

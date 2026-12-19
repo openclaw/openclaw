@@ -202,7 +202,7 @@ const enUpdateActions = {
       submit: "Report failure",
       cancel: "Cancel",
     },
-    failureReasons: en.updates.failureReasons,
+    failureReasons: enUpdateToast.updates.failureReasons,
   },
   chat: {
     updating: "Updating…",
