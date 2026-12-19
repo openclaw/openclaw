@@ -701,9 +701,7 @@ struct ChatProTab: View {
             Button {
                 self.openInfo()
             } label: {
-                if self.showsMainChatIdentity {
-                    self.mainChatIdentity
-                } else if self.showsSessionTitleInNavigationBar {
+                if self.showsMainChatIdentity || self.showsSessionTitleInNavigationBar {
                     self.mainChatIdentity
                 } else {
                     self.headerAgentIdentityLabel
