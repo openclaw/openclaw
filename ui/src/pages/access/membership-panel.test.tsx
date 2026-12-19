@@ -104,6 +104,7 @@ function setup(member = false, review?: string) {
     ],
   };
   const mutate = vi.fn(async (_params: unknown): Promise<unknown> => ({ ok: true }));
+  const list = vi.fn(async () => structuredClone(inventory));
   request.mockImplementation(async (method: string, params?: { action?: string }) => {
     if (method === "openclawId.status") {
       return summary;
@@ -111,10 +112,10 @@ function setup(member = false, review?: string) {
     if (method !== "openclawId.membership") {
       throw new Error("Unexpected request");
     }
-    return params?.action === "list" ? structuredClone(inventory) : mutate(params);
+    return params?.action === "list" ? list() : mutate(params);
   });
   const { container } = mountSolid(() => <PeoplePage host={host} params={{ request: review }} />);
-  return { ...harness, inventory, mutate, container };
+  return { ...harness, inventory, mutate, list, container };
 }
 
 it("approves the displayed member, code and revision without re-reading or signing as a legacy owner", async () => {
@@ -178,6 +179,28 @@ it("offers both service commands for a v2 node invitation", async () => {
     expect(document.body.textContent).toContain(`npx -y 'openclaw@1.2.3' ${suffix}`),
   );
   expect(document.body.textContent).toContain(`openclaw ${suffix}`);
+});
+
+it("keeps a created node invitation's link when the refresh after creation fails", async () => {
+  const { container, mutate, list } = setup();
+  const url = "openclaw-node://claw.example.test/join#v=2&inviteId=node";
+  await waitForSolid(() => expect(button(container, "Add node")).toBeDefined());
+  button(container, "Add node")!.click();
+  await waitForSolid(() =>
+    expect(document.querySelector(".ocid-node-dialog input")).not.toBeNull(),
+  );
+  const input = document.querySelector<HTMLInputElement>(".ocid-node-dialog input")!;
+  input.value = "Builder";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  mutate.mockImplementationOnce(async () => {
+    list.mockRejectedValue(new Error("Gateway unavailable"));
+    return { inviteId: "node", url };
+  });
+  button(document.body, "Create invite")!.click();
+  await waitForSolid(() => expect(document.body.textContent).toContain("Gateway unavailable"));
+  expect(document.querySelector(".ocid-node-dialog__command code")?.textContent).toBe(url);
+  expect(button(document.body, "Copy invite link")).toBeDefined();
 });
 
 it("reviews the node’s full code and commands and submits the reviewed node request", async () => {

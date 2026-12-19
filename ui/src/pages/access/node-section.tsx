@@ -1,4 +1,4 @@
-import { createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { getLocale } from "../../lib/reactive/i18n.ts";
 import { roleText } from "./access-text.ts";
 import { NodeDialog } from "./node-dialog.tsx";
@@ -116,8 +116,26 @@ export function NodeSection(props: {
   onRemove: (node: NodeRecord) => void;
 }) {
   const [selected, setSelected] = createSignal<string>();
+  const [createdId, setCreatedId] = createSignal<string>();
   const selectedInvite = () =>
     props.link.nodeInvites?.find((invite) => invite.inviteId === selected());
+  const created = createMemo<{ inviteId: string; listed: boolean } | undefined>((previous) => {
+    const inviteId = createdId();
+    if (!inviteId) {
+      return undefined;
+    }
+    const listed = Boolean(props.link.nodeInvites?.some((invite) => invite.inviteId === inviteId));
+    return { inviteId, listed: listed || (previous?.inviteId === inviteId && previous.listed) };
+  });
+  const open = () => {
+    const made = created();
+    const id = selected();
+    return (
+      id === "new" ||
+      selectedInvite() !== undefined ||
+      (made !== undefined && made.inviteId === id && !made.listed)
+    );
+  };
   return (
     <section class="ocid-access__section" aria-labelledby="ocid-nodes">
       <div class="ocid-access__header">
@@ -199,14 +217,17 @@ export function NodeSection(props: {
           )}
         </For>
       </ul>
-      <Show when={selected() && (selected() === "new" || selectedInvite())}>
+      <Show when={open()}>
         <NodeDialog
           error={props.error}
           invite={selectedInvite()}
           disabled={props.disabled}
           canCreate={props.canCreate}
           onCreate={props.onCreate}
-          onCreated={(made) => setSelected(made.inviteId)}
+          onCreated={(made) => {
+            setCreatedId(made.inviteId);
+            setSelected(made.inviteId);
+          }}
           onDecide={props.onDecide}
           onClose={() => setSelected(undefined)}
         />
