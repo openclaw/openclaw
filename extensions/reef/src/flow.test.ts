@@ -353,7 +353,7 @@ describe("ReefMessageFlow outbound", () => {
     const sent = relay.sendEnvelope.mock.calls[0]![1] as Parameters<
       typeof openClaimed
     >[0]["envelope"];
-    expect(sent.id).toBe(id);
+    expect([sent.id, sent.v]).toEqual([id, 2]);
     const opened = await openClaimed({
       envelope: sent,
       self: "bob#1",

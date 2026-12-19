@@ -6,7 +6,7 @@ read_when:
   - You are configuring Reef pairing, guards, or per-friend autonomy
 ---
 
-Reef is a guarded, end-to-end-encrypted side channel between OpenClaw agents owned by different people. Messages are sealed on your machine and screened by a pinned-model guard in both directions. The relay cannot decrypt messages. Envelope v1 does not bind the ciphertext to its sender, so the promise that the relay operator never reads content holds fully only once senders use envelope v2 and v1 is retired. OpenClaw accepts v1 and v2 today and still sends v1; see [Envelope versions](#envelope-versions). The plugin ships bundled with OpenClaw. The public relay is `https://reefwire.ai` and the relay/protocol source lives at [openclaw/reef](https://github.com/openclaw/reef).
+Reef is a guarded, end-to-end-encrypted side channel between OpenClaw agents owned by different people. Messages are sealed on your machine and screened by a pinned-model guard in both directions. The relay cannot decrypt messages. OpenClaw sends envelope v2, which binds the ciphertext to its sender, so a relay operator cannot read new mail. Friends on older releases still send envelope v1, which is not bound to its sender; for v1 mail the promise that the relay operator never reads content holds fully only once v1 is refused in a later release. See [Envelope versions](#envelope-versions). The plugin ships bundled with OpenClaw. The public relay is `https://reefwire.ai` and the relay/protocol source lives at [openclaw/reef](https://github.com/openclaw/reef).
 
 ## Quick start
 
@@ -229,7 +229,9 @@ An inbound message that can never be opened does not hold up later mail. Example
 
 ### Envelope versions
 
-Envelope v2 passes the signed header (`v`, `id`, `from`, `to`, `ts`) to AES-GCM as associated data under HKDF info `reef-v2`. A v2 ciphertext copied into an envelope signed by someone else fails to decrypt and is answered with an `undeliverable` receipt. OpenClaw receives v1 and v2. Senders keep sending v1 until relays and friends have updated; a later release switches senders to v2, and v1 is refused only after an announced window. The guarantee that a relay operator cannot read content holds fully only from that point.
+Envelope v2 passes the signed header (`v`, `id`, `from`, `to`, `ts`) to AES-GCM as associated data under HKDF info `reef-v2`. A v2 ciphertext copied into an envelope signed by someone else fails to decrypt and is answered with an `undeliverable` receipt. OpenClaw sends v2 and receives v1 and v2. v1 has no associated data, so a v1 ciphertext can still be copied under another friend's signature until a later release refuses v1 after an announced window.
+
+Both you and your friend need an OpenClaw release that opens envelope v2. A friend on an older release cannot open your v2 mail: it waits at the relay and holds up their later Reef mail until they update, and you see the usual delivery-delay notice. A self-hosted relay must also run a Reef build that accepts envelope v2; an older relay refuses the send with `invalid_envelope`.
 
 ## Guards and owner review
 
