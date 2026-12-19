@@ -98,7 +98,6 @@ it("keeps primary account directory targets out of failure-alert suggestions", a
       failureAlert: { channel: "telegram", accountId: "personal", to: "-100personal" },
     }),
   );
-  // Delivery settings live in the automation's settings, opened from Edit.
   (await waitForElement(page, '[data-test-id="cron-edit"]')).click();
   const optionsFor = (selector: string) => {
     const input = page.querySelector<HTMLInputElement>(selector);
@@ -332,8 +331,6 @@ it.each([
     await waitForTargets(page, ["-100fresh"]);
     expect(load).toHaveBeenCalledTimes(2);
     expect(page.deliveryDirectory.error).toBeNull();
-    // Transport retirement fences the save's draft changes as well as discovery;
-    // a scope change leaves its old state private while the accepted save settles.
     expect(retiredState.cronCreateOpen).toBe(rotation === "reconnect");
   },
 );

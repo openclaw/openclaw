@@ -106,7 +106,6 @@ export function BoardMcpAppContent(props: {
     },
   );
   onSettled(() => {
-    // Preserve preloading before the lease arrives; Errored owns a failed read when rendered.
     void McpAppView.preload().catch(() => undefined);
     return () => {
       generation += 1;

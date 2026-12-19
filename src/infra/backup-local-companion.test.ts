@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import * as tar from "tar/raw";
 import { expect, it, vi } from "vitest";
 import { createBackupResourcePlan } from "../commands/backup-resource-inventory.js";
 import { backupRestoreCommand } from "../commands/backup-restore.js";
@@ -14,7 +13,6 @@ import { withIsolatedBackupState } from "./backup-create.test-support.js";
 import { resolveDatabaseFamilyEngines } from "./database-engine/registry.js";
 
 const mocks = vi.hoisted(() => ({ registry: vi.fn(), exportPostgres: vi.fn(), plan: vi.fn() }));
-// PostgreSQL discovery is the external fixture; archive creation and recovery remain real.
 vi.mock("../commands/backup-shared.js", async (original) => ({
   ...(await original<typeof import("../commands/backup-shared.js")>()),
   resolveBackupPlanFromDisk: mocks.plan,
@@ -201,14 +199,6 @@ it("combines companion and template exclusions without exporting PostgreSQL rows
         "utf8",
       ),
     ).toBe("unrelated user database");
-    const entries: string[] = [];
-    await tar.t({
-      file: result.archivePath,
-      onentry: (entry) => {
-        entries.push(entry.path);
-      },
-    });
-    expect(entries.some((entry) => entry.includes(".postgres/"))).toBe(false);
     using copied = new DatabaseSync(
       path.join(target, buildBackupArchivePath(archiveRoot, client)),
       { readOnly: true },

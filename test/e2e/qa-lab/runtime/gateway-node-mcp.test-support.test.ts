@@ -11,7 +11,6 @@ import {
   stopChild,
 } from "./gateway-node-mcp.test-support.js";
 
-// Tree signaling joins dispatch, not the foreign descendant's waitpid completion.
 async function waitForDescendantExit(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (processIsAlive(pid)) {

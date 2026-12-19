@@ -104,7 +104,8 @@ export class DraftPlaceState {
   }
 
   get deviceFolderRuntimeUnsupportedReason(): string | undefined {
-    return this.devicePlacementRuntime()?.cloudPlacementExecutionMode !== "worker-turn"
+    const runtime = this.devicePlacementRuntime();
+    return runtime?.id !== "openclaw" || runtime.cloudPlacementExecutionMode !== "remote-exec"
       ? t("newSession.deviceFolderRuntimeUnsupported")
       : undefined;
   }
@@ -225,6 +226,7 @@ export class DraftPlaceState {
   get worktree(): boolean {
     return (
       !this.deviceFolder &&
+      !this.execNode &&
       !this.hostedEnvironment &&
       (this.remotePlacement || this.repositoryState.worktree) &&
       !this.remoteRepository
@@ -238,6 +240,7 @@ export class DraftPlaceState {
   get checkoutVisible(): boolean {
     return (
       !this.deviceFolder &&
+      !this.execNode &&
       !this.hostedEnvironment &&
       !this.freshWorkspace &&
       this.repositoryState.checkoutVisible(Boolean(this.browser.projectId))
@@ -273,6 +276,10 @@ export class DraftPlaceState {
     return this.requiredPlacement || this.hostedEnvironment ? "" : this.selection.deviceId;
   }
 
+  get execNode() {
+    return this.deviceId.startsWith("ssh:") ? this.deviceId : undefined;
+  }
+
   get autoDevice(): boolean {
     return !this.requiredPlacement && !this.hostedEnvironment && this.selection.autoDevice;
   }
@@ -281,7 +288,9 @@ export class DraftPlaceState {
     return Boolean(
       this.requiredPlacement ||
       (!this.hostedEnvironment &&
-        (this.selection.deviceId || this.selection.autoDevice || this.selection.cloudProfileId)),
+        ((this.selection.deviceId && !this.execNode) ||
+          this.selection.autoDevice ||
+          this.selection.cloudProfileId)),
     );
   }
 
@@ -326,7 +335,7 @@ export class DraftPlaceState {
   get placementPreferenceReady(): boolean {
     return (
       Boolean(this.deviceFolder) ||
-      Boolean(this.hostedEnvironment) ||
+      Boolean(this.hostedEnvironment || this.execNode) ||
       draftPlacePreferenceReady(
         this.selection,
         this.freshWorkspace || this.repositoryState.preferenceReady,
@@ -398,7 +407,7 @@ export class DraftPlaceState {
     if (this.deviceFolder) {
       return !this.deviceFolderAvailable || !isAbsolutePath(this.deviceFolder.path.trim());
     }
-    if (this.hostedEnvironment || this.freshWorkspace) {
+    if (this.hostedEnvironment || this.execNode || this.freshWorkspace) {
       return false;
     }
     if (this.browser.projectId || this.browser.remoteProject) {
@@ -407,8 +416,6 @@ export class DraftPlaceState {
         (!this.browser.selectedProject() || this.repositoryState.checkoutSubmissionBlocked)
       );
     }
-    // Free-typed paths still reach sessions.create so the Gateway can return
-    // the authoritative missing-scope error instead of the UI dead-ending.
     return this.folderValidation.blocked;
   }
 
@@ -427,7 +434,6 @@ export class DraftPlaceState {
       this.agentIdValue = catalog.resolveAgentId(snapshot.data, agents, fallback);
       this.agentSelectedByUser = false;
     }
-    // Node directories belong to the native host, never Gateway preferences or Git discovery.
     if (catalog.isTarget(snapshot.data) && this.terminalOnNode) {
       this.callbacks.changed();
       return;
@@ -768,7 +774,6 @@ export class DraftPlaceState {
     this.repositoryState.synchronizeProjectCheckout();
   }
 
-  /** Gateway-host fs.listDir needs operator.write; outside agent workspaces it needs admin. */
   browseAvailable(): boolean {
     return (
       this.gateway.connected &&

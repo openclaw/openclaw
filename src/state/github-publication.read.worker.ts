@@ -31,7 +31,6 @@ import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 import type { WorkerOperationHandlers } from "./worker-operation-registry.js";
 
-/** Both the publishing checkout and its recorded requester are needed to resume a handoff. */
 function unfinishedPublicationSessionKeys(db: EngineConnection): string[] {
   const keys = new Set<string>();
   const query = getNodeSqliteKysely<DB>(db);

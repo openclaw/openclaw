@@ -14,7 +14,6 @@ export type PendingSessionActivitySummaryCompletion = SessionActivitySummaryComp
   offer(summary: PreparedActivitySummary): Promise<SessionEntry | undefined> | undefined;
 };
 
-/** A ready terminal recap borrows the turn's existing commit; late recaps write normally. */
 export function beginActivitySummaryCompletion(owner: {
   completion?: PendingSessionActivitySummaryCompletion;
 }): SessionActivitySummaryCompletion {
@@ -37,7 +36,6 @@ export function beginActivitySummaryCompletion(owner: {
       });
     },
     take() {
-      // Completion takes only an already-ready recap; it never waits for the model.
       closed = true;
       return summary;
     },

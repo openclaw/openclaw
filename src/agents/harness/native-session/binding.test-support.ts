@@ -54,7 +54,6 @@ export function createBindingTestState() {
 }
 
 export const bindingTestOptions = {
-  // The fixture owns these opaque records, without a backend codec or retention policy.
   readRecord: (raw: unknown) => raw as TestBindingRecord | undefined,
   lease: { staleMs: 65_000, waitMs: 70_000, retryIntervalMs: 1_000, renewIntervalMs: 21_666 },
   releaseTtlMs: () => undefined,

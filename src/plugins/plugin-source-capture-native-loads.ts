@@ -27,12 +27,10 @@ export async function reclaimLegacyPluginCapture(candidate: PluginCaptureReclaim
     current.uid === candidate.identity.uid &&
     (!process.getuid || current.uid === process.getuid())
   ) {
-    // Legacy producers surviving the grace period remain best effort.
     await fsPromises.rm(candidate.directory, { recursive: true, force: true });
   }
 }
 
-/** Standalone process only: creator connections remain in the Gateway. */
 export async function reclaimPluginCaptureBatch(
   candidates: readonly PluginCaptureReclaimCandidate[],
 ) {
@@ -63,7 +61,6 @@ export type NativeCaptureMaintenance = {
   removed: string[];
   startup?: boolean;
 };
-/** The process-wide capture owner installs this observer once. */
 const observedNativeLoadPaths = new Set<string>();
 const nativeLoadObservers = new Set<(filename: string) => void>();
 
@@ -82,12 +79,6 @@ export function subscribePluginNativeLoads(observer: (filename: string) => void)
 
 function observePluginNativeLoads(): ReadonlySet<string> {
   const loadAddon = process.dlopen.bind(process);
-  // Node keeps main-thread addons loaded: https://github.com/nodejs/node/blob/v24.8.0/src/env.cc#L1050
-  // Windows mapped-image unlink fails (access denied becomes EPERM):
-  // https://github.com/libuv/libuv/blob/v1.51.0/src/win/fs.c#L1172
-  // https://github.com/libuv/libuv/blob/v1.51.0/src/win/error.c#L158
-  // Record before initialization: it can throw or reenter cleanup with the image already mapped.
-  // Full diagnostic reports race Windows DbgHelp across workers; cleanup consumes load facts only.
   process.dlopen = (...args) => {
     try {
       const file = fs.realpathSync.native(args[1]);
@@ -95,9 +86,7 @@ function observePluginNativeLoads(): ReadonlySet<string> {
       for (const observer of nativeLoadObservers) {
         observer(file);
       }
-    } catch {
-      // Observation must not replace the native loader's return or original error.
-    }
+    } catch {}
     return loadAddon(...args);
   };
   return observedNativeLoadPaths;
@@ -108,7 +97,6 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
   const nativeReferences = new Map<string, number>();
   const retiringNativeRoots = new Set<string>();
   const retainedRoots = new Set<string>();
-  /** Reclamation owns an existing native token until its captured payload is gone. */
   async function reclaimInstance(
     directory: string,
     originalDirectory: Pick<fs.Stats, "dev" | "ino" | "uid">,
@@ -146,7 +134,6 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
         currentOwner.ino === originalOwner.ino
       );
     };
-    // Reclaim refuses a missing token and never creates a replacement ownership database.
     const release = acquireSqliteStagingToken(directory, "reclaim");
     let released = false;
     const errors: unknown[] = [];
@@ -156,7 +143,6 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
         return;
       }
       const native = path.join(directory, "native");
-      // A producer can publish native bytes between inspection and exclusive admission.
       const nativeStat = fs.lstatSync(native, { throwIfNoEntry: false });
       await nativeMaintenance?.assertCurrent();
       if (!unchanged()) {
@@ -191,14 +177,12 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
         }
         retainedNative = (await fsPromises.readdir(native)).length > 0;
       }
-      // Retirement closes staging admission; committed native readers use receipt-bound files.
       await nativeMaintenance?.assertCurrent();
       if (!unchanged()) {
         return;
       }
       release(true);
       released = true;
-      // The shipped instance ID is never reused. Windows requires closing before unlink.
       if (!retainedNative) {
         await nativeMaintenance?.assertCurrent();
         if (unchanged()) {
@@ -221,7 +205,6 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
     }
   }
 
-  /** Existing custody excludes new readers of bytes the child will delete. */
   function claimPluginCaptureReclaim(
     candidate: PluginCaptureReclaimCandidate,
   ): (() => void) | undefined {
@@ -242,7 +225,6 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
     };
   }
 
-  /** The caller owns these retirement claims until the command owner confirms exit. */
   async function reclaimPluginCaptureSweep(
     candidates: readonly PluginCaptureReclaimCandidate[],
   ): Promise<{ failures: number; firstFailure?: string }> {
@@ -307,7 +289,6 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
       if (result.code !== 0 || result.termination !== "exit") {
         throw new Error(`Plugin capture reclamation failed: ${result.termination}`);
       }
-      // Its reply is consumed only after process exit and native cleanup join.
       // SAFETY: The bundled fs-safe worker serializes its typed FsSafeCopyReply.
       const reply = deserialize(result.stdout) as FsSafeCopyReply;
       if (reply.type === "failed") {
@@ -332,7 +313,6 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
   return {
     reclaimInstance,
     reclaimPluginCaptureSweep,
-    /** Independent inventories and loaded modules can retain the same native namespace. */
     isPluginSourceCaptureRetained(this: void, directory: string): boolean {
       return (
         [...ownedRoots, ...retainedRoots].some(
@@ -343,7 +323,6 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
         )
       );
     },
-    /** Physical module lifetime outlives registration and CommonJS cache eviction. */
     retainLoadedPluginSourceCapture(this: void, directory: string): boolean {
       if (![...nativeLoadPaths].some((file) => isPathInside(directory, file))) {
         return false;
@@ -361,7 +340,6 @@ export function createPluginNativeCaptureCustody(ownedRoots: Set<string>) {
       retainedRoots.add(retained);
       return true;
     },
-    /** Warm generations retain superseded snapshots until their local cache retires. */
     retainPluginNativeCapturePath(this: void, capturedPath: string): () => void {
       const file = path.resolve(capturedPath);
       if ([...retiringNativeRoots].some((root) => file.startsWith(root + path.sep))) {

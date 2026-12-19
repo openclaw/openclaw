@@ -112,8 +112,6 @@ export function compileTranscriptSearch(
             recovery.messages.get(messageRecoveryKey(recovery.agentId, id)),
         })?.state
       : undefined;
-    // Keep source syntax and link destinations searchable, then compare the same
-    // display preparation used by message rendering.
     if (expansion?.status === "loaded") {
       const markdown =
         role === "assistant" ? stripThinkingTags(expansion.markdown) : expansion.markdown;

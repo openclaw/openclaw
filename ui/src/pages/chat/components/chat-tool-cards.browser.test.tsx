@@ -170,7 +170,6 @@ describe("tool activity layout", () => {
     rerenderObserver.observe(preview);
     await vi.waitFor(() => expect(rerendered).toBe(true));
 
-    // Resize the observed ancestor after delivery; doing it in the callback creates a loop.
     for (const [width, edge] of [
       [480, "right"],
       [420, "top"],

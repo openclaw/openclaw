@@ -53,7 +53,6 @@ describe(`${engine} pending-final acknowledgement loss`, () => {
     if (!completion) {
       throw new Error("Missing pending-final completion");
     }
-    // Only native fixture inspection is admitted; delivery and recovery stay worker-owned.
     const receipt = () => withEngineStoreAdmission(() => loadSessionEntry(scope));
     const expected = {
       sessionId: completion.sessionId,
@@ -86,7 +85,6 @@ describe(`${engine} pending-final acknowledgement loss`, () => {
       );
     try {
       await awaitCustodyReply(reply.held, outcome);
-      // The real queue commit must follow the session owner's durable receipt.
       expect(receipt()).toMatchObject(expected);
       expect(send).toHaveBeenCalledTimes(1);
       await reply.lose();

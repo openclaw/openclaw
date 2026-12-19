@@ -28,7 +28,6 @@ export function relativizeExtensionVitestArgs(vitestArgs: string[], cwd = proces
   for (let index = 0; index < vitestArgs.length; index += 1) {
     const arg = vitestArgs[index]!;
     if (arg === "--") {
-      // Native separator tails are opaque operands, not test-file filters.
       args.push(...vitestArgs.slice(index));
       break;
     }

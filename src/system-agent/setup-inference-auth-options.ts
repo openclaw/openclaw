@@ -6,9 +6,7 @@ import type { ProviderInstallCatalogEntry } from "../plugins/provider-install-ca
 
 type SetupInferenceOptionPresentation = {
   modelTarget?: "utility";
-  /** Provider-auth choice id sent back to the selected setup operation. */
   id: string;
-  /** Canonical provider identity for clients with bundled brand artwork. */
   brandId?: string;
   label: string;
   hint?: string;
@@ -17,7 +15,6 @@ type SetupInferenceOptionPresentation = {
 };
 
 export type SetupInferenceManualProvider = SetupInferenceOptionPresentation & {
-  /** Provider family shown above the specific credential method. */
   groupLabel?: string;
 };
 

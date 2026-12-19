@@ -19,7 +19,7 @@ function timeout(params: Parameters<typeof buildTimeoutAbortSignal>[0] = {}) {
   cleanups.push(result.cleanup);
   return result;
 }
-function fetchTimeout(init: RequestInit = {}, fetchFn = fetchUntilAborted, delay = 25) {
+function fetchTimeout(init: RequestInit, fetchFn = fetchUntilAborted, delay = 25) {
   return fetchWithTimeout("https://example.com/v1/audio", init, delay, fetchFn);
 }
 
@@ -29,12 +29,10 @@ async function captureTimeoutLogUrl(url: string): Promise<Record<string, unknown
   return warn.mock.calls[0]![1];
 }
 
-function abortingBody(signal?: AbortSignal | null, chunk?: string) {
+function abortingBody(signal: AbortSignal | null | undefined, chunk: string) {
   return new ReadableStream({
     start(controller) {
-      if (chunk) {
-        controller.enqueue(new TextEncoder().encode(chunk));
-      }
+      controller.enqueue(new TextEncoder().encode(chunk));
       signal?.addEventListener("abort", () => controller.error(signal.reason), { once: true });
     },
   });

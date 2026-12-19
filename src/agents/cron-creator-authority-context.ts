@@ -194,7 +194,6 @@ function getCronManagementScope(runId: string | undefined) {
     : undefined;
 }
 
-/** A task tool may use the personal grant already issued to this run, not the session label. */
 export function readPersonalCronGrant(runId: string | undefined) {
   const scope = getCronManagementScope(runId);
   return scope?.active && !scope.signal.aborted && scope.personalProfileId
@@ -206,7 +205,6 @@ export function readPersonalCronGrant(runId: string | undefined) {
     : undefined;
 }
 
-/** Retain only the live Cron scope; late CLI admission still supplies caller authority. */
 export function bindCronManagementToolConstruction(
   runId: string | undefined,
 ): (<T>(run: () => T) => T) | undefined {
@@ -222,7 +220,6 @@ export function bindCronManagementToolConstruction(
   };
 }
 
-/** Retain the exact scope for callbacks invoked outside their creation context. */
 export function bindRequesterYieldCronAuthority(
   runId: string | undefined,
 ): (<T>(run: () => T) => T) | undefined {
@@ -245,7 +242,6 @@ export function bindRequesterYieldCronAuthority(
   };
 }
 
-/** Capture live management before the requester yields. */
 export function captureActiveCronManagementAuthority(params: {
   runId: string;
   sessionKey: string;
@@ -303,7 +299,6 @@ export function captureActiveCronManagementAuthority(params: {
     : undefined;
 }
 
-/** Bind at tool construction, never rediscover authority from model arguments or routes. */
 export function bindCronManagementGrant(runId: string | undefined, config?: OpenClawConfig) {
   if (!isCronModelManagementAllowed(config)) {
     return undefined;
@@ -344,7 +339,6 @@ export function bindCronManagementGrant(runId: string | undefined, config?: Open
   };
 }
 
-/** Retains authenticated provenance before late CLI admission without execution authority. */
 export function captureCronRequesterGrantIssuer(runId: string | undefined) {
   const scope = activeCronCreatorAuthority.getStore();
   const creatorProfileId =
@@ -377,7 +371,6 @@ export function captureCronRequesterGrantIssuer(runId: string | undefined) {
   );
 }
 
-/** Captures authenticated requester facts independently of full tool-surface materialization. */
 export function bindCronRequesterGrant(runId: string | undefined) {
   const issue = captureCronRequesterGrantIssuer(runId);
   const authority = getGatewayToolCallerIdentity()?.approvalAuthority;
@@ -410,7 +403,6 @@ export function isFreshChannelCronAuthorityTurn(params: {
     params.suppressNextUserMessagePersistence !== true
   );
 }
-/** Owns one explicitly transported creator-authority capability until run settlement. */
 export function runWithCronCreatorAuthorityCapability<T>(
   scope: CronCreatorAuthorityCapability,
   run: () => T,
@@ -442,7 +434,6 @@ export function runWithCronCreatorAuthorityCapability<T>(
   }
 }
 
-/** Installs an explicitly transported capability only for synchronous tool construction. */
 export function runWithCronCreatorAuthorityCapabilityResolver<T>(params: {
   capability: CronCreatorAuthorityCapability | undefined;
   runId: string | undefined;
@@ -462,7 +453,6 @@ export function runWithCronCreatorAuthorityCapabilityResolver<T>(params: {
   );
 }
 
-/** Carries a bundled-Codex resolver through synchronous core tool construction. */
 export function runWithCronCreatorAuthorityResolver<T>(params: {
   runId: string;
   resolve: CronCreatorAuthorityMaterializer;
@@ -474,7 +464,6 @@ export function runWithCronCreatorAuthorityResolver<T>(params: {
   );
 }
 
-/** Binds the resolver to the exact active run and revokes retained callbacks at settlement. */
 export function bindActiveCronCreatorAuthorityResolver(
   runId: string | undefined,
 ): CronCreatorAuthorityResolver | undefined {
@@ -498,8 +487,6 @@ export function bindActiveCronCreatorAuthorityResolver(
     getGatewayToolCallerIdentity()?.requesterOrigin,
   );
   return async (options) => {
-    // Tool callbacks can run after construction; retain the exact scope object
-    // and let its owner revoke it when the admitted run settles.
     const operationSignal = options?.signal;
     authority.signal.throwIfAborted();
     operationSignal?.throwIfAborted();
@@ -532,7 +519,6 @@ export function bindActiveCronCreatorAuthorityResolver(
   };
 }
 
-/** Retains the exact admitted owner turn only while its run scope remains live. */
 export function bindActiveOperatorTurnAuthority(runId: string | undefined):
   | {
       source: "channel-owner" | "local";

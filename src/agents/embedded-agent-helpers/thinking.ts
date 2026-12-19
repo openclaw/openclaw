@@ -16,7 +16,6 @@ export function pickFallbackThinkingLevel(params: {
     return undefined;
   }
   const requiresReasoning = isReasoningConstraintErrorMessage(raw);
-  // Model identifiers can contain these words; require a parameter or reasoning constraint.
   if (
     !requiresReasoning &&
     !/(?<![\w./-])(?:think(?:ing)?(?:[._]|\s+)(?:value|level|budget)|reasoning(?:[._]|\s+)(?:effort|level|budget))(?![\w/-]|\.[\w/-])/i.test(
@@ -25,7 +24,6 @@ export function pickFallbackThinkingLevel(params: {
   ) {
     return undefined;
   }
-  // Mandatory-reasoning endpoints need the smallest enabled level, never off.
   if (requiresReasoning && !params.attempted.has("minimal")) {
     return "minimal";
   }

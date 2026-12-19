@@ -134,10 +134,10 @@ function launchAgentPrintMatchesEnvironment(
 const LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS = 2_000;
 const LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS = 2 * LAUNCHD_INSPECTION_COMMAND_TIMEOUT_MS;
 
-export function launchAgentNeedsReloadSync(
+export function compareLaunchAgentDefinitionSync(
   env: GatewayServiceEnv,
   timeoutMs = LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS,
-): boolean {
+): "match" | "different" | "unknown" {
   const label = resolveLaunchAgentLabel(env);
   const target = `${resolveLaunchAgentGuiDomain()}/${label}`;
   const deadline = performance.now() + Math.min(timeoutMs, LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS);
@@ -157,17 +157,17 @@ export function launchAgentNeedsReloadSync(
   };
   const loaded = inspect("launchctl", ["print", target]);
   if (loaded === undefined) {
-    return false;
+    return "unknown";
   }
   try {
     const job = parseLaunchctlJob(loaded, target);
     const plistPath = resolveLaunchAgentPlistPath(env);
     if (!matchesLaunchAgentPlistPath(job.fields.get("path"), plistPath, inspect)) {
-      return false;
+      return "unknown";
     }
     const definition = readLaunchdPlistMetadataSync(plistPath, inspect);
     if (definition?.Label !== label) {
-      return false;
+      return "unknown";
     }
     const { args, workingDirectory, inlineEnvironment } = readLaunchAgentCommandFields(definition);
     if (
@@ -175,23 +175,20 @@ export function launchAgentNeedsReloadSync(
       !job.arguments?.length ||
       (definition.Program !== undefined && typeof definition.Program !== "string")
     ) {
-      return false;
+      return "unknown";
     }
     const program = definition?.Program ?? args[0];
     const loadedProgram = job.fields.get("program") ?? "";
-    if (
-      typeof program === "string" &&
-      path.isAbsolute(program) &&
-      path.isAbsolute(loadedProgram) &&
-      program !== loadedProgram
-    ) {
-      return true;
+    const knownProgram =
+      typeof program === "string" && path.isAbsolute(program) && path.isAbsolute(loadedProgram);
+    if (knownProgram && program !== loadedProgram) {
+      return "different";
     }
     if (
       !isDeepStrictEqual(args, job.arguments) ||
       (workingDirectory ?? "/") !== (job.fields.get("working directory") ?? "/")
     ) {
-      return true;
+      return "different";
     }
     for (const [property, staged] of [
       ["keepalive", definition.KeepAlive ?? definition.OnDemand === false],
@@ -199,16 +196,25 @@ export function launchAgentNeedsReloadSync(
     ] as const) {
       const registered = job.propertyTokens?.includes(property);
       if (registered !== undefined && typeof staged === "boolean" && staged !== registered) {
-        return true;
+        return "different";
       }
     }
-    return (
+    if (
       job.environment !== undefined &&
       !launchAgentPrintMatchesEnvironment(job.environment, inlineEnvironment ?? {}, label)
-    );
+    ) {
+      return "different";
+    }
+    const knownEnvironment =
+      job.environment !== undefined || Object.keys(inlineEnvironment ?? {}).length === 0;
+    return knownProgram && knownEnvironment ? "match" : "unknown";
   } catch {
-    return false;
+    return "unknown";
   }
+}
+
+export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs?: number): boolean {
+  return compareLaunchAgentDefinitionSync(env, timeoutMs) === "different";
 }
 
 export async function readLoadedLaunchAgentState(
@@ -252,12 +258,17 @@ export async function readLoadedLaunchAgentState(
     resolveLaunchAgentEnvironmentReadOptions(env, label),
   );
   const environment = Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.environment ?? ""));
+  const effectiveEnvironment = {
+    ...Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.defaultEnvironment ?? "")),
+    ...Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.inheritedEnvironment ?? "")),
+    ...environment,
+  };
   const command: GatewayServiceCommandConfig = {
     programArguments: layout ? args.slice(layout.commandStartIndex) : args,
     ...(job.fields.get("working directory")
       ? { workingDirectory: job.fields.get("working directory") }
       : {}),
-    ...(Object.keys(environment).length ? { environment } : {}),
+    ...(Object.keys(effectiveEnvironment).length ? { environment: effectiveEnvironment } : {}),
     sourcePath,
   };
   const parsed = job.runtime;
@@ -285,9 +296,9 @@ export async function readCorrespondingLaunchAgentCommand(
   env: GatewayServiceEnv,
   observation: NonNullable<LoadedLaunchAgentState["launchAgent"]>,
   timeoutMs: number,
+  plistPath = resolveLaunchAgentPlistPath(env),
 ): Promise<GatewayServiceCommandConfig | null> {
   const label = resolveLaunchAgentLabel(env);
-  const plistPath = resolveLaunchAgentPlistPath(env);
   if (
     observation.target !== `${resolveLaunchAgentGuiDomain()}/${label}` ||
     path.resolve(observation.sourcePath) !== path.resolve(plistPath)
@@ -738,6 +749,21 @@ type LaunchAgentProbeResult =
     }
   | { state: "not-loaded" }
   | { state: "unknown"; detail?: string; inspectionReason?: ServiceInspectionReason };
+
+export async function waitForLaunchAgentStart(serviceTarget: string, assertCurrent: () => void) {
+  const deadline = performance.now() + LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS;
+  let probe = await probeLaunchAgentState(serviceTarget, LAUNCHD_RELOAD_INSPECTION_TIMEOUT_MS);
+  while (probe.state === "stopped" && probe.runtime.state === "waiting" && probe.runs === 0) {
+    await sleep(100);
+    assertCurrent();
+    const remaining = Math.ceil(deadline - performance.now());
+    if (remaining <= 0) {
+      break;
+    }
+    probe = await probeLaunchAgentState(serviceTarget, remaining);
+  }
+  return probe;
+}
 
 export async function probeLaunchAgentState(
   serviceTarget: string,

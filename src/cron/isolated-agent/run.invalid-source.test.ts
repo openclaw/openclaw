@@ -4,6 +4,7 @@ import {
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
 } from "../../gateway/openclaw-id/tunnel-principal.js";
+import { gatewayOperatorSnapshot } from "../../gateway/operator-run-recovery-source.codec.js";
 import { restoreGatewayOperatorSource } from "../../gateway/operator-run-recovery.js";
 import { createScheduledGatewayRunner } from "../../gateway/scheduled-run-gateway-context.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
@@ -35,11 +36,12 @@ const runAgent = await h.loadRunCronIsolatedAgentTurn();
 
 function memberSourceCase(name: (typeof memberSourceCases)[number]) {
   const scenario = createMemberSourceCase(name);
-  const { profileId } = scenario.operatorSource.source.snapshot;
-  const principal = expectDefined(
-    scenario.operatorSource.source.snapshot.openclawIdPrincipal,
-    "scheduled member principal",
+  const snapshot = expectDefined(
+    gatewayOperatorSnapshot(scenario.operatorSource.source),
+    "scheduled Gateway snapshot",
   );
+  const { profileId } = snapshot;
+  const principal = expectDefined(snapshot.openclawIdPrincipal, "scheduled member principal");
   if (principal.kind !== "member") {
     throw new Error("Expected a scheduled member principal");
   }
@@ -51,7 +53,7 @@ function memberSourceCase(name: (typeof memberSourceCases)[number]) {
       name !== "disabled membership lookup" &&
       accountId === (name === "changed account" ? "other-account" : principal.accountId),
   );
-  return { ...scenario, principal };
+  return { ...scenario, principal, snapshot };
 }
 
 describe("undecodable scheduled authority", () => {
@@ -103,14 +105,14 @@ describe("undecodable scheduled authority", () => {
       (accountId) => hydrated && accountId === scenario.principal.accountId,
     );
     setOpenClawIdTunnelPrincipalLookup(
-      () => (hydrated ? scenario.operatorSource.source.snapshot.openclawIdPrincipal : undefined),
+      () => (hydrated ? scenario.snapshot.openclawIdPrincipal : undefined),
       async () => {
         hydrated = true;
       },
     );
     const restored = await restoreGatewayOperatorSource({
       agentId: "main",
-      snapshot: scenario.operatorSource.source.snapshot,
+      snapshot: scenario.snapshot,
       context: createContext([], () => scenario.cfg),
       assertCurrent() {},
     });
@@ -132,7 +134,7 @@ describe("undecodable scheduled authority", () => {
     );
     const failure = await restoreGatewayOperatorSource({
       agentId: "main",
-      snapshot: scenario.operatorSource.source.snapshot,
+      snapshot: scenario.snapshot,
       context: createContext([], () => scenario.cfg),
       assertCurrent: () => controller.signal.throwIfAborted(),
     }).catch((error: unknown) => error);
@@ -276,7 +278,7 @@ describe("undecodable scheduled authority", () => {
                     "changed listing",
                     "membership revoked while parked",
                   ].includes(name)
-                    ? "I did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again."
+                    ? "OpenClaw did not start this request. The sign-in it was started with is no longer valid. Reconnect to the Gateway, then send your message again."
                     : scenario.refusal,
                 ),
               ).message,

@@ -143,6 +143,47 @@ async function flushMcpNotifications() {
 }
 
 describe("openclaw channel mcp server", () => {
+  test.each([2, 4])("pages through sessions for up to %i routed conversations", async (limit) => {
+    const mcp = await connectMcpWithoutGateway();
+    const skipped = [{ key: "other", lastChannel: "discord", lastTo: "123" }, { key: "unrouted" }];
+    const first = { key: "first", deliveryContext: route };
+    const matches = [
+      first,
+      { key: "second", deliveryContext: route },
+      { key: "third", deliveryContext: route },
+    ];
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ sessions: skipped, hasMore: true, nextOffset: 2 })
+      .mockResolvedValueOnce({ sessions: [first], hasMore: true, nextOffset: 3 })
+      .mockResolvedValueOnce({ sessions: matches, hasMore: limit === 2, nextOffset: 6 });
+    attachReadyGateway(mcp.bridge, request);
+
+    const result = await mcp.call("conversations_list", { channel: "telegram", limit });
+    expect(result.structuredContent).toMatchObject({
+      conversations: matches.slice(0, limit).map(({ key }) => ({ sessionKey: key })),
+    });
+    expect(request.mock.calls.map(([, params]) => [params.offset, params.limit])).toEqual([
+      [undefined, limit],
+      [2, 50],
+      [3, 50],
+    ]);
+  });
+
+  test.each([
+    { sessions: [{ key: "unrouted" }], nextOffset: 0 },
+    { sessions: [{ key: "unrouted" }], nextOffset: 1.5 },
+    { sessions: [{ key: "unrouted" }], nextOffset: Number.NaN },
+    { sessions: [{ key: "unrouted" }] },
+    { sessions: [], nextOffset: 1 },
+  ])("stops on a non-advancing or empty page %j", async (page) => {
+    const mcp = await connectMcpWithoutGateway();
+    const request = vi.fn().mockResolvedValueOnce({ ...page, hasMore: true });
+    attachReadyGateway(mcp.bridge, request);
+    expect((await mcp.call("conversations_list")).structuredContent).toEqual({ conversations: [] });
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
   test("returns conversation and message payloads in primary MCP content", async () => {
     const sessionKey = "agent:main:telegram:direct:1";
     const mcp = await connectMcpWithoutGateway();

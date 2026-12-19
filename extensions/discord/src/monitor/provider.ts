@@ -564,7 +564,6 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
         DiscordVoiceResumedListener,
         DiscordVoiceStateUpdateListener,
       } = await import("../voice/listeners.js");
-      // Voice reads config per use, so hot-reloaded media and model settings apply.
       const { cfg: _startupConfig, ...voiceOptions } = monitorOptions;
       voiceManager = new DiscordVoiceManager({ ...voiceOptions, readConfig, scheduler });
       setDiscordTranscriptsVoiceManager({
@@ -601,7 +600,6 @@ export async function monitorDiscordProvider(opts: MonitorDiscordOpts) {
     const trackInboundEvent = opts.setStatus
       ? () => {
           const at = Date.now();
-          // Gateway heartbeat ACKs are transport-level; Discord app events stay app-level only.
           opts.setStatus?.({ lastEventAt: at, lastInboundAt: at });
         }
       : undefined;

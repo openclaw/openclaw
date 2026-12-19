@@ -15,7 +15,6 @@ afterEach(() => vi.restoreAllMocks());
 it("reclaims a runtime by its recorded creator from another installation on a busy host", async () => {
   const base = await fs.realpath(tempDirs.make("openclaw-retained-owner-"));
   vi.spyOn(os, "tmpdir").mockReturnValue(base);
-  // Other OpenClaw processes always run here; none names a runtime.
   const census = vi.spyOn(processCensus, "inspectOtherOpenClawProcesses").mockImplementation(((
     _directory: string,
     options?: { creatorExited: boolean },
@@ -75,7 +74,6 @@ it.runIf(process.platform === "linux")(
     const base = await fs.realpath(tempDirs.make("openclaw-retained-zombie-"));
     vi.spyOn(os, "tmpdir").mockReturnValue(base);
     vi.spyOn(processCensus, "inspectOtherOpenClawProcesses").mockReturnValue({ pids: [] });
-    // The shell's child exits; the process that replaced the shell never waits for it.
     const parent = spawn("sh", ["-c", "sleep 0.1 & echo $!; exec sleep 60"], {
       stdio: ["ignore", "pipe", "ignore"],
     });

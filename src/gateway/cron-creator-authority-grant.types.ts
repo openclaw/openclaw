@@ -5,7 +5,6 @@ export type CronCreatorAuthorityGrant = Readonly<{
   token: string;
 }>;
 
-/** Private native sender fact shared by creator grants and the stored job envelope. */
 export type CronAuthenticatedChannelRequester = {
   version: 1;
   channel: string;
@@ -13,7 +12,6 @@ export type CronAuthenticatedChannelRequester = {
   senderId: string;
 };
 
-/** A `manage` grant, checked once at run start; an authorized yield can transfer it. */
 export type CronManagementEntitlement = Readonly<{
   source: "operator" | "channel-owner";
 }>;
@@ -36,9 +34,7 @@ export type CronCreatorAuthorityRunScope = {
   readonly signal: AbortSignal;
   readonly grantTokens: Set<string>;
   readonly managementEntitlement?: CronManagementEntitlement;
-  /** Verified requester bound at admission; job ownership is independent of the chat. */
   readonly personalProfileId?: string;
-  /** Existing jobs are limited to personal reads and edits, independent of caller-scoped creation. */
   readonly personalEditsOnly?: true;
   /** Restricted reminder origin; not a management grant. */
   readonly personalReminder?: PersonalReminderOrigin;
@@ -49,5 +45,4 @@ export type CronCreatorAuthorityRunScope = {
   abort: () => void;
 };
 
-/** Opaque in-process capability minted only by an admitted exact run. */
 export type CronCreatorAuthorityCapability = CronCreatorAuthorityRunScope;

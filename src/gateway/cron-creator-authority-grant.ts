@@ -24,7 +24,6 @@ import type {
 } from "./cron-creator-authority-grant.types.js";
 export type { PersonalReminderOrigin } from "./cron-creator-authority-grant.types.js";
 
-/** Resolve the deployment's automation scope when binding model tools or admitting RPCs. */
 export function isCronModelManagementAllowed(
   config: OpenClawConfig | undefined = getRuntimeConfigSnapshot() ?? undefined,
 ): boolean {
@@ -84,7 +83,6 @@ type CronCreatorAuthorityGrantEntry = {
 };
 
 const grantsByToken = new Map<string, CronCreatorAuthorityGrantEntry>();
-// This records the fresh dashboard read surface for a job. The run's existing host/MCP grant is unchanged.
 const dashboardReadCreators = new WeakSet<CronCreatorAuthorityRunScope>();
 export function recordCronDashboardReadOrigin(scope: CronCreatorAuthorityRunScope): void {
   dashboardReadCreators.add(scope);
@@ -125,7 +123,6 @@ export function createCronCreatorAuthorityRunScope(
   const origin = normalizeCronScheduledToolCallerOrigin(callerOrigin);
   const scope: CronCreatorAuthorityRunScope = {
     runId,
-    // A stored dashboard origin must not be replayed as a live creator/management grant.
     callerOrigin: origin.kind === "control-ui" ? { kind: "unknown" } : origin,
     signal: abortController.signal,
     grantTokens: new Set(),
@@ -150,7 +147,6 @@ export function createCronCreatorAuthorityRunScope(
   return scope;
 }
 
-/** Keeps native identity out of the capability transported through harness contracts. */
 function hasCronChannelRequester(scope: CronCreatorAuthorityRunScope): boolean {
   return channelRequestersByScope.has(scope);
 }
@@ -243,7 +239,6 @@ export function mintCronCreatorAuthorityGrant(
   return Object.freeze({ runId: scope.runId, token });
 }
 
-/** Reads private capture facts only for the same live, authenticated run. */
 export function resolveCronCreatorAuthorityGrantProvenance(
   grant: CronCreatorAuthorityGrant,
   runId: string,
@@ -294,7 +289,6 @@ export function resolveCronCreatorAuthorityGrantProvenance(
   };
 }
 
-/** A requester grant proves identity without claiming a complete executable surface. */
 export function hasCronCreatorGrantProvenance(
   input: {
     cronCreatorAuthorityGrant?: CronCreatorAuthorityGrant;
@@ -361,7 +355,6 @@ function assertCronGrantCurrent(entry: CronCreatorAuthorityGrantEntry, runId: st
   }
 }
 
-/** Policy stays with the private, exact-run grant; transport carries only its existing token. */
 export function attachCronStreamExecPolicy(
   grant: CronCreatorAuthorityGrant,
   execPolicy: CronStreamExecPolicy,
@@ -372,8 +365,6 @@ export function attachCronStreamExecPolicy(
   }
   assertCronGrantCurrent(entry, grant.runId);
   if (entry.management?.method === "cron.update" && !entry.execPolicy) {
-    // This exact mutation can wait for human approval; attaching again must
-    // not renew its deadline or the live run authority it still requires.
     entry.management.expiresAtMs = Date.now() + DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000;
   }
   entry.execPolicy = execPolicy;
@@ -428,7 +419,6 @@ function bindCronStreamExecPolicyCurrentness(
       };
 }
 
-/** Consume once; repeated commit checks retain the original issuer and operation lifetime. */
 export function consumeCronCreatorAuthorityGrant(grant: CronCreatorAuthorityGrant): {
   authority: CronRuntimeAuthority | undefined;
   assertCurrent: () => void;
@@ -480,10 +470,6 @@ function findCronManagementGrant(
   return { entry, management };
 }
 
-/**
- * Lets the method-scope fence admit a caller holding an unredeemed grant bound to this
- * method. The cron handler still redeems it once and checks it is active.
- */
 export function holdsCronManagementGrant(
   grant: CronCreatorAuthorityGrant,
   identity: CronManagementCaller,
@@ -492,7 +478,6 @@ export function holdsCronManagementGrant(
   return findCronManagementGrant(grant, identity, method) !== undefined;
 }
 
-/** Redeem once, retaining the exact operational owner through every await and commit. */
 export async function withCronManagementGrant<T>(
   grant: CronCreatorAuthorityGrant,
   identity: CronManagementCaller,
@@ -509,14 +494,10 @@ export async function withCronManagementGrant<T>(
     assertCronGrantCurrent(entry, management.authority.operationalRunInstance.runId);
   };
   assertActive();
-  // Queue acknowledgement precedes reservation. Its retained guard still
-  // belongs to this exact live run, signal, and expiry after the RPC returns.
   return await activeManagement.run(
     {
       identity,
       assertActive,
-      // The admitted turn's server-authenticated origin. An owner's edit from a
-      // channel chat must keep that channel, or account-scoped runs lose their account.
       ...(dashboardReadCreators.has(entry.scope) || entry.scope.callerOrigin.kind !== "unknown"
         ? { callerOrigin: { ...storedCallerOrigin(entry.scope) } }
         : {}),

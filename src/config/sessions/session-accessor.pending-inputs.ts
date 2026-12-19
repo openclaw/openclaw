@@ -13,6 +13,7 @@ import {
   assertAgentRunLifecycleGenerationCurrent,
 } from "../../infra/agent-events.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { scheduledNoticeWrites } from "../../infra/scheduled-notice.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { cancelSelfSnoozeForUserInput } from "../../sessions/session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
@@ -665,9 +666,23 @@ async function stagePreparedPendingInput(
       existing && !owed ? undefined : options.assertFreshInputCurrent,
       async () => {
         phase.mark("persist.stage.message");
-        const prepareMessage = () => {
+        const assertMessageCurrent = () => {
           options.assertCurrent();
           options.assertFreshInputCurrent?.();
+        };
+        const beforeWrite =
+          fresh && options.prepareMessageAfterIdempotencyCheck
+            ? scheduledNoticeWrites.get(options.assertCurrent)
+            : undefined;
+        if (beforeWrite) {
+          assertMessageCurrent();
+          const pending = beforeWrite();
+          if (pending) {
+            await pending;
+          }
+        }
+        const prepareMessage = () => {
+          assertMessageCurrent();
           return options.prepareMessageAfterIdempotencyCheck!(message);
         };
         const prepared =

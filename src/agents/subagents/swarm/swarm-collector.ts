@@ -23,8 +23,6 @@ function resolveStatus(
   if (ended === "ok") {
     return "done";
   }
-  // Tool-only structured turns can surface the runner's synthetic completion
-  // marker as an error despite having fulfilled the collector contract.
   return hasStructuredResult && entry.execution.outcome?.error === "completed" ? "done" : "failed";
 }
 
@@ -49,7 +47,6 @@ export function prepareTerminatedCollectorLaunch(
   updateSwarmCollectorCompletion(entry, getRuntimeConfig(), prepared);
 }
 
-/** Freeze the waitable collector record after raw completion capture. */
 export function updateSwarmCollectorCompletion(
   entry: SubagentRunRecord,
   cfg: OpenClawConfig,
@@ -98,7 +95,6 @@ export function updateSwarmCollectorCompletion(
   return true;
 }
 
-/** Prepare optional usage facts without placing session I/O inside a row mutation plan. */
 export async function prepareSwarmCollectorCompletion(
   entry: SubagentRunRecord,
   cfg: OpenClawConfig,
@@ -120,7 +116,6 @@ export async function prepareSwarmCollectorCompletion(
   );
 }
 
-/** Ephemeral capture retires only after the durable collector result has published. */
 export function clearPublishedSwarmCollectorOutput(entry: SubagentRunRecord): void {
   if (!entry.collectorCompletion) {
     return;

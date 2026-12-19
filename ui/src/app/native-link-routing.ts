@@ -49,7 +49,6 @@ export function prepareNativeUpdateFallback(
 }
 
 function getNativeLinkPoster(): NativeLinkPoster | undefined {
-  // Native hosts install this handler before navigation; its absence preserves browser behavior.
   const handler = webKitHostWindow()?.webkit?.messageHandlers?.openclawLink;
   return handler?.postMessage.bind(handler);
 }
@@ -67,8 +66,6 @@ export function postNativeUpdate(): boolean {
   if (!handler) {
     return false;
   }
-  // Bound single-argument WebKit handler call, not window.postMessage;
-  // binding also keeps oxlint's targetOrigin rule out of the wrong context.
   const poster = handler.postMessage.bind(handler);
   poster({ type: "start-update" });
   nativeUpdatePosted?.();
@@ -187,7 +184,6 @@ export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}) {
 
   const handleClick = (event: MouseEvent) => {
     const webLink = externalHttpLinkFromEvent(event);
-    // Explicit external intent bypasses native panels and the Gateway browser preference.
     if (
       webLink &&
       (webLink.anchor.hasAttribute("data-link-reader-external") || options.shouldOpenExternally?.())
@@ -245,7 +241,6 @@ export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}) {
     });
   };
 
-  // Run after target/document handlers so cancelled application actions remain authoritative.
   const stops = [
     listen(window, "click", handleClick),
     listen(window, "auxclick", handleClick),
@@ -264,7 +259,6 @@ export function startNativeLinkRouting(options: NativeLinkRoutingOptions = {}) {
       }),
     );
   }
-  // Capture keeps message-level context menus from replacing native link actions.
   if (postMessage) {
     stops.push(listen(document, "contextmenu", handleContextMenu, true));
   }

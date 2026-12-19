@@ -13,6 +13,7 @@ import {
   type SessionPanelToggleSlot,
 } from "../components/session-panel-toggle-buffer.ts";
 import { openTemplateCreator } from "../pages/templates/creator-owner.ts";
+import { gatewayEventFrame } from "../test-helpers/gateway-frames.test-support.ts";
 import { createProfileAppearanceGateway } from "./app-shell-gateway.test-support.ts";
 
 vi.mock("../pages/templates/creator-owner.ts", async (importOriginal) => ({
@@ -23,15 +24,13 @@ vi.mock("../pages/templates/creator-owner.ts", async (importOriginal) => ({
 it("drops a deferred review handoff after its application context retires", async () => {
   vi.mocked(openTemplateCreator).mockClear();
   const { host, owner } = createProfileAppearanceGateway(null);
-  owner.handleGatewayEvent({
-    type: "event",
-    event: "ui.command",
-    payload: {
+  owner.handleGatewayEvent(
+    gatewayEventFrame("ui.command", {
       command: { kind: "template-review", draftId: "ec8f46b0-4ca3-4991-8a73-dfdcc8764087" },
       agentId: "research",
       sessionKey: "agent:research:dashboard:source",
-    },
-  });
+    }),
+  );
   Object.defineProperty(host, "context", { value: undefined });
   await vi.dynamicImportSettled();
   expect(openTemplateCreator).not.toHaveBeenCalled();
@@ -59,10 +58,8 @@ it.each([
   onTestFinished(() => window.removeEventListener(eventName, delivered));
   const slot: SessionPanelToggleSlot = panel === "plugin" ? "plugin:review/document" : panel;
   const send = (sessionKey: string, open: boolean) =>
-    owner.handleGatewayEvent({
-      type: "event",
-      event: "ui.command",
-      payload: {
+    owner.handleGatewayEvent(
+      gatewayEventFrame("ui.command", {
         sessionKey,
         agentId: "main",
         command: {
@@ -71,8 +68,8 @@ it.each([
           open,
           ...(panel === "plugin" ? { pluginId: "review", panelId: "document" } : {}),
         },
-      },
-    });
+      }),
+    );
   for (const open of [true, false]) {
     send(background, open);
     expect(takeSessionPanelToggle(slot, background, "main")).toBeNull();
@@ -95,14 +92,12 @@ it("opens the current agent GitHub identity panel without exposing authorization
   const navigate = vi.fn();
   Object.assign(context, { basePath: "", navigate });
 
-  owner.handleGatewayEvent({
-    type: "event",
-    event: "ui.command",
-    payload: {
+  owner.handleGatewayEvent(
+    gatewayEventFrame("ui.command", {
       command: { kind: "agent-github-settings" },
       agentId: "release",
-    },
-  });
+    }),
+  );
 
   expect(navigate).toHaveBeenCalledWith("profile", {
     hash: "#settings-profile-github-connections",

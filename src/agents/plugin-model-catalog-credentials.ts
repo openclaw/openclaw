@@ -8,7 +8,6 @@ import { runOpenClawStateWorkerOperation } from "../state/openclaw-state-worker-
 import { withPluginModelCatalogWorker } from "./plugin-model-catalog-execution.js";
 import type { PluginModelCatalogCredentialCandidate } from "./plugin-model-catalog-read.worker.js";
 
-/** Inspect candidates together; only changed catalogs need their canonical agent writer. */
 export async function removePersistedPluginModelCatalogCredentials(params: {
   candidates: readonly PluginModelCatalogCredentialCandidate[];
   credentials: ReadonlySet<string>;
@@ -38,8 +37,6 @@ export async function removePersistedPluginModelCatalogCredentials(params: {
   const requiringCleanup = await runOpenClawAgentWriteAdmissions(
     candidates.map(({ agentId, databasePath }) => ({ agentId, path: databasePath, env })),
     async () => {
-      // Auth removal precedes this barrier. Earlier publications must commit before
-      // the read; later publications revalidate the removed auth before writing.
       const result = await runOpenClawStateWorkerOperation(
         context,
         (scope) =>
@@ -53,7 +50,6 @@ export async function removePersistedPluginModelCatalogCredentials(params: {
       return result;
     },
   );
-  // Release the read barrier before entering each canonical writer.
   for (const candidate of requiringCleanup ?? candidates) {
     await withPluginModelCatalogWorker(
       { agentId: candidate.agentId, path: candidate.databasePath, env },

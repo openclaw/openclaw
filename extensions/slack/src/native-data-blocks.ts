@@ -4,7 +4,6 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 const SLACK_RESPONSE_URL_BODY_LIMIT_BYTES = 16 * 1024;
 const SLACK_RESPONSE_URL_BODY_TIMEOUT_MS = 30_000;
 
-/** Match Slack's Web API and response_url `invalid_blocks` error shapes. */
 export function isSlackInvalidBlocksError(error: unknown): boolean {
   const record = asOptionalRecord(error);
   const rawData = record?.data;
@@ -33,7 +32,6 @@ function isSlackResponseLike(value: unknown): value is SlackResponseLike {
   );
 }
 
-/** Consume Bolt 5's native response_url body under strict time and byte bounds. */
 export async function isSlackInvalidBlocksResponse(response: unknown): Promise<boolean> {
   if (!isSlackResponseLike(response)) {
     return isSlackInvalidBlocksError(response);
@@ -53,7 +51,6 @@ export async function isSlackInvalidBlocksResponse(response: unknown): Promise<b
   }
 }
 
-/** Bolt 5 omits the response body from RespondError; 400 is contextual here. */
 export function isSlackNativeResponseUrlRejection(error: unknown): boolean {
   if (isSlackInvalidBlocksError(error)) {
     return true;

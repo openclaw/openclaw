@@ -164,7 +164,6 @@ describe("Control UI boot record", () => {
 
     await sessions.refresh({ agentId: "main", force: true });
     await vi.advanceTimersByTimeAsync(400);
-    // Navigation publishes Gateway state without changing the boot catalog.
     gateway.setSessionKey("agent:main:other");
     await sessions.refresh({ agentId: "main", force: true });
     await vi.advanceTimersByTimeAsync(100);
@@ -176,7 +175,6 @@ describe("Control UI boot record", () => {
       { name: "Work", position: 0, cwd: "/work", worktree: true },
     ]);
 
-    // Retain the same catalog references to isolate the readiness transition.
     groups = sessions.state.groupSettings;
     sectionOrder = sessions.state.sectionOrder;
     const savedAt = readBootRecord(scope, () => "")?.savedAt;

@@ -457,5 +457,5 @@ under `<stateDir>/workspaces`, without importing that content into a dashboard.
 - Dashboard-enabled threads appear in `/dashboards`. Closing the Dashboard tab
   or side panel does not delete the dashboard or remove it from the gallery.
 - The security model, storage details, and design rationale live in
-  [Dashboard Architecture](/web/dashboard-architecture), including the
+  [Dashboard Architecture](https://github.com/openclaw/openclaw/blob/main/contributing/web/dashboard-architecture.md), including the
   documented sandbox tradeoffs.

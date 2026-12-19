@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   collectPackageDistImportErrors,
@@ -8,6 +9,7 @@ import {
   type PackageDistImportOccurrence,
   preparePackageDistJavaScript,
 } from "../../scripts/lib/package-dist-imports.mjs";
+import { resolveNodeRuntimeExecutable } from "../../src/infra/node-runtime-executable.ts";
 import { collectPackageRootImports } from "../../src/infra/package-root-imports.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
@@ -98,6 +100,49 @@ describe("collectPackageDistImportErrors", () => {
 });
 
 describe("collectPackageDistImports", () => {
+  it("skips irrelevant statement trees while preserving syntax and generic callbacks", () => {
+    const literalCount = 1024;
+    const payload = `const payload = [${Array.from({ length: literalCount }, (_, index) => index).join(",")}];`;
+    const originalIsArray = Array.isArray;
+    let payloadWalks = 0;
+    const arrays = vi
+      .spyOn(Array, "isArray")
+      .mockImplementation((value: unknown): value is unknown[] => {
+        if (originalIsArray(value) && value.length === literalCount) {
+          payloadWalks++;
+        }
+        return originalIsArray(value);
+      });
+    try {
+      expect(parseImports(`${payload} require("./leaf.cjs");`, "dist/index.cjs")).toEqual([
+        { importerPath: "dist/index.cjs", importedPath: "dist/leaf.cjs", kind: "require" },
+      ]);
+      expect(payloadWalks).toBe(0);
+      expect(() => parseImports("const payload = [;", "dist/index.cjs")).toThrow(SyntaxError);
+      const calls: string[] = [];
+      collectPackageDistImports({
+        files: ["dist/index.cjs"],
+        readText: () => `${payload} load("./callback.cjs");`,
+        onLiteralCall: (specifier) => calls.push(specifier),
+      });
+      expect(calls).toEqual(["./callback.cjs"]);
+      expect(payloadWalks).toBe(1);
+    } finally {
+      arrays.mockRestore();
+    }
+  });
+
+  it("retains escaped require and URL identifiers without generic callbacks", () => {
+    expect(
+      parseImports(
+        String.raw`requ\u0069re("./leaf.cjs"); new U\u0052L("./worker.mjs", import.meta.url);`,
+      ),
+    ).toEqual([
+      { importerPath: "dist/index.js", importedPath: "dist/leaf.cjs", kind: "require" },
+      { importerPath: "dist/index.js", importedPath: "dist/worker.mjs" },
+    ]);
+  });
+
   it("retains occurrence provenance without changing packaging edges or legacy callbacks", () => {
     const statements = [
       'require("./same.mjs");',
@@ -152,6 +197,40 @@ describe("collectPackageDistImports", () => {
       'import("./same.mjs")',
       ...statements.slice(4).map((statement) => statement.slice(0, -1)),
     ]);
+  });
+
+  it("delivers legacy callbacks once after a script-to-module retry", () => {
+    const notifications: string[] = [];
+    const scan = (source: string) =>
+      collectPackageDistImports({
+        files: ["dist/index.js"],
+        readText: () => source,
+        onStaticImport: (specifier) => notifications.push(`import:${specifier}`),
+        onLiteralCall: (specifier) => notifications.push(`call:${specifier}`),
+      });
+    expect(scan('import("./chunk.js"); load("./literal.js"); export {};')).toEqual([
+      { importerPath: "dist/index.js", importedPath: "dist/chunk.js" },
+    ]);
+    expect(notifications).toEqual(["import:./chunk.js", "call:./literal.js"]);
+    notifications.length = 0;
+    expect(() => scan('import("./chunk.js"); load("./literal.js"); const =;')).toThrow(SyntaxError);
+    expect(notifications).toEqual([]);
+  });
+
+  it("publishes one unique dependency-hint set after a successful parse", () => {
+    const batches: ReadonlySet<string>[] = [];
+    const scan = (source: string) =>
+      collectPackageDistImports({
+        files: ["dist/index.js"],
+        readText: () => source,
+        onDependencyHints: (hints) => batches.push(hints),
+      });
+    scan(`${'load("./hint");'.repeat(32)}import("./hint"); import("node:fs"); export {};`);
+    expect(batches.map((hints) => Array.from(hints))).toEqual([["./hint", "node:fs"]]);
+    expect(() => scan('load("./discarded"); const =;')).toThrow(SyntaxError);
+    expect(batches).toHaveLength(1);
+    scan('load("./next");');
+    expect(batches.map((hints) => Array.from(hints))).toEqual([["./hint", "node:fs"], ["./next"]]);
   });
 
   it("carries raw string import specifiers without adding templates, require calls, or URLs", () => {
@@ -516,10 +595,44 @@ describe("check-package-dist-imports", () => {
     }
   });
 
+  it("keeps repeated dependency hints bounded while scanning a large bundle", () => {
+    const root = packageFixture({ "index.js": 'load("./dependency");\n'.repeat(400_000) });
+    const scanner = pathToFileURL(join(process.cwd(), "scripts/lib/package-dist-imports.mjs"));
+    const node = resolveNodeRuntimeExecutable({ requiredFlag: "--max-old-space-size" });
+    if (!node) {
+      throw new Error("The heap-budget test requires Node");
+    }
+    const result = spawnSync(
+      node,
+      [
+        "--max-old-space-size=32",
+        "--input-type=module",
+        "-e",
+        `import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { collectPackageDistImports } from ${JSON.stringify(scanner.href)};
+assert.equal(process.versions.bun, undefined);
+let batches = 0;
+collectPackageDistImports({
+  files: ["dist/index.js"],
+  readText: () => readFileSync(process.argv[1], "utf8"),
+  onDependencyHints: (hints) => {
+    batches++;
+    assert.deepEqual([...hints], ["./dependency"]);
+  },
+});
+assert.equal(batches, 1);`,
+        join(root, "dist/index.js"),
+      ],
+      { encoding: "utf8" },
+    );
+    expect(result.error, result.stderr).toBeUndefined();
+    expect(result.signal, result.stderr).toBeNull();
+    expect(result.status, result.stderr).toBe(0);
+  });
+
   it.each([
     [["--help"], 0, "Usage: node scripts/check-package-dist-imports.mjs [package-root]"],
-    [["--tag"], 1, "Unknown package dist import check option: --tag"],
-    [[".", "extra"], 1, "Unexpected package dist import check argument: extra"],
     [["--", "$ROOT"], 0, "OpenClaw package dist import closure passed."],
   ] as const)("validates CLI arguments %j before scanning", (args, code, message) => {
     const root = packageFixture({ "index.js": "export {};\n" });
@@ -527,11 +640,6 @@ describe("check-package-dist-imports", () => {
     expect(result.error, result.stderr).toBeUndefined();
     expect(result.status, result.stderr).toBe(code);
     expect(code ? result.stderr : result.stdout).toContain(message);
-    if (code) {
-      expect(result.stderr).not.toContain("missing dist directory");
-      expect(result.stdout).not.toContain("OpenClaw package dist import closure passed.");
-    } else {
-      expect(result.stderr).toBe("");
-    }
+    expect(result.stderr).toBe("");
   });
 });

@@ -5,21 +5,18 @@ import { createState } from "./chat-history.inflight.test-support.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { PaneAttachmentCatalog } from "./chat-pane-attachment-catalog.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import type { ChatProps } from "./chat-view.tsx";
 import { loadSessionWorkspaceArtifacts } from "./components/chat-session-workspace-state.ts";
 
-const upload = (seq: number, fileName: string) => ({
-  role: "user",
-  content: "",
-  __openclaw: {
+const upload = (seq: number, fileName: string) =>
+  untimedMessage("user", "", {
     id: `message-${seq}`,
     seq,
     media: [{ url: `media://inbound/${fileName}`, kind: "document", fileName }],
-  },
-});
+  });
 
 async function openFiles(result: unknown) {
-  // The loaded window holds only the newest messages; earlier ones need another page.
   const history: ChatHistoryResult = {
     sessionId: "attachment-session",
     messages: [upload(40, "duplicate.pdf"), upload(41, "latest.pdf")],
@@ -110,7 +107,6 @@ it.each([false, true])(
       },
       ...state.chatMessages.slice(1),
     ];
-    // A display placeholder cannot replace the complete attachment returned by the Gateway.
     expect(labels()).toEqual(["older.pdf", "duplicate.pdf", "latest.pdf", "new.pdf"]);
   },
 );

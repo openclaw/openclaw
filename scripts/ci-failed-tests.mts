@@ -87,7 +87,6 @@ export function parseTarget(target: string, repo: string) {
   if (!Number.isSafeInteger(id) || id <= 0 || (!url && !/^\d+$/u.test(target))) {
     throw new Error(usage);
   }
-  // GitHub run IDs exceed the PR-number range; URLs disambiguate either explicitly.
   return { kind: url ? (url[2] === "pull" ? "pr" : "run") : id < 1_000_000_000 ? "pr" : "run", id };
 }
 
@@ -173,7 +172,6 @@ export function formatCommand(args: string[]) {
 }
 
 function repositoryTestFile(job: Job, file: string) {
-  // UI shards run from ui/; other shards run from the repository root.
   return job.name.startsWith("checks-ui") && file.startsWith("src/") ? `ui/${file}` : file;
 }
 
@@ -198,7 +196,6 @@ async function annotatedFailures(job: Job, api: Api) {
           const match = /^(?:\[[^\]]+\]\s+)?(\S+?)(?::\d+(?::\d+)?)?(?: > (.+))?$/u.exec(
             annotation.title,
           );
-          // Use the test title rather than a throwing helper's path.
           const file = match?.[1] ? repositoryTestFile(job, match[1]) : undefined;
           if (!file || !isNodeTestEvidencePath(file)) {
             continue;
@@ -209,9 +206,7 @@ async function annotatedFailures(job: Job, api: Api) {
           break;
         }
       }
-    } catch {
-      // Retain already discovered cases when a later annotation page is unavailable.
-    }
+    } catch {}
   }
   return files;
 }
@@ -220,7 +215,6 @@ export async function collectFailures(run: Run, repo: string, api: Api) {
   const options = { repository: repo, api };
   const jobs: Job[] = await readCiRunJobs(options, run);
   const classifier = createMainFailureClassifier(options);
-  // Shared gh transport bounds concurrent job and main-evidence reads to four.
   const failures: Failure[] = await Promise.all(
     jobs
       .filter(

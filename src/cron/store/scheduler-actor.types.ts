@@ -45,6 +45,7 @@ export type CronSchedulerResult = CronRunQueueOperations["cron.requestRuns"]["ou
     notifications: CronNotificationIntent[];
     logs: CronRunRecoveryOutcome["logs"];
     nextWakeAtMs?: number;
+    canReleaseLease?: true;
   };
 
 type CronSchedulerCommand = {
@@ -72,6 +73,7 @@ export type CronSchedulerOperations = {
   "cron.schedulerRefresh": {
     input: CronSchedulerCommand & {
       options?: CronScheduleMaintenanceOptions;
+      subscribe?: boolean;
     };
     output: CronSchedulerResult;
   };

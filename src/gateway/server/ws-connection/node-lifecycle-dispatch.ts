@@ -5,10 +5,6 @@ const NODE_LIFECYCLE_METHODS = new Set(["node.invoke.progress", "node.invoke.res
 
 export const NODE_LIFECYCLE_DISPATCH_DRAIN_TIMEOUT_MS = 1_000;
 
-/**
- * Tracks admitted node progress/result requests so physical disconnect cleanup
- * drains their existing work before retiring invokes. It does not add a queue.
- */
 export class GatewayNodeLifecycleDispatchTracker {
   private active = new Set<Promise<void>>();
 

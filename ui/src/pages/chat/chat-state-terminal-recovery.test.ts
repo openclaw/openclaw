@@ -5,6 +5,7 @@ import {
   createTestGatewayClient,
   type GatewayRequestHandler,
 } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { historyBudget } from "./chat-host.test-support.ts";
@@ -17,7 +18,6 @@ import {
 } from "./chat-state.test-support.ts";
 import { reduceChatSessionProjection } from "./history-merge.ts";
 
-// Keep history ordering/count assertions independent of auxiliary post-run auth reads.
 function withAuthStatus(request: GatewayRequestHandler): GatewayRequestHandler {
   return (method, ...args) =>
     method === "models.authStatus"
@@ -67,11 +67,7 @@ describe("terminal reply recovery", () => {
     return () =>
       handlePageGatewayEvent(
         state,
-        {
-          type: "event",
-          event: "chat",
-          payload: { sessionKey: state.sessionKey, ...payload },
-        },
+        gatewayEventFrame("chat", { sessionKey: state.sessionKey, ...payload }),
         () => presented,
       );
   }

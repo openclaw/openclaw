@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { deriveGatewaySessionLifecycleSnapshot } from "../../../gateway/session-lifecycle-projection.js";
 import * as agentEvents from "../../../infra/agent-events.js";
 import { createAgentCommandLifecycle } from "../../command/lifecycle.js";
@@ -165,6 +166,23 @@ it.each(["compaction", "tool_execution"] as const)(
   },
 );
 
+it("preserves native timeout details for audience filtering", async () => {
+  const detail =
+    "Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.";
+  const { result } = await resolveTerminal({
+    promptTimeoutOutcome: {
+      message: "The request timed out.\n\nError details: " + detail,
+      replayInvalid: true,
+    },
+  });
+  const payload = result.payloads?.find((entry) => entry.isError);
+  expect(payload?.text).toContain(detail);
+  expect(payload && getReplyPayloadMetadata(payload)?.providerFailure).toEqual({
+    reason: "timeout",
+    rawError: detail,
+  });
+});
+
 it("keeps a completed answer from masking a final tool-execution timeout", async () => {
   const text = "The command is done.";
   const assistant = buildEmbeddedRunnerAssistant({ content: [{ type: "text", text }] });
@@ -240,7 +258,6 @@ it("names the run limit that fired and how to raise it", async () => {
   const { result } = await resolveTerminal({
     terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true },
   });
-  // The fixture's run deadline is 1 s (terminal-resolution.test-support.ts).
   const text = result.payloads?.find((payload) => payload.isError)?.text ?? "";
   expect(text).toContain("reached its 1s limit");
   expect(text).toContain("`--timeout <seconds>`");

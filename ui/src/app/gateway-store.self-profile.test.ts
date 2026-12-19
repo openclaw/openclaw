@@ -7,6 +7,7 @@ import { makeChatHost } from "../pages/chat/chat-host.test-support.ts";
 import { handleSendChat } from "../pages/chat/chat-send-submit.ts";
 import { installOutboxBrowserStorage } from "../pages/chat/outbox-browser.test-support.ts";
 import { createTestGatewayClient } from "../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import {
   createGatewayEvent,
   createGatewayStoreTestStore as createStore,
@@ -217,9 +218,7 @@ describe("Gateway self-profile ownership", () => {
     gateway.start();
     current()
       .request.mockRejectedValueOnce(
-        new GatewayRequestError({
-          code: "UNAVAILABLE",
-          message: "Request start timed out",
+        gatewayRequestError("UNAVAILABLE", "Request start timed out", {
           retryable: true,
           retryAfterMs: 45_000,
         }),

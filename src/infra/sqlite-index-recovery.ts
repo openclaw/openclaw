@@ -28,7 +28,6 @@ import {
   prepareSqliteReadOnlyLocationSync,
 } from "./sqlite-snapshot-source.js";
 
-/** Preserve original pages through the snapshot owner before a Doctor repair writes. */
 export async function backupDoctorSqliteRepair(
   pathname: string,
   repair:
@@ -41,7 +40,6 @@ export async function backupDoctorSqliteRepair(
     | "cold-navigation"
     | "transcript-directives",
 ): Promise<string> {
-  // Closing a source descriptor here would release this process's SQLite locks on POSIX.
   const signal = resolveSqliteInspectionSignal();
   const prepared = await prepareSqliteReadOnlyLocation(pathname, {
     preserveSourceArtifacts: true,
@@ -89,9 +87,10 @@ export async function backupDoctorSqliteRepair(
   });
 }
 
-// The published Doctor repair SDK and native startup's shared-state write fence are synchronous.
-// Keep their driver here; CLI repair owners use the awaited backup above.
-function backupDoctorSqliteRepairSync(pathname: string): string {
+export function backupDoctorSqliteRepairSync(
+  pathname: string,
+  repair: Parameters<typeof backupDoctorSqliteRepair>[1] = "index",
+): string {
   const prepared = prepareSqliteReadOnlyLocationSync(pathname);
   try {
     const snapshot = openNodeSqliteDatabase(prepared.location);
@@ -102,18 +101,31 @@ function backupDoctorSqliteRepairSync(pathname: string): string {
     }
     const directory = createPrivateSqliteTempDirectorySync(
       path.dirname(pathname),
-      "openclaw-index-recovery-",
+      `openclaw-${repair}-recovery-`,
     );
     const backupPath = path.join(directory, "database.sqlite");
-    const expected = flushAndHashFileSync(prepared.location);
-    fs.copyFileSync(prepared.location, backupPath, fs.constants.COPYFILE_EXCL);
-    fs.chmodSync(backupPath, 0o600);
-    if (JSON.stringify(flushAndHashFileSync(backupPath)) !== JSON.stringify(expected)) {
-      throw new Error(`SQLite index recovery backup verification failed: ${backupPath}`);
+    try {
+      const expected = flushAndHashFileSync(prepared.location);
+      fs.copyFileSync(prepared.location, backupPath, fs.constants.COPYFILE_EXCL);
+      fs.chmodSync(backupPath, 0o600);
+      if (JSON.stringify(flushAndHashFileSync(backupPath)) !== JSON.stringify(expected)) {
+        throw new Error(`SQLite ${repair} recovery backup verification failed: ${backupPath}`);
+      }
+      requireDirectorySync(syncDirectorySync(directory), "SQLite recovery directory");
+      requireDirectorySync(syncDirectorySync(path.dirname(directory)), "SQLite recovery parent");
+      return backupPath;
+    } catch (error) {
+      try {
+        fs.rmSync(directory, { recursive: true, force: true });
+      } catch (cleanupError) {
+        throw createSqliteLifecycleAggregateError(
+          [error, cleanupError],
+          `Could not remove incomplete SQLite recovery backup: ${directory}`,
+          error,
+        );
+      }
+      throw error;
     }
-    requireDirectorySync(syncDirectorySync(directory), "SQLite recovery directory");
-    requireDirectorySync(syncDirectorySync(path.dirname(directory)), "SQLite recovery parent");
-    return backupPath;
   } finally {
     prepared.cleanup();
   }
@@ -153,7 +165,6 @@ function indexRepairFailure(
   );
 }
 
-/** Synchronous SDK/native startup repair retains its existing transaction and backup contract. */
 export function repairDoctorSqliteIndexCorruption(
   database: DatabaseSync,
   pathname: string,
@@ -178,7 +189,6 @@ export function repairDoctorSqliteIndexCorruption(
   return describeIndexRepair(indexes, backupPath, options);
 }
 
-/** Prepare without source writes; the original maintenance owner must fence the returned repair. */
 export async function prepareDoctorSqliteIndexCorruption(
   database: DatabaseSync,
   pathname: string,
@@ -212,7 +222,6 @@ export async function prepareDoctorSqliteIndexCorruption(
   }
 }
 
-/** Direct Doctor callers already hold their maintenance fence through this whole operation. */
 export async function repairDoctorSqliteIndexCorruptionAsync(
   database: DatabaseSync,
   pathname: string,

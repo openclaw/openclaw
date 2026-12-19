@@ -10,17 +10,11 @@ export type ChatMobilePeopleMentions = {
   readonly error: string | undefined;
   readonly truncated: boolean;
   read: () => HumanMentionRead | null;
-  /** Activate only on entry to People; release on leaving that page. */
   activate: () => () => void;
-  /** An explicit search/retry, never a render-time request. */
   request: (query?: string) => Promise<void>;
-  /** Caller closes the page only on true. The native composer owns deferred focus. */
   insert: (profileId: string) => boolean;
 };
 
-/** Page presentation only. The receipt is the last native interaction result, not
- * a directory cache. Rendering must not read back into the composer computation
- * that consumes this same pane's props. The native composer owns caching and insertion admission. */
 export function createChatMobilePeopleMentions(
   access: () => HumanMentionAccess | undefined,
 ): ChatMobilePeopleMentions {

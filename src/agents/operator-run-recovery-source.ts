@@ -20,11 +20,9 @@ type ScheduledOperatorSourceParams = {
   agentId: string;
   sessionKey?: string;
   sourceRunId: string;
-  /** A direct human reauthorizing an already source-bound job supplies a real Gateway snapshot. */
   independent?: boolean;
 };
 
-/** Retains authenticated permission independently of where the automation will execute. */
 export function captureScheduledOperatorSource(
   params: ScheduledOperatorSourceParams,
 ): RestartRecoveryOperatorSource | undefined {
@@ -89,7 +87,6 @@ export function captureScheduledOperatorSource(
     const parent = {
       version: 1 as const,
       agentId: params.agentId,
-      // The conversation is linked by key, so its edits and resets keep the source.
       sessionKey,
       sourceRunId: params.sourceRunId,
     };

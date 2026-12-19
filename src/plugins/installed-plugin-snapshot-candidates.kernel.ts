@@ -85,7 +85,6 @@ export function mutatePluginSnapshotCandidatesInDatabase(
   return candidates;
 }
 
-/** Called inside the index commit: completed publication transfers journal custody atomically. */
 export function forgetPublishedPluginSnapshotCandidates(
   database: EngineConnection,
   snapshots: readonly unknown[],

@@ -17,13 +17,13 @@ import { createApplicationGateway } from "../test-helpers/application-context.ts
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
+import { backgroundImageOpacityLimit } from "./session-background-contrast.ts";
 import { SessionBackground } from "./session-background-host.tsx";
 import { readBackgroundImage } from "./session-background-image.ts";
 import {
   createBackgroundLayoutRef,
   SessionBackgroundLayoutScope,
 } from "./session-background-layout-context.tsx";
-import { backgroundImageOpacityLimit } from "./session-background-opacity.ts";
 import { SessionBackgroundView } from "./session-background-view.tsx";
 
 const image = (background: HTMLElement) => background.querySelector("img");
@@ -109,7 +109,6 @@ const createObjectUrl = vi.fn<typeof URL.createObjectURL>();
 const revokeObjectUrl = vi.fn<typeof URL.revokeObjectURL>();
 const getCanvasContext = vi.fn<typeof HTMLCanvasElement.prototype.getContext>();
 
-// The host lazy-loads its renderer; pay the cold import here, not inside the first timed wait.
 beforeAll(async () => {
   await import("./session-background.tsx");
 });
@@ -516,7 +515,6 @@ it.each([
       };
       const background = mountBackground(context, "preview");
       await background.updateComplete;
-      // The token already carries upload dimming; the bundled 0.7 cap would dim it twice.
       expect(themeImage(background)?.style.opacity).toBe(opacity);
       settings.background = { ...settings.background, visibility: visibility / 2 };
       notify();

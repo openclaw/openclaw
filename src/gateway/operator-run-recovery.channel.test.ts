@@ -7,6 +7,7 @@ import { getCommandOwnerAuthority } from "../auto-reply/command-owner-authority.
 import { prepareInternalGetReplyOptions } from "../auto-reply/reply/get-reply.types.js";
 import { withAdminIngress } from "../channels/message-access/operator-authority.test-support.js";
 import { readCronOperatorSnapshot } from "../cron/operator-source-snapshot.js";
+import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { changeCanonicalUserChannelIdentity } from "../state/user-channel-identity-operations.js";
@@ -96,7 +97,9 @@ it.each([
           const other = expectDefined(admins[1], "replacement owner");
           await changeCanonicalUserChannelIdentity("link", other.profile.id, member.identity);
         }
-        await expect(restore()).rejects.toThrow();
+        await expect(restore()).rejects.toSatisfy(
+          (error: unknown) => resolvePendingInputEndCause(undefined, error) === "revoked",
+        );
       } finally {
         restored.release();
       }

@@ -48,8 +48,6 @@ export function createWorkerComputerTool(params: {
       if (!Value.Check(WorkerComputerParamsSchema, request)) {
         throw new Error("Computer request exceeds the worker protocol limits.");
       }
-      // Close fences pending input before the tool queue drains. Keep its result
-      // for normal run cleanup, which must still report a failed native close.
       const abort = () => {
         void close({
           command: "computer.act",

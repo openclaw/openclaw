@@ -63,7 +63,6 @@ afterEach(async () => {
   envSnapshot.restore();
 });
 
-// The live call keeps transcribing while the consult runs.
 it("keeps the voice transcript from failing an in-flight agent consult", async () => {
   const { appendConsultReply, scope, sessionKey, storePath } =
     await prepareConsultTurn("voice-consult-relay");
@@ -86,7 +85,6 @@ it("keeps the voice transcript from failing an in-flight agent consult", async (
   expect(messages).toEqual(["earlier question", QUESTION, QUESTION, "Checking.", CONSULT_REPLY]);
 });
 
-// The exemption keys on the marker the voice writer stamps, not on the kind alone.
 it.each([
   ["no-channel", { kind: "realtime_voice" }],
   ["foreign-channel", { kind: "realtime_voice", sourceChannel: "discord" }],

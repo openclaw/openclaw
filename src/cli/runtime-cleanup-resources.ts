@@ -36,8 +36,6 @@ export async function finalizeCliResources(cleanup?: CliHarnessCleanup): Promise
           ),
         );
       } finally {
-        // Loader caches outlive operation metadata. Retire only registries used by
-        // this terminal process command so their disposed harnesses cannot be reused.
         for (const registry of cleanup.registries) {
           markPluginRegistryRetired(registry);
         }
@@ -46,12 +44,10 @@ export async function finalizeCliResources(cleanup?: CliHarnessCleanup): Promise
       }
     },
     "ai-session-resources": async () => {
-      // Cleanup must not initialize an otherwise unused provider runtime.
       cleanupSessionResources();
     },
     "skills-watchers": async () => {
       if (cleanup) {
-        // Only the executable owner retires process-wide skill observation.
         await cleanup.closeSkillsWatchers();
       }
     },
@@ -82,8 +78,6 @@ export async function finalizeCliResources(cleanup?: CliHarnessCleanup): Promise
     await runCliDisposer(name, finalize, runCleanup);
   }
   if (cleanup?.closeRootPluginRegistry) {
-    // Prepared inspections can borrow root plugin instances, and harness cleanup can pin
-    // those inspections. Release both after the harnesses and before joining root retirement.
     await waitForPendingCliDisposers();
     if (cleanup.harnessRegistryClaims?.size) {
       const claims = [...cleanup.harnessRegistryClaims];
@@ -115,6 +109,5 @@ export async function finalizeCliResources(cleanup?: CliHarnessCleanup): Promise
     },
     runCleanup,
   );
-  // CLI-owned snapshot workers need asynchronous retirement; process exit is too late.
   await runCliDisposer("sqlite-snapshots", cleanupSnapshotOperations, runCleanup);
 }

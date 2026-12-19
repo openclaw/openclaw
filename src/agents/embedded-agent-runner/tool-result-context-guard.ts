@@ -98,8 +98,6 @@ function truncateToolResultToChars(
       };
     };
 
-    // Image cost alone rules out larger prefixes. The allocator still reserves
-    // other non-text content and preserves diagnostic tails and short text blocks.
     const maxRetainedImages = Math.min(imageCount, Math.floor(maxChars / TOOL_IMAGE_CHARS));
     for (let retainedImages = maxRetainedImages; retainedImages >= 0; retainedImages -= 1) {
       let seenImages = 0;
@@ -125,8 +123,6 @@ function truncateToolResultToChars(
         return message;
       }
     }
-    // Dropping unfit non-text content must not flatten away surviving semantic
-    // blocks. Reserve a visible notice even when only omission markers can fit.
     const omittedChars = estimateMessageChars(
       msg,
       content.filter((block) => !isText(block)),
@@ -150,10 +146,6 @@ function truncateToolResultToChars(
 
 type RequestToolSchemas = Parameters<typeof createFreshLlmBoundaryTokenEstimator>[0]["tools"];
 
-// Budgets mid-turn history in raw token units so a view that fills it exactly
-// still passes the mid-turn precheck for the same request. When the provider measured
-// the view this hook sent last, the budget scales by measured over estimated tokens of
-// that same view, so dense content cannot push the real request past the prompt budget.
 function resolveMidTurnHistoryTokenBudget(params: {
   budget: ContextEngineAssembleBudget;
   systemPrompt?: string;
@@ -161,8 +153,6 @@ function resolveMidTurnHistoryTokenBudget(params: {
   pendingMessages: AgentMessage[];
   measured?: { promptTokens: number; view: AgentMessage[] };
 }): number {
-  // Price fixed content and assembled history in the precheck's nominal units.
-  // The pending exchange already carries the active prompt.
   const { contextWindowTokens, reserveTokens } = params.budget;
   const promptBudget =
     Math.max(1, Math.floor(contextWindowTokens)) -
@@ -181,8 +171,6 @@ function resolveMidTurnHistoryTokenBudget(params: {
       messages: messages.map((message) => projectRecordedModelPrompt(message)),
       prompt: "",
     });
-  // The outer tool-result guard caps each result after this hook, so the provider
-  // measured the capped view.
   const maxChars = resolveToolResultContextMaxChars(contextWindowTokens);
   const cache: MessageCharEstimateCache = new WeakMap();
   const scale = params.measured
@@ -199,9 +187,6 @@ function resolveMidTurnHistoryTokenBudget(params: {
   return Math.max(1, Math.floor(promptBudget / scale - price(params.pendingMessages)));
 }
 
-// An engine that projects the active turn returns it last and in order. The admitted
-// prompt, assistant tool calls and carriers stay host-owned; only tool output may change.
-// The engine saw a copy, so the outgoing turn is rebuilt from the host's own messages.
 function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMessage[]) {
   const projected = assembled.slice(assembled.length - activeTurn.length);
   const sent = structuredClone(activeTurn);
@@ -232,11 +217,6 @@ function readProjectedActiveTurn(assembled: AgentMessage[], activeTurn: AgentMes
   });
 }
 
-/**
- * Reassemble each tool-loop iteration for engines that own compaction.
- * Admitted turns advance through their accepted-turn owner; standalone
- * attempts retain their eager lifecycle and finalization checkpoint.
- */
 export function installContextEngineLoopHook(params: {
   agent: Pick<Agent, "transformContext">;
   contextEngine: ContextEngine;
@@ -259,11 +239,8 @@ export function installContextEngineLoopHook(params: {
     messages: AgentMessage[];
     prePromptMessageCount: number;
   }) => ContextEngineRuntimeContext | undefined;
-  /** Prices the pre-assembly request with the host's context-pressure owner. */
   getAssemblyBudget?: (messages: AgentMessage[]) => ContextEngineAssembleBudget;
-  /** Reports whether the latest mid-turn assembly asked for a compaction. */
   onCompactionRequest?: (requested: boolean) => void;
-  /** A projected tool result differs from what the previous request carried. */
   onActiveTurnRewrite?: () => void;
   runtimeSettings?: ContextEngineRuntimeSettings;
 }): () => void {
@@ -274,7 +251,6 @@ export function installContextEngineLoopHook(params: {
   let lastSeenLength: number | null = null;
   let lastAssembledView: AgentMessage[] | null = null;
   let lastSourceMessages: AgentMessage[] | null = null;
-  // The view the previous request carried, which its measured usage describes.
   let lastSentView: AgentMessage[] | null = null;
   const memoryCache: { section?: PreparedMemoryPromptSection } = {};
   const projectsActiveTurn = contextEngine.info.activeTurnProjection === "tool-results";
@@ -303,9 +279,6 @@ export function installContextEngineLoopHook(params: {
       lastSentView = null;
     }
 
-    // Seed the loop fence from the attempt's pre-prompt message count when available.
-    // This keeps the first real post-tool-call iteration eligible for compaction even
-    // if the hook's first observed call happens after tool results were appended.
     const initialCount = params.getPrePromptMessageCount?.();
     const prePromptMessageCount = Math.max(
       0,
@@ -330,7 +303,6 @@ export function installContextEngineLoopHook(params: {
     }
     const preassemblyMessages = providerMessages.slice();
     try {
-      // The tool loop gets the after-turn runtime context: no transcript rewrite capability.
       const runtimeContext = params.getRuntimeContext?.({
         messages: transcriptMessages,
         prePromptMessageCount,
@@ -378,7 +350,6 @@ export function installContextEngineLoopHook(params: {
           )
         : providerMessages.length;
       const pendingMessages = providerMessages.slice(historyLength);
-      // A projecting engine receives the active turn after the history and returns it.
       const projecting = projectsActiveTurn && pendingMessages.length > 0;
       const budget = params.getAssemblyBudget?.(providerMessages);
       const response = transcriptMessages.findLast((message) => message.role === "assistant");
@@ -386,7 +357,6 @@ export function installContextEngineLoopHook(params: {
         response?.role === "assistant" ? response.usage?.contextUsage : undefined;
       const assemblyInput = {
         ...sessionIdentity,
-        // The engine gets a copy of the active turn so the host keeps the originals to check.
         messages: [
           ...providerMessages.slice(0, historyLength),
           ...(projecting ? structuredClone(pendingMessages) : []),
@@ -446,7 +416,6 @@ export function installContextEngineLoopHook(params: {
         ).messages;
       }
       if (projecting) {
-        // Tool output the previous request already carried changes its cached prefix.
         const sent = new Map(
           (lastSentView ?? []).flatMap((message) =>
             message.role === "toolResult" ? [[message.toolCallId, message.content]] : [],
@@ -470,14 +439,12 @@ export function installContextEngineLoopHook(params: {
       return lastAssembledView;
     } catch (error) {
       params.onCompactionRequest?.(false);
-      // Restore the provider array even when afterTurn mutated it before failing.
       providerMessages.splice(0, providerMessages.length, ...preassemblyMessages);
       signal?.throwIfAborted();
       log.warn(
         `[context-engine] context engine ${contextEngine.info.id} mid-turn assembly failed; ` +
           `sending unassembled history error=${truncateUtf16Safe(formatErrorMessage(error), 300)}`,
       );
-      // Retry from the original fence so failed assembly cannot consume history.
       lastSeenLength = prePromptMessageCount;
       lastAssembledView = null;
       lastSourceMessages = transcriptMessages;
@@ -490,7 +457,6 @@ export function installContextEngineLoopHook(params: {
   return () => {
     mutableAgent.transformContext = originalTransformContext;
     memoryCache.section = undefined;
-    // The removed hook stays reachable from retained run callbacks; drop its assembled history.
     lastAssembledView = null;
     lastSourceMessages = null;
     lastSentView = null;
