@@ -1,8 +1,4 @@
-import {
-  findNormalizedProviderValue,
-  isCloudModelRef,
-  normalizeProviderId,
-} from "openclaw/plugin-sdk/model-ref-parse";
+import { isCloudModelRef, normalizeProviderId } from "openclaw/plugin-sdk/model-ref-parse";
 import type {
   ProviderDefaultThinkingPolicyContext,
   ProviderNormalizeResolvedModelContext,
@@ -23,7 +19,10 @@ import {
   resolveOllamaOutputBudget,
 } from "./src/defaults.js";
 import { supportsOllamaCloudFullThinkingEffort } from "./src/model-reasoning.js";
-import { readProviderBaseUrl, resolveOllamaBaseUrlForRun } from "./src/provider-base-url.js";
+import {
+  resolveOllamaBaseUrlForRun,
+  resolveOllamaProviderBaseUrlForRun,
+} from "./src/provider-base-url.js";
 
 type OllamaProviderConfigDraft = Partial<ModelProviderConfig>;
 
@@ -50,9 +49,11 @@ export function normalizeResolvedModel({
 }: ProviderNormalizeResolvedModelContext) {
   const baseUrl = resolveOllamaBaseUrlForRun({
     modelBaseUrl: model.baseUrl,
-    providerBaseUrl: readProviderBaseUrl(
-      findNormalizedProviderValue(config?.models?.providers, provider),
-    ),
+    providerBaseUrl: resolveOllamaProviderBaseUrlForRun({
+      config,
+      providerId: provider,
+      modelId: model.id,
+    }),
   });
   if (model.api === "openai-completions") {
     // The compatible transport sends to the resolved model URL, even when

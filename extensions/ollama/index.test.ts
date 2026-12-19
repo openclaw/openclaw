@@ -217,6 +217,7 @@ describe("ollama compaction policy", () => {
     id: "qwen3.5:4b",
     api: "ollama",
     baseUrl: localBaseUrl,
+    own: false,
     expected: undefined,
   } as const;
   it.each([
@@ -235,8 +236,16 @@ describe("ollama compaction policy", () => {
       output: 3_000,
       reservation: 3_000,
     },
+    {
+      ...localRoute,
+      baseUrl: cloudBaseUrl,
+      providerBaseUrl: localBaseUrl,
+      own: true,
+      output: 3_000,
+      reservation: 3_000,
+    },
   ] as const)(
-    "prepares compaction thinking and output for $provider/$id at $baseUrl ($api)",
+    "prepares compaction thinking and output for $provider/$id at $baseUrl ($api, own endpoint: $own)",
     async ({ expected, ...route }) => {
       const provider = registerProviders({}).find((entry) => entry.id === route.provider);
       const model: ProviderRuntimeModel = {
@@ -253,7 +262,13 @@ describe("ollama compaction policy", () => {
       const config =
         "providerBaseUrl" in route
           ? createModelProviderConfig({
-              [route.provider]: { baseUrl: route.providerBaseUrl, api: route.api, models: [] },
+              [route.provider]: {
+                baseUrl: route.providerBaseUrl,
+                api: route.api,
+                models: route.own
+                  ? [{ ...createModel(route.id, route.id), baseUrl: route.baseUrl }]
+                  : [],
+              },
             })
           : {};
       const resolved =
@@ -1475,6 +1490,33 @@ describe("ollama plugin", () => {
     expect(createStream("ollama")).toBeDefined();
     expect(streamMock).toHaveBeenCalledOnce();
     expect(streamMock.mock.calls[0]?.[0]?.providerBaseUrl).toBe(cloudBaseUrl);
+  });
+
+  it("routes a model with its own endpoint there and every other model to the provider", () => {
+    const provider = registerProvider();
+    const config = createModelProviderConfig({
+      ollama: {
+        api: "ollama",
+        baseUrl: "http://127.0.0.1:11435",
+        models: [
+          { ...createModel("pinned", "pinned"), baseUrl: "http://127.0.0.1:11436" },
+          createModel("inherited", "inherited"),
+          { ...createModel("same", "same"), baseUrl: "http://127.0.0.1:11435/v1/" },
+        ],
+      },
+    });
+    for (const id of ["pinned", "inherited", "same"]) {
+      provider.createStreamFn?.({
+        config,
+        model: { id, provider: "ollama", api: "ollama", baseUrl: "http://127.0.0.1:11436" },
+        provider: "ollama",
+      } as never);
+    }
+    expect(streamMock.mock.calls.map(([params]) => params.providerBaseUrl)).toEqual([
+      undefined,
+      "http://127.0.0.1:11435",
+      "http://127.0.0.1:11435",
+    ]);
   });
 
   it("preserves the configured provider key for local-service acquisition", () => {
