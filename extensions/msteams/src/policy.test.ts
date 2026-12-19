@@ -148,6 +148,42 @@ describe("msteams policy", () => {
       expect(toolPolicy(teams, groupSpace, "target")).toEqual(expected);
     });
 
+    it("does not match another team's channel wildcard during the cross-team scan", () => {
+      const teams: MSTeamsConfig["teams"] = {
+        "19:admin-team@thread.tacv2": {
+          tools: { allow: ["exec", "write"] },
+          channels: { "*": { requireMention: false } },
+        },
+        "19:guest-team@thread.tacv2": { requireMention: true },
+      };
+
+      expect(
+        toolPolicy(teams, "19:guest-team@thread.tacv2", "19:guest-chan@thread.tacv2"),
+      ).toBeUndefined();
+      expect(
+        toolPolicy(teams, "19:unlisted-team@thread.tacv2", "19:unlisted-chan"),
+      ).toBeUndefined();
+      expect(toolPolicy(teams, "19:guest-team@thread.tacv2", "*")).toBeUndefined();
+    });
+
+    it("still resolves an explicit cross-team channel entry past another team's wildcard", () => {
+      const teams: MSTeamsConfig["teams"] = {
+        "19:admin-team@thread.tacv2": {
+          tools: { allow: ["exec", "write"] },
+          channels: { "*": { requireMention: false } },
+        },
+        "19:restricted-team@thread.tacv2": {
+          channels: {
+            "19:locked@thread.tacv2": { tools: { deny: ["exec"] } },
+          },
+        },
+      };
+
+      expect(toolPolicy(teams, "19:guest-team@thread.tacv2", "19:locked@thread.tacv2")).toEqual({
+        deny: ["exec"],
+      });
+    });
+
     it("falls from a fieldless channel entry to its team policy", () => {
       expect(
         toolPolicy(
