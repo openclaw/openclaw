@@ -388,11 +388,11 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
-  reportTest(
-    "lists an inherited package glob without evaluating the E2E inventory",
-    async ({ expect, reports }) => {
+  reportTest.for(["packages/sdk/**/*.test.*", "packages/sdk/**/app-sdk*"])(
+    "lists an inherited package glob without evaluating the E2E inventory: %s",
+    async (pattern, { expect, reports }) => {
       const includeFile = path.join(reports.root, "package-includes.json");
-      fs.writeFileSync(includeFile, JSON.stringify(["packages/sdk/**/*.test.*"]));
+      fs.writeFileSync(includeFile, JSON.stringify([pattern]));
       const result = await reports.run("changed-package", {
         entry: "projects",
         report: false,
