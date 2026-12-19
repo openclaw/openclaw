@@ -335,6 +335,7 @@ export async function settleDeliverySettings(
     routingSessionKey === undefined ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch;
   let pendingSettings = options?.pendingSettings ?? readPending(host, route, item.agentId);
   let current = pendingSettings ? readQueuedMessageById(host, item.id) : item;
+  const unconfirmedRetry = item.retryLifecycleRevision !== undefined && Boolean(item.sendAttempts);
   let barrierWriteFailed = false;
 
   while (pendingSettings && !consumed.has(pendingSettings)) {
@@ -349,7 +350,7 @@ export async function settleDeliverySettings(
     if (current?.sendState === "held") {
       return "pending";
     }
-    if (current?.sendState !== "waiting-model") {
+    if (!unconfirmedRetry && current?.sendState !== "waiting-model") {
       current = setState("waiting-model");
       if (!current) {
         // Keep the exact picker operation alive until its result can be reconciled.
@@ -371,6 +372,11 @@ export async function settleDeliverySettings(
       return barrierWriteFailed ? "storage-failed" : "failed";
     }
     if (!ready) {
+      if (unconfirmedRetry) {
+        return setState("held", INTERRUPTED_SETTINGS_WAIT_ERROR)
+          ? "pending"
+          : reportStorageFailure();
+      }
       const restored =
         routeVisible(current.agentId) && restoreRejectedChatDelivery(host, current, options);
       if (!restored && !setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
@@ -380,7 +386,7 @@ export async function settleDeliverySettings(
     }
     pendingSettings = readPending(host, route, current.agentId);
   }
-  if (consumed.size && !options?.retryAbortedAttempt) {
+  if (consumed.size && !options?.retryAbortedAttempt && !unconfirmedRetry) {
     current = checkRetry
       ? setState("failed", item.sendError)
       : setState(reconnectSafeQueuedSendState(host));

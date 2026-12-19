@@ -30,12 +30,13 @@ function delayOutboxReadiness() {
   return { started, ready };
 }
 
-it.each(["reset", "edit", "route", "reconnect"])(
+it.each(["reset", "edit", "route", "reconnect", "empty after reconnect"])(
   "holds the reviewed Retry across module loading (%s)",
   async (change) => {
     const sessionKey = "agent:main:retry";
     const history = (lifecycleRevision: string) => ({
-      messages: [{ role: "assistant", content: "Previous turn" }],
+      messages:
+        change === "empty after reconnect" ? [] : [{ role: "assistant", content: "Previous turn" }],
       sessionInfo: {
         ...idleChatHistory(sessionKey).sessionInfo,
         sessionId: "same-id",
@@ -51,6 +52,9 @@ it.each(["reset", "edit", "route", "reconnect"])(
     });
     admitHostQueueItems(host);
     await loadChatHistory(host, { startup: true, deferBranches: true });
+    if (change === "empty after reconnect") {
+      host.connectionEpoch++;
+    }
     const { started, ready } = delayOutboxReadiness();
     const retry = retryQueuedChatMessage(host, "failed", { source: "user" });
     try {
