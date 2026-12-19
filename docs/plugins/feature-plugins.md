@@ -1020,11 +1020,11 @@ openclaw plugins pack --root . --out ./draft-review.tgz --json
 ```
 
 The receipt contains the absolute archive path, SHA-256 digest, plugin id, and
-`plugin_activate_artifact` request. Packing bundles backend dependencies, keeps
-the host `openclaw` imports external, and includes the manifest and compiled UI.
-The archive contains no install scripts or runtime package dependencies. It
-must have one backend entry; features that require separate runtime files need
-the normal reviewed package-install flow. Packing rejects backend references to
+`plugin_activate_artifact` request. Packing includes bundled backend dependencies,
+compiled UI, the manifest, and [declared skills](/cli/plugins/authoring#feature-scaffold-and-artifacts). Host `openclaw` imports stay external.
+There are no install scripts or runtime package dependencies. One backend entry
+is required; separate backend runtime files need the normal reviewed package-install
+flow. Packing rejects backend references to
 `import.meta`, `__dirname`, `__filename`, and `require.resolve`, including those
 in bundled dependencies, because their original files and locations do not
 travel with the artifact. Import JSON or embed other resources in the backend
