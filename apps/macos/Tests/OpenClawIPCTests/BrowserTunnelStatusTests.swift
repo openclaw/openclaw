@@ -22,7 +22,11 @@ struct BrowserTunnelStatusTests {
             let revision = LockIsolated<UInt64>(1)
             let gateway = GatewayConnection(
                 testEndpointProvider: {
-                    .init(config: (url, nil, nil), routeAuthority: 1, revision: 1, openClawIDTransport: .browser(tunnel))
+                    .init(
+                        config: (url, nil, nil),
+                        routeAuthority: 1,
+                        revision: 1,
+                        openClawIDTransport: .browser(tunnel))
                 },
                 currentEndpointRevision: { revision.value })
             let control = ControlChannel(gateway: gateway, endpointRevision: { revision.value })
