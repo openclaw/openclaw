@@ -95,21 +95,21 @@ Speaking on demand:
 
 `status` includes Chrome health when available:
 
-| Field                                                          | Meaning                                                                                                                |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `inCall`                                                       | Chrome appears to be inside the Meet call                                                                              |
-| `micMuted`                                                     | Best-effort Meet microphone state                                                                                      |
-| `manualAction.reason` / `manualAction.message`                 | Browser profile needs manual login, Meet host admission, permissions, or browser-control repair before speech can work |
-| `speechReady` / `speechBlockedReason` / `speechBlockedMessage` | Whether managed Chrome speech is allowed now; `speechReady: false` means OpenClaw did not send the intro/test phrase   |
-| `providerConnected` / `realtimeReady`                          | Realtime voice bridge state                                                                                            |
-| `lastInputAt` / `lastOutputAt`                                 | Last audio seen from/sent to the bridge                                                                                |
-| `audioInputRouted` / `audioInputDeviceLabel`                   | Whether Meet's microphone is the verified native virtual-audio input                                                   |
-| `audioOutputRouted` / `audioOutputDeviceLabel`                 | Whether participant playback is routed to the provider; managed browser capture reports `Isolated browser playback`    |
-| `lastOutputLoopbackAt` / `outputLoopbackSignalBytes`           | Fresh output whose waveform fingerprint was correlated on the virtual microphone capture path                          |
-| `lastOutputLoopbackCorrelation`                                | Correlation score tying the captured signal to the current assistant-output generation                                 |
-| `outputGeneration` / `verifiedOutputGeneration`                | Monotonic ids; equality means the current output, rather than an older utterance, passed loopback proof                |
-| `lastOutputLoopbackRms` / `lastOutputLoopbackPeak`             | Audio-energy diagnostics for the latest verified loopback capture chunk                                                |
-| `lastSuppressedInputAt` / `suppressedInputBytes`               | Input ignored by legacy mixed-loopback echo protection; isolated browser input is not suppressed during playback       |
+| Field                                                          | Meaning                                                                                                                                       |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `inCall`                                                       | Chrome appears to be inside the Meet call                                                                                                     |
+| `micMuted`                                                     | Best-effort Meet microphone state                                                                                                             |
+| `manualAction.reason` / `manualAction.message`                 | Browser profile needs manual login, Meet host admission, permissions, browser-control repair, or recovery after the tab left the meeting page |
+| `speechReady` / `speechBlockedReason` / `speechBlockedMessage` | Whether managed Chrome speech is allowed now; `speechReady: false` means OpenClaw did not send the intro/test phrase                          |
+| `providerConnected` / `realtimeReady`                          | Realtime voice bridge state                                                                                                                   |
+| `lastInputAt` / `lastOutputAt`                                 | Last audio seen from/sent to the bridge                                                                                                       |
+| `audioInputRouted` / `audioInputDeviceLabel`                   | Whether Meet's microphone is the verified native virtual-audio input                                                                          |
+| `audioOutputRouted` / `audioOutputDeviceLabel`                 | Whether participant playback is routed to the provider; managed browser capture reports `Isolated browser playback`                           |
+| `lastOutputLoopbackAt` / `outputLoopbackSignalBytes`           | Fresh output whose waveform fingerprint was correlated on the virtual microphone capture path                                                 |
+| `lastOutputLoopbackCorrelation`                                | Correlation score tying the captured signal to the current assistant-output generation                                                        |
+| `outputGeneration` / `verifiedOutputGeneration`                | Monotonic ids; equality means the current output, rather than an older utterance, passed loopback proof                                       |
+| `lastOutputLoopbackRms` / `lastOutputLoopbackPeak`             | Audio-energy diagnostics for the latest verified loopback capture chunk                                                                       |
+| `lastSuppressedInputAt` / `suppressedInputBytes`               | Input ignored by legacy mixed-loopback echo protection; isolated browser input is not suppressed during playback                              |
 
 ## Native participation requests
 
