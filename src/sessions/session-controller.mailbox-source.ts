@@ -7,11 +7,13 @@ import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  type ReplyMessageInjectionTarget,
   type SessionControllerInput,
   type SessionControllerSourceCustody,
   type SessionControllerSourceInjection,
   type SessionControllerWithdrawalHold,
   inputCancellation,
+  replyMessageInjectionTargetOwner,
 } from "./session-controller.contracts.js";
 import { logSessionControllerPhase } from "./session-controller.diagnostics.js";
 import {
@@ -46,6 +48,18 @@ export function bindSessionControllerSource(
 
 export function isSessionControllerSourceQueued(input: SessionControllerInput): boolean {
   return input.phase === "preparing" || input.phase === "waiting" || input.phase === "injecting";
+}
+
+export function hasEarlierWaitingInput(input: SessionControllerInput): boolean {
+  return input.mailbox.entries.some(
+    (earlier) =>
+      earlier.sequence < input.sequence &&
+      isSessionControllerSourceQueued(earlier) &&
+      !earlier.claim &&
+      !earlier.injection?.accepted &&
+      !earlier.retirementRequested &&
+      !earlier.abortSignal.aborted,
+  );
 }
 
 export function settleSessionControllerSourceInjectionOrder(
@@ -83,7 +97,11 @@ export function markSessionControllerInputQueuedBehindStuckRun(
 
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
-  options: { keepOrderOnDecline?: boolean; retryWithdrawnSteer?: boolean } = {},
+  options: {
+    keepOrderOnDecline?: boolean;
+    retryWithdrawnSteer?: boolean;
+    target?: ReplyMessageInjectionTarget;
+  } = {},
 ): SessionControllerSourceInjection {
   if (
     input.source?.operatorAuthority?.participationCeiling !== undefined ||
@@ -138,6 +156,9 @@ export function beginSessionControllerSourceInjection(
   });
   let started = false;
   let finished = false;
+  // Retries supply a target up front. Channel steering binds it on acceptance,
+  // before source retirement can clear the steer-now control.
+  let receivingTurn = options.target?.[replyMessageInjectionTargetOwner].ownerSettlement;
   const finish = (consumed: boolean) => {
     if (finished || input.injection !== pending) {
       return;
@@ -159,6 +180,9 @@ export function beginSessionControllerSourceInjection(
     input.phase = phase;
     if (phase === "waiting" && input.custody.rpcAccepted) {
       notifyGatewayWorkMetricsChanged(input.mailbox.owner.aliases);
+    }
+    if (consumed) {
+      input.consumingTurnSettlement = receivingTurn;
     }
     pending.settle(consumed);
     if (
@@ -231,6 +255,7 @@ export function beginSessionControllerSourceInjection(
       if (accepted) {
         settleSessionControllerSourceInjectionOrder(input, true);
         pending.accepted = true;
+        receivingTurn ??= steerNow?.target[replyMessageInjectionTargetOwner].ownerSettlement;
         input.steerNow = steerNow ?? input.steerNow;
         notifySessionControllerInputSteering(input);
       }

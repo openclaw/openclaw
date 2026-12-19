@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -43,8 +44,7 @@ describe("empty reserve production lifecycle", () => {
       protocolFeatures: features,
     });
     const clock = createGatewaySchedulerClock(support.testState.nowMs);
-    const retentionEntered = createDeferredCore();
-    const releaseRetention = createDeferredCore();
+    const retentionGate = createEnteredGate();
     let reserveReady = createDeferredCore();
     let consumedEnvironmentId: string | undefined;
     let artifactCalls = 0;
@@ -84,8 +84,7 @@ describe("empty reserve production lifecycle", () => {
       generateWorkerCredential: () => `${support.CREDENTIAL}-${++credentialSequence}`,
       prepareNodeArtifacts: async () => {
         if (++artifactCalls > 1) {
-          retentionEntered.resolve();
-          await releaseRetention.promise;
+          await retentionGate.hold();
         }
         return {
           artifacts: {
@@ -156,12 +155,12 @@ describe("empty reserve production lifecycle", () => {
       const first = await harness.service.dispatch(REQUEST);
       expect(first.state).toBe("active");
       expect(support.testState.store.get(first.environmentId!)?.lastActivatedAtMs).toBe(1_000);
-      await retentionEntered.promise;
+      await retentionGate.entered;
       support.testState.nowMs += 90_000;
       await harness.service.reclaim(REQUEST);
       expect(support.testState.store.get(first.environmentId!)?.state).toBe("destroyed");
       await clock.advanceBy(90_000);
-      releaseRetention.resolve();
+      retentionGate.release();
       await reserveReady.promise;
       const reserve = support.testState.store
         .list()
@@ -186,7 +185,7 @@ describe("empty reserve production lifecycle", () => {
       await reserveReady.promise;
       expect(availableReserves()).toHaveLength(1);
     } finally {
-      releaseRetention.resolve();
+      retentionGate.release();
       unsubscribe();
     }
   });

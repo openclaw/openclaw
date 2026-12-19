@@ -2,11 +2,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { updateRegistryWorktree } from "../../agents/worktrees/registry.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "../../agents/worktrees/service.js";
+import { waitForRetiredCheckoutCleanup } from "../../agents/worktrees/service.test-support.js";
 import * as processExec from "../../process/exec.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -66,6 +68,7 @@ it("shares ref serialization and deferred retention between snapshots and result
   });
   const worktree = await service.create({ repoRoot: root, name: "snapshot", baseRef: "HEAD" });
   const removed = await service.remove({ id: worktree.id, reason: "test" });
+  await waitForRetiredCheckoutCleanup(worktree);
   const snapshotRef = expectDefined(removed.snapshotRef, "removed worktree snapshot");
   const snapshotHead = await requireGit(root, ["rev-parse", `${snapshotRef}^{commit}`]);
   const linked = path.join(root, "linked");
@@ -84,8 +87,7 @@ it("shares ref serialization and deferred retention between snapshots and result
     removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
   });
 
-  const started = createDeferred();
-  const release = createDeferred();
+  const startedGate = createEnteredGate();
   const discovered = createDeferred();
   let mutations = 0;
   const run = processExec.runCommandWithTimeout;
@@ -98,8 +100,7 @@ it("shares ref serialization and deferred retention between snapshots and result
         typeof options !== "number" &&
         options?.input?.toString().includes(`delete ${snapshotRef}\0`)
       ) {
-        started.resolve();
-        await release.promise;
+        await startedGate.hold();
       }
     }
     const result = await run(argv, options);
@@ -117,8 +118,7 @@ it("shares ref serialization and deferred retention between snapshots and result
   let move: Promise<string> | undefined;
   let cleanup: Promise<void> | undefined;
   try {
-    await awaitGateBeforeSettlement(
-      started.promise,
+    await startedGate.waitForEntry(
       pruning,
       "Snapshot expiry settled before reaching the shared ref queue gate",
     );
@@ -137,7 +137,7 @@ it("shares ref serialization and deferred retention between snapshots and result
     vi.stubEnv("GIT_COMMON_DIR", path.join(other, ".git"));
   } finally {
     retainedRefs.add(retainedRef);
-    release.resolve();
+    startedGate.release();
     await Promise.allSettled([pruning, ...(move ? [move] : []), ...(cleanup ? [cleanup] : [])]);
     vi.stubEnv("GIT_COMMON_DIR", undefined);
   }

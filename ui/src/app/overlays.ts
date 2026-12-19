@@ -222,9 +222,6 @@ export function createApplicationOverlays(
       approvalDecision = null;
       promptState.execApprovalBusy = false;
     }
-    if (accessTransition.adminRevoked) {
-      pairing?.close();
-    }
     if (accessTransition.pairingChanged) {
       pairing?.pendingCount.invalidate({
         clear: !operatorAccess.canAdmin,
@@ -237,8 +234,10 @@ export function createApplicationOverlays(
       pairing.state.client = next.client;
       pairing.state.connected = connected;
     }
-    if (identityChanged || !connected) {
-      approvalDecision = null;
+    const reconnectingDraft =
+      next.phase === "reconnecting" &&
+      pairing?.state.devicePairSetupLifecycle.phase === "selection";
+    if (accessTransition.adminRevoked || identityChanged || (!connected && !reconnectingDraft)) {
       pairing?.close();
     }
     if (identityChanged || !next.client) {

@@ -263,7 +263,8 @@ const SLACK_DM_WORDS = {
 const MEMORY_WORDS: Record<MemorySource, string> = {
   "memory-md": "MEMORY.md",
   lancedb: "this agent’s saved memories",
-  "daily-notes": "daily notes (memory/YYYY-MM-DD.md) and reset notes (memory/YYYY-MM-DD-slug.md)",
+  "daily-notes":
+    "notes in memory/ and the configured memory folders, including daily and reset notes",
   dreams: "the Dreaming diary (DREAMS.md)",
 };
 

@@ -5,6 +5,7 @@ import * as fsSafe from "@openclaw/fs-safe/root";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { prepareExecScratchDirectory } from "../infra/exec-scratch-filesystem.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { prepareAgentExecScratch } from "./exec-scratch.js";
 
 vi.mock("@openclaw/fs-safe/root", async (importOriginal) => {
@@ -21,10 +22,7 @@ beforeEach(() => {
   fallback = path.join(tempDirs.make("exec-scratch-private-"), "tmp");
   vi.stubEnv("OPENCLAW_INTERNAL_WORKER_TMPDIR", fallback);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("keeps writable workspace scratch on the workspace filesystem", async () => {
   const scratch = path.join(await fs.realpath(workspace), ".openclaw", "tmp");

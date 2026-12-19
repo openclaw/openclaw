@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { createDeferred, withTestTimeout } from "../../../test/helpers/promise.js";
+import { withTestTimeout } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { persistDevicePairingStoreState } from "../../infra/device-pairing-store.js";
 import { withPairedDeviceRecords } from "../../infra/device-pairing.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -12,8 +13,7 @@ it("serves committed environment inventory while a pairing update awaits cleanup
     sessionHost: true,
     commands: ["system.run"],
   });
-  const entered = createDeferred();
-  const release = createDeferred();
+  const gate = createEnteredGate();
   let writer: Promise<void> | undefined;
   let inventory: ReturnType<typeof callEnvironmentMethod> | undefined;
   try {
@@ -24,8 +24,7 @@ it("serves committed environment inventory while a pairing update awaits cleanup
     );
     await callEnvironmentMethod("environments.list", {}, { connectedNodes: [] });
     writer = withPairedDeviceRecords(state.stateDir, async (devices) => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       devices[device.deviceId] = pairedNodeDevice(device.deviceId, {
         displayName: "Updated node",
         sessionHost: true,
@@ -33,7 +32,7 @@ it("serves committed environment inventory while a pairing update awaits cleanup
       });
       return { value: undefined, persist: true };
     });
-    await entered.promise;
+    await gate.entered;
     inventory = callEnvironmentMethod("environments.list", {}, { connectedNodes: [] });
     const [ok, payload] = await withTestTimeout(
       inventory,
@@ -54,7 +53,7 @@ it("serves committed environment inventory while a pairing update awaits cleanup
         },
       ]),
     });
-    release.resolve();
+    gate.release();
     await writer;
     const [updatedOk, updated] = await callEnvironmentMethod(
       "environments.list",
@@ -68,7 +67,7 @@ it("serves committed environment inventory while a pairing update awaits cleanup
       ]),
     });
   } finally {
-    release.resolve();
+    gate.release();
     await Promise.allSettled([writer, inventory]);
     await state.cleanup();
   }
