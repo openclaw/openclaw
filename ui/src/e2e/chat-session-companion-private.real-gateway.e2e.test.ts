@@ -10,10 +10,11 @@ import {
   type OpenClawTestInstance,
 } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
-import { exactButton } from "./chat-flow.test-support.ts";
+import { chatInputs, visibleChats } from "./chat-side-fork.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { createGatewayProxy, gatewayProxyRoute } from "./gateway-proxy.test-support.ts";
@@ -194,13 +195,14 @@ const suite = createControlUiE2eSuite({
 });
 
 function sideChat(page: Page) {
-  const rail = page.locator("openclaw-chat-session-rail");
-  const text = (value: string) => rail.getByText(value, { exact: true });
+  const fork = visibleChats(page).last();
+  const text = (value: string) => fork.locator(".chat-thread").getByText(value, { exact: true });
   return {
     text,
     async ask(question: string) {
-      await rail.getByRole("textbox", { name: "Ask in side chat", exact: true }).fill(question);
-      await rail.getByRole("button", { name: "Ask", exact: true }).click();
+      const composer = chatInputs(page).last();
+      await composer.fill(question);
+      await composer.press("Enter");
       await text("Answer to " + question)
         .waitFor({ timeout: 30_000 })
         .catch((error: unknown) => {
@@ -222,10 +224,12 @@ async function openSession(page: Page, index: number) {
     .poll(() => page.locator("openclaw-app-sidebar").textContent())
     .toContain(people[index]!.name);
   await openChatSidePanelType(page, "Side chat");
+  await expect.poll(() => chatInputs(page).count()).toBe(2);
+  await expect.poll(() => page.url()).not.toBe(controlUiSessionUrl(urls[index]!, sessionKey));
 }
 
 suite.define(() => {
-  it("keeps each person's Side chat thread private within a shared session", async (context) => {
+  it("keeps each person's Side chat fork separate from the shared parent", async (context) => {
     await suite.runScenario(context, {
       retainedState: () => instance.stateDir,
       run: async () => {
@@ -275,8 +279,11 @@ suite.define(() => {
             await b.ask("Question B1");
             expect(provider.questions).toEqual(["Question A1", "Question B1"]);
 
-            for (const [index, page] of pages.entries()) {
-              await openSession(page, index);
+            const bobFork = bob.url();
+            expect(new URL(alice.url()).pathname).not.toBe(new URL(bobFork).pathname);
+            for (const page of pages) {
+              await page.reload();
+              await waitForControlUiGatewayReady(page);
             }
             await a.text("Answer to Question A1").waitFor();
             await b.text("Answer to Question B1").waitFor();
@@ -288,12 +295,12 @@ suite.define(() => {
               expect(await own.text("Answer to Question " + other).count()).toBe(0);
             }
 
-            await exactButton(bob, "Close Side chat").click();
-            await b.text("Answer to Question B1").waitFor({ state: "detached" });
-            await openSession(alice, 0);
-            await a.text("Answer to Question A1").waitFor();
-            await openSession(bob, 1);
+            await selectChatLayoutAction(visibleChats(bob).last(), "Close pane");
+            await expect.poll(() => chatInputs(bob).count()).toBe(1);
             expect(await b.text("Answer to Question B1").count()).toBe(0);
+            await a.text("Answer to Question A1").waitFor();
+            await bob.goto(bobFork);
+            await b.text("Answer to Question B1").waitFor();
           });
         });
       },
