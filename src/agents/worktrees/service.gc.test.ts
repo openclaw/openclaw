@@ -12,6 +12,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import * as backoff from "../../infra/backoff.js";
+import * as gitExec from "../../infra/git-exec.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import * as execOutput from "../../process/exec-output.js";
@@ -761,6 +762,57 @@ describe("ManagedWorktreeService garbage collection", () => {
       await builder!.release();
     }
   });
+
+  it.each([{ automatic: true }, {}, { retryDeferred: true }])(
+    "keeps cleanup and eligible Git maintenance running with a writable source %j",
+    async (params) => {
+      const writable = await initializeRepository(path.join(root, "writable"));
+      await materializeDownstreamFixture("active", { repoRoot: writable });
+      const idle = await materializeRunOwnedFixture("idle", "workboard");
+      await ageForCollection(idle.id);
+      setRuntimeConfigSnapshot({
+        agents: {
+          entries: {
+            main: { workspace: writable, sandbox: { mode: "all", workspaceAccess: "rw" } },
+          },
+        },
+      });
+      const stageMissingBlob = async (source: string) => {
+        const remote = path.join(path.dirname(source), "remote.git");
+        await git(remote, "config", "uploadpack.allowAnySHA1InWant", "true");
+        const oid = await requireGit(remote, ["hash-object", "-w", "--stdin"], {
+          input: "staged\n",
+        });
+        await git(source, "update-index", "--add", "--cacheinfo", `100644,${oid},staged.txt`);
+        await git(source, "config", "remote.origin.promisor", "true");
+        return async () =>
+          (
+            await worktreeGit.runGit(source, ["cat-file", "-e", oid], {
+              env: { GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+            })
+          ).code !== 0;
+      };
+      const writableMissing = await stageMissingBlob(writable);
+      const eligibleMissing = await stageMissingBlob(repo);
+      using commands = vi.spyOn(gitExec, "executeGitCommand");
+      const result = await service.gc(params);
+      expect(result.removed).toEqual([idle.id]);
+      expect(result.gitMaintenance).toMatchObject({ repoRoot: repo, stage: "completed" });
+      expect(result.issues).toContainEqual({
+        id: writable,
+        stage: "git-maintenance",
+        outcome: "deferred",
+        reason: expect.stringContaining("sandbox"),
+      });
+      const maintenanceRoots = commands.mock.calls
+        .filter((call) => call[2]?.operation === "worktree.maintenance")
+        .map(([cwd]) => cwd);
+      expect(maintenanceRoots).toContain(repo);
+      expect(maintenanceRoots).not.toContain(writable);
+      expect(await writableMissing()).toBe(true);
+      expect(await eligibleMissing()).toBe(!("retryDeferred" in params));
+    },
+  );
 
   async function reserveOnDisk(id: string, cacheKey: string, createdAt: number) {
     const record = {

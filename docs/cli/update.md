@@ -97,7 +97,9 @@ service Node.
 (the `v` is optional). A missing tag stops the update. To prepare an exact
 commit without a tracking branch, run `openclaw update --sha <commit>`; the CLI
 prepares it, then restarts the Gateway (`--no-restart` keeps the serving
-release until the next start). An older commit needs confirmation or `--yes`.
+release until the next start). A commit whose package version is older than
+the serving release, or unknown, needs confirmation or `--yes`, with or without
+`--channel dev`; an earlier commit with the same version does not.
 `--sha` cannot be combined with `--channel stable` or `--channel beta`; the
 update and its `--dry-run` stop before any change.
 
@@ -192,7 +194,9 @@ preservation names `openclaw doctor --fix` instead. `--dry-run` reports the
 condition without repairing it.
 
 Already-current updates preview supported legacy config repairs through Doctor
-and save them with a backup.
+and save them with a backup. Release updates accept supported legacy settings in
+a single config file, so Doctor on the new version can migrate them; unknown keys
+still report `invalid-config`.
 
 ## `update status`
 
@@ -593,22 +597,23 @@ output reports elapsed time every 30 seconds.
 The installed updater runs the update, so a new release cannot fix problems in
 an older updater's first hop. Use these workarounds:
 
-| Symptom                                                                                                                                                                | Fix                                                                                                                                           |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Refuses before staging with a database integrity error (2026.9.4).                                                                                                     | Install the release manually and run `openclaw doctor --fix`.                                                                                 |
-| Fails at `updater-runtime-retention`, or takes minutes on a busy disk (up to 2026.10.7 and 2026.10.10 betas).                                                          | Let it finish. For a retained `.openclaw.package-backup-*` link (2026.9.6), move that inactive link outside the global module directory.      |
-| `Package rollback verification entry limit exceeded` or `Package rollback verification byte limit exceeded`, or a candidate over 50,000 entries (2026.9.8 or earlier). | Use the [manual package update](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun), for example `npm i -g openclaw@latest`. |
-| `Plugin entry changed after snapshot inventory`, `Cannot privately copy plugin dependency`, or `plugin-target-unavailable` before staging.                             | Use the [manual update method](/install/updating/update-methods), then run `openclaw update repair`.                                          |
-| Snapshot does not fit the system temp filesystem (2026.9.3, 2026.9.4).                                                                                                 | `TMPDIR=/var/tmp openclaw update --yes`.                                                                                                      |
-| Checks exceed the 2026.9.4 five-minute rehearsal, even with `--timeout 900`.                                                                                           | Use the [installer path](/install/updating#alternative-re-run-the-installer).                                                                 |
-| `Git target inspection clone failed` on a shallow or partial checkout.                                                                                                 | Fetch the missing objects, then retry.                                                                                                        |
-| An unrelated Git remote fails the fetch.                                                                                                                               | Set `remote.<name>.skipFetchAll=true` for that command, or use the manual method.                                                             |
-| `already-current` with `runtime-verification-failed` on a checkout.                                                                                                    | Stop the Gateway, rebuild the checkout, start it, then retry.                                                                                 |
-| Exits with `ERR_MODULE_NOT_FOUND` after a dev-build update.                                                                                                            | Check `openclaw update status` with the new CLI to see the real outcome.                                                                      |
-| Service-less Linux update refused (2026.8.2).                                                                                                                          | Confirm no Gateway runs, then use `openclaw update --no-restart`.                                                                             |
-| `device identity required` during drain.                                                                                                                               | Wait for the drain deadline; later updates are not affected.                                                                                  |
-| A stale running row (2026.9.2).                                                                                                                                        | Upgrade, then run `openclaw update repair`. See [Stale update history](/install/updating#stale-update-history).                               |
-| 2026.9.5 foreground Gateway.                                                                                                                                           | Stop it, run `openclaw update`, then start it again.                                                                                          |
+| Symptom                                                                                                                                                                | Fix                                                                                                                                                                   |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Refuses before staging with a database integrity error (2026.9.4).                                                                                                     | Install the release manually and run `openclaw doctor --fix`.                                                                                                         |
+| Fails at `updater-runtime-retention`, or takes minutes on a busy disk (up to 2026.10.7 and 2026.10.10 betas).                                                          | Let it finish. For a retained `.openclaw.package-backup-*` link (2026.9.6), move that inactive link outside the global module directory.                              |
+| `Package rollback verification entry limit exceeded` or `Package rollback verification byte limit exceeded`, or a candidate over 50,000 entries (2026.9.8 or earlier). | Use the [manual package update](/install/updating/update-methods#alternative-manual-npm-pnpm-or-bun), for example `npm i -g openclaw@latest`.                         |
+| `Plugin entry changed after snapshot inventory`, `Cannot privately copy plugin dependency`, or `plugin-target-unavailable` before staging.                             | Use the [manual update method](/install/updating/update-methods), then run `openclaw update repair`.                                                                  |
+| Snapshot does not fit the system temp filesystem (2026.9.3, 2026.9.4).                                                                                                 | `TMPDIR=/var/tmp openclaw update --yes`.                                                                                                                              |
+| Checks exceed the 2026.9.4 five-minute rehearsal, even with `--timeout 900`.                                                                                           | Use the [installer path](/install/updating#alternative-re-run-the-installer).                                                                                         |
+| `Git target inspection clone failed` on a shallow or partial checkout.                                                                                                 | Fetch the missing objects, then retry.                                                                                                                                |
+| An unrelated Git remote fails the fetch.                                                                                                                               | Set `remote.<name>.skipFetchAll=true` for that command, or use the manual method.                                                                                     |
+| `already-current` with `runtime-verification-failed` on a checkout.                                                                                                    | Stop the Gateway, rebuild the checkout, start it, then retry.                                                                                                         |
+| Exits with `ERR_MODULE_NOT_FOUND` after a dev-build update.                                                                                                            | Check `openclaw update status` with the new CLI to see the real outcome.                                                                                              |
+| `SERVICE_DEFINITION_SEALED` at `validating` for a systemd user unit or drop-in that another account owns or that sits on a read-only mount (2026.12.4 to 2026.12.15).  | Install the release manually, for example `npm i -g openclaw@latest`, and restart the Gateway. Later updates leave the default profile's sealed definition unchanged. |
+| Service-less Linux update refused (2026.8.2).                                                                                                                          | Confirm no Gateway runs, then use `openclaw update --no-restart`.                                                                                                     |
+| `device identity required` during drain.                                                                                                                               | Wait for the drain deadline; later updates are not affected.                                                                                                          |
+| A stale running row (2026.9.2).                                                                                                                                        | Upgrade, then run `openclaw update repair`. See [Stale update history](/install/updating#stale-update-history).                                                       |
+| 2026.9.5 foreground Gateway.                                                                                                                                           | Stop it, run `openclaw update`, then start it again.                                                                                                                  |
 
 ## `update wizard`
 

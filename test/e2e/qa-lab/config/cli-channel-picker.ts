@@ -5,6 +5,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { stripAnsiSequences } from "../../../../packages/terminal-core/src/ansi.js";
 import { coerceErrorMessage as formatErrorMessage } from "../../../../scripts/lib/error-format.mts";
+import {
+  DEFAULT_SECRET_PROVIDER_ALIAS,
+  isSecretRef,
+} from "../../../../src/secrets/ref-contract.js";
+import { readSecretStoreValue } from "../../../../src/secrets/store/secret-store.js";
 import { createQaScriptEvidenceWriter } from "../runtime/script-evidence.js";
 
 const SCENARIO_ID = "cli-channel-picker";
@@ -206,10 +211,10 @@ async function runRealPicker(options: ProducerOptions, openclawHome: string) {
   }
 }
 
-function assertPickerConfig(config: unknown) {
+async function assertPickerConfig(config: unknown, stateDir: string) {
   const value = config as {
     channels?: {
-      telegram?: { botToken?: string; enabled?: boolean; groups?: Record<string, unknown> };
+      telegram?: { botToken?: unknown; enabled?: boolean; groups?: Record<string, unknown> };
     };
     plugins?: { entries?: { telegram?: { enabled?: boolean } } };
     wizard?: { lastRunCommand?: string; lastRunMode?: string };
@@ -222,7 +227,21 @@ function assertPickerConfig(config: unknown) {
   if (telegram?.enabled !== true) {
     throw new Error("picker did not enable the Telegram channel");
   }
-  if (telegram.botToken !== TEST_BOT_TOKEN) {
+  const ref = telegram.botToken;
+  if (
+    !isSecretRef(ref) ||
+    ref.source !== "store" ||
+    ref.provider !== DEFAULT_SECRET_PROVIDER_ALIAS ||
+    JSON.stringify(config).includes(TEST_BOT_TOKEN)
+  ) {
+    throw new Error("picker did not protect the Telegram bot token in the secret store");
+  }
+  const stored = await readSecretStoreValue({
+    scope: { kind: "team" },
+    name: ref.id,
+    database: { env: { OPENCLAW_STATE_DIR: stateDir } },
+  });
+  if (!stored.ok || stored.value !== TEST_BOT_TOKEN) {
     throw new Error("picker did not write the entered Telegram bot token");
   }
   if (defaultGroup?.requireMention !== true) {
@@ -272,7 +291,10 @@ async function runCliChannelPickerProducer(options: ProducerOptions) {
     const result = await runRealPicker(options, openclawHome);
     writer.appendLog(sanitizePickerTranscript(result.transcript));
     const configPath = path.join(openclawHome, ".openclaw", "openclaw.json");
-    const assertion = assertPickerConfig(JSON.parse(await fs.readFile(configPath, "utf8")));
+    const assertion = await assertPickerConfig(
+      JSON.parse(await fs.readFile(configPath, "utf8")),
+      path.dirname(configPath),
+    );
     await fs.writeFile(
       path.join(options.artifactBase, "config-assertion.json"),
       `${JSON.stringify(assertion, null, 2)}\n`,

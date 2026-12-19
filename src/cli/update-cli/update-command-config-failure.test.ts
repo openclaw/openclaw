@@ -94,6 +94,47 @@ describe("update config failure guidance", () => {
     expect(fs.existsSync(resolveOpenClawStateSqlitePath(process.env))).toBe(false);
   });
 
+  it("targets the known circular include relationship without exposing source values", async () => {
+    const home = dirs.make("update-circular-include-");
+    const configPath = nodePath.join(home, "openclaw.json");
+    const first = nodePath.join(home, "a.json5");
+    const last = nodePath.join(home, "b.json5");
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("OPENCLAW_STATE_DIR", nodePath.join(home, "state"));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    const sources = new Map([
+      [configPath, JSON.stringify({ $include: "a.json5" })],
+      [first, JSON.stringify({ $include: "b.json5" })],
+      [last, JSON.stringify({ $include: "a.json5", apiKey: "synthetic-private-include-value" })],
+    ]);
+    for (const [file, source] of sources) {
+      fs.writeFileSync(file, source);
+    }
+    const snapshot = await createConfigIO({
+      observe: false,
+      pluginValidation: "core-only",
+    }).readConfigFileSnapshot();
+    expect(snapshot.issues[0]).toMatchObject({ errorCode: "CONFIG_SOURCE_INVALID" });
+    expect(snapshot.issues[0]?.source).toBeUndefined();
+    const original = JSON.stringify(snapshot);
+    const failure = createUpdateConfigFailure(snapshot);
+    expect(failure.failureFacts[0]?.message).toBe(
+      "b.json5 includes a.json5, creating a circular configuration include.",
+    );
+    expect(failure.nextAction).toBe(
+      `Edit ${last} to remove its circular $include reference to ${first}, then retry the update.`,
+    );
+    expect(failure.message).not.toMatch(
+      /syntax|line \d|column \d|doctor --fix|synthetic-private-include-value/u,
+    );
+    expect(JSON.stringify(failure.failureFacts)).not.toContain(home);
+    expect(JSON.stringify(snapshot)).toBe(original);
+    for (const [file, source] of sources) {
+      expect(fs.readFileSync(file, "utf8")).toBe(source);
+    }
+    expect(fs.existsSync(resolveOpenClawStateSqlitePath(process.env))).toBe(false);
+  });
+
   it.each([
     {
       code: "EACCES",

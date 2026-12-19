@@ -224,7 +224,7 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
   const summaryText = currentText.replace(/\nSettings changed:\n(?:- [^\n]+\n)+/u, "\n");
   const lines = summaryText.split("\n");
   if (
-    /^(?:Failed step: .+|Plugin maintenance didn’t finish|Some update work didn’t finish)\./u.test(
+    /^(?:Failed step: .+|Plugin maintenance didn't finish|Some update work didn't finish)\./u.test(
       lines[1] ?? "",
     ) &&
     (lines.slice(2).join("\n").startsWith("Next: ") ||
@@ -252,9 +252,9 @@ export function isUpdateRunTerminalNoticeText(text: string): boolean {
       .join("\n");
     return advice.startsWith("Next: ") || advice === UPDATE_RUN_DETAILS;
   }
-  const repairFailure =
-    lines[0] === "⚠️ OpenClaw couldn’t finish the repair." ||
-    /^⚠️ OpenClaw repair failed: .+\.$/u.test(lines[0] ?? "");
+  const repairFailure = /^⚠️ OpenClaw (?:repair failed: .+|couldn't finish the repair)\.$/u.test(
+    lines[0] ?? "",
+  );
   if (
     (lines[0] === UPDATE_RUN_HEADLINES.get("failed") ||
       lines[0] === UPDATE_RUN_HEADLINES.get("rolled-back") ||

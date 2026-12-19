@@ -169,21 +169,15 @@ export async function prepareUpdate(params: {
     undoPinChannel = false;
     return { status: "current", version, pluginsChanged };
   };
-  const fail = async (reason: string, message: string, output?: string) => {
-    const diagnostic = output ? stripAnsi(output).trim() : undefined;
-    let detail = diagnostic;
-    if (diagnostic && diagnostic.length > UPDATE_RUN_TEXT_LIMIT) {
-      const error = /^(?:npm (?:error|ERR!) )?\w*Error(?: \[[^\]]+\])?:[^\n]*/mu.exec(diagnostic);
-      if (error) {
-        const causeEnd = error.index + Math.min(error[0].length, UPDATE_RUN_TEXT_LIMIT);
-        const earliest = Math.max(0, causeEnd - UPDATE_RUN_TEXT_LIMIT);
-        const start = earliest === 0 ? 0 : diagnostic.indexOf("\n", earliest - 1) + 1;
-        const end = Math.max(causeEnd, diagnostic.lastIndexOf("\n", start + UPDATE_RUN_TEXT_LIMIT));
-        detail = sliceUtf16Safe(diagnostic, start, end);
-      } else {
-        detail = sliceUtf16Safe(diagnostic, -UPDATE_RUN_TEXT_LIMIT);
-      }
-    }
+  const fail = async (reason: string, message: string, output = "") => {
+    const text = stripAnsi(output).trim();
+    const cause =
+      /^(?:(?:npm (?:error|ERR!) )?(?:\s*ERROR\s+)?(?:\w{0,40}Error\b|(?:error|E[A-Z0-9_]+):)|\[openclaw\] Reason:)(?:.|\n(?!(?:npm (?:error|ERR!) )?\s+at )){0,300}/mu.exec(
+        text,
+      )?.[0] ?? "";
+    const lead = text.slice(-UPDATE_RUN_TEXT_LIMIT).includes(cause) ? "" : `${cause}\n…\n`;
+    const tail = sliceUtf16Safe(`\n${text}`, lead.length - UPDATE_RUN_TEXT_LIMIT - 1);
+    const detail = lead + tail.replace(/^(?:[^\n]{0,200}\n|.)/su, "");
     const skipped = reason === "cancelled" || reason === "downgrade-confirmation-required";
     const record = await finishRun({
       status: skipped ? "skipped" : "failed",
@@ -491,10 +485,11 @@ export async function prepareUpdate(params: {
           prepared.reason,
           firstSwitch
             ? `The dev build at ${target.kind === "git" ? target.sha.slice(0, 12) : target.version} could not be built. No new version was activated. Run \`openclaw update --channel dev\` again after the next dev commit, or stay on your current channel with \`openclaw update\`.`
-            : "The new version could not be built. No new version was activated. Learn more: https://docs.openclaw.ai/cli/update/repair-and-recovery",
+            : "The new version could not be built. No new version was activated.",
           prepared.stderrTail,
         );
       }
+      const buildId = (await readBuiltGatewayBuildId(prepared.releaseRoot)) ?? undefined;
       if (firstSwitch?.reapplyLocalOverrides) {
         const { captureLocalPackageOverrides, applyLocalPackageOverrides } =
           await import("../infra/package-local-overrides.js");
@@ -524,9 +519,9 @@ export async function prepareUpdate(params: {
       if (
         target.kind === "package" &&
         packageInstall &&
-        prepared.buildId &&
+        buildId &&
         prepared.version === serving.version &&
-        prepared.buildId === (await readBuiltGatewayBuildId(runningRoot))
+        buildId === (await readBuiltGatewayBuildId(runningRoot))
       ) {
         return await current(prepared.version);
       }
@@ -570,7 +565,7 @@ export async function prepareUpdate(params: {
       if (!verdict.ok) {
         return await fail(
           "release-check-failed",
-          `The new version failed its checks: ${verdict.reason ?? "unknown"}. No new version was activated. Learn more: https://docs.openclaw.ai/cli/update/repair-and-recovery`,
+          `The new version failed its checks: ${verdict.reason ?? "unknown"}. No new version was activated.`,
           verdict.detail,
         );
       }
@@ -638,7 +633,7 @@ export async function prepareUpdate(params: {
         after: {
           version: prepared.version,
           ...(firstSwitch && target.kind === "git" ? { sha: target.sha } : {}),
-          ...(prepared.buildId ? { buildId: prepared.buildId } : {}),
+          ...(buildId ? { buildId } : {}),
         },
       });
       await verifyServingRelease(serving, env);
@@ -650,7 +645,7 @@ export async function prepareUpdate(params: {
             target: trialTarget,
             previous,
             version: prepared.version,
-            buildId: prepared.buildId,
+            buildId,
             acceptCapabilities: params.acceptCapabilities,
           },
           prefix,
@@ -667,10 +662,7 @@ export async function prepareUpdate(params: {
       return { status: "pending", record };
     } catch (error) {
       if (params.signal?.aborted) {
-        return await fail(
-          "interrupted",
-          "Update interrupted. Learn more: https://docs.openclaw.ai/cli/update/repair-and-recovery",
-        );
+        return await fail("interrupted", "Update interrupted. No new version was activated.");
       }
       if (error instanceof UpdatePreMutationError) {
         return await fail(error.reason, error.message);
@@ -703,8 +695,8 @@ export async function prepareUpdate(params: {
   } catch (error) {
     return await fail(
       "update-failed",
-      "The update could not be completed. Learn more: https://docs.openclaw.ai/cli/update/repair-and-recovery",
-      formatUncaughtError(error),
+      "The update failed. No new version was activated.",
+      sliceUtf16Safe(formatUncaughtError(error), 0, UPDATE_RUN_TEXT_LIMIT),
     );
   }
 }

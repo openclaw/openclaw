@@ -3,17 +3,15 @@ import { expect, it, vi, type Mock } from "vitest";
 import { createDeferred as deferred } from "../../test/helpers/promise.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import type { EmbeddedTuiBackend } from "./embedded-backend.js";
-import { captureBackendEvents } from "./embedded-backend.stream.test-support.js";
+import { startRecordingBackend } from "./embedded-backend.stream.test-support.js";
 import {
+  agentEvent,
   flushMicrotasks,
   localSessionEntry,
   sendMainChat,
+  startBackend,
+  type EmbeddedAgentResult,
 } from "./embedded-backend.test-helpers.js";
-
-type EmbeddedAgentResult = {
-  payloads: Array<{ text: string }>;
-  meta: Record<string, unknown>;
-};
 
 type FollowupTestContext = {
   createBackend: () => EmbeddedTuiBackend;
@@ -42,8 +40,7 @@ export function registerEmbeddedFollowupTests({
     getSessionControllerOperationMock.mockReturnValue({ sessionId: "active-session" });
     steerSessionControllerOperationMock.mockResolvedValue({ status: "accepted" });
 
-    const backend = createBackend();
-    backend.start();
+    const backend = startBackend(createBackend());
     await sendMainChat(backend, "first", "run-local-first");
     const senderId = agentCommandFromIngressMock.mock.calls[0]?.[0]?.runContext?.senderId;
     expect(senderId).toEqual(expect.any(String));
@@ -100,9 +97,7 @@ export function registerEmbeddedFollowupTests({
         localSessionEntry(sessionKey, opts, { entry }),
       );
       getSessionControllerOperationMock.mockReturnValue({ sessionId: "active-session" });
-      const backend = createBackend();
-      const events = captureBackendEvents(backend);
-      backend.start();
+      const { backend, events } = startRecordingBackend(createBackend());
       try {
         expect(await sendMainChat(backend, "/followup first", "explicit-first")).toEqual({
           runId: "explicit-first",
@@ -110,11 +105,7 @@ export function registerEmbeddedFollowupTests({
         await vi.waitFor(() => expect(agentCommandFromIngressMock).toHaveBeenCalledTimes(1));
         expect(agentCommandFromIngressMock.mock.calls[0]?.[0]).toMatchObject({ message: "first" });
         expect(events.some((event) => event.event === "agent")).toBe(false);
-        const startEvent = {
-          runId: "explicit-first",
-          stream: "lifecycle",
-          data: { phase: "start" },
-        };
+        const startEvent = agentEvent("explicit-first", "lifecycle", { phase: "start" });
         emitAgentEvent(startEvent);
         emitAgentEvent(startEvent);
         expect(events.filter((event) => event.event === "agent")).toEqual([
@@ -174,9 +165,7 @@ export function registerEmbeddedFollowupTests({
           entry: { queueMode: "followup", queueDebounceMs: 10 },
         }),
       );
-      const backend = createBackend();
-      const events = captureBackendEvents(backend);
-      backend.start();
+      const { backend, events } = startRecordingBackend(createBackend());
       try {
         await sendMainChat(backend, "first", "backlog-first");
         await sendMainChat(backend, "second", "backlog-second");
@@ -228,8 +217,7 @@ export function registerEmbeddedQueueCapTest({
       }),
     );
 
-    const backend = createBackend();
-    backend.start();
+    const backend = startBackend(createBackend());
     await sendMainChat(backend, "first", "run-local-first");
     await sendMainChat(backend, "kept followup", "run-local-second");
     const dropped = await sendMainChat(backend, "dropped followup", "run-local-third");

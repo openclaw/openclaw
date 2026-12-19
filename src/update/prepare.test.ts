@@ -135,10 +135,7 @@ describe("release preparation", () => {
           timeoutMs: 30_000,
         });
         if (compatible) {
-          expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
-            ok: true,
-            buildId: "fixture-build",
-          });
+          expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({ ok: true });
         } else {
           expect(result).toMatchObject({
             ok: false,
@@ -248,7 +245,7 @@ process.exit(result.status ?? 1);
     vi.stubEnv("PATH", bin);
     const staging = path.join(root, "staging");
     const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
-    expect(result).toMatchObject({ ok: true, version: "2026.11.21", buildId: "fixture-build" });
+    expect(result).toMatchObject({ ok: true, version: "2026.11.21" });
     expect(await fs.readFile(path.join(staging, "openclaw", "steps.txt"), "utf8")).toBe(
       "install --frozen-lockfile\nbuild\n",
     );
@@ -298,10 +295,17 @@ process.exit(result.status ?? 1);
       expect(argv.filter((command) => command.endsWith(":package.json"))).toHaveLength(1);
       expect(argv.filter((command) => command.includes("--batch-check"))).toEqual([]);
       const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail;
+      expect(detail).toMatch(
+        /^\s*ERROR {2}Error: Build failed with 1 error:\n\n\[PARSE_ERROR\] Unexpected token in src\/broken\.ts:1:30\n…\n/u,
+      );
       expect(detail).toContain("fixture build failed");
       expect(detail).not.toContain("\x1b");
       expect(detail?.length).toBeLessThanOrEqual(1024);
-      expect(error).toHaveBeenCalledWith(expect.stringContaining("fixture build failed"));
+      expect(error).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /\nUpdate failed while preparing the update\. Build failed with 1 error: \[PARSE_ERROR\] Unexpected token in src\/broken\.ts:1:30 \[PARSE_ERROR\] fixture build failed(?: \[ELIFECYCLE\][^\n]*)?\nNext: The new version could not be built\. No new version was activated\./u,
+        ),
+      );
       expect(process.exitCode).toBe(1);
       expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
       expect((await exec("git", ["-C", checkout, "worktree", "list", "--porcelain"])).stdout).toBe(
@@ -313,6 +317,47 @@ process.exit(result.status ?? 1);
       closeOpenClawStateDatabaseForTest();
     }
   });
+
+  it.each([
+    { header: "", pad: 0, long: false },
+    { header: "", pad: 1, long: false },
+    { header: "Error: boom\\n    at build (file:///fixture/x.mjs:1:1)\\n", pad: 0, long: false },
+    { header: "Error: boom\\n    at build (file:///fixture/x.mjs:1:1)\\n", pad: 1, long: false },
+    { header: "", pad: 0, long: true },
+  ])(
+    "keeps only whole short lines at the tail cut (header=$header, pad=$pad, long=$long)",
+    async ({ header, pad, long }) => {
+      const body = long ? `${"y".repeat(1500)} ` : "x\\n".repeat(550);
+      const output = `${header}${body}src/broken.ts:1:30 bad${"!".repeat(pad)}\\n`;
+      const { checkout } = await repository(
+        `process.stderr.write('${output}'); process.exit(42);`,
+        ">=1",
+        true,
+      );
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      vi.stubEnv("GIT_COMMIT", "");
+      vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        await runReleaseUpdateCli({
+          json: false,
+          restart: false,
+          runningRoot: checkout,
+          storedChannel: "dev",
+        });
+        const { lastRun } = await getUpdateRunStatusAsync();
+        const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail ?? "";
+        expect(detail.startsWith(header ? "Error: boom\n…\nx\n" : long ? "yyy" : "x\n")).toBe(true);
+        expect(detail.length).toBeGreaterThanOrEqual(1023);
+        expect(detail).toContain("src/broken.ts:1:30 bad");
+      } finally {
+        process.exitCode = undefined;
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+  );
 
   it.each([
     { version: "2026.11.6", state: undefined, agent: undefined, maintained: true },
@@ -851,18 +896,15 @@ if (args[0] === 'pack') {
 it.each([
   [
     "missing input",
-    "require('node:fs').readFileSync('missing-install-input.json');",
+    "function readInstallInput() { require('node:fs').readFileSync('missing-install-input.json'); }\nfunction validateInstallInputs() { readInstallInput(); }\nfunction prepareLifecycle() { validateInstallInputs(); }\nprepareLifecycle();",
     "ENOENT: no such file or directory",
   ],
-  [
-    "application",
-    "throw new Error('install validation failed');",
-    "Error: install validation failed",
-  ],
-  ["syntax", "const broken = ;", "SyntaxError: Unexpected token"],
+  ["application", "throw new Error('install validation failed');", "install validation failed"],
+  ["syntax", "const broken = ;", "Unexpected"],
 ])(
   "keeps a real npm lifecycle failure readable (%s) without changing its diagnostics",
   async (failure, source, cause) => {
+    await fs.symlink(requireNodeTool("npm"), path.join(bin, "npm"));
     const pkg = path.join(root, "pkg");
     const staging = path.join(root, "staging");
     await Promise.all([pkg, staging].map((dir) => fs.mkdir(dir)));
@@ -895,31 +937,17 @@ it.each([
     if (result.ok) {
       throw new Error("Expected the install script to fail");
     }
-    const record = {
-      status: "failed" as const,
-      reason: result.reason,
-      steps: [{ step: "outcome", status: "failed" as const, stderrTail: result.stderrTail }],
-    };
-    const original = JSON.stringify(record);
-    expect(result.stderrTail).toMatch(/npm.*(?:error|ERR!).*\s+at /u);
-    expect(result.stderrTail).toContain(cause);
+    const diagnostic = stripAnsi(result.stderrTail);
+    expect(diagnostic).toContain(cause);
+    expect(diagnostic).toContain("node install.cjs");
+    expect(diagnostic).toMatch(/path .*openclaw/u);
     expect(result.stderrTail.length).toBeLessThanOrEqual(8192);
-    expect(stripAnsi(result.stderrTail).length).toBeGreaterThan(1024);
-    const summary = renderUpdateRunSummary(record);
-    const plainCause = cause.replace(/^\w*Error: /u, "");
-    expect.soft(summary).toContain(plainCause);
-    expect.soft(summary).not.toMatch(/\b\w*Error(?: \[[^\]]+\])?:/u);
-    expect.soft(summary).not.toContain("node install.cjs");
-    expect.soft(summary).not.toMatch(/path .*openclaw/u);
-    expect.soft(summary).not.toContain(source);
-    expect.soft(summary).not.toContain("^");
     if (failure === "missing input") {
-      expect.soft(summary).toContain("missing-install-input.json");
+      expect(diagnostic.length).toBeGreaterThan(1024);
+      expect(diagnostic).toContain("readInstallInput");
+      expect(diagnostic).toContain("validateInstallInputs");
     }
-    expect.soft(summary).not.toMatch(/\bat .*:\d+:\d+/u);
-    expect.soft(summary).not.toContain("throw err;");
-    expect.soft(summary).not.toContain("node:fs:");
-    expect(JSON.stringify(record)).toBe(original);
+    expect(diagnostic).toMatch(/npm (?:error|ERR!) +at /u);
     vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
     vi.stubEnv("npm_config_offline", "true");
     vi.stubEnv("npm_config_cache", path.join(root, "cache"));
@@ -941,19 +969,18 @@ it.each([
         runningRoot,
         runningVersion: "2026.11.20",
         channel: "stable",
-        node: process.execPath,
+        node,
       });
       expect(outcome).toMatchObject({ status: "failed", reason: "package-install-failed" });
       const saved = await getUpdateRunAsync(run.runId);
       const detail = saved?.steps.find((step) => step.step === "outcome")?.detail;
       expect.soft(detail).toContain(cause);
-      expect.soft(detail).toContain("node install.cjs");
-      expect.soft(detail).toMatch(/path .*openclaw/u);
-      expect.soft(detail).toMatch(/npm (?:error|ERR!) +at /u);
+      expect.soft(detail).toMatch(/npm (?:error|ERR!) +at |%0A +at /u);
       expect.soft(detail?.length).toBeLessThanOrEqual(1024);
+      const raw = JSON.stringify(saved);
       const preparedSummary = renderUpdateRunSummary(saved!);
-      expect.soft(preparedSummary).toContain(plainCause);
-      expect.soft(preparedSummary).not.toMatch(/\b\w*Error(?: \[[^\]]+\])?:/u);
+      expect.soft(preparedSummary).toContain(cause);
+      expect.soft(preparedSummary).not.toMatch(/\b(?:\w*Error|error)(?: \[[^\]]+\])?:/u);
       expect.soft(preparedSummary).not.toContain("node install.cjs");
       expect.soft(preparedSummary).not.toMatch(/path .*openclaw/u);
       expect.soft(preparedSummary).not.toContain(source);
@@ -961,20 +988,22 @@ it.each([
       if (failure === "missing input") {
         expect.soft(detail).toContain("missing-install-input.json");
         expect.soft(preparedSummary).toContain("missing-install-input.json");
+        expect.soft(preparedSummary).not.toMatch(/\b(?:path|syscall|errno|code):/u);
       } else {
-        expect.soft(detail).toContain(`install.cjs:1
-npm error ${source}
-`);
-        expect.soft(detail).toMatch(/\nnpm error +\^/u);
+        if (process.versions.bun) {
+          expect(diagnostic).toContain(`1 | ${source}`);
+        } else {
+          expect(diagnostic).toContain(`install.cjs:1\nnpm error ${source}\n`);
+        }
+        expect(diagnostic).toMatch(/\nnpm error +\^/u);
       }
       expect.soft(preparedSummary).not.toContain("throw err;");
       expect.soft(preparedSummary).not.toContain("node:fs:");
       expect.soft(preparedSummary).not.toMatch(/\bat .*:\d+:\d+/u);
       expect.soft(preparedSummary).not.toMatch(/\bat(?:\s|$)/u);
       expect.soft(preparedSummary).not.toMatch(/still running|keeps running/u);
-      expect
-        .soft(preparedSummary)
-        .toContain("https://docs.openclaw.ai/cli/update/repair-and-recovery");
+      expect.soft(preparedSummary).toContain("No new version was activated.");
+      expect(JSON.stringify(saved)).toBe(raw);
       expect(await readTrial()).toBeNull();
       expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
     } finally {
@@ -1771,14 +1800,15 @@ describe("update preflight", () => {
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
   });
 
-  it("refuses a missing required tool", async () => {
-    const target = await repository();
-    await fs.rm(path.join(bin, "pnpm"));
+  // Under Bun, resolveNpmCommand runs the bundled npm CLI, so npm can't be missing from PATH.
+  it.skipIf(Boolean(process.versions.bun))("refuses a Bun package update without npm", async () => {
+    await fs.rm(path.join(bin, "npm"), { force: true });
     expect(
       await preflight({
-        runningRoot: target.checkout,
-        target: { kind: "git", ...target, version: "2026.11.21" },
+        runningRoot: root,
+        target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
         prefix: root,
+        node: path.join(bin, "bun"),
         env: { ...process.env, PATH: bin },
       }),
     ).toMatchObject({ ok: false, reason: "missing-tool" });
