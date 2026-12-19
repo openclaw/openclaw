@@ -18,9 +18,23 @@ enum ChatSideChat {
     static func supportedRoute(on gateway: GatewayNodeSession, gatewayID: String) async -> GatewayNodeSessionRoute? {
         guard let route = await gateway.currentRoute(ifGatewayID: gatewayID),
               await gateway.supportsServerMethod("sessions.create", ifCurrentRoute: route) == true,
+              await gateway.supportsServerCapability(.sessionSideChat, ifCurrentRoute: route) == true,
               let scopes = await gateway.currentOperatorScopes(ifCurrentRoute: route),
               self.canCreate(scopes: scopes) else { return nil }
         return route
+    }
+
+    static func creationFailure(_ error: Error) -> String {
+        if let refusal = error as? GatewayResponseError {
+            if refusal.isAuthorizationFailure || refusal.code == "FORBIDDEN" {
+                return String(localized: "Side chat needs write access. Ask the session owner for permission.")
+            }
+            if refusal.code == "UNAVAILABLE" || refusal.retryable == true {
+                return String(localized: "Side chat is temporarily unavailable. Try again in a moment.")
+            }
+            return String(localized: "This conversation can’t start a side chat. Try a new chat instead.")
+        }
+        return String(localized: "Couldn’t open Side chat. Check your Gateway connection and try again.")
     }
 
     static func request(
@@ -85,6 +99,14 @@ struct ChatSideChatSheet: View {
                 composerChrome: .clean,
                 showsEmptyStateNotice: false,
                 showsTurnRecap: false)
+                .environment(
+                    \.openClawChatComposerAccessory,
+                    AnyView(
+                        ChatSessionApproval(
+                            sessionKey: self.visit.model.sessionKey,
+                            agentID: self.visit.model.currentSessionTarget.agentID,
+                            agentName: self.assistantName)
+                            .id(self.visit.model.sessionKey)))
                 .openClawChatComposerPanels(viewModel: self.visit.model)
                 .navigationTitle(Text(verbatim: self.title))
                 .navigationBarTitleDisplayMode(.inline)

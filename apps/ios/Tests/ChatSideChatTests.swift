@@ -33,6 +33,16 @@ struct ChatSideChatTests {
         #expect(ChatSideChat.canCreate(scopes: ["operator.admin"]))
     }
 
+    @Test func `creation refusals give distinct next steps without exposing session keys`() {
+        func refusal(_ code: String) -> String {
+            ChatSideChat.creationFailure(GatewayResponseError(
+                method: "sessions.create", code: code, message: "Parent session private-key is still active", details: nil))
+        }
+        let messages = [refusal("UNAVAILABLE"), refusal("FORBIDDEN"), refusal("INVALID_REQUEST")]
+        #expect(Set(messages).count == 3)
+        #expect(messages.allSatisfy { !$0.isEmpty && !$0.contains("private-key") })
+    }
+
     @Test func `side chat follows the parent agent and never sends a turn`() {
         let request = ChatSideChat.request(
             target: .init(sessionKey: "agent:design:dashboard:review", agentID: nil), running: false, incognito: false)

@@ -77,7 +77,7 @@ struct ChatProTab: View {
                 } catch {
                     guard self.sideChatRequest == id, supported.generation == self.sideChatGeneration,
                           model.currentSessionTarget == target else { return }
-                    self.appModel.toasts.post(.failure(String(localized: "Couldn’t open Side chat.")))
+                    self.appModel.toasts.post(.failure(ChatSideChat.creationFailure(error)))
                 }
             }
         }
