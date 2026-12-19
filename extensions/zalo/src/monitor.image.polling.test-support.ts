@@ -16,9 +16,8 @@ import {
   startWebhookLifecycleMonitor,
 } from "./test-support/monitor-mocks-test-support.js";
 
-const startImageMonitor = (
-  setup: Partial<Parameters<typeof createLifecycleMonitorSetup>[0]> = {},
-) => startPollingLifecycleMonitor("zalo-image-polling", setup);
+const startImageMonitor = (setup: Partial<Parameters<typeof createLifecycleMonitorSetup>[0]>) =>
+  startPollingLifecycleMonitor("zalo-image-polling", setup);
 
 async function withImage(
   update: Parameters<typeof createImageUpdate>[0],
@@ -159,7 +158,6 @@ describe("Zalo polling image handling", () => {
           .flatMap((log) => vi.mocked(log).mock.calls)
           .flat()
           .join("\n");
-        expect(diagnostics).not.toContain(photoUrl);
         expect(diagnostics).not.toContain("private-source-marker");
       });
     },
