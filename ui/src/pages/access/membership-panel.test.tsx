@@ -6,6 +6,7 @@ import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { button, hostFor, linked } from "./people-page.test-support.tsx";
 import { PeoplePage } from "./people-page.tsx";
 
+// mock-isolation: the Control UI picker's menu is replaced by a select with the same selection contract.
 vi.mock("../../components/solid/select-picker.tsx", async () => ({
   Picker: (await import("./role-picker.test-support.tsx")).TestPicker,
 }));

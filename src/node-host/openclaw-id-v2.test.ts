@@ -35,6 +35,7 @@ import { verifyNodeV2Route } from "./openclaw-id-v2-route.js";
 import { parseNodeV2Link, type NodeV2Target } from "./openclaw-id-v2-target.js";
 
 const native = vi.hoisted(() => ({ bind: vi.fn<(options: BindOptions) => Promise<Endpoint>>() }));
+// mock-isolation: the native iroh addon is replaced by an in-memory endpoint; no real network binding is opened.
 vi.mock("../gateway/openclaw-id/tunnel-child/addon.js", () => ({
   loadIrohBinding: () => ({ bind: native.bind }),
 }));
