@@ -83,7 +83,6 @@ export async function startOrResumeThread(
     const params: CodexStartOrResumeThreadParams = { ...input, assertCurrent: assert, authority };
     const expectedOwnership = params.params.expectedSessionRuntimeOwnership;
     let binding = assertReviewedThread(params.params.providerReviewAcknowledgment, saved);
-    let selectionBinding = binding;
     const assertReplacementAllowed = (operation: string) => {
       if (params.params.providerReviewAcknowledgment) {
         throw new Error(
@@ -93,6 +92,22 @@ export async function startOrResumeThread(
       }
       assertCodexBindingMayBeReplaced(binding, operation, expectedOwnership);
     };
+    let replacementPredecessor: CodexAppServerThreadBinding | undefined;
+    if (params.replacementPredecessor) {
+      if (
+        binding?.threadId !== params.replacementPredecessor.threadId ||
+        binding?.clientId !== params.replacementPredecessor.clientId
+      ) {
+        throw new Error(
+          "Codex startup binding changed during rotation; retry with its current owner.",
+        );
+      }
+      assertReplacementAllowed("rotating a full native context");
+      replacementPredecessor = binding;
+      // Child work keeps its native subscription; the existing idle owner retires it.
+      binding = undefined;
+    }
+    let selectionBinding = binding;
     if (hasCodexNativeToolCatalog(binding)) {
       const nativeCatalog = await loadCodexNativeToolCatalog({
         client: params.client,
@@ -132,7 +147,6 @@ export async function startOrResumeThread(
       webSearchThreadConfigFingerprint,
     } = preflight;
     let retainBackgroundPredecessor = false;
-    let replacementPredecessor: CodexAppServerThreadBinding | undefined;
     const initialBoundThreadId = binding?.threadId;
     const initialBoundClientId = binding?.clientId;
     const initialBoundRestrictedThread = Boolean(binding?.restrictedThreadConfigFingerprint);
