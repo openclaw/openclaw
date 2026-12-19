@@ -111,6 +111,77 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it.each([
+  ["main", "undo"],
+  ["main", "commit"],
+  ["workspace", "commit"],
+] as const)(
+  "excludes protected main key %s from a mixed bulk archive and supports %s",
+  async (mainKey, action) => {
+    const main = sessionRow(mainKey);
+    const ordinary = [sessionRow("one"), sessionRow("two"), sessionRow("three")];
+    const rows = [main, ...ordinary];
+    const { context, request, sessions } = liveSessions({
+      "sessions.list": () => sessionsResult(rows, 1),
+      "sessions.patchMany": (raw) => {
+        const params = raw as SessionsPatchManyParams;
+        return { outcomes: params.targets.map(({ key, agentId }) => ({ ok: true, key, agentId })) };
+      },
+    });
+    Object.assign(context.agents.state, { agentsList: { defaultId: "main", mainKey, agents: [] } });
+    const page = await createRenderedPage(context, sessionsResult(rows, 1), "all");
+    const toast = document.createElement("openclaw-toast-host");
+    document.body.append(toast);
+    onTestFinished(() => {
+      page.remove();
+      sessions.dispose();
+      toast.remove();
+    });
+    selectRows(page, ...rows);
+    await page.updateComplete;
+    expect(await page.onArchiveSelected()).toBe("completed");
+    await waitForSolid(() => {
+      expect(toast.textContent).toContain("Archived 3 sessions");
+      expect(toast.querySelector<HTMLButtonElement>(".app-toast__action")).not.toBeNull();
+    });
+    expect(request.mock.calls.filter(([method]) => method === "sessions.patchMany")).toHaveLength(
+      0,
+    );
+    if (action === "undo") {
+      toast.querySelector<HTMLButtonElement>(".app-toast__action")!.click();
+      await waitForSolid(() => expect(toast.querySelector(".app-toast")).toBeNull());
+      expect(request.mock.calls.filter(([method]) => method === "sessions.patchMany")).toHaveLength(
+        0,
+      );
+    } else {
+      await closeArchiveUndoToast();
+      await waitForFast(() => {
+        const batch = request.mock.calls.find(
+          ([method]) => method === "sessions.patchMany",
+        )?.[1] as SessionsPatchManyParams | undefined;
+        expect(batch?.targets.map(({ key }) => key)).toEqual(ordinary.map(({ key }) => key));
+      });
+    }
+  },
+);
+
+it("does not start a bulk archive when only the protected main session is selected", async () => {
+  const main = sessionRow("main");
+  const { context, request, sessions } = liveSessions({
+    "sessions.list": () => sessionsResult([main], 1),
+  });
+  const page = await createRenderedPage(context, sessionsResult([main], 1), "all");
+  onTestFinished(() => {
+    page.remove();
+    sessions.dispose();
+  });
+  selectRows(page, main);
+  await page.updateComplete;
+  expect(await page.onArchiveSelected()).toBeUndefined();
+  expect(request.mock.calls.some(([method]) => method === "sessions.patchMany")).toBe(false);
+  expect(document.querySelector(".app-toast")).toBeNull();
+});
+
 describe("Sessions archive outcome lifetime", () => {
   it("holds a page archive behind Undo and restores its row without a write", async () => {
     const { page, patches, toast, undo } = await setup();
