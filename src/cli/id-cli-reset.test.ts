@@ -12,10 +12,13 @@ vi.mock(import("./prompt.js"), async (original) => ({
   ...(await original()),
   promptText: vi.fn(),
 }));
-vi.mock(import("node:timers/promises"), async (original) => ({
-  ...(await original()),
-  setTimeout: vi.fn<typeof import("node:timers/promises").setTimeout>(),
-}));
+vi.mock(import("node:timers/promises"), async (original) => {
+  const timers = await original();
+  return {
+    ...timers,
+    setTimeout: (_delay, value, options) => timers.setTimeout(0, value, options),
+  };
+});
 
 const gateway = vi.mocked(callGatewayFromCliWithTransport);
 const host = "studio.example.test";
