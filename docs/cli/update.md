@@ -97,7 +97,9 @@ service Node.
 (the `v` is optional). A missing tag stops the update. To prepare an exact
 commit without a tracking branch, run `openclaw update --sha <commit>`; the CLI
 prepares it, then restarts the Gateway (`--no-restart` keeps the serving
-release until the next start). An older commit needs confirmation or `--yes`.
+release until the next start). A commit whose package version is older than
+the serving release, or unknown, needs confirmation or `--yes`, with or without
+`--channel dev`; an earlier commit with the same version does not.
 `--sha` cannot be combined with `--channel stable` or `--channel beta`; the
 update and its `--dry-run` stop before any change.
 
