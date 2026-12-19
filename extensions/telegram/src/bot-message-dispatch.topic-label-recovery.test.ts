@@ -111,6 +111,51 @@ describeTelegramDispatch("DM topic label recovery", () => {
     },
   );
 
+  it.each(["bot", "endpoint"])(
+    "keeps a confirmed automatic rename independent of a different %s at the same address",
+    async (change) => {
+      const context = topicContext("Review invoice", "New Thread");
+      context.botUserId = 123456;
+      const telegram = { botToken: "123456:current" };
+      const session = { store: context.turn.storePath };
+      const cfg = { channels: { telegram }, session };
+      const current = resolveTelegramTopicNameCacheScope({ cfg });
+      const previous = resolveTelegramTopicNameCacheScope({
+        cfg: {
+          session,
+          channels: {
+            telegram:
+              change === "bot"
+                ? { botToken: "654321:previous" }
+                : { ...telegram, apiRoot: "https://example.org/test" },
+          },
+        },
+      });
+      await updateTopicMetadata(123, 777, { name: "Earlier" }, previous);
+      expect(await getTopicMetadata(123, 777, current)).toBeUndefined();
+      const bot = createBot();
+      const edit = vi.spyOn(bot.api, "editForumTopic").mockResolvedValueOnce(true);
+      generateTopicLabel.mockResolvedValueOnce("Invoice review");
+      replyWith("Done");
+      await dispatchAndSettle({ context, bot, cfg, streamMode: "off" });
+      expect(edit).toHaveBeenCalledExactlyOnceWith(123, 777, { name: "Invoice review" });
+      expect(sessionRuntime.recordSessionMetaFromInbound).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ctx: expect.objectContaining({
+            ThreadLabel: "Invoice review",
+            ThreadLabelSource: "explicit",
+          }),
+        }),
+      );
+      resetTelegramTopicNameCacheForTest();
+      expect(await getTopicMetadata(123, 777, current)).toMatchObject({
+        name: "Invoice review",
+        botUserId: 123456,
+      });
+      expect((await getTopicMetadata(123, 777, previous))?.name).toBe("Earlier");
+    },
+  );
+
   it("names from the first real message after a command, outside the closed turn scope", async () => {
     replyWith("Done");
     generateTopicLabel.mockImplementation(async () => {

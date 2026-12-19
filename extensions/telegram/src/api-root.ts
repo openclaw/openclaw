@@ -26,6 +26,10 @@ export function normalizeTelegramApiRoot(apiRoot?: string): string {
   return trimmed.replace(/\/+$/u, "");
 }
 
+export function isTelegramApiEndpointId(value: unknown): value is string {
+  return value === "telegram" || (typeof value === "string" && /^[a-f0-9]{32}$/u.test(value));
+}
+
 // grammY appends /bot… to this prefix. Keep proxy paths distinct, but treat
 // equivalent hosts and default ports alike. Never expose a private URL in a command.
 export function telegramApiEndpointId(apiRoot?: string): string {
