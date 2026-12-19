@@ -83,6 +83,7 @@ export function createRequiredWorkerSessionPreparation(options: {
         const sandboxError = requiredSandboxDevicePlacementError(
           source.entry.sandbox,
           isPairedDeviceDestination(options.getConfig(), { profileId: required }),
+          required,
         );
         if (sandboxError) {
           throw new RequiredWorkerProfileError(sandboxError);

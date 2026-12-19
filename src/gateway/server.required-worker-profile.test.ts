@@ -416,39 +416,42 @@ test.each(["channel", "incognito", "shared"] as const)(
   },
 );
 
-test("required preparation refuses a paired device for a sandbox-required session before setup", async () => {
-  const { storePath } = await createSessionStoreDir();
-  const config = await getGatewayConfigModule();
-  await config.writeConfigFile({
-    cloudWorkers: {
-      requiredProfile: "dedicated-native",
-      profiles: {
-        "dedicated-native": {
-          provider: "device",
-          settings: { device: "node", inference: "gateway" },
+test.each(["device", "Device"])(
+  "required preparation refuses a paired device (%s) for a sandbox-required session before setup",
+  async (provider) => {
+    const { storePath } = await createSessionStoreDir();
+    const config = await getGatewayConfigModule();
+    await config.writeConfigFile({
+      cloudWorkers: {
+        requiredProfile: "dedicated-native",
+        profiles: {
+          "dedicated-native": {
+            provider,
+            settings: { device: "node", inference: "gateway" },
+          },
         },
       },
-    },
-  });
-  const identity = {
-    agentId: "main",
-    sessionKey: "agent:main:required-sandbox",
-    sessionId: "required-sandbox",
-  };
-  await upsertSessionEntryCore(
-    { ...identity, storePath },
-    { sessionId: identity.sessionId, updatedAt: Date.now(), sandbox: "required" },
-  );
-  const ensurePlacement = vi.fn(async () => ({ assertCurrent() {}, release() {} }));
-  const prepare = createRequiredPreparation({
-    getConfig: config.getRuntimeConfig,
-    dispatch: { ensurePlacement },
-  });
-  const task = vi.fn();
-  await expect(prepare(identity, task)).rejects.toThrow("This session requires a sandbox");
-  expect(ensurePlacement).not.toHaveBeenCalled();
-  expect(task).not.toHaveBeenCalled();
-});
+    });
+    const identity = {
+      agentId: "main",
+      sessionKey: "agent:main:required-sandbox",
+      sessionId: "required-sandbox",
+    };
+    await upsertSessionEntryCore(
+      { ...identity, storePath },
+      { sessionId: identity.sessionId, updatedAt: Date.now(), sandbox: "required" },
+    );
+    const ensurePlacement = vi.fn(async () => ({ assertCurrent() {}, release() {} }));
+    const prepare = createRequiredPreparation({
+      getConfig: config.getRuntimeConfig,
+      dispatch: { ensurePlacement },
+    });
+    const task = vi.fn();
+    await expect(prepare(identity, task)).rejects.toThrow("Ask the Gateway operator");
+    expect(ensurePlacement).not.toHaveBeenCalled();
+    expect(task).not.toHaveBeenCalled();
+  },
+);
 
 test.each([
   { state: "active", providerId: "device", allowed: false },

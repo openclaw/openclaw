@@ -253,6 +253,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
       const sandboxError = requiredSandboxDevicePlacementError(
         entry.sandbox,
         params.autoDevice === true || isPairedDeviceDestination(cfg, dispatchTarget),
+        cfg.cloudWorkers?.requiredProfile,
       );
       if (sandboxError) {
         respondInvalidWorkerSession(respond, sandboxError);
@@ -444,6 +445,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         const projectSandboxError = requiredSandboxDevicePlacementError(
           entry.sandbox,
           isPairedDeviceDestination(cfg, dispatchTarget),
+          cfg.cloudWorkers?.requiredProfile,
         );
         if (projectSandboxError) {
           respondInvalidWorkerSession(respond, projectSandboxError);
@@ -597,6 +599,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
       const sandboxError = requiredSandboxDevicePlacementError(
         entry.sandbox,
         params.target.kind !== "gateway" && isPairedDeviceDestination(cfg, params.target),
+        cfg.cloudWorkers?.requiredProfile,
       );
       if (sandboxError) {
         respondInvalidWorkerSession(respond, sandboxError);

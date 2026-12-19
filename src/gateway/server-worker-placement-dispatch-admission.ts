@@ -489,9 +489,11 @@ export function createGatewayWorkerDispatchAdmission(
                 ? undefined
                 : identity.target
               : identity;
+            const cfg = getRuntimeConfig();
             const sandboxError = requiredSandboxDevicePlacementError(
               source.entry.sandbox,
-              isPairedDeviceDestination(getRuntimeConfig(), destination),
+              isPairedDeviceDestination(cfg, destination),
+              cfg.cloudWorkers?.requiredProfile,
             );
             if (sandboxError) {
               throw new WorkerPlacementAdmissionTargetError(sandboxError);

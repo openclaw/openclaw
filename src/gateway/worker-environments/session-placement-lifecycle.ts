@@ -485,6 +485,7 @@ export async function ensureWorkerSessionPlacement(params: {
       const sandboxError = requiredSandboxDevicePlacementError(
         params.sandbox,
         environment?.providerId === DEVICE_WORKER_PROVIDER_ID,
+        request.requiredProfile,
       );
       if (sandboxError) {
         throw new Error(sandboxError);

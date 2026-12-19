@@ -234,6 +234,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                 options.environments.get(routablePlacement.environmentId)?.providerId ===
                   DEVICE_WORKER_PROVIDER_ID,
               ),
+              inputTurn.config?.cloudWorkers?.requiredProfile,
             );
             if (sandboxError) {
               throw new Error(sandboxError);

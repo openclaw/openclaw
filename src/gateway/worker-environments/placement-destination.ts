@@ -4,6 +4,7 @@ import { normalizeCloudRepo } from "../../config/cloud-worker-project-profiles.j
 import { assertRequiredWorkerSelection } from "../../config/required-worker-profile.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { normalizeCapabilityProviderId } from "../../plugins/provider-registry-shared.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import type { WorkerPlacementDispatchRequest } from "./service-contract.js";
@@ -17,20 +18,27 @@ export function isPairedDeviceDestination(
 ): boolean {
   return (
     target?.deviceId !== undefined ||
-    (target?.inheritedProfile?.providerId ??
-      (target?.profileId !== undefined
-        ? cfg.cloudWorkers?.profiles?.[target.profileId]?.provider
-        : undefined)) === DEVICE_WORKER_PROVIDER_ID
+    normalizeCapabilityProviderId(
+      target?.inheritedProfile?.providerId ??
+        (target?.profileId !== undefined
+          ? cfg.cloudWorkers?.profiles?.[target.profileId]?.provider
+          : undefined),
+    ) === DEVICE_WORKER_PROVIDER_ID
   );
 }
 
 export function requiredSandboxDevicePlacementError(
   sandbox: SessionEntry["sandbox"],
   pairedDevice: boolean,
+  requiredProfile?: string,
 ): string | undefined {
-  return sandbox === "required" && pairedDevice
-    ? "This session requires a sandbox, and a paired device runs its tools outside one. Keep it on the Gateway or choose a cloud worker."
-    : undefined;
+  if (sandbox !== "required" || !pairedDevice) {
+    return undefined;
+  }
+  const recovery = requiredProfile
+    ? "Ask the Gateway operator to provide a sandbox-compatible worker for this session."
+    : "Keep it on the Gateway or choose a cloud worker.";
+  return `This session requires a sandbox, and a paired device runs its tools outside one. ${recovery}`;
 }
 
 const PROJECT_ORIGIN_TIMEOUT_MS = 4_000;

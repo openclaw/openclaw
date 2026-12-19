@@ -74,6 +74,7 @@ it.each<
 >([
   ["direct device", { deviceId: "node" }, false],
   ["configured device", { profileId: "native" }, false],
+  ["configured mixed-case device", { profileId: "nativeCase" }, false],
   [
     "recorded device",
     { profileId: "cloud", inheritedProfile: { providerId: "device", profileSnapshot: {} } },
@@ -89,7 +90,11 @@ it.each<
   expect(loadSessionEntry(scope)?.sandbox).toBe("required");
   setRuntimeConfigSnapshot({
     cloudWorkers: {
-      profiles: { native: { provider: "device" }, cloud: { provider: "fake" } },
+      profiles: {
+        native: { provider: "device" },
+        nativeCase: { provider: "Device" },
+        cloud: { provider: "fake" },
+      },
     },
   });
   const admit = createGatewayWorkerDispatchAdmission(async () => ({
