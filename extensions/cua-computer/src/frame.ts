@@ -353,6 +353,14 @@ export function issueFrame(
   return id;
 }
 
+function frameGeometryMatches(frame: CuaLastFrame, currentScreenSize: CuaScreenSize): boolean {
+  return (
+    currentScreenSize.width === frame.geometry.width &&
+    currentScreenSize.height === frame.geometry.height &&
+    currentScreenSize.scaleFactor === frame.geometry.scaleFactor
+  );
+}
+
 export function verifyFrame(
   state: CuaFrameState,
   echoedId: string | undefined,
@@ -364,11 +372,7 @@ export function verifyFrame(
     state.lastFrame = undefined;
     throw staleFrame("the coordinate frame is missing or no longer current");
   }
-  const geometryMatches =
-    currentScreenSize.width === frame.geometry.width &&
-    currentScreenSize.height === frame.geometry.height &&
-    currentScreenSize.scaleFactor === frame.geometry.scaleFactor;
-  if (!geometryMatches) {
+  if (!frameGeometryMatches(frame, currentScreenSize)) {
     state.lastFrame = undefined;
     throw staleFrame("the primary display geometry changed");
   }
@@ -377,4 +381,22 @@ export function verifyFrame(
     throw staleFrame("the coordinate reference width changed");
   }
   return frame;
+}
+
+export function frameCenterPoint(
+  state: CuaFrameState,
+  currentScreenSize: CuaScreenSize,
+): { x: number; y: number } {
+  const frame = state.lastFrame;
+  if (!frame) {
+    throw new Error(
+      "COMPUTER_INVALID_REQUEST: scroll without coordinates requires a current screenshot; " +
+        "take a screenshot or supply scroll coordinates",
+    );
+  }
+  if (!frameGeometryMatches(frame, currentScreenSize)) {
+    state.lastFrame = undefined;
+    throw staleFrame("the primary display geometry changed");
+  }
+  return { x: Math.floor(frame.nativeWidth / 2), y: Math.floor(frame.nativeHeight / 2) };
 }
