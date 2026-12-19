@@ -245,8 +245,6 @@ suite.define(() => {
         expect(new URL(page.url()).pathname).toBe("/activity");
         await popup.close();
         await reader.getByRole("button", { name: "Close link reader", exact: true }).click();
-        await page.keyboard.press("Escape");
-        await expectCount(card).toBe(0);
 
         const originalProvider = await row(keys.frontend)
           .locator("openclaw-link-reader-hovercard-provider")
@@ -279,6 +277,8 @@ suite.define(() => {
         const href = await sessionLink.getAttribute("href");
         expect(href).toBeTruthy();
         const destination = new URL(href!, page.url());
+        await page.keyboard.press("Escape");
+        await expectCount(card).toBe(0);
         await sessionLink.click();
         await expect.poll(() => new URL(page.url()).pathname).toBe(destination.pathname);
         await expect.poll(() => new URL(page.url()).search).toBe(destination.search);
