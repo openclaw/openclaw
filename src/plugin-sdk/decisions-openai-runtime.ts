@@ -8,7 +8,10 @@ import type { DecisionProviderV2 } from "../decisions/provider-types.js";
 import type { DecisionBatchV2 } from "../decisions/types-v2.js";
 import { evaluateDecisionHttp } from "./decisions-http-runtime.js";
 
-export { supportsOpenAIDecisionBatch } from "../decisions/openai-codec.js";
+export {
+  decodeOpenAIDecisionResult,
+  supportsOpenAIDecisionBatch,
+} from "../decisions/openai-codec.js";
 
 type Context = Parameters<DecisionProviderV2["evaluate"]>[1];
 

@@ -1,4 +1,5 @@
 import type { ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
+import { buildOmlxDecisionCapabilities } from "./decision-metadata.js";
 import { OMLX_API_KEY_ENV_VAR, OMLX_LOCAL_API_KEY, OMLX_PROVIDER_ID } from "./defaults.js";
 
 export default {
@@ -14,6 +15,27 @@ export default {
       return discoverOmlxProvider(ctx);
     },
   },
+  augmentModelCatalog: ({ entries }) =>
+    entries.flatMap((entry) => {
+      if (
+        entry.provider !== OMLX_PROVIDER_ID ||
+        entry.inference?.decision ||
+        entry.inference?.chat === false
+      ) {
+        return [];
+      }
+      const supportsImage = Boolean(entry.input?.includes("image"));
+      return [
+        {
+          ...entry,
+          inference: {
+            ...entry.inference,
+            chat: entry.inference?.chat ?? true,
+            decision: buildOmlxDecisionCapabilities({ supportsImage }),
+          },
+        },
+      ];
+    }),
   resolveSyntheticAuth: ({ providerConfig }) => {
     if (providerConfig?.apiKey && providerConfig.apiKey !== OMLX_LOCAL_API_KEY) {
       return undefined;

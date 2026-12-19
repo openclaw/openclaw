@@ -32,6 +32,9 @@
       "groupHint": "Local chat and memory embeddings"
     }
   ],
-  "contracts": { "embeddingProviders": ["omlx"] },
+  "contracts": {
+    "embeddingProviders": ["omlx"],
+    "decisionProviders": ["omlx"]
+  },
   "configSchema": { "type": "object", "additionalProperties": false, "properties": {} }
 }

@@ -15,6 +15,7 @@ import {
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   selectPreferredLocalModelId,
+  type ModelDefinitionConfig,
   type ModelProviderConfig,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { applyProviderConnectionConfig } from "openclaw/plugin-sdk/provider-onboard";
@@ -26,7 +27,13 @@ import {
   type ProviderAuthResult,
   type ProviderCatalogContext,
 } from "openclaw/plugin-sdk/provider-setup";
+import {
+  asBoolean,
+  asOptionalRecord,
+  normalizeOptionalString,
+} from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveOmlxHeaders, resolveOmlxSecret, withoutOmlxAuthentication } from "./connection.js";
+import { buildOmlxDecisionCapabilities } from "./decision-metadata.js";
 import {
   OMLX_API_KEY_ENV_VAR,
   OMLX_DEFAULT_BASE_URL,
@@ -34,6 +41,152 @@ import {
   OMLX_PROVIDER_ID,
 } from "./defaults.js";
 type Listing = Extract<Awaited<ReturnType<typeof listOmlxModels>>, { kind: "success" }>;
+
+const OMLX_DECISION_MODEL_TYPES = new Set(["decision", "decisions"]);
+const OMLX_DECISION_ENDPOINT_RE = /^(?:(?:\/?v1)?\/)?decisions?$/i;
+
+function readOmlxStringList(
+  records: ReadonlyArray<Record<string, unknown> | undefined>,
+  keys: readonly string[],
+): string[] {
+  const values: string[] = [];
+  for (const record of records) {
+    if (!record) {
+      continue;
+    }
+    for (const key of keys) {
+      const candidate = record[key];
+      if (!Array.isArray(candidate)) {
+        continue;
+      }
+      for (const item of candidate) {
+        const normalized = normalizeOptionalString(item)?.toLowerCase();
+        if (normalized) {
+          values.push(normalized);
+        }
+      }
+    }
+  }
+  return values;
+}
+
+function readOmlxModelType(record: Record<string, unknown>): string | undefined {
+  return (
+    normalizeOptionalString(record.model_type)?.toLowerCase() ??
+    normalizeOptionalString(record.modelType)?.toLowerCase()
+  );
+}
+
+function readExplicitOmlxImageSupport(record: Record<string, unknown>): boolean | undefined {
+  const capabilities = asOptionalRecord(record.capabilities);
+  const architecture = asOptionalRecord(record.architecture);
+  const modelInfo = asOptionalRecord(record.model_info);
+  const modalities = readOmlxStringList(
+    [record, architecture, capabilities, modelInfo],
+    ["input_modalities", "inputModalities", "input"],
+  );
+  if (modalities.length > 0) {
+    return modalities.includes("image");
+  }
+  const imageInput = asOptionalRecord(capabilities?.image_input);
+  const explicit =
+    asBoolean(imageInput?.supported) ?? asBoolean(capabilities?.vision) ?? asBoolean(record.vision);
+  if (explicit !== undefined) {
+    return explicit;
+  }
+  const capabilityTags = readOmlxStringList(
+    [record, capabilities, modelInfo],
+    ["capabilities", "features"],
+  );
+  if (capabilityTags.some((tag) => tag === "vision" || tag === "image")) {
+    return true;
+  }
+  return undefined;
+}
+
+function isOmlxDecisionModel(record: Record<string, unknown>): boolean {
+  const modelType = readOmlxModelType(record);
+  if (modelType !== undefined && OMLX_DECISION_MODEL_TYPES.has(modelType)) {
+    return true;
+  }
+  const capabilities = asOptionalRecord(record.capabilities);
+  const modelInfo = asOptionalRecord(record.model_info);
+  const declared = readOmlxStringList(
+    [record, capabilities, modelInfo],
+    ["capabilities", "features", "endpoints", "supported_endpoints"],
+  );
+  return declared.some((entry) => OMLX_DECISION_ENDPOINT_RE.test(entry));
+}
+
+function matchesOmlxListingRoute(
+  baseUrl: string,
+  configured: ModelDefinitionConfig | undefined,
+): boolean {
+  if (!configured) {
+    return true;
+  }
+  if (configured.api && configured.api !== "openai-completions") {
+    return false;
+  }
+  if (configured.baseUrl && configured.baseUrl.trim().replace(/\/+$/, "") !== baseUrl) {
+    return false;
+  }
+  return true;
+}
+
+function enrichOmlxDiscoveredModels(params: {
+  models: ModelDefinitionConfig[];
+  catalogRows: ReadonlyArray<{ id: string; model: Record<string, unknown> }>;
+  configuredModels: readonly ModelDefinitionConfig[];
+  baseUrl: string;
+}): ModelDefinitionConfig[] {
+  const rawById = new Map(params.catalogRows.map(({ id, model }) => [id, model]));
+  const configuredById = new Map(params.configuredModels.map((model) => [model.id, model]));
+  return params.models.map((model) => {
+    const raw = rawById.get(model.id);
+    if (!raw) {
+      return model;
+    }
+    const configured = configuredById.get(model.id);
+    if (!matchesOmlxListingRoute(params.baseUrl, configured)) {
+      return model;
+    }
+    const explicitImage = readExplicitOmlxImageSupport(raw);
+    const decision = isOmlxDecisionModel(raw);
+    if (explicitImage === undefined && !decision) {
+      return model;
+    }
+    let nextInput = model.input;
+    if (configured?.input === undefined && explicitImage !== undefined) {
+      nextInput = explicitImage ? ["text", "image"] : ["text"];
+    }
+    if (!decision) {
+      return nextInput === model.input ? model : { ...model, input: nextInput };
+    }
+    const modelType = readOmlxModelType(raw);
+    const dedicatedDecision = modelType !== undefined && OMLX_DECISION_MODEL_TYPES.has(modelType);
+    const chat = dedicatedDecision ? false : (model.inference?.chat ?? true);
+    const supportsImage =
+      configured?.input !== undefined
+        ? configured.input.includes("image")
+        : explicitImage !== undefined
+          ? explicitImage
+          : nextInput.includes("image");
+    if (configured?.input === undefined && dedicatedDecision) {
+      nextInput = supportsImage ? ["text", "image"] : ["text"];
+    }
+    return {
+      ...model,
+      input: nextInput,
+      inference: {
+        ...model.inference,
+        chat,
+        decision:
+          configured?.inference?.decision ?? buildOmlxDecisionCapabilities({ supportsImage }),
+      },
+    };
+  });
+}
 
 function automaticModels(listing: Listing) {
   const ids = new Set(
@@ -438,24 +591,30 @@ async function listOmlxModels(params: {
     }
     const inheritedApi = existing?.api;
     const models = existing?.models ?? [];
+    const configuredModels =
+      inheritedApi && inheritedApi !== "openai-completions"
+        ? models.map((row) => (row.api ? row : { ...row, api: inheritedApi }))
+        : models;
     const provider: ModelProviderConfig = {
       ...existing,
       baseUrl,
       api: "openai-completions",
       apiKey: existing?.apiKey ?? (apiKey ? OMLX_API_KEY_ENV_VAR : OMLX_LOCAL_API_KEY),
       ...(request ? { request } : {}),
-      models:
-        inheritedApi && inheritedApi !== "openai-completions"
-          ? models.map((row) => (row.api ? row : { ...row, api: inheritedApi }))
-          : models,
+      models: configuredModels,
     };
-    provider.models = buildOpenAICompatibleLiveModels(
-      result.catalogRows.map(({ model }) => model),
-      provider,
-      undefined,
-      undefined,
-      "configured",
-    );
+    provider.models = enrichOmlxDiscoveredModels({
+      models: buildOpenAICompatibleLiveModels(
+        result.catalogRows.map(({ model }) => model),
+        provider,
+        undefined,
+        undefined,
+        "configured",
+      ),
+      catalogRows: result.catalogRows,
+      configuredModels,
+      baseUrl,
+    });
     const chatModels = provider.models.filter(
       (model) => model.inference?.chat !== false && model.inference?.chatEvidence !== "unlikely",
     );
