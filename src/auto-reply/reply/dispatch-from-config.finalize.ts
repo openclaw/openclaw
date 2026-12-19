@@ -403,6 +403,8 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
   const acceptedMode = replyAdmission?.status === "accepted" ? replyAdmission.mode : undefined;
   const skippedReason = replyAdmission?.status === "skipped" ? replyAdmission.reason : undefined;
   const queueCapRejected = skippedReason === "queue-cap";
+  const agentRunTerminalOutcome = state.getAgentRunTerminalOutcome();
+  const runFailed = agentRunTerminalOutcome === "failed";
   const missingReplyNoticeAllowed =
     queueCapRejected ||
     shouldDeliverMissingReplyNotice({
@@ -418,14 +420,21 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     });
   const fallbackEligible = (completion = replyCompletion()) =>
     completion.outcome === "missing" &&
+    !runFailed &&
     missingReplyNoticeAllowed &&
     !acceptedMode &&
     !sessionWriterDeliveryRevoked &&
     !channelTransformSuppressed;
   const noVisibleReplyFallbackAllowed = () => !suppressDelivery && fallbackEligible();
   let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> = "settled";
-  if (noVisibleReplyFallbackAllowed() || (explicitSilence && queuedFinal)) {
+  if (
+    runFailed ||
+    noVisibleReplyFallbackAllowed() ||
+    turnLedger.resolveTerminalDelivery() === "pending" ||
+    (explicitSilence && queuedFinal)
+  ) {
     queuedSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
+    throwIfDispatchOperationAborted();
   }
   if (queuedSettleResult === "settled") {
     channelTransformSuppressed ||=
@@ -497,7 +506,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     }
   }
   counts.final += routedFinalCount;
-  const agentRunTerminalOutcome = state.getAgentRunTerminalOutcome();
   state.commitInboundDedupeIfClaimed();
   const questionFailure =
     skippedReason === "question-response-indeterminate" ||
@@ -505,7 +513,6 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     skippedReason === "question-response-rejected"
       ? skippedReason
       : undefined;
-  const runFailed = agentRunTerminalOutcome === "failed";
   const skipReason = collaborativeSteeringRefused
     ? "collaborative-steering-disabled"
     : queueCapRejected

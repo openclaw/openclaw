@@ -219,15 +219,17 @@ export async function prepareReplyAgentPayloads(state: {
     resolveClaimedReplyExpectation(terminalReplyExpectation, runResult.meta),
     blocked
       ? "blocked"
-      : authoredSilence
-        ? "silent"
-        : sourceReplyDelivery !== "missing"
-          ? sourceReplyDelivery
-          : automationNoChange
-            ? "silent"
-            : pendingContinuation
-              ? "pending"
-              : "empty",
+      : terminalReplyExpectation === "result-required" && sourceReplyDelivery !== "missing"
+        ? sourceReplyDelivery
+        : authoredSilence
+          ? "silent"
+          : sourceReplyDelivery !== "missing"
+            ? sourceReplyDelivery
+            : automationNoChange
+              ? "silent"
+              : pendingContinuation
+                ? "pending"
+                : "empty",
   );
   const explicitSilence = completion.outcome === "silent";
   if (replyOperationRunState) {
@@ -268,6 +270,7 @@ export async function prepareReplyAgentPayloads(state: {
   const needsMissingNotice =
     completion.outcome === "missing" &&
     missingReplyNoticeAllowed &&
+    runResult.meta.suppressErrorNotice !== true &&
     !strandedFinal &&
     !hasSpecificFallbackFailure;
   const additionalPayload =
@@ -355,7 +358,7 @@ export async function prepareReplyAgentPayloads(state: {
   };
   const returnSilentFallbackFailureIfNeeded = async (): Promise<ReplyPayload | undefined> => {
     // The first private final still has a delivery retry, even on a fallback model.
-    if (strandedFinal || backgroundMissingReply) {
+    if (strandedFinal || backgroundMissingReply || runResult.meta.suppressErrorNotice === true) {
       return undefined;
     }
     const silentFallbackFailurePayload = buildSilentFallbackFailurePayload({

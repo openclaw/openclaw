@@ -1,21 +1,32 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
+import {
+  isSilentAssistantTranscriptMessage,
+  readTerminalSourceReplyDeliveryMirror,
+} from "../../../../src/shared/chat-message-content.js";
 import {
   readRunFailureNotice,
   type RunFailureNotice,
 } from "../../../../src/shared/run-failure-notice.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { isRealUserInput } from "../../lib/chat/message-normalizer.ts";
+import { isRealUserInput, resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
+import { isVisibleChatHistoryMessage } from "../../lib/chat/message-visibility.ts";
 import {
   readRetiredOutboxFailureRuns,
   type ChatComposerScope,
 } from "../../lib/chat/outbox-store.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import {
+  assistantMessageCanOwnTurnActions,
+  resolveAssistantReplyPhase,
+} from "./chat-assistant-reply.ts";
+import {
   chatFailureEvidenceForScope,
   ensureChatFailureEvidence,
   forgetEmptyChatFailureEvidence,
 } from "./chat-failure-evidence.ts";
+import { transcriptRunId } from "./chat-thread-run-identity.ts";
 import { readCapabilityDependentInlineTitle } from "./components/chat-failure-text.ts";
 import { chatFailureRunId, type ChatRunError } from "./run-lifecycle.ts";
 
@@ -29,6 +40,29 @@ type FailureRetirementInput = {
   runActive?: boolean;
   hasFreeTierFailureRecovery?: (notice: RunFailureNotice) => boolean;
 };
+
+function isDeliveredTerminalAnswer(message: Record<string, unknown> | null): boolean {
+  const provenance = asNullableRecord(message?.provenance);
+  const display = message && projectAssistantDisplayContent(message);
+  return Boolean(
+    message &&
+    resolveMessageRole(message) === "assistant" &&
+    message.display !== false &&
+    message.endTurn !== false &&
+    !message.openclawRunError &&
+    provenance?.kind !== "internal_system" &&
+    provenance?.kind !== "inter_session" &&
+    asNullableRecord(message["__openclaw"])?.silentTurnActivity !== true &&
+    (message.channel === undefined || message.channel === "final") &&
+    (message.stopReason === "stop" ||
+      resolveAssistantReplyPhase(message) === "final_answer" ||
+      readTerminalSourceReplyDeliveryMirror(message)) &&
+    isVisibleChatHistoryMessage(display) &&
+    !isSilentAssistantTranscriptMessage(display) &&
+    assistantMessageCanOwnTurnActions(message) &&
+    (display === message || assistantMessageCanOwnTurnActions(display)),
+  );
+}
 
 export function projectChatFailureRetirements(
   props: FailureRetirementInput,
@@ -58,6 +92,8 @@ export function projectChatFailureRetirements(
   }
   const latest = chatFailureRunId(props.runError, props.selectedSession);
   const failures: string[] = [];
+  const resultFailures = new Set<string>();
+  const resultRetired = new Set<string>();
   let retireThrough = 0;
   let latestNotice: RunFailureNotice | undefined;
   for (const entry of props.messages) {
@@ -66,15 +102,27 @@ export function projectChatFailureRetirements(
     const runId = notice?.runId;
     if (typeof runId === "string") {
       failures.push(runId);
-      if (runId === latest && props.connected && !props.runActive) {
-        const candidate = readRunFailureNotice(message, { audience: "desktop" });
-        if (candidate && readCapabilityDependentInlineTitle(candidate)) {
-          latestNotice = candidate;
+      const candidate = readRunFailureNotice(message, { audience: "desktop" });
+      if (candidate) {
+        if (readCapabilityDependentInlineTitle(candidate)) {
+          if (runId === latest && props.connected && !props.runActive) {
+            latestNotice = candidate;
+          }
+        } else {
+          resultFailures.add(runId);
         }
       }
     }
     if ((typeof runId === "string" && retired.delete(runId)) || isRealUserInput(message)) {
       retireThrough = failures.length;
+      resultFailures.clear();
+    }
+    if (resultFailures.size > 0 && isDeliveredTerminalAnswer(message)) {
+      const resultRunId =
+        readTerminalSourceReplyDeliveryMirror(message)?.sourceTurnId ?? transcriptRunId(message);
+      if (resultRunId && resultFailures.delete(resultRunId)) {
+        resultRetired.add(resultRunId);
+      }
     }
   }
   for (let index = 0; index < retireThrough; index++) {
@@ -105,5 +153,11 @@ export function projectChatFailureRetirements(
     }
   }
   return (runId: string) =>
-    retired.has(runId) ? (inline.has(runId) ? "inline" : "hidden") : undefined;
+    retired.has(runId)
+      ? inline.has(runId)
+        ? "inline"
+        : "hidden"
+      : resultRetired.has(runId)
+        ? "hidden"
+        : undefined;
 }

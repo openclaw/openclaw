@@ -48,6 +48,7 @@ import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
+import { suppressPendingExecFailureNotice } from "./agent-runner-execution-outcome.js";
 import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
   appendAudienceFailureDetail,
@@ -166,7 +167,10 @@ export async function handleAgentExecutionError(params: {
       summaryAsTitle?: true;
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
+    deferPendingExec = false,
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
+    const suppressErrorNotice =
+      deferPendingExec && suppressPendingExecFailureNotice(turn, params.runId);
     const errorNotice = summaryAsTitle
       ? payload.text
       : appendFailoverErrorDetail(payload.text, err);
@@ -187,6 +191,7 @@ export async function handleAgentExecutionError(params: {
           : {}),
       }),
       ...terminalMetadata,
+      ...(suppressErrorNotice ? { suppressErrorNotice: true } : {}),
     });
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
@@ -210,7 +215,7 @@ export async function handleAgentExecutionError(params: {
     });
     return {
       kind: "final",
-      payload: markAgentRunFailureReplyPayload(payload),
+      payload: suppressErrorNotice ? {} : markAgentRunFailureReplyPayload(payload),
       postCompactionModelFailure,
     };
   };
@@ -430,7 +435,11 @@ export async function handleAgentExecutionError(params: {
   });
   if (sharedText) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-    return await settleFailure({ text: sharedText });
+    return await settleFailure(
+      { text: sharedText },
+      undefined,
+      !isBilling && (failoverReason === "timeout" || failoverReason === "unknown"),
+    );
   }
   const selectedLoginCopy =
     failoverFacts.code === "selected_auth_profile_unavailable"
@@ -500,5 +509,9 @@ export async function handleAgentExecutionError(params: {
           rateLimitResetAt:
             failoverReason === "rate_limit" ? failoverFacts.rateLimitResetAt : undefined,
         });
-  return await settleFailure(failure ? { ...reply, failure } : reply, terminalMetadata);
+  return await settleFailure(
+    failure ? { ...reply, failure } : reply,
+    terminalMetadata,
+    !isBilling && (failoverReason === "timeout" || failoverReason === "unknown"),
+  );
 }

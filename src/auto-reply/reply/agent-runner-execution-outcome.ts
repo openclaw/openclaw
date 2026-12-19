@@ -1,3 +1,4 @@
+import { hasPendingOrdinaryExecResult } from "../../agents/bash-process-registry.js";
 import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasCompletedSourceReplyDeliveryEvidence,
@@ -6,6 +7,7 @@ import {
   isRequiredReplyExpectation,
   isSyntheticSourceReplyTurn,
 } from "../../agents/reply-completion.js";
+import { matchesSessionTranscriptAddress } from "../../config/sessions/transcript-store-identity.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -15,8 +17,12 @@ import {
 } from "../../infra/exec-request-context.js";
 import { recordMessageToolRunOutcome } from "../../infra/message-tool-run-outcome-store.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { getSessionControllerSourceIdentity } from "../../sessions/session-controller.identity.js";
+import { hasSteeredReplyInput } from "../../sessions/session-controller.original-reply.js";
+import { getRpcSourceForSignal } from "../../sessions/session-controller.rpc-sources.js";
+import { getReplyOperationSessionTarget } from "../../sessions/session-controller.session-reader.js";
 import type { VisibleWorkSession } from "../get-reply-options.types.js";
 import { prepareReplyTurnRunSource } from "./agent-runner-admission.js";
 import { resolveAgentTurnExecutionStatus } from "./agent-runner-execution-status.js";
@@ -171,6 +177,57 @@ function isInteractiveVisibleUserTurn(params: AgentTurnParams): boolean {
   );
 }
 
+export function suppressPendingExecFailureNotice(params: AgentTurnParams, runId: string): boolean {
+  const operation = params.replyOperation;
+  const { controllerInput: input, run } = params.followupRun;
+  const sessionKey = params.sessionKey ?? run.sessionKey;
+  const completion = resolveReplyOperationRunState(params.opts)?.replyCompletion;
+  const source = input ? getRpcSourceForSignal(runId, input.abortSignal) : undefined;
+  if (
+    !operation ||
+    !input ||
+    !sessionKey ||
+    isSubagentSessionKey(sessionKey) ||
+    !isInteractiveVisibleUserTurn(params) ||
+    input.protocolRunId !== runId ||
+    input.custody.rpcAccepted !== true ||
+    source?.input !== input ||
+    source?.adapter.kind !== "chat-send" ||
+    input.sourceAdapter?.turnKind === "btw" ||
+    input.abortSignal.aborted ||
+    operation.abortSignal.aborted ||
+    operation.admissionRetired ||
+    operation.terminalProducerBlocked ||
+    operation.sourceReplyDelivered ||
+    hasSteeredReplyInput(operation) ||
+    completion?.outcome === "delivered" ||
+    completion?.outcome === "blocked" ||
+    completion?.outcome === "silent" ||
+    (run.sourceReplyDeliveryMode ?? params.opts?.sourceReplyDeliveryMode) === "message_tool_only"
+  ) {
+    return false;
+  }
+  const owners = captureCurrentExecRequestOwners();
+  const owner = owners?.length === 1 ? owners[0] : undefined;
+  const target = getReplyOperationSessionTarget(operation);
+  if (
+    !owner ||
+    !target ||
+    owner.identity.runId !== runId ||
+    !matchesSessionTranscriptAddress(owner.identity, {
+      agentId: run.agentId,
+      sessionKey,
+      sessionId: operation.sessionId,
+      storePath: target.storePath,
+    }) ||
+    !hasPendingOrdinaryExecResult(owner)
+  ) {
+    return false;
+  }
+  setExecRequestOwnersUnansweredUserReply(owners, true);
+  return true;
+}
+
 function hasSettledInTurnVisibleDelivery(
   params: AgentTurnParams,
   result: AgentTurnExecutionResult,
@@ -179,12 +236,20 @@ function hasSettledInTurnVisibleDelivery(
     return false;
   }
   const { result: runResult, hasDirectlySentBlockReply } = result.outcome;
+  if (runResult.didSendDeterministicApprovalPrompt === true) {
+    return true;
+  }
+  if (runResult.sourceReplyDeliveryState === "pending") {
+    return false;
+  }
+  if (result.outcome.status === "failed" && runResult.meta.suppressErrorNotice === true) {
+    return hasCompletedSourceReplyDeliveryEvidence(runResult);
+  }
   return (
     hasDirectlySentBlockReply === true ||
     params.blockReplyPipeline?.didStream() === true ||
     hasCompletedSourceReplyDeliveryEvidence(runResult) ||
-    hasCommittedSourceReplyDeliveryEvidence(runResult) ||
-    runResult.didSendDeterministicApprovalPrompt === true
+    hasCommittedSourceReplyDeliveryEvidence(runResult)
   );
 }
 
