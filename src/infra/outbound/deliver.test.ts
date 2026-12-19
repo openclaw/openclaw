@@ -2521,47 +2521,76 @@ describe("deliverOutboundPayloads", () => {
     expect(sendMatrix).not.toHaveBeenCalled();
   });
 
-  it("emits one terminal failure without queueing when preparation metadata is rejected", async () => {
-    hookMocks.runner.hasHooks.mockImplementation((name?: string) => name === "message_sent");
-    const sendMatrix = vi.fn().mockResolvedValue({ messageId: "m1", roomId: "!room:example" });
-    const abortController = new AbortController();
-    const errorMessage = "metadata unavailable";
-    const resolutionSpy = vi
-      .spyOn(channelResolution, "resolveOutboundChannelMessageAdapter")
-      .mockRejectedValueOnce(new Error(errorMessage));
-    const cfg: OpenClawConfig = {};
-    const events: TrustedMessageAuditEvent[] = [];
-    const unsubscribe = onTrustedMessageAuditEvent((event) => events.push(event));
+  it.each(
+    [
+      { runId: "admitted-run", hookRunId: undefined, expectedRunId: "admitted-run" },
+      { runId: "admitted-run", hookRunId: "legacy-hook-run", expectedRunId: "admitted-run" },
+      { runId: undefined, hookRunId: "legacy-hook-run", expectedRunId: "legacy-hook-run" },
+      { runId: undefined, hookRunId: undefined, expectedRunId: undefined },
+    ].flatMap((identity) =>
+      [1, 2].map((payloadCount) => Object.assign({}, identity, { payloadCount })),
+    ),
+  )(
+    "preserves run correlation when preparation metadata is rejected: %j",
+    async ({ runId, hookRunId, expectedRunId, payloadCount }) => {
+      hookMocks.runner.hasHooks.mockImplementation((name?: string) => name === "message_sent");
+      const sendMatrix = vi.fn().mockResolvedValue({ messageId: "m1", roomId: "!room:example" });
+      const abortController = new AbortController();
+      const errorMessage = "metadata unavailable";
+      const resolutionSpy = vi
+        .spyOn(channelResolution, "resolveOutboundChannelMessageAdapter")
+        .mockRejectedValueOnce(new Error(errorMessage));
+      const payloads = Array.from({ length: payloadCount }, (_, index) => ({
+        text: `payload ${index + 1}`,
+      }));
+      const events: TrustedMessageAuditEvent[] = [];
+      const unsubscribe = onTrustedMessageAuditEvent((event) => events.push(event));
 
-    try {
-      await expect(
-        deliverMatrix({
-          cfg,
-          payloads: [{ text: "a" }],
-          deps: { matrix: sendMatrix },
-          abortSignal: abortController.signal,
-        }),
-      ).rejects.toThrow(errorMessage);
+      try {
+        await expect(
+          deliverMatrix({
+            payloads,
+            runId,
+            replyPayloadSendingHook: {
+              kind: "final",
+              channel: "matrix",
+              context: { channelId: "matrix", conversationId: "!room:example" },
+              runId: hookRunId,
+            },
+            deps: { matrix: sendMatrix },
+            abortSignal: abortController.signal,
+          }),
+        ).rejects.toThrow(errorMessage);
 
-      expect(queueMocks.enqueueDelivery).not.toHaveBeenCalled();
-      expect(queueMocks.ackDelivery).not.toHaveBeenCalled();
-      expect(queueMocks.failDelivery).not.toHaveBeenCalled();
-      expect(sendMatrix).not.toHaveBeenCalled();
-      expect(events.map((event) => event.outcome)).toEqual(["failed"]);
-      expect(hookMocks.runner.runMessageSent).toHaveBeenCalledOnce();
-      expect(hookMocks.runner.runMessageSent).toHaveBeenCalledWith(
-        expect.objectContaining({
-          content: "a",
-          error: expect.stringContaining(errorMessage),
-          success: false,
-        }),
-        expect.objectContaining({ channelId: "matrix" }),
-      );
-    } finally {
-      unsubscribe();
-      resolutionSpy.mockRestore();
-    }
-  });
+        expect(queueMocks.enqueueDelivery).not.toHaveBeenCalled();
+        expect(queueMocks.ackDelivery).not.toHaveBeenCalled();
+        expect(queueMocks.failDelivery).not.toHaveBeenCalled();
+        expect(sendMatrix).not.toHaveBeenCalled();
+        expect(events.map((event) => event.outcome)).toEqual(payloads.map(() => "failed"));
+        expect(hookMocks.runner.runMessageSent).toHaveBeenCalledTimes(payloadCount);
+        expect(hookMocks.runner.runMessageSent.mock.calls.map(([event]) => event)).toMatchObject(
+          payloads.map(({ text }) => ({
+            content: text,
+            error: expect.stringContaining(errorMessage),
+            success: false,
+          })),
+        );
+        for (const [event, context] of hookMocks.runner.runMessageSent.mock.calls) {
+          expect(context).toMatchObject({ channelId: "matrix" });
+          if (expectedRunId === undefined) {
+            expect(event).not.toHaveProperty("runId");
+            expect(context).not.toHaveProperty("runId");
+          } else {
+            expect(event).toHaveProperty("runId", expectedRunId);
+            expect(context).toHaveProperty("runId", expectedRunId);
+          }
+        }
+      } finally {
+        unsubscribe();
+        resolutionSpy.mockRestore();
+      }
+    },
+  );
 
   it("commits confirmed location-only payloads without requiring a producer session", async () => {
     const location = {
