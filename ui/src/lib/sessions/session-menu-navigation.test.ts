@@ -76,6 +76,7 @@ function tailPage(extra: Partial<ChatHistoryResult> = {}) {
 
 afterEach(() => {
   document.body.replaceChildren();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
 });
@@ -131,6 +132,20 @@ it.each(["open-new-tab", "open-new-window"] as const)(
     expect(opened.location.replace).toHaveBeenCalledWith(
       `${window.location.origin}/control${sessionPath}`,
     );
+  },
+);
+
+it.each(["open-new-tab", "open-new-window"] as const)(
+  "hands %s to the macOS app's link bridge instead of a popup",
+  async (kind) => {
+    const postMessage = vi.fn();
+    vi.stubGlobal("webkit", { messageHandlers: { openclawLink: { postMessage } } });
+    vi.spyOn(window, "open").mockReturnValue(null);
+    await run(kind);
+    const url = `${window.location.origin}/control${sessionPath}`;
+    expect(postMessage).toHaveBeenCalledWith({ type: "open-link", url, target: "external" });
+    expect(window.open).not.toHaveBeenCalled();
+    expect(showToast).not.toHaveBeenCalled();
   },
 );
 
