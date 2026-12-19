@@ -135,6 +135,21 @@ running() {
   ready
   local cursor command
   if [[ $baseline == 2026.11.33 ]]; then
+    # Non-qualifying diagnostic only. Line anchors belong to this exact standalone renderer output.
+    echo 'Resident: instrumented installer; not release evidence' >&2
+    printf '%s  %s\n' 74d2c925ca31d9f8351d8a34eed0e144b79a4fbf86fae178ae3379c429d1b8b2 "$installer" | sha256sum --check --status
+    (umask 077; : > "$HOME/resident-phases")
+    # shellcheck disable=SC2016 # Expand only when the instrumented installer executes.
+    sed '
+      3986i echo "$mode" >> "$HOME/resident-phases"
+      4646i echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
+      4646a echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
+      4671i echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
+      4671a echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
+      4714i echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
+      4718a echo "$EPOCHREALTIME" >> "$HOME/resident-phases"
+    ' "$installer" > "$HOME/resident-installer.sh"
+    installer="$HOME/resident-installer.sh"
     command="$(field ExecStart)"
     [[ -n "$command" && "$command" != *openclaw-launcher.mjs* ]]
     rpc | jq -e --arg version "$baseline" '.rpc.ok and .rpc.server.version == $version'
@@ -163,7 +178,23 @@ running() {
     }
     echo 'Resident: invocation_changed=true' >&2
     journalctl --user -u "$unit" --after-cursor "$cursor" -o json | \
-      jq -se '[.[] | select(._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")] | length |
+      jq -se --rawfile phases "$HOME/resident-phases" --arg unit "$unit" '
+        [.[] | select(._COMM == "systemd" and .MESSAGE_ID == "39f53479d3a045ac8e11786248231fbf")] |
+        # User manager job records: never count the sending managers _SYSTEMD_INVOCATION_ID.
+        [.[] | select(.USER_UNIT == $unit) | .USER_INVOCATION_ID | strings |
+          select(test("^[0-9a-f]{32}$") and . != "00000000000000000000000000000000")] as $ids |
+        ("Resident: unit_id_records=\($ids|length) distinct_unit_ids=\($ids|unique|length)\n" | stderr | empty),
+        # Journal receipt wall time, not causality. Incomplete/out-of-order markers are inconclusive.
+        ($phases | split("\n") | map(select(length > 0))) as $p |
+        ([$p[0]] + $p[2:]) as $t |
+        (if ($p|length) == 7 and ($p[1] == "stage-running" or $p[1] == "stage" or $p[1] == "restart") and
+            (all($t[]; test("^[0-9]{10}[.][0-9]{6}$")) and $t == ($t|sort))
+          then ($t | map(gsub("[.]"; "") | tonumber)) as $edges |
+            [.[] | .__REALTIME_TIMESTAMP | if type == "string" then (tonumber? // null) else null end |
+              . as $ts | if . == null then 7 else [$edges[] | select(. <= $ts)] | length end] as $bins |
+            "Resident: mode=\($p[1]) wall_records[pre,refresh,gap,doctor,plugins_and_check,restart,post,unknown]=\([range(8) as $i | [$bins[] | select(. == $i)] | length])\n"
+          else "Resident: wall_records=unknown\n" end | stderr | empty),
+        length |
         ("Resident: post_cursor_starts=\(.)\n" | stderr | empty), (. == 1)' >/dev/null || {
       status=$?
       echo 'Resident: failure=start-proof' >&2
