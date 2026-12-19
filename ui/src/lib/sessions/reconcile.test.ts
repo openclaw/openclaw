@@ -7,6 +7,7 @@ import {
   reconcileRosterPresentationMetadata,
   reconcileSessionChanged,
   reconcileSessionHistory,
+  reconcileSessionRow,
 } from "./reconcile.ts";
 import { sessionsResult } from "./session-capability.test-support.ts";
 import * as sessionKeys from "./session-key.ts";
@@ -87,6 +88,36 @@ it("resolves roster owners only when carrying presentation fields", () => {
   expect(next?.sessions).toEqual([{ ...row, ...details }]);
   expect(parse).toHaveBeenCalledTimes(2);
   expect(row.lastMessagePreview).toBeUndefined();
+});
+
+it("reuses unchanged session rows without filtering snapshot keys", () => {
+  const rows = Array.from({ length: 200 }, (_, index) =>
+    sessionRow({ sessionId: String(index), label: "Task", snapshotAt: 1 }),
+  );
+  const compare = () => {
+    using filter = vi.spyOn(Array.prototype, "filter");
+    const reused = rows.every((row) => {
+      const incoming = { ...row, snapshotAt: 2 };
+      return reconcileSessionRow(incoming, row).row === row;
+    });
+    const copied = filter.mock.contexts.some(
+      (keys) => Array.isArray(keys) && keys.includes("snapshotAt"),
+    );
+    return { reused, copied };
+  };
+
+  expect(compare()).toEqual({ reused: true, copied: false });
+});
+
+it("ignores a missing snapshot time without hiding a change in session fields", () => {
+  const plain = sessionRow({ sessionId: "same", childSessions: ["child"] });
+  const sampled = { ...plain, snapshotAt: 1 };
+  const labeled = { ...plain, label: "Task" };
+
+  expect(reconcileSessionRow(plain, sampled).row).toBe(sampled);
+  expect(reconcileSessionRow(sampled, plain).row).toBe(plain);
+  expect(reconcileSessionRow(labeled, sampled).row).toEqual(labeled);
+  expect(reconcileSessionRow(sampled, labeled).row).toEqual(sampled);
 });
 
 it("compares unchanged history once and only confirms fields received", () => {
