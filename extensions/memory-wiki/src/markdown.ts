@@ -453,9 +453,11 @@ export function formatWikiLink(params: {
   if (params.renderMode === "obsidian") {
     return `[[${params.relativePath.replace(/\.md$/i, "")}|${params.title}]]`;
   }
-  const linkTarget = params.sourceRelativeTo
-    ? path.posix.relative(path.posix.dirname(params.sourceRelativeTo), params.relativePath)
-    : params.relativePath;
+  const linkTarget = (
+    params.sourceRelativeTo
+      ? path.posix.relative(path.posix.dirname(params.sourceRelativeTo), params.relativePath)
+      : params.relativePath
+  ).replaceAll("%", "%25");
   const destination = /[\s()<>]/.test(linkTarget)
     ? `<${linkTarget.replace(/[<>]/g, "\\$&")}>`
     : linkTarget;
