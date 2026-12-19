@@ -28,7 +28,7 @@ import { captureWorktreeRunEndContext, withWorktreeRunEnd } from "./run-end-life
 import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import type { ExactStateRetirement } from "./snapshot-exact-state-contract.js";
 import { readExactStateSnapshot } from "./snapshot-exact-state.js";
-import { worktreeSnapshotBase } from "./snapshot-ref.js";
+import { gitlinkSnapshotPrefix, worktreeSnapshotBase } from "./snapshot-ref.js";
 import { readExactRestoreReceipt } from "./snapshot-restore-exact.js";
 import type {
   ManagedWorktreeRecord,
@@ -304,6 +304,7 @@ async function prepareExactSnapshotRetirement(params: {
     ![
       `refs/openclaw/snapshots/${record.id}`,
       `refs/openclaw/snapshots/clean-v1/${record.id}`,
+      `${gitlinkSnapshotPrefix}${record.id}`,
     ].includes(ref) ||
     expected.expectedSnapshotRef !== ref ||
     record.removedAt !== expected.expectedRemovedAt ||

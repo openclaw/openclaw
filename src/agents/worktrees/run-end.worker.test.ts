@@ -45,6 +45,7 @@ import {
 } from "./registry-read.js";
 import { worktreeGcRevision } from "./registry-read.kernel.js";
 import { deferWorktreeCleanup, retireMissingRegistryWorktree } from "./registry-retirement.js";
+import { claimWorktreeRemovalInDatabase } from "./registry-run-end.worker.js";
 import {
   abortWorktreeRemovalRow as abortRemoval,
   claimWorktreeRemovalRow,
@@ -65,6 +66,7 @@ import {
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
+import { gitlinkSnapshotPrefix } from "./snapshot-ref.js";
 import type { WorktreeRegistryPredicate } from "./types.js";
 import { interceptWorktreeWorkerOperation } from "./worker-operation.test-support.js";
 
@@ -465,6 +467,21 @@ it("keeps session worktree row reads out of worker admission callbacks", async (
   admission.mockRestore();
   reads.restore();
   expect(getRegistryWorktree(env, record.id)?.removedAt).toEqual(expect.any(Number));
+});
+
+it("claims removal of retired gitlink-v1 snapshots in the worker", async () => {
+  const { env, database, claim } = await fixture();
+  const snapshotRef = `${gitlinkSnapshotPrefix}${claim.worktreeId}`;
+  await update(env, claim.worktreeId, { removedAt: 2, snapshotRef });
+
+  expect(() =>
+    claimWorktreeRemovalInDatabase(database.db, { ...claim, retiredRemoval: true }),
+  ).not.toThrow();
+  expect(
+    database.db
+      .prepare("SELECT owner FROM state_leases WHERE scope = 'worktree-run:synthetic'")
+      .get(),
+  ).toEqual({ owner: claim.token });
 });
 
 it("publishes compact insert and update receipts with the exact committed worktree projection", async () => {

@@ -28,6 +28,7 @@ import { getRegistryWorktree } from "./registry.test-support.js";
 import { resolveRepository } from "./repository-paths.js";
 import { makeWorktreeRecord, useManagedWorktreeTestRepository } from "./service.test-support.js";
 import { retireManagedWorktreeSnapshotById } from "./snapshot-host.js";
+import { gitlinkSnapshotPrefix } from "./snapshot-ref.js";
 import type { ManagedWorktreeRecord } from "./types.js";
 
 const execFileAsync = promisify(execFile);
@@ -164,42 +165,50 @@ describe("Exact removed worktree snapshot retirement", () => {
     await expectPreserved(expected);
   });
 
-  it.each(["capture", "head"])("retires only the exact CLI snapshot (%s)", async (kind) => {
-    if (kind === "head") {
-      await git("update-ref", "-d", snapshotRef);
-      snapshotRef = `refs/openclaw/snapshots/clean-v1/${record.id}`;
-      snapshot = source;
-      await git("update-ref", snapshotRef, snapshot);
-      await updateRegistryWorktree(env, record.id, { snapshotRef });
-    }
-    const cli = retirementCli();
-    await git("branch", record.branch, source);
-    const foreign: ManagedWorktreeRecord = {
-      ...record,
-      id: "a0000000-0000-4000-8000-000000000002",
-      name: "foreign",
-      path: path.join(root, "foreign"),
-      branch: "openclaw/foreign",
-      snapshotRef: "refs/openclaw/snapshots/a0000000-0000-4000-8000-000000000002",
-    };
-    await insertRegistryWorktree(env, foreign, { provisionedPaths: [] });
-    await git("update-ref", foreign.snapshotRef!, source);
-    const outcome = "refs/openclaw/pr-merge-outcomes/123";
-    await git("update-ref", outcome, source);
+  it.each(["capture", "head", "gitlink"])(
+    "retires only the exact CLI snapshot (%s)",
+    async (kind) => {
+      if (kind === "head") {
+        await git("update-ref", "-d", snapshotRef);
+        snapshotRef = `refs/openclaw/snapshots/clean-v1/${record.id}`;
+        snapshot = source;
+        await git("update-ref", snapshotRef, snapshot);
+        await updateRegistryWorktree(env, record.id, { snapshotRef });
+      } else if (kind === "gitlink") {
+        await git("update-ref", "-d", snapshotRef);
+        snapshotRef = `${gitlinkSnapshotPrefix}${record.id}`;
+        await git("update-ref", snapshotRef, snapshot);
+        await updateRegistryWorktree(env, record.id, { snapshotRef });
+      }
+      const cli = retirementCli();
+      await git("branch", record.branch, source);
+      const foreign: ManagedWorktreeRecord = {
+        ...record,
+        id: "a0000000-0000-4000-8000-000000000002",
+        name: "foreign",
+        path: path.join(root, "foreign"),
+        branch: "openclaw/foreign",
+        snapshotRef: "refs/openclaw/snapshots/a0000000-0000-4000-8000-000000000002",
+      };
+      await insertRegistryWorktree(env, foreign, { provisionedPaths: [] });
+      await git("update-ref", foreign.snapshotRef!, source);
+      const outcome = "refs/openclaw/pr-merge-outcomes/123";
+      await git("update-ref", outcome, source);
 
-    await cli.program.parseAsync(cli.argv);
-    expect(cli.output).toHaveBeenCalledExactlyOnceWith({ retired: true, id: record.id });
+      await cli.program.parseAsync(cli.argv);
+      expect(cli.output).toHaveBeenCalledExactlyOnceWith({ retired: true, id: record.id });
 
-    expect(registry()).toBeUndefined();
-    expect(await git("branch", "--list", record.branch)).toBe("");
-    await expect(git("show-ref", "--verify", snapshotRef)).rejects.toThrow();
-    await expect(fs.lstat(record.path)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(getRegistryWorktree(env, foreign.id)).toEqual(foreign);
-    for (const ref of [foreign.snapshotRef!, outcome, retainedRef]) {
-      await expectRef(ref);
-    }
-    expect(await git("show", "HEAD:README.md")).toBe("base");
-  });
+      expect(registry()).toBeUndefined();
+      expect(await git("branch", "--list", record.branch)).toBe("");
+      await expect(git("show-ref", "--verify", snapshotRef)).rejects.toThrow();
+      await expect(fs.lstat(record.path)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(getRegistryWorktree(env, foreign.id)).toEqual(foreign);
+      for (const ref of [foreign.snapshotRef!, outcome, retainedRef]) {
+        await expectRef(ref);
+      }
+      expect(await git("show", "HEAD:README.md")).toBe("base");
+    },
+  );
 
   it("requires retained source outside the managed branch lifecycle", async () => {
     await git("branch", record.branch, source);

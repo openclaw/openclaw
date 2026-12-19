@@ -41,6 +41,7 @@ import {
   worktreeRunLeaseScope,
   WORKTREE_REMOVING_LEASE_KEY,
 } from "./run-lease-owner.js";
+import { gitlinkSnapshotPrefix } from "./snapshot-ref.js";
 import type {
   ManagedWorktreeRecord,
   ProvisionedFileState,
@@ -518,6 +519,7 @@ export function claimWorktreeRemovalInDatabase(
         ![
           `refs/openclaw/snapshots/${params.worktreeId}`,
           `refs/openclaw/snapshots/clean-v1/${params.worktreeId}`,
+          `${gitlinkSnapshotPrefix}${params.worktreeId}`,
         ].includes(record.snapshot_ref ?? "")
       : params.retiredExact
         ? record.removed_at == null ||
