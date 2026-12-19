@@ -116,6 +116,16 @@ describe("specialized Vitest discovery", () => {
     },
   );
 
+  it("keeps an E2E match when another inherited scope is disjoint", () => {
+    const root = tempDirs.make("openclaw-e2e-disjoint-selection-");
+    const selected = "src/commands/models.set.e2e.test.ts";
+    writeTestFiles(root, [selected, "src/commands/other.e2e.test.ts", "ui/src/example.test.ts"]);
+    const includeFile = path.join(root, "include.json");
+    fs.writeFileSync(includeFile, JSON.stringify([selected, "ui/src/*.test.ts"]));
+    const config = createE2EVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile });
+    expect(discover(config.test, root)).toEqual([selected]);
+  });
+
   it("preserves each Control UI E2E project inventory", () => {
     const root = tempDirs.make("openclaw-specialized-ui-");
     const files = [

@@ -83,6 +83,25 @@ const infraFile = "src/infra/example.test.ts";
 const absoluteInfra = path.resolve(import.meta.dirname, "../..", infraFile);
 const helperFile = "ui/src/helper.ts";
 const uiOwner = ["ui/src/**/" + cliPatterns.nonBrowserTestBasenamePattern];
+
+it.each([["src/infra/boundary-path.test.ts", "git-root"], ["src/infra/boundary-pa"]])(
+  "leaves native listing filename filters to Vitest: %j",
+  (...filters) => {
+    expect(
+      cli.narrowIncludePatternsForCli(
+        ["src/infra/boundary-path.test.ts", "src/infra/git-root.test.ts"],
+        ["node", "vitest", "list", ...filters],
+      ),
+    ).toBeNull();
+  },
+);
+
+it("retains the UI owner when CLI narrowing cannot express an E2E intersection", () => {
+  expect(
+    cliPatterns.narrowIncludePatterns(uiOwner, ["ui/src/**/*.e2e.test.ts"], cli.matchesVitestGlob),
+  ).toEqual(uiOwner);
+});
+
 it.each([
   [infraFile, ["src/infra/**/*.test.ts"], absoluteInfra, true],
   [infraFile, [absoluteInfra], infraFile, true],
