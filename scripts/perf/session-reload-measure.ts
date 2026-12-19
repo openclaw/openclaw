@@ -1,13 +1,3 @@
-/**
- * Real bounded transcript reload with initial model history kept alive.
- * Seed synthetic state with team-shape-stress.ts and transcript-broadcast-measure.ts
- * --seed-history first; never use operator state. Run timing and allocation separately:
- * node --import ./scripts/tsx.mjs scripts/perf/session-reload-measure.ts \
- *   --state-dir .local/synthetic --iterations 2000 --output .local/reload.json
- * Add --allocations for sampled main-isolate allocation (including collected objects).
- * --source-dir selects only SessionManager core/codec from a prepared revision;
- * workers and all other modules use this checkout. Alternate base/candidate runs.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";

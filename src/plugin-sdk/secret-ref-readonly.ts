@@ -9,7 +9,6 @@ export type ReadOnlyEnvSecretRefResolution =
   | { status: "missing" }
   | { status: "blocked" };
 
-/** Resolve one configured secret without letting blocked refs borrow ambient credentials. */
 export function resolveReadOnlyEnvSecretRef(params: {
   value: unknown;
   path: string;
@@ -47,6 +46,5 @@ export function resolveReadOnlyEnvSecretRef(params: {
     return { status: "blocked" };
   }
   const envValue = params.normalizeValue(process.env[envId]);
-  // An absent selected value does not release the configured ref's credential ownership.
   return envValue ? { status: "available", value: envValue } : { status: "blocked" };
 }

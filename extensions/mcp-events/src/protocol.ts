@@ -8,7 +8,6 @@ import { sha256Hex as hashText } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { generateSecureToken } from "openclaw/plugin-sdk/secure-random-runtime";
 import { asOptionalRecord as record } from "openclaw/plugin-sdk/string-coerce-runtime";
 
-/** OpenAI's webhook profile, not the experimental polling/streaming extensions. */
 export const MCP_EVENTS_PROFILE = "openai-webhook-2026-07-28";
 export const MAX_EVENT_BYTES = 256 * 1024;
 export const CALLBACK_PREFIX = "/plugins/mcp-events/callback/";
@@ -54,12 +53,10 @@ function isoTimestamp(value: unknown): value is string {
   ) {
     return false;
   }
-  // Validate the authored day before an offset or 24:00 can move it to another day.
   const date = value.slice(0, 10);
   return new Date(`${date}T00:00:00Z`).toISOString().slice(0, 10) === date;
 }
 
-/** Canonical JSON gives subscribe and unsubscribe the same filter identity. */
 export function canonicalArguments(value: Record<string, unknown>): string {
   const visit = (input: unknown, depth: number): string => {
     if (depth > 64) {
@@ -111,7 +108,6 @@ function decodeBase64(value: string): Buffer | undefined {
   return Buffer.from(value, "base64");
 }
 
-/** Authenticate bytes before parsing; the subscription-id header is deliberately unused. */
 export function verifyWebhook(params: {
   headers: IncomingHttpHeaders;
   body: Buffer;
@@ -157,7 +153,6 @@ export function verifyWebhook(params: {
   }
 }
 
-/** `webhook-id` names the delivered message, not the event, so it is never compared with `eventId` (SEP-3415). */
 export function parseCallback(
   body: Buffer,
   definition: EventDefinition,
@@ -259,7 +254,6 @@ export function parseEventCatalog(value: unknown): {
     if (!event.delivery.includes("webhook")) {
       continue;
     }
-    // Compile now: a broken catalog must not create a subscription that can never accept data.
     validateJsonSchemaValue({ schema: inputSchema, value: {} });
     validateJsonSchemaValue({ schema: payloadSchema, value: {} });
     events.push({

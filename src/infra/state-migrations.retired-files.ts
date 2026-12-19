@@ -10,7 +10,6 @@ export function createRetiredStateInspectionError(
   filePath: string,
   cause: unknown,
 ): RetiredStateFormatError {
-  // Admission must refuse an uninspected source instead of falling back to the installed driver.
   return new RetiredStateFormatError(
     `Cannot inspect potentially retired state at ${filePath}: ${cause instanceof Error ? cause.message : String(cause)}. ` +
       "The files were left unchanged. Correct the source path or restore access, then retry the upgrade.",
@@ -21,7 +20,6 @@ export function createRetiredStateInspectionError(
 export function listExistingRetiredStateFiles(paths: readonly string[]): string[] {
   return paths.filter((filePath) => {
     try {
-      // A broken link still owns an operator-selected source; do not silently ignore it.
       fs.lstatSync(filePath);
       return true;
     } catch (error) {

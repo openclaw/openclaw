@@ -11,7 +11,6 @@ import type {
   CodexBindingAuthority,
 } from "./session-binding.js";
 
-/** Accepted child writes retain the captured parent lifecycle beyond foreground settlement. */
 export function createNativeSubagentSessionAuthority(
   parent: Awaited<ReturnType<typeof captureSessionEntryCurrentCheckAsync>> | undefined,
 ): CodexBindingAuthority | undefined {
@@ -43,20 +42,26 @@ export function createNativeSubagentAssignmentStore(params: {
   return {
     assertCurrent,
     assertCurrentAsync,
-    read: async () => {
+    read: async (childThreadId, onAcknowledged) => {
       const assignments =
-        (await bindingStore.readNativeSubagentAssignments?.(identity, owner)) ?? [];
+        (await bindingStore.readNativeSubagentAssignments?.(
+          identity,
+          owner,
+          childThreadId,
+          onAcknowledged,
+        )) ?? [];
       await assertCurrentAsync();
       return assignments;
     },
-    record: (assignment, assertSourceCurrent) =>
+    record: (assignment, assertSourceCurrent, condition) =>
       bindingStore.mutate(
         identity,
-        { kind: "record-native-subagent-assignment", owner, assignment },
+        { kind: "record-native-subagent-assignment", owner, assignment, ...condition },
         assertSourceCurrent,
         params.authority,
       ),
-    consume: async (assignment, assertSourceCurrent, undelivered) => {
+    consume: async (assignment, assertSourceCurrent, reason) => {
+      const undelivered = reason && "status" in reason ? reason : undefined;
       const applied = await bindingStore.mutate(
         identity,
         {
@@ -64,6 +69,7 @@ export function createNativeSubagentAssignmentStore(params: {
           owner,
           assignment,
           ...(undelivered ? { undelivered: true } : {}),
+          ...(reason && !("status" in reason) ? reason : {}),
         },
         assertSourceCurrent,
         params.authority,
@@ -102,7 +108,6 @@ export function createNativeSubagentAssignmentStore(params: {
             throw new Error(`Native completion note was ${note.kind}.`);
           }
         } catch (error) {
-          // A failed notice must never restart the retired completion's delivery.
           embeddedAgentLog.warn("Could not persist native completion retirement note", {
             childSessionKey: assignment.runId,
             error: formatErrorMessage(error),

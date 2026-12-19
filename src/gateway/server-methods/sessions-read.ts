@@ -27,6 +27,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import { errorShapeFromError } from "../error-shape.js";
@@ -103,6 +104,15 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       return;
     }
     if (params.scope !== undefined) {
+      const agentId = params.scope.agentId;
+      if (agentId?.trim() && !normalizeAgentIdSelectorStrict(agentId).ok) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, `Unknown agent id "${agentId}"`),
+        );
+        return;
+      }
       try {
         const pins = prepareSessionPinRead(options);
         if (!pins.canFilter && params.scope.pinned !== undefined) {
@@ -204,7 +214,6 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
             ),
           )
         : undefined;
-      // Selection runs in the caller's synchronous publication frame, after all worker waits.
       return () => {
         const currentPolicyConfig =
           context.getCommittedRuntimeConfig?.() ?? context.getRuntimeConfig();
@@ -212,8 +221,6 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           ? createSessionListEntryFilter({ client, cfg: currentPolicyConfig })
           : undefined;
         const entries = new Map<string, SessionEntry>();
-        // Role checks need one canonical metadata row. Unrestricted retired-store
-        // searches retain copied-transcript deduplication below.
         if (roleVisibilityFilter) {
           for (const rows of entriesByTarget ?? []) {
             for (const { sessionKey, entry } of rows) {
@@ -253,7 +260,6 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
             return true;
           }
           const lookup = { key: sessionKey, agentId: target.agentId, storePath: target.storePath };
-          // Worker results can predate a committed visibility or incarnation change.
           if (membershipProjection) {
             const current = membershipProjection.sharingTargetState(lookup);
             if (
@@ -277,7 +283,6 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
           const candidateKeys =
             scopedSessionKeys ?? entriesByTarget?.[index]?.map(({ sessionKey }) => sessionKey);
           const targetSessionKeys = candidateKeys?.filter((sessionKey) => {
-            // A shared physical store can include rows owned by another agent.
             const parsed = parseAgentSessionKey(sessionKey);
             return (
               (!parsed || normalizeAgentId(parsed.agentId) === agentId) &&
@@ -291,8 +296,6 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
             {
               ...target,
               query,
-              // Over-fetch retired multi-store searches so deduplication can still fill the caller's
-              // requested page when the same transcript was copied during a store migration.
               limit: configured ? params.limit : 25,
               ...(targetSessionKeys ? { sessionKeys: targetSessionKeys } : {}),
             },
@@ -310,7 +313,6 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         const targetResults = await Promise.all(
           requests.map((request) => searchSessionTranscripts(request)),
         );
-        // Current configuration, identity, and sharing must authorize the whole result page.
         const selectCurrent = await prepareSearch();
         if (!selectCurrent) {
           return;
@@ -393,7 +395,6 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         respond: respondToCaller,
         assertCurrent,
         beforeRespond: () => {
-          // Legacy receipts belong to admitted roster rows; delta clients retain socket baselines.
           if (
             client?.connId &&
             !hasGatewayClientCap(client.connect.caps, GATEWAY_CLIENT_CAPS.SESSION_ROW_DELTAS)
@@ -529,8 +530,6 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
         }
       }
 
-      // Later keys yield after earlier previews are buffered. Reauthorize the exact
-      // incarnations together, without another await before publishing their content.
       await withPreviewRows(
         buffered.map(({ preview }) => preview.key),
         (read) => {

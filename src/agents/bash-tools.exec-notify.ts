@@ -1,9 +1,12 @@
-/** Owns captured destinations and cancellation for background exec completion notifications. */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { enqueueBatchedSessionEventForHost as enqueueSessionEvent } from "../auto-reply/reply/session-event-batch.js";
+import {
+  enqueueBatchedSessionEventForHost as enqueueSessionEvent,
+  takeSessionEventBatchRetry,
+} from "../auto-reply/reply/session-event-batch.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
+  SessionEventReceipt,
   SessionEventTarget,
 } from "../auto-reply/reply/session-event-contract.js";
 import { captureSessionEventTargetForHost as captureSessionEventTarget } from "../auto-reply/reply/session-event-handoff.js";
@@ -12,20 +15,29 @@ import { runWithoutSessionActorStorage } from "../config/sessions/session-actor-
 import { isMissingOwedExecRequester } from "../config/sessions/session-pending-input-value.js";
 import { captureQueuedOperatorRecoverySource } from "../gateway/operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "../gateway/operator-run-recovery.js";
-import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
-import { prepareSessionPrincipalRunAuthority } from "../gateway/session-sharing-authorization-async.js";
+import type {
+  GatewayContextResolver,
+  GatewayRequestContext,
+} from "../gateway/server-methods/types.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
-import { withSystemEventOwner } from "../infra/system-event-ownership.js";
+import {
+  resolveSystemEventQueueKey,
+  withSystemEventOwner,
+} from "../infra/system-event-ownership.js";
 import {
   enqueueSystemEventWithReceipt,
+  hasSystemEventWakeCapacity,
   SystemEventQueueFullError,
 } from "../infra/system-events.js";
-import { logWarn } from "../logger.js";
-import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
+import { logInfo, logWarn } from "../logger.js";
+import {
+  bindGatewayContextResolver,
+  getInProcessGatewayRequestContext,
+} from "../plugins/runtime/gateway-request-scope.js";
 import { isGatewayRestartDraining } from "../process/gateway-work-admission.js";
 import { isIncognitoSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { chatRef, type ChatRef } from "../sessions/chat-ref.js";
@@ -34,6 +46,7 @@ import { isOneShotRunSessionKey, isSubagentSessionKey } from "../sessions/sessio
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import {
+  beginNotifyOnExit,
   hasExecYieldWake,
   listChatRunningSessions,
   listYieldAwaitableExecs,
@@ -41,10 +54,12 @@ import {
   markProcessAwaitedByYield,
   processSessionInstanceId,
   recordNotifyOnExitRemoval,
+  settleNotifyOnExit,
   type ProcessSession,
 } from "./bash-process-registry.js";
 import {
   appendExecTimeoutRetryGuidance,
+  hasExitWake,
   renderExecDroppedOutputNote,
   renderExecExitLabel,
   renderExecOutputFile,
@@ -53,7 +68,6 @@ import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js"
 
 export { hasExecYieldWake, listChatRunningSessions, listYieldAwaitableExecs };
 
-/** Capture the original session before spawning work that may outlive its turn. */
 export function prepareExecExitNotification(
   session: ProcessSession,
   subagentSession: boolean,
@@ -64,13 +78,10 @@ export function prepareExecExitNotification(
     return undefined;
   }
   const hiddenSubagent = subagentSession || isSubagentSessionKey(session.sessionKey);
-  // A one-shot run ends with its final reply; only a yield awaiting the command resumes it.
-  // Without sessions_yield (collectors, filtered tools) a hidden subagent keeps its passive notice.
   if (hiddenSubagent && !sessionsYieldAvailable) {
     return undefined;
   }
   const oneShot = subagentSession || isOneShotRunSessionKey(session.sessionKey);
-  // Ordinary event admission can address the cron run directly, unlike heartbeat drains.
   const targetKey = oneShot
     ? session.sessionKey
     : resolveEventSessionKeyForPolicy(session.sessionKey, session.eventRouting ?? {});
@@ -78,21 +89,21 @@ export function prepareExecExitNotification(
   if (!owner) {
     return undefined;
   }
+  const { operatorAuthority, gatewayContextResolver } = getGatewayToolCallerIdentity() ?? {};
   return captureSessionEventTarget(owner, targetKey, {
-    operatorAuthority: getGatewayToolCallerIdentity()?.operatorAuthority,
+    operatorAuthority,
     retainScheduledOrigin: true,
     runtimePolicySessionKey: targetKey === session.sessionKey ? runtimePolicySessionKey : undefined,
-    // The completion continues the requester's own command, not a new sender's request.
     retainRequesterOwner: true,
   }).then(
     (target) => {
       if (oneShot && sessionsYieldAvailable) {
         session.exitWakeAfterYield = true;
       }
+      bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
     },
     (error: unknown) => {
-      // A hidden subagent keeps its passive completion notice without a wake destination.
       if (!hiddenSubagent) {
         session.notifyOnExit = false;
       }
@@ -103,14 +114,11 @@ export function prepareExecExitNotification(
   );
 }
 
-/** A cron run executor resumes its yielded turn in place, keyed by the run's chat. */
 type ExecYieldResume = { awaited: Set<ProcessSession>; exits: string[]; changed?: () => void };
 const execYieldResumes = new Map<string, ExecYieldResume>();
 
-/** A chat is its agent plus session key; a raw key such as `global` is shared across agents. */
 type ExecChat = { agentId: string; sessionKey: string };
 const execChatKey = (chat: ExecChat) => `${chat.agentId}\0${chat.sessionKey}`;
-/** Failure logs name the session kind, never the session key or id. */
 const sessionKind = (sessionKey: string | undefined) =>
   isIncognitoSessionKey(sessionKey) ? "incognito" : "normal";
 const processChat = (session: ProcessSession) =>
@@ -118,21 +126,32 @@ const processChat = (session: ProcessSession) =>
     ? execChatKey({ agentId: session.agentId, sessionKey: session.sessionKey })
     : undefined;
 
-/** An accepted sessions_yield awaits these commands: each exit resumes the yielded chat. */
-export function awaitExecsForYield(sessions: readonly ProcessSession[]): void {
+function notificationOwners(session: ProcessSession) {
+  return session.wakeOwners ?? readExecRequestOwners(session);
+}
+
+export async function awaitExecsForYield(
+  sessions: readonly ProcessSession[],
+  runId?: string,
+  wakeOwners?: ProcessSession["wakeOwners"],
+) {
+  const writes: Promise<void>[] = [];
   for (const session of sessions) {
-    markProcessAwaitedByYield(session);
+    if (session.independentService && runId) {
+      session.wakeOwners = wakeOwners;
+    }
+    const write = markProcessAwaitedByYield(session, runId);
+    if (write) {
+      writes.push(write);
+    }
     const chat = processChat(session);
     if (chat) {
       execYieldResumes.get(chat)?.awaited.add(session);
     }
   }
+  await Promise.all(writes);
 }
 
-/**
- * Cron run executor: own resumption of this chat's yielded turns until disposed. `next` resolves
- * the wake text of every awaited exit so far, or undefined once nothing awaited remains.
- */
 export function openExecYieldResume(chat: ExecChat) {
   const key = execChatKey(chat);
   const state: ExecYieldResume = { awaited: new Set(), exits: [] };
@@ -160,19 +179,12 @@ export function openExecYieldResume(chat: ExecChat) {
   };
 }
 
-/** A background command silent this long gets one notice; it never stops the command. */
 const EXEC_STALL_QUIET_MS = 15 * 60_000;
-// One deadline per command, and one "noticed" mark: a command is noticed at most once.
 const execStallDeadlines = new WeakMap<ProcessSession, NodeJS.Timeout>();
-const execStallNoticed = new WeakSet<ProcessSession>();
+const execStallNotices = new WeakMap<ProcessSession, SessionEventReceipt | null>();
 
-/**
- * Arms the one quiet-output deadline of a wake-armed command. The deadline re-arms from the
- * last output until the command is quiet for the whole interval, then sends one notice.
- */
 export function armExecStallNotice(session: ProcessSession, subagentSession: boolean) {
   const sessionKey = session.sessionKey?.trim();
-  // Hidden subagents get passive exit notices only; a yielded run resumes on the exit itself.
   if (!sessionKey || subagentSession || isSubagentSessionKey(sessionKey)) {
     return;
   }
@@ -183,14 +195,11 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
   };
   const check = () => {
     execStallDeadlines.delete(session);
-    // A run that can yield on this command (a cron run) is resumed by its exit in place;
-    // a separate notice turn would queue behind that run. A durable command's launchd or
-    // systemd job records no output time, so its silence cannot be measured.
     if (
-      execStallNoticed.has(session) ||
+      execStallNotices.has(session) ||
       session.durable ||
       session.exitWakeAfterYield ||
-      session.resumesYieldedRun ||
+      session.resumesYieldedRun !== undefined ||
       session.exited ||
       session.exitNotified ||
       !session.notifyOnExit
@@ -199,12 +208,10 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
     }
     const lastOutputAt = session.processActivity?.lastOutputAtMs ?? session.startedAt;
     const quietMs = Date.now() - lastOutputAt;
-    // A command still inside its exec call reports to that call; only a handle is noticed.
-    // The 60 s floor keeps a quiet foreground command from re-checking in a tight loop.
     if (!session.backgrounded || quietMs < EXEC_STALL_QUIET_MS) {
       return schedule(Math.max(EXEC_STALL_QUIET_MS - Math.max(quietMs, 0), 60_000));
     }
-    execStallNoticed.add(session);
+    execStallNotices.set(session, null);
     notifyExecStall(session, sessionKey, quietMs);
   };
   schedule(EXEC_STALL_QUIET_MS);
@@ -228,10 +235,9 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
   ].join("\n");
   const id = `exec-stall:${processSessionInstanceId(session)}`;
   try {
-    // The notice outlives the turn that started the command, like the exit wake.
-    void runOutsideAsyncWorkScope(() =>
-      runWithoutSessionActorStorage(() =>
-        enqueueSessionEvent(
+    runOutsideAsyncWorkScope(() =>
+      runWithoutSessionActorStorage(() => {
+        const notice = enqueueSessionEvent(
           text,
           withExecRequestOwners(
             {
@@ -244,16 +250,20 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
               deliveryContext: session.notifyDeliveryContext,
               expectedTarget: target,
             },
-            readExecRequestOwners(session),
+            notificationOwners(session),
           ),
-        ).settled.then((outcome) => {
+          "individual",
+        );
+        execStallNotices.set(session, notice);
+        void notice.settled.then((outcome) => {
+          execStallNotices.set(session, null);
           if (outcome.status === "failed") {
             logWarn(
               `exec: stall notice ${session.id} was not delivered (${sessionKind(eventSessionKey)} session; ${outcome.error}).`,
             );
           }
-        }),
-      ),
+        });
+      }),
     );
   } catch (error) {
     logWarn(
@@ -266,13 +276,23 @@ export async function maybeNotifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
   subagentSession: boolean,
+  resolveGatewayContext: GatewayContextResolver = getInProcessGatewayRequestContext,
 ) {
   const chat = processChat(session);
   clearTimeout(execStallDeadlines.get(session));
   execStallDeadlines.delete(session);
+  const stall = execStallNotices.get(session);
+  if (stall) {
+    execStallNotices.set(session, null);
+    try {
+      stall.cancel();
+    } catch {
+      logWarn("exec: could not withdraw a pending stall notice on command exit");
+    }
+  }
   const resume = chat ? execYieldResumes.get(chat) : undefined;
   if (!resume?.awaited.has(session)) {
-    return notifyOnExit(session, status, subagentSession);
+    return notifyOnExit(session, status, subagentSession, resolveGatewayContext);
   }
   try {
     const eventText = prepareExecExitWake(session, status);
@@ -280,13 +300,11 @@ export async function maybeNotifyOnExit(
       resume.exits.push(eventText);
     }
   } finally {
-    // A suppressed exit (Stop, kill) still releases the yielded run.
     resume.awaited.delete(session);
     resume.changed?.();
   }
 }
 
-/** Claims the exit once and renders its wake text, or undefined when the exit starts no turn. */
 function prepareExecExitWake(
   session: ProcessSession,
   status: "completed" | "failed",
@@ -294,19 +312,37 @@ function prepareExecExitWake(
   if (session.exitNotified) {
     return undefined;
   }
-  if (
-    !session.backgrounded ||
-    !session.notifyOnExit ||
-    session.requestCancelled ||
-    readExecRequestOwners(session)?.some((owner) => owner.signal.aborted) ||
-    session.terminalPollObserved ||
-    !session.sessionKey?.trim()
-  ) {
+  const skipped = !session.backgrounded
+    ? "not backgrounded"
+    : !session.notifyOnExit
+      ? "notify off"
+      : session.resumesYieldedRun === false
+        ? "yield wake retired"
+        : session.requestCancelled
+          ? "request cancelled"
+          : notificationOwners(session)?.some((owner) => owner.signal.aborted)
+            ? "request owner stopped"
+            : session.terminalPollObserved
+              ? "result already polled"
+              : !session.sessionKey?.trim()
+                ? "no session"
+                : undefined;
+  // Log only wakes that were promised: awaited by a yield, or a backgrounded exec whose
+  // result told the model its exit wakes the conversation.
+  const logSkipped = (reason: string) => {
+    if (session.resumesYieldedRun !== undefined || (session.backgrounded && hasExitWake(session))) {
+      logInfo(
+        `exec: armed exit wake for ${session.id} skipped (${sessionKind(session.sessionKey)} session; ${reason}).`,
+      );
+    }
+  };
+  if (skipped) {
+    logSkipped(skipped);
     return undefined;
   }
   session.exitNotified = true;
-  // Requested stops must not wake another turn to relay leftover output.
   if (session.exitReason === "manual-cancel" && session.finalizationFailed !== true) {
+    logSkipped("stopped by request");
     return undefined;
   }
   const tail = session.tail;
@@ -337,17 +373,12 @@ function prepareExecExitWake(
   return appendExecTimeoutRetryGuidance(summary, session.exitReason);
 }
 
-/** Preserve unavailable custody: it must never turn into a session-principal fallback. */
 export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
   return captureQueuedOperatorRecoverySource(
     target && readSessionEventTargetOperatorAuthority(target),
   );
 }
 
-/**
- * Admits a saved requester again and captures their chat as them, so the wake runs as them. The
- * caller releases the admission once the wake and its retry settle (`wakeOwedExec` resolves).
- */
 export async function captureOwedRequesterTarget(
   to: ChatRef,
   source: unknown,
@@ -357,6 +388,9 @@ export async function captureOwedRequesterTarget(
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
   }
+  // Load Gateway sharing policy only for owed wakes, before taking custody of the admission.
+  const { prepareSessionPrincipalRunAuthority } =
+    await import("../gateway/session-sharing-authorization-async.js");
   const admitted = await restoreGatewayQueuedOperatorRecovery({
     agentId: to.agentId,
     context,
@@ -377,8 +411,6 @@ export async function captureOwedRequesterTarget(
     admitted.release();
     throw error;
   }
-  // The session-run owner takes custody of the source and verifies the physical destination,
-  // selected agent, session incarnation, sharing permission, and required sandbox together.
   const authorized = await prepareSessionPrincipalRunAuthority({
     ...to,
     sessionId: target.sessionId,
@@ -390,14 +422,10 @@ export async function captureOwedRequesterTarget(
     assertCurrent,
   });
   assertAuthorized = authorized.assertCurrent;
+  bindGatewayContextResolver(target, context.resolveGatewayContext);
   return { target, release: authorized.release };
 }
 
-/**
- * Deliver a command result through session-event admission. A stored result has at most one
- * retry from its owed row. Without that row the occurrence itself holds the only notification.
- * Keep the target's admission until the final attempt settles.
- */
 export function wakeOwedExec(
   owed: Owed,
   options: Omit<SessionEventOptions, "agentId" | "sessionKey" | "source"> = {},
@@ -411,38 +439,84 @@ export function wakeOwedExec(
       : undefined;
   let receipt: ReturnType<typeof enqueueSessionEvent>;
   try {
-    receipt = enqueueSessionEvent(owed.text, {
-      ...options,
-      execResultStored: storedRetries !== undefined,
-      agentId: owed.to.agentId,
-      sessionKey: owed.to.sessionKey,
-      source: "exec",
-      sourceRunId: owed.originFacts?.sourceRunId,
-      contextKey: owed.id,
-      sourceTurnId: owed.id,
-    });
+    receipt = enqueueSessionEvent(
+      owed.text,
+      {
+        ...options,
+        execResultStored: storedRetries !== undefined,
+        agentId: owed.to.agentId,
+        sessionKey: owed.to.sessionKey,
+        source: "exec",
+        sourceRunId: owed.originFacts?.sourceRunId,
+        contextKey: owed.id,
+        sourceTurnId: owed.id,
+      },
+      storedRetries === 0 ? "retry" : "shared",
+    );
   } catch (error) {
-    // A refused enqueue (for example a full wake pool) settles like a wake that never started.
-    const failed = { status: "failed", executionStarted: false, delivered: false } as const;
-    return settleOwedExecWake(owed, { ...failed, error: formatErrorMessage(error) }, wakeAgain);
+    const failure: SessionEventOutcome = {
+      status: "failed",
+      executionStarted: false,
+      delivered: false,
+      error: formatErrorMessage(error),
+    };
+    if (wakeAgain && error instanceof SystemEventQueueFullError) {
+      const ready = takeSessionEventBatchRetry(owed.to.agentId, owed.to.sessionKey);
+      let stopped = false;
+      if (ready) {
+        onWake?.(() => {
+          if (stopped) {
+            return false;
+          }
+          stopped = true;
+          ready.release();
+          return true;
+        });
+      }
+      return Promise.resolve(ready?.promise)
+        .then(() =>
+          settleOwedExecWake(owed, failure, (pending) => {
+            if (stopped) {
+              return withhold(pending, "user-stop");
+            }
+            const queueKey = resolveSystemEventQueueKey(pending.to.sessionKey, pending.to.agentId);
+            const retry = hasSystemEventWakeCapacity(queueKey)
+              ? wakeAgain(pending)
+              : withhold(pending, "failed");
+            ready?.release();
+            return retry;
+          }),
+        )
+        .finally(() => ready?.release());
+    }
+    return settleOwedExecWake(owed, failure, wakeAgain);
   }
   onWake?.(receipt.cancel);
   return receipt.settled.then((outcome) => {
     if (outcome.status === "completed") {
       onCompleted?.();
+    } else if (outcome.status === "failed") {
+      const shared = receipt.retryFolded?.(async (target, bind) => {
+        let completed = false;
+        const retry = (stored: Owed) =>
+          wakeOwedExec(stored, { ...options, expectedTarget: target }, bind, 0, () => {
+            completed = true;
+          });
+        await settleOwedExecWake(owed, outcome, wakeAgain ? retry : undefined);
+        return completed;
+      });
+      if (shared) {
+        return shared.then((completed) => {
+          if (completed) {
+            onCompleted?.();
+          }
+        });
+      }
     }
     return settleOwedExecWake(owed, outcome, wakeAgain);
   });
 }
 
-/**
- * Settles a wake by the stored row, not by its outcome; a row its turn appended or a fold
- * consumed needs nothing. A completed wake that left the row pending answered it inside a shared
- * turn's input (its fold failed); the row is hidden. A failed wake with a retry left wakes the
- * chat again from the stored row, whose text a fold may have joined. A stop, or a failure with
- * no retry left, withholds the result with that cause. Restart drains leave the row owed for
- * restart recovery.
- */
 async function settleOwedExecWake(
   owed: Owed,
   outcome: SessionEventOutcome,
@@ -451,6 +525,10 @@ async function settleOwedExecWake(
   if (outcome.status === "failed") {
     logWarn(
       `exec: completion delivery failed (${sessionKind(owed.to.sessionKey)} session; ${outcome.error}); inspect the process result.`,
+    );
+  } else if (outcome.status === "cancelled") {
+    logInfo(
+      `exec: completion ${owed.id} wake cancelled (${sessionKind(owed.to.sessionKey)} session; turn ${outcome.executionStarted ? "started" : "not started"}).`,
     );
   }
   try {
@@ -476,6 +554,7 @@ async function notifyOnExit(
   session: ProcessSession,
   status: "completed" | "failed",
   subagentSession: boolean,
+  resolveGatewayContext: GatewayContextResolver,
 ) {
   const eventText = prepareExecExitWake(session, status);
   const sessionKey = session.sessionKey?.trim();
@@ -491,9 +570,8 @@ async function notifyOnExit(
       contextKey: `exec:${session.id}`,
       deliveryContext: session.notifyDeliveryContext,
     },
-    readExecRequestOwners(session),
+    notificationOwners(session),
   );
-  // A yielded hidden subagent resumes through an ordinary wake turn; otherwise it gets a passive notice.
   if (session.resumesYieldedRun || (!subagentSession && !isSubagentSessionKey(sessionKey))) {
     const agentId = session.agentId ?? parseAgentSessionKey(eventSessionKey)?.agentId;
     const target = session.notifySessionTarget;
@@ -504,7 +582,6 @@ async function notifyOnExit(
       return;
     }
     try {
-      // A restored process carries its saved requester; a live one has it on the captured target.
       const operatorSource =
         session.operatorSource ??
         captureExecRequesterSource(target) ??
@@ -512,21 +589,15 @@ async function notifyOnExit(
           kind: "unavailable",
           reason: "no-source",
         } as const);
-      // The result is stored before any delivery: a Goal check or restart sees it from here on.
       const owed: Owed = {
         id: `exec:${processSessionInstanceId(session)}`,
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
         kind: "exec",
         text: eventText,
-        // Restart recovery replays the requester through admission, not the session principal.
         originFacts: { operatorSource, sourceRunId: session.startedByRunId },
       };
-      // The completion outlives the turn that started the command, so it stores and wakes under
-      // its own session actor and work scope: an incognito turn's actor and signal end with it.
       await runOutsideAsyncWorkScope(() =>
         runWithoutSessionActorStorage(async () => {
-          // A store failure must not drop the result: it is delivered live once, without a
-          // stored row to retry from or to replay after a restart.
           const stored = await owe(owed).then(
             () => true,
             (error: unknown) => {
@@ -546,13 +617,11 @@ async function notifyOnExit(
           }
           let admitted: { target: SessionEventTarget; release: () => void } | undefined;
           if (session.operatorSource) {
-            // A restored process wakes as its requester, admitted again now. If their access
-            // ended, the stored result stays in the chat with that cause.
             try {
               admitted = await captureOwedRequesterTarget(
                 owed.to,
                 session.operatorSource,
-                getInProcessGatewayRequestContext(),
+                resolveGatewayContext(),
                 () => target.assertCurrent?.(),
               );
             } catch (error) {
@@ -563,11 +632,15 @@ async function notifyOnExit(
               return;
             }
           }
-          // A live process releases its execution hold at finalization. Keep its requester
-          // across the gap between a failed receipt and the retry from the stored row.
           const release =
             admitted?.release ??
             (stored ? readSessionEventTargetOperatorAuthority(target)?.retain?.() : undefined);
+          if (session.resumesYieldedRun) {
+            logInfo(
+              `exec: delivering exit wake ${owed.id} for ${session.id} (${sessionKind(eventSessionKey)} session; yielded run ${session.yieldWaiterRunId ?? "none"}).`,
+            );
+          }
+          beginNotifyOnExit(session);
           void wakeOwedExec(
             owed,
             {
@@ -577,7 +650,10 @@ async function notifyOnExit(
             (cancel) => recordNotifyOnExitRemoval(session, cancel),
             stored ? 1 : undefined,
             () => markExitNoticeAdopted(session),
-          ).finally(() => release?.());
+          ).finally(() => {
+            settleNotifyOnExit(session);
+            release?.();
+          });
         }),
       );
     } catch (error) {
@@ -587,7 +663,6 @@ async function notifyOnExit(
     }
     return;
   }
-  // Subagent results remain available to process poll and the announce owner.
   try {
     const remove = enqueueSystemEventWithReceipt(
       eventText,

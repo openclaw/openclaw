@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { sendJsonNoStore } from "../infra/http-json.js";
+import { readPluginToolRefusedBeforeEntry } from "../plugins/plugin-instance-error.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { normalizeMessageChannel } from "../utils/message-channel.js";
 import {
@@ -18,7 +19,11 @@ import type { ToolsInvokeInput } from "./tools-invoke-shared.js";
 
 const DEFAULT_BODY_BYTES = 2 * 1024 * 1024;
 
-/** Handle `/tools/invoke` requests and return false when another HTTP route should handle them. */
+function sendRetryLater(res: ServerResponse, message: string) {
+  res.setHeader("Retry-After", "1");
+  sendJsonNoStore(res, 503, { ok: false, error: { type: "unavailable", message } });
+}
+
 export async function handleToolsInvokeHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -43,9 +48,6 @@ export async function handleToolsInvokeHttpRequest(
     return true;
   }
 
-  // /tools/invoke uses the same HTTP trust model as the OpenAI-compatible APIs: the request is
-  // admitted once as the principal its credential names (the shared token or password names the
-  // Gateway owner) and the tool runs with that admitted grant.
   const authResult = await authorizeScopedGatewayHttpRequestOrReply({
     ...opts,
     req,
@@ -60,16 +62,11 @@ export async function handleToolsInvokeHttpRequest(
     return true;
   }
   if (opts.isStartupPluginRuntimeReady?.() === false) {
-    res.setHeader("Retry-After", "1");
-    sendJsonNoStore(res, 503, {
-      ok: false,
-      error: { type: "unavailable", message: "Tool policies are starting. Please retry." },
-    });
+    sendRetryLater(res, "Tool policies are starting. Please retry.");
     return true;
   }
   const abortController = new AbortController();
   const operatorAccessAuthority = requestAuth.operatorAccessAuthority;
-  // Admitted once above; operator access revocation applies to the next request.
   const signal = abortController.signal;
   const stopWatchingDisconnect = watchClientDisconnect(req, res, abortController);
   let releaseAdmission: (() => void) | undefined;
@@ -89,7 +86,6 @@ export async function handleToolsInvokeHttpRequest(
     }
     const body = (bodyUnknown ?? {}) as ToolsInvokeInput;
 
-    // Resolve message channel/account hints (optional headers) for policy inheritance.
     const messageChannel = normalizeMessageChannel(
       getHeader(req, "x-openclaw-message-channel") ?? "",
     );
@@ -161,9 +157,16 @@ export async function handleToolsInvokeHttpRequest(
       sendJson(res, outcome.status, { ok: false, error: outcome.error });
     }
   } catch (error) {
-    if (!res.writableEnded && !res.destroyed) {
-      throw error;
+    if (res.writableEnded || res.destroyed) {
+      return true;
     }
+    // Tool resolution or entry hit a plugin generation that was replaced or retired mid-request.
+    // No plugin code of this call ran; a retry resolves against the live generation.
+    if (readPluginToolRefusedBeforeEntry(error) !== undefined && !res.headersSent) {
+      sendRetryLater(res, "A plugin was reloaded during this request. Please retry.");
+      return true;
+    }
+    throw error;
   } finally {
     stopWatchingDisconnect();
     releaseAdmission?.();

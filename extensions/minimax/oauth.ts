@@ -71,7 +71,6 @@ async function withMiniMaxOAuthResponse<T>(
   }
 }
 
-// Sign-in HTTP failures are typed; the provider's response body never reaches the message.
 function miniMaxSignInHttpFailure(status: number): ProviderAuthFailure {
   return new ProviderAuthFailure(
     status === 429 ? "rate_limited" : status >= 500 ? "provider_unavailable" : "grant_rejected",
@@ -92,7 +91,6 @@ type MiniMaxOAuthToken = {
   expires: number;
   resourceUrl?: string;
   notification_message?: string;
-  /** Regional token endpoint that issued the credential; refresh is bound to it. */
   tokenEndpoint?: string;
 };
 
@@ -152,7 +150,6 @@ async function parseMiniMaxOAuthTokenResponse(
     return { status: "pending" };
   }
 
-  // A refresh response may omit refresh_token when the server does not rotate it.
   const refresh = payload.refresh_token === undefined ? previousRefresh : payload.refresh_token;
   if (
     typeof payload.access_token !== "string" ||
@@ -184,13 +181,6 @@ async function parseMiniMaxOAuthTokenResponse(
   };
 }
 
-/**
- * Refresh a MiniMax Portal OAuth credential at the token endpoint its login
- * recorded. The refresh token is only sent back to that regional endpoint:
- * credentials without a recorded endpoint (saved before refresh existed) and
- * credentials whose configured base URL now names the other region are refused
- * before any request, since either could send the token across regions.
- */
 export async function refreshMiniMaxPortalOAuthCredential(
   credential: OAuthCredential,
   providerBaseUrl: string | undefined,
@@ -239,12 +229,8 @@ export async function loginMiniMaxPortalOAuth(params: {
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<MiniMaxOAuthToken> {
-  // Ensure env-based proxy dispatcher is active before any outbound fetch calls.
-  // Without this, HTTP_PROXY/HTTPS_PROXY env vars are silently ignored.
   ensureGlobalUndiciEnvProxyDispatcher();
   const region = params.region ?? "global";
-  // Channel login authority can be revoked without aborting the signal, so check both
-  // before every request and after every await that can outlive that authority.
   const assertCurrent = () => {
     params.signal?.throwIfAborted();
     params.assertCurrent?.();
@@ -265,7 +251,6 @@ export async function loginMiniMaxPortalOAuth(params: {
     },
     async (response) => {
       if (!response.ok) {
-        // Release closes the dispatcher, so cancel the unread body first.
         await response.body?.cancel().catch(() => undefined);
         throw miniMaxSignInHttpFailure(response.status);
       }
@@ -305,9 +290,7 @@ export async function loginMiniMaxPortalOAuth(params: {
   ];
   try {
     await params.openUrl(verificationUrl);
-  } catch {
-    // Fall back to manual copy/paste if browser open fails.
-  }
+  } catch {}
   assertCurrent();
   if (params.deviceCode) {
     await params.deviceCode({
@@ -322,7 +305,6 @@ export async function loginMiniMaxPortalOAuth(params: {
   assertCurrent();
 
   let pollIntervalMs = resolvePositiveTimerTimeoutMs(oauth.interval, 2000);
-  // The authorization endpoint returns an absolute millisecond deadline.
   const expireTimeMs = oauth.expired_in;
 
   while (Date.now() < expireTimeMs) {

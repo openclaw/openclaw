@@ -36,6 +36,42 @@ function dmWarnings(
 const forChannel = (issues: ReturnType<typeof warnings>, channel: string) =>
   issues.filter((issue) => issue.path.startsWith(`channels.${channel}`));
 
+it("uses the channel-owned Synology allowlist key and policy options", () => {
+  const id = "synology-chat";
+  const issues = forChannel(
+    warnings(
+      {
+        channels: {
+          [id]: {
+            dmPolicy: "open",
+            allowedUserIds: "42",
+            accounts: { work: { allowedUserIds: "42, *" } },
+          },
+        },
+      },
+      [
+        createPluginManifestRecordFixture({
+          id,
+          channels: [id],
+          packageChannel: {
+            id,
+            doctorCapabilities: { dmAllowFromKey: "allowedUserIds", dmSupportsPairing: false },
+          },
+        }),
+      ],
+    ),
+    id,
+  );
+  expect(issues).toEqual([
+    {
+      path: "channels.synology-chat.allowedUserIds",
+      message: expect.stringContaining(
+        'Add "*" to channels.synology-chat.allowedUserIds or set channels.synology-chat.dmPolicy to "allowlist".',
+      ),
+    },
+  ]);
+});
+
 type OwnerCase = [
   name: string,
   entries: Record<string, PluginEntryConfig>,

@@ -204,7 +204,7 @@ not grant access during a policy failure.
 - `controlUi.allowedOrigins`: explicit browser-origin allowlist for Gateway browser connections. When omitted, defaults to `gateway.publicOrigin` if configured. An explicit list, including `[]`, replaces this default. Private same-origin LAN/Tailnet UI loads from loopback, RFC1918/link-local, `.local`, `.ts.net`, or Tailscale CGNAT hosts are accepted without enabling Host-header fallback.
 - `controlUi.environment`: optional visual identity for distinguishing Gateway environments. Set `{ label: "edge", color: "amber" }` to show a matching top stripe, agent-avatar ring, environment pills, browser-title suffix, and tinted favicon. `label` is trimmed and must contain 1–24 characters. `color` must be `teal`, `amber`, `purple`, `coral`, `pink`, `blue`, `green`, `red`, or `gray`. The label and color are visible before sign-in; omit the setting to keep the default appearance unchanged.
 - `controlUi.newSessionModelDefaults`: `"last-used"` (default) restores remembered new-session model, runtime, and reasoning choices. Set `"configured"` to start fresh drafts with the selected agent’s configured defaults instead. Applies to `/new` and the command palette in the UI served by this Gateway, after browser refresh or reconnect. Explicit choices remain editable and survive reload with the current unsent draft; submitting that draft retires its choices so the next fresh draft uses configured defaults. Existing conversations are untouched. Workspace, placement, and Fast Mode preferences are preserved; stored preferences are not deleted. Configure the desired model and `thinkingDefault` on the agent (or `agents.defaults`); this setting does not force a particular model or reasoning level.
-- `controlUi.communityInvite`: show a dismissible **Community** card at the bottom of the expanded sidebar, with links to Discord, Reddit, and X. On phones, the card uses a compact layout in the navigation drawer. Default: `true`. Set `false` on the Gateway serving the UI to hide the card for every browser using that deployment, including browsers connected to a different remote Gateway. The setting hot-reloads; existing pages pick it up after browser refresh or reconnect. Browser-local dismissals remain honored when this setting is re-enabled.
+- `controlUi.communityInvite`: show a dismissible **Community** card at the bottom of the expanded sidebar, with a link to Discord. On phones, the card uses a compact layout in the navigation drawer. Default: `true`. Set `false` on the Gateway serving the UI to hide the card for every browser using that deployment, including browsers connected to a different remote Gateway. The setting hot-reloads; existing pages pick it up after browser refresh or reconnect. Re-enabling this setting keeps browser dismissals of the current invitation.
 - `controlUi.github.token`: optional SecretRef-backed service credential for GitHub-backed profile verification, Control UI project discovery, and GitHub hover previews without a managed agent identity. Set `controlUi.github.host` to the selected `gateway.github.host` for Enterprise repository service access. An omitted credential host means `github.com`; a mismatched host is rejected before a request. Public profile metadata verification stays on the public issuer and uses only an eligible public credential; the sign-in provider owns the person's identity. Metadata caching and quota cooldowns are automatic; see [Gateway profile and GitHub credit](/concepts/user-model#gateway-profile-and-github-credit). Hover previews prefer the selected agent's effective `tools.github` identity, including an inherited system identity, and remain restricted to public repositories. Prefer this explicit setting when the Gateway should own service access independently of its shared process environment. When omitted, the shared `GH_TOKEN` then `GITHUB_TOKEN` fallback applies only to `github.com`, so Enterprise service access needs an explicit host-bound credential. An explicitly configured but unavailable credential blocks the request instead of allowing an unrelated credential. Its exact environment or store name is excluded from agent execution; a custom name does not clear unrelated native `GH_TOKEN` or `GITHUB_TOKEN` values. This credential is separate from `tools.github` agent identities and does not create an OS-user security boundary.
   Session PR summaries and CI details use the host recorded by the repository or checkout. Public GitHub sessions stay on the public API and use anonymous access while an Enterprise host is selected; Enterprise credentials and cached private results never cross into those sessions.
 
@@ -478,24 +478,38 @@ plugins such as Knowledge also keep their own workers. Runtimes where closing a 
 database is not qualified to release its native resources (such as Bun on Windows) keep
 dedicated workers too, because their cleanup relies on worker exit.
 
-Hosted endpoints share one thread and one failure boundary. Their work runs in turn, so a
-long transcript read delays other hosted work until it finishes. A failed, cancelled or
-timed-out hosted task replaces the whole shared host: every hosted endpoint's in-flight work
-fails with an explicit error, and the next request starts a new host. Neither profile is a
-memory cap or OOM guarantee. One-shot CLI commands outside the Gateway, such as
+Hosted endpoints share one thread. Their work runs in turn, so a long transcript read delays
+other hosted work until it finishes. An individual read can fail while sibling work continues.
+For example, cancelling a state read before dispatch or with its reply already available
+can leave the database writer running on the same thread.
+
+If the physical worker terminates, in-flight work on all its endpoints fails with an explicit
+error. A later request starts a new host. Neither profile is a memory cap or OOM guarantee.
+One-shot CLI commands outside the Gateway, such as
 `openclaw agent --local`, use the shared host the same way, whatever this setting is.
 
 ### Lean startup
 
 Lean also lowers memory use while the Gateway starts:
 
+- **Full model inventory waits for demand.** Enabling the Control UI alone does not
+  load the full provider catalog. Model lists initially use prepared rows; opening
+  a model picker or requesting inventory fills in discovered rows in the background.
+  The first use can be slower. Explicit refresh, native model inventory and
+  authentication still use their normal acquisition paths, and acquired catalogs
+  continue to refresh after configuration or credential changes.
 - **Post-ready work waits for a quiet Gateway.** Standard starts post-ready maintenance
   500 ms after startup settles. That covers session reconcile, disk-budget and archive
-  sweeps, worktree maintenance, the skills refresh, cron start, prewarming and the
+  sweeps, worktree maintenance, the skills refresh, cron start and the
   restart-sentinel wake. Lean first checks 2 seconds after startup settles. If requests
   are still running, such as a first agent turn, it checks again every second until
   they finish. After 60 seconds it starts the work anyway, so a busy Gateway can't
   postpone maintenance indefinitely. Requests never wait for this work.
+- **Optional services start on demand.** Lean skips startup prewarming for chat and
+  session handlers, session history, memory search, plugin management and context-window
+  metadata. These features remain available; their first use can take longer. Standard
+  keeps prewarming them after startup. Sandbox dependency-template preparation remains
+  available in both profiles to fulfill workspace requests.
 - **Command children spawn directly.** Lean doesn't start the Linux spawn broker, the
   same as hosts with 1 GiB or less. Commands and SQLite readers spawn from the
   Gateway, trading some fork latency for the broker's memory. The plugin

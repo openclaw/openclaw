@@ -155,7 +155,6 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
         abort: vi.fn(),
       };
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
-        // The native handle belongs to the turn already admitted by execution.
         setActiveEmbeddedRun(sessionId, handle, sessionKey);
         params.onDeferredLifecycleOwner?.({
           beginRetryWait: () => undefined,
@@ -176,7 +175,6 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
           sessionWriter: fact.target,
           compaction: { count, durable: [fact] },
         });
-        // A user stop is its own terminal outcome, never completed or failed.
         expect(onAgentRunTerminalOutcome).toHaveBeenCalledExactlyOnceWith("aborted");
         expect(isSessionRunActive(sessionId)).toBe(false);
         const terminals = terminalEvents(result.runId);

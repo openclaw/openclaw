@@ -10,6 +10,7 @@ struct StaleGatewayServiceReplacementTests {
 
     private func replacement(
         _ recorder: Recorder,
+        phase: String = "pending",
         restartError: String? = nil,
         publishError: Error? = nil) -> StaleGatewayServiceReplacement
     {
@@ -17,6 +18,7 @@ struct StaleGatewayServiceReplacementTests {
             publish: {
                 recorder.steps.append("publish")
                 if let publishError { throw publishError }
+                return .init(phase: phase)
             },
             restart: { recorder.steps.append("restart")
                 return restartError
@@ -28,6 +30,63 @@ struct StaleGatewayServiceReplacementTests {
         let recorder = Recorder()
         try await self.replacement(recorder).run()
         #expect(recorder.steps == ["publish", "restart", "settle ok"])
+    }
+
+    @Test func `a kept newer serving release is neither restarted nor settled`() async throws {
+        let recorder = Recorder()
+        try await self.replacement(recorder, phase: "kept").run()
+        #expect(recorder.steps == ["publish"])
+    }
+
+    @Test func `a prior commit cannot settle a refused restart`() async throws {
+        let recorder = Recorder()
+        let replacement = self.replacement(recorder, phase: "committed", restartError: "restart refused")
+        let error = await #expect(throws: StaleGatewayServiceReplacement.Failure.self) { try await replacement.run() }
+        #expect(error?.message == "restart refused")
+        #expect(recorder.steps == ["publish", "restart"])
+    }
+
+    @Test func `a matching direct service still needs its pending handoff`() async throws {
+        let state = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: state) }
+        let runtime = BundledRuntime(root: state.appendingPathComponent("runtime/current-build"))
+        let service = GatewayLaunchAgentManager.InstalledServiceCLI(
+            prefix: runtime.cliCommand, sqliteLibrary: runtime.sqliteLibrary.path)
+        func needsHandoff() async -> Bool {
+            await StaleGatewayServiceReplacement.needsHandoff(service, buildID: "current-build", state: state)
+        }
+        #expect(service.matchesBundledRuntime(runtime))
+        #expect(await needsHandoff() == false)
+        let releases = state.appendingPathComponent("git-install/releases")
+        try FileManager.default.createDirectory(at: releases, withIntermediateDirectories: true)
+        let pending = #"{"phase":"pending","target":"releases/current-build/openclaw"}"#
+        try Data(pending.utf8).write(to: releases.appendingPathComponent(".trial"))
+        #expect(await needsHandoff())
+    }
+
+    @Test func `a staged launcher needs a retry only for a running direct app service`() throws {
+        let root = try makeTempDirForTests()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let authority = try GatewayLaunchAgentManager.gatewayServiceAuthority(stateDirectory: root, homeDirectory: root)
+        let bun = root.appendingPathComponent("runtime/service/bun").path
+        func needsRetry(_ entry: String, executable: String) -> Bool {
+            let job = """
+            \tpath = \(authority.plist.path)
+            \tstate = running
+            \tprogram = \(executable)
+            \targuments = {
+            \t\t\(executable)
+            \t\t\(entry)
+            \t\tgateway
+            \t}
+            """
+            return GatewayLaunchAgentManager.runsDirectGateway(job, authority: authority, stateDirectory: root)
+        }
+        let direct = root.appendingPathComponent("git-install/releases/build/openclaw/dist/index.js").path
+        #expect(needsRetry(direct, executable: bun))
+        #expect(!needsRetry(root.appendingPathComponent("git-install/openclaw-launcher.mjs").path, executable: bun))
+        #expect(!needsRetry(direct, executable: "/opt/bin/bun"))
+        #expect(!needsRetry("/opt/openclaw/dist/index.js", executable: bun))
     }
 
     @Test func `a restart error is left to the trial settlement`() async throws {

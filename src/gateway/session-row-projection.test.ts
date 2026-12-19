@@ -96,7 +96,6 @@ it("retains materialized rows and sharing after unchanged prepared reads, but pu
     });
     await projection.ensureMaterialized();
     expect(Object.values(projection.describe(query)!.materialized.row)).not.toContain(undefined);
-    // Profile patches and fresh materialization must use the same absent-field shape.
     sessionChanges.emit({ all: true, scope: "profiles" });
     const previous = projection.describe(query)!;
     const materialized = previous.materialized;
@@ -159,16 +158,11 @@ it("keeps the sharing revision stable across transcript-only refreshes", () =>
     const seeded = seedProjectionRow("transcript-fence");
     const projection = await create({ cfg: mainConfig, modelCatalog: [] });
     await projection.ensureMaterialized();
-    // The first transcript write settles one-time config publications; a separate warm-up
-    // row keeps the measured row's first event on the immediate refresh path.
     await appendProjectionMessages(warmup.scope, { role: "user", content: "warm-up" });
     await projection.ensureMaterialized();
     const revision = projection.sharingRevision;
-    // Transcript activity refreshes presentation facts, not the disclosure scope.
     await appendProjectionMessages(seeded.scope, { role: "user", content: "unrelated chatter" });
     expect(projection.sharingRevision).toBe(revision);
-    // An indeterminate worker settlement carries no postimage; it must fence recall
-    // without reading a generation that was never published.
     const source = readOpenClawAgentDatabaseIdentity(
       openOpenClawAgentDatabase({ agentId: "main" }),
     );
@@ -188,7 +182,6 @@ it("keeps the sharing revision stable across transcript-only refreshes", () =>
     const fenced = projection.sharingRevision;
     expect(fenced).not.toBe(revision);
     await projection.ensureMaterialized();
-    // Real sharing changes still fence concurrent readers.
     addSessionMember(
       { agentId: "main", sessionKey: seeded.query.key },
       { identityId: "fixture-viewer", addedBy: "fixture-owner" },
@@ -409,7 +402,6 @@ it.each(["config", "static", "unowned-map", "empty-map"] as const)(
       });
       await projection.ensureMaterialized();
       expectSummary(projection, targets, "stale");
-      // Catalog publication and the following rows must share one synchronous slice.
       const clock = fromConfig ? undefined : vi.spyOn(performance, "now").mockReturnValue(0);
       try {
         const readInputs = rowInputs.readSessionRowInputs;
@@ -545,7 +537,6 @@ it("keeps cross-agent inheritance bound to a stored qualified parent", () =>
       target: { canonicalKey: "agent:work:main", storeKeys: ["agent:work:main"] },
     });
     await projection.ensureMaterialized();
-    // Check the parent index before a keyed read can repair stale lineage.
     expect(children("global")).toEqual([key]);
     expectInherited("global", "work-global-model");
     writeParent("restored-work-parent", 4, "restored-work-model");

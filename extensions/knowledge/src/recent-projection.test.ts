@@ -3,8 +3,6 @@ import { expect, it } from "vitest";
 import { recentActivity } from "./recent-activity.js";
 import { afterTest } from "./test-support.js";
 
-// Recent reads a projection of published plans. It must follow publications
-// made after it was built, and repair removals it did not see.
 it("Recent projection follows later publications and removed requests", () => {
   const db = new DatabaseSync(":memory:");
   afterTest(() => db.close());

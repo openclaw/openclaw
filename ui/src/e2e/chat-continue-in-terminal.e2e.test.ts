@@ -49,7 +49,6 @@ async function openTerminalSession(page: Page) {
     controlUiSessionUrl(new URL(`${basePath}/`, suite.server.baseUrl).href, sessionKey),
   );
   const activePane = page.locator("openclaw-chat-pane.chat-pane-cache__pane--active");
-  // A retained boot pane may render the same history: bind to this session first.
   await expect
     .poll(() => activePane.evaluate((pane) => (pane as ChatPaneElement).sessionKey))
     .toBe(sessionKey);

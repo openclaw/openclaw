@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { basename, join } from "node:path";
+import { performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { getHeapStatistics } from "node:v8";
@@ -32,11 +33,13 @@ const baselineHook =
       };
     },
   });
-const [{ wrapGuardedBodyStream }, { createMainThreadStallMonitor, getMainThreadTaskName }] =
-  await Promise.all([
-    import("../../src/infra/net/guarded-body-stream.ts"),
-    import("../../src/infra/main-thread-stall.ts"),
-  ]);
+const [
+  { wrapGuardedBodyStream },
+  { createMainThreadStallMonitor, getMainThreadTaskName, runWithMainThreadTask },
+] = await Promise.all([
+  import("../../src/infra/net/guarded-body-stream.ts"),
+  import("../../src/infra/main-thread-stall.ts"),
+]);
 baselineHook?.deregister();
 assert.equal(loadedBaseline.size, baseline ? baselineModules.size : 0);
 const [
@@ -142,6 +145,22 @@ async function fanout(count) {
   assert.equal(frames, count * peers);
 }
 
+async function promiseGate(count) {
+  const { promise, resolve } = Promise.withResolvers();
+  const methods = ["sessions.list", "chat.history", "sessions.describe", "sessions.resolve"];
+  let completed = 0;
+  const waiters = Array.from({ length: count }, (_, index) =>
+    runWithMainThreadTask(`gateway:rpc:${methods[index % methods.length]}`, async () => {
+      await promise;
+      completed++;
+    }),
+  );
+  resolve();
+  await Promise.all(waiters);
+  assert.equal(completed, count);
+  await setImmediate();
+}
+
 async function measure(name, count, work) {
   await work(count);
   await work(count);
@@ -149,9 +168,11 @@ async function measure(name, count, work) {
   const allocation = () => getHeapStatistics().total_allocated_bytes;
   const load = loadavg();
   const before = allocation();
+  const cpuBefore = process.threadCpuUsage();
   const started = performance.now();
   await work(count);
   const elapsedMs = performance.now() - started;
+  const cpu = process.threadCpuUsage(cpuBefore);
   const allocatedBytes = allocation() - before;
   assert(Number.isFinite(allocatedBytes), "Requires the Node 26 heap allocation counter");
   let storeEntries = 0;
@@ -173,6 +194,7 @@ async function measure(name, count, work) {
     allocatedBytes,
     bytesPerOperation: allocatedBytes / count,
     elapsedMs,
+    cpuMs: (cpu.user + cpu.system) / 1_000,
     load,
   };
 }
@@ -185,7 +207,8 @@ try {
     () => measure("http:provider:body", 16_384, stream),
   )();
   const broadcast = await measure("gateway:session-event", 2_048, fanout);
-  console.log(JSON.stringify({ node: process.version, provider, broadcast, peers }));
+  const gate = await measure("gateway:rpc:sessions.list", 16_384, promiseGate);
+  console.log(JSON.stringify({ node: process.version, provider, broadcast, gate, peers }));
 } finally {
   monitor.stop();
   subscriptions.transcriptUnsub();

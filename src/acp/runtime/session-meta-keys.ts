@@ -55,7 +55,6 @@ function publishAcpMetadataRows(
   const receipt = new Map(previous ?? getSqliteDatabaseAdmission(db, metadataReceipt));
   let changed = false;
   for (const [key, row] of rows) {
-    // A read fills uncovered keys; committed writer postimages remain authoritative.
     if (preservePublishedRows && receipt.has(key)) {
       continue;
     }
@@ -89,7 +88,6 @@ function publishAcpMetadataRows(
   publishSqliteDatabaseAdmission(db, metadataReceipt, receipt);
 }
 
-/** Host readers consume admitted rows and committed postimages; uncovered keys use the worker. */
 export function readPublishedAcpSessionRows(
   databasePath: string,
   entries: readonly AcpSessionReadInput[],
@@ -212,9 +210,7 @@ export function parseAcpDatabaseSessionKey(sessionKey: string):
         ? identity
         : undefined;
     }
-  } catch {
-    // Doctor owns malformed historical keys; runtime only accepts canonical identities.
-  }
+  } catch {}
   return undefined;
 }
 

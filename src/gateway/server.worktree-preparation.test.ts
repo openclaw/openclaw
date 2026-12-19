@@ -266,7 +266,6 @@ it("shares source waiting through preparation and final binding without charging
         clock += held.elapsedMs;
         return;
       }
-      // The actual acquisition loop must remain pending after observing the elapsed wait.
       waiting = undefined;
       await held.release();
     });
@@ -439,7 +438,6 @@ it.for([
           signal,
         );
         fixture[cancellation].abort(new Error("Workspace preparation cancelled"));
-        // Cancel the queued write first; ownership reconciliation still settles after release.
         const error = await Promise.race([
           admission.result,
           nextEventLoopTurn().then(() => "cancelled write is still queued"),

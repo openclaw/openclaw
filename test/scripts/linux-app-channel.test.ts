@@ -199,8 +199,6 @@ function replaceAsset(state: State, releaseTag: string, name: string, bytes: Buf
   return asset;
 }
 
-// This models external CRUD and command contracts, not the channel promotion policy.
-// minisign is a controllable process boundary here, not cryptographic verification.
 const commandFixture = String.raw`
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -453,7 +451,6 @@ return output;
 `;
 
 const fixtureRequire = createRequire(import.meta.url);
-// Keep the external command contract without emulating a second CLI/process layer.
 const compiledCommandFixture = new Script(
   `(function (require, binary, args, state, putAsset) {${commandFixture}\n})`,
 ).runInThisContext();
@@ -507,7 +504,6 @@ function fixture(
   const signaturePath = join(root, "appimage.sig");
   writeFileSync(signaturePath, signature);
   const directories = new Map<string, string>();
-  // Callers retain independent before/after snapshots; command effects mutate the owned state.
   const state = (): State => structuredClone(current);
   const update = (change: Partial<State> | ((value: State) => void)) => {
     if (typeof change === "function") {
@@ -917,8 +913,6 @@ it.each(["withdrawn", "replaced", "linux-missing"] as const)(
 
 it("completes an interrupted Windows publication only from matching signed local inputs", () => {
   const f = published({ windows: true, advance: true });
-  // Canonical readback lag stops the publisher after the bundles and canonical
-  // manifest land, before the Windows manifest and legacy mirror are written.
   f.update({
     staleAfterUpload: staleFeed(channel, {
       bytes: f.bytes(channel).toString("base64"),
@@ -1354,7 +1348,6 @@ it.each(["canonical", "canonical reread", "existing feed reread", "legacy asset"
 );
 
 it("recovers API-confirmed metadata readback beyond the former convergence window", () => {
-  // Four stale responses exhaust the former convergence window.
   const f = published({ advance: true });
   const stale = staleFeed(nextTag, { remaining: 4 });
   f.update((state) => {

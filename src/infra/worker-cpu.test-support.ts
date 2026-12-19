@@ -12,9 +12,7 @@ serveWorkerTasks(
     ) {
       const gate = new Int32Array(input.gate);
       input.receipt.postMessage("busy", []);
-      while (Atomics.load(gate, 0) === 0) {
-        // Deliberately block port events while permitting V8's native heap interrupt.
-      }
+      while (Atomics.load(gate, 0) === 0) {}
       input.receipt.close();
     }
     return { threadId, checksum: retained[0]! + retained.at(-1)! };

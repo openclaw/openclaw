@@ -439,7 +439,6 @@ describe("secret store", () => {
     (encoding) => {
       const { DatabaseSync } = requireNodeSqlite();
       const initial = new DatabaseSync(database.path);
-      // Encoding must be fixed before the canonical schema is created.
       initial.exec(
         `PRAGMA encoding = '${encoding}'; CREATE TABLE fixture_encoding (value TEXT); DROP TABLE fixture_encoding;`,
       );

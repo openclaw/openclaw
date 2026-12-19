@@ -39,15 +39,11 @@ type SlashHandlerMatch =
     };
 
 type SlashCommandAccountState = {
-  /** Tokens from registered/current commands, used for fast-path routing. */
   commandTokens: Set<string>;
-  /** Registered command IDs for cleanup on shutdown. */
   registeredCommands: MattermostRegisteredCommand[];
   handler: SlashHandler | null;
 };
 
-// Route registration and monitor activation can use different module loaders.
-// Share their map; deactivateSlashCommands owns account cleanup.
 const accountStates = resolveGlobalMap<string, SlashCommandAccountState>(
   Symbol.for("openclaw.mattermost.slash-account-states"),
 );
@@ -65,8 +61,6 @@ function resolveSlashRouteInFlightKey(authorization: string | undefined): string
     }
   }
 
-  // Only known credentials create keys, never arbitrary headers or raw secrets.
-  // Distinct credentials stay isolated even when one startup token is later revoked.
   return matched
     ? `${SLASH_AUTHENTICATED_IN_FLIGHT_KEY}:${createHash("sha256")
         .update(`${SLASH_AUTHENTICATED_IN_FLIGHT_KEY}:${token}`)
@@ -128,10 +122,6 @@ export function getSlashCommandState(accountId: string): SlashCommandAccountStat
   return accountStates.get(accountId) ?? null;
 }
 
-/**
- * Activate slash commands for a specific account.
- * Called from the monitor after bot connects.
- */
 export function activateSlashCommands(params: {
   account: ResolvedMattermostAccount;
   registeredCommands: MattermostRegisteredCommand[];
@@ -175,15 +165,6 @@ export function deactivateSlashCommands(accountId?: string) {
   }
 }
 
-/**
- * Register the HTTP route for slash command callbacks.
- * Called during plugin registration.
- *
- * The single HTTP route dispatches to the correct per-account handler by
- * matching the inbound token against each account's known tokens, falling back
- * to registered team/trigger ownership so upstream validation can accept a
- * rotated Mattermost token.
- */
 export function registerSlashCommandRoute(api: OpenClawPluginApi) {
   const dispatchRoute = async (
     req: IncomingMessage,
@@ -213,17 +194,11 @@ export function registerSlashCommandRoute(api: OpenClawPluginApi) {
       return;
     }
 
-    // Multi-account: buffer the body, then find the matching account by token or
-    // registered team/trigger before account-specific validation.
-    // Use the bounded helper so a slow/never-finishing client cannot tie up the
-    // routing handler indefinitely (Slowloris).
     const bodyStr = await readSlashCommandBody(req, res);
     if (bodyStr === undefined) {
       return;
     }
 
-    // Parse the token for the fast path; if it misses, parse the full slash
-    // payload so rotated tokens can still route by registered team/trigger.
     let token: string | null = null;
     const ct = req.headers["content-type"] ?? "";
     try {
@@ -232,9 +207,7 @@ export function registerSlashCommandRoute(api: OpenClawPluginApi) {
       } else {
         token = new URLSearchParams(bodyStr).get("token");
       }
-    } catch {
-      // parse failed — will be caught by handler
-    }
+    } catch {}
 
     let match: SlashHandlerMatch = token
       ? resolveSlashHandler("token", (state) => state.commandTokens.has(token))
@@ -266,14 +239,10 @@ export function registerSlashCommandRoute(api: OpenClawPluginApi) {
       return;
     }
 
-    // Routing already enforced the body limit. Retain the original transport
-    // and pass those bytes forward instead of replaying a socket-less request.
     await match.handler(req, res, bodyStr, onRequestAuthenticated);
   };
 
   const routeHandler = async (req: IncomingMessage, res: ServerResponse) => {
-    // Header matching only selects a capacity pool. The handler still authenticates
-    // the body token and current command before releasing this admission guard.
     const inFlightKey = resolveSlashRouteInFlightKey(req.headers.authorization);
     if (!slashRouteInFlightLimiter.tryAcquire(inFlightKey)) {
       await sendHttpRequestRejection(req, res, 429, "Too Many Requests");

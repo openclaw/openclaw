@@ -1,4 +1,3 @@
-// Verifies cold retired-profile policy resolution for trusted external providers.
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";

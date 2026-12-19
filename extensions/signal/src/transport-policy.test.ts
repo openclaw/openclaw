@@ -1,6 +1,3 @@
-// Guards bind-alignment for managed-native connection URLs: only the ambiguous
-// "localhost" name bridges IPv4/IPv6; exact cross-family pairs are different
-// sockets whose URLs must survive bind-port reassignment untouched.
 import { describe, expect, it } from "vitest";
 import type { SignalTransportConfig } from "./account-types.js";
 import { assignSignalManagedNativePort } from "./transport-policy.js";

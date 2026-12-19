@@ -58,7 +58,6 @@ beforeAll(async () => {
 afterEach(async () => {
   await fileLogTransport.flush();
   vi.restoreAllMocks();
-  // Successful real writes end fixture failure streaks without clearing the transport owner.
   for (const file of failedLogPaths) {
     const stat = fs.lstatSync(file, { throwIfNoEntry: false });
     if (stat?.isDirectory()) {
@@ -101,12 +100,19 @@ it("writes queued records in order and byte-identically to the synchronous drain
 });
 
 it("drops the oldest records on overflow and writes one count marker", async () => {
+  const file = logPath + ".private";
+  const batch = fileLogTransport.writeBatch({
+    file,
+    replace: [Buffer.from("retained")],
+    assertCurrent() {},
+  });
   for (let index = 1; index <= 4_098; index += 1) {
     fileLogTransport.enqueue(
       entry(logPath, `${JSON.stringify({ message: `queued-record-${index}` })}\n`),
     );
   }
-  await fileLogTransport.flush();
+  await Promise.all([batch, fileLogTransport.flush()]);
+  expect(read(file)).toBe("retained");
 
   const written = records(logPath);
   expect(written[0]).toMatchObject({ dropped: 2 });
@@ -258,9 +264,6 @@ it("keeps failure streaks independent by file", async () => {
   expect(read(secondPath)).toContain("second-file-recovery");
 });
 
-// A deleted directory reached through its open descriptor mirrors a stale mounted
-// /tmp: children fail with ENOENT while the parent path still resolves, the shape
-// on which Node's recursive mkdirSync never returns.
 it.skipIf(process.platform !== "linux").each(["explicit", "default"])(
   "drops %s records with a warning when the log directory parent is deleted but still resolvable",
   async (target) => {

@@ -1,50 +1,20 @@
-// Google tests cover video generation provider plugin behavior.
-import { ApiError } from "@google/genai";
-import { formatErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
+import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
+import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
 import { mockPinnedHostnameResolution } from "openclaw/plugin-sdk/test-env";
 import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
-import { afterAll, afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
-
-const { createGoogleGenAIMock, downloadMock, generateVideosMock, getVideosOperationMock } =
-  vi.hoisted(() => {
-    const generateVideosMockLocal = vi.fn();
-    const getVideosOperationMockLocal = vi.fn();
-    const downloadMockLocal = vi.fn();
-    const createGoogleGenAIMockLocal = vi.fn(() => {
-      return {
-        models: {
-          generateVideos: generateVideosMockLocal,
-        },
-        operations: {
-          getVideosOperation: getVideosOperationMockLocal,
-        },
-        files: {
-          download: downloadMockLocal,
-        },
-      };
-    });
-    return {
-      createGoogleGenAIMock: createGoogleGenAIMockLocal,
-      downloadMock: downloadMockLocal,
-      generateVideosMock: generateVideosMockLocal,
-      getVideosOperationMock: getVideosOperationMockLocal,
-    };
-  });
-
-vi.mock("./google-genai-runtime.js", () => ({
-  createGoogleGenAI: createGoogleGenAIMock,
-}));
-
-import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
-import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
-import * as googleBase64 from "./base64.js";
+import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import googlePlugin from "./index.js";
 import { googleVideoGenerationProvider } from "./video-generation-provider.js";
-import {
-  completedRestVideoResponse,
-  completedVideo,
-  videoDownloadResponse,
-} from "./video-generation.test-support.js";
+
+const API_ROOT = "https://generativelanguage.googleapis.com/v1beta";
+const VIDEO_URI = `${API_ROOT}/files/omni-video:download?alt=media`;
+
+type GoogleCall = { method: string; url: string; body?: unknown; apiKey: string | null };
+type FileReply = string | (() => Response);
 
 function mockGoogleApiKeyAuth(apiKey = "google-key") {
   vi.spyOn(providerAuthRuntime, "resolveApiKeyForProvider").mockResolvedValue({
@@ -54,96 +24,74 @@ function mockGoogleApiKeyAuth(apiKey = "google-key") {
   });
 }
 
+function interactionResponse(outputVideo: Record<string, unknown> | null = { uri: VIDEO_URI }) {
+  return Response.json({
+    id: "v1_omni",
+    object: "interaction",
+    status: outputVideo ? "completed" : "failed",
+    model: "gemini-omni-1.2-flash",
+    steps: outputVideo
+      ? [
+          {
+            type: "model_output",
+            content: [{ type: "video", mime_type: "video/mp4", ...outputVideo }],
+          },
+        ]
+      : [],
+  });
+}
+
+function stubGoogleHttp(
+  overrides: {
+    create?: (signal: AbortSignal) => Response | Promise<Response>;
+    files?: FileReply[];
+    download?: () => Response;
+  } = {},
+): GoogleCall[] {
+  const calls: GoogleCall[] = [];
+  const files = [...(overrides.files ?? ["ACTIVE"])];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const request = new Request(input, init);
+      const text = request.method === "POST" ? await request.text() : "";
+      const url = new URL(request.url);
+      calls.push({
+        method: request.method,
+        url: request.url,
+        ...(text ? { body: JSON.parse(text) as unknown } : {}),
+        apiKey: url.searchParams.has("key") ? null : request.headers.get("x-goog-api-key"),
+      });
+      if (url.pathname.endsWith("/interactions")) {
+        return (await overrides.create?.(request.signal)) ?? interactionResponse();
+      }
+      if (url.pathname.endsWith(":download")) {
+        return (
+          overrides.download?.() ??
+          new Response("omni-mp4", { headers: { "content-type": "video/mp4" } })
+        );
+      }
+      const reply = files.shift() ?? "ACTIVE";
+      return typeof reply === "string"
+        ? Response.json({ name: "files/omni-video", state: reply })
+        : reply();
+    }),
+  );
+  return calls;
+}
+
 function generateVideo(overrides: Partial<VideoGenerationRequest> = {}) {
   return googleVideoGenerationProvider.generateVideo({
     provider: "google",
-    model: "veo-3.1-fast-generate-preview",
+    model: "gemini-omni-1.2-flash",
     prompt: "A tiny robot watering a windowsill garden",
     cfg: {},
     ...overrides,
   });
 }
 
-type MockWithCalls = {
-  mock: { calls: unknown[][] };
-};
-
-function firstObjectArg(mock: MockWithCalls): Record<string, unknown> {
-  const [call] = mock.mock.calls;
-  if (!call) {
-    throw new Error("expected first mock call to receive an object argument");
-  }
-  const value = call[0];
-  if (value === undefined || value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("expected first mock call to receive an object argument");
-  }
-  return value as Record<string, unknown>;
-}
-
-function recordField(value: unknown, field: string): Record<string, unknown> {
-  if (value === undefined || value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error(`expected ${field} to be an object`);
-  }
-  return value as Record<string, unknown>;
-}
-
-function firstGoogleClientHttpOptions(): Record<string, unknown> {
-  return recordField(firstObjectArg(createGoogleGenAIMock).httpOptions, "httpOptions");
-}
-
-function requireFetchCall(
-  fetchMock: ReturnType<typeof vi.fn>,
-  index: number,
-): [RequestInfo | URL, RequestInit | undefined] {
-  const call = fetchMock.mock.calls[index];
-  if (!call) {
-    throw new Error(`expected Google video fetch call ${index}`);
-  }
-  return call as [RequestInfo | URL, RequestInit | undefined];
-}
-
-function parseFetchJsonBody(fetchMock: ReturnType<typeof vi.fn>, index: number): unknown {
-  const [, init] = requireFetchCall(fetchMock, index);
-  const body = init?.body;
-  if (typeof body !== "string") {
-    throw new Error(`expected Google video fetch body ${index}`);
-  }
-  return JSON.parse(body) as unknown;
-}
-
-function fetchInputUrl(fetchMock: ReturnType<typeof vi.fn>, index: number): string {
-  const [input] = requireFetchCall(fetchMock, index);
-  if (typeof input === "string") {
-    return input;
-  }
-  if (input instanceof URL) {
-    return input.toString();
-  }
-  return input.url;
-}
-
-let ssrfMock: { mockRestore: () => void } | undefined;
-
 describe("google video generation provider", () => {
-  it("asks for a credential that may call the video API", async () => {
-    const resolveSpy = vi
-      .spyOn(providerAuthRuntime, "resolveApiKeyForProvider")
-      .mockRejectedValue(new Error("credential lookup stopped"));
-
-    await expect(generateVideo()).rejects.toThrow("credential lookup stopped");
-    expect(resolveSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ provider: "google", capability: "video-generation" }),
-    );
-  });
-
-  it("rejects a duration that rounds to zero before submission", async () => {
-    mockGoogleApiKeyAuth();
-    await expect(generateVideo({ durationSeconds: 0.4 })).rejects.toThrow(
-      "durationSeconds must be a positive duration",
-    );
-    expect(generateVideosMock).not.toHaveBeenCalled();
-    expect(createGoogleGenAIMock).not.toHaveBeenCalled();
-  });
+  let ssrfMock: { mockRestore: () => void } | undefined;
 
   beforeEach(() => {
     ssrfMock = mockPinnedHostnameResolution();
@@ -151,766 +99,527 @@ describe("google video generation provider", () => {
 
   afterEach(() => {
     ssrfMock?.mockRestore();
-    ssrfMock = undefined;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-    downloadMock.mockReset();
-    generateVideosMock.mockReset();
-    getVideosOperationMock.mockReset();
-    createGoogleGenAIMock.mockClear();
     vi.useRealTimers();
   });
 
-  afterAll(() => {
-    vi.doUnmock("./google-genai-runtime.js");
-    vi.resetModules();
+  it("asks for a credential that may call the video API", async () => {
+    const resolveSpy = vi
+      .spyOn(providerAuthRuntime, "resolveApiKeyForProvider")
+      .mockRejectedValue(new Error("credential lookup stopped"));
+    const calls = stubGoogleHttp();
+
+    await expect(generateVideo()).rejects.toThrow("credential lookup stopped");
+    expect(resolveSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: "google", capability: "video-generation" }),
+    );
+    expect(calls).toEqual([]);
   });
 
-  it("declares explicit mode capabilities", () => {
+  it("requires an explicit choice before sending a stored interaction", async () => {
+    await expect(generateVideo({ model: " " })).rejects.toThrow("Select Google video explicitly");
+  });
+
+  it("only submits stored interactions for configured Omni models and supported roles", async () => {
+    const captured = createCapturedPluginRegistration({ id: "google" });
+    googlePlugin.register(captured.api);
+    const google = captured.videoGenerationProviders.find((provider) => provider.id === "google");
+    assert(google);
+    const provider = { ...google, isConfiguredAsync: async () => true };
+    const deps = {
+      getProvider: (id: string | undefined) => (id === provider.id ? provider : undefined),
+      listProviders: () => [provider],
+      getProviderEnvVars: () => [],
+      log: { debug: vi.fn(), warn: vi.fn() },
+    };
+    mockGoogleApiKeyAuth();
+    const calls = stubGoogleHttp();
+    const omni = "google/gemini-omni-1.2-flash";
+    const prompt = "Animate the garden";
+    const run = (primary: string, role: string, fallbacks: string[] = []) =>
+      generateRuntimeVideo(
+        {
+          cfg: { agents: { defaults: { mediaModels: { video: { primary, fallbacks } } } } },
+          prompt,
+          inputImages: [{ buffer: Buffer.from("image"), role }],
+        },
+        deps,
+      );
+
+    await expect(generateRuntimeVideo({ cfg: {}, prompt }, deps)).rejects.toThrow(
+      "No video-generation model configured",
+    );
+    await expect(run("other/video", "first_frame")).rejects.toThrow(
+      "No video-generation provider registered for other",
+    );
+    await expect(run(omni, "last_frame")).rejects.toThrow("does not support image role last_frame");
+    expect(calls).toEqual([]);
+
+    await expect(run(omni, "first_frame")).resolves.toMatchObject({ provider: "google" });
+    await expect(run("other/video", "reference_image", [omni])).resolves.toMatchObject({
+      provider: "google",
+      attempts: [expect.objectContaining({ provider: "other" })],
+    });
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(2);
+  });
+
+  it("lists Omni without making it an automatic fallback", () => {
     const provider = googleVideoGenerationProvider;
     expectExplicitVideoGenerationCapabilities(provider);
-    expect(provider.capabilities.generate?.supportsAudio).toBe(false);
-    expect(provider.capabilities.imageToVideo?.supportsAudio).toBe(false);
-    expect(provider.capabilities.videoToVideo?.supportsAudio).toBe(false);
+    expect(provider.defaultModel).toBeUndefined();
+    expect(provider.capabilities.imageToVideo).toMatchObject({
+      supportedImageRoles: ["first_frame", "reference_image"],
+    });
+    expect(provider.models).toEqual(["gemini-omni-1.2-flash"]);
+    expect(provider.capabilities.generate).toMatchObject({
+      maxDurationSeconds: 15,
+      resolutions: ["360P", "720P", "1080P", "4K"],
+      supportsAudio: false,
+    });
+    expect(provider.capabilities.videoToVideo?.enabled).toBe(false);
   });
 
-  it.each([
-    "sdk-create",
-    "sdk-poll",
-    "sdk-operation",
-    "rest-body",
-    "rest-status",
-    "rest-operation",
-    "download-status",
-  ] as const)("redacts the active credential from %s diagnostics", async (path) => {
-    const credential = "opaque-video-key42";
-    const diagnostic = `provider diagnostic ${credential}`;
-    mockGoogleApiKeyAuth(path === "download-status" ? "google-key" : credential);
-    if (path === "sdk-create") {
-      generateVideosMock.mockRejectedValue(new ApiError({ status: 403, message: diagnostic }));
-    } else if (path === "sdk-poll") {
-      vi.useFakeTimers();
-      generateVideosMock.mockResolvedValue({ done: false, name: "operations/pending" });
-      getVideosOperationMock.mockRejectedValue(new ApiError({ status: 403, message: diagnostic }));
-    } else if (path === "sdk-operation") {
-      generateVideosMock.mockResolvedValue({ done: true, error: { message: diagnostic } });
-    } else if (path === "download-status") {
-      generateVideosMock.mockResolvedValue(
-        completedVideo({
-          uri: `https://generativelanguage.googleapis.com/v1beta/files/video:download?key=${credential}`,
-          mimeType: "video/mp4",
-        }),
-      );
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () => new Response(null, { status: 403, statusText: diagnostic })),
-      );
-    } else {
-      generateVideosMock.mockRejectedValue(new ApiError({ status: 404, message: "sdk 404" }));
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async () => {
-          if (path === "rest-body") {
-            return Response.json({ error: { message: diagnostic } }, { status: 403 });
-          }
-          if (path === "rest-status") {
-            return new Response(null, { status: 403, statusText: diagnostic });
-          }
-          return Response.json({ done: true, error: { message: diagnostic } });
-        }),
-      );
-    }
-
-    const result = generateVideo().catch((error: unknown) => error);
-    if (path === "sdk-poll") {
-      await vi.advanceTimersByTimeAsync(10_000);
-    }
-    const error = await result;
-    assert(error instanceof Error);
-    expect(formatErrorMessage(error)).not.toContain(credential);
-    expect(error.message).toContain("provider diagnostic");
-    if (path === "sdk-create" || path === "sdk-poll") {
-      expect(error).toMatchObject({ name: "ApiError", status: 403 });
-    } else if (path === "rest-body" || path === "rest-status") {
-      expect(error).toMatchObject({ status: 403, statusCode: 403 });
-    }
-  });
-
-  it.each<[Partial<VideoGenerationRequest>, { aspectRatio?: string; resolution?: string }]>([
+  it.each<[Partial<VideoGenerationRequest>, Record<string, string>]>([
+    [{}, {}],
     [
-      { aspectRatio: " 16:9 ", resolution: "720P", size: "720x1920" },
-      { aspectRatio: "16:9", resolution: "720p" },
-    ],
-    [{ size: " 1920x1080 " }, { aspectRatio: "16:9", resolution: "1080p" }],
-    [{ size: "720x1280" }, { aspectRatio: "9:16", resolution: "720p" }],
-    [
-      { aspectRatio: "9:16", size: "1919x1080" },
-      { aspectRatio: "9:16", resolution: "720p" },
+      { aspectRatio: " 9:16 ", resolution: "360P", durationSeconds: 3 },
+      { aspect_ratio: "9:16", resolution: "360p", duration: "3s" },
     ],
     [
-      { resolution: "1080P", size: "1279x720" },
-      { aspectRatio: "16:9", resolution: "1080p" },
+      { resolution: "4K", durationSeconds: 20 },
+      { resolution: "4k", duration: "15s" },
     ],
     [
-      { resolution: "720p", size: "1920x1080" },
-      { aspectRatio: "16:9", resolution: "1080p" },
+      { size: "1920x1080", durationSeconds: 1 },
+      { aspect_ratio: "16:9", resolution: "1080p", duration: "3s" },
     ],
-    [
-      { resolution: " 1080P ", size: "720x1280" },
-      { aspectRatio: "9:16", resolution: "720p" },
-    ],
-    [{ size: "0x0" }, { aspectRatio: "16:9" }],
+    [{ size: "360x640" }, { aspect_ratio: "9:16", resolution: "360p" }],
     [
       { aspectRatio: "4:3", size: "1280x1280" },
-      { aspectRatio: "16:9", resolution: "720p" },
+      { aspect_ratio: "16:9", resolution: "720p" },
     ],
-    [{ size: "1280X720" }, {}],
-    [{}, {}],
-  ])("submits geometry %j and returns inline video bytes", async (geometry, expectedGeometry) => {
-    mockGoogleApiKeyAuth();
-    const videoBytes = Buffer.from([0xfb, 0xff, 0x6d, 0x70, 0x34]);
-    generateVideosMock.mockResolvedValue(
-      completedVideo(
-        {
-          videoBytes: videoBytes.toString("base64url"),
-          mimeType: "video/mp4",
-        },
-        { name: "operations/123" },
-      ),
-    );
-    const result = await generateVideo({
-      ...geometry,
-      durationSeconds: 3,
-      audio: true,
-    });
+  ])(
+    "generates %j through one Omni interaction and a bounded download",
+    async (request, format) => {
+      mockGoogleApiKeyAuth();
+      const calls = stubGoogleHttp();
 
-    expect(generateVideosMock).toHaveBeenCalledTimes(1);
-    const request = firstObjectArg(generateVideosMock);
-    expect(request.model).toBe("veo-3.1-fast-generate-preview");
-    expect(request.prompt).toBe("A tiny robot watering a windowsill garden");
-    const config = recordField(request.config, "config");
-    expect(config.durationSeconds).toBe(4);
-    expect(config.aspectRatio).toBe(expectedGeometry.aspectRatio);
-    expect(config.resolution).toBe(expectedGeometry.resolution);
-    expect(config).toStrictEqual({ durationSeconds: 4, ...expectedGeometry });
-    expect(config).not.toHaveProperty("generateAudio");
-    expect(config).not.toHaveProperty("numberOfVideos");
-    expect(result.videos).toHaveLength(1);
-    expect(result.videos[0]?.buffer).toEqual(videoBytes);
-    expect(result.videos[0]?.mimeType).toBe("video/mp4");
-    const clientOptions = firstObjectArg(createGoogleGenAIMock);
-    expect(clientOptions.apiKey).toBe("google-key");
-    const httpOptions = recordField(clientOptions.httpOptions, "httpOptions");
-    expect(httpOptions).not.toHaveProperty("baseUrl");
-    expect(httpOptions.apiVersion).toBe("v1beta");
-  });
+      const result = await generateVideo({ ...request, audio: true });
+
+      expect(calls.map(({ method, url }) => `${method} ${url}`)).toEqual([
+        `POST ${API_ROOT}/interactions`,
+        `GET ${API_ROOT}/files/omni-video`,
+        `GET ${VIDEO_URI}`,
+      ]);
+      expect(calls[0]?.body).toEqual({
+        model: "gemini-omni-1.2-flash",
+        input: [{ type: "text", text: "A tiny robot watering a windowsill garden" }],
+        response_format: { type: "video", delivery: "uri", ...format },
+      });
+      expect(calls.every((call) => call.apiKey === "google-key")).toBe(true);
+      expect(result).toEqual({
+        videos: [
+          { buffer: Buffer.from("omni-mp4"), mimeType: "video/mp4", fileName: "video-1.mp4" },
+        ],
+        model: "gemini-omni-1.2-flash",
+        metadata: { interactionId: "v1_omni" },
+      });
+    },
+  );
 
   it.each([
-    {
-      name: "image default MIME",
-      input: { inputImages: [{ buffer: Buffer.from([0, 255, 128]) }] },
-      image: { imageBytes: "AP+A", mimeType: "image/png" },
-      video: undefined,
-    },
-    {
-      name: "video default MIME",
-      input: { inputVideos: [{ buffer: Buffer.from([0, 255, 128]), mimeType: " " }] },
-      image: undefined,
-      video: { videoBytes: "AP+A", mimeType: "video/mp4" },
-    },
-    {
-      name: "image explicit MIME",
-      input: { inputImages: [{ buffer: Buffer.from([0, 255, 128]), mimeType: " image/WebP " }] },
-      image: { imageBytes: "AP+A", mimeType: "image/WebP" },
-      video: undefined,
-    },
-    {
-      name: "video empty buffer",
-      input: { inputVideos: [{ buffer: Buffer.alloc(0), mimeType: " video/WebM " }] },
-      image: undefined,
-      video: { videoBytes: "", mimeType: "video/WebM" },
-    },
-    {
-      name: "URL-only image",
-      input: { inputImages: [{ url: "https://example.com/reference.png" }] },
-      image: undefined,
-      video: undefined,
-    },
-  ])("encodes $name at the SDK boundary", async ({ input, image, video }) => {
+    [undefined, ["Use this image as the starting frame."]],
+    ["first_frame", ["Use this image as the starting frame."]],
+    ["reference_image", []],
+  ] as const)("sends an image with role %s before the prompt", async (role, binding) => {
     mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(completedVideo({ videoBytes: "b3V0" }));
-
-    const result = await generateVideo(input);
-
-    expect(generateVideosMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ image, video }),
-    );
-    expect(result.videos[0]?.buffer).toEqual(Buffer.from("out"));
-  });
-
-  it.each([
-    ["non-canonical pad bits", "ZE=="],
-    ["mixed alphabet", "aGVsbG8+_"],
-  ])("rejects %s in inline video bytes", async (_scenario, videoBytes) => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(completedVideo({ videoBytes, mimeType: "video/mp4" }));
-
-    await expect(
-      generateVideo({
-        durationSeconds: 3,
-      }),
-    ).rejects.toThrow("Google video generation returned malformed base64 video data");
-  });
-
-  it("rejects oversized inline video before canonicalization or decoding", async () => {
-    mockGoogleApiKeyAuth();
-    const videoBytes = " -_9tcDQ\n";
-    generateVideosMock.mockResolvedValue(
-      completedVideo({
-        videoBytes,
-        mimeType: "video/mp4",
-      }),
-    );
-    const canonicalize = vi.spyOn(googleBase64, "canonicalizeGoogleProviderBase64");
-    const decode = vi.spyOn(Buffer, "from");
-    await expect(
-      generateVideo({
-        cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } },
-        durationSeconds: 3,
-      }),
-    ).rejects.toThrow("Google generated video download exceeds 1 bytes");
-    expect(canonicalize).not.toHaveBeenCalled();
-    expect(decode).not.toHaveBeenCalledWith(expect.any(String), "base64");
-  });
-
-  it.each([
-    { videoBytes: "YQ==", expected: [0x61], maxBytes: 1 },
-    { videoBytes: " -_8\n", expected: [0xfb, 0xff], maxBytes: 2 },
-  ])("accepts inline video exactly at the $maxBytes-byte cap", async (fixture) => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(completedVideo({ videoBytes: fixture.videoBytes }));
-
-    const result = await generateVideo({
-      cfg: { agents: { defaults: { mediaMaxMb: fixture.maxBytes / (1024 * 1024) } } },
-    });
-
-    expect(result.videos[0]?.buffer).toEqual(Buffer.from(fixture.expected));
-  });
-
-  it.each([
-    {
-      name: "preserves a configured /v1beta endpoint without appending a second version",
-      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
-      expectedBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
-      apiVersion: "",
-      prompt: "A tiny robot watering a windowsill garden",
-    },
-    {
-      name: "does NOT strip /v1beta when it appears mid-path (end-anchor proof)",
-      baseUrl: "https://proxy.example.com/v1beta/route",
-      expectedBaseUrl: "https://proxy.example.com/v1beta/route",
-      apiVersion: "",
-      prompt: "test",
-    },
-    {
-      name: "normalizes the official API origin to its v1beta endpoint",
-      baseUrl: "https://generativelanguage.googleapis.com",
-      expectedBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
-      apiVersion: "",
-      prompt: "test",
-    },
-    {
-      name: "preserves an explicitly configured v1alpha endpoint",
-      baseUrl: "https://proxy.example.com/v1alpha",
-      expectedBaseUrl: "https://proxy.example.com/v1alpha",
-      apiVersion: "",
-      prompt: "test",
-    },
-    {
-      name: "preserves an explicitly configured v1 endpoint",
-      baseUrl: "https://proxy.example.com/v1",
-      expectedBaseUrl: "https://proxy.example.com/v1",
-      apiVersion: "",
-      prompt: "test",
-    },
-    {
-      name: "pins v1beta for an unversioned custom endpoint",
-      baseUrl: "https://proxy.example.com/google",
-      expectedBaseUrl: "https://proxy.example.com/google",
-      apiVersion: "v1beta",
-      prompt: "test",
-    },
-  ])("$name", async ({ baseUrl, expectedBaseUrl, apiVersion, prompt }) => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(
-      completedVideo({ videoBytes: Buffer.from("mp4").toString("base64"), mimeType: "video/mp4" }),
-    );
+    const calls = stubGoogleHttp();
 
     await generateVideo({
-      prompt,
-      cfg: { models: { providers: { google: { baseUrl, models: [] } } } },
-      durationSeconds: 3,
+      model: "google/gemini-omni-1.2-flash",
+      inputImages: [{ buffer: Buffer.from([0, 255, 128]), ...(role ? { role } : {}) }],
     });
 
-    expect(firstGoogleClientHttpOptions().baseUrl).toBe(expectedBaseUrl);
-    expect(firstGoogleClientHttpOptions().apiVersion).toBe(apiVersion);
+    expect(calls[0]?.body).toMatchObject({
+      model: "gemini-omni-1.2-flash",
+      input: [
+        { type: "image", data: "AP+A", mime_type: "image/png" },
+        ...binding.map((text) => ({ type: "text", text })),
+        { type: "text", text: "A tiny robot watering a windowsill garden" },
+      ],
+    });
   });
 
-  it("downloads MLDev direct video uri responses without routing through the Files API", async () => {
+  it.each<[string, Partial<VideoGenerationRequest>, string]>([
+    [
+      "retired Veo model",
+      { model: "google/veo-3.1-fast-generate-preview" },
+      "Google shut down the Veo preview video models; google/veo-3.1-fast-generate-preview is no longer available. Use google/gemini-omni-1.2-flash instead.",
+    ],
+    [
+      "input video",
+      { inputVideos: [{ buffer: Buffer.from("vid") }] },
+      "does not support input videos",
+    ],
+    [
+      "two images",
+      { inputImages: [{ buffer: Buffer.from("a") }, { buffer: Buffer.from("b") }] },
+      "at most one input image",
+    ],
+    [
+      "URL-only image",
+      { inputImages: [{ url: "https://example.com/a.png" }] },
+      "can't use an image URL. Attach the image or pass a local image file instead.",
+    ],
+    [
+      "last-frame image",
+      { inputImages: [{ buffer: Buffer.from("a"), role: "last_frame" }] },
+      "does not support the last_frame image role",
+    ],
+    ["zero duration", { durationSeconds: 0.4 }, "durationSeconds must be a positive duration"],
+  ])("rejects a %s before any request", async (_name, request, message) => {
     mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(completedVideo());
-    const fetchMock = vi.fn(async () => {
-      return videoDownloadResponse("direct-mp4");
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const result = await generateVideo({
-      durationSeconds: 3,
-    });
+    const calls = stubGoogleHttp();
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const [[downloadUrl]] = fetchMock.mock.calls as unknown as [[string, RequestInit?]];
-    expect(downloadUrl).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/files/generated-video:download?alt=media&key=google-key",
-    );
-    expect(downloadMock).not.toHaveBeenCalled();
-    expect(result.videos[0]?.buffer).toEqual(Buffer.from("direct-mp4"));
-    expect(result.videos[0]?.mimeType).toBe("video/mp4");
+    await expect(generateVideo(request)).rejects.toThrow(message);
+    expect(calls).toEqual([]);
   });
 
-  it("rejects direct video uri downloads that exceed the configured media cap", async () => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(completedVideo());
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => videoDownloadResponse("too-large")),
-    );
-    await expect(
-      generateVideo({
-        cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } },
-        durationSeconds: 3,
-      }),
-    ).rejects.toThrow("Google generated video download exceeds 1 bytes");
+  it("sends a billed create once and redacts the key when Google fails", async () => {
+    const credential = "opaque-video-key42";
+    mockGoogleApiKeyAuth(credential);
+    const calls = stubGoogleHttp({
+      create: () =>
+        Response.json(
+          { error: { code: 503, message: `overloaded for ${credential}` } },
+          { status: 503 },
+        ),
+    });
+
+    const error: unknown = await generateVideo().catch((cause: unknown) => cause);
+
+    assert(error instanceof Error);
+    expect(formatErrorMessage(error)).toContain("overloaded");
+    expect(formatErrorMessage(error)).not.toContain(credential);
+    expect(calls.map(({ method }) => method)).toEqual(["POST"]);
   });
 
   it.each([
-    { name: "JSON error", contentType: "application/json", body: '{"error":"denied"}' },
-    { name: "problem JSON", contentType: "application/problem+json", body: '{"title":"denied"}' },
-    { name: "HTML", contentType: "text/html; charset=utf-8", body: "<html>sign in</html>" },
-    { name: "empty video", contentType: "video/mp4", body: "" },
-  ])("rejects a successful $name direct video uri response", async ({ contentType, body }) => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(completedVideo());
-    const fetchMock = vi.fn(async () => {
-      return videoDownloadResponse(body, contentType);
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(
-      generateVideo({
-        durationSeconds: 3,
-      }),
-    ).rejects.toThrow("Google generated video download: malformed video response");
-  });
-
-  it("cancels each captured failed video download without waiting for its cloned stream", async () => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(completedVideo());
-
-    const capturedResponses: Response[] = [];
-    const canceledBodies: ReadableStream<Uint8Array>[] = [];
-    const fetchMock = vi.fn(async () => {
-      const body = new ReadableStream<Uint8Array>({
-        start(controller) {
-          controller.enqueue(new Uint8Array([1]));
-        },
-      });
-      const response = new Response(body, {
-        status: 503,
-        statusText: "Service Unavailable",
-      });
-      capturedResponses.push(response.clone());
-      const responseBody = response.body;
-      if (!responseBody) {
-        throw new Error("expected a streaming video download response");
-      }
-      const cancel = responseBody.cancel.bind(responseBody);
-      vi.spyOn(responseBody, "cancel").mockImplementation((reason) => {
-        canceledBodies.push(responseBody);
-        return cancel(reason);
-      });
-      return response;
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    try {
-      await expect(
-        generateVideo({
-          durationSeconds: 3,
-        }),
-      ).rejects.toThrow("Failed to download Google generated video: 503 Service Unavailable");
-
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(canceledBodies).toHaveLength(2);
-      expect(canceledBodies[0]).not.toBe(canceledBodies[1]);
-    } finally {
-      await Promise.all(
-        capturedResponses.map(async (response) => {
-          await response.body?.cancel();
-        }),
-      );
-    }
-  });
-
-  it("preserves the video download error when a failed response has no body", async () => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(completedVideo());
-    const fetchMock = vi.fn(
-      async () => new Response(null, { status: 503, statusText: "Service Unavailable" }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(
-      generateVideo({
-        durationSeconds: 3,
-      }),
-    ).rejects.toThrow("Failed to download Google generated video: 503 Service Unavailable");
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it("downloads SDK file handles through the bounded REST media endpoint", async () => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(
-      completedVideo({
-        uri: "files/generated-video",
-        mimeType: "video/mp4",
-      }),
-    );
-    const fetchMock = vi.fn(async () => {
-      return videoDownloadResponse("sdk-video");
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const result = await generateVideo({
-      durationSeconds: 3,
-    });
-
-    expect(fetchInputUrl(fetchMock, 0)).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/files/generated-video:download?alt=media&key=google-key",
-    );
-    expect(downloadMock).not.toHaveBeenCalled();
-    expect(result.videos[0]?.buffer).toEqual(Buffer.from("sdk-video"));
-    expect(result.videos[0]?.fileName).toBe("video-1.mp4");
-  });
-
-  it("rejects SDK file-handle downloads that exceed the configured media cap", async () => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(
-      completedVideo({
-        uri: "files/generated-video",
-        mimeType: "video/mp4",
-      }),
-    );
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => videoDownloadResponse("too-large")),
-    );
-    await expect(
-      generateVideo({
-        cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } },
-        durationSeconds: 3,
-      }),
-    ).rejects.toThrow("Google generated video download exceeds 1 bytes");
-    expect(downloadMock).not.toHaveBeenCalled();
-  });
-
-  it.each(["google/veo-3.1-fast-generate-preview", "google/models/veo-3.1-fast-generate-preview"])(
-    "normalizes %s for SDK submission while preserving the result model",
-    async (model) => {
+    ["a success without Content-Length", 200, false, "JSON response exceeds 16777216 bytes"],
+    ["a success with Content-Length", 200, true, "JSON response exceeds 16777216 bytes"],
+    ["an error body", 503, false, "Google video interaction response exceeds 16777216 bytes"],
+  ] as const)(
+    "rejects an oversized create response from %s before buffering it",
+    async (_name, status, withLength, message) => {
       mockGoogleApiKeyAuth();
-      generateVideosMock.mockResolvedValue(
-        completedVideo({
-          videoBytes: Buffer.from("mp4").toString("base64"),
-          mimeType: "video/mp4",
-        }),
-      );
-      const fetchMock = vi.fn();
-      vi.stubGlobal("fetch", fetchMock);
-
-      const result = await generateVideo({ model });
-
-      expect(generateVideosMock).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ model: model.slice("google/".length) }),
-      );
-      expect(result.model).toBe(model);
-      expect(result.videos[0]?.buffer).toEqual(Buffer.from("mp4"));
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    { name: "empty", response: { generatedVideos: [] } },
-    {
-      name: "filtered",
-      response: {
-        generatedVideos: [],
-        raiMediaFilteredCount: 1,
-        raiMediaFilteredReasons: ["Synthetic content filter"],
-      },
-    },
-  ])(
-    "reports a completed $name result without submitting another generation",
-    async ({ response }) => {
-      mockGoogleApiKeyAuth();
-      generateVideosMock.mockResolvedValue({ done: true, name: "operations/empty", response });
-      const fetchMock = vi.fn(() => {
-        throw new Error("Unexpected second generation request");
-      });
-      vi.stubGlobal("fetch", fetchMock);
-
-      await expect(generateVideo()).rejects.toThrow(
-        "Google video generation response missing generated videos",
-      );
-
-      expect(generateVideosMock).toHaveBeenCalledOnce();
-      expect(fetchMock).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each<[string | undefined, { aspectRatio?: string; resolution?: string }]>([
-    [undefined, {}],
-    ["720x1920", { aspectRatio: "9:16", resolution: "1080p" }],
-  ])("falls back to REST predictLongRunning with geometry from size %j", async (size, geometry) => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockRejectedValue(Object.assign(new Error("sdk 404"), { status: 404 }));
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(completedRestVideoResponse())
-      .mockResolvedValueOnce(videoDownloadResponse("rest-video"));
-    vi.stubGlobal("fetch", fetchMock);
-    const result = await generateVideo({
-      model: "google/models/veo-3.1-fast-generate-preview",
-      durationSeconds: 3,
-      size,
-    });
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchInputUrl(fetchMock, 0)).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/models/veo-3.1-fast-generate-preview:predictLongRunning",
-    );
-    expect(parseFetchJsonBody(fetchMock, 0)).toEqual({
-      instances: [{ prompt: "A tiny robot watering a windowsill garden" }],
-      parameters: { durationSeconds: 4, ...geometry },
-    });
-    expect(fetchInputUrl(fetchMock, 1)).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/files/rest-video:download?alt=media&key=google-key",
-    );
-    expect(downloadMock).not.toHaveBeenCalled();
-    expect(result.videos[0]?.buffer).toEqual(Buffer.from("rest-video"));
-  });
-
-  it.each([
-    [undefined, "https://generativelanguage.googleapis.com/v1beta"],
-    ["https://proxy.example.com/v1alpha", "https://proxy.example.com/v1alpha"],
-    ["https://proxy.example.com/v1", "https://proxy.example.com/v1"],
-  ])(
-    "preserves base URL %s in the text-only SDK 404 REST fallback",
-    async (baseUrl, restBaseUrl) => {
-      mockGoogleApiKeyAuth();
-      generateVideosMock.mockRejectedValue(Object.assign(new Error("sdk 404"), { status: 404 }));
-      const fetchMock = vi
-        .fn()
-        .mockResolvedValueOnce(completedRestVideoResponse())
-        .mockResolvedValueOnce(videoDownloadResponse("rest-video"));
-      vi.stubGlobal("fetch", fetchMock);
-      const result = await generateVideo({
-        model: "google/models/veo-3.1-fast-generate-preview",
-        durationSeconds: 3,
-        cfg: baseUrl ? { models: { providers: { google: { baseUrl, models: [] } } } } : {},
-      });
-
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-      expect(fetchInputUrl(fetchMock, 0)).toBe(
-        `${restBaseUrl}/models/veo-3.1-fast-generate-preview:predictLongRunning`,
-      );
-      expect(parseFetchJsonBody(fetchMock, 0)).toEqual({
-        instances: [{ prompt: "A tiny robot watering a windowsill garden" }],
-        parameters: { durationSeconds: 4 },
-      });
-      expect(fetchInputUrl(fetchMock, 1)).toBe(
-        "https://generativelanguage.googleapis.com/v1beta/files/rest-video:download?alt=media&key=google-key",
-      );
-      expect(downloadMock).not.toHaveBeenCalled();
-      expect(result.videos[0]?.buffer).toEqual(Buffer.from("rest-video"));
-    },
-  );
-
-  it.each(["headers", "body"] as const)(
-    "bounds REST %s waits by the operation deadline",
-    async (phase) => {
-      vi.useFakeTimers();
-      mockGoogleApiKeyAuth();
-      generateVideosMock.mockRejectedValue(Object.assign(new Error("sdk 404"), { status: 404 }));
-      const started = Promise.withResolvers<void>();
-      const fetchMock = vi.fn((_input: RequestInfo | URL, init?: RequestInit) => {
-        const signal = init?.signal;
-        if (!signal) {
-          throw new Error("expected request cancellation signal");
-        }
-        if (phase === "headers") {
-          return new Promise<Response>((_resolve, reject) => {
-            signal.addEventListener("abort", () => reject(toStringifiedError(signal.reason)), {
-              once: true,
-            });
-            started.resolve();
-          });
-        }
-        const response = new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              signal.addEventListener("abort", () => controller.error(signal.reason), {
-                once: true,
-              });
+      const streamed = oversizedJsonResponse({ chunkCount: 64, chunkSize: 1024 * 1024 });
+      const calls = stubGoogleHttp({
+        create: () =>
+          new Response(streamed.response.body, {
+            status,
+            headers: {
+              "content-type": "application/json",
+              ...(withLength ? { "content-length": String(64 * 1024 * 1024) } : {}),
             },
           }),
-        );
-        started.resolve();
-        return Promise.resolve(response);
       });
-      vi.stubGlobal("fetch", fetchMock);
-      const rejection = expect(generateVideo({ timeoutMs: 1_000 })).rejects.toMatchObject({
-        name: "TimeoutError",
-        message: "request timed out",
-      });
-      await started.promise;
-      await vi.advanceTimersByTimeAsync(1_000);
-      await rejection;
-      expect(fetchMock).toHaveBeenCalledOnce();
+
+      await expect(generateVideo()).rejects.toThrow(message);
+      expect(streamed.getReadCount()).toBeLessThan(64);
+      expect(calls).toHaveLength(1);
     },
   );
 
-  it("bounds successful Google REST operation JSON bodies instead of buffering the whole response", async () => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockRejectedValue(Object.assign(new Error("sdk 404"), { status: 404 }));
-    const streamed = oversizedJsonResponse({ chunkCount: 64, chunkSize: 1024 * 1024 });
-    const fetchMock = vi.fn(async () => streamed.response);
-    vi.stubGlobal("fetch", fetchMock);
-    await expect(
-      generateVideo({
-        durationSeconds: 3,
-      }),
-    ).rejects.toThrow("Google video operation response: JSON response exceeds 16777216 bytes");
+  it("reports a malformed create response with a stable diagnostic", async () => {
+    const credential = "opaque-video-key42";
+    mockGoogleApiKeyAuth(credential);
+    const calls = stubGoogleHttp({
+      create: () =>
+        new Response(`not json ${credential}`, { headers: { "content-type": "application/json" } }),
+    });
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const error: unknown = await generateVideo().catch((cause: unknown) => cause);
+
+    assert(error instanceof Error);
+    expect(formatErrorMessage(error)).toContain(
+      "Google video interaction response: malformed JSON response",
+    );
+    expect(formatErrorMessage(error)).not.toContain(credential);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("reports a finished interaction without video instead of resubmitting", async () => {
+    mockGoogleApiKeyAuth();
+    const calls = stubGoogleHttp({ create: () => interactionResponse(null) });
+
+    await expect(generateVideo()).rejects.toThrow(
+      "Google video generation returned no video (status failed)",
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  it("waits for a processing file to become ACTIVE before downloading", async () => {
+    vi.useFakeTimers();
+    mockGoogleApiKeyAuth();
+    const calls = stubGoogleHttp({ files: ["PROCESSING", "ACTIVE"] });
+
+    const result = generateVideo();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect((await result).videos[0]?.buffer).toEqual(Buffer.from("omni-mp4"));
+    expect(calls.map(({ url }) => url)).toEqual([
+      `${API_ROOT}/interactions`,
+      `${API_ROOT}/files/omni-video`,
+      `${API_ROOT}/files/omni-video`,
+      VIDEO_URI,
+    ]);
+  });
+
+  it.each<[string, FileReply, string]>([
+    [
+      "FAILED with details",
+      () =>
+        Response.json({
+          state: "FAILED",
+          error: { code: 13, message: "render failed for opaque-video-key42" },
+        }),
+      "Google generated video file failed processing: 13 render failed for",
+    ],
+    [
+      "an unknown state",
+      "STATE_UNSPECIFIED",
+      "Google generated video file has state STATE_UNSPECIFIED",
+    ],
+    [
+      "a missing state",
+      () => Response.json({ name: "files/omni-video" }),
+      "Google generated video file has state undefined",
+    ],
+  ])("stops polling on %s", async (_name, reply, message) => {
+    mockGoogleApiKeyAuth("opaque-video-key42");
+    const calls = stubGoogleHttp({ files: [reply] });
+
+    const error: unknown = await generateVideo().catch((cause: unknown) => cause);
+
+    assert(error instanceof Error);
+    expect(error.message).toContain(message);
+    expect(error.message).not.toContain("opaque-video-key42");
+    expect(calls).toHaveLength(2);
+  });
+
+  it.each<[string, FileReply[]]>([
+    ["PROCESSING replies", []],
+    [
+      "a retried 503 first",
+      [() => new Response("", { status: 503, statusText: "Service Unavailable" })],
+    ],
+  ])("caps file-state polling at 120 requests with %s", async (_name, first) => {
+    vi.useFakeTimers();
+    mockGoogleApiKeyAuth();
+    const calls = stubGoogleHttp({
+      files: [...first, ...Array.from({ length: 200 }, () => "PROCESSING")],
+    });
+
+    const rejection = expect(generateVideo()).rejects.toThrow(
+      "Google video generation did not finish in time",
+    );
+    await vi.advanceTimersByTimeAsync(121 * 5_000);
+    await rejection;
+
+    expect(calls.filter(({ url }) => url === `${API_ROOT}/files/omni-video`)).toHaveLength(120);
+  });
+
+  it("retries a transient file-state failure", async () => {
+    vi.useFakeTimers();
+    mockGoogleApiKeyAuth();
+    const calls = stubGoogleHttp({
+      files: [() => new Response("", { status: 503, statusText: "Service Unavailable" }), "ACTIVE"],
+    });
+
+    const result = generateVideo();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect((await result).videos[0]?.buffer).toEqual(Buffer.from("omni-mp4"));
+    expect(calls.map(({ url }) => url)).toEqual([
+      `${API_ROOT}/interactions`,
+      `${API_ROOT}/files/omni-video`,
+      `${API_ROOT}/files/omni-video`,
+      VIDEO_URI,
+    ]);
+  });
+
+  it("bounds file-state JSON instead of buffering the whole response", async () => {
+    mockGoogleApiKeyAuth();
+    const streamed = oversizedJsonResponse({ chunkCount: 64, chunkSize: 1024 * 1024 });
+    stubGoogleHttp({ files: [() => streamed.response] });
+
+    await expect(generateVideo()).rejects.toThrow(
+      "Google video operation response: JSON response exceeds 16777216 bytes",
+    );
     expect(streamed.getReadCount()).toBeLessThan(64);
     expect(streamed.wasCanceled()).toBe(true);
   });
 
-  it("reports malformed Google REST operation JSON with a stable provider error", async () => {
+  it("reports malformed file-state JSON without echoing the body", async () => {
     const credential = "opaque-video-key42";
     mockGoogleApiKeyAuth(credential);
-    generateVideosMock.mockRejectedValue(Object.assign(new Error("sdk 404"), { status: 404 }));
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(credential, { status: 200 })));
+    stubGoogleHttp({ files: [() => new Response(credential)] });
 
-    const error: unknown = await generateVideo({ durationSeconds: 3 }).catch(
-      (cause: unknown) => cause,
-    );
+    const error: unknown = await generateVideo().catch((cause: unknown) => cause);
+
     assert(error instanceof Error);
     expect(error.message).toBe("Google video operation response: malformed JSON response");
     expect(formatErrorMessage(error)).not.toContain(credential);
-    expect(error.cause).toBeUndefined();
   });
 
-  it("rejects invalid UTF-8 in Google REST operation JSON before parsing", async () => {
+  it("cancels failed download bodies, retries once, and redacts the key", async () => {
+    vi.useFakeTimers();
+    const credential = "opaque-video-key42";
+    mockGoogleApiKeyAuth(credential);
+    const canceled: number[] = [];
+    const calls = stubGoogleHttp({
+      download: () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start: (controller) => controller.enqueue(new Uint8Array([1])),
+            cancel: () => {
+              canceled.push(canceled.length);
+            },
+          }),
+          { status: 503, statusText: `Service Unavailable ${credential}` },
+        ),
+    });
+
+    const rejection = generateVideo().catch((cause: unknown) => cause);
+    await vi.advanceTimersByTimeAsync(1_000);
+    const error = await rejection;
+
+    assert(error instanceof Error);
+    expect(error.message).toContain("Failed to download Google generated video: 503");
+    expect(error.message).not.toContain(credential);
+    expect(calls.filter(({ url }) => url === VIDEO_URI)).toHaveLength(2);
+    expect(canceled).toHaveLength(2);
+  });
+
+  it.each([
+    ["exceeds the media cap", () => new Response("too-large"), "exceeds 1 bytes"],
+    [
+      "is not a video",
+      () => Response.json({ error: "denied" }),
+      "Google generated video download: malformed video response",
+    ],
+  ])("rejects a download that %s", async (_name, download, message) => {
     mockGoogleApiKeyAuth();
-    generateVideosMock.mockRejectedValue(Object.assign(new Error("sdk 404"), { status: 404 }));
-    const invalidUtf8Json = new Uint8Array([
-      ...Buffer.from('{"done":true,"name":"operations/'),
-      0xff,
-      ...Buffer.from('"}'),
-    ]);
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(invalidUtf8Json)));
+    stubGoogleHttp({ download });
 
     await expect(
-      generateVideo({
-        durationSeconds: 3,
-      }),
-    ).rejects.toThrow("Google video operation response: malformed JSON response");
+      generateVideo({ cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } }),
+    ).rejects.toThrow(message);
   });
 
-  it("retries transient Google REST poll failures with empty bodies", async () => {
+  it.each([
+    ["inline bytes", "b21uaQ==", { buffer: Buffer.from("omni") }],
+    ["malformed base64", "ZE==", "malformed base64 video data"],
+    ["oversized bytes", "b21uaS1tcDQ=", "exceeds 4 bytes"],
+  ])("handles %s returned instead of a URI", async (_name, data, expected) => {
+    mockGoogleApiKeyAuth();
+    const calls = stubGoogleHttp({ create: () => interactionResponse({ data }) });
+    const result = generateVideo({
+      cfg: { agents: { defaults: { mediaMaxMb: 4 / (1024 * 1024) } } },
+    });
+
+    if (typeof expected === "string") {
+      await expect(result).rejects.toThrow(expected);
+    } else {
+      expect((await result).videos[0]).toMatchObject(expected);
+    }
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    ["a resource URI", `${API_ROOT}/files/omni-video`],
+    ["a bare file name", "files/omni-video"],
+  ])("downloads %s through the Files API media endpoint", async (_name, uri) => {
+    mockGoogleApiKeyAuth();
+    const calls = stubGoogleHttp({ create: () => interactionResponse({ uri }) });
+
+    await generateVideo();
+
+    expect(calls.map(({ url }) => url).slice(1)).toEqual([
+      `${API_ROOT}/files/omni-video`,
+      VIDEO_URI,
+    ]);
+  });
+
+  it("refuses a file URI from an unexpected origin", async () => {
+    mockGoogleApiKeyAuth();
+    const calls = stubGoogleHttp({
+      create: () =>
+        interactionResponse({ uri: "https://other.example/v1beta/files/omni-video:download" }),
+    });
+
+    await expect(generateVideo()).rejects.toThrow(
+      "Google generated video missing bounded download URL",
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  it("stops at a continuation instead of billing another hop", async () => {
+    mockGoogleApiKeyAuth();
+    const calls = stubGoogleHttp({
+      create: () =>
+        Response.json({
+          id: "v1_omni",
+          object: "interaction",
+          status: "requires_continuation",
+          continuation_token: "resume",
+          steps: [],
+        }),
+    });
+
+    await expect(generateVideo()).rejects.toThrow(
+      "Google video generation returned no video (status requires_continuation)",
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  it("bounds the create call by the operation deadline", async () => {
     vi.useFakeTimers();
     mockGoogleApiKeyAuth();
-    generateVideosMock.mockRejectedValue(Object.assign(new Error("sdk 404"), { status: 404 }));
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(
-        new Response(
-          JSON.stringify({
-            done: false,
-            name: "operations/rest-123",
-          }),
-        ),
-      )
-      .mockResolvedValueOnce(new Response("", { status: 503, statusText: "Service Unavailable" }))
-      .mockResolvedValueOnce(completedRestVideoResponse())
-      .mockResolvedValueOnce(videoDownloadResponse("rest-video"));
-    vi.stubGlobal("fetch", fetchMock);
-    const resultPromise = generateVideo({
-      durationSeconds: 3,
-    });
-    await vi.advanceTimersByTimeAsync(10_250);
-    const result = await resultPromise;
-
-    expect(fetchMock).toHaveBeenCalledTimes(4);
-    expect(fetchInputUrl(fetchMock, 1)).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/operations/rest-123",
-    );
-    expect(fetchInputUrl(fetchMock, 2)).toBe(
-      "https://generativelanguage.googleapis.com/v1beta/operations/rest-123",
-    );
-    expect(result.videos[0]?.buffer).toEqual(Buffer.from("rest-video"));
-  });
-
-  it("does not fall back to REST when SDK video generation with reference inputs returns 404", async () => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockRejectedValue(Object.assign(new Error("sdk 404"), { status: 404 }));
-    const fetchMock = vi.fn();
-    vi.stubGlobal("fetch", fetchMock);
-    await expect(
-      generateVideo({
-        prompt: "Animate this sketch",
-        inputImages: [{ buffer: Buffer.from("img"), mimeType: "image/png" }],
-      }),
-    ).rejects.toThrow("sdk 404");
-
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("rejects mixed image and video inputs", async () => {
-    mockGoogleApiKeyAuth();
-
-    await expect(
-      generateVideo({
-        prompt: "Animate",
-        inputImages: [{ buffer: Buffer.from("img"), mimeType: "image/png" }],
-        inputVideos: [{ buffer: Buffer.from("vid"), mimeType: "video/mp4" }],
-      }),
-    ).rejects.toThrow("Google video generation does not support image and video inputs together.");
-  });
-
-  it("rounds unsupported durations to the nearest Veo value", async () => {
-    mockGoogleApiKeyAuth();
-    generateVideosMock.mockResolvedValue(
-      completedVideo({
-        videoBytes: Buffer.from("mp4-bytes").toString("base64"),
-        mimeType: "video/mp4",
-      }),
-    );
-    await generateVideo({
-      durationSeconds: 5,
+    const calls = stubGoogleHttp({
+      create: (signal) =>
+        new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("create aborted", { cause: signal.reason })),
+            { once: true },
+          );
+        }),
     });
 
-    const request = firstObjectArg(generateVideosMock);
-    const config = recordField(request.config, "config");
-    expect(config.durationSeconds).toBe(6);
+    const rejection = expect(generateVideo({ timeoutMs: 1_000 })).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await rejection;
+
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each([
+    ["https://generativelanguage.googleapis.com", API_ROOT],
+    ["https://proxy.example.com/v1alpha", "https://proxy.example.com/v1alpha"],
+    ["https://proxy.example.com/google", "https://proxy.example.com/google/v1beta"],
+  ])("routes every request for base URL %s under %s", async (baseUrl, root) => {
+    mockGoogleApiKeyAuth();
+    const calls = stubGoogleHttp();
+
+    await generateVideo({ cfg: { models: { providers: { google: { baseUrl, models: [] } } } } });
+
+    expect(calls.map(({ url }) => url)).toEqual([
+      `${root}/interactions`,
+      `${root}/files/omni-video`,
+      `${root}/files/omni-video:download?alt=media`,
+    ]);
+    expect(calls.every((call) => call.apiKey === "google-key")).toBe(true);
   });
 });

@@ -17,7 +17,7 @@ For most users, the upgrade is in place:
 - runtime state stays under `~/.openclaw/matrix/`
 
 You do not need to rename config keys or reinstall the plugin under a new name.
-The root `openclaw` package no longer bundles Matrix runtime code or Matrix SDK
+The root `openclaw` package does not bundle Matrix runtime code or Matrix SDK
 dependencies. If `openclaw channels status` shows Matrix is configured but the
 plugin is not installed, run `openclaw doctor --fix` or
 `openclaw plugins install @openclaw/matrix`; do not install Matrix SDK packages
@@ -34,30 +34,20 @@ Doctor migration covers:
 - importing supported account-scoped `bot-storage.json` sync caches into Matrix SQLite state and archiving migrated files with a `.migrated` suffix
 - reusing the most complete existing token-hash storage root for the same Matrix account, homeserver, user, and device when the access token changes later
 
-## Retired pre-July state files
+## Upgrading from older state formats
 
-Current releases support state formats written on or after July 1, 2026.
-Matrix thread bindings, startup-verification cooldowns, recovery keys, crypto
-snapshots, storage metadata, and inbound-dedupe markers already used SQLite
-by then. Imports of `thread-bindings.json`, `startup-verification.json`,
-`recovery-key.json`, `legacy-crypto-migration.json`, `crypto-idb-snapshot.json`,
-`storage-meta.json`, and `inbound-dedupe.json` are retired. Doctor and the affected
-runtime refuse these files and leave them unchanged. If they remain in an active Matrix storage root, first
-install OpenClaw `2026.9.5`, run `openclaw doctor --fix`, and start the Matrix
-channel once to complete the import. Then upgrade to the latest release.
+<a id="retired-pre-july-state-files"></a>
 
-## Upgrading from OpenClaw releases older than 2026.4
+Current releases support Matrix state written on or after July 1, 2026. Older
+state needs an intermediate release first:
 
-Releases through the 2026.6 train also migrated the original flat single-store
-Matrix layout (`~/.openclaw/matrix/bot-storage.json` plus
-`~/.openclaw/matrix/crypto/`) and prepared encrypted-state recovery from the
-old rust crypto store. Current releases no longer carry that migration.
+| Old state                                                                                                                                                                                                            | Upgrade path                                                                                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Flat single-store layout from releases older than 2026.4 (`~/.openclaw/matrix/bot-storage.json` plus `~/.openclaw/matrix/crypto/`)                                                                                   | Install a 2026.6 release, run `openclaw doctor --fix`, and start the Gateway once to migrate the store and any recoverable room keys. Then follow the next row. |
+| `thread-bindings.json`, `startup-verification.json`, `recovery-key.json`, `legacy-crypto-migration.json`, `crypto-idb-snapshot.json`, `storage-meta.json`, or `inbound-dedupe.json` in an active Matrix storage root | Install `2026.9.5`, run `openclaw doctor --fix`, and start the Matrix channel once to import them. Then upgrade to the latest release.                          |
 
-If you are upgrading an installation that still uses the flat layout, first
-upgrade to a 2026.6 release, run `openclaw doctor --fix`, and start the gateway
-once so the flat store and any recoverable room keys are migrated. Next, upgrade
-through `2026.9.5`, run its Doctor, and start Matrix once to convert any remaining
-JSON sidecars to SQLite before installing the latest release.
+Current Doctor and runtime refuse the JSON files in the second row and leave
+them unchanged.
 
 The previous public Matrix plugin did **not** automatically create Matrix room-key backups. If your old installation had local-only encrypted history that was never backed up, some older encrypted messages may remain unreadable after the upgrade regardless of the migration path.
 

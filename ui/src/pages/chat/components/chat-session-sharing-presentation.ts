@@ -12,6 +12,10 @@ import {
   type ChatSessionSharingOutcome,
   type ChatSessionSharingProps,
 } from "./chat-session-sharing-shared.tsx";
+import {
+  projectChatSessionToolGrants,
+  type ChatSessionToolGrantRow,
+} from "./chat-session-tool-grants-data.ts";
 
 registerEnglishCatalog(registerChatSessionSharingEnglish);
 
@@ -51,6 +55,18 @@ function selectChatSessionSharingItem(
     }
     return;
   }
+  if (value?.startsWith("tool-grant:")) {
+    const [identityId, tool, ...rest] = value.slice("tool-grant:".length).split("\0");
+    if (!identityId || !tool || rest.length > 0) {
+      return { status: "unavailable" };
+    }
+    const grant = projectChatSessionToolGrants(props.state?.result)
+      .get(identityId)
+      ?.find((row) => row.tool === tool);
+    return grant?.revocable && !props.toolGrantRevokeDisabledReason
+      ? props.onToolGrantRevoke?.(identityId, tool)
+      : { status: "unavailable" };
+  }
   if (!value?.startsWith("permission:")) {
     return;
   }
@@ -83,7 +99,6 @@ function selectChatSessionSharingItem(
   }
 }
 
-/** Presents admitted work; the pane still owns reads, writes, and their outcomes. */
 export function createChatSessionSharingPresentation(
   source: () => ChatSessionSharingProps | null | undefined,
 ) {
@@ -149,7 +164,6 @@ export function createChatSessionSharingPresentation(
     const view = activity();
     const { target } = view;
     const pending = (async () => {
-      // Admission and its synchronous publication precede the presentation transaction.
       const selected = selectChatSessionSharingItem(props, value);
       if (!(selected instanceof Promise)) {
         return selected;
@@ -163,7 +177,6 @@ export function createChatSessionSharingPresentation(
     });
     const completed = pending.then(() => undefined);
     void setCompletion(completed);
-    // The view may retire before its error slot observes this operation.
     void completed.catch(() => undefined);
     return pending.catch(
       (cause: unknown) =>
@@ -196,6 +209,7 @@ export type ChatSessionSharingRosterRow = {
   controlLabel: string;
   disabledReason?: string;
   invitedAccess?: boolean;
+  toolGrants?: readonly ChatSessionToolGrantRow[];
 };
 
 export function projectChatSessionSharingRoster(
@@ -203,6 +217,7 @@ export function projectChatSessionSharingRoster(
 ): ChatSessionSharingRosterRow[] {
   const result = input.state?.result;
   const identities = new Map(result?.identities.map((identity) => [identity.id, identity]));
+  const toolGrants = projectChatSessionToolGrants(result);
   const invitationOnly =
     input.session?.visibility !== "read-only" && input.session?.visibility !== "suggest";
   const rows: ChatSessionSharingRosterRow[] = (result?.permissions ?? [])
@@ -222,6 +237,7 @@ export function projectChatSessionSharingRoster(
               level: permission.level,
               options: permission.options,
               invitedAccess,
+              toolGrants: toolGrants.get(identity.id),
               controlLabel: chatSessionPermissionLabel(permission.level),
               disabledReason: input.state?.loading
                 ? t("common.loading")

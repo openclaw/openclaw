@@ -526,7 +526,6 @@ describe("diagnostic support redaction", () => {
     const home = path.join(os.tmpdir(), "support-redaction-home");
     const stateDir = path.join(home, ".openclaw");
     const redaction = { env: { HOME: home }, stateDir };
-    // Post-update failure diagnostics run after the old install root may be removed.
     const cwd = vi.spyOn(process, "cwd").mockImplementation(() => {
       throw Object.assign(new Error("uv_cwd"), { code: "ENOENT" });
     });

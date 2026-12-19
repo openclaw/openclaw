@@ -107,7 +107,6 @@ export async function createDiagnosticStores(root: string) {
   return descriptors;
 }
 
-/** Populate actual owner admissions, independently from Doctor's inspection worker. */
 async function admittedStatusOutput(
   root: string,
   config: OpenClawConfig,
@@ -177,7 +176,6 @@ function snapshotStoreSchema(store: DatabaseStoreDiagnostic) {
   if (current === undefined) {
     return store;
   }
-  // Keep unknowns and migration state exact; only validated current versions vary on upgrades.
   const normalize = (version: number | null) => {
     if (version !== null) {
       assert.equal(version, current, `${store.family} schema at ${store.path}`);
@@ -329,7 +327,6 @@ export async function diagnosticOutput(
       assert(!text.includes(parsed.password), "diagnostics must not expose credentials");
     }
   }
-  // Verify the complete Status output after checking redaction across the original report.
   const { status: observedStatus, ...physical } = JSON.parse(text) as Record<string, unknown>;
   assert.deepStrictEqual(observedStatus, expectedAdmittedStatus(expectedStatus));
   return physical;

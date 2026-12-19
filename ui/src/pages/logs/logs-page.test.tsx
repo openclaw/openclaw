@@ -161,7 +161,6 @@ it("exports the retained buffer and warns only after old rows are evicted", asyn
   await poll();
   expectExport(retained);
   expect(page.text()).toContain(TRUNCATION_NOTICE);
-  // A later 500-line receipt crosses the physical end of the buffer.
   lines.push(...Array.from({ length: 2000 }, (_, i) => `later ${i}`));
   for (let i = 0; i < 4; i++) {
     await poll();

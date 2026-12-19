@@ -108,8 +108,6 @@ async function copyLegacyCronFileAcrossDevices(
       }
     }
 
-    // Claim the destination before copyFile so any partial output from a failed,
-    // non-atomic copy is owned by this attempt and removed by the catch path.
     await fs.copyFile(filePath, archivePath);
     if (expectedSha256 && (await sha256File(archivePath)) !== expectedSha256) {
       throw new Error("copied legacy cron archive does not match the imported source");
@@ -132,8 +130,6 @@ async function copyLegacyCronFileAcrossDevices(
     ) {
       throw new Error("legacy cron source changed during archival; refusing to remove it");
     }
-    // Current OpenClaw runtime never writes legacy JSON. POSIX has no conditional
-    // unlink, so hashes close observed external edits before migration-owned removal.
     await fs.unlink(filePath);
     sourceRemoved = true;
     await syncDirectoryIfSupported(path.dirname(filePath));
@@ -168,7 +164,6 @@ async function copyLegacyCronFileAcrossDevices(
   }
 }
 
-/** Archives an imported legacy cron artifact only after its source bytes are verified. */
 export async function archiveLegacyCronFile(
   filePath: string,
   expectedSha256?: string,
@@ -195,8 +190,6 @@ export async function archiveLegacyCronFile(
   try {
     await fs.rename(filePath, archivePath);
   } catch (err) {
-    // A cross-device rename can occur when the configured store is a mounted file.
-    // Fsync before source removal and roll back failed cleanup so retries stay idempotent.
     if (!hasErrnoCode(err, "EXDEV")) {
       return { ok: false, reason: formatErrorMessage(err) };
     }
