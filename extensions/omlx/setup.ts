@@ -42,7 +42,6 @@ import {
 } from "./defaults.js";
 type Listing = Extract<Awaited<ReturnType<typeof listOmlxModels>>, { kind: "success" }>;
 
-const OMLX_VLM_MODEL_TYPES = new Set(["vlm", "image-text-to-text"]);
 const OMLX_DECISION_MODEL_TYPES = new Set(["decision", "decisions"]);
 const OMLX_DECISION_ENDPOINT_RE = /^(?:(?:\/?v1)?\/)?decisions?$/i;
 
@@ -105,15 +104,6 @@ function readExplicitOmlxImageSupport(record: Record<string, unknown>): boolean 
   return undefined;
 }
 
-function isOmlxVlmModel(record: Record<string, unknown>): boolean {
-  const explicit = readExplicitOmlxImageSupport(record);
-  if (explicit !== undefined) {
-    return explicit;
-  }
-  const modelType = readOmlxModelType(record);
-  return modelType !== undefined && OMLX_VLM_MODEL_TYPES.has(modelType);
-}
-
 function isOmlxDecisionModel(record: Record<string, unknown>): boolean {
   const modelType = readOmlxModelType(record);
   if (modelType !== undefined && OMLX_DECISION_MODEL_TYPES.has(modelType)) {
@@ -161,14 +151,14 @@ function enrichOmlxDiscoveredModels(params: {
     if (!matchesOmlxListingRoute(params.baseUrl, configured)) {
       return model;
     }
-    const vlm = isOmlxVlmModel(raw);
+    const explicitImage = readExplicitOmlxImageSupport(raw);
     const decision = isOmlxDecisionModel(raw);
-    if (!vlm && !decision) {
+    if (explicitImage === undefined && !decision) {
       return model;
     }
     let nextInput = model.input;
-    if (configured?.input === undefined && vlm && !nextInput.includes("image")) {
-      nextInput = ["text", "image"];
+    if (configured?.input === undefined && explicitImage !== undefined) {
+      nextInput = explicitImage ? ["text", "image"] : ["text"];
     }
     if (!decision) {
       return nextInput === model.input ? model : { ...model, input: nextInput };
@@ -176,15 +166,12 @@ function enrichOmlxDiscoveredModels(params: {
     const modelType = readOmlxModelType(raw);
     const dedicatedDecision = modelType !== undefined && OMLX_DECISION_MODEL_TYPES.has(modelType);
     const chat = dedicatedDecision ? false : (model.inference?.chat ?? true);
-    const explicitImage = readExplicitOmlxImageSupport(raw);
     const supportsImage =
       configured?.input !== undefined
         ? configured.input.includes("image")
         : explicitImage !== undefined
           ? explicitImage
-          : dedicatedDecision
-            ? true
-            : nextInput.includes("image");
+          : nextInput.includes("image");
     if (configured?.input === undefined && dedicatedDecision) {
       nextInput = supportsImage ? ["text", "image"] : ["text"];
     }

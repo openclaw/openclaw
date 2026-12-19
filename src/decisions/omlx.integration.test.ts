@@ -107,7 +107,13 @@ it.each([
                         {
                           id: "NemoChonk-Nano-95BA7B",
                           model_type: "vlm",
+                          input_modalities: ["text", "image"],
                           max_model_len: 1_048_576,
+                        },
+                        {
+                          id: "cohere2-moe-text-vlm",
+                          model_type: "vlm",
+                          max_model_len: 32_768,
                         },
                         { id: "Qwen3-4B-Instruct", model_type: "llm", max_model_len: 32_768 },
                         { id: "clef-flash-4bit", model_type: "decision", max_model_len: 262_144 },
@@ -188,7 +194,17 @@ it.each([
                 ).toEqual(["text", "image"]);
                 expect(
                   entries.find(
+                    (entry) => entry.provider === "omlx" && entry.id === "cohere2-moe-text-vlm",
+                  )?.input,
+                ).toEqual(["text"]);
+                expect(
+                  entries.find(
                     (entry) => entry.provider === "omlx" && entry.id === "Qwen3-4B-Instruct",
+                  )?.input,
+                ).toEqual(["text"]);
+                expect(
+                  entries.find(
+                    (entry) => entry.provider === "omlx" && entry.id === "clef-flash-4bit",
                   )?.input,
                 ).toEqual(["text"]);
                 expect(
@@ -221,6 +237,25 @@ it.each([
                   batch,
                   decisionOptions({ agentId: "main" }),
                 );
+                expect(requests.filter((req) => req.path === "/v1/decisions")).toHaveLength(
+                  decisionRequestsBefore,
+                );
+
+                const imageRejected = await evaluateDecisionV2InRegistry(
+                  {
+                    state: { type: "image", dataUri: "data:image/png;base64,AA==" },
+                    questions: {
+                      visible: { type: "boolean", instructions: "Is the parcel visible?" },
+                    },
+                  },
+                  decisionOptions({ agentId: "main" }),
+                  registry,
+                  config,
+                );
+                expect(imageRejected).toEqual({
+                  status: "unavailable",
+                  reason: "unsupported-input",
+                });
                 expect(requests.filter((req) => req.path === "/v1/decisions")).toHaveLength(
                   decisionRequestsBefore,
                 );

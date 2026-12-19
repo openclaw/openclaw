@@ -24,7 +24,7 @@ export default {
       ) {
         return [];
       }
-      const supportsImage = entry.input ? entry.input.includes("image") : true;
+      const supportsImage = Boolean(entry.input?.includes("image"));
       return [
         {
           ...entry,

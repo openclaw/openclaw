@@ -164,26 +164,27 @@ openclaw onboard \
 For an authenticated server, also pass `--custom-api-key "$OMLX_API_KEY"`.
 Configure the embedding model separately under `memory.search`.
 
-### Image input (VLMs)
+### Image input
 
-During discovery, OpenClaw automatically detects vision-language models exposed
-by oMLX (such as `model_type: "vlm"`, `input_modalities` containing `"image"`,
-or `capabilities.vision: true`) and marks them with `input: ["text", "image"]`.
+When an oMLX `/v1/models` row advertises explicit image modality or capability
+metadata (such as `input_modalities` containing `"image"`,
+`capabilities.image_input.supported: true`, or `capabilities.vision: true`),
+OpenClaw detects `input: ["text", "image"]` automatically.
 
-Because oMLX's `model_type: "vlm"` can also include text-only models served
-through its `mlx-vlm` engine, you can override detection explicitly during
-non-interactive onboarding:
-
-- Append `--custom-text-input` to save `input: ["text"]` for the selected
-  `--custom-model-id`.
-- Append `--custom-image-input` to save `input: ["text", "image"]` for the
-  selected `--custom-model-id`, allowing `openclaw infer model run --local --file`
-  to send images to it. Do not pass both flags.
+oMLX's `model_type: "vlm"` can also identify text-only models that use its
+`mlx-vlm` engine, so OpenClaw does not infer image support from `model_type: "vlm"`
+alone or the model name. For an image-capable model without explicit modality
+metadata, append `--custom-image-input` to the onboarding command above. This
+saves `input: ["text", "image"]` for the selected `--custom-model-id`, allowing
+`openclaw infer model run --local --file` to send images to it. Use
+`--custom-text-input` instead to explicitly mark that model text-only; do not
+pass both flags.
 
 The flags change only the selected model's input capabilities. Existing model
 settings and other rows are preserved, and a new override does not pin discovered
 token limits. Refresh and later setup without either flag keep your explicit
-choice.
+choice. With neither flag nor explicit modality metadata or a saved override,
+models remain text-only.
 
 ## Decision models
 
@@ -208,6 +209,12 @@ Select one as your decision model:
 OpenClaw enforces oMLX's `/v1/decisions` bounds before dispatch (up to 200
 questions per batch, 2–255 choice options, and 2–10 score levels) and reuses
 your configured oMLX server URL, API key, or keyless local connection.
+
+Decision models default to text/JSON evidence unless the server advertises
+explicit image modality/capability metadata or you configure
+`input: ["text", "image"]` on that model row under `models.providers.omlx.models`
+for an image-capable decision model (such as `d1-Omni`) and refresh the model
+catalog (`openclaw models list --refresh --provider omlx`).
 
 ## Troubleshooting
 

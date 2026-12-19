@@ -749,9 +749,15 @@ describe("oMLX setup through the inference catalog", () => {
     expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
   });
 
-  it("detects VLMs from oMLX model_type and vision metadata while honoring explicit text-only signals", async () => {
+  it("requires explicit image metadata rather than inferring vision support from model_type vlm", async () => {
     fixture([
-      { id: "vlm-default", model_type: "vlm", max_model_len: 32_768 },
+      { id: "vlm-without-modalities", model_type: "vlm", max_model_len: 32_768 },
+      {
+        id: "vlm-with-modalities",
+        model_type: "vlm",
+        input_modalities: ["text", "image"],
+        max_model_len: 32_768,
+      },
       {
         id: "vlm-text-only-modalities",
         model_type: "vlm",
@@ -775,26 +781,28 @@ describe("oMLX setup through the inference catalog", () => {
     const discovered = await discoverOmlxProvider(catalogContext());
     assert(discovered && "provider" in discovered);
     const byId = new Map(discovered.provider.models.map((row) => [row.id, row]));
-    expect(byId.get("vlm-default")?.input).toEqual(["text", "image"]);
+    expect(byId.get("vlm-without-modalities")?.input).toEqual(["text"]);
+    expect(byId.get("vlm-with-modalities")?.input).toEqual(["text", "image"]);
     expect(byId.get("vlm-text-only-modalities")?.input).toEqual(["text"]);
     expect(byId.get("vlm-disabled-image")?.input).toEqual(["text"]);
     expect(byId.get("llm-with-vision-capability")?.input).toEqual(["text", "image"]);
     expect(byId.get("plain-llm")?.input).toEqual(["text"]);
   });
 
-  it("detects oMLX decision models, excludes them from chat setup, and exposes decision capabilities", async () => {
+  it("detects oMLX decision models with a safe text-only default unless image support is established", async () => {
     fixture([
       ...rows,
       { id: "clef-flash-4bit", model_type: "decision", max_model_len: 262_144 },
       {
-        id: "decision-text-only",
+        id: "d1-omni-2b",
         model_type: "decision",
-        input_modalities: ["text"],
-        max_model_len: 16_384,
+        input_modalities: ["text", "image"],
+        max_model_len: 128_000,
       },
       {
         id: "dual-chat-decision",
         model_type: "vlm",
+        input_modalities: ["text", "image"],
         endpoints: ["/v1/chat/completions", "/v1/decisions"],
         max_model_len: 32_768,
       },
@@ -805,12 +813,12 @@ describe("oMLX setup through the inference catalog", () => {
 
     expect(byId.get("clef-flash-4bit")).toMatchObject({
       id: "clef-flash-4bit",
-      input: ["text", "image"],
+      input: ["text"],
       inference: {
         chat: false,
         decision: {
           protocol: "openai-decisions",
-          input: ["text", "image"],
+          input: ["text"],
           reasoning: { modes: ["auto"] },
           questions: {
             boolean: { probabilities: "boolean", abstention: false },
@@ -832,15 +840,26 @@ describe("oMLX setup through the inference catalog", () => {
         },
       },
     });
-    expect(byId.get("decision-text-only")?.inference).toMatchObject({
-      chat: false,
-      decision: {
-        protocol: "openai-decisions",
-        input: ["text"],
-        limits: { maxQuestions: 200 },
+    expect(byId.get("clef-flash-4bit")?.inference?.decision?.limits?.image).toBeUndefined();
+    expect(byId.get("d1-omni-2b")).toMatchObject({
+      id: "d1-omni-2b",
+      input: ["text", "image"],
+      inference: {
+        chat: false,
+        decision: {
+          protocol: "openai-decisions",
+          input: ["text", "image"],
+          limits: {
+            maxQuestions: 200,
+            image: {
+              maxBytes: 4_194_304,
+              mimeTypes: ["image/png", "image/jpeg", "image/webp"],
+              remoteUrls: false,
+            },
+          },
+        },
       },
     });
-    expect(byId.get("decision-text-only")?.inference?.decision?.limits?.image).toBeUndefined();
     expect(byId.get("dual-chat-decision")).toMatchObject({
       input: ["text", "image"],
       inference: {
@@ -850,6 +869,29 @@ describe("oMLX setup through the inference catalog", () => {
     });
     expect(byId.get("text-embedding-mini")?.inference?.decision).toBeUndefined();
     expect(byId.get(modelId)?.inference?.decision).toBeUndefined();
+
+    // An authored image override enables image decisions for an unannotated decision model.
+    const configuredImage = configWithProvider({
+      models: [
+        {
+          id: "clef-flash-4bit",
+          name: "clef-flash-4bit",
+          input: ["text", "image"],
+          reasoning: false,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          contextWindow: 262_144,
+          maxTokens: 4_096,
+        },
+      ],
+    });
+    const authored = await discoverOmlxProvider({ ...catalogContext(), config: configuredImage });
+    assert(authored && "provider" in authored);
+    expect(
+      authored.provider.models.find((row) => row.id === "clef-flash-4bit")?.inference?.decision,
+    ).toMatchObject({
+      input: ["text", "image"],
+      limits: { maxQuestions: 200, image: { remoteUrls: false } },
+    });
 
     // Dedicated decision models must not be accepted as chat setup models.
     const ctx = nonInteractiveContext();

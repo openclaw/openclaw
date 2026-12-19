@@ -3,18 +3,11 @@ import type {
   DecisionProviderContextV2,
   ProviderDecisionOutcomeV2,
 } from "openclaw/plugin-sdk/decisions";
-import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import { evaluateDecisionHttp } from "openclaw/plugin-sdk/decisions-http-runtime";
+import { decodeOpenAIDecisionResult } from "openclaw/plugin-sdk/decisions-openai-runtime";
 import { CUSTOM_LOCAL_AUTH_MARKER } from "openclaw/plugin-sdk/provider-auth";
-import {
-  decodeOmlxDecisionResult,
-  encodeOmlxDecisionRequest,
-  supportsOmlxDecisionBatch,
-} from "./decision-codec.js";
+import { encodeOmlxDecisionRequest, supportsOmlxDecisionBatch } from "./decision-codec.js";
 import { OMLX_DEFAULT_BASE_URL, OMLX_LOCAL_API_KEY, OMLX_PROVIDER_ID } from "./defaults.js";
-
-const loadDecisionHttp = createLazyRuntimeModule(
-  () => import("openclaw/plugin-sdk/decisions-http-runtime"),
-);
 
 export async function evaluateOmlxDecision(
   batch: DecisionBatchV2,
@@ -33,8 +26,6 @@ export async function evaluateOmlxDecision(
   ) {
     return { status: "unavailable", reason: "unsupported-input" };
   }
-  const { evaluateDecisionHttp } = await loadDecisionHttp();
-  context.signal.throwIfAborted();
   return evaluateDecisionHttp(context, {
     provider: OMLX_PROVIDER_ID,
     baseUrl,
@@ -44,6 +35,6 @@ export async function evaluateOmlxDecision(
       apiKey === CUSTOM_LOCAL_AUTH_MARKER || apiKey === OMLX_LOCAL_API_KEY
         ? {}
         : { Authorization: `Bearer ${apiKey}` },
-    decode: (payload) => decodeOmlxDecisionResult(batch, payload, capabilities),
+    decode: (payload) => decodeOpenAIDecisionResult(batch, payload),
   });
 }
