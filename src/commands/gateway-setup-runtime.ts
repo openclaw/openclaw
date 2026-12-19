@@ -1,4 +1,3 @@
-/** Resolve setup runtime intent without turning automatic choices into persistent pins. */
 import { resolveRecordedDaemonRuntime } from "../daemon/runtime-paths.js";
 import {
   withDaemonRuntimePinMigration,

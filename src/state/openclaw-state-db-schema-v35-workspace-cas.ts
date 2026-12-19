@@ -14,12 +14,10 @@ export const WORKSPACE_CAS_COLUMNS = [
   "projection_fingerprints",
 ] as const;
 
-/** DDL only: reconciliation converts retained baselines one projection at a time. */
 function migrateLocalWorkspaceCas(db: DatabaseSync, previousVersion: number): boolean {
   if (previousVersion >= 35 || !tableExists(db, "local_workspace_projections")) {
     return false;
   }
-  // SQLite validates this STRICT table per ALTER; the one-time 5–7 s cost on a 1 GB table is accepted.
   for (const column of WORKSPACE_CAS_COLUMNS) {
     ensureColumn(db, "local_workspace_projections", `${column} BLOB`);
   }
@@ -38,7 +36,6 @@ export const stateLocalWorkspaceCasMigration = {
   applied: "Prepared shared content-addressed workspace trees and compact scan fingerprints (v35)",
 };
 
-/** Exact predecessor declarations for admission, migration backups and ports. */
 export function withLegacyLocalWorkspaceCas(schema: string): string {
   return schema
     .replace(

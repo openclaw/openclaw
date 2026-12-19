@@ -1,4 +1,3 @@
-// Real SSH transport and Gateway pairing policy proof; only the remote identity command is synthetic.
 import assert from "node:assert/strict";
 import { execFile as execFileCallback, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -114,8 +113,6 @@ const delay = require("node:timers/promises").setTimeout;
 })().catch(() => { process.exitCode = 1; });
 `,
   );
-  // Keep the production SSH argument contract intact except its fixed port and the
-  // operator-owned trust files. No real account keys, agent, or known_hosts are read.
   await fs.writeFile(
     path.join(bin, "ssh"),
     `#!${process.execPath}
@@ -147,7 +144,6 @@ for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => child.kill(
       "PasswordAuthentication no",
       "KbdInteractiveAuthentication no",
       "PermitRootLogin prohibit-password",
-      // Testbox runner accounts are password-locked; PAM permits generated-key auth.
       "UsePAM yes",
       "StrictModes no",
       "AllowTcpForwarding no",
@@ -254,8 +250,6 @@ for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => child.kill(
   }
   return {
     runtimeEnvPatch: {
-      // The fixture owns this PATH: normal CLI bootstrap puts /usr/bin first and
-      // would bypass the real-SSH adapter's isolated trust files and high port.
       OPENCLAW_PATH_BOOTSTRAPPED: "1",
       PATH: `${bin}${path.delimiter}${process.env.PATH ?? "/usr/bin:/bin"}`,
     },
@@ -319,8 +313,6 @@ for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => child.kill(
         await expectPending(device);
       };
       try {
-        // Unrelated umbrella writes must not spend the held SSH proof's deadline
-        // waiting for their config-write rate-limit window to reset.
         const configConnection = await connectHotReloadClient(params.gateway);
         connections.push(configConnection);
         const patchPairing = async (pairing: GatewayNodePairingConfig) => {
@@ -338,7 +330,6 @@ for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => child.kill(
               raw: JSON.stringify({ gateway: { nodes: { pairing } } }),
               replacePaths: [
                 "gateway.nodes.pairing.autoApproveCidrs",
-                // Replacing the SSH policy with false removes its nested CIDRs too.
                 "gateway.nodes.pairing.sshVerify.cidrs",
               ],
             },

@@ -20,7 +20,6 @@ type SidebarSnoozeVisibilityHost = {
   expandedAgentId(): string;
 };
 
-// Shares root and adopted-catalog snooze visibility and deadline inputs with their existing owners.
 export function visibleSidebarSessionCatalogs(host: SidebarSnoozeVisibilityHost) {
   return host.sessionsStatusFilter === "archived" || host.sessionsStatusFilter === "snoozed"
     ? []

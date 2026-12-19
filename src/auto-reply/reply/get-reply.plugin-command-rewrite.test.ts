@@ -32,7 +32,6 @@ vi.mock("../../agents/embedded-agent.js", async (importOriginal) => ({
 }));
 
 const PLUGIN_ID = "prompt-commands";
-// A /learn-shaped command: a subcommand replies directly; the bare form becomes the agent prompt.
 const PLUGIN_SOURCE = `module.exports = { id: "${PLUGIN_ID}", register(api) {
   api.registerCommand({
     name: "recall",
@@ -144,7 +143,6 @@ it("continues a plugin slash command as an agent turn with its replacement promp
   const prompt = 'Recall request (JSON string): "the deploy steps"';
   expect(input.prompt).toContain(prompt);
   expect(input.prompt).not.toContain("/recall");
-  // Core rewrites (/learn, /dashboard, /loop) record the rewritten text as the user turn.
   expect(input.transcriptPrompt).toBe(prompt);
 });
 

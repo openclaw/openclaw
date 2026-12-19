@@ -26,10 +26,6 @@ import { defineValidatedGatewayHandler } from "./validation.js";
 
 type MoveTarget = { access: GatewaySessionAccessAuthority; assertCurrent: () => void };
 
-/**
- * Where an unbound conversation's files live: its sandbox, or the agent workspace on
- * the host for a conversation without one. A bound conversation gets the reason instead.
- */
 async function resolveCarrySource(
   context: GatewayRequestContext,
   target: MoveTarget,
@@ -118,7 +114,6 @@ export const projectsSessionMoveHandlers: GatewayRequestHandlers = {
         available: true,
         projects: projects.slice(0, 200).map((project) => {
           const origin = project.originUrl && parseProjectGitUrl(project.originUrl)?.url;
-          // Only checkouts of this project's repository can carry their work into it.
           return Object.assign(project, {
             checkouts: checkouts
               .filter(({ originUrl }) => origin && parseProjectGitUrl(originUrl)?.url === origin)

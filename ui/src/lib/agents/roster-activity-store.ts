@@ -1,5 +1,6 @@
 import { SESSIONS_LIST_TRANSCRIPT_LIMIT } from "../../../../src/shared/session-list-limits.ts";
 import type { SessionsListResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { hasOperatorSelfReadAccess } from "../../app/operator-access.ts";
@@ -31,6 +32,7 @@ type RosterBinding = {
   observation?: ReturnType<SessionCapability["observeList"]>;
   snapshot: SessionListSnapshot;
   requested: boolean;
+  waitingForReply?: boolean;
   metadataLoading: boolean;
   metadataError: string | null;
   request?: Promise<void>;
@@ -75,11 +77,8 @@ class RosterActivityStore {
       onSnapshot: () => this.synchronize(),
       onAttach: () => {
         cleanups = [
-          // Visible consumers share this capability-owned all-agent window and metadata projection.
           context.agents.subscribe(() => this.project()),
-          // Identity receipts update names and avatars in the shared roster snapshot.
           context.agentIdentity.subscribe(() => this.project()),
-          // Session observer failures propagate through the shared roster snapshot.
           context.sessions.subscribe(() => {
             if (this.current.subscriptionError !== context.sessions.eventSubscriptionError) {
               this.project();
@@ -142,8 +141,10 @@ class RosterActivityStore {
       subscriptionError: this.context.sessions.eventSubscriptionError,
       cards: agentRosterCards(
         this.context.agents.state.agentsList ?? undefined,
-        result?.sessions.filter((row) => row.archived !== true) ?? [],
+        result?.sessions ?? [],
         (id) => this.context.agentIdentity.get(id),
+        result?.agentActivity,
+        result?.activityExclusions?.keys(),
       ),
     });
   }
@@ -194,6 +195,7 @@ class RosterActivityStore {
           rowMode: "sidebar",
           includeDerivedTitles: true,
           includeLastMessage: true,
+          includeAgentActivity: true,
           archivedFilter: "all",
           involvingMe: this.involvingMe,
           excludeDock: true,
@@ -206,8 +208,6 @@ class RosterActivityStore {
         metadataError: null,
       };
       this.binding = binding;
-      // The capability owns one bounded window, including its enriched pages,
-      // mutation receipts, event reconciliation, and refresh pacing.
       binding.observation = this.context.sessions.observeList(binding.query, (snapshot) => {
         if (this.isCurrent(binding)) {
           binding.snapshot = snapshot;
@@ -215,8 +215,19 @@ class RosterActivityStore {
         }
       });
     }
-    if (!this.binding.requested && this.visible()) {
-      void this.refreshBinding(this.binding);
+    const binding = this.binding;
+    if (!binding.requested && this.visible()) {
+      const reply = pendingReconnectReply(connection.client);
+      if (!reply) {
+        void this.refreshBinding(binding);
+      } else if (!binding.waitingForReply) {
+        binding.waitingForReply = true;
+        void reply.then((resume) => {
+          if (resume && this.isCurrent(binding) && !binding.requested && this.visible()) {
+            void this.refreshBinding(binding);
+          }
+        });
+      }
     }
   }
 
@@ -225,7 +236,7 @@ class RosterActivityStore {
       this.involvingMe = involvingMe;
       this.retire();
       this.publish({ ...emptySnapshot, involvingMe });
-      this.synchronize();
+      void this.refresh();
     }
   }
 
@@ -263,8 +274,6 @@ class RosterActivityStore {
           }
           return;
         }
-        // Membership has no dependency on agent display metadata. Keep its single
-        // managed window moving while names and avatars hydrate independently.
         const membership = (
           initial
             ? this.context.sessions.refreshList(binding.query)

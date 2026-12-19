@@ -75,14 +75,11 @@ if (!fs.existsSync("/proc")) {
   process.exit(2);
 }
 
-// /proc RSS is in host pages and CPU times are in host clock ticks. Query the
-// live units so 64 KiB ARM kernels do not under-report resource use.
 const pageSize = readPositiveIntEnvOrGetconf("OPENCLAW_PROC_PAGE_SIZE", "PAGESIZE");
 const clockTicks = readPositiveIntEnvOrGetconf("OPENCLAW_PROC_CLK_TCK", "CLK_TCK");
 
 function readProcSnapshot() {
   const stats = new Map();
-  // Dirent resolution can lstat a process that exits during enumeration.
   for (const entry of fs.readdirSync("/proc")) {
     if (!/^\d+$/u.test(entry)) {
       continue;
@@ -119,9 +116,7 @@ function readProcSnapshot() {
         cpuTicks: userTicks + systemTicks,
         rssBytes: Math.max(0, rssPages) * pageSize,
       });
-    } catch {
-      // Processes can exit while /proc is being scanned.
-    }
+    } catch {}
   }
   return stats;
 }
@@ -184,8 +179,6 @@ let parentSignalTimer;
 let parentSignalPollTimer;
 let parentSignalDeadline = null;
 let childGroupDrainTimer;
-// The leader can exit before descendants in its detached process group.
-// Keep the wrapper alive so timeout cleanup still owns those descendants.
 let childClosedResult = null;
 const updateMetrics = () => {
   if (!child.pid) {
@@ -202,8 +195,6 @@ function finishChildClosedResultIfGroupDrained() {
   }
 }
 
-// Child readiness can become externally visible before the initial /proc scan.
-// Install handlers first so early parent termination still reaches the detached group.
 for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"]) {
   process.once(signal, () => handleParentSignal(signal));
 }
@@ -265,15 +256,12 @@ function clearRuntimeTimers() {
 function rethrowParentSignal(signal, reason) {
   const exitedAt = performance.now();
   clearRuntimeTimers();
-  // Flush the exit decision before rethrowing a signal can discard buffered output.
   try {
     fs.writeSync(
       2,
       `plugin lifecycle termination: phase=${phase} reason=${reason} signal=${signal} exit_ms=${exitedAt} grace_deadline_ms=${parentSignalDeadline}\n`,
     );
-  } catch {
-    // Closed stderr must not prevent propagation of the original signal.
-  }
+  } catch {}
   process.removeAllListeners(signal);
   process.kill(process.pid, signal);
   process.exit(128);

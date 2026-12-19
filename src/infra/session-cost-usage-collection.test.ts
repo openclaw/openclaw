@@ -1,0 +1,79 @@
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
+import {
+  listUsageCountedTranscriptSources,
+  resolveUsageCostTranscriptFiles,
+  type UsageCostCollectionAccess,
+} from "./session-cost-usage-collection.js";
+
+afterEach(() => vi.restoreAllMocks());
+
+const access: UsageCostCollectionAccess = {
+  listSqliteMetadataStores: () => [],
+  resolveSqliteStorePath: (_agentId, storePath) => storePath,
+  readSqliteArchives: async () => [],
+  listSqliteInstances: async () => [],
+  readSqliteStats: async () => [],
+};
+
+it("resolves the SQLite store once for all matching usage sources", async () => {
+  vi.spyOn(fs.promises, "readdir").mockResolvedValue([]);
+  const storePath = "sessions.json";
+  const resolved = path.join("data", "agent.sqlite");
+  const resolveSqliteStorePath = vi.fn(access.resolveSqliteStorePath).mockReturnValue(resolved);
+  const options = {
+    ...access,
+    storePath,
+    sessionsDir: "sessions",
+    resolveSqliteStorePath,
+    listSqliteInstances: async () => [
+      { agentId: "main", sessionId: "a:1", updatedAtMs: 12, generation: "first" },
+      { agentId: "other", sessionId: "foreign", updatedAtMs: 15 },
+      { agentId: "main", sessionId: "old", updatedAtMs: 9 },
+      { agentId: "main", sessionId: "b", updatedAtMs: 10, generation: null },
+    ],
+  };
+
+  const sources = await listUsageCountedTranscriptSources("MAIN", { ...options, minMtimeMs: 10 });
+  expect(resolveSqliteStorePath).toHaveBeenCalledExactlyOnceWith("main", storePath);
+  const marker = (sessionId: string) =>
+    formatSqliteSessionFileMarker({ agentId: "main", sessionId, storePath: resolved });
+  expect(sources).toEqual([
+    {
+      kind: "sqlite",
+      sourcePath: marker("a:1"),
+      sessionId: "a:1",
+      mtimeMs: 12,
+      generation: "first",
+    },
+    { kind: "sqlite", sourcePath: marker("b"), sessionId: "b", mtimeMs: 10, generation: null },
+  ]);
+
+  resolveSqliteStorePath.mockClear();
+  await expect(
+    listUsageCountedTranscriptSources("main", { ...options, minMtimeMs: 13 }),
+  ).resolves.toEqual([]);
+  expect(resolveSqliteStorePath).not.toHaveBeenCalled();
+});
+
+it("treats a removed selected transcript as absent", async () => {
+  vi.spyOn(fs.promises, "stat").mockRejectedValueOnce(
+    Object.assign(new Error("missing"), { code: "ENOENT" }),
+  );
+  await expect(
+    resolveUsageCostTranscriptFiles(["/synthetic/removed.jsonl"], access),
+  ).resolves.toEqual([undefined]);
+});
+
+it.each(["EACCES", "EIO", "ENOTDIR"])(
+  "preserves a selected transcript storage failure (%s)",
+  async (code) => {
+    const error = Object.assign(new Error(code), { code });
+    vi.spyOn(fs.promises, "stat").mockRejectedValueOnce(error);
+    await expect(
+      resolveUsageCostTranscriptFiles(["/synthetic/unreadable.jsonl"], access),
+    ).rejects.toBe(error);
+  },
+);

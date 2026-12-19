@@ -338,7 +338,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
             utf8Warnings++;
             continue;
           }
-          // The structural validation below owns the fail-closed warning.
         }
         if (!legacy) {
           warnings.push(`Failed importing ${source.label}: invalid JSON; left source in place`);
@@ -397,7 +396,6 @@ export const stateMigrations: PluginDoctorStateMigration[] = [
         const keysPath = path.join(stateDir, "keys.json");
         const identityPath = path.join(stateDir, "identity.json");
         if ((await legacyReefFileExists(keysPath)) || (await legacyReefFileExists(identityPath))) {
-          // The source owner already reported its failure; retain the barrier without another refusal.
           notices.push(
             "Reef identity migration remains pending while legacy identity sources remain",
           );

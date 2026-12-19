@@ -3,7 +3,7 @@ name: openclaw-writing
 license: MIT
 metadata:
   source: "https://github.com/vincentkoc/dotskills"
-description: "Write or edit OpenClaw UI copy, channel and CLI messages, slash command replies, tool error text, server errors that reach a reader, docs pages, or agent instruction files."
+description: "Write or edit OpenClaw UI copy, system messages, notifications, channel and CLI messages, slash command replies, tool error text, server errors that reach a reader, docs pages, or agent instruction files."
 ---
 
 # Writing for OpenClaw
@@ -18,6 +18,7 @@ Write like a calm colleague: what happened, what it means for you, what you can 
    | Kind of text                                       | Reference                                                       |
    | -------------------------------------------------- | --------------------------------------------------------------- |
    | UI, CLI/TUI, channel, or slash command copy        | [Product text](references/product-text.md)                      |
+   | System messages and notifications                  | [Product text](references/product-text.md), system messages     |
    | Error or failure, including tool and server errors | [Error messages](references/error-messages.md) and product text |
    | Docs page                                          | [Docs pages](references/docs-pages.md)                          |
    | Agent instructions, skill, or review prompt        | [Agent instruction files](references/agent-instructions.md)     |

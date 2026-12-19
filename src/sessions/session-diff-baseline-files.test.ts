@@ -10,6 +10,7 @@ import {
   readSqliteShmPosixLocks,
 } from "../infra/sqlite-posix-locks.test-support.js";
 import * as execRunner from "../process/exec-runner.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { collectCheckoutDiff, collectCheckoutDiffBaseline } from "./session-diff.runtime.js";
 
 // mock-isolation: a read-only checkout baseline must work without the workspace mutation module.
@@ -18,10 +19,7 @@ vi.mock("../agents/workspace-filesystem.js", () => {
 });
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function git(root: string, ...args: string[]) {
   execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
@@ -41,7 +39,6 @@ function commit(root: string, message: string) {
   git(root, "commit", "-qm", message);
 }
 
-// Version-one stored fingerprints prefix raw bytes with these NUL-separated fields.
 function storedFingerprint(
   name: string,
   descriptor: string,
@@ -91,11 +88,9 @@ it
 
       const baseline = await collectCheckoutDiffBaseline({ cwd: root });
 
-      // Query locks before any new SQLite connection can truncate the unlocked SHM.
       expect(locks()).toEqual(held);
       expect(baseline).toMatchObject({ files: [], truncated: true });
       const files = (await fs.readdir(root)).filter((name) => name !== ".git" && name !== "state");
-      // A baseline captured by an older release must not reopen the same files either.
       const diff = await collectCheckoutDiff({
         cwd: root,
         sessionId: "s1",

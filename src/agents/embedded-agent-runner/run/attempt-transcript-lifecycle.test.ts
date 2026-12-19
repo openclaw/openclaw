@@ -6,6 +6,7 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../../../infra/runtime-worker-url.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { agentProcessTestEntrypoints } from "../../process-runtime.test-support.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 
@@ -14,12 +15,10 @@ describe("createEmbeddedAttemptTranscriptLifecycle", () => {
   it("preserves reentrant writes across attempts and isolates their cleanup", async () => {
     const first = createEmbeddedAttemptTranscriptLifecycle({});
     const second = createEmbeddedAttemptTranscriptLifecycle({});
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const order: string[] = [];
     const write = first.withTranscriptWrite(async () => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       await second.withTranscriptWrite(async () => {
         await first.withTranscriptWrite(() => order.push("nested"));
         await expect(first.dispose()).rejects.toThrow("inside a transcript write callback");
@@ -35,9 +34,9 @@ describe("createEmbeddedAttemptTranscriptLifecycle", () => {
         order.push("unawaited");
       });
     });
-    await entered.promise;
+    await gate.entered;
     const queued = first.withTranscriptWrite(() => order.push("queued"));
-    release.resolve();
+    gate.release();
     await Promise.all([write, queued]);
     await first.dispose();
     expect(order).toEqual(["nested", "after second", "unawaited", "queued"]);
@@ -72,7 +71,7 @@ describe("createEmbeddedAttemptTranscriptLifecycle", () => {
     const writeGate = createDeferredCore();
     let nestedWrite: Promise<void> | undefined;
     const admitted = lifecycle.withTranscriptWrite(async () => {
-      await writeGate.promise; // Outlives the teardown budget; descendants remain admitted.
+      await writeGate.promise;
       nestedWrite = lifecycle.withTranscriptWrite(() => {
         expect([releaseOwner.mock.calls, releaseCallbacks.mock.calls]).toEqual([[], []]);
       });
@@ -94,7 +93,6 @@ describe("createEmbeddedAttemptTranscriptLifecycle", () => {
     const entrypoint = resolveRuntimeWorkerUrl(
       agentProcessTestEntrypoints.transcriptLifecycleRetention,
     );
-    // Exercise the legacy context implementation as well as the default in-process tests.
     const nodeMajor = Number(process.versions.node.split(".")[0]);
     const contextFlag =
       !process.versions.bun && nodeMajor >= 24 ? ["--no-async-context-frame"] : [];

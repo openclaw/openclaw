@@ -14,6 +14,7 @@ import {
   TelegramBotApiFileTooLargeError,
 } from "../bot-handlers.media.js";
 import {
+  isTelegramDownloadConnectionReset,
   resolveTelegramApiBase,
   shouldRetryTelegramTransportFallback,
   type TelegramTransport,
@@ -43,10 +44,6 @@ function buildTelegramMediaSsrfPolicy(apiRoot?: string, dangerouslyAllowPrivateN
       const customHost = new URL(apiRoot).hostname;
       if (customHost && !hostnames.includes(customHost)) {
         hostnames.push(customHost);
-        // A configured custom Bot API host is an explicit operator override and
-        // may legitimately live on a private network (for example, self-hosted
-        // Bot API or an internal reverse proxy). Keep that host reachable while
-        // still enforcing resolved-IP checks for the default public host.
         allowedHostnames = [customHost];
       }
     } catch (err) {
@@ -54,8 +51,6 @@ function buildTelegramMediaSsrfPolicy(apiRoot?: string, dangerouslyAllowPrivateN
     }
   }
   return {
-    // Restrict media downloads to the configured Telegram API hosts while still
-    // enforcing SSRF checks on the resolved and redirected targets.
     hostnameAllowlist: hostnames,
     ...(allowedHostnames ? { allowedHostnames } : {}),
     ...(dangerouslyAllowPrivateNetwork ? { allowPrivateNetwork: true } : {}),
@@ -76,7 +71,6 @@ function isRetryableGetFileError(err: unknown): boolean {
   if (isRetryableTelegramApiError(err)) {
     return true;
   }
-  // Telegram reports pending file availability as a documented getFile 400.
   return (
     err instanceof GrammyError &&
     err.method === "getFile" &&
@@ -115,8 +109,6 @@ async function resolveTelegramFileWithRetry(
   localBotApi: boolean,
   localBackendHeartbeat?: { heartbeat: () => void; intervalMs: number },
 ): Promise<{ file_path?: string }> {
-  // grammY ships a compatible AbortSignal runtime with a structurally distinct
-  // declaration, so keep the cast at this dependency boundary.
   const getFileSignal = signal as Parameters<TelegramContext["getFile"]>[0];
   const requestFile = async () => {
     if (!localBackendHeartbeat || !(localBackendHeartbeat.intervalMs > 0)) {
@@ -157,8 +149,6 @@ async function resolveTelegramFileWithRetry(
       throw new TelegramBotApiFileTooLargeError(err);
     }
     const status = err instanceof GrammyError ? err.error_code : undefined;
-    // Keep getFile failures on the same typed path as download failures so the
-    // handler delivers the message without the attachment and warns the user.
     throw new MediaFetchError(
       status ? "http_error" : "fetch_failed",
       `Telegram getFile failed after retries: ${formatErrorMessage(err)}`,
@@ -172,6 +162,12 @@ async function resolveTelegramFileWithRetry(
 
 const TELEGRAM_DOWNLOAD_IDLE_TIMEOUT_MS = 30_000;
 const TELEGRAM_DOWNLOAD_RESPONSE_HEADER_TIMEOUT_MS = 120_000;
+const TELEGRAM_DOWNLOAD_RESET_RETRY = {
+  attempts: 3,
+  minDelayMs: 500,
+  maxDelayMs: 2_000,
+  jitter: 0.2,
+} as const;
 
 function resolveTrustedLocalTelegramRoot(
   filePath: string,
@@ -195,8 +191,6 @@ function resolveTrustedLocalTelegramRoot(
   return null;
 }
 
-// The maintained aiogram/telegram-bot-api image stores --local files here.
-// getFile returns this container path, while OpenClaw reads the host volume mount.
 const TELEGRAM_BOT_API_CONTAINER_DATA_ROOT = "/var/lib/telegram-bot-api";
 
 function normalizeTrustedTelegramRelativeFilePath(filePath: string): string | null {
@@ -225,8 +219,6 @@ function resolveTelegramBotApiContainerRelativePaths(filePath: string, token: st
     return [];
   }
   const candidates = [relativePath];
-  // telegram-bot-api owns a per-token directory. On filesystems that reject
-  // colons it replaces ':' with '~'; accept either host-mount layout.
   for (const tokenDirectory of [token, token.replaceAll(":", "~")]) {
     const tokenPrefix = `${tokenDirectory}/`;
     if (tokenDirectory && relativePath.startsWith(tokenPrefix)) {
@@ -252,9 +244,7 @@ export async function resolveMedia(params: {
   apiRoot?: string;
   trustedLocalFileRoots?: readonly string[];
   dangerouslyAllowPrivateNetwork?: boolean;
-  /** The caller's owner left (shutdown, lost claim). */
   abortSignal?: AbortSignal;
-  /** Time left for every fetch in the caller's batch; covers getFile, its retries and the download. */
   budget: AbortSignal;
   localBackendHeartbeat?: { heartbeat: () => void; intervalMs: number };
 }): Promise<(TelegramResolvedMedia & { path: string; fileName?: string }) | null> {
@@ -273,7 +263,6 @@ export async function resolveMedia(params: {
   }
   const fileSize = metadata.fileRef.file_size;
   if (fileSize !== undefined && fileSize > params.maxBytes) {
-    // On the cloud Bot API, a file over its getFile limit fails whatever mediaMaxMb says.
     if (
       fileSize > TELEGRAM_BOT_API_FILE_DOWNLOAD_LIMIT_MB * 1024 * 1024 &&
       isTelegramCloudApiRoot(params.apiRoot)
@@ -351,6 +340,10 @@ export async function resolveMedia(params: {
     }
     const apiBase = resolveTelegramApiBase(downloadOptions.apiRoot);
     const url = `${apiBase}/file/bot${downloadOptions.token}/${filePath}`;
+    let resetOnly = true;
+    // The alternative-IP route pins api.telegram.org; the media guard rejects it for any
+    // other apiRoot host, so a custom Bot API server downloads over the other routes only.
+    const downloadHost = new URL(url).hostname;
     // A relative path switches from getFile to HTTP. Renew the claim only on
     // actual body progress, keeping the idle timeout and batch budget intact.
     let lastProgressAt: number | undefined;
@@ -370,14 +363,27 @@ export async function resolveMedia(params: {
             }
           : undefined,
       fetchImpl,
-      dispatcherAttempts: transport?.dispatcherAttempts,
+      dispatcherAttempts: transport?.dispatcherAttempts?.filter(
+        ({ dispatcherPolicy }) =>
+          !dispatcherPolicy?.pinnedHostname ||
+          dispatcherPolicy.pinnedHostname.hostname === downloadHost,
+      ),
       trustExplicitProxyDns:
         transport?.dispatcherAttempts?.some(
           (attempt) => attempt.dispatcherPolicy?.mode === "explicit-proxy",
         ) ?? false,
-      shouldRetryFetchError: shouldRetryTelegramTransportFallback,
-      // The update spool and best-effort album/reply callers own failure handling.
-      // Nested retries would multiply this header deadline before those owners act.
+      shouldRetryFetchError: (err) => {
+        resetOnly &&= isTelegramDownloadConnectionReset(err);
+        return shouldRetryTelegramTransportFallback(err);
+      },
+      // Each reset retry starts on the route after the one that failed (src/media/fetch.ts),
+      // so the three attempts spread across routes instead of replaying the first.
+      retry: {
+        ...TELEGRAM_DOWNLOAD_RESET_RETRY,
+        label: "telegram:media-download",
+        shouldRetry: (err) =>
+          resetOnly && !signal.aborted && isTelegramDownloadConnectionReset(err),
+      },
       requestInit: { signal },
       filePathHint: filePath,
       maxBytes: downloadOptions.maxBytes,
@@ -399,7 +405,6 @@ export async function resolveMedia(params: {
     const setName = sticker.set_name ?? cached?.setName;
     if (cached) {
       if (fileId !== cached.fileId || emoji !== cached.emoji || setName !== cached.setName) {
-        // Refresh cached sticker metadata on hits so sends/searches use latest file_id.
         await cacheSticker({ ...cached, fileId, emoji, setName });
       }
     }

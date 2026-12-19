@@ -63,6 +63,23 @@ describe("stable client compatibility release wiring", () => {
           (step: { name?: string }) => step.name === "Checkout independent candidate Gateway",
         ),
       );
+      if (platform === "ios") {
+        const capabilitySetup = steps.findIndex(
+          (step: { name?: string }) => step.name === "Prepare capability Node environment",
+        );
+        expect(capabilitySetup).toBeGreaterThan(
+          steps.findIndex(
+            (step: { name?: string }) =>
+              step.name === "Verify target and require target-owned harness",
+          ),
+        );
+        expect(capabilitySetup).toBeLessThan(
+          steps.findIndex(
+            (step: { name?: string }) => step.name === "Checkout independent candidate Gateway",
+          ),
+        );
+        expect(steps[capabilitySetup].with["cache-mode"]).toBe("off");
+      }
       expect(
         steps.find(
           (step: { name?: string }) => step.name === "Checkout independent candidate Gateway",
@@ -81,9 +98,15 @@ describe("stable client compatibility release wiring", () => {
       expect(
         steps.find((step: { name?: string }) => step.name === "Prepare stable Gateway selection")
           .if,
-      ).toBe("inputs.client_sha == ''");
+      ).toBe(
+        platform === "ios"
+          ? "inputs.client_sha == '' && inputs.capability_fidelity != true"
+          : "inputs.client_sha == ''",
+      );
       const nativeRun = steps.find((step: { name?: string }) =>
-        step.name?.startsWith("Qualify "),
+        platform === "ios"
+          ? step.name === "Run native qualification"
+          : step.name?.startsWith("Qualify "),
       ).run;
       expect(JSON.stringify(steps)).not.toContain("pnpm --dir .openclaw/tmp/candidate-gateway");
       expect(nativeRun).toContain("--client-root");

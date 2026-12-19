@@ -2,7 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { Virtualizer } from "@tanstack/virtual-core";
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   emitTranscriptResize,
   transcriptContainer,
@@ -11,15 +11,13 @@ import { measureTranscriptRow } from "./chat-transcript-geometry.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
 import { createTranscriptPresentation } from "./chat-transcript-session.ts";
 import {
-  installTranscriptDomMocks,
   observedElements,
-  resetTranscriptTestDom,
   resizeObservers,
   transcriptDomState,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 function singleRow(key: string) {
   const viewport = transcriptContainer();
@@ -60,7 +58,6 @@ it("retains row measurements across hidden and detached observer receipts", asyn
   expect(virtualizer.elementsCache.has("retained")).toBe(false);
   expect(observedElements.has(row)).toBe(false);
 
-  // The transcript island returns without remounting its retained Solid rows.
   document.body.append(viewport);
   expect([...refs.elements]).toEqual([row]);
   refs.observeConnected();
@@ -69,8 +66,6 @@ it("retains row measurements across hidden and detached observer receipts", asyn
   emitTranscriptResize(row, 800, 160);
   expect(virtualizer.itemSizeCache.get("retained")).toBe(160);
 
-  // The virtualizer applies ResizeObserver receipts in a later animation frame;
-  // a hidden measurement can arrive after the pane is visible again.
   Object.defineProperty(viewport, "clientHeight", { value: 300 });
   emitTranscriptResize(row, 0, 0);
   expect(virtualizer.itemSizeCache.get("retained")).toBe(160);
@@ -106,7 +101,6 @@ it.each([true, false])(
       onMount: () => {},
     });
 
-    // Solid binds rows before the host attaches the native scroll element.
     expect(virtualizer.targetWindow).toBeNull();
     refs.forKey("initial")(row);
     await Promise.resolve();
@@ -117,7 +111,6 @@ it.each([true, false])(
     ];
     expect([...refs.elements]).toEqual([row]);
 
-    // The host replays retained refs after _willUpdate establishes the window.
     updateVirtualizer();
     refs.observeConnected();
     expect(virtualizer.targetWindow).toBe(window);

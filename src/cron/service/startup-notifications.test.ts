@@ -69,7 +69,6 @@ it.each([
       resolveDefaultAgentId,
       cronConfig: { skipMissedJobs: phase === "planning" },
       maxMissedJobsPerRestart: 0,
-      // Exercise the actual startup-settlement auto-disable producer on Date overflow.
       missedJobStaggerMs: Number.MAX_SAFE_INTEGER,
       enqueueSessionEvent,
       runIsolatedAgentJob: runner,

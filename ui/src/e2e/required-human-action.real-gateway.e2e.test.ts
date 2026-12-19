@@ -1,6 +1,4 @@
 import { readFile, writeFile } from "node:fs/promises";
-// Real Gateway + UI with a scripted model and synthetic external manual-step owner.
-// No live credentials, native OS permission grant, or desktop takeover is claimed.
 import { createServer } from "node:http";
 import path from "node:path";
 import { text } from "node:stream/consumers";
@@ -370,15 +368,14 @@ suite.define(() => {
           phase = "manual-page-loaded";
           await manual.getByRole("button", { name: "Complete manual step" }).click();
           phase = "manual-click-completed";
-          // Wait for the synthetic app's completion document, not for its text to paint.
           await manual
             .getByRole("heading", { name: "Manual step completed" })
             .waitFor({ state: "attached" });
-          expect(state.effects).toBe(0); // Completing the external step does not answer the question.
-          await page.bringToFront(); // Return to chat explicitly; context teardown owns both tabs.
+          expect(state.effects).toBe(0);
+          await page.bringToFront();
           phase = "returned-to-chat";
           if (caseId === "manual-success") {
-            await page.reload(); // Rejoin the same pending question, not another task or tool call.
+            await page.reload();
             await panel.waitFor();
           }
         }
@@ -388,7 +385,6 @@ suite.define(() => {
           } = await rpc<{ questions: { id: string }[] }>("question.list", {});
           expect(pending).toMatchObject({ agentId, sessionKey: key, runId: caseId + "-original" });
           if (caseId === "manual-default-send") {
-            // Until the client has a run projection, normal Send omits queueMode.
             await rpc("chat.send", {
               sessionKey: key,
               message: correction,

@@ -1,4 +1,3 @@
-// Slack tests cover targets plugin behavior.
 import { describe, expect, it } from "vitest";
 import { resolveSlackDirectTarget } from "./direct-target.js";
 import {

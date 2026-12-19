@@ -55,7 +55,6 @@ export function selectUsageExport(props: UsageProps, id: string) {
   }
 }
 
-/** Phone widths collect the page's refresh and export actions behind one trigger. */
 export function UsagePhoneActions(props: UsageProps) {
   const read = createUsageRead(
     () => props.data.read,

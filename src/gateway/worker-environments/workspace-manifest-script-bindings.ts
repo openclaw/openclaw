@@ -4,7 +4,6 @@ type WorkspaceManifestProgramProcess = {
   pid: number;
   platform: NodeJS.Platform;
   stdout: { write: (value: string) => void };
-  // Publish consumes stdin in the remote program; native capture never supplies it.
   stdin?: AsyncIterable<Uint8Array | string>;
 };
 

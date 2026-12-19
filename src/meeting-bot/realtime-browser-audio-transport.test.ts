@@ -110,7 +110,6 @@ it("preserves G.711 audio across browser pulls including the final filter sample
 
 it("discards a pull after stop and rejects an expired browser capture", async () => {
   const { transport, received, fatal, resolvePull } = await setup();
-  // Retire host input before the serialized page read finishes.
   const stopping = transport.stop();
   resolvePull({ isolated: true, base64: Buffer.from([9, 0]).toString("base64") });
   await stopping;
@@ -127,7 +126,7 @@ it("discards a pull after stop and rejects an expired browser capture", async ()
 });
 
 it("keeps pulling after the joining request has responded", async () => {
-  vi.useRealTimers(); // Fake timers drop the async context the pull timer inherits.
+  vi.useRealTimers();
   let responded = false;
   const join = {
     isWebchatConnect: () => false,

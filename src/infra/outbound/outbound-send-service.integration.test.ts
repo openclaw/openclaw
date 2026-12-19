@@ -39,7 +39,6 @@ const route = {
   to: "123",
 };
 
-// Sends one message from an isolated producer through a plugin action; returns destination history.
 async function sendThroughPluginAction(
   handleAction: (cfg: OpenClawConfig) => Promise<AgentToolResult<unknown>>,
   sourceReplySessionKey?: string,
@@ -111,8 +110,6 @@ async function sendThroughPluginAction(
 
 const visibleRow = [{ type: "text", text: "Visible plugin message" }];
 
-// Telegram's action runtime sends through this SDK owner under the plugin context's policy
-// key, then returns the native receipt.
 const sendDurablyUnderPolicyKey = async (cfg: OpenClawConfig) => {
   const sent = await sendDurableMessageBatch({
     cfg,
@@ -144,8 +141,6 @@ it("records a receipt-only plugin action in destination history once", async () 
   expect(result).toEqual({ coreSends: 0, history: [visibleRow] });
 });
 
-// A direct message in a shared main session: the turn's policy key names the person, the run
-// writes to the main session. The message tool passes both keys to runMessageAction.
 it.each([
   { destination: "agent:main:main", history: [] },
   { destination: "agent:main:telegram:direct:456", history: [[{ type: "text", text: "Hi" }]] },

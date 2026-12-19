@@ -69,7 +69,6 @@ async function readSetupConfig(
   return undefined;
 }
 
-/** The config change setup owns, shared by the offline writer and the Gateway-routed patch. */
 async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions | undefined) {
   const desiredWorkspace =
     typeof opts?.workspace === "string" && opts.workspace.trim()
@@ -84,7 +83,6 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
     : snapshot.sourceConfig;
   const authoredDefaults = cfg.agents?.defaults ?? {};
   const resolvedDefaults = resolvedConfig.agents?.defaults ?? authoredDefaults;
-  // Baseline never seeds; the first conversation does unless skipBootstrap is in effect.
   const starterFiles: StarterFiles =
     opts?.skipBootstrap === true || resolvedDefaults.skipBootstrap === true
       ? "skipped"
@@ -129,8 +127,6 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
     desiredWorkspace ??
     configuredWorkspace ??
     (await import("../agents/workspace.js")).DEFAULT_AGENT_WORKSPACE_DIR;
-  // Bare setup is observational for an established roster. Only a caller
-  // override or fresh bootstrap owns a persisted workspace change.
   const shouldWriteWorkspace =
     !snapshot.exists || (desiredWorkspace !== undefined && configuredWorkspace !== workspace);
   const shouldWriteGatewayMode = resolvedConfig.gateway?.mode === undefined;
@@ -142,7 +138,6 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
     !defaultEntryWorkspace &&
     isInheritedPath(["agents", "defaults", "workspace"]);
 
-  // Inherited include values become local overrides through explicit paths, not the candidate.
   const applyWrites = (base: OpenClawConfig): OpenClawConfig => {
     let next = base;
     if (shouldPersistRoster) {
@@ -157,7 +152,6 @@ async function planSetupConfig(snapshot: ConfigFileSnapshot, opts: SetupOptions 
       if (snapshot.exists && defaultEntryWorkspace && entries) {
         for (const [id, entry] of Object.entries(entries)) {
           if (normalizeAgentId(id) === selectedAgentId) {
-            // The converter owns this row; fresh and inherited workspaces stay in defaults.
             entry.workspace = workspace;
           }
         }
@@ -248,8 +242,6 @@ async function setupUnderOwner(opts: SetupOptions | undefined, runtime: RuntimeE
   const plan = await planSetupConfig(snapshot, opts);
   const { workspace, selectedAgentId } = plan;
 
-  // Keep the candidate runtime-shaped. replaceConfigFile persists only its
-  // diff against snapshot.parsed, never resolved include/env values wholesale.
   let next = plan.applyWrites(snapshot.exists ? snapshot.config : plan.cfg);
 
   let creationConfigHash: string | undefined;
@@ -271,10 +263,8 @@ async function setupUnderOwner(opts: SetupOptions | undefined, runtime: RuntimeE
 
   if (plan.configChanged) {
     const { replaceConfigFile } = await import("../config/config.js");
-    // Preserve inherited values in the candidate; explicit leaves become local overrides.
     await replaceConfigFile({
       nextConfig: next,
-      // Agent creation advanced the revision; keep rejecting foreign writes after it.
       ...(creationConfigHash ? { baseHash: creationConfigHash } : { snapshot }),
       afterWrite: { mode: "auto" },
       writeOptions: {
@@ -300,8 +290,6 @@ async function setupUnderOwner(opts: SetupOptions | undefined, runtime: RuntimeE
     );
   }
 
-  // Baseline never seeds starter files or runs git init: the bootstrap ritual needs a
-  // conversation to finish, so the first persistent conversation seeds the workspace.
   const workspaceDir = resolveUserPath(workspace);
   await fs.mkdir(workspaceDir, { recursive: true });
   if (!opts?.json) {
@@ -325,12 +313,6 @@ async function setupUnderOwner(opts: SetupOptions | undefined, runtime: RuntimeE
   });
 }
 
-/**
- * A running Gateway owns config, the state database and workspace setup state. Setup sends
- * only its config change, as the offline writer would save it, through config.patch. The
- * Gateway seeds the workspace when the agent first runs; its startup already completed the
- * runtime-pin migration, and agent creation provisioned the proactive job.
- */
 async function setupWithGatewayOwner(
   opts: SetupOptions | undefined,
   runtime: RuntimeEnv,

@@ -831,6 +831,12 @@ final class RootSidebarModel {
         }
         switch event {
         case let .sessionsChanged(change):
+            if let key = change.sessionKey, key == "global",
+               !ChatSessionSidebarModel.isSessionInActiveAgentScope(
+                   key: key, agentID: change.agentId, activeAgentID: appModel.chatDeliveryAgentId)
+            {
+                return false
+            }
             if let key = change.session?.key ?? change.sessionKey, CommandCenterTab.isSubagentSessionKey(key) {
                 // A hidden run never becomes a row. When it starts or stops, reload so the parent's working
                 // state follows it; streaming updates in between change nothing on screen.

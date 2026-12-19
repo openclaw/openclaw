@@ -1,4 +1,3 @@
-// Zalouser tests cover zca client plugin behavior.
 import { createRequire } from "node:module";
 import { describe, expect, it, vi } from "vitest";
 

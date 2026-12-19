@@ -156,7 +156,6 @@ describe("managed plugin public surfaces", () => {
     vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledDir);
     vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
     vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "0");
-    // Secret refresh copies env while retaining the selected manifest and live source generation.
     const providers = resolvePluginWebSearchProviders({
       env: { ...process.env },
       mode: "setup",
@@ -248,7 +247,6 @@ describe("managed plugin public surfaces", () => {
     const lazy = createLazyFacadeObjectValue(() => facade().view);
     const frozen = createLazyFacadeObjectValue(() => facade().view.frozen);
 
-    // Neither public entry has executed yet. The captured graph survives source deletion.
     fs.rmSync(path.join(root, "api.ts"));
     fs.rmSync(path.join(root, "runtime-api.ts"));
     fs.writeFileSync(path.join(root, "state.ts"), 'export const read = () => "uncommitted edit";');
@@ -326,7 +324,6 @@ describe("managed plugin public surfaces", () => {
       });
       if (mapping === "tsconfig") {
         vi.stubEnv("JITI_TSCONFIG_PATHS", "true");
-        // Jiti configuration remains available; only captured plugin code is removed.
         write(
           parent,
           "tsconfig.json",
@@ -397,7 +394,6 @@ describe("managed plugin public surfaces", () => {
       const active = prepare(root, "surface-fixture", "global", extension, entryDirectory);
       active.publish("registered-graph");
 
-      // Resolve both previously unexecuted APIs from the captured inventory.
       fs.rmSync(root, { recursive: true });
       const api = loadApi(root);
       const runtime = loadFacade(active.record.id);
@@ -431,7 +427,6 @@ describe("managed plugin public surfaces", () => {
       }
       stageActivePluginRegistry(registry, state, "gateway-bindable");
       await active.instance.dispose();
-      // Keep the package installed, as disable and uninstall --keep-files do.
       writeSource(root, "must-not-execute");
       expect(() => lazy.read()).toThrow(/disabled or uninstalled/);
       expect(() => inRequest(registry, load)).toThrow(/no active runtime owner/);

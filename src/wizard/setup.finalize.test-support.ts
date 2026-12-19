@@ -1,4 +1,3 @@
-/** Assertions for the wizard's user-facing notes. */
 import { expect, vi } from "vitest";
 import type { createWizardPrompter as buildWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 

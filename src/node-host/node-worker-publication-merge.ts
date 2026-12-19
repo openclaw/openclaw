@@ -18,7 +18,6 @@ import {
 import type { WorkspaceTransferOperation } from "./node-worker-transfer-contract.js";
 import { withNodeWorkerTempWorkspace } from "./node-worker-workspace-admission.js";
 
-/** Accepted blobs/history and explicit repository fetches are the only object sources. */
 async function mergeNodeRepositoryPublication(params: {
   inputRoot: string;
   inputDigest: string;
@@ -88,7 +87,6 @@ async function mergeNodeRepositoryPublication(params: {
       ) => {
         const result = await run(args, input, cwd);
         if (result.code !== 0 || result.error) {
-          // Git commands can emit source content. Only fetch stderr is a diagnostic.
           let detail = "";
           if (args[0] === "fetch") {
             const basic = Buffer.from(`x-access-token:${params.token}`).toString("base64");
@@ -170,7 +168,6 @@ async function mergeNodeRepositoryPublication(params: {
           baseEnv: env,
           assertCurrent: () => params.signal?.throwIfAborted(),
         });
-        // Uncommitted changes cannot borrow a different tree's ancestry.
         if (
           (await text(["rev-parse", `${history.headCommit}^{tree}`])) === snapshot.workspaceTree
         ) {

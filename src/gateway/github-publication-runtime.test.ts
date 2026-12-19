@@ -193,13 +193,11 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     }
     if (change === "insert") {
       if (kind === "repository") {
-        // The real recovery path retires the receipt whose synthetic workspace no longer exists.
         expect(
           withEngineStoreAdmission(() => readRepositoryGitHubPublicationFixture("startup-insert"))
             ?.status,
         ).toBe("failed");
       } else {
-        // The sweep that observed the insert also publishes it.
         expect(await runtime.coordinator.readAsync("startup-insert")).toMatchObject({
           status: "published",
         });
@@ -241,7 +239,6 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
     lowMemory.mockReturnValue(false);
     await runtime.reconcilePublications();
     expect(repository).toHaveBeenCalledTimes(4);
-    // The normal recovery path settles the receipt whose synthetic workspace is absent.
     expect(readStatus()).toBe("failed");
   });
 
@@ -291,7 +288,6 @@ function installPublicationRecoveryTests(engine: "sqlite" | "postgres") {
         nextAction: "Retry publication",
       }),
     );
-    // Unreported terminal outcomes still need recovery even after execution ends.
     await runtime.reconcilePublications();
     await runtime.reconcilePublications();
     expect(recovery).toHaveBeenCalledTimes(5);

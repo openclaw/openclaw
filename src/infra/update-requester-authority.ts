@@ -13,16 +13,13 @@ export type UpdateRequester = {
   channel?: string;
   accountId?: string;
   senderId?: string;
-  /** Captured by the original admission; private handoffs preserve it without granting authority. */
   authorizationSource?: string;
 };
 export type UpdateRequesterAuthority = Readonly<{
   requester: Readonly<UpdateRequester>;
-  /** False means revoked; unavailable policy throws so the run records its actual failure. */
   isCurrent: () => boolean;
 }>;
 
-/** Only external chat requesters delegate command-owner authority to the updater. */
 export function resolveManagedUpdateRequester(
   requester: UpdateRequester | undefined,
 ): UpdateRequester | undefined {
@@ -38,7 +35,6 @@ export class UpdateRequesterRevokedError extends Error {
   }
 }
 
-/** Forward work stops exactly as for a revocation, but the requester kept its authority. */
 export class UpdateInterruptedError extends UpdateRequesterRevokedError {
   override readonly code = "interrupted";
 
@@ -48,7 +44,6 @@ export class UpdateInterruptedError extends UpdateRequesterRevokedError {
   }
 }
 
-/** Bind the admitted requester to fresh, read-only policy from its original installation. */
 export async function createManagedUpdateRequesterAuthority(
   requester: UpdateRequester,
   env: NodeJS.ProcessEnv = process.env,
@@ -60,7 +55,6 @@ export async function createManagedUpdateRequesterAuthority(
   );
 }
 
-/** Reconstruct delegated authority from the source recorded by the original admission. */
 export function createDelegatedUpdateRequesterAuthority(
   requester: UpdateRequester,
   runId: string,
@@ -77,7 +71,6 @@ export function createDelegatedUpdateRequesterAuthority(
       );
 }
 
-/** Identity facts alone grant no effects; the helper composes them with its native owner. */
 export async function prepareUpdateRequesterIdentity(
   requester: UpdateRequester,
   env: NodeJS.ProcessEnv = process.env,
@@ -93,7 +86,6 @@ export async function prepareUpdateRequesterIdentity(
   });
 }
 
-/** Only a registered native continuation can settle the original Gateway's accepted update. */
 export async function createManagedUpdateRequesterContinuationAuthority(
   requester: UpdateRequester,
   operation: { runId: string; executor: UpdateRecoveryFence },
@@ -138,8 +130,6 @@ async function captureManagedUpdateRequester(
   ) => typeof ChannelOperatorAuthority.resolveChannelOperatorAdminAuthority,
   options: { projectDoctorConfig?: boolean } = {},
 ): Promise<UpdateRequesterAuthority> {
-  // Released drivers knew only configured owners. They must not acquire a newly linked profile
-  // when an installed runtime later reconstructs their authority.
   const authorizationSource = requester.authorizationSource ?? "configured-owner";
   const admittedRequester = Object.freeze({ ...requester });
   try {
@@ -158,7 +148,6 @@ async function captureManagedUpdateRequester(
       ] = await Promise.all([
         import("../auto-reply/command-owner-facts.js"),
         import("../gateway/channel-operator-authority.js"),
-        // Keep synchronous authority checks on the reader loaded at admission.
         import("../config/io.js"),
         import("../cli/plugin-registry-loader.js"),
         import("../plugins/loader-shared.js"),
@@ -184,8 +173,6 @@ async function captureManagedUpdateRequester(
                 }
                 const [repair, registry, setup, heartbeatRepair, heartbeatLegacy, validation] =
                   doctor;
-                // Doctor defers repairs of plugins whose source is unavailable, such as during a
-                // pending state migration. Plan the same way: owners are core config.
                 const deferred: string[] = [];
                 for (;;) {
                   try {
@@ -197,8 +184,6 @@ async function captureManagedUpdateRequester(
                     if (plan?.changes.length) {
                       return plan.config;
                     }
-                    // Heartbeat retirement stays Doctor-owned and out of the update-channel
-                    // migration chain; project it read-only so owners survive the policy read.
                     const migrated = heartbeatRepair.normalizeHeartbeatRepairSource(snapshot);
                     const projected = heartbeatLegacy.tryProjectRetiredHeartbeatConfig(
                       migrated.sourceConfig,
@@ -229,8 +214,6 @@ async function captureManagedUpdateRequester(
         routeLogsToStderr: true,
         config: readCurrentConfig(),
       }).catch((error: unknown) => {
-        // Post-install Doctor runs these migrations, so their channel plugins cannot load before
-        // its authority check. Owner matching then uses bundled channel metadata.
         if (!(error instanceof PluginLoadFailureError && error.onlyPendingStateMigrations)) {
           throw error;
         }
@@ -265,8 +248,6 @@ async function captureManagedUpdateRequester(
       });
     });
   } catch (error) {
-    // Admission and worker startup precede run failure reporting. Surface failed
-    // preparation at the authority check, inside the owning run's error boundary.
     return Object.freeze({
       requester: admittedRequester,
       isCurrent: () => {

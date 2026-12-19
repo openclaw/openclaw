@@ -83,7 +83,6 @@ type ImageCursor = {
   expiresAt: number;
 };
 
-// Connection-owned continuation facts are bounded, ephemeral, and never confer access.
 const cursors = new WeakMap<object, Map<string, ImageCursor>>();
 const internalCaller = {};
 
@@ -227,8 +226,6 @@ async function loadArtifacts(
     return { ...loaded, assertCurrent };
   }
   const collect = async () => {
-    // Close before target resolution or snapshot acquisition, including empty/error reads.
-    // Later requests must start a fresh scan; only already queued downloads share this one.
     if (queuedKey) {
       queuedArtifactDownloads.delete(queuedKey);
     }
@@ -251,7 +248,6 @@ async function loadArtifacts(
   if (queuedKey && downloadIds) {
     queuedArtifactDownloads.set(queuedKey, { ids: downloadIds, result });
   }
-  // Queued scans share data; each caller retains its own disclosure authority.
   const loaded = await result;
   assertCurrent();
   return { ...loaded, assertCurrent };
@@ -347,7 +343,6 @@ async function respondManagedArtifactDownload(
   respond: RespondFn,
   matched?: ArtifactRecord,
 ): Promise<void> {
-  // A managed URL outlives this RPC; each GET is new work and admits against the issuing device.
   const sourceCurrent = readGatewayDeviceSourceAuthority(request.hasCurrentClientAuthority);
   const releaseDevice = retainGatewayDeviceRevocation(request.hasCurrentClientAuthority);
   using access = createArtifactRequestAccess(request, releaseDevice);
@@ -527,8 +522,6 @@ export const artifactsHandlers: GatewayRequestHandlers = {
       return;
     }
     if (parseManagedOutgoingArtifactId(artifact.id)) {
-      // Filters prove transcript membership; the managed ID still owns the bytes.
-      // Never retarget a stale ID through inline data or another block URL.
       await respondManagedArtifactDownload(query, request, respond, artifact);
       return;
     }
@@ -658,8 +651,6 @@ export const artifactsHandlers: GatewayRequestHandlers = {
         );
         return;
       }
-      // The frame budget below applies to encoded preview bytes, not the source.
-      // Do not retain an original data URL in the summary's optional image field.
       artifact = {
         ...artifact,
         image: undefined,
@@ -681,7 +672,6 @@ export const artifactsHandlers: GatewayRequestHandlers = {
         : {}),
     };
     if (artifact.download.mode === "bytes") {
-      // The shared budget is decoded bytes; large metadata can need more than its reserved slack.
       const maxBase64Length =
         4 * Math.floor(resolveChatAttachmentFrameBudgetBytes(MAX_PAYLOAD_BYTES) / 3);
       const envelopeBytes = Buffer.byteLength(

@@ -108,9 +108,6 @@ function coerceTextInputValue(
 
 type NumericInputState = { parsed?: number; message: string };
 
-// Partial numeric text ("3.", "-", "1e") reports value === "" with
-// validity.badInput set. Treating it as an intentional clear committed
-// undefined mid-keystroke, wiping the stored value and the user's input.
 function resolveNumericInputState(
   target: HTMLInputElement,
   { schema, isRequired }: Pick<ConfigNodeRenderParams, "schema" | "isRequired">,
@@ -167,9 +164,6 @@ function ScalarInput(props: {
       (sensitiveState?.isRedacted && !masked) ||
       sensitiveState?.sentinelRedacted ||
       isStructuredSecretRef;
-    // An explicit Save writes whatever replaces a stored secret, and an empty field keeps it. Only
-    // plain text in the file can be replaced; a reference, or anything unproven, stays read-only,
-    // since typing would swap it for plaintext in the config file.
     const { envVar, replaceable } = storedSecretState(hold, {
       stored: Boolean(sensitiveState?.sentinelRedacted),
       path,
@@ -203,7 +197,6 @@ function ScalarInput(props: {
     const effectiveValue = value !== undefined ? value : schema.default;
     const initialBranch = scalarValueBranch(effectiveValue);
     const shownText = heldText ?? (typeof value === "string" ? value : "");
-    // An env placeholder names a variable; it is not a secret to hide.
     const hidesText =
       hold.active() &&
       !params.revealSensitive &&
@@ -249,7 +242,6 @@ function ScalarInput(props: {
     const invalidNumber = t("configForm.invalidNumber");
     const holdsEdit = hold.active();
     const textInputState = (raw: string, editHint: ScalarEditHint) => {
-      // The sentinel only stands in for a stored secret; it is never a value to save.
       if (holdsEdit && raw.includes(REDACTED_SENTINEL)) {
         return { candidate: undefined, message: invalidString };
       }
@@ -445,7 +437,6 @@ function ScalarInput(props: {
     get readonly() {
       return state().effectiveRedacted;
     },
-    // A narrow field clips this copy, and the variable's name is what matters.
     get title() {
       return state().effectiveRedacted ? state().placeholder : undefined;
     },
@@ -524,7 +515,6 @@ function ScalarInput(props: {
       }
     },
   };
-  // Secrets stay out of autofill, saved form state, spellcheck services and password managers.
   const secretProps = secretInputProps(
     () =>
       !props.stepped &&
@@ -658,8 +648,7 @@ export function SelectInput(props: {
         disabled: isRequired && schema.default === undefined,
         label:
           schema.default !== undefined
-            ? // A required field stores its default, so it can't promise to unset.
-              t(isRequired ? "configForm.defaultOption" : "configForm.useDefaultValue", {
+            ? t(isRequired ? "configForm.defaultOption" : "configForm.useDefaultValue", {
                 value: configEnumOptionLabel(schema.default, options),
               })
             : (hintForPath(path, hints)?.placeholder ?? t("configForm.select")),

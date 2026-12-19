@@ -1,9 +1,6 @@
 let validatedTimezone: string | undefined;
 let timeZoneDayKeyFormatter: { timeZone: string; formatter: Intl.DateTimeFormat } | undefined;
 
-/**
- * Validate an IANA timezone string. Returns the string if valid, undefined otherwise.
- */
 export function resolveTimezone(value: string): string | undefined {
   try {
     if (value !== validatedTimezone) {
@@ -16,16 +13,13 @@ export function resolveTimezone(value: string): string | undefined {
   }
 }
 
-/** A device's named zone can follow daylight saving; a numeric offset cannot. */
 export function resolveReportedTimeZone(value: unknown): string | undefined {
   return typeof value === "string" && value && !/^[+-]/.test(value)
     ? resolveTimezone(value)
     : undefined;
 }
 
-/** Build a stable YYYY-MM-DD formatter for instants in one IANA timezone. */
 export function createTimeZoneDayKeyFormatter(timeZone: string): (date: Date) => string {
-  // Only explicit zones are retained; default zones capture the current host state.
   const formatter =
     typeof timeZone === "string" && timeZoneDayKeyFormatter?.timeZone === timeZone
       ? timeZoneDayKeyFormatter.formatter
@@ -53,18 +47,11 @@ export function createTimeZoneDayKeyFormatter(timeZone: string): (date: Date) =>
 }
 
 type FormatTimestampOptions = {
-  /** Include seconds in the output. Default: false */
   displaySeconds?: boolean;
 };
 
 let zonedTimestampFormatter: { key: string; formatter: Intl.DateTimeFormat } | undefined;
 
-/**
- * Format a Date as a UTC timestamp string.
- *
- * Without seconds: `2024-01-15T14:30Z`
- * With seconds:    `2024-01-15T14:30:05Z`
- */
 export function formatUtcTimestamp(date: Date, options?: FormatTimestampOptions): string {
   const yyyy = String(date.getUTCFullYear()).padStart(4, "0");
   const mm = String(date.getUTCMonth() + 1).padStart(2, "0");
@@ -78,28 +65,16 @@ export function formatUtcTimestamp(date: Date, options?: FormatTimestampOptions)
   return `${yyyy}-${mm}-${dd}T${hh}:${min}:${sec}Z`;
 }
 
-/**
- * Format a Date with timezone display using Intl.DateTimeFormat.
- *
- * Without seconds: `2024-01-15 14:30 EST`
- * With seconds:    `2024-01-15 14:30:05 EST`
- *
- * Returns undefined if Intl formatting fails.
- */
 export function formatZonedTimestamp(
   date: Date,
   options?: FormatTimestampOptions & {
-    /** IANA timezone string (e.g., 'America/New_York'). Default: system timezone */
     timeZone?: string;
-    /** Include an abbreviated weekday before the date. Default: false */
     displayWeekday?: boolean;
   },
 ): string | undefined {
   try {
     const { timeZone, displaySeconds = false, displayWeekday = false } = options ?? {};
     const key = `${timeZone}|${displaySeconds}|${displayWeekday}`;
-    // Keep only the most recent explicit-zone formatter. An omitted zone must
-    // follow the current host timezone, which Intl captures at construction.
     let formatter =
       timeZone !== undefined && zonedTimestampFormatter?.key === key
         ? zonedTimestampFormatter.formatter

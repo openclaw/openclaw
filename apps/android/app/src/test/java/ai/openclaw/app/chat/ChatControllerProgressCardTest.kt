@@ -501,7 +501,7 @@ class ChatControllerProgressCardTest {
         cardResponse(
           markdown = "Inspecting",
           steps =
-            """[{"step":"Done","status":"completed"},{"step":"Now","status":"in_progress"},{"step":"Bad","status":"unknown"},{"status":"pending"}]""",
+            """[{"step":"Done","status":"completed"},{"step":"Now","status":"in_progress"},{"step":"Also now","status":"in_progress"},{"step":"Bad","status":"unknown"},{"status":"pending"}]""",
         ),
       )
       val controller = newController(gateway)
@@ -518,6 +518,7 @@ class ChatControllerProgressCardTest {
             listOf(
               ChatPlanStep("Done", ChatPlanStepStatus.Completed),
               ChatPlanStep("Now", ChatPlanStepStatus.InProgress),
+              ChatPlanStep("Also now", ChatPlanStepStatus.InProgress),
             ),
         ),
         controller.progressCard.value,
