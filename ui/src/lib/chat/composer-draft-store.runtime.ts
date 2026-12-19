@@ -1,5 +1,10 @@
 import { listen } from "../reactive/listener.ts";
-import { attachmentBlob, attachmentSize, type StoredAttachment } from "./attachment-storage.ts";
+import {
+  attachmentBlob,
+  attachmentSize,
+  MAX_DURABLE_DRAFT_ATTACHMENT_BYTES,
+  type StoredAttachment,
+} from "./attachment-storage.ts";
 import type {
   ChatGoalDraftMode,
   ChatReplyTarget,
@@ -32,7 +37,6 @@ const OWNER_INDEX = "ownerKey";
 const CHAT_SCOPE_PREFIX = "chat:v3:";
 const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1_000;
 const MAX_ACTIVE_DRAFTS_PER_OWNER = 20;
-const MAX_DURABLE_DRAFT_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 
 type ReadDurableComposerDraft = DurableComposerDraft & { writeId: string };
 

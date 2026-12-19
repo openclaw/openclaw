@@ -9,6 +9,7 @@ import { uploadsEnabled, uploadsDisabledMessage } from "../../../lib/uploads.ts"
 import {
   generateAttachmentId,
   registerChatAttachmentPayload,
+  releaseChatAttachmentPayload,
 } from "../attachment-payload-store.ts";
 import {
   admitAttachmentFiles,
@@ -24,7 +25,8 @@ const CHAT_ATTACHMENT_READ_TIMEOUT_MS = 15_000;
 
 type ChatAttachmentReadDestination = {
   getAttachments: () => ChatAttachment[];
-  onAttachmentsChange: (attachments: ChatAttachment[]) => void;
+  onAttachmentsChange: (attachments: ChatAttachment[]) => boolean | void;
+  getAvailableDraftAttachmentBytes?: () => number | undefined;
   onPendingReadsChange?: (delta: 1 | -1) => void;
 };
 
@@ -81,11 +83,14 @@ export class ChatAttachmentReadLifecycle {
     return undefined;
   }
 
-  pendingBytes(limits: ChatAttachmentLimits | undefined): number {
+  pendingBytes(
+    limits: ChatAttachmentLimits | undefined,
+    completed: readonly ChatAttachment[] = [],
+  ): number {
     return this.entries.reduce(
       (total, entry) =>
         total +
-        (entry.state === "reading"
+        (entry.state === "reading" && !completed.some(({ id }) => id === entry.attachment.id)
           ? (entry.reservedBytes ??
             attachmentReservationBytes(
               entry.attachment.sizeBytes ?? 0,
@@ -195,7 +200,12 @@ export class ChatAttachmentReadLifecycle {
     }
     const stagedBytes =
       chatAttachmentBatchBytes(entry.destination.getAttachments()) + this.pendingBytes(limits);
-    if (admitAttachmentFiles([file], limits, stagedBytes, { compressVideos: true }).length === 0) {
+    if (
+      admitAttachmentFiles([file], limits, stagedBytes, {
+        compressVideos: true,
+        availableDraftBytes: entry.destination.getAvailableDraftAttachmentBytes?.(),
+      }).length === 0
+    ) {
       return false;
     }
     entry.reservedBytes = attachmentReservationBytes(
@@ -293,13 +303,18 @@ export function readChatAttachmentFile(
       });
       const ready = [...entry.destination.getAttachments(), completedAttachment];
       const readyIds = new Set(ready.map(({ id }) => id));
-      entry.destination.onAttachmentsChange(
+      const accepted = entry.destination.onAttachmentsChange(
         reads
           .project(ready)
           .filter(({ attachment }) => readyIds.has(attachment.id))
           .map(({ attachment }) => attachment),
       );
-      reads.complete(entry);
+      if (accepted === false) {
+        releaseChatAttachmentPayload(completedAttachment.id);
+        reads.fail(entry);
+      } else {
+        reads.complete(entry);
+      }
     } else if (outcome === "aborted" || signal.aborted) {
       reads.remove(entry);
     } else if (retryCompression) {

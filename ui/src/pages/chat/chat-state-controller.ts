@@ -1,5 +1,6 @@
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import { t } from "../../i18n/index.ts";
+import { MAX_DURABLE_DRAFT_ATTACHMENT_BYTES } from "../../lib/chat/attachment-storage.ts";
 import type { ChatGoalDraftMode, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
@@ -18,7 +19,11 @@ import { snapshotChatAttachments } from "./chat-send-composer.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { invalidateImageLightbox } from "./chat-state-page.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
-import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
+import {
+  chatDraftAttachmentBytes,
+  resolveChatAttachmentLimits,
+  showDraftAttachmentBudgetRefusal,
+} from "./components/chat-attachment-admission.ts";
 import { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
 import {
@@ -391,12 +396,24 @@ export function createChatState<TState extends ChatPageHost>(
     reads: ChatAttachmentReadLifecycle,
     readSignal: AbortSignal,
   ) {
+    const availableDraftBytes = (attachments = state.chatAttachments) => {
+      const goal = state.chatGoalDraftMode;
+      if (goal?.action !== "edit") {
+        return undefined;
+      }
+      return (
+        MAX_DURABLE_DRAFT_ATTACHMENT_BYTES -
+        chatDraftAttachmentBytes(attachments, goal.previousDraft.chatAttachments ?? []) -
+        reads.pendingBytes(resolveChatAttachmentLimits(state.hello?.policy), attachments)
+      );
+    };
     return {
       state,
       reads,
       readSignal,
       callbacks: {
         getAttachments: () => state.chatAttachments,
+        getAvailableDraftAttachmentBytes: () => availableDraftBytes(),
         getPendingAttachmentReads: () => reads.pendingReads,
         onPendingReadsChange: (delta: 1 | -1) => {
           if (delta === 1 && readSignal === reads.readSignal) {
@@ -405,8 +422,15 @@ export function createChatState<TState extends ChatPageHost>(
           reads.updatePending(readSignal, delta);
         },
         onAttachmentsChange: (next: ChatPageHost["chatAttachments"]) => {
+          if (
+            (availableDraftBytes(next) ?? Infinity) < Math.min(0, availableDraftBytes() ?? Infinity)
+          ) {
+            showDraftAttachmentBudgetRefusal();
+            return false;
+          }
           state.chatAttachments = next;
           attachmentChanged();
+          return true;
         },
       },
     };

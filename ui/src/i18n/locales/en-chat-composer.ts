@@ -334,6 +334,8 @@ const catalog = {
       tooLarge:
         "The attachments exceed the size limit ({names}{more}). Use smaller files or send fewer at once if each fits on its own.",
       tooLargeToast: "Over the size limit. Try a smaller file.",
+      goalDraftFull:
+        "Can’t add this attachment: the draft would exceed 25 MiB. Your original draft files are still held while you edit the goal. Finish or cancel the goal edit, then remove unneeded files and try again.",
       openOriginal: "Open original",
       compressionRequired: "Video is too large to send. Compress a copy or remove it.",
       compressingVideo: "Compressing video…",

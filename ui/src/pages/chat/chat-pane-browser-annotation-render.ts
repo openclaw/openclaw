@@ -92,12 +92,16 @@ export abstract class ChatPaneBrowserAnnotationRender extends ChatPaneHeader {
           showToast({ severity: "error", message: labels.undoUnavailable });
           return;
         }
-        settled = true;
         const restored = [...latest];
         restored.splice(Math.min(sourceIndex, latest.length), 0, attachment);
-        if (this.state) {
-          this.chatState.attachmentInputProps(this.state).onAttachmentsChange(restored);
+        if (
+          this.state &&
+          !this.chatState.attachmentInputProps(this.state).onAttachmentsChange(restored)
+        ) {
+          finalizeRemoval();
+          return;
         }
+        settled = true;
         const attachmentId = attachment.id;
         focusAfterUpdate(() => this.browserAnnotationFocus.get(attachmentId));
       },

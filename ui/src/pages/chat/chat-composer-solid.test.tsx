@@ -4,9 +4,11 @@ import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.t
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
+import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
+import * as toast from "../../lib/toast.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { mountSolid as mountComponent } from "../../test-helpers/solid-render.tsx";
@@ -334,6 +336,106 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall", "attac
     }
   },
 );
+
+it("reserves the goal draft budget across reads and leaves a refused paste selection intact", async () => {
+  const { owner, state, view } = mountOwnedComposer({ draft: "Edited objective" });
+  const original: ChatAttachment = {
+    id: "original",
+    mimeType: "text/plain",
+    sizeBytes: 13 * 1024 * 1024,
+  };
+  state.chatGoalDraftMode = {
+    action: "edit",
+    goalId: "goal",
+    previousDraft: { chatMessage: "Unsent draft", chatAttachments: [original] },
+  };
+  const controls = owner.attachmentInputProps(state);
+  view.update(controls);
+  const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
+  const pending: Array<{ reader: FileReader; blob: Blob }> = [];
+  const read = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementation(function (
+    this: FileReader,
+    blob: Blob,
+  ) {
+    pending.push({ reader: this, blob });
+  });
+  const file = (size: number) => new File([new Uint8Array(size)], "addition.txt");
+  expect(appendChatAttachmentFiles([file(13 * 1024 * 1024)], controls)).toBe(0);
+  expect(pending).toHaveLength(0);
+  expect(appendChatAttachmentFiles([file(7 * 1024 * 1024)], controls)).toBe(1);
+  expect(appendChatAttachmentFiles([file(6 * 1024 * 1024)], controls)).toBe(0);
+  expect(appendChatAttachmentFiles([file(5 * 1024 * 1024)], controls)).toBe(1);
+  expect(owner.attachmentReads.pendingReads).toBe(2);
+  const field = view.textarea();
+  field.focus();
+  field.setSelectionRange(0, 6);
+  field.dispatchEvent(createPasteEvent("x".repeat(1001)));
+  expect(field.value).toBe("Edited objective");
+  expect([field.selectionStart, field.selectionEnd]).toEqual([0, 6]);
+  expect(state.chatAttachments).toEqual([]);
+  expect(notify).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      message: expect.stringContaining("Finish or cancel the goal edit"),
+    }),
+  );
+  read.mockRestore();
+  for (const { reader, blob } of pending.toReversed()) {
+    reader.readAsDataURL(blob);
+    await waitForSolid(() => expect(reader.readyState).toBe(FileReader.DONE));
+  }
+  await waitForSolid(() => expect(owner.attachmentReads.pendingReads).toBe(0));
+  expect(state.chatAttachments.map(({ sizeBytes }) => sizeBytes)).toEqual([
+    7 * 1024 * 1024,
+    5 * 1024 * 1024,
+  ]);
+  expect(
+    owner.attachmentReads
+      .project(state.chatAttachments)
+      .every(({ state: status }) => status === "ready"),
+  ).toBe(true);
+  owner.setGoalDraftMode(null);
+  expect(state.chatAttachments.map(({ sizeBytes }) => sizeBytes)).toEqual([
+    13 * 1024 * 1024,
+    7 * 1024 * 1024,
+    5 * 1024 * 1024,
+  ]);
+  owner.dispose();
+});
+
+it("counts shared original files once, includes pasted text, and keeps ordinary admission unchanged", () => {
+  const { owner, state } = mountOwnedComposer();
+  const original: ChatAttachment = {
+    id: "restored-original",
+    draftId: "original",
+    mimeType: "text/plain",
+    sizeBytes: 13 * 1024 * 1024,
+  };
+  state.chatAttachments = [original];
+  state.chatGoalDraftMode = {
+    action: "edit",
+    goalId: "goal",
+    previousDraft: {
+      chatMessage: "Unsent draft",
+      chatAttachments: [{ ...original, id: "snapshot-original" }],
+    },
+  };
+  const controls = owner.attachmentInputProps(state);
+  const pasted: ChatAttachment = {
+    id: "pasted",
+    origin: "paste",
+    mimeType: "text/plain",
+    sizeBytes: 12 * 1024 * 1024,
+  };
+  expect(controls.onAttachmentsChange([original, pasted])).toBe(true);
+  const overflow = { id: "extra", mimeType: "text/plain", sizeBytes: 1 };
+  expect(controls.onAttachmentsChange([original, pasted, overflow])).toBe(false);
+  expect(state.chatAttachments).toEqual([original, pasted]);
+  expect(controls.onAttachmentsChange([pasted])).toBe(true);
+  expect(controls.onAttachmentsChange([pasted, overflow])).toBe(false);
+  owner.setGoalDraftMode(null);
+  expect(controls.onAttachmentsChange([...state.chatAttachments, overflow])).toBe(true);
+  owner.dispose();
+});
 
 it.each(["Cancel goal entry", "Save goal"])(
   "restores goal-edit attachments after reload and %s",

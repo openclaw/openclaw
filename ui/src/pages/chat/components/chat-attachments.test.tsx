@@ -251,6 +251,21 @@ describe("chat attachment read failures", () => {
     });
   }
 
+  it("releases a completed file when its destination refuses it", async () => {
+    const h = readFixture();
+    const reject = vi.fn<(attachments: ChatAttachment[]) => boolean>(() => false);
+    appendChatAttachmentFiles([imageFile("refused.png", "hi")], {
+      ...h.props,
+      onAttachmentsChange: reject,
+    });
+    await h.done.promise;
+    expect(reject).toHaveBeenCalledOnce();
+    expect(h.attachments).toEqual([]);
+    expect(h.names()).toEqual([]);
+    expect(payloads.getChatAttachmentDataUrl(reject.mock.calls[0]![0][0]!)).toBeNull();
+    expect(h.reads.pendingReads).toBe(0);
+  });
+
   it.each([
     [0, 1],
     [1, 0],

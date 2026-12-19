@@ -50,7 +50,7 @@ function renderChatView(overrides: Partial<ChatProps>) {
       ...overrides,
       onAttachmentsChange: (attachments) => {
         payloads.push(...attachments);
-        overrides.onAttachmentsChange?.(attachments);
+        return overrides.onAttachmentsChange?.(attachments);
       },
     }),
   );
@@ -225,6 +225,20 @@ describe("chat attachment paste", () => {
     });
     expect(onAttachmentsChange.mock.calls.length).toBe(cards);
     expect(textarea.value).toBe(cards ? kept : pastedText);
+  });
+
+  it("keeps the selection when the attachment destination refuses a long paste", () => {
+    const draft = "Old instructions";
+    const onAttachmentsChange = vi.fn(() => false);
+    const textarea = getComposerTextarea(
+      renderChatView({ draft, getDraft: () => draft, onAttachmentsChange }),
+    );
+    textarea.focus();
+    textarea.setSelectionRange(4, draft.length);
+    textarea.dispatchEvent(createPasteEvent("x".repeat(1100)));
+    expect(onAttachmentsChange).toHaveBeenCalledOnce();
+    expect(textarea.value).toBe(draft);
+    expect([textarea.selectionStart, textarea.selectionEnd]).toEqual([4, draft.length]);
   });
 
   it("preserves pasted-text presentation and restore behavior across handoff", async () => {

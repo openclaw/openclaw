@@ -8,6 +8,7 @@ import { uploadsEnabled, uploadsDisabledMessage } from "../../../lib/uploads.ts"
 import {
   generateAttachmentId,
   registerChatAttachmentPayload,
+  releaseChatAttachmentPayload,
 } from "../attachment-payload-store.ts";
 import { admitAttachmentFiles, chatAttachmentBatchBytes } from "./chat-attachment-admission.ts";
 import type { ChatAttachmentControlsProps } from "./chat-attachment-controls.types.ts";
@@ -123,6 +124,7 @@ export function appendChatAttachmentFiles(
     {
       resizeImages: true,
       compressVideos: true,
+      availableDraftBytes: props.getAvailableDraftAttachmentBytes?.(),
     },
   );
   if (files.length === 0) {
@@ -134,6 +136,7 @@ export function appendChatAttachmentFiles(
     {
       getAttachments: () => currentAttachments(props),
       onAttachmentsChange: props.onAttachmentsChange,
+      getAvailableDraftAttachmentBytes: props.getAvailableDraftAttachmentBytes,
       onPendingReadsChange: props.onPendingReadsChange,
     },
     props.attachmentLimits,
@@ -230,12 +233,22 @@ export function handleChatAttachmentPaste(
       return;
     }
     e.preventDefault();
+    const file = new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" });
+    if (
+      admitAttachmentFiles([file], undefined, 0, {
+        availableDraftBytes: props.getAvailableDraftAttachmentBytes?.(),
+      }).length === 0
+    ) {
+      return;
+    }
+    const attachment = chatAttachmentFromFile(file, encodeTextAsDataUrl(text), "paste");
+    if (props.onAttachmentsChange([...currentAttachments(props), attachment]) === false) {
+      releaseChatAttachmentPayload(attachment.id);
+      return;
+    }
     if (field && selected > 0) {
       deleteSelection(field);
     }
-    const file = new File([text], `pasted-text-${Date.now()}.txt`, { type: "text/plain" });
-    const attachment = chatAttachmentFromFile(file, encodeTextAsDataUrl(text), "paste");
-    props.onAttachmentsChange([...currentAttachments(props), attachment]);
     return;
   }
   e.preventDefault();
@@ -244,13 +257,17 @@ export function handleChatAttachmentPaste(
     (!props.attachmentLimits || pasted.file.size <= props.attachmentLimits.maxImageBytes)
   ) {
     const stagedBytes = stagedAttachmentBytes(props);
-    if (admitAttachmentFiles([pasted.file], props.attachmentLimits, stagedBytes).length === 0) {
+    if (
+      admitAttachmentFiles([pasted.file], props.attachmentLimits, stagedBytes, {
+        availableDraftBytes: props.getAvailableDraftAttachmentBytes?.(),
+      }).length === 0
+    ) {
       return;
     }
-    props.onAttachmentsChange([
-      ...currentAttachments(props),
-      chatAttachmentFromFile(pasted.file, pasted.dataUrl),
-    ]);
+    const attachment = chatAttachmentFromFile(pasted.file, pasted.dataUrl);
+    if (props.onAttachmentsChange([...currentAttachments(props), attachment]) === false) {
+      releaseChatAttachmentPayload(attachment.id);
+    }
     return;
   }
   appendChatAttachmentFiles(imageFiles, props);

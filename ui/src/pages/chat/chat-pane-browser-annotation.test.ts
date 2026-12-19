@@ -81,3 +81,13 @@ it("counts in-flight reads against the send's frame budget", () => {
   expect(receiveBrowserAnnotation(state, true, capture(), 0, replaceAttachments)).toBe(true);
   expect(state.chatAttachments).toHaveLength(1);
 });
+
+it("leaves a capture unconsumed when the draft owner refuses it", () => {
+  const state = { chatAttachments: [] } as unknown as ChatPageHost;
+  const event = capture();
+  const replaceAttachments = vi.fn(() => false);
+  expect(receiveBrowserAnnotation(state, true, event, 0, replaceAttachments)).toBe(false);
+  expect(replaceAttachments).toHaveBeenCalledOnce();
+  expect(event.defaultPrevented).toBe(false);
+  expect(state.chatAttachments).toEqual([]);
+});
