@@ -1964,6 +1964,7 @@ describe("FRV same-parent recovery", () => {
   );
 
   it("returns an accepted targeted-job receipt without following the new attempt", async () => {
+    const warning = vi.fn();
     const selected = child("normalCi", "101");
     const childRuns = new Map([["101", { attempt: 1, conclusion: "failure" }]]);
     const parent = { attempt: 1, conclusion: "failure" };
@@ -1989,6 +1990,11 @@ describe("FRV same-parent recovery", () => {
       continueFailed(plan([selected]), "77", client, {
         job: "normalCi:selected",
         noFollow: true,
+        log: (line: string) => {
+          if (line.includes("cancelling the rerun")) {
+            warning(line);
+          }
+        },
       }),
     ).resolves.toMatchObject({
       action: "rerun-accepted",
@@ -2005,6 +2011,8 @@ describe("FRV same-parent recovery", () => {
         sourceRunAttempt: 1,
       },
     });
+    expect(warning).toHaveBeenCalledWith(expect.stringContaining("normalCi run 101 attempt 1"));
+    expect(warning).toHaveBeenCalledBefore(client.rerunJob);
     expect(client.rerunJob).toHaveBeenCalledExactlyOnceWith(11);
     expect(client.rerunParent).not.toHaveBeenCalled();
     expect(client.verify).not.toHaveBeenCalled();
