@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
@@ -8,6 +9,7 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
 import { readResidentUserProfileId } from "../../state/user-profile-list.js";
+import { currentOwnerDevicePrincipal } from "../openclaw-id/tunnel-principal.js";
 import { authorizeGatewaySessionCreation } from "../operator-role-policy.js";
 import { authorizePreparedSessionMutation } from "../session-sharing-policy.js";
 import {
@@ -31,24 +33,53 @@ export function isHumanCronMutation(method: string): boolean {
   );
 }
 
+function directCronOwner(client: GatewayClient | null | undefined) {
+  const profileId = client?.authenticatedUserProfile?.profileId;
+  if (!profileId || !isDirectGatewayUserClient(client) || client?.internal?.agentToolCaller) {
+    return undefined;
+  }
+  if (profileId !== GATEWAY_OWNER_PROFILE_ID) {
+    return { profileId };
+  }
+  const authority = client?.internal?.authenticatedOperator
+    ? currentOwnerDevicePrincipal(client)?.authority
+    : undefined;
+  return authority ? { profileId, authority } : undefined;
+}
+
 export function isDirectCronOwnerClient(client: GatewayClient | null | undefined): boolean {
   return (
-    !client?.internal?.agentRuntimeIdentity &&
-    Boolean(client?.authenticatedUserProfile) &&
-    operatorScopeSatisfied("operator.write", client?.connect?.scopes ?? [])
+    operatorScopeSatisfied("operator.write", client?.connect?.scopes ?? []) &&
+    Boolean(directCronOwner(client))
   );
 }
 
 export function isHumanCronJobOwner(
   client: GatewayClient | null | undefined,
-  job: CronJob,
+  job: CronStoredJob,
 ): boolean {
-  if (client?.internal?.agentRuntimeIdentity || !job.ownerProfileId) {
+  const owner = directCronOwner(client);
+  if (!owner || !job.ownerProfileId) {
     return false;
   }
-  const profileId = client?.authenticatedUserProfile?.profileId;
+  const { profileId, authority } = owner;
+  if (authority) {
+    const source = job.operatorSource?.source.snapshot;
+    const saved = source?.openclawIdPrincipal;
+    return (
+      job.ownerProfileId === profileId &&
+      source?.profileId === profileId &&
+      saved?.kind === "owner" &&
+      saved.authority?.clawId === authority.clawId &&
+      saved.authority.rootPub === authority.rootPub
+    );
+  }
   const ownerId = readResidentUserProfileId(job.ownerProfileId);
-  return Boolean(ownerId && profileId && ownerId === readResidentUserProfileId(profileId));
+  return Boolean(
+    ownerId &&
+    ownerId !== GATEWAY_OWNER_PROFILE_ID &&
+    ownerId === readResidentUserProfileId(profileId),
+  );
 }
 
 export function cronTransferRecipient(
@@ -58,7 +89,7 @@ export function cronTransferRecipient(
   const id = client?.authenticatedUserProfile?.profileId;
   return id &&
     job.pendingOwnerProfileId === id &&
-    isDirectGatewayUserClient(client) &&
+    (id !== GATEWAY_OWNER_PROFILE_ID || client?.connect.scopes?.includes("operator.admin")) &&
     isDirectCronOwnerClient(client)
     ? id
     : undefined;
@@ -66,11 +97,11 @@ export function cronTransferRecipient(
 
 export function canHumanManageCronJob(
   client: GatewayClient | null | undefined,
-  job: CronJob,
+  job: CronStoredJob,
   accepting?: string,
 ): boolean {
-  if (accepting && accepting === cronTransferRecipient(client, job)) {
-    return true;
+  if (accepting) {
+    return accepting === cronTransferRecipient(client, job);
   }
   if (
     !client?.connect ||
@@ -79,17 +110,49 @@ export function canHumanManageCronJob(
   ) {
     return true;
   }
-  return isDirectCronOwnerClient(client) && isHumanCronJobOwner(client, job);
+  return (
+    operatorScopeSatisfied("operator.write", client.connect.scopes ?? []) &&
+    isHumanCronJobOwner(client, job)
+  );
 }
 
 export function assertHumanCronJobAccess(
   client: GatewayClient | null | undefined,
-  job: CronJob,
+  job: CronStoredJob,
   accepting?: string,
 ): void {
   if (!canHumanManageCronJob(client, job, accepting)) {
     throw new TypeError(
       "Only the automation's human owner or an administrator can change or run it.",
+    );
+  }
+}
+
+export function assertSharedOwnerAssignment(
+  client: GatewayClient | null,
+  job: CronStoredJob,
+  patch: CronJobPatch,
+): void {
+  if (job.pendingOwnerProfileId === GATEWAY_OWNER_PROFILE_ID) {
+    throw new TypeError("Use the current transfer offer to accept this automation.");
+  }
+  if (client?.authenticatedUserProfile?.profileId !== GATEWAY_OWNER_PROFILE_ID) {
+    return;
+  }
+  if (!directCronOwner(client)?.authority || !client?.connect.scopes?.includes("operator.admin")) {
+    throw new TypeError(
+      "Sign in as the OpenClaw ID owner with administrator access to accept this transfer.",
+    );
+  }
+  if (
+    job.pendingOwnerProfileId ||
+    job.enabled ||
+    job.payload.kind !== "agentTurn" ||
+    patch.payload?.kind !== "agentTurn" ||
+    patch.payload.message === undefined
+  ) {
+    throw new TypeError(
+      "Refresh the automation and accept the current transfer offer. To assign a paused automation without an offer, save its full settings.",
     );
   }
 }
@@ -121,22 +184,25 @@ export async function prepareCronOwnerChange(
 
 export function assertHumanCronExecutionAccess(
   client: GatewayClient | null | undefined,
-  job: CronJob,
+  job: CronStoredJob,
   patch?: CronJobPatch,
 ): void {
-  if (!isDirectCronOwnerClient(client) || client?.connect?.scopes?.includes("operator.admin")) {
-    return;
-  }
-  if (operatorScopeSatisfied("operator.write", client?.connect?.scopes ?? [])) {
+  if (
+    !client?.connect ||
+    client.internal?.agentRuntimeIdentity ||
+    client.connect.scopes?.includes("operator.admin")
+  ) {
     return;
   }
   const hostCommand =
     job.payload.kind === "command" ||
     job.schedule.kind === "on-exit" ||
-    job.schedule.kind === "stream" ||
     patch?.payload?.kind === "command" ||
     patch?.schedule?.kind === "on-exit" ||
-    patch?.schedule?.kind === "stream";
+    ((job.schedule.kind === "stream" || patch?.schedule?.kind === "stream") && !job.streamSandbox);
+  if (!hostCommand) {
+    return;
+  }
   const currentFields = new Map(Object.entries(job));
   const passivePatch =
     patch &&
@@ -149,9 +215,9 @@ export function assertHumanCronExecutionAccess(
         key === "description" ||
         (key === "enabled" && patch.enabled === false),
     );
-  if (hostCommand && !passivePatch) {
+  if (!passivePatch) {
     throw new TypeError(
-      "Running or changing host-command automations requires operator.write. You can still pause, transfer, or delete your automation.",
+      "You need operator.admin to run, enable, or change a host command. Ask an administrator to make this change.",
     );
   }
 }

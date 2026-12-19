@@ -6,6 +6,7 @@ import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { Menu } from "../../components/solid/menu.tsx";
 import { Switch } from "../../components/solid/switch.tsx";
 import { registerCronEnglish } from "../../i18n/locales/en-cron.ts";
+import { canExecuteCronJob } from "../../lib/cron/human-owner.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import type { CronJobActionProps, CronProps } from "./view-types.ts";
@@ -124,11 +125,14 @@ export function JobMenu(props: CronJobActionProps & { job: CronJob }) {
   );
 }
 export function EnabledSwitch(
-  props: CronJobActionProps & {
-    job: CronJob;
-    compact?: boolean;
-  },
+  props: CronJobActionProps &
+    Pick<CronProps, "gateway"> & {
+      job: CronJob;
+      compact?: boolean;
+    },
 ) {
+  const canToggle = () =>
+    props.canManage && (props.job.enabled || canExecuteCronJob(props.gateway, props.job));
   const stateLabel = () =>
     props.job.state?.autoDisabled
       ? t("cron.detail.autoDisabled")
@@ -150,12 +154,12 @@ export function EnabledSwitch(
         saving={props.toggleSavingJobId === props.job.id}
         disabled={
           !props.connected ||
-          !props.canManage ||
+          !canToggle() ||
           (props.busy && props.toggleSavingJobId !== props.job.id)
         }
         ariaLabel={props.compact ? actionLabel() : stateLabel()}
         onChange={(checked) => {
-          if (props.canManage) {
+          if (canToggle()) {
             props.onToggle(props.job, checked);
           }
           return false;

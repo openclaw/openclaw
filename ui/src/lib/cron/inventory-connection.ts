@@ -37,6 +37,8 @@ export type CardJob = Pick<
   "id" | "name" | "enabled" | "ownerProfileId" | "configRevision" | "displayName" | "updatedAtMs"
 > & {
   schedule?: CronJob["schedule"];
+  payload?: Pick<CronJob["payload"], "kind">;
+  streamExecutionHost?: CronJob["streamExecutionHost"];
   payloadSource?: Pick<NonNullable<CronJob["payloadSource"]>, "kind">;
 };
 

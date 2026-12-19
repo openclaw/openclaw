@@ -116,6 +116,13 @@ describe("cron protocol validators", () => {
     ).toBe(false);
   });
 
+  it("reports optional viewer management rights only in job responses", () => {
+    expect(Value.Check(CronJobSchema, jobWithState())).toBe(true);
+    expect(Value.Check(CronJobSchema, { ...jobWithState(), canManage: false })).toBe(true);
+    checkAdd({ canManage: true }).toBe(false);
+    checkUpdate({ canManage: true }).toBe(false);
+  });
+
   it("reports auto-disable state without accepting it in writable patches", () => {
     const autoDisabled = {
       reason: "consecutive-failures",

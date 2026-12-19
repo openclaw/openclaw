@@ -194,6 +194,10 @@ const enCron = {
       humanOwner: "Owner",
       humanOwnerHelp:
         "The owner or creator can edit from any chat. Active jobs keep running during transfer; paused jobs stay paused.",
+      sharedTransferHelp:
+        "The current owner keeps this schedule until the OpenClaw ID owner signs in with administrator access and accepts the transfer.",
+      sharedTransferOffered:
+        "Transfer to {name} pending. The OpenClaw ID owner must sign in with administrator access to accept.",
       transferOffered: "Transfer to {name} pending. The current owner’s schedule stays in effect.",
       acceptTransfer: "Accept and use my account",
       cancelTransfer: "Cancel transfer",

@@ -6,6 +6,7 @@ import {
   validateCronStatusParams,
   validateCronUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { captureCronStreamSandboxTarget } from "../../agents/sandbox/stream-context.js";
 import { bindCronSelfRemovalCommitGuard } from "../../cron/active-jobs.js";
@@ -65,6 +66,7 @@ import { isCronInvalidRequestError } from "./cron-error-classification.js";
 import { cronHistoryHandler } from "./cron-history.js";
 import {
   assertHumanCronJobAccess,
+  assertSharedOwnerAssignment,
   assertHumanCronExecutionAccess,
   assertHumanCronTargetAccess,
   canHumanManageCronJob,
@@ -115,7 +117,17 @@ export const cronHandlers: GatewayRequestHandlers = {
   "cron.get": scopedCronJobHandler(
     "cron.get",
     validateCronGetParams,
-    ({ respond }, { job }) => respond(true, cronJobReadView(job), undefined),
+    ({ respond, client }, { job }) =>
+      respond(
+        true,
+        {
+          ...cronJobReadView(job),
+          ...(isDirectGatewayUserClient(client)
+            ? { canManage: canHumanManageCronJob(client, job) }
+            : {}),
+        },
+        undefined,
+      ),
     {
       allowCurrentJob: true,
       checkVisibility: true,
@@ -236,16 +248,17 @@ export const cronHandlers: GatewayRequestHandlers = {
     let offerOwnerProfileId: string | null | undefined;
     const transferTo = patch.ownerProfileId;
     const changingOwner = Boolean(transferTo && transferTo !== currentJob.ownerProfileId);
-    const takingOwnership =
-      changingOwner &&
-      Boolean(
-        acceptingOwner ||
-        (currentJob.enabled &&
-          client?.authenticatedUserProfile?.profileId === transferTo &&
-          !callerScope),
-      );
+    const assigningSelf =
+      changingOwner && !callerScope && client?.authenticatedUserProfile?.profileId === transferTo;
+    const assigningSharedOwner = assigningSelf && transferTo === GATEWAY_OWNER_PROFILE_ID;
+    const takingOwnership = Boolean(
+      acceptingOwner || (assigningSelf && (currentJob.enabled || assigningSharedOwner)),
+    );
     if (transferTo) {
       definitionPatch.ownerProfileId = transferTo;
+      if (transferTo === GATEWAY_OWNER_PROFILE_ID) {
+        expectedRevision ??= resolveCronJobConfigRevision(currentJob);
+      }
       if (changingOwner) {
         delete definitionPatch.enabled;
       }
@@ -337,6 +350,13 @@ export const cronHandlers: GatewayRequestHandlers = {
     let deliveryPreview: CronDeliveryPreview | undefined;
     const validateUpdate = async (jobToUpdate: CronStoredJob) => {
       assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
+      if (
+        changingOwner &&
+        !acceptingOwner &&
+        definitionPatch.ownerProfileId === GATEWAY_OWNER_PROFILE_ID
+      ) {
+        assertSharedOwnerAssignment(client, jobToUpdate, patch);
+      }
       assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
       assertOwnerSelectionCurrent?.();
       assertCronModelJobAllowed(client, cfg, jobToUpdate, patch);
@@ -589,7 +609,9 @@ export const cronHandlers: GatewayRequestHandlers = {
         if (takingOwnership) {
           if (
             operatorCapture.operatorSource?.kind !== "gateway" ||
-            operatorCapture.operatorSource.snapshot.profileId !== transferTo
+            operatorCapture.operatorSource.snapshot.profileId !== transferTo ||
+            (assigningSharedOwner &&
+              operatorCapture.operatorSource.snapshot.openclawIdPrincipal?.kind !== "owner")
           ) {
             throw new TypeError("Accept the transfer from the new owner’s signed-in account.");
           }

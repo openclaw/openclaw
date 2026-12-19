@@ -185,7 +185,7 @@ OpenClaw refuses to create an enabled command automation when the requester's ro
 <Note>
 When an agent-turn automation's exec needs approval, the card goes to connected approval surfaces and the run waits; **Always allow** mints a scoped standing grant for later occurrences. See [Standing grants for automations](/tools/exec-approvals#standing-grants-for-automations).
 
-Command payloads are an operator-admin Gateway surface, not an agent `tools.exec` call. Creating, updating, removing, or manually running jobs requires `operator.admin`. Agent exec policy (`tools.exec.mode`, approval prompts, per-agent tool allowlists) does not apply to command payloads.
+Command payloads run on the Gateway host outside agent `tools.exec` policy and approval prompts. For command jobs, on-exit jobs, and Gateway-hosted streams, you need `operator.admin` to create the job, change what runs, enable it, or run it manually. Verified owners with `operator.write` can still pause, rename, delete, or [transfer eligible jobs](/gateway/operator-scopes#automations).
 </Note>
 
 ```bash

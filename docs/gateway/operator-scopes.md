@@ -62,14 +62,25 @@ with `raw` and `parsed` set to `null`.
 ### Automations
 
 `operator.cron` lets a fresh authenticated conversation turn create automations
-and manage jobs owned by that conversation and account. Editing, pausing,
-running, deleting, or changing scratch of your own automations through the
-Control UI, CLI, or Gateway API requires `operator.write` in both your role and
-your paired device grant; `operator.read`, `operator.cron`, or ownership alone
-is not enough. Other people's automations stay read-only without `operator.admin`. `operator.cron` does not make the
-requester a Gateway owner. Combine it with `operator.sessions.write` to also
-start conversations. Read-only and session-only scopes do not imply
-`operator.cron`.
+and manage jobs owned by that conversation and account. To edit, pause, resume,
+run, or remove your own automations, or change their scratch data, you need
+`operator.write` in both your role and your paired device grant. The Gateway
+must verify that you own the job. A shared Gateway profile alone does not
+establish ownership.
+
+Creating jobs directly or managing someone else's jobs requires `operator.admin`.
+For command jobs, on-exit jobs, and Gateway-hosted streams, you also need
+`operator.admin` to change what runs, enable the job, or run it manually.
+With `operator.write`, you can still rename, pause, or delete your own jobs
+and transfer eligible jobs.
+
+To transfer an active automation to **Shared owner**, offer it in **Automations**.
+The current owner and schedule remain in effect until the OpenClaw ID owner
+signs in with administrator access and accepts the offer. Accepting a transfer
+does not start a run. A paused job stays paused.
+
+Combine `operator.cron` with `operator.sessions.write` to also start
+conversations. Read-only and session-only scopes do not imply `operator.cron`.
 
 | Action                                  | Requirement                                                                        |
 | --------------------------------------- | ---------------------------------------------------------------------------------- |

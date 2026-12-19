@@ -11,7 +11,11 @@ import { watchAgentScope } from "../../lib/agents/index.ts";
 import { createChannelCapability } from "../../lib/channels/index.ts";
 import { currentDisplayConfig } from "../../lib/config/config-state-model.ts";
 import { hasCronFormErrors, validateCronForm } from "../../lib/cron/form.ts";
-import { canManageCronJob } from "../../lib/cron/human-owner.ts";
+import {
+  canManageCronJob,
+  canAcceptCronTransfer,
+  canExecuteCronJob,
+} from "../../lib/cron/human-owner.ts";
 import {
   acceptCronHandoff,
   addCronJob,
@@ -89,7 +93,15 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
   let pendingRunScroll = false;
   const runRows = new Map<HTMLElement, () => CronRunLogEntry>();
   const canCreateCron = () => readGatewayOperatorAccess(context().gateway.snapshot).canAdmin;
-  const canManageJob = (job: CronJob): boolean => canManageCronJob(context().gateway, job);
+  const canManageJob = (job: CronJob): boolean => {
+    const refreshed =
+      job === cron.cronEditingJob && job.configRevision
+        ? cron.cronJobs.find(
+            (entry) => entry.id === job.id && entry.configRevision === job.configRevision,
+          )
+        : undefined;
+    return canManageCronJob(context().gateway, refreshed ?? job);
+  };
   const canManageCron = (): boolean =>
     cron.cronEditingJob ? canManageJob(cron.cronEditingJob) : canCreateCron();
   const deliveryDirectory = createDeliveryConversations({
@@ -472,7 +484,11 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
       cron.cronEditingJob?.id === job.id
         ? cron.cronEditingJob
         : cron.cronJobs.find((entry) => entry.id === job.id);
-    if (!selected || !canManageJob(selected)) {
+    if (
+      !selected ||
+      !canManageJob(selected) ||
+      (enabled && !canExecuteCronJob(context().gateway, selected))
+    ) {
       return;
     }
     const scope = gateway.capture();
@@ -486,7 +502,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
 
   function runCronAdminTask<T>(job: CronJob, task: (cronState: CronState) => Promise<T>): void {
     const current = cron.cronJobs.find((entry) => entry.id === job.id) ?? cron.cronEditingJob;
-    if (!current || current.id !== job.id || !canManageJob(current)) {
+    if (
+      !current ||
+      current.id !== job.id ||
+      !canManageJob(current) ||
+      !canExecuteCronJob(context().gateway, current)
+    ) {
       return;
     }
     void presentation.runTask(task);
@@ -714,11 +735,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     onSubmit: submitForm,
     onAcceptTransfer: (job: CronJob): void => {
       const identity = context().gateway.snapshot.selfUser?.identity;
-      if (
-        identity?.type !== "profile" ||
-        !job.pendingOwnerProfileId ||
-        (job.pendingOwnerProfileId !== identity.id && job.ownerProfileId !== identity.id)
-      ) {
+      if (identity?.type !== "profile" || !canAcceptCronTransfer(context().gateway, job)) {
         return;
       }
       const view = presentation.capture();
