@@ -500,7 +500,7 @@ describe("pending Gateway credentials", () => {
     window.history.replaceState({}, "", `/#gatewayUrl=${encodeURIComponent(nextGatewayUrl)}`);
     runtime = bootstrapApplication();
     expect(runtime.context.theme.settings).toMatchObject(appearance);
-    expect(localStorage.getItem(settingsKey)).toBe(stored);
+    expect(JSON.parse(localStorage.getItem(settingsKey) ?? "null")).toMatchObject(appearance);
 
     runtime.confirmPendingGatewayConnection();
 

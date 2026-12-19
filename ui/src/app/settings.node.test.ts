@@ -221,16 +221,24 @@ describe("gateway settings and layout persistence", () => {
     const remote = makeUiSettings("wss://remote.example:8443", {
       sessionKey: "agent:remote:main",
       lastActiveSessionKey: "agent:remote:main",
+      theme: "rose",
+      themeMode: "dark",
     });
+    const target = expectedGatewayUrl("/openclaw");
+    const appearance = { theme: "user/ink", themeMode: "light", accent: "#abcdef" };
+    writeStored({ gatewayUrl: target, ...appearance }, target);
+    const beforeSettings = readStored(target);
     const sessionCredential = ["page", "session", "credential"].join("-");
     persistSessionToken(expectedGatewayUrl("/openclaw"), sessionCredential);
     const before = [...Array(localStorage.length)].map((_, index) => localStorage.key(index));
     expect(resolvePageGatewaySettings(remote)).toMatchObject({
+      ...appearance,
       gatewayUrl: expectedGatewayUrl("/openclaw"),
       token: sessionCredential,
       sessionKey: "main",
       lastActiveSessionKey: "main",
     });
+    expect(readStored(target)).toEqual(beforeSettings);
     expect([...Array(localStorage.length)].map((_, index) => localStorage.key(index))).toEqual(
       before,
     );
