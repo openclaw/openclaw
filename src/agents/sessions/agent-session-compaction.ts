@@ -31,6 +31,7 @@ import { COMPACTION_ATTEMPT_CUSTOM_TYPE } from "../usage.js";
 import { AgentSessionInspection } from "./agent-session-inspection.js";
 import {
   agentSessionRecoverPreparedCompaction,
+  agentSessionDeferredToolNames,
   agentSessionRunWarmCompaction,
   type AgentSessionConfig,
 } from "./agent-session-types.js";
@@ -106,6 +107,7 @@ export const agentSessionSetContextReplacementHook: unique symbol = Symbol.for(
 );
 
 export abstract class AgentSessionCompaction extends AgentSessionInspection {
+  declare [agentSessionDeferredToolNames]?: () => ReadonlySet<string> | undefined;
   private onContextReplaced?: (
     tokensAfter: number,
     tokensBefore: number,
@@ -516,6 +518,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
             systemPrompt,
             tools,
             options: coldOptions,
+            getDeferredToolNames: this[agentSessionDeferredToolNames],
             promptTokens: servingWindow
               ? Math.floor(
                   ((servingWindow -
