@@ -2,7 +2,7 @@ import { getChildLogger } from "../logging/logger.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { ensureSqliteLibrarySelected } from "./bun-sqlite-library.js";
-import { formatErrorMessage } from "./errors.js";
+import { extractErrorCode } from "./errors.js";
 import { resolveNodeCompileCacheEnv } from "./node-compile-cache-env.js";
 import type { RuntimeWorkerGeneration } from "./runtime-worker-generation.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "./runtime-worker-url.js";
@@ -123,32 +123,41 @@ export function createSqliteWorkerLifecycle({
     const replyOwner = createReplyOwner(slot);
     slots.add(slot);
     let departureReported = false;
-    const reportDeparture = (cause: unknown) => {
-      // A requested retirement reports through its caller; a surprise has no other witness.
+    const reportDeparture = (event: "error" | "messageerror" | number, error?: unknown) => {
       if (departureReported || slot.retiring || slot.failed) {
         return;
       }
       departureReported = true;
-      getChildLogger({ subsystem: "infra/sqlite-worker" }).warn(
-        `SQLite store worker left without a retirement request: ${formatErrorMessage(cause)}`,
-      );
+      try {
+        const reason =
+          typeof event === "number"
+            ? `exit code ${event}`
+            : event === "error" && extractErrorCode(error) === "ERR_WORKER_OUT_OF_MEMORY"
+              ? "ERR_WORKER_OUT_OF_MEMORY"
+              : event;
+        getChildLogger({ subsystem: "infra/sqlite-worker" }).warn(
+          "SQLite store worker left without a retirement request",
+          { reason },
+        );
+      } catch {
+        return;
+      }
     };
     worker.on("message", (reply: SqliteWorkerReply) => slot.receiveReply(reply));
     worker.on("error", (error) => {
-      // The registry labels retirets at native exit, which the error event precedes.
       markWorkerRetirement(worker, "failure");
-      reportDeparture(error);
+      reportDeparture("error", error);
       fail(slot, error);
     });
     worker.on("messageerror", (error) => {
       markWorkerRetirement(worker, "failure");
-      reportDeparture(error);
+      reportDeparture("messageerror");
       fail(slot, error);
     });
     worker.once("exit", (code) => {
       slot.exited = true;
       const error = new Error(`SQLite worker exited with code ${code}`);
-      reportDeparture(error);
+      reportDeparture(code);
       fail(slot, error);
       for (const actor of slot.actors) {
         actor.backendClosed = true;

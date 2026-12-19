@@ -309,10 +309,13 @@ describe("SQLite worker slots", () => {
   it("reports a worker that leaves on its own once, naming its cause", async () => {
     const logFile = path.join(tempDirs.make("openclaw-sqlite-worker-departure-"), "openclaw.log");
     setLoggerOverride({ level: "warn", consoleLevel: "silent", file: logFile });
-    const worker = new Worker('throw new Error("sqlite carrier lost");', {
-      eval: true,
-      execArgv: [],
-    });
+    const worker = new Worker(
+      'throw Object.assign(new Error("sqlite carrier lost"), {code: "ERR_WORKER_OUT_OF_MEMORY"});',
+      {
+        eval: true,
+        execArgv: [],
+      },
+    );
     // The registry attaches its exit listener at construction, so it forgets the worker
     // before this owner reacts; only a mark made on the error event can label the retirement.
     trackNativeWorkerForCpu(worker, STORE_WORKER_URL);
@@ -350,6 +353,7 @@ describe("SQLite worker slots", () => {
       .split("\n")
       .filter((line) => line.includes("left without a retirement request"));
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("sqlite carrier lost");
+    expect(warnings[0]).toContain("ERR_WORKER_OUT_OF_MEMORY");
+    expect(warnings[0]).not.toContain("sqlite carrier lost");
   });
 });
