@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { writeReleaseChangelog } from "../../../lib/release-changelog.mjs";
 
 const [repo, sourceTarball, directory] = process.argv.slice(2);
 const readPacked = (file) =>
@@ -41,6 +42,12 @@ const agentSchema = previous.agentSchema + 1;
 const version = /^(\d+)\.(\d+)\.(\d+)(?:-[\w.-]+)?$/u.exec(manifest.version);
 assert(version, "T must have a release version");
 manifest.version = `${version[1]}.${version[2]}.${Number(version[3]) + 1}-beta.1`;
+// The archived release has no Unreleased entry for this synthetic successor.
+writeReleaseChangelog({
+  rootDir: tree,
+  version: manifest.version,
+  section: `## ${manifest.version}\n\n- Exercise state and agent migrations in the synthetic upgrade survivor fixture.\n`,
+});
 sourceManifest.version = manifest.version;
 sourceManifest.openclaw.schemaVersions.state = schema;
 sourceManifest.openclaw.schemaVersions.agent = agentSchema;
