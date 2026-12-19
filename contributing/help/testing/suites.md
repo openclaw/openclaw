@@ -28,6 +28,8 @@ separator after the selected targets; a further `--` is preserved as Vitest's
 end-of-options marker.
 These positional `list` commands do not update the execution durations used for shard scheduling.
 An empty changed selection produces `[]` for a JSON file or test inventory.
+With `--changed HEAD -- list <filter>`, the filter narrows the changed-file
+inventory; forwarded paths do not select additional projects.
 Use the project wrapper for discovery. The CI shard executor rejects `list` so
 inventory requests cannot change a test job into a partial or non-executing run.
 

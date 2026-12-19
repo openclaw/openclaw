@@ -306,20 +306,50 @@ describe.skipIf(process.platform === "win32")("native multi-invocation report ow
     },
   );
 
-  reportTest.for([false, true])(
-    "publishes an empty changed JSON inventory (stdout=%s)",
-    async (stdout, { expect, reports }) => {
+  reportTest.for([
+    { stdout: false, filter: undefined },
+    { stdout: true, filter: undefined },
+    { stdout: true, filter: "extensions" },
+  ])(
+    "publishes an empty changed JSON inventory (%j)",
+    async ({ stdout, filter }, { expect, reports }) => {
       const output = path.join(reports.root, "reports/empty-inventory.json");
       fs.writeFileSync(output, '[{"file":"stale.test.ts"}]');
       const result = await reports.run("empty-selection", {
         entry: "projects",
         report: false,
         wrapperArgs: ["--changed", "HEAD"],
-        nativeArgs: ["list", "--filesOnly", stdout ? "--json" : `--json=${output}`],
+        nativeArgs: [
+          "list",
+          ...(filter ? [filter] : []),
+          "--filesOnly",
+          stdout ? "--json" : `--json=${output}`,
+        ],
       });
       expect(result.code, result.stderr).toBe(0);
       expect(JSON.parse(stdout ? result.stdout : text(output))).toEqual([]);
       expect(result.stderr).toContain("no changed test targets; skipping Vitest");
+      expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
+    },
+  );
+
+  reportTest.for(["unmatched-filter", "models.set"])(
+    "intersects a changed listing with its native filter: %s",
+    async (filter, { expect, reports }) => {
+      const result = await reports.run("changed-selection", {
+        entry: "projects",
+        report: false,
+        wrapperArgs: ["--changed", "HEAD"],
+        nativeArgs: ["list", filter, "--filesOnly", "--json"],
+        env: { OPENCLAW_E2E_SKIP_BUILD: "1" },
+      });
+      expect(result.code, result.stderr).toBe(0);
+      const files: { file: string }[] = JSON.parse(result.stdout);
+      expect(files.map(({ file }) => path.relative(reports.root, file))).toEqual(
+        filter === "unmatched-filter"
+          ? []
+          : [path.normalize("src/commands/models.set.e2e.test.ts")],
+      );
       expect(fs.existsSync(path.join(reports.root, "reports/executed.jsonl"))).toBe(false);
     },
   );

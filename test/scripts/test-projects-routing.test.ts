@@ -261,6 +261,26 @@ describe("test-projects args", () => {
     expect(parseCLI(["vitest", ...args]).filter).not.toContain("list");
   });
 
+  it("keeps forwarded listing paths out of changed-project selection", () => {
+    const args = ["--changed", "HEAD", "--", "list", "extensions", "--filesOnly", "--json"];
+    expect(parseArgs(args).targetArgs).toEqual([]);
+    const listChangedPaths = vi.fn(() => []);
+    expect(planRuns(args, process.cwd(), listChangedPaths)).toEqual([]);
+    expect(listChangedPaths).toHaveBeenCalledWith("HEAD", process.cwd());
+  });
+
+  it("scopes changed listings without widening native filename filters", () => {
+    const file = "src/commands/models.set.e2e.test.ts";
+    const plans = planRuns(
+      ["--changed", "HEAD", "--", "list", "unmatched-filter", "--filesOnly"],
+      process.cwd(),
+      () => [file],
+    );
+    expect(plans).toEqual([
+      expectedPlan("e2e", [file], ["list", "unmatched-filter", "--filesOnly"]),
+    ]);
+  });
+
   it("keeps a native list destination out of project selection", () => {
     const config = "test/vitest/vitest.unit-fast-isolated.config.ts";
     const output = "test/results.json";

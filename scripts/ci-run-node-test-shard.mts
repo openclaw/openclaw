@@ -610,7 +610,13 @@ export async function runShardPlans(plans: ShardPlan[], options: RunShardOptions
       return isStringArray(value) ? value : [];
     });
   const runtimePolicy = baseEnv.OPENCLAW_CI_TEST_RUNTIME_POLICY?.trim() || "node";
-  if (plans.some((entry) => getVitestSubcommand(extraArgs(entry)) === "list")) {
+  if (
+    plans.some(
+      (entry) =>
+        (getVitestSubcommand(entry.kind === "target" ? [entry.target] : entry.plan.configs) ??
+          getVitestSubcommand(extraArgs(entry))) === "list",
+    )
+  ) {
     throw new VitestUsageError(
       "The CI shard executor runs tests. Use pnpm test <config> -- list for a native test inventory.",
     );

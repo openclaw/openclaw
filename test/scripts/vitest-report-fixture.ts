@@ -48,6 +48,7 @@ export type ReportFixtureMode =
   | "ignored-unhandled"
   | "empty"
   | "empty-selection"
+  | "changed-selection"
   | "retry"
   | "watchdog"
   | "cancel"
@@ -237,7 +238,7 @@ if(output&&path.basename(path.dirname(output))==='1'&&process.argv.some(arg=>arg
             "src/utils.test.ts",
             "src/agents/embedded-agent-runner/model-resolution-consistency.test.ts",
           ]
-        : mode === "file-list"
+        : mode === "file-list" || mode === "changed-selection"
           ? ["src/commands/models.set.e2e.test.ts", "beta.test.ts"]
           : mode === "bench-filter"
             ? ["bench.test.ts", "beta.test.ts"]
@@ -306,7 +307,7 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
       path.join(root, "covered.ts"),
       "export function classify(n:number){return n===0?'zero':'one'}",
     );
-    if (mode === "file-list") {
+    if (mode === "file-list" || mode === "changed-selection") {
       write(
         path.join(root, "test/vitest/vitest.e2e.config.ts"),
         fs.readFileSync(path.join(root, configs[0]!), "utf8"),
@@ -332,12 +333,12 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
     if (mode === "invalid-list") {
       targets = [configs[0]!, "test/vitest/vitest.ui-e2e.config.ts"];
     }
-    if (mode === "empty-selection") {
+    if (mode === "empty-selection" || mode === "changed-selection") {
       targets = [];
       write(path.join(root, ".gitignore"), "*\n");
       for (const gitArgs of [
         ["init", "--quiet"],
-        ["add", "--force", ".gitignore"],
+        ["add", "--force", ".gitignore", ...(mode === "changed-selection" ? [testFiles[0]!] : [])],
         [
           "-c",
           "user.name=Fixture",
@@ -360,6 +361,9 @@ ${index === 0 ? "test('alpha/two',()=>expect(2).toBe(2));" : "test.skip('beta/sk
         if (result.status !== 0) {
           throw new Error(result.stderr || String(result.error));
         }
+      }
+      if (mode === "changed-selection") {
+        fs.appendFileSync(path.join(root, testFiles[0]!), "\n// changed fixture\n");
       }
     }
     const originalSource =

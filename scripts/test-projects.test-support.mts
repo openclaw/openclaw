@@ -4457,7 +4457,7 @@ export function parseTestProjectsArgs(argv: string[], cwd = process.cwd()) {
         nativeCommand = "list";
         commandIndex = index + 1 + forwardedCommandIndex;
       }
-      passthrough = targetArgs.length > 0;
+      passthrough = targetArgs.length > 0 || nativeCommand === "list";
       continue;
     }
     const watch = resolveBooleanModeFlag(args, index, "watch", "-w");
@@ -4852,11 +4852,12 @@ export function buildVitestRunPlans(
     }
     const config = VITEST_CONFIG_BY_KIND[kind] ?? DEFAULT_VITEST_CONFIG;
     const useCliTargetArgs =
-      kind === "e2e" ||
-      kind === "packageContract" ||
-      grouped.every((targetArg) => isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) ||
-      (kind === "default" &&
-        grouped.every((targetArg) => isTestFileTarget(toRepoRelativeTarget(targetArg, cwd))));
+      !(nativeCommand === "list" && changedTargetArgs !== null) &&
+      (kind === "e2e" ||
+        kind === "packageContract" ||
+        grouped.every((targetArg) => isCanonicalAgentOwnerDirectoryTarget(targetArg, cwd)) ||
+        (kind === "default" &&
+          grouped.every((targetArg) => isTestFileTarget(toRepoRelativeTarget(targetArg, cwd)))));
     const useWholeConfigTarget = grouped.some((targetArg) =>
       shouldUseWholeConfigTarget(kind, targetArg, cwd),
     );
