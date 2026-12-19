@@ -96,11 +96,13 @@ export function takeStickySessionFallback(
         return;
       }
       const reuseSticky = stickyCandidate && routeKey(winner) === routeKey(stickyCandidate);
-      const requestedFailures = attempts.filter(
-        (attempt) =>
+      const requestedFailures = attempts.filter((attempt) => {
+        const planned = attempt.plannedModel ?? attempt;
+        return (
           attempt !== skippedAttempt &&
-          buildModelCatalogRef(attempt.provider, attempt.model) === requestedKey,
-      );
+          buildModelCatalogRef(planned.provider, planned.model) === requestedKey
+        );
+      });
       const cause = requestedFailures.some((attempt) => isProviderRefusalFailoverCode(attempt.code))
         ? "refusal"
         : requestedFailures.some((attempt) => attempt.reason === "rate_limit")

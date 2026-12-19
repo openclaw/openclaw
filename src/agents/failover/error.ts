@@ -1,3 +1,4 @@
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { readErrorName } from "@openclaw/normalization-core/error-coercion";
 import {
   asOptionalObjectRecord,
@@ -39,9 +40,8 @@ export type CliTimeoutContext = {
   compactionActive?: boolean;
 };
 
-export type FallbackAttemptRecord = {
-  provider: string;
-  model: string;
+export type FallbackAttemptRecord = ProviderModelRef & {
+  plannedModel?: ProviderModelRef;
   reason: FailoverReason;
   status?: number;
   code?: string;
@@ -113,6 +113,19 @@ export class FailoverError extends Error {
     this.rateLimitResetAt = params.rateLimitResetAt;
     this.rateLimitAccounts = params.rateLimitAccounts;
   }
+}
+
+export function findRequestedFallbackAttempt(
+  failover: FailoverError | undefined,
+): FallbackAttemptRecord | undefined {
+  const requested = failover?.requested;
+  if (!requested) {
+    return undefined;
+  }
+  return failover.attempts?.findLast((attempt) => {
+    const planned = attempt.plannedModel ?? attempt;
+    return planned.provider === requested.provider && planned.model === requested.model;
+  });
 }
 
 export function assertModelSupportsChat(

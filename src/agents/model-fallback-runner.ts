@@ -74,6 +74,7 @@ import {
   isProviderRefusalFallbackAttempt,
   MODEL_FALLBACK_SKIPPED_CODE,
   type FallbackAttempt,
+  type ModelCandidate,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
@@ -207,12 +208,13 @@ async function runWithModelFallbackInternal<T>(
     }
     if (params.sessionId && failedAttempt.nextCandidate) {
       const described = describeFailoverError(failedAttempt.error);
+      const from = failedAttempt.attemptedModel ?? failedAttempt.candidate;
       emitFailoverEvent({
         sessionId: params.sessionId,
         sessionKey: params.sessionKey,
         lane: params.lane,
-        fromProvider: failedAttempt.candidate.provider,
-        fromModel: failedAttempt.candidate.model,
+        fromProvider: from.provider,
+        fromModel: from.model,
         toProvider: failedAttempt.nextCandidate.provider,
         toModel: failedAttempt.nextCandidate.model,
         reason: described.reason ?? "unknown",
@@ -290,10 +292,12 @@ async function runWithModelFallbackInternal<T>(
         reason,
         code: MODEL_FALLBACK_SKIPPED_CODE,
       });
+    let attemptedModel: ModelCandidate | undefined;
     const recordFailure = async (error: unknown, next: ModelFallbackCandidate | undefined) => {
       await observeFailedCandidate({
         attempts,
         ...candObs,
+        attemptedModel,
         error,
         nextCandidate: next,
         authProfileReason: candidateAuthProfileReason,
@@ -473,6 +477,11 @@ async function runWithModelFallbackInternal<T>(
             ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
             : {}),
           isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
+          onAttemptedModel: (route) => {
+            if (route.provider !== candidate.provider || route.model !== candidate.model) {
+              attemptedModel = route;
+            }
+          },
           modelRoutingProvenance: {
             requestedProvider: params.provider,
             requestedModel: params.model,
@@ -512,6 +521,7 @@ async function runWithModelFallbackInternal<T>(
       }
       if (!attemptRun.stopped && (i > 0 || attempts.length > 0 || attemptedDuringCooldown)) {
         await observeCandidateDecision("candidate_succeeded", {
+          candidate: { ...candidate, ...attemptedModel },
           previousAttempts: attempts,
         });
       }

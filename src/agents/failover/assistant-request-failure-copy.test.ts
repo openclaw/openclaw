@@ -469,41 +469,48 @@ it("keeps the aggregate provider diagnostic when the requested attempt has no di
   );
 });
 
-it("keeps the requested timeout stage and retries separate from fallback failures", () => {
-  const requested = { provider: "openai", model: "example" };
-  const fallback = { provider: "other", model: "example" };
-  const attempts: FallbackAttempt[] = [];
-  appendFailedCandidateAttempt({
-    attempts,
-    candidate: requested,
-    error: new FailoverError("Request timed out.", {
-      ...requested,
-      reason: "timeout",
-      rawError: "Request timed out.",
-      timeout: { timeoutPhase: "provider", retryCount: 6 },
-    }),
-  });
-  const lastError = new FailoverError("Unavailable", { ...fallback, reason: "server_error" });
-  appendFailedCandidateAttempt({ attempts, candidate: fallback, error: lastError });
-  let error: unknown;
-  try {
-    throwFallbackFailureSummary({
+it.each([
+  { route: "configured", attemptedModel: undefined },
+  { route: "rerouted", attemptedModel: { provider: "local", model: "routed" } },
+])(
+  "keeps the requested timeout stage and retries separate from fallback failures ($route)",
+  ({ attemptedModel }) => {
+    const requested = { provider: "openai", model: "example" };
+    const fallback = { provider: "other", model: "example" };
+    const attempts: FallbackAttempt[] = [];
+    appendFailedCandidateAttempt({
       attempts,
-      lastError,
-      label: "models",
-      formatAttempt: (attempt) => attempt.error,
-      candidates: [
-        { ...requested, routeOrigin: "requested", routeResolution: "resolved" },
-        { ...fallback, routeOrigin: "configured-fallback", routeResolution: "resolved" },
-      ],
+      candidate: requested,
+      attemptedModel,
+      error: new FailoverError("Request timed out.", {
+        ...(attemptedModel ?? requested),
+        reason: "timeout",
+        rawError: "Request timed out.",
+        timeout: { timeoutPhase: "provider", retryCount: 6 },
+      }),
     });
-  } catch (failure) {
-    error = failure;
-  }
-  expect(appendFailoverErrorDetail("Failed.", error)).toBe(
-    "Failed.\n\nError details: Stage: model request; duration not reported; retries: 6.",
-  );
-});
+    const lastError = new FailoverError("Unavailable", { ...fallback, reason: "server_error" });
+    appendFailedCandidateAttempt({ attempts, candidate: fallback, error: lastError });
+    let error: unknown;
+    try {
+      throwFallbackFailureSummary({
+        attempts,
+        lastError,
+        label: "models",
+        formatAttempt: (attempt) => attempt.error,
+        candidates: [
+          { ...requested, routeOrigin: "requested", routeResolution: "resolved" },
+          { ...fallback, routeOrigin: "configured-fallback", routeResolution: "resolved" },
+        ],
+      });
+    } catch (failure) {
+      error = failure;
+    }
+    expect(appendFailoverErrorDetail("Failed.", error)).toBe(
+      "Failed.\n\nError details: Stage: model request; duration not reported; retries: 6.",
+    );
+  },
+);
 
 it("strips account identifiers from the provider's reason", () => {
   const live = (message: string) =>

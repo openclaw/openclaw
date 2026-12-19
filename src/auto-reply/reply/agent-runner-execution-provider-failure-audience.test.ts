@@ -425,6 +425,28 @@ describe("provider failures in configured shared rooms", () => {
     },
   );
 
+  it("keeps the requested retry deadline when both slots reach the same model", async () => {
+    const requested = { provider: "openai", model: "selected" };
+    const routed = { provider: "anthropic", model: "routed" };
+    const fallback = {
+      ...routed,
+      plannedModel: { provider: "anthropic", model: "backup" },
+      reason: "auth",
+    } as const;
+    const err = new FailoverError("All models failed (2)", {
+      ...fallback,
+      cause: missingKey(),
+      requested,
+      attempts: [
+        { ...routed, plannedModel: requested, reason: "rate_limit", rateLimitResetAt: resetAt },
+        fallback,
+      ],
+    });
+    const { text } = await replyTo(err);
+    expectMemberNotice(text);
+    expect(text).toContain("2099");
+  });
+
   it("does not restart an earlier attempt’s relative wait after fallback finishes", async () => {
     const requested = {
       provider: "openai",
