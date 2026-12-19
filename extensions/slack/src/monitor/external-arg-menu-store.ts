@@ -11,6 +11,7 @@ const SLACK_EXTERNAL_ARG_MENU_TOKEN_PATTERN = new RegExp(
 const SLACK_EXTERNAL_ARG_MENU_TTL_MS = 10 * 60 * 1000;
 
 export const SLACK_EXTERNAL_ARG_MENU_PREFIX = "openclaw_cmdarg_ext:";
+const SLACK_EXTERNAL_ARG_MENU_CHOICE_PREFIX = "openclaw_cmdarg_ext_choice:";
 
 export type SlackExternalArgMenuChoice = { label: string; value: string };
 type SlackExternalArgMenuEntry = {
@@ -54,6 +55,30 @@ export function createSlackExternalArgMenuStore() {
     get(token: string, now = Date.now()): SlackExternalArgMenuEntry | undefined {
       pruneExpiredMapEntries(store, now);
       return store.get(token);
+    },
+    createChoiceValue(token: string, index: number): string {
+      return `${SLACK_EXTERNAL_ARG_MENU_CHOICE_PREFIX}${token}:${index.toString(36)}`;
+    },
+    readChoice(
+      raw: unknown,
+      now = Date.now(),
+    ): (SlackExternalArgMenuEntry & { choice: SlackExternalArgMenuChoice }) | undefined {
+      if (typeof raw !== "string" || !raw.startsWith(SLACK_EXTERNAL_ARG_MENU_CHOICE_PREFIX)) {
+        return undefined;
+      }
+      const [token, rawIndex, ...rest] = raw
+        .slice(SLACK_EXTERNAL_ARG_MENU_CHOICE_PREFIX.length)
+        .split(":");
+      if (!token || rest.length > 0 || !SLACK_EXTERNAL_ARG_MENU_TOKEN_PATTERN.test(token)) {
+        return undefined;
+      }
+      const index = rawIndex ? Number.parseInt(rawIndex, 36) : Number.NaN;
+      if (!Number.isSafeInteger(index) || index < 0) {
+        return undefined;
+      }
+      const entry = this.get(token, now);
+      const choice = entry?.choices[index];
+      return entry && choice ? { ...entry, choice } : undefined;
     },
   };
 }
