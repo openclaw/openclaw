@@ -6,6 +6,7 @@ import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { forkCliSessionBindings } from "../../config/sessions/cli-session-binding.js";
 import {
   forkSessionFromParentTranscript,
+  loadTranscriptEvents,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -17,12 +18,16 @@ import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-trans
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { rememberCliForkRequester, readLiveCliForkRequester } from "../cli-fork-requester.js";
+import { createClaudeParser, joinJsonlFrames } from "../cli-output.test-helpers.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
 import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
+import { applyCliSessionBindingResult } from "../cli-session.js";
 import { FailoverError } from "../failover-error.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { resolveCliAssistantRows } from "./assistant-identity.js";
 import { runCliRecovery } from "./cli-run-recovery.js";
-import { persistCliAssistantTranscript } from "./cli-run-transcript.js";
+import { buildCliRunResult } from "./cli-run-settlement.js";
+import { collectCliNativeReplies, persistCliAssistantTranscript } from "./cli-run-transcript.js";
 import {
   closePluginTestAdmissions,
   createExecution,
@@ -31,6 +36,7 @@ import {
 import { executePreparedCliRun } from "./execute.js";
 import { buildCliCurrentPrompt } from "./prompt-context.js";
 import { loadCliSessionPromptContext, prepareCliSessionHistoryInput } from "./session-history.js";
+import { prepareCliRunTerminalReply } from "./terminal-reply.js";
 
 const directive = "Report the final row.";
 const openingRequest = "Inspect the table. ".padEnd(3_000 - directive.length, "x") + directive;
@@ -59,13 +65,15 @@ function screenshotMedia(ids: string[]) {
 const forkAt = it.for([
   "reply",
   "reply with caption",
+  "native trailing thinking",
   "compaction summary",
   "summary at reset",
 ] as const);
 
 forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFinished }) => {
   const captioned = scenario === "reply with caption";
-  const checkpoint = captioned ? "reply" : scenario;
+  const trailingThinking = scenario === "native trailing thinking";
+  const checkpoint = captioned || trailingThinking ? "reply" : scenario;
   const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-fork-history-").make();
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   onTestFinished(() => {
@@ -77,7 +85,10 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     resumeArgs: ["--resume", "{sessionId}"],
   });
   onTestFinished(closePluginTestAdmissions);
-  const native = { sessionId: "native-parent", resumeCheckpointId: "completed-checkpoint" };
+  const native = {
+    sessionId: "native-parent",
+    resumeCheckpointId: trailingThinking ? "held-thinking" : "completed-checkpoint",
+  };
   const parent = {
     agentId: "main",
     sessionKey: "agent:main:parent",
@@ -95,14 +106,100 @@ forkAt("replays the stopped turn after a pinned %s", async (scenario, { onTestFi
     return SessionManager.appendMessageToTranscriptAsync(parent, message);
   };
   await appendUser("already at checkpoint");
-  const seed = await persistCliAssistantTranscript({
-    runParams: { ...context.params, ...parent, persistAssistantTranscript: true },
-    text: "saved anchor",
-    modelId: "sonnet",
-    stopReason: "stop",
-    nativeIdentity: { cliSessionId: native.sessionId, externalId: native.resumeCheckpointId },
-  });
-  assert(seed.owned);
+  if (trailingThinking) {
+    const runParams = { ...context.params, ...parent, persistAssistantTranscript: true };
+    const collector = collectCliNativeReplies(runParams, context.modelId);
+    const parser = createClaudeParser(collector.callbacks);
+    const snapshot = (uuid: string, content: unknown[]) => ({
+      type: "assistant",
+      session_id: native.sessionId,
+      uuid,
+      message: { id: "parent-response", content, stop_reason: null },
+    });
+    parser.push(
+      joinJsonlFrames(
+        snapshot("held-a", [{ type: "text", text: "saved anchor one" }]),
+        snapshot("held-b", [{ type: "text", text: "saved anchor two" }]),
+        snapshot("held-thinking", [
+          { type: "thinking", thinking: "Internal.", signature: "fixture" },
+        ]),
+        {
+          type: "result",
+          subtype: "success",
+          is_error: false,
+          result: "saved anchor onesaved anchor two",
+          session_id: native.sessionId,
+          terminal_reason: "completed",
+        },
+      ),
+    );
+    parser.finish();
+    const output = parser.getOutput();
+    assert(output);
+    expect(output).toMatchObject({
+      resumeCheckpointId: "held-thinking",
+      finalNativeReplyId: "held-b",
+    });
+    const source = resolveCliAssistantRows({
+      output,
+      cliSessionId: native.sessionId,
+      nativeReplies: collector.replies.values(),
+      sourceReplyWasDelivered: false,
+    });
+    const seed = await persistCliAssistantTranscript({
+      runParams,
+      ...source,
+      modelId: context.modelId,
+      stopReason: "stop",
+    });
+    assert(seed.owned);
+    assert(seed.terminalAnchor);
+    const parentContext = { ...context, params: runParams };
+    const result = buildCliRunResult({
+      context: parentContext,
+      output,
+      preparedReply: prepareCliRunTerminalReply(parentContext, output),
+      effectiveCliSessionId: native.sessionId,
+      bindingFlushOk: true,
+      assistantTranscriptOwned: seed.owned,
+      assistantTranscriptIdempotencyKey: seed.idempotencyKey,
+      assistantTranscriptSource: source,
+      assistantTranscriptAnchor: seed.terminalAnchor,
+      usedHistoryPrompt: false,
+      userTurnHandled: false,
+      sessionBindingDisabled: false,
+      preparedContextAgentMeta: {},
+    });
+    applyCliSessionBindingResult(parentEntry, "claude-cli", result.meta.agentMeta);
+    await upsertSessionEntryCore(parent, parentEntry);
+    expect(parentEntry.cliSessionBindings?.["claude-cli"]).toMatchObject({
+      ...native,
+      compactionAnchor: { checkpointId: "held-thinking", entryId: seed.terminalAnchor.entryId },
+    });
+    const messages = (await loadTranscriptEvents(parent)).flatMap((event) =>
+      typeof event === "object" && event !== null && "message" in event ? [event.message] : [],
+    );
+    expect(messages).toHaveLength(3);
+    expect(messages.slice(1)).toMatchObject([
+      {
+        content: [{ type: "text", text: "saved anchor one" }],
+        __openclaw: { cliSessionId: native.sessionId, externalId: "held-a" },
+      },
+      {
+        content: [{ type: "text", text: "saved anchor two" }],
+        __openclaw: { cliSessionId: native.sessionId, externalId: "held-b" },
+      },
+    ]);
+  } else {
+    const seed = await persistCliAssistantTranscript({
+      runParams: { ...context.params, ...parent, persistAssistantTranscript: true },
+      text: "saved anchor",
+      modelId: "sonnet",
+      stopReason: "stop",
+      nativeIdentity: { cliSessionId: native.sessionId, externalId: native.resumeCheckpointId },
+    });
+    assert(seed.owned);
+  }
   if (checkpoint !== "reply") {
     await appendUser("before compaction", "old-stop:user");
     const before = await appendInjectedAssistantMessageToTranscript({

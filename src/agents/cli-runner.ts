@@ -679,18 +679,19 @@ async function runPreparedCliAgentOwned(
           usage: output.usage,
           turnUsage: output.diagnosticUsage,
         });
+        const assistantTranscriptSource = resolveCliAssistantRows({
+          output,
+          deliveryText:
+            !params.privateCompletion && output.preToolText?.length
+              ? (preparedReply.textParts?.join("\n\n") ?? assistantText)
+              : undefined,
+          cliSessionId: effectiveCliSessionId,
+          nativeReplies: nativeReplies.replies.values(),
+          sourceReplyWasDelivered,
+        });
         const assistantTranscript = await persistCliAssistantTranscript({
           runParams: params,
-          ...resolveCliAssistantRows({
-            output,
-            deliveryText:
-              !params.privateCompletion && output.preToolText?.length
-                ? (preparedReply.textParts?.join("\n\n") ?? assistantText)
-                : undefined,
-            cliSessionId: effectiveCliSessionId,
-            nativeReplies: nativeReplies.replies.values(),
-            sourceReplyWasDelivered,
-          }),
+          ...assistantTranscriptSource,
           modelId: context.modelId,
           usage: pricedUsage.usage,
           stopReason: resolveCliAssistantStopReason(output),
@@ -715,6 +716,8 @@ async function runPreparedCliAgentOwned(
           bindingFlushOk,
           assistantTranscriptOwned: assistantTranscript.owned,
           assistantTranscriptIdempotencyKey: assistantTranscript.idempotencyKey,
+          assistantTranscriptSource,
+          assistantTranscriptAnchor: assistantTranscript.terminalAnchor,
           usedHistoryPrompt,
           userTurnHandled,
         });
