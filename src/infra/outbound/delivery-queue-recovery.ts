@@ -69,6 +69,7 @@ import { recoveryCoordinator, recoveryLaneKey } from "./delivery-queue-recovery-
 import { buildRecoveryDeliverParams } from "./delivery-queue-recovery-params.js";
 import {
   isAmbiguousFinalTextCandidate,
+  isOrdinaryFinalText,
   isPermanentDeliveryError,
   recoveryPlatformAttemptId,
   resolveMaxRetries,
@@ -1075,6 +1076,13 @@ async function processQueuedRecovery(
         ),
         // Most channels only check the destination. Project the batch only
         // when the original payload is required for the recovery decision.
+        get plainTextRetry() {
+          // Other payloads can lose this flag during preparation even if the
+          // producer requested it. Only plain text makes absence conclusive.
+          return isOrdinaryFinalText(preparedOutboundPayloads(entry.preparedBatch))
+            ? entry.retryAmbiguousFinalText === true
+            : undefined;
+        },
         get entries() {
           return acceptedPreparedOutboundEntries(entry.preparedBatch).map(
             ({ payload, replyHookChanged, messageHookChanged }) => ({

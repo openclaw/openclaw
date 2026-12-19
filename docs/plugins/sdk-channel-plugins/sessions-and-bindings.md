@@ -230,8 +230,10 @@ Each accepted entry includes its `payload`, `replyHookChanged`, and
 `messageHookChanged`. `queued.deliveryBindingsApplied` means the live producer
 applied any delivery bindings after hooks. Verify the resulting destination
 before sending. `queued.hasRequester` indicates a recorded sender or a
-requester account matching the destination account. If recovery is unsafe,
-return `permanent_rejection` and explain how to check the destination.
+requester account matching the destination account. For a single plain text
+reply, `queued.plainTextRetry` reports whether the producer requested retries
+after an ambiguous send. It is undefined for other payloads. If recovery is
+unsafe, return `permanent_rejection` and explain how to check the destination.
 
 Retain the supplied `assertCurrent` and call it after awaited preparation and
 immediately before native creation and binding publication. Respect cancellation

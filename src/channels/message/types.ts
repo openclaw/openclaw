@@ -304,6 +304,8 @@ export type ChannelMessageDeferredDeliveryAdmissionContext<TConfig = OpenClawCon
     readonly deliveryBindingsApplied: boolean;
     /** The original send recorded a requester on the outbound session. */
     readonly hasRequester: boolean;
+    /** Whether the producer enabled ambiguous-send retries for a single plain text reply. */
+    readonly plainTextRetry?: boolean;
     readonly entries: readonly {
       readonly payload: ReplyPayload;
       readonly replyHookChanged: boolean;
