@@ -210,6 +210,7 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
     origin,
     sizeBytes,
     durationMs,
+    nativeAudio,
     audioCaption,
     width,
     height,
@@ -248,7 +249,7 @@ export function projectMessageMedia(message: unknown, content: readonly MessageC
     } else {
       const projected: AttachmentItem = {
         type: "attachment",
-        ...(record.role === "user" && audioCaption ? { audioCaption } : {}),
+        ...(record.role === "user" && nativeAudio ? { nativeAudio: true, audioCaption } : {}),
         attachment: {
           url: mediaPath,
           kind:

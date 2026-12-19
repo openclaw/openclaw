@@ -78,13 +78,11 @@ async function prepareChatUiAudio(params: {
     return undefined;
   }
   const captionTargets = new Map<number, number>();
-  if (audio?.preferredModel?.trim()) {
-    for (const [factIndex, entry] of params.entries.entries()) {
-      if (entry.fact.nativeAudio && !entry.fact.audioCaption) {
-        const index = sources.findIndex((fact) => fact.nativeAudio && fact.path === entry.path);
-        if (index >= 0) {
-          captionTargets.set(index, factIndex);
-        }
+  for (const [factIndex, entry] of params.entries.entries()) {
+    if (entry.fact.nativeAudio && !entry.fact.audioCaption) {
+      const index = sources.findIndex((fact) => fact.nativeAudio && fact.path === entry.path);
+      if (index >= 0) {
+        captionTargets.set(index, factIndex);
       }
     }
   }
@@ -120,10 +118,39 @@ async function prepareChatUiAudio(params: {
       if (!captionTargets.size) {
         return preflight.transcribeAudioAttachments(request);
       }
+      const automatic = !audio?.preferredModel?.trim();
+      const local =
+        automatic && params.cfg
+          ? await import("../talk/session-config.js")
+              .then(({ resolveLocalRecordingCaptionModel }) =>
+                resolveLocalRecordingCaptionModel(request.cfg, params.agentId),
+              )
+              .catch(() => undefined)
+          : undefined;
+      if (automatic && !local) {
+        return echoOrdinary ? preflight.transcribeAudioAttachments(request) : undefined;
+      }
+      params.assertCurrent();
       const result = await preflight.transcribeAudioWithCaptions({
         ...request,
+        cfg: local
+          ? {
+              ...request.cfg,
+              tools: {
+                ...request.cfg.tools,
+                media: {
+                  ...request.cfg.tools.media,
+                  models: [{ ...local, capabilities: ["audio"] }],
+                  audio: {
+                    ...request.cfg.tools.media.audio,
+                    preferredModel: `${local.provider}/${local.model}`,
+                  },
+                },
+              },
+            }
+          : request.cfg,
         captionIndexes: new Set(captionTargets.keys()),
-        includeOrdinaryAudio: echo,
+        includeOrdinaryAudio: !local && echo,
       });
       for (const [index, audioCaption] of result.captions) {
         const factIndex = captionTargets.get(index);
@@ -131,7 +158,9 @@ async function prepareChatUiAudio(params: {
           params.media[factIndex] = { ...params.media[factIndex], audioCaption };
         }
       }
-      return result.transcript;
+      return local && echoOrdinary
+        ? preflight.transcribeAudioAttachments(request)
+        : result.transcript;
     })
     .catch(() => undefined);
   params.assertCurrent();

@@ -18,6 +18,7 @@ import {
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import * as chatAttachments from "../chat-attachments.js";
 import { sanitizeChatHistoryMessage } from "../chat-display-projection.sanitize.js";
+import * as talkConfig from "../talk/session-config.js";
 import { prepareVoice, requireInputText } from "./chat-send-user-turn-family.test-support.js";
 import {
   createClientInfo,
@@ -196,8 +197,33 @@ describe("prepareChatSendUserTurn audio", () => {
     },
   );
 
+  it("uses a ready local Talk transcriber for automatic captions without changing the prompt", async () => {
+    vi.spyOn(talkConfig, "resolveLocalRecordingCaptionModel").mockResolvedValue({
+      provider: "fixture",
+      model: "stt",
+    });
+    const run = vi
+      .spyOn(attachmentRunner, "runAttachmentEntries")
+      .mockImplementation(async ({ attachment }) => ({
+        attempts: [],
+        processing: "completed",
+        output: {
+          kind: "audio.transcription",
+          attachmentIndex: attachment.index,
+          text: "Local caption",
+          provider: "fixture",
+        },
+      }));
+    const prepared = prepareNativeVoice({ preferredModel: "", text: "" });
+    const input = await prepared.readInput();
+    expect(run).toHaveBeenCalledOnce();
+    expect(input.media?.map((fact) => fact.audioCaption)).toEqual([undefined, "Local caption"]);
+    expect(input.text).toBe("");
+    expect(JSON.stringify(prepared.ctx)).not.toContain("Local caption");
+  });
+
   it.each([{ preferredModel: "" }, { preferredModel: "unknown/stt" }, { enabled: false }])(
-    "never auto-transcribes native audio: %j",
+    "skips recording captions without a usable selection: %j",
     async (options) => {
       const transcribe = vi.spyOn(attachmentRunner, "runAttachmentEntries");
       const prepared = prepareNativeVoice(options);

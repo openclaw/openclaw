@@ -31,6 +31,9 @@ function audioFixture(): Blob {
   data.setUint16(34, 16, true);
   text(36, "data");
   data.setUint32(40, samples * 2, true);
+  for (let i = 0; i < samples; i++) {
+    data.setInt16(44 + i * 2, Math.sin(i * 0.23) * Math.sin(i / 610) ** 2 * 24000, true);
+  }
   return new Blob([bytes], { type: "audio/wav" });
 }
 
@@ -112,6 +115,15 @@ it.each([390, 1100])(
       await expect.element(play).toBeVisible();
       const media = view.container.querySelector("audio")!;
       await waitForSolid(() => expect(media.duration).toBe(2));
+      const bars = view.container.querySelectorAll.bind(view.container);
+      await waitForSolid(() =>
+        expect(bars(".chat-audio-player__waveform rect").length).toBeGreaterThan(5),
+      );
+      expect(media.paused).toBe(true);
+      expect(view.container.textContent).not.toContain("Trail plan.wav");
+      expect(view.container.querySelector(".chat-voice-clip__caption")?.textContent).toBe(
+        audioCaption,
+      );
       await page.screenshot({ path: `.artifacts/audio-preview/${width}-caption.png` });
       await expect.element(page.getByText(audioCaption)).toBeVisible();
       await userEvent.click(play);

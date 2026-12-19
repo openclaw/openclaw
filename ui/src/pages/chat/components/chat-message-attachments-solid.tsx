@@ -13,7 +13,6 @@ import {
   safePlainTextAttachmentHref,
   safeMediaAttachmentHref,
 } from "./chat-attachment-href.ts";
-import { ChatBubbleActivity } from "./chat-bubble-activity-view.tsx";
 import { openResolvedImage } from "./chat-image-presentation.ts";
 import {
   shouldDeferAttachmentCard,
@@ -493,17 +492,12 @@ function AttachmentContent(
           prop:authToken={model().media?.authToken}
           prop:sizeBytes={model().media?.sizeBytes}
           prop:serverDurationMs={model().media?.durationMs}
-          prop:voiceNote={attachment().isVoiceNote === true}
+          prop:voiceNote={attachment().isVoiceNote === true || props.item.nativeAudio === true}
+          prop:recording={props.item.nativeAudio === true}
+          prop:caption={props.item.audioCaption}
           prop:onExpand={attachment().isVoiceNote ? undefined : model().openAttachmentSidebar}
           prop:onMediaLoaded={props.onAssistantAttachmentLoaded}
         />
-        <Show when={props.item.audioCaption}>
-          {(caption) => (
-            <ChatBubbleActivity label={t("chat.composer.voiceTranscript")} open>
-              {caption()}
-            </ChatBubbleActivity>
-          )}
-        </Show>
       </Match>
       <Match
         when={
