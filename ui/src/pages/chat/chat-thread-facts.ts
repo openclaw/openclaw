@@ -12,6 +12,7 @@ export type ChatItemsFacts = ReplyAttributionFacts & {
   hasContentBeforeProgress?: boolean;
   streamOnset?: Extract<ChatItem, { kind: "stream" }>;
   history?: unknown[];
+  toolTurn?: ChatItem[];
   completionIds?: ReadonlySet<string>;
   firsts: Map<string, unknown>;
   indexedDividers: unknown[];

@@ -35,7 +35,7 @@ import { carryMovedDisclosures } from "./chat-tool-activity-coalesce.ts";
 import { activityDisclosureCalls } from "./components/chat-activity-projection.ts";
 import { getOrCreateSessionCacheValue, setSessionCacheValue } from "./session-cache.ts";
 
-type CachedChatItems = {
+export type CachedChatItems = {
   generation: number;
   input: BuildChatItemsProps | null;
   items: ReturnType<typeof buildChatItems>;
@@ -51,21 +51,21 @@ type CachedChatItems = {
 
 type RenderChatItem = ReturnType<typeof buildChatItems>[number];
 
-type PrependRuntime = Awaited<ReturnType<typeof importPrependRuntime>>;
-let prependRuntime: PrependRuntime | undefined;
-let prependLoading: Promise<unknown> | undefined;
+type IncrementalRuntime = Awaited<ReturnType<typeof importIncrementalRuntime>>;
+let incrementalRuntime: IncrementalRuntime | undefined;
+let incrementalLoading: Promise<unknown> | undefined;
 
-async function importPrependRuntime() {
-  const { prependOlderChatItems } = await import("./chat-thread-prepend.ts");
-  return { prependOlderChatItems };
+async function importIncrementalRuntime() {
+  const { prependOlderChatItems, updatePlacedTools } = await import("./chat-thread-incremental.ts");
+  return { prependOlderChatItems, updatePlacedTools };
 }
 
-function loadedPrependRuntime() {
-  prependLoading ??= importPrependRuntime().then(
-    (loaded) => (prependRuntime = loaded),
-    () => (prependLoading = undefined),
+function loadedIncrementalRuntime() {
+  incrementalLoading ??= importIncrementalRuntime().then(
+    (loaded) => (incrementalRuntime = loaded),
+    () => (incrementalLoading = undefined),
   );
-  return prependRuntime;
+  return incrementalRuntime;
 }
 
 type ToolCardExpansionState = {
@@ -445,6 +445,13 @@ export function buildCachedChatItems(
     }
   }
   const previous = cached.input;
+  if (
+    previous &&
+    incrementalRuntime?.updatePlacedTools(cached, previous, input, stabilizeChatItems)
+  ) {
+    recordChatItemsGeneration(cached);
+    return cached.items;
+  }
   const added = previous ? input.messages.length - previous.messages.length : 0;
   const prepended =
     previous &&
@@ -453,7 +460,7 @@ export function buildCachedChatItems(
     added < input.messages.length &&
     input.messages[added] === previous.messages[0] &&
     sameChatItemsStructuralInput(previous, { ...input, messages: previous.messages })
-      ? loadedPrependRuntime()?.prependOlderChatItems(
+      ? loadedIncrementalRuntime()?.prependOlderChatItems(
           { messages: previous.messages, items: cached.items, facts: cached.facts },
           input,
           projections.inputOrder,
@@ -477,6 +484,9 @@ export function buildCachedChatItems(
   cached.facts = prepended?.facts ?? facts;
   cached.input = input;
   cached.items = items;
+  if (cached.facts.toolTurn) {
+    loadedIncrementalRuntime();
+  }
   const onset = cached.facts.streamOnset;
   const liveStreamIndex = onset
     ? items.findIndex((item) => item.kind === "reading-indicator" && item.key === onset.key)
