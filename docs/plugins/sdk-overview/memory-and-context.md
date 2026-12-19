@@ -500,31 +500,14 @@ contracts, not third-party typed SDK entrypoints.
 
 ### Configured history import reader
 
-The bundled `memory-host-search` facade provides `openMemoryHistoryReader` for
-application-owned import of an agent's configured Memory Core history. It is not
-a session-scoped search API. Pass the admitted destination agent and its existing
-`MemoryCallerContext`; model-supplied authority objects do not grant access.
-The host admits this new read through the same operator-memory owner as
-`memory.get`, including configured-agent, role, scope and shared-Gateway
-administrator checks. Without that admission the operation fails, rather than
-reporting missing sources as a completed import.
+`openMemoryHistoryReader` reads configured, agent-wide Memory Core history through
+existing operator-memory admission. Pass the destination agent and
+`MemoryCallerContext`. Use `listSources()`, then `open(id)`.
 
-The reader uses the admitted runtime configuration and canonical eligible source
-inventory, including Forget and rendered-source exclusions. It excludes only the
-import destination transcript; independent source conversations remain covered.
-Disabled history selection returns an empty inventory. Genuine empty admitted
-inventories can complete without lessons. Ordinary Memory Core session search and
-reset-recall privacy are unchanged.
+Pages preserve provenance, timestamps, and source coordinates. Validate final
+eligibility before publication, including exclusions and Forget. `false` stops
+page delivery, not verification. Propagate the reader's signal and always
+`close()`. Closed, revoked, or changed sources reject further reads.
 
-Each opened source carries its canonical revision and rendered pages with source
-lines, message timestamps and origin provenance. A completed read verifies the
-source and its final eligibility. Return `false` to stop receiving pages while
-verification settles. Missing live timestamps do not disqualify an archive.
-Consumers preserve provenance and settle accepted publication receipts before
-advancing checkpoints.
-
-The reader retains its admitted operation until `close()`; call it on every exit.
-Retained handles reject reads after closure, Stop, access loss or source change.
-Use the reader's cancellation signal for model and publication work.
-Application-owned callback lifetime permits those awaits without disabling the
-normal read deadline for other transcript callers.
+Owner callbacks can await model and publication work. Ordinary readers keep their
+deadlines.

@@ -1,11 +1,20 @@
 import { createConfiguredProviderLocalServiceAcquirer } from "../agents/provider-local-service.js";
 import { getRuntimeConfig } from "../config/config.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { MemorySearchResult } from "../memory-host-sdk/host/types.js";
 import { loadBundledPluginPublicSurfaceModuleSyncCore } from "./facade-loader.js";
 import type {
   MemoryEmbeddingProvider,
   MemoryEmbeddingProviderCreateOptions,
   MemoryEmbeddingProviderRuntime,
 } from "./memory-core-host-engine-embeddings.js";
+import type {
+  listSessionTranscriptCorpusEntriesForAgent,
+  SessionEntryPage,
+  SessionEntrySummary,
+  SessionTranscriptCorpusEntry,
+} from "./memory-core-host-engine-sessions.js";
+import type { OpenClawPluginToolContext } from "./plugin-entry.js";
 
 type EmbeddingProviderResult = {
   provider: MemoryEmbeddingProvider | null;
@@ -16,11 +25,22 @@ type EmbeddingProviderResult = {
   runtime?: MemoryEmbeddingProviderRuntime;
 };
 
-type MemoryCoreRuntime = typeof import("../../extensions/memory-core/runtime-api.js");
-type RuntimeFacadeModule = Pick<
-  MemoryCoreRuntime,
-  "listMemorySessionCorpusEntries" | "readMemorySessionSource"
-> & {
+type RuntimeFacadeModule = {
+  listMemorySessionCorpusEntries: (params: {
+    config: OpenClawConfig;
+    agentId: string;
+    readOnly?: boolean;
+    includeContentRevision?: boolean;
+    target?: NonNullable<
+      Parameters<typeof listSessionTranscriptCorpusEntriesForAgent>[1]
+    >["target"];
+    selectTargets?: (entries: SessionTranscriptCorpusEntry[]) => SessionTranscriptCorpusEntry[];
+    onExcluded?: (entry: SessionTranscriptCorpusEntry) => void;
+  }) => Promise<SessionTranscriptCorpusEntry[]>;
+  readMemorySessionSource: (
+    params: { entry: SessionTranscriptCorpusEntry; signal?: AbortSignal },
+    onPage: (page: SessionEntryPage) => Promise<void>,
+  ) => Promise<{ summary: SessionEntrySummary; indexable: boolean } | null>;
   createEmbeddingProvider: (
     options: Omit<MemoryEmbeddingProviderCreateOptions, "dimensions"> & {
       provider: string;
@@ -29,8 +49,16 @@ type RuntimeFacadeModule = Pick<
     },
   ) => Promise<EmbeddingProviderResult>;
 };
-type MemoryCoreApi = typeof import("../../extensions/memory-core/api.js");
-type ApiFacadeModule = Pick<MemoryCoreApi, "filterMemorySearchHitsBySessionVisibility"> & {
+type ApiFacadeModule = {
+  filterMemorySearchHitsBySessionVisibility: (params: {
+    cfg: OpenClawConfig;
+    agentId?: string;
+    requesterSessionKey: string | undefined;
+    sandboxed: boolean;
+    hits: MemorySearchResult[];
+    conversationRecall?: NonNullable<OpenClawPluginToolContext["conversationRecall"]>;
+    trustedAgentScope?: boolean;
+  }) => Promise<MemorySearchResult[]>;
   MISSING_LOCAL_MEMORY_EMBEDDING_PROVIDER_MESSAGE: string;
 };
 
