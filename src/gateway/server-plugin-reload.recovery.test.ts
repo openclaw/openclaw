@@ -567,10 +567,11 @@ it.each(["overlap-command-add", "skill-change"] as const)(
     const starts: string[] = [];
     let firstReloads = 0;
     let firstSkills = mode === "skill-change" ? ["first-skill"] : [];
+    let firstVersion = "1.0.0";
     const makeSnapshot = () =>
       Object.assign(
         createPluginMetadataSnapshotFixture({
-          plugins: [{ id: "first", skills: firstSkills }, { id: "sibling" }],
+          plugins: [{ id: "first", skills: firstSkills, version: firstVersion }, { id: "sibling" }],
         }),
         { discovery: { candidates: [], diagnostics: [] } },
       );
@@ -619,9 +620,12 @@ it.each(["overlap-command-add", "skill-change"] as const)(
         expect(starts).toEqual(["plain", "native", "native", "plain"]);
       } else {
         expect(starts).toEqual(["plain", "native"]);
-        firstSkills = [];
+        firstVersion = "1.0.1";
         await fixture.reload();
         expect(starts).toEqual(["plain", "native", "native"]);
+        firstSkills = [];
+        await fixture.reload();
+        expect(starts).toEqual(["plain", "native", "native", "native"]);
       }
     } finally {
       await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);

@@ -1,25 +1,31 @@
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
 import { listAmbientOnlyConfiguredChannelIds } from "../plugins/channel-presence-policy.js";
-import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
+import { artifactKey } from "../plugins/installs.js";
+import { resolvePluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { prepareGatewayLifecycle } from "./server-lifecycle.js";
 import type { GatewayReloadHandlerParams } from "./server-reload-contracts.js";
 
-function skillSignatures(registry: PluginRegistry, manifests?: readonly PluginManifestRecord[]) {
-  const byId = new Map(manifests?.map((m) => [m.id, m]) ?? []);
+function skillSignatures(registry: PluginRegistry, metadata?: PluginMetadataSnapshot) {
+  const byId = metadata?.byPluginId;
   return new Map(
     registry.plugins
       .filter((r) => r.enabled && r.status === "loaded")
-      .map(
-        (r) =>
-          [
-            r.id,
-            `${r.agentSkillsDir ?? byId.get(r.id)?.agentSkillsDir ?? ""}:${(byId.get(r.id)?.skills ?? []).join(",")}`,
-          ] as const,
-      )
-      .filter(([, sig]) => sig !== ":"),
+      .map((r) => {
+        const m = byId?.get(r.id);
+        const dir = r.agentSkillsDir ?? m?.agentSkillsDir ?? "";
+        const skills = (m?.skills ?? []).join(",");
+        if (!dir && !skills) {
+          return [r.id, ""] as const;
+        }
+        const owner = m ? resolvePluginManifestInstallOwner(m) : undefined;
+        const art = owner ? (artifactKey(metadata?.index.installRecords[owner]) ?? "") : "";
+        return [r.id, `${dir}:${skills}:${r.version ?? m?.version ?? ""}:${art}`] as const;
+      })
+      .filter(([, sig]) => sig !== ""),
   );
 }
 
@@ -28,7 +34,7 @@ type ChannelManager = Awaited<ReturnType<typeof prepareGatewayLifecycle>>["chann
 export function createPluginReloadChannels({
   channelManager,
   previousRegistry,
-  previousManifests,
+  previousMetadata,
   skipChannels,
   previousStopStarted,
   reloadParams,
@@ -36,7 +42,7 @@ export function createPluginReloadChannels({
 }: {
   channelManager: ChannelManager;
   previousRegistry: PluginRegistry;
-  previousManifests?: readonly PluginManifestRecord[];
+  previousMetadata?: PluginMetadataSnapshot;
   skipChannels: boolean;
   previousStopStarted: () => boolean;
   reloadParams: Pick<
@@ -115,13 +121,13 @@ export function createPluginReloadChannels({
   const resolveTargets = (
     nextRegistry: PluginRegistry,
     changedPluginIds: ReadonlySet<string>,
-    nextManifests?: readonly PluginManifestRecord[],
+    nextMetadata?: PluginMetadataSnapshot,
   ) => {
     const commandsChanged =
       previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
       nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry));
-    const prevSkills = skillSignatures(previousRegistry, previousManifests);
-    const nextSkills = skillSignatures(nextRegistry, nextManifests);
+    const prevSkills = skillSignatures(previousRegistry, previousMetadata);
+    const nextSkills = skillSignatures(nextRegistry, nextMetadata);
     const skillsChanged =
       prevSkills.size !== nextSkills.size ||
       [...prevSkills].some(([id, sig]) => nextSkills.get(id) !== sig);
@@ -137,19 +143,19 @@ export function createPluginReloadChannels({
   const collectTargets = (
     nextRegistry: PluginRegistry,
     changedPluginIds: ReadonlySet<string>,
-    nextManifests?: readonly PluginManifestRecord[],
+    nextMetadata?: PluginMetadataSnapshot,
   ) => {
-    for (const channelId of resolveTargets(nextRegistry, changedPluginIds, nextManifests)) {
+    for (const channelId of resolveTargets(nextRegistry, changedPluginIds, nextMetadata)) {
       channelTargets.add(channelId);
     }
   };
   const stopAdditional = async (
     nextRegistry: PluginRegistry,
     changedPluginIds: ReadonlySet<string>,
-    nextManifests?: readonly PluginManifestRecord[],
+    nextMetadata?: PluginMetadataSnapshot,
   ) => {
     const additionalChannels = new Set<ChannelId>();
-    for (const channelId of resolveTargets(nextRegistry, changedPluginIds, nextManifests)) {
+    for (const channelId of resolveTargets(nextRegistry, changedPluginIds, nextMetadata)) {
       if (!channelTargets.has(channelId)) {
         additionalChannels.add(channelId);
         channelTargets.add(channelId);

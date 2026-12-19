@@ -200,7 +200,7 @@ export async function reloadGatewayPlugins(
   const channels = createPluginReloadChannels({
     channelManager,
     previousRegistry,
-    previousManifests: previousMetadata?.manifestRegistry.plugins,
+    previousMetadata,
     skipChannels: isChannelStartupSuppressedByEnvironment(params.env ?? {}),
     previousStopStarted: () => previousStopStarted,
     reloadParams: params,
@@ -334,11 +334,7 @@ export async function reloadGatewayPlugins(
           const registry = preflight.pluginRegistry;
           resourceHandoffIds = selectResourceHandoff(registry, requestedIds);
           channelTargets.clear();
-          channels.collectTargets(
-            registry,
-            changedPluginIds,
-            nextMetadata.manifestRegistry.plugins,
-          );
+          channels.collectTargets(registry, changedPluginIds, nextMetadata);
           overlap =
             canOverlap(registry, channelTargets.size > 0, params.restartServiceIds) &&
             !params.changedPaths.some(
@@ -508,11 +504,7 @@ export async function reloadGatewayPlugins(
             validateConfiguredBindings(resolvedConfig),
           ),
         );
-        await channels.stopAdditional(
-          nextRegistry,
-          changedPluginIds,
-          nextMetadata.manifestRegistry.plugins,
-        );
+        await channels.stopAdditional(nextRegistry, changedPluginIds, nextMetadata);
         await checkpoint();
         const startedServices = await services.start(
           nextRegistry,
