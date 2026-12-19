@@ -21,7 +21,7 @@ For runtime contributors, start with
 owners, admission once per load, scoped write receipts, memory-only final
 authority guards, and session actors. The
 [migration inventory](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access-inventory.md)
-records remaining main-thread call sites and their classifications.
+records remaining main-thread call sites and the ratchet that prevents growth.
 
 PostgreSQL shared-state generation requires PostgreSQL 16+, preserves lazy feature
 fragments, and keeps engine schema versions in lockstep. See

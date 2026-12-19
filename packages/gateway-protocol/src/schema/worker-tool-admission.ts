@@ -34,7 +34,7 @@ const WorkerToolAdmissionFailureDispositionSchema = Type.Enum([
   "cancelled",
 ]);
 
-export const WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH = 4_096;
+const WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH = 4_096;
 const WorkerToolAdmissionReasonSchema = Type.String({
   minLength: 1,
   maxLength: WORKER_PROTOCOL_MAX_TOOL_ADMISSION_REASON_LENGTH,

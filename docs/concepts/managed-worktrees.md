@@ -1031,6 +1031,8 @@ In each sweep's JSON progress, `eligibleCount` counts candidates passing initial
 
 The 64 issue slots prioritize current failures in order, then interrupted creations, then other issues. Displaced creations still count toward `failedCount`. `retiredCheckoutPaths` retains all retained paths. `orphansRetired` counts orphan records retired with files preserved. Only actual removals count as deletions.
 
+When a sweep preserves multiple checkouts, the Gateway health log shows the path count and one example. It lists one interrupted creation and keeps the other reported failures and deferrals. The CLI shows every preserved path and all listed issues.
+
 Stall warnings group interrupted creations by cause across paths and report the sample size when details were truncated.
 
 Idle collection checks registry eligibility, remembered dispositions, owner activity, and run leases before requesting Git inventories. It classifies candidates serially and shares one preliminary lock and branch inventory per repository. Known provisioning ledgers use filesystem checks without Git setup. Ordinary removal rereads the current lock and HEAD and verifies worktree activity under its allocation lease. Cap eviction ranks branch history in the Git worker and checks live removal authority again before deletion. Preliminary inventories never authorize removal. If cleanup cannot acquire the lease, it preserves orphan candidates and expired snapshots for a later pass.
@@ -1153,7 +1155,7 @@ Idle artifact sweeps skip the allocation lease when all observed checkout direct
 
 If checkout deletion fails or is interrupted, OpenClaw preserves the completed capture at `refs/openclaw/removals/<id>`. A later removal refuses to replace that capture with files from a possibly partial checkout. Preserve the remaining files, recorded branch, snapshot refs, and shared-state database for recovery. Inspect the original removal error and Git worktree registration before attempting cleanup; do not repeatedly force removal or prune registrations. A normal completed removal, successful restore, or snapshot expiry clears this recovery ref. A failure after checkout removal can leave its branch retained and require operator reconciliation before restore can recreate that branch.
 
-Scheduled cleanup pauses between snapshots when time runs out. Failed expiry checks normally wait 30 minutes before retry. Manual cleanup can retry immediately. Git retires each snapshot and its recovery refs together. If a lock fails or the snapshot or restore receipt changes, cleanup reports the failure and preserves all those refs. No migration is needed.
+Scheduled cleanup pauses between snapshots when time runs out. After an expiry check fails, scheduled cleanup waits 30 minutes to retry. If the same snapshot fails again, the next wait is one hour. Manual cleanup can retry immediately. Git retires each snapshot and its recovery refs together. If a lock fails or the snapshot or restore receipt changes, cleanup reports the failure and preserves all those refs. No migration is needed.
 
 For an interrupted **ordinary clean snapshot** removal, use the exact pending commit:
 

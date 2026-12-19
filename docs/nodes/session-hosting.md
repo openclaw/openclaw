@@ -103,17 +103,17 @@ Alternatively, choose a model using the OpenClaw harness; OpenClaw does not
 switch harnesses or install Codex for you.
 
 The picker derives every device row from `environments.list`. A device is
-selectable when it is connected, paired, hosting sessions, and (for OpenClaw
-worker turns) has a free or reclaimable worker slot. Codex paired-device
-execution does not use worker slots. Other devices stay visible with a warning
+selectable when it is connected, paired, and hosting sessions; OpenClaw also
+needs sandbox exec support. Neither OpenClaw nor Codex uses a worker slot. Other
+devices stay visible with a warning
 icon and **Unavailable**; focus or tap the row to read the reason. While node
 inventory refreshes or after a refresh fails, remote rows are disabled; Local
 stays selectable.
 
-**Auto** picks an eligible connected session host. For OpenClaw worker turns it
-prefers the host with the least admitted work relative to capacity, then the
-most free or reclaimable slots, then the lowest device ID. Runtimes that do not
-use worker slots choose the eligible host with the lowest device ID. If a host
+**Auto** picks an eligible connected session host. A runtime that uses worker
+slots prefers the host with the least admitted work relative to capacity, then
+the most free or reclaimable slots, then the lowest device ID. OpenClaw and
+Codex choose the eligible host with the lowest device ID. If a host
 becomes ineligible before workspace preparation starts, Auto tries the next
 host, up to three hosts. If no host is eligible, the error says whether no
 devices host sessions, hosts are disconnected or at capacity, a host needs an
@@ -128,22 +128,24 @@ tools run on the node. Gateway-owned tools, such as web search, memory, and
 session discovery, run on the Gateway. Hosted turns honor global and
 agent-specific `tools.fs.workspaceOnly`, `tools.exec.applyPatch.enabled`, and
 `tools.exec.applyPatch.allowModels`, plus the agent's exec timeout, background
-delay, and cleanup interval. Tools that need a newer node capability are
-offered only after you update and restart the node.
+delay, and cleanup interval.
 
-Hosted sessions offer `exec` and `process` when the effective exec host is
-`gateway`. Commands then run on the device hosting the session. `auto` resolves
-to `gateway` without sandboxing, or `sandbox` when sandboxing is active. If the
-effective host is `node` or `sandbox`, hosted turns keep file and computer tools
-without `exec` or `process`, and the Gateway logs one
-`Worker exec/process withheld:` warning per turn with the host, its config
-source, and recovery options.
+OpenClaw device sessions run each turn on the Gateway; only `exec`, `process`,
+and file tools run on the device, in its managed workspace, through the `node`
+sandbox backend (SSH backend for SSH environments). The device needs a current
+OpenClaw, `/bin/sh`, and `python3`; Windows can't host them. Commands are
+reviewed like `exec host=node` on that device: the allowlist is checked against
+the device, and Ask mode prompts for a one-time decision before the command
+runs. The device's own exec approvals also apply, including in Full access, so a
+device set to `ask: "always"` still prompts. On an SSH worker, a command needing
+review is refused, so use Full access. A device with `tools.exec.security:
+"deny"` refuses commands and file tools in device sessions. An older node
+updates on reconnect; if that fails, tool calls say it needs an update.
 
-To run commands on the hosting device, set
-`agents.entries.<id>.tools.exec.host` to `gateway` (or `auto` without
-sandboxing), or send `/exec host=gateway` in the session. The session override
-takes precedence over agent and global `tools.exec.host`. Keep sessions that
-need sandboxed commands on the Gateway.
+In an OpenClaw device session, `exec` and `process` run on the hosting device
+when the effective exec host is `auto`, `gateway` or `sandbox`. `exec host=node`
+with another `node=` runs on that node under the normal `host=node` policy, as
+in a Gateway-local chat. Codex sessions keep their own exec routing.
 
 A dedicated, ephemeral node launcher can set `OPENCLAW_NODE_WORKER_EXECUTION`
 to a JSON object that applies to process workers on that node:
@@ -161,6 +163,10 @@ workloads that share the same tool configuration.
 Reply attachments inside the assigned workspace are copied back through the
 node; relative and absolute `MEDIA:` paths work. Paths outside the workspace
 produce a remote-file attachment error.
+
+Worker slots and idle workers apply only to runtimes that launch a worker process
+on the node. OpenClaw and Codex sessions don't: OpenClaw turns run on the Gateway
+with commands in the device's managed workspace.
 
 ### Capacity and idle workers
 
@@ -265,8 +271,8 @@ choose **Existing folder on** _device_ in the workspace picker. Operators with
 `operator.admin` browse folders through the device's `fs.listDir` command;
 other operators enter an absolute path. The listing is not limited to `folders`
 roots; the device validates the chosen folder when the session is created. This
-option is not available for **Auto**, cloud workers, runtimes without
-worker-turn execution, or devices without the capability.
+option is not available for **Auto**, cloud workers, runtimes other
+than OpenClaw, or devices without the capability.
 
 The session records `deviceFolder: { deviceId, path }` and dispatches to that
 exact device. Do not combine `deviceFolder` with a project, repository, managed
@@ -291,6 +297,10 @@ are unavailable for device-folder sessions.
 
 ### Restrict Linux worker filesystem access
 
+OpenClaw-runtime sessions don't run on nodes with `"filesystem"` or
+`"container"` isolation yet; the Gateway refuses the placement and names this
+setting. Codex sessions are unaffected.
+
 Set `nodeHost.workerRuns.isolation` to `"filesystem"` to restrict the worker
 process and its descendants. This mode requires Linux with Landlock ABI 3 or
 later and the packaged native process helpers. Missing support or failed setup
@@ -313,7 +323,9 @@ boundaries.
 ### Isolate hosted worker sessions in containers
 
 Set `nodeHost.workerRuns.isolation` to `"container"` on the node to run each
-worker in its own container:
+worker in its own container. OpenClaw-runtime sessions don't run on
+container-isolated nodes yet; run those sessions on another approved device or
+on the Gateway.
 
 ```json5
 {

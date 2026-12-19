@@ -739,7 +739,11 @@ export function projectChatTranscript(
         transcriptRows,
         renderRow,
         {
-          reply: latestTranscriptAnnouncement(collapsedItems, liveItem),
+          reply: latestTranscriptAnnouncement(
+            collapsedItems,
+            liveItem,
+            activeSession?.createdSurface === "side-chat",
+          ),
           fallback: transcriptChain.fallback,
           attempt:
             attempting && fallbackModel && props.runId

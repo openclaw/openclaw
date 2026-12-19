@@ -37,7 +37,7 @@ export async function readCodexSupervisionHistory(
     // Metadata has no turn watermark. A turn can start and finish between the
     // empty page and the status refresh. Confirm once under the same read budget.
     if (requiresIdle && !turns.length && current.status?.type !== "active") {
-      for await (const page of turnPages()) {
+      for await (const { data: page } of turnPages()) {
         if (page.length) {
           if (typeof purpose === "object") {
             return { thread: { ...current, turns: page }, latestUserMessageCount };
@@ -48,7 +48,7 @@ export async function readCodexSupervisionHistory(
     }
     return { thread: { ...current, turns: turns.toReversed() }, latestUserMessageCount };
   };
-  for await (const page of turnPages()) {
+  for await (const { data: page } of turnPages()) {
     for (const turn of page) {
       if (typeof purpose === "object" && !importing) {
         if (purpose.throughTurnId === null) {
