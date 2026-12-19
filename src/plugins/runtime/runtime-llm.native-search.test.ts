@@ -8,6 +8,7 @@ import { createContext } from "../../gateway/server-plugin-in-process-dispatch.t
 import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createPluginRuntimeCapabilityLease } from "../capability-lease.js";
@@ -54,6 +55,8 @@ beforeEach(() => {
 async function withResearch(
   run: (fixture: {
     setSearchDenied: () => void;
+    setSandboxRequired: () => void;
+    checkSearchAllowed: () => Promise<unknown>;
     search: () => Promise<unknown>;
     checkRemainingTools: () => Promise<unknown>;
   }) => Promise<void>,
@@ -160,6 +163,30 @@ async function withResearch(
             fixture.setConfig(denied);
             setRuntimeConfigSnapshot(denied);
           },
+          setSandboxRequired: () => {
+            const sandboxed: OpenClawConfig = {
+              ...config,
+              gateway: {
+                ...config.gateway,
+                roles: {
+                  default: "sandboxed-researcher",
+                  definitions: {
+                    "sandboxed-researcher": {
+                      agents: [fixture.target.agentId],
+                      sessions: { others: "none" },
+                      scopes: ["operator.admin"],
+                      sandbox: "required",
+                    },
+                  },
+                },
+              },
+            };
+            fixture.setConfig(sandboxed);
+            setRuntimeConfigSnapshot(sandboxed);
+            setUserProfileRole(profile.id, "sandboxed-researcher");
+          },
+          checkSearchAllowed: () =>
+            asOriginal(() => service.withCurrent(accepted, async () => "allowed")),
           search: () =>
             work.track(() =>
               withPluginRuntimeGatewayRequestScope(scope, () =>
@@ -190,6 +217,19 @@ it("denies the next recovered native search under current tools.deny before any 
     fixture.setSearchDenied();
     await expect(fixture.checkRemainingTools()).resolves.toBe("allowed");
     await expect(fixture.search()).rejects.toMatchObject({ code: "LLM_COMPLETION_NOT_AUTHORIZED" });
+    expect(isolated).not.toHaveBeenCalled();
+  });
+});
+
+it("denies recovered native search when the requester now requires a sandbox before any model call", async () => {
+  await withResearch(async (fixture) => {
+    fixture.setSandboxRequired();
+    await expect(fixture.checkSearchAllowed()).resolves.toBe("allowed");
+    await expect(fixture.checkRemainingTools()).resolves.toBe("allowed");
+    await expect(fixture.search()).rejects.toMatchObject({
+      code: "LLM_COMPLETION_NOT_AUTHORIZED",
+      cause: { refusal: "sandbox-required" },
+    });
     expect(isolated).not.toHaveBeenCalled();
   });
 });
