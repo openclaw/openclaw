@@ -141,6 +141,36 @@ struct GatewayTLSRequestTests {
             allowsStoredCredentials: false)
     }
 
+    @Test func `pinned requests refuse plaintext before sending headers`() async throws {
+        let server = try GatewayHTTPFixture(reply: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+        defer { server.stop() }
+        let session = GatewayTLSPinningSession(params: .init(
+            required: true, expectedFingerprint: String(repeating: "ab", count: 32), allowTOFU: false, storeKey: nil))
+        defer { session.finishTasksAndInvalidate() }
+        let request = try await URLRequest(url: server.readyURL())
+        await #expect(throws: URLError.self) { try await session.response(for: request) }
+        #expect(server.requests.isEmpty)
+    }
+
+    #if os(macOS) || os(iOS)
+    @Test func `a pinned socket refuses a request cancelled before dispatch`() async throws {
+        let server = try await NativeGatewayWebSocketFixture.start(issuedDeviceTokens: [], tls: true)
+        defer { server.stop() }
+        let session = ShareGatewayRelaySettings.webSocketSessionBox(tlsFingerprintSHA256: server.fingerprint)
+        let socket = session.session.makeWebSocketTask(url: server.url())
+        socket.resume()
+        defer { socket.cancel(with: .goingAway, reason: nil) }
+        _ = try await AsyncTimeout.withTimeout(seconds: 3, onTimeout: { URLError(.timedOut) }) {
+            try await socket.receive()
+        }
+        let lifetime = WebSocketRequestLifetime()
+        lifetime.finish()
+        await #expect(throws: CancellationError.self) {
+            try await socket.sendRequest(.string("{}"), lifetime: lifetime)
+        }
+    }
+    #endif
+
     @Test @MainActor func `header-only probe preserves enabled redirects`() async throws {
         let destination = try GatewayHTTPFixture(reply: "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
         defer { destination.stop() }
