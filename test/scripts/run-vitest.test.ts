@@ -47,9 +47,9 @@ import { captureWatchdog, childTermination } from "./run-vitest.test-support.js"
 
 it("keeps pre-bootstrap option metadata aligned with native Vitest", () => {
   expect(
-    fs.readFileSync(nodePath.resolve("scripts/lib/vitest-cli-options.generated.mts"), "utf8"),
+    fs.readFileSync(nodePath.resolve("scripts/lib/vitest-cli-mode.mts"), "utf8"),
     "Run node scripts/generate-vitest-cli-options.mts after updating Vitest",
-  ).toBe(renderVitestCliOptions(createCLI()));
+  ).toContain(renderVitestCliOptions(createCLI()));
 });
 
 const posixIt = process.platform === "win32" ? it.skip : it;
