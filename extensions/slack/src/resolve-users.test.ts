@@ -39,6 +39,7 @@ it.each([
   ["@missing-user", false],
   [" \t\n ", false],
   ["person@example.com", true],
+  ["person", true],
   ["@Person", true],
 ] as const)(
   "resolves %j using the best active human or leaves it unresolved",
@@ -75,6 +76,22 @@ it("preserves workspace-qualified user ids without listing a workspace", async (
   ]);
   expect(injectedList).not.toHaveBeenCalled();
 });
+
+it.each(["U0ABC1234", "u0abc1234", "user:U0ABC1234"])(
+  "preserves the user ID in %j even when it is absent from the directory",
+  async (input) => {
+    list.mockResolvedValue({ members: [] });
+    expect(await resolve([input])).toMatchObject([{ input, resolved: true, id: "U0ABC1234" }]);
+  },
+);
+
+it.each(["user:uslackbot", "slack:uslackbot"])(
+  "preserves the explicit lowercase ID in %j even when it is absent from the directory",
+  async (input) => {
+    list.mockResolvedValue({ members: [] });
+    expect(await resolve([input])).toMatchObject([{ input, resolved: true, id: "USLACKBOT" }]);
+  },
+);
 
 it.each([
   { input: "TEAM:%5411111111:USER:%5501234567", resolved: true },
