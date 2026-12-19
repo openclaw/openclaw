@@ -5,7 +5,6 @@ import {
   AutomationResultSummarySchema,
 } from "../../../packages/gateway-protocol/src/schema/cron-automation-result.js";
 import { CyberAccessProgramSchema } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
-import { AutomationChecksSchema } from "../../cron/automation-checks-schema.js";
 import { parseCronPacingBounds } from "../../cron/pacing.js";
 import type { CronPacing } from "../../cron/types.js";
 import { isCronModelManagementAllowed } from "../../gateway/cron-creator-authority-grant.js";
@@ -589,9 +588,6 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       }),
       outcome: Type.Optional(AutomationOutcomeSchema),
       summary: Type.Optional(AutomationResultSummarySchema),
-      ...(options?.selfRemoveOnly && options.activeRun
-        ? { checks: Type.Optional(AutomationChecksSchema) }
-        : {}),
       in: Type.Optional(
         Type.String({
           description: 'Relative duration for action="next_check" (for example, "15m")',
@@ -639,7 +635,7 @@ function buildCronToolSchema(options?: CronToolSchemaOptions): TSchema {
       "in",
       "runId",
       ...(options.activeRun
-        ? ["content", "expectedRevision", "offset", "maxChars", "outcome", "summary", "checks"]
+        ? ["content", "expectedRevision", "offset", "maxChars", "outcome", "summary"]
         : []),
     ]);
   }

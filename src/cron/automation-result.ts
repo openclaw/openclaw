@@ -1,13 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AutomationResult } from "../../packages/gateway-protocol/src/schema/cron-automation-result.js";
-import type { AutomationChecks } from "./automation-checks-schema.js";
-import { isAutomationCheckList, isAutomationResult } from "./persisted-validators.generated.js";
-
-export function isAutomationChecks(value: unknown): value is AutomationChecks {
-  return (
-    isAutomationCheckList(value) && new Set(value.map((check) => check.id)).size === value.length
-  );
-}
+import { isAutomationResult } from "./persisted-validators.generated.js";
 
 export function hasPendingAutomationContinuation(
   meta:

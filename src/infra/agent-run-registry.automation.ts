@@ -1,6 +1,5 @@
-import { isDeepStrictEqual } from "node:util";
 import { ToolInputError } from "../agents/tool-input-error.js";
-import { isAutomationChecks, parseAutomationResult } from "../cron/automation-result.js";
+import { parseAutomationResult } from "../cron/automation-result.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
 import {
   getAgentRunContext,
@@ -102,22 +101,17 @@ export function createAutomationRunGuard(runId: string, jobId: string): () => vo
 export function createAutomationResultRecorder(
   runId: string,
   jobId: string,
-): (result: unknown, checks?: unknown) => AutomationResult {
+): (result: unknown) => AutomationResult {
   const run = getAgentRunContext(runId)?.cronRunsByJobId?.get(jobId);
   const assertCurrent = createAutomationRunGuard(runId, jobId);
-  return (result, checks) => {
+  return (result) => {
     assertCurrent();
     if (!run) {
       throw new Error("record_result is only available to the currently running automation");
     }
     const normalized = parseAutomationResult(result);
-    if (checks !== undefined && !isAutomationChecks(checks)) {
-      throw new ToolInputError(
-        "Use a unique id and either requestRepair or verified for each check.",
-      );
-    }
     if (run.result) {
-      if (isDeepStrictEqual(normalized, run.result) && isDeepStrictEqual(checks, run.checks)) {
+      if (normalized?.outcome === run.result.outcome && normalized.summary === run.result.summary) {
         return run.result;
       }
       throw new Error("record_result already accepted for this automation run");
@@ -128,7 +122,6 @@ export function createAutomationResultRecorder(
       );
     }
     run.result = normalized;
-    run.checks = checks;
     return normalized;
   };
 }

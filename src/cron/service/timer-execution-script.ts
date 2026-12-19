@@ -139,7 +139,6 @@ export async function executeScriptCronJob(
     status: "ok" as const,
     ...(notify ? { summary: notify } : {}),
     result: result.result,
-    checks: result.checks,
     delivered: result.delivered,
     deliveryAttempted: result.deliveryAttempted,
     deliveryError: result.deliveryError,

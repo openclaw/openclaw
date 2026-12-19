@@ -19,7 +19,6 @@ import type {
   CronTriggerEvalOutcome,
 } from "../types.js";
 import {
-  finalizeAutomationChecks,
   finalizeCronFailureNotifications,
   resolveFailureIncident,
   resolveFailureAlert,
@@ -743,23 +742,6 @@ export function applyOutcomeToAuthoritativeJob(
         activeJobMarker: result.activeJobMarker,
       });
 
-  const wasEnabled = isJobEnabled(job);
-  const reportChecks = () => {
-    if (triggerOwnership === "current") {
-      finalizeAutomationChecks(state, job, {
-        checks: result.checks,
-        triggerChecks: result.triggerEval?.checks,
-        scheduled: !result.manualRun && scheduleOwnership === "current",
-        terminalOneShot:
-          wasEnabled &&
-          !isJobEnabled(job) &&
-          (job.schedule.kind === "at" || job.state.oneShotEnded === true),
-        runAtMs: result.startedAt,
-        deferredNotifications: opts.deferredNotifications,
-      });
-    }
-  };
-
   if (result.status === "ok" && result.triggerEval && !result.triggerEval.fired) {
     applyTriggerNoFireResult(
       state,
@@ -780,7 +762,6 @@ export function applyOutcomeToAuthoritativeJob(
         deferredNotifications: opts.deferredNotifications,
       },
     );
-    reportChecks();
     if (!opts.request) {
       job.state.startupCatchupAtMs = undefined;
     }
@@ -813,9 +794,6 @@ export function applyOutcomeToAuthoritativeJob(
   }
   applyTriggerRunResult(job, result, { ownsOnceDisarm, triggerOwnership });
   applyScriptRunResult(job, result, { triggerOwnership });
-  if (!shouldDelete && result.status === "ok" && result.completionStatus === "succeeded") {
-    reportChecks();
-  }
   if (opts.request) {
     if (job.schedule.kind === "stream") {
       job.state.nextRunAtMs = undefined;

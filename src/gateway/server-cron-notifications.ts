@@ -130,7 +130,6 @@ async function runGatewayCronFailureRepair(
       }
       throw new Error(`Cron failure repair was not accepted: ${accepted.error}`);
     }
-    request.onAccepted?.();
     const outcome = await withTimeout(
       receipt.settled,
       Math.max(1, deadlineAtMs - performance.now()),
