@@ -56,6 +56,15 @@ function workshop(options: Omit<SkillWorkshopToolOptions, "config" | "agentId"> 
   };
 }
 
+function workshopResult(options: Omit<SkillWorkshopToolOptions, "config" | "agentId"> = {}) {
+  const tool = run(() => createSkillWorkshopTool({ config: {}, agentId: "main", ...options }));
+  return async (action: string, params: Record<string, unknown> = {}) =>
+    run(() => tool.execute(action, { action, name: "deploy", ...params }));
+}
+
+const detailsContent = (result: { details?: unknown }): string =>
+  (result.details as { content?: string } | undefined)?.content ?? "";
+
 describe("skill_workshop", () => {
   it("describes user-owned skill edits and undo when the tool is discovered", () => {
     const tool = run(() => createSkillWorkshopTool({ config: {}, agentId: "main" }));
@@ -177,6 +186,23 @@ describe("skill_workshop", () => {
     discarding.abort(new Error("run aborted"));
     await expect(discard).rejects.toThrow("run aborted");
     expect(await draftIds()).toEqual([id]);
+  });
+
+  it("returns the viewed skill file text in details so Code Mode callers can read it", async () => {
+    const result = await workshopResult()("view");
+    expect(result.details).toMatchObject({ name: "deploy", filePath: "SKILL.md" });
+    expect(detailsContent(result)).toBe(
+      "---\nname: deploy\ndescription: Deploy staging\n---\n\n1. Run make deploy.\n",
+    );
+  });
+
+  it("returns the viewed draft file text in details so Code Mode callers can read it", async () => {
+    const content = "---\nname: deploy\ndescription: Deploy staging\n---\n\n1. Run make ship.\n";
+    const id = /Saved draft (\S+) for/.exec(await workshop()("draft", { content }))?.[1];
+    expect(id).toBeDefined();
+    const result = await workshopResult()("view", { draft: id });
+    expect(result.details).toMatchObject({ filePath: "SKILL.md" });
+    expect(detailsContent(result)).toBe(content);
   });
 
   it("shows the other learned skills on create so the agent can merge duplicates", async () => {
