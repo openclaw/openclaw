@@ -133,3 +133,120 @@ it("sends document input_type in OpenAI batch embedding requests", async () => {
     }),
   ]);
 });
+
+it.each([
+  {
+    name: "native default baseUrl with openai/ prefix",
+    options: { config: {}, model: "openai/text-embedding-3-small", fallback: "none" as const },
+    expected: "text-embedding-3-small",
+  },
+  {
+    name: "native trailing-dot host with openai/ prefix",
+    options: {
+      config: {},
+      model: "openai/text-embedding-3-large",
+      fallback: "none" as const,
+      remote: { baseUrl: "https://API.OPENAI.COM./v1" },
+    },
+    expected: "text-embedding-3-large",
+  },
+  {
+    name: "empty model falls back to default",
+    options: { config: {}, model: "   ", fallback: "none" as const },
+    expected: "text-embedding-3-small",
+  },
+  {
+    name: "chat-only subscription route falls back to native OpenAI",
+    options: {
+      config: {
+        models: {
+          providers: {
+            openai: {
+              api: "openai-chatgpt-responses" as const,
+              baseUrl: "https://chatgpt.com/backend-api/codex/",
+              models: [],
+            },
+          },
+        },
+      },
+      model: "openai/text-embedding-3-small",
+      fallback: "none" as const,
+    },
+    expected: "text-embedding-3-small",
+  },
+  {
+    name: "chat-only subscription route with query preserves openai/ prefix",
+    options: {
+      config: {
+        models: {
+          providers: {
+            openai: {
+              api: "openai-chatgpt-responses" as const,
+              baseUrl: "https://chatgpt.com/backend-api/codex?tenant=a",
+              models: [],
+            },
+          },
+        },
+      },
+      model: "openai/text-embedding-3-small",
+      fallback: "none" as const,
+    },
+    expected: "openai/text-embedding-3-small",
+  },
+  {
+    name: "chat-only subscription route with trailing-dot host preserves openai/ prefix",
+    options: {
+      config: {
+        models: {
+          providers: {
+            openai: {
+              api: "openai-chatgpt-responses" as const,
+              baseUrl: "https://chatgpt.com./backend-api/codex",
+              models: [],
+            },
+          },
+        },
+      },
+      model: "openai/text-embedding-3-small",
+      fallback: "none" as const,
+    },
+    expected: "openai/text-embedding-3-small",
+  },
+  {
+    name: "non-native remote proxy preserves openai/ prefix",
+    options: {
+      config: {},
+      model: "openai/text-embedding-3-small",
+      fallback: "none" as const,
+      remote: { baseUrl: proxyUrl },
+    },
+    expected: "openai/text-embedding-3-small",
+  },
+  {
+    name: "non-native provider config baseUrl preserves openai/ prefix",
+    options: {
+      config: {
+        models: {
+          providers: {
+            openai: { baseUrl: proxyUrl, models: [] },
+          },
+        },
+      },
+      model: "openai/text-embedding-3-small",
+      fallback: "none" as const,
+    },
+    expected: "openai/text-embedding-3-small",
+  },
+  {
+    name: "non-native proxy keeps unprefixed model unprefixed",
+    options: {
+      config: {},
+      model: "text-embedding-3-small",
+      fallback: "none" as const,
+      remote: { baseUrl: proxyUrl },
+    },
+    expected: "text-embedding-3-small",
+  },
+])("resolves cold index model identity for $name", ({ options, expected }) => {
+  expect(adapter.resolveIndexIdentity?.(options)).toEqual({ model: expected });
+});
