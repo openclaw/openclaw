@@ -5,6 +5,7 @@ import { createBoundaryAwareStreamFnForModel, type TransportStream } from "@open
 import { hasNonEmptyString as hasResolvedRuntimeApiKey } from "@openclaw/normalization-core/string-coerce";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import { admitProviderRateLimitStream } from "../../llm/provider-rate-limit-stream.js";
+import type { ModelRequestHeaders } from "../../llm/types.js";
 import { getProviderRequestAuth } from "../../plugins/provider-auth-authority.js";
 import type { ProviderCreateStreamFnContext } from "../../plugins/provider-transport.types.js";
 import { configureAiTransportRuntimeHost } from "../ai-transport-runtime-host.js";
@@ -78,6 +79,7 @@ type EmbeddedAgentStreamParams = EmbeddedStreamRuntimeOwner & {
   signal?: AbortSignal;
   model: EmbeddedRunAttemptParams["model"];
   resolvedApiKey?: string;
+  requestHeaders?: ModelRequestHeaders;
   transportAuthAvailable?: boolean;
   authProfileId?: string;
   authStorage?: { getApiKey(provider: string): Promise<string | undefined> };
@@ -105,6 +107,7 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   }
   const wrapOptions = {
     runSignal: params.signal,
+    requestHeaders: params.requestHeaders,
     authProfileId: params.authProfileId,
     promptCacheKey: params.promptCacheKey,
     assertCurrent: params.assertCurrent,
@@ -138,9 +141,10 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
     const vertexStreamFn = createAnthropicVertexStreamFnForModel(params.model);
     return {
       streamFn:
-        params.signal || params.assertCurrent
+        params.signal || params.requestHeaders || params.assertCurrent
           ? wrapEmbeddedAgentStreamFn(vertexStreamFn, {
               runSignal: params.signal,
+              requestHeaders: params.requestHeaders,
               assertCurrent: params.assertCurrent,
             })
           : vertexStreamFn,
@@ -191,10 +195,11 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   const promptCacheKey = params.promptCacheKey?.trim();
   return {
     streamFn:
-      !promptCacheKey && !params.signal && !params.assertCurrent
+      !promptCacheKey && !params.signal && !params.requestHeaders && !params.assertCurrent
         ? currentStreamFn
         : wrapEmbeddedAgentStreamFn(currentStreamFn, {
             runSignal: params.signal,
+            requestHeaders: params.requestHeaders,
             promptCacheKey,
             assertCurrent: params.assertCurrent,
           }),
@@ -217,6 +222,7 @@ function wrapEmbeddedAgentStreamFn(
   inner: StreamFn,
   params: {
     runSignal: AbortSignal | undefined;
+    requestHeaders?: ModelRequestHeaders;
     authProfileId?: string;
     sessionId?: string;
     promptCacheKey?: string;
@@ -243,6 +249,12 @@ function wrapEmbeddedAgentStreamFn(
     }
     if (params.authProfileId && !merged?.authProfileId) {
       merged = { ...merged, authProfileId: params.authProfileId };
+    }
+    if (params.requestHeaders) {
+      merged = {
+        ...merged,
+        headers: { ...params.requestHeaders, ...merged?.headers },
+      };
     }
     return signal ? { ...merged, signal } : merged;
   };

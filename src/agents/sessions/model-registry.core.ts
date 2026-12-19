@@ -72,6 +72,7 @@ import {
   type RegistryProviderSources,
   type ResolvedRequestAuth,
 } from "./model-registry-sources.js";
+import { applySanitizedFallbackRequestHeaders } from "./model-registry.catalog-composition.js";
 import type { ProviderConfigInput } from "./provider-config.js";
 
 export type { ProviderConfigInput } from "./provider-config.js";
@@ -97,6 +98,7 @@ type ModelRegistryOptions = {
   config?: OpenClawConfig;
   includePluginCatalogs?: boolean;
   modelsJsonContents?: string | null;
+  modelsJsonSanitizedFallback?: boolean;
   pluginCatalogs?: readonly PersistedPluginModelCatalog[];
   excludeGeneratedProviderIds?: readonly string[];
   staticProviderConfigs?: Readonly<Record<string, ModelProviderConfig>>;
@@ -125,6 +127,7 @@ export class ModelRegistry {
   readonly authStorage: AuthStorage;
   private modelsJsonPath: string | undefined;
   private modelsJsonContents: string | null | undefined;
+  private readonly modelsJsonSanitizedFallback: boolean;
   private readonly pluginCatalogs: readonly PersistedPluginModelCatalog[] | undefined;
   private readonly excludeGeneratedProviderIds: ReadonlySet<string>;
   private staticProviderConfigs: Readonly<Record<string, ModelProviderConfig>> | undefined;
@@ -145,6 +148,7 @@ export class ModelRegistry {
   ) {
     this.authStorage = authStorage;
     this.config = options.config ?? options.sourceSnapshot?.config;
+    this.modelsJsonSanitizedFallback = options.modelsJsonSanitizedFallback === true;
     this.excludeGeneratedProviderIds = new Set(options.excludeGeneratedProviderIds);
     this.pluginCatalogs = options.includePluginCatalogs === false ? [] : options.pluginCatalogs;
     initializeModelRegistryRuntime(this);
@@ -438,6 +442,14 @@ export class ModelRegistry {
       });
     }
     let combined = parseRegistryRuntimeModels(providers, this.modelRequestHeaders);
+    if (this.modelsJsonSanitizedFallback) {
+      applySanitizedFallbackRequestHeaders({
+        fallbackProviders: customResult.providers,
+        models: combined,
+        providerRequestConfigs: this.providerRequestConfigs,
+        modelRequestHeaders: this.modelRequestHeaders,
+      });
+    }
 
     for (const oauthProvider of this.authStorage.getOAuthProviders()) {
       const cred = this.authStorage.get(oauthProvider.id);
