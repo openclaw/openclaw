@@ -1,5 +1,6 @@
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
+import path from "node:path";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SUPPORTED_NODE_VERSIONS } from "../../../node-version.mjs";
 import { resolveNodeStartupTlsEnvironment } from "../../bootstrap/node-startup-env.js";
@@ -14,12 +15,15 @@ import { readConfigFileSnapshotForWrite } from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
 import { resolveGatewayPort } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
+import { stripTrailingCmdRedirections } from "../../daemon/cmd-argv.js";
 import {
   installDurableServiceCli,
   isDisposableEntrypoint,
 } from "../../daemon/durable-service-entrypoint.js";
+import { resolveGatewayInstallEntrypoint } from "../../daemon/gateway-entrypoint.js";
+import { resolveGatewayTaskScriptPath } from "../../daemon/paths.js";
 import { OPENCLAW_WRAPPER_ENV_KEY, resolveOpenClawWrapperPath } from "../../daemon/program-args.js";
-import { isNodeRuntime } from "../../daemon/runtime-binary.js";
+import { isNodeRuntime, resolveRuntimeScriptPosition } from "../../daemon/runtime-binary.js";
 import {
   resolveRecordedDaemonRuntime,
   resolveReplacementServiceNode,
@@ -29,13 +33,18 @@ import {
   withDaemonRuntimePinMigration,
   readDaemonRuntimePinForInstall,
 } from "../../daemon/runtime-pin-state.js";
+import { readTaskFile } from "../../daemon/schtasks-inspection-deadline.js";
 import { readEmbeddedGatewayToken } from "../../daemon/service-audit.js";
 import { mergeGatewayServiceEnv } from "../../daemon/service-env-merge.js";
 import {
   sanitizeServiceInspectionError,
   ServiceStartRefusalError,
 } from "../../daemon/service-inspection-error.js";
-import { resolveServiceEntrypoint } from "../../daemon/service-layout.js";
+import {
+  gatewayServiceCommandOverlapsPhysicalInstallation,
+  resolveServiceEntrypoint,
+  resolveServiceEntrypointIndex,
+} from "../../daemon/service-layout.js";
 import { omitProcessLocalServiceEnv } from "../../daemon/service-managed-env.js";
 import { reconcileGatewayServiceDefinition } from "../../daemon/service-reconciliation.js";
 import type {
@@ -71,6 +80,7 @@ import {
   normalizeEnvVarKey,
 } from "../../infra/host-env-security.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
+import { isPathInside } from "../../infra/path-guards.js";
 import { parseTcpPort, parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { defaultRuntime } from "../../runtime.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
@@ -157,6 +167,83 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   const service = resolveGatewayService();
+  if (typeof opts.stageOnly === "string") {
+    const env = process.env;
+    const previousRoot = opts.stageOnly;
+    if (process.platform !== "win32" || !previousRoot || !opts.force) {
+      fail("Staging from a previous installation requires --force and a Windows package path.");
+      return;
+    }
+    try {
+      const command = await service.readCommand(env, { requireLoaded: true });
+      const saved = resolveManagedGatewayServiceCommand(command);
+      const entry = saved && resolveServiceEntrypoint(saved);
+      const shim = path.resolve(previousRoot, "..", "..", "openclaw.cmd");
+      if (!command || !saved || !entry || path.relative(shim, entry) === "") {
+        fail("Check the disabled Gateway launcher before removing npm.");
+        return;
+      }
+      const overlaps = await gatewayServiceCommandOverlapsPhysicalInstallation(previousRoot, saved);
+      if (overlaps === null) {
+        fail("Check the disabled Gateway launcher before removing npm.");
+        return;
+      }
+      if (
+        command.startupEntryPaths ||
+        !overlaps ||
+        (await service.isEnabled?.({ env })) !== false
+      ) {
+        emitMessage({ ok: true, result: "already-installed", message: "Gateway unchanged." });
+        return;
+      }
+      const { operands } = resolveRuntimeScriptPosition(saved.programArguments);
+      const dependencies = [
+        saved.programArguments[0],
+        command.workingDirectory,
+        ...operands.map(({ value }) => value),
+      ];
+      if (
+        command.sourcePath !== resolveGatewayTaskScriptPath(env) ||
+        Object.keys(saved.environment ?? {}).some((key) => key.toUpperCase() === "PATH") ||
+        dependencies.some(
+          (file) => file && path.isAbsolute(file) && isPathInside(previousRoot, file),
+        ) ||
+        (await readTaskFile(command.sourcePath)).split(/\r?\n/).some((line) => {
+          const parsed = stripTrailingCmdRedirections(line);
+          return parsed !== null && line.slice(parsed.length).includes(">");
+        })
+      ) {
+        fail("The disabled Gateway uses a custom launcher. Update it before removing npm.");
+        return;
+      }
+      const index = resolveServiceEntrypointIndex(saved.programArguments);
+      const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
+      const replacement = await resolveGatewayInstallEntrypoint(root ?? undefined);
+      if (index === undefined || !replacement) {
+        fail("Could not locate the Gateway entry point.");
+        return;
+      }
+      const pin = await withDaemonRuntimePinMigration(env, () =>
+        readDaemonRuntimePinForInstall({ kind: "gateway", env }, command, false),
+      );
+      await service.stage({
+        ...saved,
+        programArguments: saved.programArguments.with(index, replacement),
+        env,
+        stdout,
+        preserveAutoStart: true,
+        runtimePinUpdate: { expected: pin, pin: pin.pin, requireDefinitionMatch: true },
+      });
+      emitMessage({
+        ok: true,
+        result: "installed",
+        message: "Updated the disabled Gateway launcher.",
+      });
+    } catch (error) {
+      fail(`Gateway refresh failed: ${String(error)}`);
+    }
+    return;
+  }
   if (
     opts.stageOnly &&
     process.platform === "darwin" &&

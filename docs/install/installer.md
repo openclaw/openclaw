@@ -691,6 +691,8 @@ its existing service-refresh behavior.
 
 With `-NodeOnly`, `install.ps1` downloads the official Node archive, verifies its SHA-256 checksum and runtime compatibility, then installs Node with its matching npm/npx into `-NodePrefix`. The prefix must be an absolute private directory, not a filesystem root. This mode skips package managers, OpenClaw installation, onboarding, and Gateway service work, and leaves process, user, and machine PATH unchanged. `-NodePrefix` requires `-NodeOnly`; `-DryRun` previews the destination without installing.
 
+When switching from npm to Git, the installer updates a disabled Gateway task's saved launcher before removing npm. An older checkout selected with `-NoGitUpdate` can complete the switch without that refresh when the task already uses a separate installation. If the task still uses npm, update the checkout first so its CLI supports the launcher refresh. A failed refresh keeps npm installed and leaves the task disabled.
+
 <Note>
 The complete native Windows launcher → PowerShell → downloaded Node handoff remains unproven on native Windows. PowerShell installer fixtures cover checksum failures and installation isolation, but do not establish that complete recovery flow.
 </Note>

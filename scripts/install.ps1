@@ -2330,6 +2330,24 @@ function Run-Doctor {
     }
 }
 
+function Test-GatewayTaskEnabled {
+    $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
+    if (-not $taskName) {
+        $taskName = "OpenClaw Gateway"
+        $profile = ([string]$env:OPENCLAW_PROFILE).Trim()
+        if ($profile -and $profile -ine "default") {
+            $taskName += " ($profile)"
+        }
+    }
+    $scheduler = New-Object -ComObject 'Schedule.Service'
+    $scheduler.Connect()
+    $taskEnabled = $scheduler.GetFolder('\').GetTask($taskName).Enabled
+    if ($taskEnabled -isnot [bool]) {
+        throw "Scheduled Task enabled policy is unavailable."
+    }
+    return $taskEnabled
+}
+
 function Refresh-GatewayServiceIfLoaded {
     if (-not (Get-OpenClawCommandPath)) {
         return
@@ -2344,24 +2362,8 @@ function Refresh-GatewayServiceIfLoaded {
     }
 
     if (-not $status.service.command.startupEntryPaths) {
-        $taskName = ([string]$env:OPENCLAW_WINDOWS_TASK_NAME).Trim()
-        if (-not $taskName) {
-            $taskName = "OpenClaw Gateway"
-            $profile = ([string]$env:OPENCLAW_PROFILE).Trim()
-            if ($profile -and $profile -ine "default") {
-                $taskName += " ($profile)"
-            }
-        }
         try {
-            $scheduler = New-Object -ComObject 'Schedule.Service'
-            $scheduler.Connect()
-            $taskEnabled = $scheduler.GetFolder('\').GetTask($taskName).Enabled
-            if ($taskEnabled -isnot [bool]) {
-                throw "Scheduled Task enabled policy is unavailable."
-            }
-            if (-not $taskEnabled) {
-                return
-            }
+            if (-not (Test-GatewayTaskEnabled)) { return }
         } catch {
             Write-Host "[!] Could not check whether the Gateway task is enabled; leaving it unchanged. $($_.Exception.Message)" -ForegroundColor Yellow
             return
@@ -2414,6 +2416,16 @@ function Remove-PreviousNpmOwner {
     if (-not (Test-Path -LiteralPath $packageJson)) { return }
     $package = Get-Content -LiteralPath $packageJson -Raw | ConvertFrom-Json
     if ($package.name -ne "openclaw") { throw "Refusing to retire a package whose identity is not openclaw." }
+    $status = (& $GitWrapper daemon status --json --no-probe) | ConvertFrom-Json
+    if ($LASTEXITCODE -ne 0 -or $null -eq $status.service.loaded) { throw "Could not check the Gateway. Keeping the npm install. Check the task in Task Scheduler and retry." }
+    if ($status.service.loaded -and !$status.service.command.startupEntryPaths -and !(Test-GatewayTaskEnabled)) {
+        $previousRoot = (Resolve-PhysicalDirectoryPath -Path $packageRoot).TrimEnd([char[]]"\/")
+        $serviceRoot = [string]$status.service.layout.packageRootReal
+        if (!$serviceRoot -or [string]::Equals($serviceRoot, $previousRoot, [System.StringComparison]::OrdinalIgnoreCase) -or $serviceRoot.StartsWith($previousRoot + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+            & $GitWrapper gateway install --force --stage-only $packageRoot | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Could not update the disabled Gateway. Keeping the npm install. Check its launcher or retry with an updated Git checkout." }
+        }
+    }
     $prefixOutput = @(Invoke-NpmCommand -CommandPath $npmCommand -Arguments @("config", "get", "prefix") 2>$null)
     $npmShim = if ($prefixOutput.Count -gt 0) { Join-Path $prefixOutput[-1].ToString().Trim() "openclaw.cmd" } else { $null }
     if ($npmShim -and [System.IO.Path]::GetFullPath($npmShim) -eq [System.IO.Path]::GetFullPath($GitWrapper)) {

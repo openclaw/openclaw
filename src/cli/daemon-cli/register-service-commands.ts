@@ -97,7 +97,10 @@ export function addGatewayServiceCommands(parent: Command, opts?: { statusDescri
     .option("--allow-unconfigured", "Allow the service to start without gateway.mode=local")
     .option("--force", "Reinstall if already installed (may restart a running Gateway)", false)
     .addOption(
-      new Option("--stage-only", "Refresh installed service files without starting").hideHelp(),
+      new Option(
+        "--stage-only [previous-root]",
+        "Refresh installed service files without starting",
+      ).hideHelp(),
     )
     .option("--json", "Output JSON", false)
     .addOption(updateExecutorOption())
