@@ -2302,7 +2302,14 @@ it.each([false, true])(
       currentChannelId: "trusted-current",
       currentChatType: "channel" as const,
     };
-    const routing = { currentChannelProvider: "discord", currentChannelId: "forged-current" };
+    const routing = {
+      currentChannelProvider: "discord",
+      currentChannelId: "forged-current",
+      currentThreadTs: "forged-thread",
+      currentMessagingTarget: "forged-alias",
+      currentMessageId: "forged-message",
+      replyToMode: "all" as const,
+    };
     const token = trusted
       ? mintMessageActionTurnCapability({
           ...identity,
@@ -2346,6 +2353,6 @@ it.each([false, true])(
         currentChatType: "channel",
       },
     });
-    expect(call?.toolContext).toMatchObject({ ...routing, skipCrossContextDecoration: true });
+    expect(call?.toolContext).toEqual({ ...source, skipCrossContextDecoration: true });
   },
 );
