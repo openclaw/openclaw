@@ -352,11 +352,10 @@ struct RootTabs: View {
                 selectSession: self.selectSidebarSession,
                 openPagesEditor: self.openSidebarPagesEditor,
                 openSearch: { self.setSearchPresented(true) },
-                drawerFooterBottomInset: drawerSafeAreaInsets.map { $0.bottom + 8 } ?? 0)
+                drawerFooterBottomInset: drawerSafeAreaInsets.map { $0.bottom + 2 } ?? 0)
         }
         .padding(.top, drawerSafeAreaInsets?.top ?? 0)
-        .safeAreaPadding(.top, drawerSafeAreaInsets == nil ? 8 : 0)
-        .safeAreaPadding(.bottom, drawerSafeAreaInsets == nil ? 8 : 0)
+        .safeAreaPadding(.bottom, drawerSafeAreaInsets == nil ? 2 : 0)
         // Paints the wrapper's inset strips; RootSidebar's own background
         // stops at its bounds.
         .background(OpenClawSidebarPalette.background)

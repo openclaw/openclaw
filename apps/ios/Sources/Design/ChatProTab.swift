@@ -454,7 +454,8 @@ struct ChatProTab: View {
                 if self.offersChatActions { self.chatActionsMenu }
             }
             .padding(.horizontal, OpenClawProMetric.pagePadding)
-            .padding(.vertical, 4)
+            .padding(.top, 2)
+            .padding(.bottom, 4)
         }
         .environment(\.openClawFloatingHeaderVerticalToolbar, self.floatingHeaderHasVerticalToolbar)
     }
