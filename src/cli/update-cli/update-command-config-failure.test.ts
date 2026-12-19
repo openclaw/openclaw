@@ -53,12 +53,13 @@ describe("update config failure guidance", () => {
         `${filename} has a JSON5 syntax error at line 2, column ${column}.`,
       );
       expect(failure.nextAction).toBe(
-        `Edit ${nodePath.join("~", filename)} to fix its syntax, then retry the update.`,
+        `Edit ${sourcePath} to fix its syntax, then retry the update.`,
       );
       expect(JSON.stringify(failure)).not.toMatch(
         /SyntaxError:|JSON5:|doctor --fix|Invalid configuration field|synthetic-private-parser-value/u,
       );
-      expect(failure.message).not.toContain(home);
+      expect(failure.message).toContain(sourcePath);
+      expect(JSON.stringify(failure.failureFacts)).not.toContain(home);
       expect(failure.message).not.toContain(snapshot.issues[0]!.message);
       expect(fs.readFileSync(sourcePath, "utf8")).toBe(originalSource);
       expect(JSON.stringify(snapshot)).toBe(original);
@@ -86,7 +87,7 @@ describe("update config failure guidance", () => {
       "OpenClaw couldn’t resolve configuration includes for openclaw.json.",
     );
     expect(failure.nextAction).toBe(
-      `Check the $include entries starting in ${nodePath.join("~", "openclaw.json")}, then retry the update.`,
+      `Check the $include entries starting in ${configPath}, then retry the update.`,
     );
     expect(failure.message).not.toMatch(/syntax|line \d|column \d|doctor --fix|file access/u);
     expect(fs.readFileSync(configPath, "utf8")).toBe(original);

@@ -2,7 +2,6 @@ import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-t
 import { findRetiredConfigUpgradeRequirement } from "../../commands/doctor/shared/retired-config-formats.js";
 import { isConfigReadFailure } from "../../config/io.invalid-config.js";
 import { formatConfigIssueLines } from "../../config/issue-format.js";
-import { resolveStateDir } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.openclaw.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { GatewayLockNamespaceError } from "../../infra/gateway-lock-payload.js";
@@ -13,7 +12,6 @@ import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js
 import {
   normalizeSupportDiagnosticErrorCode,
   publicConfigIssueMessage,
-  redactPathForSupport,
 } from "../../logging/diagnostic-support-redaction.js";
 import { formatConcreteConfigPath } from "../../shared/dot-path.js";
 
@@ -82,12 +80,7 @@ export function createUpdateConfigFailure(
   }
   const sourceIssue = snapshot.issues.find((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID");
   if (sourceIssue) {
-    const source = sanitizeTerminalText(
-      redactPathForSupport(sourceIssue.source ?? snapshot.path, {
-        env: process.env,
-        stateDir: resolveStateDir(process.env),
-      }),
-    );
+    const source = sanitizeTerminalText(sourceIssue.source ?? snapshot.path);
     const filename = source.split(/[\\/]/u).at(-1) || source;
     const position = sourceIssue.source
       ? [

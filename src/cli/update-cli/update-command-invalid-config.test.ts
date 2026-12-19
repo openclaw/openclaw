@@ -229,11 +229,10 @@ it("reports a config-source admission cause once in non-JSON output without chan
     2,
   );
   expect(output).not.toMatch(/Exit code:|Failing check|Failed step:/u);
-  expect(output).toContain(
-    `Edit ${path.join("$OPENCLAW_STATE_DIR", "openclaw.json")} to fix its syntax, then retry the update.`,
-  );
+  expect(output).toContain(`Edit ${configPath} to fix its syntax, then retry the update.`);
   expect(output).not.toMatch(/Invalid configuration field|doctor --fix|SyntaxError:|JSON5:/u);
-  expect(output).not.toContain(process.env.HOME!);
+  expect(output).toContain(configPath);
+  expect(JSON.stringify(failure.failedStep.failureFacts)).not.toContain(process.env.HOME!);
   expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
   expect(fs.readFileSync(configPath, "utf8")).toBe(original);
   expect(fs.existsSync(fixture.databasePath)).toBe(false);
