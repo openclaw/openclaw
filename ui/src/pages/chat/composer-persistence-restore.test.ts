@@ -916,3 +916,46 @@ it("restores updates replays and clears a Matrix draft without changing its stor
   expectWrite(expect.objectContaining({ scopeKey }), { text: "", attachments: [] });
   expect(vi.mocked(write).mock.calls.every(([scope]) => scope.scopeKey === scopeKey)).toBe(true);
 });
+
+it.each([false, true])("samples each restore decision once (newer input: %s)", async (changed) => {
+  const scope = {
+    gatewayOwner: "ws://restore-count.test",
+    recoveryScope: "owner",
+    scopeKey: "chat:v3:agent:main:count",
+  };
+  const bytes = createDeferred<string>();
+  const original = new Blob(["A"], { type: "text/plain" });
+  const read = vi.spyOn(blobDataUrl, "readBlobAsDataUrl").mockReturnValue(bytes.promise);
+  draftRead().mockResolvedValue(
+    foundDraft("Saved draft", {
+      attachments: [original, new Blob(["B"], { type: "text/plain" })].map((blob) => ({
+        blob,
+        draftId: "shared",
+        mimeType: "text/plain",
+      })),
+      goalMode: { action: "edit", goalId: "goal", previousDraft: { chatMessage: "Original" } },
+      goalPreviousAttachments: [0],
+    }),
+  );
+  const conflict = vi.fn();
+  const apply = vi.fn();
+  const current = vi.fn(() => ({ scope, signature: "original", revision: 0 }));
+  const persistence = new durableComposer.DurableChatComposerPersistence(vi.fn(), conflict);
+  persistence.restore(
+    scope,
+    () => ({ latestRevision: 0, signature: "original", onCurrentWins: vi.fn() }),
+    current,
+    apply,
+  );
+  await settleStorage();
+  if (changed) {
+    current.mockImplementation(() => ({ scope, signature: "newer", revision: 2 }));
+  }
+  bytes.resolve("data:text/plain;base64,QQ==");
+  await persistence.restoring;
+  expect(read).toHaveBeenCalledOnce();
+  expect(read.mock.calls[0]?.[0]).toBe(original);
+  expect(current).toHaveBeenCalledTimes(changed ? 3 : 2);
+  expect(apply).toHaveBeenCalledTimes(changed ? 0 : 1);
+  expect(conflict).toHaveBeenCalledTimes(changed ? 1 : 0);
+});

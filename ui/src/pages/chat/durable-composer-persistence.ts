@@ -1,5 +1,3 @@
-import { readChatWorkContext } from "../../../../src/chat/work-context.js";
-import { readBlobAsDataUrl } from "../../lib/blob-data-url.ts";
 import type { StoredAttachment } from "../../lib/chat/attachment-storage.ts";
 import type {
   ChatAttachment,
@@ -11,12 +9,7 @@ import type {
   DurableComposerDraftScope,
   writeDurableComposerDraft,
 } from "../../lib/chat/composer-draft-store.runtime.ts";
-import { readChatSelectionAnnotation } from "../../lib/chat/selection-annotation.ts";
-import {
-  generateAttachmentId,
-  getChatAttachmentBlob,
-  getChatAttachmentStorageData,
-} from "./attachment-payload-store.ts";
+import { getChatAttachmentBlob, getChatAttachmentStorageData } from "./attachment-payload-store.ts";
 import { chatAttachmentPayloadSignature, readChatAttachmentSelection } from "./composer-draft.ts";
 
 export type DurableChatComposerSnapshot = Omit<
@@ -80,14 +73,12 @@ function captureDurableChatAttachment(attachment: ChatAttachment): StoredAttachm
     blob,
     draftId: attachment.draftId ?? attachment.id,
     mimeType: attachment.mimeType,
-    ...(attachment.origin ? { origin: attachment.origin } : {}),
-    ...(attachment.fileName ? { fileName: attachment.fileName } : {}),
-    ...(typeof attachment.sizeBytes === "number" ? { sizeBytes: attachment.sizeBytes } : {}),
-    ...(attachment.browserAnnotation ? { browserAnnotation: attachment.browserAnnotation } : {}),
-    ...(attachment.selectionAnnotation
-      ? { selectionAnnotation: attachment.selectionAnnotation }
-      : {}),
-    ...(attachment.workContext ? { workContext: attachment.workContext } : {}),
+    origin: attachment.origin || undefined,
+    fileName: attachment.fileName || undefined,
+    sizeBytes: typeof attachment.sizeBytes === "number" ? attachment.sizeBytes : undefined,
+    browserAnnotation: attachment.browserAnnotation || undefined,
+    selectionAnnotation: attachment.selectionAnnotation || undefined,
+    workContext: attachment.workContext || undefined,
   };
 }
 
@@ -140,33 +131,15 @@ export function captureDurableGoalPreviousAttachments(
   return stored;
 }
 
-async function hydrateDurableComposerAttachment({
-  blob,
-  selectionAnnotation,
-  ...metadata
-}: StoredAttachment): Promise<ChatAttachment | undefined> {
-  if (metadata.workContext !== undefined && !readChatWorkContext(metadata.workContext)) {
-    return undefined;
-  }
-  const annotation = readChatSelectionAnnotation(selectionAnnotation);
-  const payload = "type" in blob ? blob : new Blob([blob], { type: metadata.mimeType });
-  const source =
-    payload.type === metadata.mimeType
-      ? payload
-      : payload.slice(0, payload.size, metadata.mimeType);
-  return {
-    ...metadata,
-    id: generateAttachmentId(),
-    ...(annotation ? { selectionAnnotation: annotation } : {}),
-    dataUrl: await readBlobAsDataUrl(source),
-  };
-}
-
 export async function hydrateDurableComposerAttachments(
   stored: readonly DurableComposerDraftAttachment[],
 ): Promise<ChatAttachment[]> {
-  const restored = await Promise.all(stored.map(hydrateDurableComposerAttachment));
-  return restored.filter((attachment) => attachment !== undefined);
+  if (stored.length === 0) {
+    return [];
+  }
+  const { hydrateDurableComposerAttachments: hydrateAttachments } =
+    await import("./composer-attachment-hydration.ts");
+  return hydrateAttachments(stored);
 }
 
 export async function writeDurableComposerSnapshot(snapshot: DurableChatComposerSnapshot) {
@@ -178,15 +151,13 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
     snapshot.scope,
     {
       revision: snapshot.revision,
-      ...(snapshot.attachmentVersion !== undefined
-        ? { attachmentVersion: snapshot.attachmentVersion }
-        : {}),
+      attachmentVersion: snapshot.attachmentVersion,
       text: preserveText ? snapshot.text : "",
-      ...(snapshot.mentions?.length && preserveText ? { mentions: snapshot.mentions } : {}),
-      ...(snapshot.goalMode ? { goalMode: snapshot.goalMode } : {}),
-      ...(snapshot.replyTarget ? { replyTarget: snapshot.replyTarget } : {}),
-      ...(snapshot.modelSelection ? { modelSelection: snapshot.modelSelection } : {}),
-      ...(snapshot.permissionMode ? { permissionMode: snapshot.permissionMode } : {}),
+      mentions: preserveText ? snapshot.mentions : undefined,
+      goalMode: snapshot.goalMode,
+      replyTarget: snapshot.replyTarget,
+      modelSelection: snapshot.modelSelection,
+      permissionMode: snapshot.permissionMode,
       attachments: snapshot.storedAttachments ?? [],
       goalPreviousAttachments: payloadUnavailable
         ? undefined
@@ -194,10 +165,10 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
     },
     {
       expectedRevision: snapshot.expectedRevision,
-      ...(snapshot.expectedWriteId ? { expectedWriteId: snapshot.expectedWriteId } : {}),
-      ...(snapshot.expectedWriteIds?.length ? { expectedWriteIds: snapshot.expectedWriteIds } : {}),
+      expectedWriteId: snapshot.expectedWriteId || undefined,
+      expectedWriteIds: snapshot.expectedWriteIds,
       writeId: snapshot.writeId,
-      ...(snapshot.consumeDictation ? { consumeDictation: snapshot.consumeDictation } : {}),
+      consumeDictation: snapshot.consumeDictation,
     },
   );
   return { result, payloadUnavailable };
@@ -286,8 +257,7 @@ export class DurableChatComposerPersistence {
     let storedRevision: number | undefined;
     this.restoreStatus = "pending";
     this.setRestorePending(baseline.goalMode?.action === "edit");
-    const ownsRestore = () => {
-      const active = current();
+    const ownsRestore = (active = current()) => {
       return (
         generation === this.restoreGeneration &&
         active.scope?.gatewayOwner === baseline.scope.gatewayOwner &&
@@ -298,7 +268,7 @@ export class DurableChatComposerPersistence {
     const isCurrent = () => {
       const active = current();
       return (
-        ownsRestore() &&
+        ownsRestore(active) &&
         active.signature === baseline.signature &&
         active.revision === baseline.latestRevision
       );
@@ -355,64 +325,32 @@ export class DurableChatComposerPersistence {
         return;
       }
       let attachments: ChatAttachment[] = [];
-      if (draft || (newerTab && baseline.snapshot)) {
+      if (draft) {
         try {
-          const stored = draft?.attachments ?? [];
-          const originals =
-            draft?.goalPreviousAttachments?.flatMap((entry) =>
-              typeof entry === "number" ? [stored[entry]!] : [entry],
-            ) ?? [];
           const local = newerTab ? baseline.snapshot : undefined;
-          const localActive = local?.storedAttachments ?? [];
-          const localOriginals =
-            local?.storedGoalPreviousAttachments?.flatMap((entry) =>
-              typeof entry === "number"
-                ? localActive[entry]
-                  ? [localActive[entry]]
-                  : []
-                : [entry],
-            ) ?? [];
-          const available = new Map(
-            [...stored, ...originals, ...localActive, ...localOriginals].map((entry) => [
-              entry.draftId ?? entry,
-              entry,
-            ]),
-          );
-          const select = (ids: string[]) =>
-            ids.flatMap((id) => {
-              const entry = available.get(id);
-              return entry ? [entry] : [];
-            });
-          const active = activeSelection
-            ? select(activeSelection)
-            : !newerTab || sameAttachments
-              ? stored
-              : localActive;
-          const previous = originalSelection
-            ? select(originalSelection)
-            : !newerTab
-              ? originals
-              : sameAttachments && draft?.goalMode?.action !== "edit"
-                ? active
-                : [];
-          const hydrated = new Map(
-            await Promise.all(
-              [...new Set([...active, ...previous].map((entry) => entry.draftId ?? entry))].map(
-                async (key) =>
-                  [key, await hydrateDurableComposerAttachment(available.get(key)!)] as const,
-              ),
-            ),
-          );
-          const restore = (entries: StoredAttachment[]) =>
-            entries.flatMap((entry) => {
-              const restored = hydrated.get(entry.draftId ?? entry);
-              return restored ? [restored] : [];
-            });
-          attachments = restore(active);
+          let originals: ChatAttachment[] = [];
+          // Empty and text-only drafts do not need the attachment decoding runtime.
+          if (
+            draft.attachments.length ||
+            draft.goalPreviousAttachments?.length ||
+            local?.storedAttachments?.length ||
+            local?.storedGoalPreviousAttachments?.length
+          ) {
+            const { hydrateDurableComposerSelection } =
+              await import("./composer-attachment-hydration.ts");
+            ({ attachments, originals } = await hydrateDurableComposerSelection({
+              draft,
+              local,
+              newerTab,
+              sameAttachments: Boolean(sameAttachments),
+              activeSelection,
+              originalSelection,
+            }));
+          }
           if (goalMode?.action === "edit") {
             goalMode = {
               ...goalMode,
-              previousDraft: { ...goalMode.previousDraft, chatAttachments: restore(previous) },
+              previousDraft: { ...goalMode.previousDraft, chatAttachments: originals },
             };
           }
         } catch {
@@ -442,16 +380,18 @@ export class DurableChatComposerPersistence {
       .finally(() => {
         if (generation === this.restoreGeneration) {
           this.setRestorePending(false);
-          if (this.restoreStatus === "pending" && ownsRestore()) {
-            const revision = current().revision;
-            if (
-              revision > baseline.latestRevision &&
-              (storedRevision === undefined || revision >= storedRevision)
-            ) {
-              this.resetRestoreScope();
-              this.onConflict();
-            } else {
-              this.restoreStatus = "ready";
+          if (this.restoreStatus === "pending") {
+            const active = current();
+            if (ownsRestore(active)) {
+              if (
+                active.revision > baseline.latestRevision &&
+                (storedRevision === undefined || active.revision >= storedRevision)
+              ) {
+                this.resetRestoreScope();
+                this.onConflict();
+              } else {
+                this.restoreStatus = "ready";
+              }
             }
           }
         }

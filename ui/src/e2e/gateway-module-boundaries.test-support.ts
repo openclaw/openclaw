@@ -8,6 +8,34 @@ export function defineGatewayModuleBoundaryTests(
   suite: ReturnType<typeof createControlUiE2eSuite>,
   moduleRequest: (sourcePath: string) => RegExp,
 ) {
+  it.each(["new", "chat"])(
+    "keeps empty-draft %s startup independent of attachment decoding",
+    async (route) => {
+      await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+        let requests = 0;
+        await page.route(
+          moduleRequest("ui/src/pages/chat/composer-attachment-hydration.ts"),
+          (request) => {
+            requests += 1;
+            return request.abort("failed");
+          },
+        );
+        await installMockGateway(page);
+        await page.goto(new URL(route, suite.server.baseUrl).href);
+        await waitForControlUiGatewayReady(page);
+        const input = page
+          .locator(
+            route === "new"
+              ? ".new-session-page__message"
+              : ".agent-chat__composer-combobox textarea",
+          )
+          .first();
+        await input.fill("Keep ordinary typing available");
+        await expect.poll(() => input.inputValue()).toBe("Keep ordinary typing available");
+        expect(requests).toBe(0);
+      });
+    },
+  );
   describe("Gateway recovery while a module is unavailable", () => {
     it.each([390, 1280])(
       "keeps recovery available after a sidebar download failure at %ipx",

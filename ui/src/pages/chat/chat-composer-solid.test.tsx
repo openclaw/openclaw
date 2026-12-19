@@ -289,6 +289,9 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall", "attac
     const field = view.textarea();
     expect(field.value).toBe(goal.objective);
     if (scenario === "attachments") {
+      await waitForSolid(() =>
+        expect(view.container.querySelector(".chat-attachment-text-action")).not.toBeNull(),
+      );
       view.container.querySelector<HTMLButtonElement>(".chat-attachment-text-action")!.click();
       await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + "\n\n" + pasted));
       findComposerButton(view.container, "Remove original.txt").click();
