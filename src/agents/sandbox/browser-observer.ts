@@ -122,8 +122,6 @@ export async function readSandboxBrowserObserverTarget(params: {
     ) {
       return undefined;
     }
-    // Docker publishes noVNC on the Docker host's loopback. A Gateway in a bridge-networked
-    // container shares the engine but not that loopback, so prove the relay can dial it.
     const reachable =
       (await probeTcpListener(address.port, address.host, signal, Date.now() + 1_000)) === "busy";
     return {

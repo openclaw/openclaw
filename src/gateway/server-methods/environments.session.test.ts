@@ -195,7 +195,6 @@ it("discovers and observes an existing sandbox browser through the session opera
     Env: ["OPENCLAW_BROWSER_NOVNC_PASSWORD=example1"],
     Ports: { [`${cfg.browser.noVncPort}/tcp`]: [{ HostIp: "127.0.0.1", HostPort: viewer.port }] },
   };
-  // The fixture models a Gateway on the Docker host, wherever the test runner itself lives.
   const namespace = vi
     .spyOn(dockerMountSource, "resolveDockerSourceNamespace")
     .mockResolvedValue(undefined);
@@ -257,7 +256,6 @@ it("discovers and observes an existing sandbox browser through the session opera
         },
       },
     ]);
-    // A Gateway in a bridge-networked container cannot dial the Docker host's loopback port.
     const [binding] = inspect.Ports[`${cfg.browser.noVncPort}/tcp`]!;
     binding!.HostPort = closed.port;
     expect(await status()).toMatchObject([
