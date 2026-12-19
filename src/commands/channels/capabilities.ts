@@ -309,7 +309,11 @@ export async function channelsCapabilitiesCommand(
           includeActions: true,
         })
       ).actions;
-      const actions = Array.from(new Set<string>(["send", "broadcast", ...discoveredActions]));
+      const available = [
+        ...discoveredActions,
+        ...(plugin.actions?.describeOperatorThreadActions?.({ cfg, accountId }) ?? []),
+      ];
+      const actions = Array.from(new Set<string>(["send", "broadcast", ...available]));
 
       reports.push({
         plugin,
@@ -326,7 +330,7 @@ export async function channelsCapabilitiesCommand(
         actions,
         threadActions:
           configured && enabled
-            ? resolveThreadActions(discoveredActions, plugin.actions?.threadActions)
+            ? resolveThreadActions(available, plugin.actions?.threadActions)
             : {},
         diagnostics,
       });

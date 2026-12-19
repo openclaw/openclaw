@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { SessionPermissionNarrowingPatchFields } from "../../packages/gateway-protocol/src/schema/sessions-patch.js";
+import { resolveChannelMessageActionFacts } from "../channels/plugins/message-action-names.js";
 import {
   isAdminOnlyNodeInvokeCommand,
   isBrowserProxyNodeInvokeCommand,
@@ -141,6 +142,11 @@ function resolveDynamicLeastPrivilegeOperatorScopesForMethod(
     return resolveSessionActionLeastPrivilegeScopes(params);
   }
   const record = asOptionalRecord(params);
+  if (method === "message.action") {
+    return [
+      resolveChannelMessageActionFacts(record?.action)?.operatorOnly ? ADMIN_SCOPE : WRITE_SCOPE,
+    ];
+  }
   if (method === "sessions.github.action") {
     return [record?.action === "merge" ? WRITE_SCOPE : SESSION_WRITE_SCOPE];
   }

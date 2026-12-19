@@ -23,6 +23,7 @@ import {
   configuredBindingPeersForAccount,
   listBindingsForAccount,
 } from "./thread-bindings-state.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 import {
   buildTelegramConversationId,
   resolveTelegramDeliveryThread,
@@ -30,6 +31,7 @@ import {
   resolveTelegramTargetThread,
   telegramTargetForAccount,
 } from "./topic-conversation.js";
+import { readTelegramTopicDeletions, telegramTopicDeletionKey } from "./topic-discovery-state.js";
 
 export async function prepareTelegramConversationRouteOwnersAsync(
   inputs: readonly Parameters<
@@ -40,6 +42,8 @@ export async function prepareTelegramConversationRouteOwnersAsync(
   >[1],
   scope: "effective" | "explicit" = "effective",
 ) {
+  const topicKeys = new Set<string>();
+  const fileBotIds = new Map<string, number | undefined>();
   const prepared = inputs.map((params) => {
     const conversation = params.conversation;
     const accountId = normalizeAccountId(params.accountId);
@@ -60,6 +64,31 @@ export async function prepareTelegramConversationRouteOwnersAsync(
     ) {
       return null;
     }
+    let deletionKey: string | undefined;
+    if (
+      scope === "effective" &&
+      threadSpec.id !== undefined &&
+      (threadSpec.scope === "forum" || isDmTopic)
+    ) {
+      // Usernames can move between forums. Only a numeric parent can prove
+      // which deletion record and binding apply to a saved topic.
+      if (!isNumericTelegramChatId(chatId)) {
+        return null;
+      }
+      const botId = isDmTopic
+        ? resolveTelegramAccountBotId(params.cfg, accountId, "inspect", fileBotIds)
+        : undefined;
+      if (!isDmTopic || botId) {
+        deletionKey = telegramTopicDeletionKey(
+          accountId,
+          chatId,
+          threadSpec.id,
+          botId,
+          accountConfig.apiRoot,
+        );
+        topicKeys.add(deletionKey);
+      }
+    }
     const { topicConfig } = resolveTelegramScopedGroupConfig(accountConfig, chatId, threadSpec.id);
     const routeInspection = prepareTelegramConversationRouteInspection({
       cfg: params.cfg,
@@ -72,6 +101,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       topicAgentId: topicConfig?.agentId,
     });
     return {
+      deletionKey,
       conversation: routeInspection.conversation,
       resolve(inspection: ConversationBindingInspection) {
         let result;
@@ -115,6 +145,15 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       },
     };
   });
+  // A corrupt receipt blocks its own destination. Exclude it before
+  // assigning binding positions so the other routes keep their owners.
+  const unverified = new Set<string>();
+  const deleted = await readTelegramTopicDeletions([...topicKeys], { unverified });
+  for (const [index, item] of prepared.entries()) {
+    if (item?.deletionKey && (deleted.has(item.deletionKey) || unverified.has(item.deletionKey))) {
+      prepared[index] = null;
+    }
+  }
   const inspect = await inspectBindings(
     prepared.flatMap((item) => (item ? [item.conversation] : [])),
   );
@@ -168,7 +207,7 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
       }
     }
   }
-  for (const binding of listBindingsForAccount(accountId)) {
+  for (const binding of listBindingsForAccount(accountId, cfg)) {
     include(binding.conversationId);
   }
 

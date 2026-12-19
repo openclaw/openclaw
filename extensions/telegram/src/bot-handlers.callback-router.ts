@@ -85,10 +85,19 @@ import {
   parseTelegramQuestionCallbackData,
 } from "./question-callback-data.js";
 import { buildInlineKeyboard } from "./send.js";
+import { isTelegramTopicBotCurrent } from "./token.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 
 export function createTelegramCallbackRouter({
-  params: { accountId, bot, runtime, shouldSkipUpdate, nativeCommandCallbackDispatcher },
+  params: {
+    accountId,
+    bot,
+    explicitBotUserId,
+    botApiEndpointId,
+    runtime,
+    shouldSkipUpdate,
+    nativeCommandCallbackDispatcher,
+  },
   message: messageRuntime,
   authorization: authorizationRuntime,
 }: {
@@ -200,6 +209,19 @@ export function createTelegramCallbackRouter({
         threadSpec: resolveTelegramMessageThreadSpec(callbackMessage, isForum),
       });
       const threadSpec = eventAuthContext.threadSpec;
+      if (
+        threadSpec.scope === "dm" &&
+        threadSpec.id != null &&
+        !isTelegramTopicBotCurrent(
+          eventAuthContext.cfg,
+          accountId,
+          ctx.me?.id,
+          explicitBotUserId,
+          botApiEndpointId,
+        )
+      ) {
+        return;
+      }
       const { dmThreadId, storeAllowFrom, groupConfig } = eventAuthContext;
       const requireTopic = (groupConfig as { requireTopic?: boolean } | undefined)?.requireTopic;
       if (!isGroup && requireTopic === true && dmThreadId == null) {

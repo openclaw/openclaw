@@ -122,6 +122,38 @@ openclaw message thread unhide --channel telegram --target=-1001:topic:1
 
 Hiding General also closes it. Unhiding it leaves it closed. Reopen General to allow messages again and make it visible. These actions apply to [forum supergroups](https://core.telegram.org/bots/api#closeforumtopic) only.
 
+## Delete a topic
+
+[Telegram deletes the topic and every message in it](https://core.telegram.org/bots/api#deleteforumtopic). To stop new posts and keep the messages, close the forum topic instead.
+
+Only a direct Gateway administrator can delete a topic. Enable `channels.telegram.accounts.<id>.actions.deleteForumTopic` on the selected account. It defaults to off. In a forum supergroup the bot needs the **Delete Messages** administrator right, even for a topic it created. Private bot topics also support deletion. General and channel inbox topics cannot be deleted this way.
+
+First check the account and full topic address. Without confirmation, the command stops before contacting Telegram.
+
+```bash
+openclaw message thread delete --channel telegram --account work --target=-1001:topic:23
+```
+
+Check the account, Bot API endpoint, chat and topic, then repeat the command with the exact confirmation the Gateway shows. On the public Telegram API, the example uses `--confirm-delete work:-1001:topic:23`. A custom `apiRoot` adds `:api:` and an endpoint identifier. Include that suffix. Changing the endpoint requires a fresh confirmation. For a private topic, use the value the Gateway shows, such as `--confirm-delete work:bot:123456:456:topic:77`. The number after `bot` identifies the bot, even if you rotate its token. Replacing the bot requires a new confirmation.
+
+Use the numeric forum ID for saved topics and bindings. You can send to a username directly, but usernames can move between forums. OpenClaw skips saved forum topics and bindings that identify the forum only by username. At startup, the Telegram log reports the account, the number of skipped bindings and up to five addresses. OpenClaw keeps the original records on disk. Verify the forum in Telegram, then use the integration that created the binding to bind the existing session to the numeric address, such as `-1001:topic:23`. Plugin authors can call `getSessionBindingService().bind` with the original account and target session key, the numeric conversation ID and `placement: "current"`. Use `targetKind: "session"` for ordinary and ACP sessions or `targetKind: "subagent"` for a subagent. Starting a new session creates a different target.
+
+After Telegram confirms deletion, OpenClaw hides the forum topic from thread lists, saved destinations, search results and active bindings for every bot using the same Bot API root. A different API root can serve an independent test network. Only the account that deleted the topic can retry cleanup of its cache and bindings. Other accounts keep their stored records. Cleanup leaves names, creators and bindings from other endpoints intact. Local session history stays available.
+
+For private topics the deletion record belongs to the Bot API root, account and bot. Rotating its token preserves the record. Replacing the bot or changing the root's path starts a separate record. Hostname capitalization and default ports do not change the root.
+
+If OpenClaw cannot read a forum topic's deletion record during startup, it keeps that binding on disk and skips it. Other verified bindings remain available. Check local storage and restart the Telegram account to restore the skipped bindings.
+
+Older bindings can lack an endpoint ID. Private bindings can also lack a bot ID. OpenClaw keeps these records on disk and warns you during cleanup. Repeating deletion leaves them in place.
+
+If a private topic binding lacks either ID, OpenClaw skips it at startup and logs the affected account. Verify the bot, Bot API endpoint and topic in Telegram, then use the original integration to bind the same session again. Binding a different session leaves the old record inactive.
+
+If a cached private topic name has no bot ID, OpenClaw keeps the old record out of discovery after deletion. When a replacement bot sees the same topic ID, the topic starts without the old name.
+
+If OpenClaw records the deletion but cannot clear the cache or binding, repeat the same command with the same bot to retry local cleanup. Once cleanup finishes, repeating the command leaves local data alone. An unfinished private cleanup skips names and bindings that another bot has replaced. If the warning says OpenClaw could not record the deletion, verify it in Telegram, check local storage and remove stale topic entries from configuration. Do not retry deletion in that case.
+
+If the connection drops after Telegram receives a create or delete request, OpenClaw reports the uncertain outcome. Check the topic in Telegram before trying again.
+
 ## Bot-created forum topics
 
 Set `requireMentionInBotThreads` on a group or topic to override mention gating only in forum topics created by the receiving bot. `false` allows unmentioned messages to start turns there; `true` requires a mention, including for replies to the bot. Omission preserves existing behavior. A topic setting wins over the selected group setting. The same paths are available under `channels.telegram.accounts.<accountId>.groups`.

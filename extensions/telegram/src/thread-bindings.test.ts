@@ -4,7 +4,14 @@ import {
 } from "openclaw/plugin-sdk/acp-runtime";
 import { getSessionBindingService } from "openclaw/plugin-sdk/conversation-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { openOpenClawStateDatabase } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import type { PluginStateOperationDefinitions } from "openclaw/plugin-sdk/plugin-state-runtime";
+import {
+  executeSqliteQuerySync,
+  getNodeSqliteKysely,
+  openOpenClawStateDatabase,
+  type OpenClawStateKyselyDatabaseForTests,
+} from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import * as runtimeEnv from "openclaw/plugin-sdk/runtime-env";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -16,6 +23,8 @@ vi.mock("./send-runtime.js", () => ({
   loadTelegramSendModule: async () => ({ createForumTopicTelegram: createForumTopicMock }),
 }));
 
+import { clearTelegramRuntimeForTest } from "./runtime.test-support.js";
+import { resolveStoredBindingKey } from "./thread-bindings-store.js";
 import {
   acpHost,
   TELEGRAM_THREAD_BINDINGS_TEST_CFG,
@@ -207,6 +216,679 @@ describe("telegram thread bindings", () => {
     ).toBe("agent:main:subagent:child-shared");
   });
 
+  it("shares forum deletion with a binding being published on another account", async () => {
+    const { retireTelegramTopicBindings } = await import("./thread-bindings-state.js");
+    const { openTelegramTopicProgress, telegramTopicDeletionKey } =
+      await import("./topic-discovery-state.js");
+    const accountId = "other";
+    const conversation = conversationFor(accountId, "-1001:topic:77");
+    const manager = await createManager({ accountId });
+    const attach = () =>
+      bind(accountId, "agent:main:subagent:pending", { conversation, placement: "current" });
+    const paused = pauseRegistration(true);
+    const result = attach();
+    try {
+      await Promise.race([paused.entered.promise, result]);
+      const key = telegramTopicDeletionKey("default", "-1001", 77);
+      await openTelegramTopicProgress().register(key, true);
+      retireTelegramTopicBindings(key);
+    } finally {
+      paused.release.resolve();
+    }
+    await expect(result).rejects.toThrow(/topic was deleted/);
+    await expect(attach()).rejects.toThrow(/topic was deleted/);
+    expect(manager.listBindings()).toEqual([]);
+    expect(await storedBindings()).toHaveLength(1);
+  });
+
+  it.each([
+    ["private", "456", 123456],
+    ["forum", "-1001", undefined],
+  ] as const)(
+    "checks %s receipts with the manager runtime when a different plugin binds",
+    async (_kind, chatId, botUserId) => {
+      const { openTelegramTopicProgress, telegramTopicDeletionKey } =
+        await import("./topic-discovery-state.js");
+      const accountId = "default";
+      const manager = await createManager({ accountId });
+      const receipts = openTelegramTopicProgress();
+      clearTelegramRuntimeForTest();
+      const attach = (id: number) =>
+        bind(accountId, "agent:main:fork:copy", {
+          conversation: conversationFor(accountId, chatId + ":topic:" + id),
+          placement: "current",
+          targetKind: "session",
+        });
+      await receipts.register(telegramTopicDeletionKey(accountId, chatId, 23, botUserId), true);
+      await expect(attach(23)).rejects.toThrow(/topic was deleted/);
+      await attach(24);
+      const expected = {
+        conversationId: chatId + ":topic:24",
+        targetSessionKey: "agent:main:fork:copy",
+      };
+      expect(manager.listBindings()).toMatchObject([expected]);
+      expect(await storedBindings()).toMatchObject([expected]);
+    },
+  );
+
+  it("checks each restored private binding against its own bot and endpoint", async () => {
+    const { openTelegramTopicProgress, telegramTopicDeletionKey } =
+      await import("./topic-discovery-state.js");
+    const accountId = "default";
+    const id = "456:topic:77";
+    const telegram = { botToken: "123456:original", apiRoot: "https://api.telegram.org" };
+    const open = () => createManager({ accountId, cfg: { channels: { telegram } } });
+    const attach = (name: string) =>
+      bind(accountId, "agent:main:" + name, {
+        conversation: conversationFor(accountId, id),
+        placement: "current",
+        targetKind: "session",
+      });
+    const first = await open();
+    await attach("original");
+    telegram.botToken = "654321:other";
+    await attach("other");
+    await first.stop();
+    telegram.apiRoot = "https://example.org/test";
+    telegram.botToken = "123456:original";
+    const separate = await open();
+    await attach("separate");
+    await separate.stop();
+
+    const key = telegramTopicDeletionKey(accountId, "456", 77, 123456);
+    await openTelegramTopicProgress().register(key, true);
+    telegram.apiRoot = "https://api.telegram.org/";
+    telegram.botToken = "654321:other";
+    const restored = await open();
+    expect(restored.getByConversationId(id)?.targetSessionKey).toBe("agent:main:other");
+    telegram.botToken = "123456:rotated";
+    expect(restored.getByConversationId(id)).toBeUndefined();
+    expect(restored.listBindings()).toEqual([]);
+    expect(await restored.touchConversation(id)).toBeNull();
+    await expect(attach("again")).rejects.toThrow(/topic was deleted/);
+    telegram.botToken = "654321:again";
+    expect(restored.getByConversationId(id)?.targetSessionKey).toBe("agent:main:other");
+    await restored.stop();
+
+    telegram.apiRoot = "https://example.org/test";
+    telegram.botToken = "123456:rotated";
+    expect((await open()).getByConversationId(id)?.targetSessionKey).toBe("agent:main:separate");
+    expect(await storedBindings()).toHaveLength(3);
+  });
+
+  it("shares forum receipts across equivalent Bot API URLs and keeps proxy paths separate", async () => {
+    const { openTelegramTopicProgress, telegramTopicDeletionKey } =
+      await import("./topic-discovery-state.js");
+    const accountId = "other";
+    const conversationId = "-1001:topic:77";
+    const binding = {
+      accountId,
+      conversationId,
+      targetSessionKey: "agent:main:subagent:forum",
+      targetKind: "subagent" as const,
+      boundAt: Date.now(),
+      lastActivityAt: Date.now(),
+    };
+    await fixture.store.register(resolveStoredBindingKey(binding), binding);
+    await openTelegramTopicProgress().register(
+      telegramTopicDeletionKey("default", "-1001", 77),
+      true,
+    );
+    const open = (apiRoot: string) =>
+      createManager({
+        accountId,
+        cfg: { channels: { telegram: { accounts: { other: { apiRoot } } } } },
+      });
+    const same = await open("https://API.Telegram.org:443/");
+    expect(same.listBindings()).toEqual([]);
+    await same.stop();
+    const separate = await open("https://api.telegram.org/test");
+    expect(separate.getByConversationId(conversationId)?.targetSessionKey).toBe(
+      binding.targetSessionKey,
+    );
+    expect(await storedBindings()).toEqual([binding]);
+  });
+
+  it.each(["store", "row", "number", "false", "object"] as const)(
+    "keeps other bindings available when a forum deletion %s is unreadable",
+    async (failure) => {
+      const { getTelegramRuntime } = await import("./runtime.js");
+      const { openTelegramTopicProgress, telegramTopicDeletionKey } =
+        await import("./topic-discovery-state.js");
+      const accountId = "default";
+      const blocked = "-1001:topic:77";
+      const live = "-1001:topic:78";
+      const deleted = "-1001:topic:79";
+      const dm = "456";
+      const privateTopic = "456:topic:77";
+      const openManager = () =>
+        createManager({
+          accountId,
+          cfg: { channels: { telegram: { botToken: "123456:fixture" } } },
+        });
+      for (const conversationId of [blocked, live, deleted, dm, privateTopic]) {
+        const binding = {
+          accountId,
+          conversationId,
+          targetKind: "subagent" as const,
+          targetSessionKey: "agent:main:subagent:" + conversationId,
+          ...(conversationId === privateTopic
+            ? { botUserId: 123456, topicEndpoint: "telegram" }
+            : {}),
+          boundAt: Date.now(),
+          lastActivityAt: Date.now(),
+        };
+        await fixture.store.register(resolveStoredBindingKey(binding), binding);
+      }
+      const saved = await storedBindings();
+      const progress = openTelegramTopicProgress();
+      await progress.register(telegramTopicDeletionKey(accountId, "-1001", 79), true);
+      const key = telegramTopicDeletionKey(accountId, "-1001", 77);
+      const state = getTelegramRuntime().state;
+      const open = state.openKeyedStoreV2.bind(state);
+      const intercept = vi.spyOn(state, "openKeyedStoreV2");
+      if (failure === "store") {
+        intercept.mockImplementation((options, authority) => {
+          if (options.namespace === "telegram.topic-discovery") {
+            throw new Error("receipt store unavailable");
+          }
+          return open(options, authority);
+        });
+      } else {
+        // A malformed retained value fails just one slot of the batched lookup.
+        const { db } = openOpenClawStateDatabase();
+        const sql =
+          getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabaseForTests, "plugin_state_entries">>(
+            db,
+          );
+        executeSqliteQuerySync(
+          db,
+          sql.insertInto("plugin_state_entries").values({
+            plugin_id: "telegram",
+            namespace: "@retained.telegram.topic-discovery",
+            entry_key: key,
+            value_json: {
+              row: "invalid",
+              number: "1",
+              false: "false",
+              object: '{"cleanup":{}}',
+            }[failure],
+            created_at: Date.now(),
+            expires_at: null,
+          }),
+        );
+      }
+      try {
+        const manager = await openManager();
+        expect(manager.getByConversationId(dm)).toBeDefined();
+        expect(Boolean(manager.getByConversationId(privateTopic))).toBe(failure !== "store");
+        expect(manager.getByConversationId(blocked)).toBeUndefined();
+        expect(manager.getByConversationId(deleted)).toBeUndefined();
+        expect(Boolean(manager.getByConversationId(live))).toBe(failure !== "store");
+        await expect(
+          bind(accountId, "agent:main:subagent:other", {
+            conversation: conversationFor(accountId, blocked),
+            placement: "current",
+          }),
+        ).rejects.toThrow(
+          failure === "store"
+            ? /receipt store unavailable/
+            : failure === "row"
+              ? /corrupt JSON/
+              : /saved Telegram deletion record/,
+        );
+        await manager.stop();
+        expect(await storedBindings()).toEqual(saved);
+      } finally {
+        intercept.mockRestore();
+      }
+      if (failure !== "store") {
+        await progress.delete(key);
+      }
+      const restored = await openManager();
+      expect(restored.getByConversationId(privateTopic)).toBeDefined();
+      expect(restored.getByConversationId(blocked)).toBeDefined();
+      expect(restored.getByConversationId(live)).toBeDefined();
+      expect(restored.getByConversationId(dm)).toBeDefined();
+      expect(restored.getByConversationId(deleted)).toBeUndefined();
+      expect(await storedBindings()).toEqual(saved);
+    },
+  );
+
+  it("requires a numeric forum for a new topic binding", async () => {
+    const accountId = "default";
+    const manager = await createManager({ accountId });
+    await expect(
+      bind(accountId, "agent:main:subagent:alias", {
+        conversation: conversationFor(accountId, "builds:topic:77"),
+        placement: "current",
+      }),
+    ).rejects.toThrow(/numeric Telegram forum ID/);
+    expect(manager.listBindings()).toEqual([]);
+    expect(await storedBindings()).toEqual([]);
+  });
+
+  it("requires a numeric forum for a restored topic binding", async () => {
+    const accountId = "default";
+    const targetSessionKey = "agent:main:subagent:alias";
+    const conversationId = "telegram:@builds:77";
+    const binding = {
+      accountId,
+      conversationId,
+      targetSessionKey,
+      targetKind: "subagent" as const,
+      boundAt: Date.now(),
+      lastActivityAt: Date.now(),
+    };
+    await fixture.store.register(resolveStoredBindingKey(binding), binding);
+    const logger = runtimeEnv.createSubsystemLogger("telegram/bindings");
+    using warning = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    using subsystem = vi.spyOn(runtimeEnv, "createSubsystemLogger").mockReturnValue(logger);
+    const manager = await createManager({ accountId });
+    expect(subsystem).toHaveBeenCalledWith("telegram/bindings");
+    expect(warning).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /1 saved username.*default.*telegram:@builds:77.*numeric Telegram forum ID/,
+      ),
+    );
+    expect.soft(manager.getByConversationId(conversationId)).toBeUndefined();
+    expect.soft(manager.listBySessionKey(targetSessionKey)).toEqual([]);
+    expect(await storedBindings()).toEqual([binding]);
+    await bind(accountId, targetSessionKey, {
+      conversation: conversationFor(accountId, "-1002:topic:77"),
+      placement: "current",
+    });
+    const numeric = {
+      targetSessionKey,
+      targetKind: binding.targetKind,
+      conversationId: "-1002:topic:77",
+      topicEndpoint: "telegram",
+    };
+    expect(manager.listBindings()).toMatchObject([numeric]);
+    await manager.stop();
+    const restored = await createManager({ accountId });
+    expect(restored.getByConversationId(conversationId)).toBeUndefined();
+    expect(restored.listBySessionKey(targetSessionKey)).toMatchObject([numeric]);
+    expect(await storedBindings()).toEqual(
+      expect.arrayContaining([binding, expect.objectContaining(numeric)]),
+    );
+  });
+
+  it.each([
+    ["private endpoint", "456:topic:77", "https://api.telegram.org/test", "123456:original"],
+    ["forum endpoint", "-1001:topic:77", "https://api.telegram.org/test", "123456:original"],
+    ["private bot", "456:topic:77", "https://api.telegram.org", "654321:replacement"],
+  ])(
+    "keeps independent bindings at the same address across a changed %s",
+    async (_kind, address, apiRoot, botToken) => {
+      installThreadBindingStore(fixture.store, true);
+      const accountId = "default";
+      const open = (root = "https://API.Telegram.org:443/", token = "123456:renewed") =>
+        createManager({
+          accountId,
+          cfg: { channels: { telegram: { apiRoot: root, botToken: token } } },
+        });
+      const attach = (target: string) =>
+        bind(accountId, target, {
+          conversation: conversationFor(accountId, address),
+          placement: "current",
+          targetKind: "session",
+        });
+      const first = "agent:main:first";
+      const second = "agent:main:second";
+      const original = await open();
+      await attach(first);
+      const saved = await storedBindings();
+      await original.stop();
+
+      const next = await open(apiRoot, botToken);
+      expect(next.getByConversationId(address)).toBeUndefined();
+      await attach(second);
+      await next.touchConversation(address, 41);
+      next.updateConversationSync(address, (binding) => ({ ...binding, lastActivityAt: 42 }));
+      expect.soft(await storedBindings()).toContainEqual(saved[0]);
+      expect.soft(await storedBindings()).toHaveLength(2);
+      await next.stop();
+
+      const restored = await open();
+      expect.soft(restored.getByConversationId(address)?.targetSessionKey).toBe(first);
+      await restored.stop();
+      const reopened = await open(apiRoot + "/", botToken);
+      expect(reopened.getByConversationId(address)).toMatchObject({
+        targetSessionKey: second,
+        lastActivityAt: 42,
+      });
+      await reopened.unbindConversation({ conversationId: address });
+      expect(await storedBindings()).toEqual(saved);
+      await reopened.stop();
+    },
+  );
+
+  it("removes hidden endpoint bindings only when the target session ends", async () => {
+    const accountId = "default";
+    const address = "456:topic:77";
+    const open = (apiRoot?: string) =>
+      createManager({
+        accountId,
+        cfg: { channels: { telegram: { apiRoot, botToken: "123456:fixture" } } },
+      });
+    const service = getSessionBindingService();
+    const source = await open();
+    const targetSessionKey = "agent:main:archived";
+    await bind(accountId, targetSessionKey, {
+      conversation: conversationFor(accountId, address),
+      placement: "current",
+      targetKind: "session",
+    });
+    await source.stop();
+    const other = await open("https://api.telegram.org/test");
+    expect(other.listBindings()).toEqual([]);
+    expect(await service.unbind({ targetSessionKey, reason: "session-reset" })).toHaveLength(1);
+    expect(await service.unbind({ targetSessionKey, reason: "session-reset" })).toEqual([]);
+    expect(await storedBindings()).toEqual([]);
+    await other.stop();
+    expect((await open()).getByConversationId(address)).toBeUndefined();
+  });
+
+  it.each([true, false])(
+    "keeps a private binding inactive until its owner is verified (same target %s)",
+    async (sameTarget) => {
+      const accountId = "default";
+      const conversationId = "456:topic:77";
+      const conversation = conversationFor(accountId, conversationId);
+      const targetSessionKey = "agent:main:subagent:original";
+      const targetKind = "subagent" as const;
+      const legacy = {
+        accountId,
+        conversationId,
+        targetSessionKey,
+        targetKind,
+        boundAt: 1,
+        lastActivityAt: 1,
+        metadata: { label: "old bot" },
+      };
+      await fixture.store.register(resolveStoredBindingKey(legacy), legacy);
+      const logger = runtimeEnv.createSubsystemLogger("telegram/bindings");
+      using warning = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+      using subsystem = vi.spyOn(runtimeEnv, "createSubsystemLogger").mockReturnValue(logger);
+      const telegram = { botToken: "123456:fixture" };
+      const open = () => createManager({ accountId, cfg: { channels: { telegram } } });
+      const manager = await open();
+      expect(subsystem).toHaveBeenCalledWith("telegram/bindings");
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringMatching(/1 saved private topic.*default.*bind the existing session/),
+      );
+      expect(manager.getByConversationId(conversationId)).toBeUndefined();
+      expect(manager.listBySessionKey(targetSessionKey)).toEqual([]);
+      expect(await getSessionBindingService().resolveByConversationAsync(conversation)).toBeNull();
+      expect(await manager.touchConversation(conversationId)).toBeNull();
+      expect(await storedBindings()).toEqual([legacy]);
+
+      const next = sameTarget ? targetSessionKey : "agent:main:subagent:another";
+      await bind(accountId, next, { conversation, placement: "current" });
+      const current = {
+        targetSessionKey: next,
+        targetKind,
+        botUserId: 123456,
+        topicEndpoint: "telegram",
+      };
+      expect(manager.listBindings()).toMatchObject([current]);
+      expect(manager.getByConversationId(conversationId)?.metadata?.label).toBeUndefined();
+      await manager.stop();
+      const restored = await open();
+      expect(restored.listBindings()).toMatchObject([current]);
+      expect(await storedBindings()).toHaveLength(sameTarget ? 1 : 2);
+      telegram.botToken = "654321:replacement";
+      expect(restored.getByConversationId(conversationId)).toBeUndefined();
+      telegram.botToken = "123456:rotated";
+      await restored.unbindConversation({ conversationId });
+      expect(await storedBindings()).toEqual(sameTarget ? [] : [legacy]);
+      expect(restored.listBindings()).toEqual([]);
+    },
+  );
+
+  it.each(["session-reset", "session-delete", "rebind"])(
+    "does not revive a skipped forum binding after %s",
+    async (action) => {
+      const { openTelegramTopicProgress, telegramTopicDeletionKey } =
+        await import("./topic-discovery-state.js");
+      const accountId = "default";
+      const conversationId = "-1001:topic:77";
+      const targetSessionKey = "agent:main:earlier";
+      const legacy = {
+        accountId,
+        conversationId,
+        targetSessionKey,
+        targetKind: "session" as const,
+        boundAt: 1,
+        lastActivityAt: 1,
+      };
+      const sibling = {
+        ...legacy,
+        conversationId: "-1001:topic:78",
+        targetSessionKey: "agent:main:other",
+      };
+      for (const row of [legacy, sibling]) {
+        await fixture.store.register(resolveStoredBindingKey(row), row);
+      }
+      const progress = openTelegramTopicProgress();
+      const key = telegramTopicDeletionKey(accountId, "-1001", 77);
+      await progress.register(key, { displayUntil: 1 });
+      const manager = await createManager({ accountId });
+      expect(manager.getByConversationId(conversationId)).toBeUndefined();
+      expect(manager.getByConversationId(sibling.conversationId)).toMatchObject(sibling);
+      const service = getSessionBindingService();
+      expect(await service.unbind({ targetSessionKey, reason: "manual" })).toEqual([]);
+      expect(await fixture.store.lookup(resolveStoredBindingKey(legacy))).toEqual(legacy);
+      if (action === "rebind") {
+        await progress.delete(key);
+        await bind(accountId, "agent:main:current", {
+          conversation: conversationFor(accountId, conversationId),
+          placement: "current",
+          targetKind: "session",
+        });
+        expect(manager.getByConversationId(conversationId)?.targetSessionKey).toBe(
+          "agent:main:current",
+        );
+        await manager.unbindConversation({ conversationId });
+      } else {
+        await service.unbind({ targetSessionKey, reason: action });
+        await progress.delete(key);
+      }
+      await manager.stop();
+      const restored = await createManager({ accountId });
+      expect(restored.getByConversationId(conversationId)).toBeUndefined();
+      expect(restored.getByConversationId(sibling.conversationId)).toMatchObject(sibling);
+      expect(await storedBindings()).toEqual([sibling]);
+    },
+  );
+
+  async function openLegacyBinding() {
+    const accountId = "default";
+    const conversationId = "-1001:topic:77";
+    const legacy = {
+      accountId,
+      conversationId,
+      targetKind: "session" as const,
+      targetSessionKey: "agent:main:earlier",
+      boundAt: 1,
+      lastActivityAt: 1,
+    };
+    await fixture.store.register(resolveStoredBindingKey(legacy), legacy);
+    const original = await createManager({ accountId });
+    expect(original.getByConversationId(conversationId)).toMatchObject(legacy);
+    const replace = () =>
+      bind(accountId, "agent:main:current", {
+        conversation: conversationFor(accountId, conversationId),
+        placement: "current",
+        targetKind: "session",
+      });
+    return { legacy, original, replace, accountId, conversationId };
+  }
+
+  it("does not revive an upgraded binding after an explicit rebind and detach", async () => {
+    const { accountId, conversationId, original, replace } = await openLegacyBinding();
+    await replace();
+    expect(await storedBindings()).toMatchObject([
+      { topicEndpoint: "telegram", targetSessionKey: "agent:main:current" },
+    ]);
+    await original.unbindConversation({ conversationId });
+    await original.stop();
+    expect(
+      (await createManager({ accountId })).getByConversationId(conversationId),
+    ).toBeUndefined();
+  });
+
+  it.each(["DELETE", "INSERT"])(
+    "keeps a legacy binding intact if replacement fails at %s",
+    async (operation) => {
+      const { accountId, conversationId, original, replace, legacy } = await openLegacyBinding();
+      const { db } = openOpenClawStateDatabase();
+      db.exec(`CREATE TRIGGER fail_binding_upgrade BEFORE ${operation} ON plugin_state_entries
+        WHEN ${operation === "INSERT" ? "NEW" : "OLD"}.namespace = 'telegram.thread-bindings'
+        BEGIN SELECT RAISE(ABORT, 'injected binding failure'); END`);
+      try {
+        await expect(replace()).rejects.toThrow();
+      } finally {
+        db.exec("DROP TRIGGER fail_binding_upgrade");
+      }
+      expect(original.getByConversationId(conversationId)).toMatchObject(legacy);
+      expect(await storedBindings()).toEqual([legacy]);
+      await replace();
+      expect(original.getByConversationId(conversationId)?.targetSessionKey).toBe(
+        "agent:main:current",
+      );
+      await original.unbindConversation({ conversationId });
+      await original.stop();
+      expect(await storedBindings()).toEqual([]);
+      expect((await createManager({ accountId })).listBindings()).toEqual([]);
+    },
+  );
+
+  it("rejects a legacy replacement if either stored route changed", async () => {
+    const { original, replace, legacy, conversationId } = await openLegacyBinding();
+    const key = resolveStoredBindingKey(legacy);
+    const newer = { ...legacy, targetSessionKey: "agent:main:newer", boundAt: 2 };
+    await fixture.store.register(key, newer);
+    await expect(replace()).rejects.toThrow(/binding changed/);
+    expect(await storedBindings()).toEqual([newer]);
+    await fixture.store.register(key, legacy);
+    const scoped = { ...newer, topicEndpoint: "telegram" };
+    await fixture.store.register(resolveStoredBindingKey(scoped), scoped);
+    await expect(replace()).rejects.toThrow(/binding changed/);
+    expect(await storedBindings()).toHaveLength(2);
+    expect(await fixture.store.lookup(resolveStoredBindingKey(scoped))).toEqual(scoped);
+    expect(original.getByConversationId(conversationId)).toMatchObject(legacy);
+  });
+
+  it("does not recreate a retired legacy key during a synchronous SDK touch", async () => {
+    installThreadBindingStore(fixture.store, true);
+    const { original, replace, conversationId } = await openLegacyBinding();
+    const store = fixture.store;
+    const create = store.createOperation;
+    if (!create) {
+      throw new Error("Expected worker state operations");
+    }
+    let touched = false;
+    store.createOperation = <Operations extends PluginStateOperationDefinitions>(
+      ...args: Parameters<typeof create<Operations>>
+    ) => {
+      const operation = create<Operations>(...args);
+      const run = operation.execute.bind(operation);
+      operation.execute = async (...input) => {
+        const receipt = await run(...input);
+        original.updateConversationSync(conversationId, (current) => ({
+          ...current,
+          lastActivityAt: 42,
+        }));
+        touched = true;
+        return receipt;
+      };
+      return operation;
+    };
+    try {
+      await replace();
+    } finally {
+      store.createOperation = create;
+    }
+    expect(touched).toBe(true);
+    expect(original.getByConversationId(conversationId)?.targetSessionKey).toBe(
+      "agent:main:current",
+    );
+    expect(await storedBindings()).toMatchObject([{ targetSessionKey: "agent:main:current" }]);
+    await original.unbindConversation({ conversationId });
+    expect(await storedBindings()).toEqual([]);
+  });
+
+  it("records the private bot at bind time independently of caller metadata", async () => {
+    const accountId = "default";
+    const conversationId = "456:topic:77";
+    const cfg = { channels: { telegram: { botToken: "123456:fixture" } } };
+    const manager = await createManager({ accountId, cfg });
+    await bind(accountId, "agent:main:subagent:private", {
+      conversation: conversationFor(accountId, conversationId),
+      placement: "current",
+      metadata: { botUserId: 654321 },
+    });
+    expect(manager.getByConversationId(conversationId)).toMatchObject({ botUserId: 123456 });
+    expect(await storedBindings()).toMatchObject([{ botUserId: 123456 }]);
+    await manager.stop();
+    cfg.channels.telegram.botToken = "654321:replacement";
+    const restored = await createManager({ accountId, cfg });
+    expect(restored.getByConversationId(conversationId)).toBeUndefined();
+    expect(restored.listBindings()).toEqual([]);
+    expect(await storedBindings()).toMatchObject([{ botUserId: 123456 }]);
+    await restored.stop();
+    cfg.channels.telegram.botToken = "123456:renewed";
+    const original = await createManager({ accountId, cfg });
+    expect(original.getByConversationId(conversationId)).toMatchObject({ botUserId: 123456 });
+  });
+
+  it.each(["session-reset", "session-delete"] as const)(
+    "retires active and inactive bot bindings for the same target on %s",
+    async (reason) => {
+      const accountId = "default";
+      const targetSessionKey = "agent:main:shared";
+      const other = "agent:main:other";
+      const open = (botToken: string) =>
+        createManager({ accountId, cfg: { channels: { telegram: { botToken } } } });
+      const bindTopic = (topic: number, key: string) =>
+        bind(accountId, key, {
+          conversation: conversationFor(accountId, `456:topic:${topic}`),
+          placement: "current",
+          targetKind: "session",
+        });
+      const service = getSessionBindingService();
+      const original = await open("123456:fixture");
+      const hidden = await bindTopic(77, targetSessionKey);
+      await bindTopic(78, other);
+      await original.stop();
+
+      const replacement = await open("654321:replacement");
+      expect(replacement.listBySessionKey(targetSessionKey)).toEqual([]);
+      expect(await service.unbind({ bindingId: hidden.bindingId, reason: "manual" })).toEqual([]);
+      expect(await setIdleTimeout({ accountId, targetSessionKey, idleTimeoutMs: 42 })).toEqual([]);
+      const active = await bindTopic(79, targetSessionKey);
+      await bindTopic(80, other);
+      expect(await storedBindings()).toHaveLength(4);
+
+      const removed = await service.unbind({ targetSessionKey, reason });
+      expect(removed.map((record) => record.bindingId).toSorted()).toEqual(
+        [hidden.bindingId, active.bindingId].toSorted(),
+      );
+      expect(await service.unbind({ targetSessionKey, reason })).toEqual([]);
+      expect((await storedBindings()).map((row) => row.conversationId).toSorted()).toEqual([
+        "456:topic:78",
+        "456:topic:80",
+      ]);
+      await replacement.stop();
+
+      const restored = await open("123456:renewed");
+      expect(restored.getByConversationId("456:topic:77")).toBeUndefined();
+      expect(restored.getByConversationId("456:topic:78")?.targetSessionKey).toBe(other);
+    },
+  );
+
   it("drains accepted mutations in order before restart and rejects retired writes", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-03-06T10:00:00.000Z"));
@@ -378,6 +1060,38 @@ describe("telegram thread bindings", () => {
     expect(setLegacyMaxAge({ ...target, maxAgeMs: 456 })).toMatchObject([lifecycle]);
     expect(manager.getByConversationId("thread")).toMatchObject(lifecycle);
     expect(await storedBindings()).toMatchObject([lifecycle]);
+  });
+
+  it("expires an inactive bot's stale binding while preserving its live topic", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const accountId = "default";
+    const open = (botToken: string, enableSweeper = false) =>
+      createManager({
+        accountId,
+        cfg: { channels: { telegram: { botToken } } },
+        idleTimeoutMs: 90_000,
+        enableSweeper,
+      });
+    const first = await open("123456:fixture");
+    const target = (topic: number) => `agent:main:private-${topic}`;
+    for (const topic of [77, 78]) {
+      await bind(accountId, target(topic), {
+        conversation: conversationFor(accountId, `456:topic:${topic}`),
+        placement: "current",
+        targetKind: "session",
+      });
+    }
+    await setIdleTimeout({ accountId, targetSessionKey: target(77), idleTimeoutMs: 1 });
+    await first.stop();
+    const replacement = await open("654321:replacement", true);
+    expect(replacement.listBindings()).toEqual([]);
+    expect(await storedBindings()).toHaveLength(2);
+    vi.advanceTimersByTime(60_000);
+    await replacement.stop();
+    expect((await storedBindings()).map((row) => row.conversationId)).toEqual(["456:topic:78"]);
+    const restored = await open("123456:renewed");
+    expect(restored.getByConversationId("456:topic:77")).toBeUndefined();
+    expect(restored.getByConversationId("456:topic:78")?.targetSessionKey).toBe(target(78));
   });
 
   it("rechecks later expiry candidates after a synchronous SDK touch", async () => {

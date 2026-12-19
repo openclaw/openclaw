@@ -90,6 +90,8 @@ Share that mapping with `resolveCliActionRequest` and validate the destination
 before mapping a thread reply to a send. Discovery filters these declarations
 through the account's available actions. They grant no permissions.
 
+Use `actions.describeOperatorThreadActions` to report enabled administrator operations separately. The Gateway requires `operator.admin` for `thread-delete`. The message tool never exposes that action to agents. A plugin must also verify the operator's confirmation, the complete destination, and the platform's deletion permissions before acting.
+
 ### Selecting the thread account
 
 Use `threading.deliveryThreadIds` for delivery actions and explicit thread

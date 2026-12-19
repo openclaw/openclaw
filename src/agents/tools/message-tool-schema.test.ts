@@ -11,6 +11,12 @@ const options = {
 };
 
 describe("message schema variants", () => {
+  it("omits operator-only thread deletion even when a plugin advertises it to the model", () => {
+    const schema = buildMessageToolSchemaFromActions(["thread-delete", "delete"], options);
+    expect(Value.Check(schema, { action: "delete" })).toBe(true);
+    expect(Value.Check(schema, { action: "thread-delete" })).toBe(false);
+  });
+
   it("projects presentation table cells to a scalar Gemini type without changing the source schema", () => {
     const source = buildMessageToolSchemaFromActions(["send"], {
       ...options,

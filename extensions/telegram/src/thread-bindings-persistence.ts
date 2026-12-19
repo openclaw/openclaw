@@ -1,8 +1,10 @@
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
+import type { TelegramBindingOperations } from "../thread-binding-operation-api.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 import {
   resolveStoredBindingKey,
+  telegramBindingRevision,
   sanitizeStoredBinding,
   TELEGRAM_THREAD_BINDINGS_NAMESPACE,
   TELEGRAM_THREAD_BINDINGS_MAX_ENTRIES,
@@ -11,11 +13,81 @@ import {
 
 type TelegramThreadBindingStore = PluginStateKeyedStore<TelegramThreadBindingRecord, 2>;
 
-function openThreadBindingStore(runtime: TelegramRuntime): TelegramThreadBindingStore {
-  return runtime.state.openKeyedStoreV2<TelegramThreadBindingRecord>({
-    namespace: TELEGRAM_THREAD_BINDINGS_NAMESPACE,
-    maxEntries: TELEGRAM_THREAD_BINDINGS_MAX_ENTRIES,
+function openThreadBindingStore(
+  runtime: TelegramRuntime,
+  assertCurrent?: () => void,
+): TelegramThreadBindingStore {
+  return runtime.state.openKeyedStoreV2<TelegramThreadBindingRecord>(
+    {
+      namespace: TELEGRAM_THREAD_BINDINGS_NAMESPACE,
+      maxEntries: TELEGRAM_THREAD_BINDINGS_MAX_ENTRIES,
+    },
+    assertCurrent && { assertCurrent },
+  );
+}
+
+export async function lookupLegacyForumBinding(
+  runtime: TelegramRuntime,
+  accountId: string,
+  conversationId: string,
+) {
+  const key = resolveStoredBindingKey({ accountId, conversationId });
+  const row = await openThreadBindingStore(runtime).lookup(key);
+  if (
+    row &&
+    (row.accountId !== accountId ||
+      row.conversationId !== conversationId ||
+      row.topicEndpoint !== undefined ||
+      row.botUserId !== undefined)
+  ) {
+    throw new Error("Check the saved Telegram forum binding before replacing it.");
+  }
+  return row;
+}
+
+export async function selectStoredTelegramBindings(
+  runtime: TelegramRuntime,
+  accountId: string,
+  matches: (binding: TelegramThreadBindingRecord) => boolean,
+) {
+  const selected: TelegramThreadBindingRecord[] = [];
+  const store = openThreadBindingStore(runtime);
+  for (const { key, value } of await store.entries()) {
+    if (
+      value.accountId === accountId &&
+      typeof value.conversationId === "string" &&
+      matches(value) &&
+      key === resolveStoredBindingKey(value)
+    ) {
+      selected.push(value);
+    }
+  }
+  return selected;
+}
+
+export async function removeStoredBindingIfUnchanged(
+  runtime: TelegramRuntime,
+  binding: TelegramThreadBindingRecord,
+  assertCurrent?: () => void,
+) {
+  const store = openThreadBindingStore(runtime, assertCurrent);
+  const key = resolveStoredBindingKey(binding);
+  const { value, comparison } = await store.observe(key);
+  if (!value || telegramBindingRevision(value) !== telegramBindingRevision(binding)) {
+    return false;
+  }
+  const removed = await store.compareAndApply(key, comparison, {
+    operation: "delete",
+    action: "delete",
   });
+  if (
+    removed.status === "conflict" &&
+    removed.current.value &&
+    telegramBindingRevision(removed.current.value) === telegramBindingRevision(binding)
+  ) {
+    throw new Error("Telegram topic binding changed during cleanup");
+  }
+  return removed.status === "applied";
 }
 
 export async function loadBindingsFromStore(
@@ -40,7 +112,10 @@ export async function loadBindingsFromStore(
     }
     const sanitized = sanitizeStoredBinding(accountId, entry.value);
     if (sanitized) {
-      bindings.push(sanitized);
+      // Never select a route whose stored key disagrees with the owner used for mutations.
+      if (entry.key === resolveStoredBindingKey(sanitized)) {
+        bindings.push(sanitized);
+      }
       continue;
     }
     try {
@@ -59,7 +134,9 @@ export async function persistBindingMutation(params: {
   accountId: string;
   persist: boolean;
   binding: TelegramThreadBindingRecord;
+  replaceLegacy?: TelegramThreadBindingRecord;
   remove?: boolean;
+  onlyIfUnchanged?: boolean;
   reason: string;
   throwOnError?: boolean;
   assertCurrent?: () => void;
@@ -68,6 +145,10 @@ export async function persistBindingMutation(params: {
     return false;
   }
   try {
+    if (params.remove && params.onlyIfUnchanged) {
+      await removeStoredBindingIfUnchanged(params.runtime, params.binding, params.assertCurrent);
+      return true;
+    }
     const store = openThreadBindingStore(params.runtime);
     const key = resolveStoredBindingKey(params.binding);
     if (params.remove) {
@@ -76,7 +157,35 @@ export async function persistBindingMutation(params: {
     }
     const stored = sanitizeStoredBinding(params.accountId, params.binding);
     if (stored) {
-      await store.register(key, stored, { assertCurrent: params.assertCurrent });
+      if (params.replaceLegacy) {
+        if (!store.createOperation || !params.assertCurrent) {
+          throw new Error("Replacing a legacy Telegram binding requires worker state operations.");
+        }
+        const operation = store.createOperation<TelegramBindingOperations>(
+          [store],
+          {
+            moduleName: "thread-binding-operation-api.js",
+            exportName: "executeTelegramBindingOperation",
+          },
+          { assertCurrent: params.assertCurrent },
+        );
+        const { value } = await operation.execute(
+          {
+            type: "replaceLegacy",
+            input: { revision: telegramBindingRevision(params.replaceLegacy), binding: stored },
+          },
+          { writeStores: [0] },
+        );
+        // Worker exceptions become storage errors. Return a stale route as a
+        // normal conflict so the caller can tell the operator how to recover.
+        if (value === "changed") {
+          throw new Error(
+            "Telegram binding changed. Reload the account and check the current session.",
+          );
+        }
+      } else {
+        await store.register(key, stored, { assertCurrent: params.assertCurrent });
+      }
       return true;
     }
   } catch (err) {

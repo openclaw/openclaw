@@ -19,7 +19,7 @@ import {
   buildTelegramConversationId,
   resolveTelegramStoredConversation,
 } from "./topic-conversation.js";
-import { openTelegramTopicProgress } from "./topic-discovery-state.js";
+import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import {
   readTelegramTopicSnapshot,
   resolveTelegramTopicNameCacheScope,
@@ -54,7 +54,7 @@ export const acknowledgeTelegramThreadNotice: NonNullable<
   const key = noticeKey(accountId, chatId, operatorId);
   const progress = openTelegramTopicProgress(assertCurrent);
   const pending = await progress.lookup(key);
-  if (pending && pending !== true) {
+  if (pending && pending !== true && "displayUntil" in pending) {
     await progress.register(key, true);
   }
 };
@@ -74,12 +74,18 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
   if (!kind) {
     throw inputError("Select a Telegram forum or a private chat with topics.");
   }
-  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
+  const inbox = kind === "direct-messages";
+  const { deleted, unverified, botUserId } = inbox
+    ? { deleted: new Set<number>(), unverified: new Set<number>(), botUserId: undefined }
+    : await readDeletedTelegramTopics(accountId, chatId, cfg);
+  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId, botUserId });
   // Opening captures runtime and request authority for callbacks after this call.
   // Storage reads start at lookup or observe, where optional failures are handled.
   const progress = openTelegramTopicProgress(assertCurrent);
   const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>
+    !deleted.has(id) &&
+    !unverified.has(id) &&
     resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
@@ -104,7 +110,9 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
     return allowed(id) ? id : undefined;
   }
   for (const id of configuredTopicIds(config, chatId)) {
-    sources.set(id, "configured");
+    if (allowed(id)) {
+      sources.set(id, "configured");
+    }
   }
   const includeBoundTopic = (target: string) => {
     const id = match(target);
@@ -117,14 +125,14 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
       includeBoundTopic(peer.id);
     }
   }
-  for (const binding of listBindingsForAccount(accountId)) {
+  for (const binding of listBindingsForAccount(accountId, cfg, scope)) {
     includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
   for (const [id, topic] of snapshot) {
     if (topic.observedAt && allowed(id)) {
       sources.set(id, "observed");
-    } else if (direct && !topic.observedAt) {
+    } else if (direct && !topic.observedAt && !deleted.has(id)) {
       legacy.push(id);
     }
   }
@@ -133,7 +141,8 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
   let onRegistered: (() => Promise<void>) | undefined;
   if (legacy.length) {
     const store = resolveStorePath(cfg.session?.store, { agentId });
-    const key = sha256Hex(`backfill.v1\0${scope}\0${chatId}\0${agentId}\0${store}`);
+    // Keep the original store and account key across the cache metadata upgrade.
+    const key = sha256Hex(`backfill.v1\0${scope.accountScope}\0${chatId}\0${agentId}\0${store}`);
     const registered = await progress.lookup(key).catch(() => {
       assertCurrent();
       logVerbose("telegram: could not read topic backfill progress, rechecking known topics");
@@ -146,7 +155,8 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
           entryIds.push(id);
         }
       }
-      if (enabled.length === legacy.length) {
+      // Retry unresolved legacy entries after local receipt repair.
+      if (enabled.length === legacy.length && !unverified.size) {
         onRegistered = () => progress.register(key, true);
       }
     }
@@ -179,7 +189,7 @@ export const prepareTelegramThreadListing: PrepareListing = async (params) => {
       const key = noticeKey(accountId, chatId, operatorId);
       const { value, comparison } = await progress.observe(key);
       const now = Date.now();
-      if (value === true || (value && value.displayUntil > now)) {
+      if (value === true || (value && "displayUntil" in value && value.displayUntil > now)) {
         return undefined;
       }
       const claim = await progress.compareAndApply(key, comparison, {

@@ -9,6 +9,7 @@ const threadCommands = {
   reopen: "thread-reopen",
   hide: "thread-hide",
   unhide: "thread-unhide",
+  delete: "thread-delete",
 } as const satisfies Record<string, ChannelMessageActionName>;
 
 type ThreadOperation = keyof typeof threadCommands;

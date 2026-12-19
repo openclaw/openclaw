@@ -25,6 +25,7 @@ export type TelegramActionConfig = {
   createForumTopic?: boolean;
   editForumTopic?: boolean;
   manageForumTopics?: boolean;
+  deleteForumTopic?: boolean;
 };
 
 export type TelegramThreadBindingsConfig = SessionThreadBindingsConfig;

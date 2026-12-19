@@ -84,6 +84,7 @@ export async function recordOutboundMessageForPromptContext(params: {
         chatId: params.chatId,
         thread: providerObservedThread,
         isDmTopic: confirmedDmTopic,
+        botUserId: params.botUserId,
         defaultAgentId: params.ownerAgentId,
       });
     }

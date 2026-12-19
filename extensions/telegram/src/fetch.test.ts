@@ -655,6 +655,28 @@ describe("resolveTelegramFetch", () => {
     },
   );
 
+  it.each(["createForumTopic", "deleteForumTopic"] as const)(
+    "uses another route for %s only after a pre-connect failure",
+    async (method) => {
+      const url = "https://api.telegram.org/botx/" + method;
+      const lostResponse = buildFetchFallbackError("UND_ERR_SOCKET");
+      undiciFetch
+        .mockRejectedValueOnce(lostResponse)
+        .mockRejectedValueOnce(buildFetchFallbackError("UND_ERR_CONNECT_TIMEOUT"))
+        .mockResolvedValueOnce({ ok: true } as Response);
+      const transport = resolveTelegramTransport(undefined, STICKY_IPV4_FALLBACK_NETWORK);
+      try {
+        await expect(transport.fetch(url)).rejects.toBe(lostResponse);
+        expect(undiciFetch).toHaveBeenCalledTimes(1);
+        await expect(transport.fetch(url)).resolves.toEqual({ ok: true });
+        expect(undiciFetch).toHaveBeenCalledTimes(3);
+        expect(getDispatcherFromUndiciCall(3)).not.toBe(getDispatcherFromUndiciCall(2));
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
   it.each(["sendMessage", "sendPhoto", "sendDocument"] as const)(
     "does not replay %s on another route after a reset",
     async (method) => {

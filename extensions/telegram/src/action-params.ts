@@ -102,7 +102,7 @@ export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
 
 export function readTelegramThreadControlTarget(
   params: Record<string, unknown>,
-  action: TelegramThreadControl,
+  action: TelegramThreadControl | "thread-delete",
 ) {
   const targets = ["target", "to", "chatId", "chat_id", "channelId", "channel_id"]
     .map((key) => readStringOrNumberParam(params, key))
@@ -117,7 +117,8 @@ export function readTelegramThreadControlTarget(
   const threadId = ids[0];
   if (
     !chatId ||
-    !/^-([1-9]\d*)$/.test(chatId) ||
+    !/^-?[1-9]\d*$/.test(chatId) ||
+    (action !== "thread-delete" && !chatId.startsWith("-")) ||
     !Number.isSafeInteger(Number(chatId)) ||
     !threadId ||
     !Number.isSafeInteger(threadId) ||
@@ -129,8 +130,15 @@ export function readTelegramThreadControlTarget(
     params.direct_messages_topic_id !== undefined
   ) {
     throw new Error(
-      "Select one Telegram forum topic with a numeric group ID, for example -1001:topic:23.",
+      "Select one Telegram forum topic with a numeric chat ID, for example -1001:topic:23.",
     );
+  }
+  if (
+    action === "thread-delete" &&
+    chatId.startsWith("-") &&
+    threadId === TELEGRAM_GENERAL_TOPIC_ID
+  ) {
+    throw new Error("Telegram does not support deleting General. Select a non-General topic.");
   }
   if (
     (action === "thread-hide" || action === "thread-unhide") &&

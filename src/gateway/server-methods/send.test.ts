@@ -977,7 +977,20 @@ describe("gateway send conversation ownership", () => {
     });
     await send("inline", { to: "-1001:topic:77" });
     expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("builds");
-    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(3);
+    await runMessageActionRequest(
+      {
+        channel: "telegram",
+        action: "thread-delete",
+        idempotencyKey: "operator-only",
+        conversationReadOrigin: "direct-operator",
+        agentId: "qa",
+        params: { to: "-1001:topic:77" },
+      },
+      directCliClient(),
+      context,
+    );
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(4);
+    expect(lastDispatchChannelMessageActionCall()?.accountId).toBeUndefined();
   });
 
   it("dedupes omitted and explicit default message.action accounts", async () => {

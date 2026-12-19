@@ -29,4 +29,5 @@ export const TELEGRAM_MESSAGE_ACTION_MAP = {
   "thread-reopen": "thread-reopen",
   "thread-hide": "thread-hide",
   "thread-unhide": "thread-unhide",
+  "thread-delete": "thread-delete",
 } as const satisfies Partial<Record<ChannelMessageActionName, string>>;

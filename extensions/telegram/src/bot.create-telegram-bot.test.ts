@@ -594,7 +594,10 @@ describe("createTelegramBot", () => {
       replySpy.mockResolvedValue(undefined);
       const work: Promise<unknown>[] = [];
       try {
-        await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+        await createTelegramBot({
+          buildContext: buildChannelInboundEventContext,
+          token: `${telegramBotInfoForTest.id}:test`,
+        });
         const handler = getMessageHandler();
         const enqueue = async (text: string, topic: boolean) => {
           const id = 340 + work.length;
@@ -652,7 +655,10 @@ describe("createTelegramBot", () => {
     replySpy.mockResolvedValue(undefined);
     const work: Promise<unknown>[] = [];
     try {
-      await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+      await createTelegramBot({
+        buildContext: buildChannelInboundEventContext,
+        token: `${telegramBotInfoForTest.id}:test`,
+      });
       const handler = getMessageHandler();
       const reply = { message_thread_id: 77 };
       const topic = { ...reply, is_topic_message: true };

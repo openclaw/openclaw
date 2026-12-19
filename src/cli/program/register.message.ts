@@ -631,6 +631,12 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/message", "docs.openclaw.ai/cli/m
   register(thread, "reopen", "Reopen a thread", "thread-reopen", ["target"]);
   register(thread, "hide", "Hide a thread", "thread-hide", ["target"]);
   register(thread, "unhide", "Unhide a thread", "thread-unhide", ["target"]);
+  register(thread, "delete", "Delete a thread and all its messages permanently", "thread-delete", [
+    "target",
+  ]).option(
+    "--confirm-delete <address>",
+    "Confirm deletion of every message using the exact confirmation shown by the Gateway",
+  );
 
   register(thread, "list", "List threads", "thread-list", [])
     .option("-t, --target <id>", "Parent conversation address")

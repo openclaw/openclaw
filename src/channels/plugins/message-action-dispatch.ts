@@ -604,6 +604,15 @@ export async function dispatchChannelMessageAction(
   dispatchCtx: ChannelMessageActionDispatchContext,
 ): Promise<AgentToolResult<unknown> | null> {
   const ctx = { ...dispatchCtx, params: stampAgentControls(dispatchCtx.params) };
+  if (
+    resolveChannelMessageActionFacts(ctx.action)?.operatorOnly &&
+    (ctx.conversationReadOrigin !== "direct-operator" ||
+      !ctx.gatewayClientScopes?.includes("operator.admin") ||
+      ctx.messageActionAuthorization ||
+      ctx.toolContext)
+  ) {
+    throw new Error("Use a direct administrator command for this thread action.");
+  }
   const prepared = prepareMessageActionReadContext(ctx);
   if (!prepared) {
     return null;

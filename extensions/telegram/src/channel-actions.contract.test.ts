@@ -41,6 +41,64 @@ function expectActions(
 }
 
 describe("telegram actions contract", () => {
+  it("keeps deletion out of model discovery and forwards confirmation to the executing Gateway", () => {
+    const cfg = telegramConfig({ botToken: "tok-manager", actions: { deleteForumTopic: true } });
+    expect(pluginActions?.describeOperatorThreadActions?.({ cfg, accountId: "default" })).toEqual([
+      "thread-delete",
+    ]);
+    expect(describeActions(cfg)?.actions).not.toContain("thread-delete");
+    const args = { target: "-1001:topic:77", account: "default" };
+    const resolve = (extra: Record<string, unknown>) =>
+      pluginActions?.resolveCliActionRequest?.({
+        action: "thread-delete",
+        args: { ...args, ...extra },
+      });
+    expect(() => resolve({ account: undefined })).toThrow(/account/);
+    expect(resolve({})).toEqual({ action: "thread-delete", args });
+    const copied = { confirmDelete: "other:-1001:topic:77" };
+    expect(resolve(copied)).toEqual({ action: "thread-delete", args: { ...args, ...copied } });
+    expect(resolve({ dryRun: true })).toMatchObject({ action: "thread-delete" });
+    expect(resolve({ confirmDelete: "default:-1001:topic:77" })).toMatchObject({
+      action: "thread-delete",
+    });
+  });
+
+  it("leaves private confirmation to the Gateway that knows the executing bot", () => {
+    const args = { target: "456:topic:77", account: "Work" };
+    const confirmDelete = "work:bot:123456:456:topic:77";
+    for (const request of [args, { ...args, confirmDelete }]) {
+      expect(
+        pluginActions?.resolveCliActionRequest?.({ action: "thread-delete", args: request }),
+      ).toEqual({
+        action: "thread-delete",
+        args: { ...request, account: "work" },
+      });
+    }
+  });
+
+  it("normalizes the CLI account without rewriting a copied confirmation", () => {
+    const resolve = (account: string, confirmDelete?: string) =>
+      pluginActions?.resolveCliActionRequest?.({
+        action: "thread-delete",
+        args: { target: "-1001:topic:77", account, confirmDelete },
+      });
+    for (const confirmDelete of [
+      undefined,
+      "Work:-1001:topic:77",
+      "other:-1001:topic:77",
+      "work:-1001:topic:77:api:custom",
+    ]) {
+      expect(resolve("Work", confirmDelete)?.args).toEqual({
+        target: "-1001:topic:77",
+        account: "work",
+        confirmDelete,
+      });
+    }
+    expect(() => resolve("work:other", "default:-1001:topic:77")).toThrow(/--account/);
+    expect(() => resolve("work:other", "work-other:-1001:topic:77")).toThrow(/--account/);
+    expect(resolve("Work", "work:-1001:topic:77")?.args.account).toBe("work");
+  });
+
   it.each(["thread-close", "thread-reopen", "thread-hide", "thread-unhide"] as const)(
     "registers native chat aliases for %s",
     (action) => {

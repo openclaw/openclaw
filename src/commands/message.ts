@@ -167,6 +167,9 @@ export async function messageCommand(
   const rawAction = normalizeOptionalString(opts.action) ?? "";
   const actionInput = rawAction || "send";
   const normalizedActionInput = normalizeLowercaseStringOrEmpty(actionInput);
+  const action = CHANNEL_MESSAGE_ACTION_NAMES.find(
+    (name) => normalizeLowercaseStringOrEmpty(name) === normalizedActionInput,
+  );
   const loadedRaw = await captureRuntimeConfigAsyncReader()();
   const scope = resolveMessageSecretScope({
     channel: opts.channel,
@@ -179,6 +182,7 @@ export async function messageCommand(
     channel: scope.channel,
     accountId: opts.accountId,
     checkResolvedAccount: false,
+    operatorGatewayAction: action && opts.dryRun !== true ? { action, args: opts } : undefined,
   });
   if (explicitAccountId) {
     scope.accountId = explicitAccountId;
@@ -207,9 +211,6 @@ export async function messageCommand(
     ...(owner?.localGatewayAbsent ? { localGatewayAbsent: true } : {}),
   });
   const agentId = resolveMessageCommandAgentId(cfg);
-  const action = CHANNEL_MESSAGE_ACTION_NAMES.find(
-    (name) => normalizeLowercaseStringOrEmpty(name) === normalizedActionInput,
-  );
   if (!action) {
     throw new Error(
       `Unknown message action "${actionInput}". Use one of ${CHANNEL_MESSAGE_ACTION_NAMES.join(

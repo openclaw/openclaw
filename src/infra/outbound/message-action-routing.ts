@@ -269,11 +269,16 @@ export async function prepareMessageRoute(params: {
     agentId,
   });
   actionParams.channel = channel;
+  const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
   const explicitAccountId = await validateExplicitMessageAccountSelection({
     cfg,
     channel,
     accountId: readToolStringParam(actionParams, "accountId"),
     plugin: channelPlugin,
+    operatorGatewayAction:
+      input.conversationReadOrigin === "direct-operator" && input.gateway && !dryRun
+        ? { action, args: actionParams, gateway: input.gateway }
+        : undefined,
   });
   let accountId = explicitAccountId ?? input.defaultAccountId;
   const normalized = normalizeMessageActionInput({
@@ -313,7 +318,6 @@ export async function prepareMessageRoute(params: {
     (Boolean(input.gateway) &&
       (action !== "send" || !requiresCoreMessageDelivery(input)) &&
       channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway");
-  const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
   const gatewaySelectsAccount =
     delegatesActionToGateway &&
     !dryRun &&

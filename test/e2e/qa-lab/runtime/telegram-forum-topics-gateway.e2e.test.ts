@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { withServer, withTempDir } from "openclaw/plugin-sdk/test-env";
 import { expect, test } from "vitest";
@@ -48,7 +49,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
             providerBaseUrl: `${mock.baseUrl}/v1`,
             telegram: telegramProofChannel(apiRoot, token, {
               commands: { native: false },
-              actions: { manageForumTopics: true },
+              actions: { manageForumTopics: true, deleteForumTopic: true },
               groups: { "-1001": {}, "-1002": { enabled: false } },
             }),
             mutateConfig: (cfg) => {
@@ -160,6 +161,15 @@ test("a Telegram topic keeps its address through operator actions and a General 
           closed: true,
           hidden: false,
         });
+        const prefix = new URL(apiRoot.replace(/\/+$/u, "") + "/").href;
+        const endpoint = createHash("sha256").update(prefix).digest("hex").slice(0, 32);
+        const confirmDelete = `proof:-1001:topic:77:api:${endpoint}`;
+        await expect(act("thread-delete", topic)).rejects.toThrow(
+          "--confirm-delete " + confirmDelete,
+        );
+        await act("thread-delete", { ...topic, confirmDelete });
+        const remaining = (await list()) as { conversations: { target: string }[] };
+        expect(remaining.conversations.map((row) => row.target)).not.toContain(topic.to);
         expect(
           api.calls
             .filter(({ method }) => method.includes("ForumTopic") || method === "sendMessage")
@@ -172,6 +182,7 @@ test("a Telegram topic keeps its address through operator actions and a General 
           ["reopenForumTopic", to, 77],
           ["hideGeneralForumTopic", to, undefined],
           ["unhideGeneralForumTopic", to, undefined],
+          ["deleteForumTopic", to, 77],
         ]);
       } finally {
         await settleTelegramCleanup(

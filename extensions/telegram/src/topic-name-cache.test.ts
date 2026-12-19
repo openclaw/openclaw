@@ -9,10 +9,16 @@ import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { setupTelegramTopicCacheForTest } from "./runtime-state.test-support.js";
 import { getTelegramRuntime } from "./runtime.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
+import { isTelegramTopicBotCurrent } from "./token.js";
 import {
+  forgetTelegramTopic,
   getTopicMetadata,
+  observeTelegramTopicForDeletion,
+  readTelegramSessionTopic,
   readTelegramTopicSnapshot,
+  recordTopicCreation,
   resolveTelegramAccountTopicCacheScope,
+  resolveTelegramTopicNameCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
 
@@ -138,6 +144,188 @@ describe("topic-name-cache", () => {
       );
     } finally {
       open.mockRestore();
+    }
+  });
+
+  it.each(["forum", "dm"] as const)(
+    "keeps %s topic owners independent across root changes, restart and deletion replay",
+    async (kind) => {
+      const forum = kind === "forum";
+      const chat = forum ? "-100123" : "456";
+      const owner = (apiRoot: string, botUserId: number) =>
+        resolveTelegramTopicNameCacheScope({
+          cfg: { channels: { telegram: { apiRoot } } },
+          ownerAgentId: "main",
+          accountId: "work",
+          botUserId,
+        });
+      const first = owner("https://api.telegram.org", 123456);
+      const other = owner("https://example.org/test", 123456);
+      const rotated = owner("https://api.telegram.org/", 654321);
+      await recordTopicCreation(chat, 77, { name: "First", creatorUserId: 7 }, first, "outbound");
+      await recordTopicCreation(chat, 77, { name: "Other", creatorUserId: 8 }, other, "outbound");
+      if (!forum) {
+        await recordTopicCreation(
+          chat,
+          77,
+          { name: "Rotated", creatorUserId: 9 },
+          rotated,
+          "outbound",
+        );
+      }
+      const read = async (scope: typeof first, name: string, creatorUserId: number) => {
+        const details = { name, observedAt: expect.any(Number) };
+        expect(await readTelegramSessionTopic(chat, 77, scope, kind)).toMatchObject(details);
+        expect((await readTelegramTopicSnapshot(chat, scope, kind)).get(77)).toMatchObject(details);
+        expect(await getTopicMetadata(chat, 77, scope)).toMatchObject({
+          ...details,
+          creatorUserId,
+        });
+      };
+      await read(first, "First", 7);
+      await read(rotated, forum ? "First" : "Rotated", forum ? 7 : 9);
+      resetTelegramTopicNameCacheForTest();
+      await read(other, "Other", 8);
+      const captured = await observeTelegramTopicForDeletion(chat, 77, other);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await forgetTelegramTopic(chat, 77, captured, other.topicEndpoint, other.botUserId);
+        resetTelegramTopicNameCacheForTest();
+        expect(await readTelegramSessionTopic(chat, 77, other, kind)).toBeUndefined();
+        expect((await readTelegramTopicSnapshot(chat, other, kind)).has(77)).toBe(false);
+        expect(await getTopicMetadata(chat, 77, other)).toBeUndefined();
+        await read(first, "First", 7);
+        await read(rotated, forum ? "First" : "Rotated", forum ? 7 : 9);
+      }
+    },
+  );
+
+  it("isolates a failed private observation from the previous bot and retries cleanly", async () => {
+    const original = resolveTelegramTopicNameCacheScope({
+      cfg: {},
+      ownerAgentId: "main",
+      accountId: "work",
+      botUserId: 123456,
+    });
+    const current = { ...original, botUserId: 654321 };
+    const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
+    try {
+      await updateTopicMetadata(456, 77, { name: "Original" }, original);
+      const opened = open.mock.results[0];
+      if (opened?.type !== "return") {
+        throw new Error("Missing topic store");
+      }
+      const register = vi
+        .spyOn(opened.value, "register")
+        .mockRejectedValueOnce(new Error("write unavailable"));
+      expect(await getTopicMetadata(456, 77, current, "observe")).toBeUndefined();
+      expect(register).toHaveBeenCalledTimes(1);
+      expect((await readTelegramTopicSnapshot("456", original)).get(77)?.name).toBe("Original");
+      const entry = await getTopicMetadata(456, 77, current, "observe");
+      expect(entry).toMatchObject({ botUserId: 654321, observedAt: expect.any(Number) });
+      expect(entry?.name).toBeUndefined();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it.each([false, true])(
+    "rejects a delayed label when the receiving bot changes (replacement observed %s)",
+    async (observe) => {
+      const telegram = { botToken: "123456:original" };
+      const cfg = { channels: { telegram } };
+      const scope = () => resolveTelegramTopicNameCacheScope({ cfg, ownerAgentId: "main" });
+      const original = scope();
+      const isCurrentBot = () =>
+        isTelegramTopicBotCurrent(cfg, original.accountId, original.botUserId);
+      const replace = () => {
+        telegram.botToken = "654321:replacement";
+        return scope();
+      };
+      const current = observe ? replace() : undefined;
+      const replacement = current
+        ? await updateTopicMetadata(456, 77, {}, current, "edit", "observe")
+        : undefined;
+      const pending = updateTopicMetadata(
+        456,
+        77,
+        { name: "Late", nameSource: "automatic" },
+        original,
+        {
+          generatedFrom: undefined,
+          isCurrentBot,
+        },
+      );
+      if (!current) {
+        replace();
+      }
+      expect(await pending).toBeUndefined();
+      expect(await getTopicMetadata(456, 77, original)).toBeUndefined();
+      if (current) {
+        expect(replacement?.botUserId).toBe(654321);
+        expect((await readTelegramTopicSnapshot("456", current)).get(77)).toEqual(replacement);
+      }
+    },
+  );
+
+  it("keeps healthy private topics available when a cached retirement is malformed", async () => {
+    const scope = resolveTelegramTopicNameCacheScope({ cfg: {}, botUserId: 123456 });
+    const cache = createPluginStateKeyedStoreForTests("telegram", {
+      namespace: `telegram.topic-name-cache.${scope.cacheId}`,
+      maxEntries: 2_048,
+    });
+    const earlier = { name: "Earlier", updatedAt: 17 };
+    const healthy = {
+      name: "Visible",
+      updatedAt: 23,
+      topicEndpoint: "telegram",
+      botUserId: 123456,
+    };
+    await cache.register("456:77", { ...earlier, retiredOn: "telegram" });
+    await cache.register("telegram.123456/456:78", healthy);
+    await cache.register("456:79", { ...earlier, retiredOn: [null] });
+    for (let pass = 0; pass < 2; pass++) {
+      resetTelegramTopicNameCacheForTest();
+      resetPluginStateStoreForTests();
+      const read = (id: number) => readTelegramSessionTopic("456", id, scope, "dm");
+      expect(await read(78)).toEqual(healthy);
+      await expect(readTelegramTopicSnapshot("456", scope, "dm")).resolves.toEqual(
+        new Map([[78, healthy]]),
+      );
+      expect(await read(77)).toBeUndefined();
+      expect(await read(79)).toBeUndefined();
+      const captured = await observeTelegramTopicForDeletion("456", 77, scope);
+      expect(captured[0]?.privateTopic).toMatchObject({ stored: null, memory: null });
+      await forgetTelegramTopic("456", 77, captured, scope.topicEndpoint, scope.botUserId);
+    }
+  });
+
+  it("keeps damaged ownership from exposing an older private title", async () => {
+    const scope = resolveTelegramTopicNameCacheScope({ cfg: {}, botUserId: 123456 });
+    const cache = createPluginStateKeyedStoreForTests("telegram", {
+      namespace: `telegram.topic-name-cache.${scope.cacheId}`,
+      maxEntries: 2_048,
+    });
+    const damaged = [
+      { botUserId: 0 },
+      { observedByBotId: false },
+      { observedByBotId: 123456, botUserId: 123456 },
+      { topicEndpoint: "unknown" },
+      { contentRevision: 17 },
+    ];
+    const older = { name: "Earlier", updatedAt: 17 };
+    for (const [id, patch] of damaged.entries()) {
+      await cache.register("456:" + (id + 1), older);
+      await cache.register("telegram.123456/456:" + (id + 1), { ...older, ...patch });
+    }
+    resetTelegramTopicNameCacheForTest();
+    for (let id = 1; id <= damaged.length; id++) {
+      expect(await readTelegramSessionTopic("456", id, scope, "dm")).toBeUndefined();
+    }
+    expect(await readTelegramTopicSnapshot("456", scope, "dm")).toEqual(new Map());
+    for (let id = 1; id <= damaged.length; id++) {
+      expect(await getTopicMetadata(456, id, scope)).toBeUndefined();
+      const [capture] = await observeTelegramTopicForDeletion("456", id, scope);
+      expect(capture?.privateTopic?.owned).toEqual({ stored: null, memory: null });
     }
   });
 
@@ -274,6 +462,46 @@ describe("topic-name-cache", () => {
       expect(await getTopicMetadata(42, 7, "expired")).toBeUndefined();
     },
   );
+
+  it("isolates forum status and activity without relocating a legacy title", async () => {
+    const owner = (apiRoot: string) =>
+      resolveTelegramTopicNameCacheScope({
+        cfg: { channels: { telegram: { apiRoot } } },
+        accountId: "work",
+        ownerAgentId: "main",
+      });
+    const original = owner("https://api.telegram.org");
+    const other = owner("https://example.org/test");
+    const cache = createPluginStateKeyedStoreForTests("telegram", {
+      namespace: `telegram.topic-name-cache.${original.cacheId}`,
+      maxEntries: 2048,
+    });
+    const legacy = { name: "Builds", updatedAt: 17 };
+    const chat = "-1001";
+    await cache.register("-1001:77", legacy);
+    const read = (scope: typeof original) => readTelegramSessionTopic(chat, 77, scope, "forum");
+    const list = async (scope: typeof original) =>
+      (await readTelegramTopicSnapshot(chat, scope, "forum")).get(77);
+    for (const closed of [true, false]) {
+      await updateTopicMetadata(chat, 77, { closed }, other, "edit", "observe");
+      resetTelegramTopicNameCacheForTest();
+      const status = { name: "Builds", closed, observedAt: expect.any(Number) };
+      expect(await read(other)).toMatchObject(status);
+      expect(await list(other)).toMatchObject(status);
+      expect(await read(original)).toEqual(legacy);
+      expect(await list(original)).toEqual(legacy);
+    }
+    const captured = await observeTelegramTopicForDeletion(chat, 77, other);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await forgetTelegramTopic(chat, 77, captured, other.topicEndpoint, other.botUserId);
+      resetTelegramTopicNameCacheForTest();
+      expect(await read(original)).toEqual(legacy);
+      expect(await cache.lookup("-1001:77")).toEqual(legacy);
+    }
+    await getTopicMetadata(chat, 77, other, "observe");
+    expect((await list(other))?.observedAt).toBeGreaterThan(0);
+    expect(await list(original)).toEqual(legacy);
+  });
 
   it("keeps existing General metadata across a visibility update and store reopen", async () => {
     const scope = "general-upgrade";

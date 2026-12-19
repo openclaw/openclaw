@@ -14,6 +14,7 @@ export {
 export {
   editForumTopicTelegram,
   controlForumTopicTelegram,
+  deleteForumTopicTelegram,
   getTelegramForumTopicIcons,
   renameForumTopicTelegram,
   createForumTopicTelegram,

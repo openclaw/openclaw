@@ -1,3 +1,4 @@
+import { normalizeOptionalAccountId } from "openclaw/plugin-sdk/account-id";
 import {
   createUnionActionGate,
   listTokenSourcedAccounts,
@@ -144,6 +145,10 @@ const threadActions = {
 
 export const telegramMessageActions: ChannelMessageActionAdapter = {
   threadActions,
+  describeOperatorThreadActions: (params) =>
+    resolveTelegramActionDiscovery(params)?.isEnabled("deleteForumTopic", false)
+      ? ["thread-delete"]
+      : [],
   describeMessageTool: ({ cfg, accountId }) => {
     const discovery = resolveTelegramActionDiscovery({ cfg, accountId });
     if (!discovery) {
@@ -321,6 +326,17 @@ export const telegramMessageActions: ChannelMessageActionAdapter = {
     };
   },
   resolveCliActionRequest: ({ action, args }) => {
+    if (action === "thread-delete") {
+      readTelegramThreadControlTarget(args, action);
+      const selected = readStringParam(args, "account");
+      const account = normalizeOptionalAccountId(selected);
+      // Slugging a typo could select a different bot for a destructive command.
+      if (!account || account !== selected?.toLowerCase()) {
+        throw new Error("Select the exact --account ID before deleting a Telegram topic.");
+      }
+      // Only the executing Gateway knows the Bot API endpoint and private bot.
+      return { action, args: { ...args, account } };
+    }
     if (action === threadActions.list) {
       if (args.guildId || args.channelId || args.includeArchived || args.before) {
         throw new Error(
