@@ -38,6 +38,10 @@ import {
   resolveModelCostConfig,
 } from "../../model-catalog/usage-pricing.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
+import {
+  applyInputProvenanceToUserMessage,
+  type InputProvenance,
+} from "../../sessions/input-provenance.js";
 import { extractAssistantTranscriptSourceText } from "../../shared/chat-message-content.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import type {
@@ -80,12 +84,23 @@ import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
 
-export function buildCliHookUserMessage(prompt: string): Extract<AgentMessage, { role: "user" }> {
-  return {
-    role: "user",
-    content: prompt,
-    timestamp: Date.now(),
-  };
+export function buildCliHookUserMessage(
+  prompt: string,
+  inputProvenance?: InputProvenance,
+): Extract<AgentMessage, { role: "user" }> {
+  // Keep the hook message additive: attach typed provenance without applying the
+  // transcript's `display: false` policy. `agent_end` previously delivered these
+  // inputs without a display override, so changing it here would alter the
+  // existing hook visibility contract for display-aware consumers.
+  return applyInputProvenanceToUserMessage(
+    {
+      role: "user",
+      content: prompt,
+      timestamp: Date.now(),
+    },
+    inputProvenance,
+    "additive",
+  );
 }
 
 export function resolveCliAssistantStopReason(output: CliOutput): StopReason {

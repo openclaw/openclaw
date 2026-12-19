@@ -338,7 +338,7 @@ async function runPreparedCliAgentOwned(
     buildAgentHookConversationMessages({
       historyMessages,
       currentTurnMessages: [
-        buildCliHookUserMessage(promptForHooks),
+        buildCliHookUserMessage(promptForHooks, params.inputProvenance),
         ...(lastAssistant ? [lastAssistant] : []),
       ],
     });

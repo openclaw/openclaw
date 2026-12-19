@@ -1540,6 +1540,12 @@ describe("runCliAgent reliability", () => {
         storePath,
         prompt: "secret prompt",
         images: [image],
+        inputProvenance: {
+          kind: "inter_session",
+          sourceTool: "sessions_send",
+          sourceSessionKey: "agent:main:subagent:blocked-child",
+          sourceSummary: "matched secret prompt relay summary",
+        },
       }),
     ).then((result) => {
       resolved = true;
@@ -1593,7 +1599,18 @@ describe("runCliAgent reliability", () => {
       ]),
     });
     expect(callArg(hookRunner.runAgentEnd, 0, 1, "agent_end context")).toBeTypeOf("object");
+    const blockedHookMessages = requireArray(
+      callArg(hookRunner.runAgentEnd, 0, 0, "agent_end event").messages,
+      "blocked agent_end messages",
+    );
+    const blockedRefusal = blockedHookMessages.find(
+      (message) =>
+        requireRecord(message, "blocked refusal").role === "user" &&
+        requireRecord(message, "blocked refusal").content === BLOCK_MESSAGE,
+    );
+    expect(requireRecord(blockedRefusal, "blocked refusal")).not.toHaveProperty("provenance");
     expect(JSON.stringify(hookRunner.runAgentEnd.mock.calls)).not.toContain("secret prompt");
+    expect(JSON.stringify(hookRunner.runAgentEnd.mock.calls)).not.toContain("relay summary");
 
     const blockedLine = requireRecord(
       expectDefined(
@@ -1790,6 +1807,58 @@ describe("runCliAgent reliability", () => {
         await expect(operation).rejects.toMatchObject({ reason: "empty_response" });
         expect(hookRunner.runLlmOutput).not.toHaveBeenCalled();
       }
+    },
+  );
+
+  it.each([
+    {
+      label: "inter-session relay",
+      provenance: {
+        kind: "inter_session",
+        sourceTool: "subagent_announce",
+        sourceRole: "subagent",
+      },
+    },
+    {
+      label: "exec completion",
+      provenance: { kind: "internal_system", sourceTool: "exec", runId: "run-exec-1" },
+    },
+    {
+      label: "external user",
+      provenance: { kind: "external_user", sourceChannel: "telegram" },
+    },
+    {
+      // Execution-only inputs keep the hook's existing shape: provenance only,
+      // no `display: false` override (see buildCliHookUserMessage).
+      label: "cron execution",
+      provenance: { kind: "internal_system", sourceTool: "cron_execution" },
+    },
+    {
+      label: "session state notice",
+      provenance: { kind: "internal_system", sourceTool: "session_state" },
+    },
+  ] as const)(
+    "passes $label input provenance on the agent_end user message",
+    async ({ provenance }) => {
+      const hookRunner = createLifecycleHooks(["agent_end"]);
+      queueRuns({ stdout: "done" });
+
+      const context = makeClaudePreparedContext({
+        sessionKey: `agent:main:provenance-${provenance.kind}`,
+        runId: "run-agent-end-provenance",
+      });
+      context.params.inputProvenance = provenance;
+
+      await runPreparedCliAgent(context);
+
+      const agentEndEvent = hookEvent(hookRunner.runAgentEnd);
+      const messages = requireArray(agentEndEvent.messages, "agent_end messages");
+      const userMessage = requireRecord(
+        messages.find((message) => requireRecord(message, "message").role === "user"),
+        "agent_end user message",
+      );
+      expect(userMessage).toMatchObject({ role: "user", content: "hi", provenance });
+      expect(userMessage).not.toHaveProperty("display");
     },
   );
 
