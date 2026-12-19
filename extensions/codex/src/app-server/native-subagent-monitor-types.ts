@@ -178,6 +178,8 @@ export type ParentState = {
   modelSourceWaiters?: Set<() => void>;
   completedModelTurnsBeforeBinding?: Set<string>;
   turnIds: Set<string>;
+  localCodexHome?: string;
+  ownedTurnIds?: Set<string>;
   deliveryReceipts: CodexNativeSubagentDeliveryReceipts;
   requesterSessionKey?: string;
   requesterStorePath?: string;
@@ -241,6 +243,7 @@ export type ChildState = NativeSubagentAssignment & {
   terminal: boolean;
   fallbackCompletion?: RecoveredCompletion;
   pendingCompletion?: RecoveredCompletion;
+  sampledCompletion?: RecoveredCompletion;
   subscriptionClosed?: true;
   completionDelivery?: ReturnType<typeof registerAgentHarnessCompletion<RecoveredCompletion>>;
   settledWithoutCompletion: boolean;
