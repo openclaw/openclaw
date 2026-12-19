@@ -286,6 +286,7 @@ export function createCdpObservationSources() {
         const source = frameId ? page.frames.get(frameId)?.source : undefined;
         return {
           kind: "dialog",
+          targetId: page.targetId,
           source: withOrigin(source, networkOrigin(readStringField(params, "url"))),
         };
       } else if (method === "Network.requestWillBeSent") {
