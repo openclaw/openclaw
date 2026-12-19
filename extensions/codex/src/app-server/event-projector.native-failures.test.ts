@@ -295,6 +295,8 @@ it.each([
   ["a non-search program", `/bin/bash -lc 'cat JOBS.md'`],
   ["an unwrapped command list", "rg -n silent JOBS.md; rm -rf build"],
   ["an unhonored shell override", `cmd.exe /c 'rg -n silent JOBS.md'`],
+  ["a relative search executable", `/bin/bash -lc './rg -n silent JOBS.md'`],
+  ["a relative unwrapped search executable", "./rg -n silent JOBS.md"],
   ["a PowerShell no-match wrapper", `${windowsShell} '${searchScript}'`],
   [
     "a PowerShell wrapper with suppressed missing-file errors",

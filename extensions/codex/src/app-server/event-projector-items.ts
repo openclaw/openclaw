@@ -85,11 +85,19 @@ function executableName(token: string): string {
   return token.slice(token.lastIndexOf("/") + 1);
 }
 
+function isRelativePathExecutable(token: string): boolean {
+  return token.includes("/") && !token.startsWith("/");
+}
+
 function isPlainSearchArgv(argv: string[] | null): boolean {
   if (!argv || argv.length < 2) {
     return false;
   }
-  const executable = executableName(argv[0] ?? "");
+  const rawExecutable = argv[0] ?? "";
+  if (isRelativePathExecutable(rawExecutable)) {
+    return false;
+  }
+  const executable = executableName(rawExecutable);
   return executable === "rg" || executable === "grep";
 }
 
@@ -98,7 +106,11 @@ function isPlainSearchCommand(command: string): boolean {
   if (!outer || outer.length === 0) {
     return false;
   }
-  const executable = executableName(outer[0] ?? "");
+  const rawExecutable = outer[0] ?? "";
+  if (isRelativePathExecutable(rawExecutable)) {
+    return false;
+  }
+  const executable = executableName(rawExecutable);
   if (
     (executable === "bash" || executable === "sh" || executable === "zsh") &&
     (outer[1] === "-lc" || outer[1] === "-c")
