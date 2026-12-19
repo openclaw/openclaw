@@ -231,8 +231,6 @@ suite.define(() => {
     await suite.withPage(
       { viewport: { width: 1280, height: 900 }, serviceWorkers: "block" },
       async ({ page }) => {
-        // A new page consumes persisted rows, not the live tool producer. Thirty independent calls
-        // make eager whole-history hydration observable through actual plugin read requests.
         const history = Array.from({ length: 30 }, (_, index) => [
           {
             role: "assistant",
@@ -257,7 +255,6 @@ suite.define(() => {
             "incident-tools.acknowledge": { ...incident, acknowledged: true },
           },
         });
-        // Keep native deliveries; inspect layout only if the existing reload wait fails.
         await page.addInitScript(() => {
           const NativeObserver = window.IntersectionObserver;
           const capture: NonNullable<Window["inlineViewIntersections"]> = {
@@ -381,7 +378,6 @@ suite.define(() => {
         expect(await last.locator(".incident-tools-card").count()).toBe(0);
         expect((await gateway.getRequests("chat.send")).length).toBe(0);
         expect((await gateway.getRequests("incident-tools.acknowledge")).length).toBe(0);
-        // Keeping frontend code installed is insufficient after the current backend declaration is revoked.
         const requests = await gateway.getRequests("plugins.controlUi.list");
         expect(requests.length).toBeGreaterThan(0);
         const { catalog } = await prepareNativeControlUiPluginFixtures([
@@ -403,7 +399,6 @@ suite.define(() => {
         await expect.poll(() => page.locator(".incident-tools-card").count()).toBe(0);
         await first.getByText("This view is unavailable.", { exact: false }).waitFor();
         expect(await page.getByText(summary, { exact: true }).count()).toBeGreaterThan(0);
-        // The saved payload survived unsupported/missing states; reavailability only hydrates the plugin.
         await gateway.setMethodResponse("plugins.controlUi.list", {
           ...catalog,
           revision: "restored",

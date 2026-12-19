@@ -8,9 +8,8 @@ import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { canPresentGatewayMethod, type GatewayMethodOperatorScope } from "../gateway-methods.ts";
 import type { AgentsPanel } from "./panels.ts";
 
-export type AgentSettingsPanelAccess = "pending" | "available" | "denied";
+type AgentSettingsPanelAccess = "pending" | "available" | "denied";
 
-/** Presentation facts only. Request and mutation owners still recheck live authority. */
 export function resolveAgentSettingsAccess(
   snapshot: Pick<ApplicationGatewaySnapshot, "hello">,
   isSessionAgent: boolean,
@@ -27,7 +26,7 @@ export function resolveAgentSettingsAccess(
     skills: canRead("skills.status"),
     channels: canRead("channels.status"),
     cron: canRead("cron.list") && canRead("cron.status"),
-    memory: canRead("doctor.memory.status") || canRead("doctor.memory.dreamDiary"),
+    memory: canRead("doctor.memory.status"),
   };
   const panel = (available: boolean): AgentSettingsPanelAccess =>
     !snapshot.hello ? "pending" : available ? "available" : "denied";
@@ -45,7 +44,6 @@ export function resolveAgentSettingsAccess(
 
 export type AgentSettingsAccess = ReturnType<typeof resolveAgentSettingsAccess>;
 
-/** A denial is terminal for this receipt; only changed access admits a new read. */
 export function resolveAgentSettingsReadFailure(error: unknown) {
   const denied =
     Boolean(readMissingScopeError(error)) ||

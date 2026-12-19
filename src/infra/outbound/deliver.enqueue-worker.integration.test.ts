@@ -155,7 +155,6 @@ describe("enqueue publication custody through the real sender", () => {
       });
       expect(entry!.availableAt).toBeGreaterThan(Date.now());
 
-      // Suspend the authoritative read while the producer's writer reply is held.
       const load = queueStorage.loadUnfinishedDelivery;
       vi.spyOn(queueStorage, "loadUnfinishedDelivery").mockImplementation(async (...args) => {
         const current = await load(...args);
@@ -175,7 +174,6 @@ describe("enqueue publication custody through the real sender", () => {
               selectEntry: () => ({ match: true }),
             });
       pending.push(recovery);
-      // Recovery may finish without inspecting a row owned by a live producer.
       await withinTest(Promise.race([reload.entered, recovery]), signal);
       reply.release();
       await withinTest(expect(delivery).resolves.toMatchObject([{ messageId }]), signal);
@@ -214,7 +212,6 @@ describe("enqueue publication custody through the real sender", () => {
     expect(await fs.readFile(artifact, "utf8")).toBe(mediaBody);
     expect(loadDeliveryQueueEntries(DELIVERY_QUEUE_MEDIA_STAGING_QUEUE_NAME, stateDir)).toEqual([]);
     await fs.unlink(mediaUrl);
-    // Simulate lease expiry after the interrupted producer, without waiting for wall time.
     setQueuedEntryState(stateDir, entry!.id, { retryCount: 0, availableAt: 1 });
     await drainMatrixReconnect({ stateDir, deliver });
     await drainMatrixReconnect({ stateDir, deliver });

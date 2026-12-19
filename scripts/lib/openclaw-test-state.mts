@@ -93,7 +93,6 @@ function upgradeSurvivorConfig(options: TestStateOptions = {}) {
       mode: "local",
       port: Number(options.port || 18789),
       bind: "loopback",
-      // Only the updater or test service manager may restart the survivor Gateway.
       reload: { mode: "off" },
       auth: {
         mode: "token",
@@ -347,7 +346,6 @@ function renderShellSnippet(options: TestStateOptions = {}) {
 function renderShellFunction() {
   const survivor = upgradeSurvivorConfig();
   const { entries, ...agents } = survivor.agents;
-  // The reusable function seeds published baselines that still use agents.list.
   const legacySurvivor = {
     ...survivor,
     agents: {

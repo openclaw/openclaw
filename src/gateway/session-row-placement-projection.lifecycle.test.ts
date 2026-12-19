@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withTestTimeout } from "../../test/helpers/promise.js";
+import { withTestTimeout } from "../../test/helpers/promise.js";
 import { withAgentRosterFactsBatch } from "../agents/agent-scope-config.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createMainThreadStallMonitor, runWithMainThreadTask } from "../infra/main-thread-stall.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -74,7 +75,7 @@ function placementSnapshot(reconciling: readonly string[]): WorkerSessionPlaceme
 it("describes a settled workspace when a pending placement read crosses the commit", async () => {
   const { read } = placementReadView();
   const key = "worker";
-  const started = createDeferredCore();
+  const started = createTestCheckpoint();
   const pending = createDeferredCore<WorkerSessionPlacementProjection>();
   const owner = createSessionRowPlacementProjection(
     {
@@ -92,11 +93,7 @@ it("describes a settled workspace when a pending placement read crosses the comm
     read(owner, key, () => owner.getProjectionFacts(key)?.workspaceResultReconciling);
   try {
     const before = describe();
-    await awaitGateBeforeSettlement(
-      started.promise,
-      before,
-      "Pending placement read did not start",
-    );
+    await started.waitBefore(before, "Pending placement read did not start");
     owner.invalidate(key);
     const after = describe();
     pending.resolve(placementSnapshot([key]));
@@ -200,7 +197,6 @@ it.each([false, true])(
         owner,
         "completed-native-read",
         () => {
-          // Durable selection already classified these keys before entering the read view.
           expect(keyReads).toHaveBeenCalledTimes(preparedKeyReads);
           consumed++;
           queueMicrotask(() => {
@@ -226,8 +222,7 @@ it.each(["facts", "rows"] as const)(
   "releases exact preparation after the requesting observation closes during %s readiness",
   async (phase) => {
     const { read } = placementReadView();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     const work = new AsyncWorkScope();
     const cancelled = new Error("Requesting connection closed");
     let preparations = 0;
@@ -235,8 +230,7 @@ it.each(["facts", "rows"] as const)(
     const prepare = () => {
       preparations++;
       if (preparations === 1) {
-        entered.resolve();
-        return release.promise;
+        return gate.hold();
       }
       return undefined;
     };
@@ -256,14 +250,14 @@ it.each(["facts", "rows"] as const)(
     );
     const settled = Promise.allSettled([reading]);
     try {
-      await awaitGateBeforeSettlement(entered.promise, reading, "Read did not enter preparation");
+      await gate.waitForEntry(reading, "Read did not enter preparation");
       work.beginClose(cancelled);
-      release.resolve();
+      gate.release();
       await expect(reading).rejects.toBe(cancelled);
       expect(preparations).toBe(1);
       expect(consumed).toBe(false);
     } finally {
-      release.resolve();
+      gate.release();
       owner.dispose();
       await settled;
       await work.drain();

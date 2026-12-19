@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Sourced by native Linux package-upgrade fixtures. The observations are read-only.
+
 ubuntu_bwrap_policy() (
   set -euo pipefail
   cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns || return 1
@@ -13,15 +13,15 @@ ubuntu_bwrap_policy() (
   if [[ -e $profile || -L $profile ]]; then
     sha256sum "$profile" || return 1
   fi
-  # securityfs can advertise a readable mode yet refuse open to an unprivileged caller.
+
   local profiles apparmor=/sys/kernel/security/apparmor
   if profiles=$(cat "$apparmor/profiles" 2>/dev/null); then
     printf '%s\n' "$profiles" | LC_ALL=C sort || return 1
   else
     printf '%s\n' 'loaded-profiles-unavailable'
   fi
-  # Per-profile metadata can be readable even when the aggregate list is not.
-  # Include children and policy namespaces; a changed body can keep its name and mode.
+
+
   shopt -s nullglob
   local dir field value
   local LC_ALL=C

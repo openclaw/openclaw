@@ -1,4 +1,4 @@
-import { GrammyError, type Bot, type Transformer } from "grammy";
+import { GrammyError, HttpError, type Bot, type Transformer } from "grammy";
 import {
   computeBackoff,
   sleepWithAbort,
@@ -12,11 +12,9 @@ type ChatAction = Parameters<Bot["api"]["sendChatAction"]>[1];
 
 type TelegramSendChatActionParams = Parameters<Bot["api"]["sendChatAction"]>[2];
 
+class TelegramChatActionCooldownError extends Error {}
+
 export type TelegramSendChatActionHandler = {
-  /**
-   * Send a chat action with automatic 401 backoff and transient cooldown.
-   * Safe to call from multiple concurrent message contexts.
-   */
   sendChatAction: (
     chatId: number | string,
     action: ChatAction,
@@ -28,19 +26,13 @@ export type TelegramSendChatActionHandler = {
 
 type CreateTelegramSendChatActionHandlerParams = {
   logger: (message: string) => void;
-  /**
-   * When the owning account is retired, an authorization backoff still
-   * sleeping before transport I/O aborts immediately instead of keeping the
-   * shared limiter's shutdown waiting out the remaining backoff.
-   */
   retirementSignal?: AbortSignal;
-  /** The rejection surfaced to the caller when retirement ends its backoff. */
   retiredError?: Error;
 };
 
 const BACKOFF_POLICY: BackoffPolicy = {
   initialMs: 1000,
-  maxMs: 300_000, // 5 minutes
+  maxMs: 300_000,
   factor: 2,
   jitter: 0.1,
 };
@@ -49,30 +41,13 @@ function is401Error(error: unknown): boolean {
   if (!error) {
     return false;
   }
-  // When a structured Telegram error_code is present, trust it exclusively.
-  // A 429 with retry_after=401 renders as "(429: Too Many Requests: retry after 401)"
-  // whose message contains the substring "401" — that must NOT trigger the 401
-  // suspension path. The sibling classifiers in network-errors.ts also use
-  // error_code before message heuristics; see hasTelegramErrorCode.
   if (typeof error === "object" && "error_code" in error && typeof error.error_code === "number") {
     return error.error_code === 401;
   }
-  // Fallback for non-Telegram errors without a structured error_code:
-  // match "unauthorized" case-insensitively, but do NOT use bare "401"
-  // substring matching.
   const message = error instanceof Error ? error.message : JSON.stringify(error);
   return normalizeLowercaseStringOrEmpty(message).includes("unauthorized");
 }
 
-/**
- * Creates a GLOBAL (per-account) handler for sendChatAction that tracks 401 and
- * transient errors across all message contexts. This prevents the infinite loop
- * that caused Telegram to delete bots.
- *
- * When a 401 occurs, exponential backoff is applied (1s → 2s → 4s → ... → 5min).
- * After ten consecutive 401 failures, all sendChatAction calls are
- * suspended until reset() is called.
- */
 export function createTelegramSendChatActionHandler({
   logger,
   retirementSignal,
@@ -95,7 +70,9 @@ export function createTelegramSendChatActionHandler({
   const assertNotCoolingDown = () => {
     const remainingMs = transientCooldownUntilMs - Date.now();
     if (remainingMs > 0) {
-      throw new Error(`sendChatAction transient cooldown active for ${Math.ceil(remainingMs)}ms`);
+      throw new TelegramChatActionCooldownError(
+        `sendChatAction transient cooldown active for ${Math.ceil(remainingMs)}ms`,
+      );
     }
   };
   const assertCanSend = () => {
@@ -116,7 +93,6 @@ export function createTelegramSendChatActionHandler({
     }
 
     const attemptedAt = Date.now();
-    // Reject cooldown starts so channel typing guards can stop their keepalive loops.
     assertNotCoolingDown();
 
     const threadId = threadParams?.message_thread_id;
@@ -141,7 +117,11 @@ export function createTelegramSendChatActionHandler({
     }
   };
 
-  const sendWithBackoff = async <T>(send: () => Promise<T>, signal: AbortSignal): Promise<T> => {
+  const sendWithBackoff = async <T>(
+    send: () => Promise<T>,
+    signal: AbortSignal,
+    callerSignal: Parameters<Transformer>[3],
+  ): Promise<T> => {
     signal.throwIfAborted();
     assertCanSend();
     try {
@@ -155,7 +135,6 @@ export function createTelegramSendChatActionHandler({
       }
       assertCanSend();
       const result = await send();
-      // Typing is best effort: any successful action clears the failure streak.
       if (consecutive401Failures > 0) {
         logger(`sendChatAction recovered after ${consecutive401Failures} consecutive 401 failures`);
         consecutive401Failures = 0;
@@ -163,12 +142,14 @@ export function createTelegramSendChatActionHandler({
       clearTransientCooldown();
       return result;
     } catch (error) {
-      // A retirement-terminated pre-I/O backoff surfaces the released error to
-      // the caller; only the sleep aborts, never transport I/O that began.
+      if (error instanceof TelegramChatActionCooldownError) {
+        throw error;
+      }
       if (retirementSignal?.aborted && error instanceof Error && error.name === "AbortError") {
         throw retiredError instanceof Error ? retiredError : error;
       }
-      if (signal.aborted && error instanceof Error && error.name === "AbortError") {
+      const cause = error instanceof HttpError ? error.error : error;
+      if (callerSignal?.aborted && cause instanceof Error && cause.name === "AbortError") {
         throw error;
       }
       if (is401Error(error)) {
@@ -195,8 +176,6 @@ export function createTelegramSendChatActionHandler({
             ? retryAfterMs
             : computeBackoff(BACKOFF_POLICY, consecutiveTransientFailures);
         const cooldownStartedAt = Date.now();
-        // Keep transient failures rejected through the same-chat coalesce window;
-        // otherwise the next typing keepalive can look successful and reset its guard.
         const coalescingUntilMs = cooldownStartedAt + TELEGRAM_CHAT_ACTION_INTERVAL_MS;
         transientCooldownUntilMs = Math.max(
           transientCooldownUntilMs,
@@ -215,7 +194,6 @@ export function createTelegramSendChatActionHandler({
     }
   };
 
-  // Install before the scheduler so admission runs after its final queue wait.
   const apiTransformer: Transformer = async (prev, method, payload, signal) => {
     if (method !== "sendChatAction") {
       return prev(method, payload, signal);
@@ -234,13 +212,17 @@ export function createTelegramSendChatActionHandler({
       retirementSignal?.addEventListener("abort", onRetired, { once: true });
     }
     try {
-      return await sendWithBackoff(async () => {
-        const result = await prev(method, payload, signal);
-        if (!result.ok) {
-          throw new GrammyError(`Call to '${method}' failed!`, result, method, payload);
-        }
-        return result;
-      }, controller.signal);
+      return await sendWithBackoff(
+        async () => {
+          const result = await prev(method, payload, signal);
+          if (!result.ok) {
+            throw new GrammyError(`Call to '${method}' failed!`, result, method, payload);
+          }
+          return result;
+        },
+        controller.signal,
+        signal,
+      );
     } finally {
       signal?.removeEventListener("abort", abort);
       retirementSignal?.removeEventListener("abort", onRetired);
@@ -250,10 +232,15 @@ export function createTelegramSendChatActionHandler({
 
   return {
     apiTransformer,
-    sendChatAction,
-    // Telegram clients clear chat actions when a bot message arrives. Mirror
-    // that provider state so the next turn's first cue is not mistaken for a
-    // same-task keepalive.
+    sendChatAction: async (...args: Parameters<typeof sendChatAction>): Promise<void> => {
+      try {
+        await sendChatAction(...args);
+      } catch (error) {
+        if (!(error instanceof TelegramChatActionCooldownError)) {
+          throw error;
+        }
+      }
+    },
     noteMessageDelivered: (chatId: number | string, threadId?: number) => {
       blockedUntilByScope.delete(resolveScopeKey(chatId, threadId));
     },

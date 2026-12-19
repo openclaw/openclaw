@@ -1,5 +1,3 @@
-// Raw external-I/O fixture shared by the real CLI and its gh subprocesses.
-// No release owner is replaced: all authentication and archive checks run in CLI.
 import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -98,7 +96,6 @@ export function runGh(args) {
 if (process.env.NPM_CLI_ENTRYPOINT && import.meta.url !== pathToFileURL(process.argv[1]).href) {
   if (process.argv[1] === process.env.NPM_CLI_ENTRYPOINT) {
     record({ kind: "entrypoint" });
-    // Exercise production retry accounting without sleeping through its backoff.
     Atomics.wait = () => {
       record({ kind: "retry-wait" });
       return "timed-out";

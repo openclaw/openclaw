@@ -191,7 +191,6 @@ describe("actual OpenCode proxy SDK session bridge", () => {
                 ],
               }),
             };
-            // Exercise the shared policy's legacy runtime `none` spelling too.
             if (item.requested !== undefined) {
               Object.assign(options, { reasoning: item.requested });
             }

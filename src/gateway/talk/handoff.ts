@@ -1,4 +1,3 @@
-// Manages short-lived browser Talk rooms, tokens, events, and turn ownership.
 import { randomBytes, randomUUID } from "node:crypto";
 import { resolveGlobalMap } from "../../shared/global-singleton.js";
 import { recordTalkObservabilityEvent } from "../../talk/observability.js";
@@ -13,7 +12,6 @@ import {
 const DEFAULT_TALK_HANDOFF_TTL_MS = 10 * 60 * 1000;
 const MAX_TALK_HANDOFF_TTL_MS = 60 * 60 * 1000;
 
-/** Inputs captured when a gateway caller creates a managed Talk room. */
 type TalkHandoffCreateParams = {
   sessionKey: string;
   provider?: string;
@@ -25,7 +23,6 @@ type TalkHandoffCreateParams = {
   ttlMs?: number;
 };
 
-/** Private handoff state and its event controller. */
 type TalkHandoffRecord = Omit<TalkHandoffCreateParams, "ttlMs" | "mode" | "transport" | "brain"> & {
   id: string;
   roomId: string;
@@ -43,7 +40,6 @@ const handoffs = resolveGlobalMap<string, TalkHandoffRecord>(
   "close-and-restart",
 );
 
-/** Creates a short-lived Talk room and returns the only plaintext join token. */
 export function createTalkHandoff(params: TalkHandoffCreateParams) {
   pruneExpiredTalkHandoffs();
   const createdAt = Date.now();
@@ -86,13 +82,11 @@ export function createTalkHandoff(params: TalkHandoffCreateParams) {
   };
 }
 
-/** Returns a non-expired handoff record for gateway-internal callers. */
 export function getTalkHandoff(id: string): TalkHandoffRecord | undefined {
   pruneExpiredTalkHandoffs();
   return handoffs.get(id);
 }
 
-/** Revokes a handoff and emits the final room-close event if it existed. */
 export function revokeTalkHandoff(id: string): void {
   pruneExpiredTalkHandoffs();
   const record = handoffs.get(id);

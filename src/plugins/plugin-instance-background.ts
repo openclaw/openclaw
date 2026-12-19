@@ -14,7 +14,6 @@ import {
   withPluginRuntimeGatewayContextResolver,
 } from "./runtime/gateway-request-scope.js";
 
-/** Capture host bindings without retaining registration's request or registry generation. */
 export function createPluginBackgroundRunner(
   instance: PluginInstanceHandle,
   isCleanup: (token: object) => boolean,
@@ -22,14 +21,11 @@ export function createPluginBackgroundRunner(
 ): <T>(run: () => T) => T {
   const spawnBroker = getSpawnBroker();
   const readOnlyWorkers = createSqliteReadOnlyWorkerScope();
-  // Close after admitted work and plugin cleanup, never with the loading caller.
   instance.onModuleDispose(() => readOnlyWorkers.close());
   const authority = instance.owner?.record.generationOverlap
     ? instance.retainOwnerWork()
     : undefined;
   if (authority) {
-    // Registered before plugin cleanup, so reverse teardown releases it last.
-    // Module cleanup runs after calls settle and cannot own this release.
     onDispose(authority.release);
   }
   const resourceHost = withPluginRuntimeGatewayContextResolver(
@@ -71,7 +67,6 @@ export function createPluginBackgroundRunner(
   };
 }
 
-/** Internal wake signal: subscribing never reopens an instance's call admission. */
 export function createResumeSignal() {
   const listeners = new Set<() => void>();
   return Object.assign(

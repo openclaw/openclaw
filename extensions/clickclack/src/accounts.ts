@@ -109,12 +109,15 @@ export function resolveClickClackAccountConfig(
   return mergedWithGroups;
 }
 
+export function resolveClickClackAllowFrom(config: ClickClackAccountConfig): string[] {
+  return config.allowFrom ?? ["*"];
+}
+
 function resolveClickClackAccountEndpoints(config: ClickClackAccountConfig) {
   const baseUrl = config.baseUrl?.trim().replace(/\/$/, "") ?? "";
   return { baseUrl, apiEndpoint: config.apiBaseUrl?.trim().replace(/\/$/, "") || baseUrl };
 }
 
-/** Pins inbound authority to the configured identity that started the transport. */
 export function isClickClackAccountCurrent(params: {
   cfg: CoreConfig;
   account: ResolvedClickClackAccount;
@@ -129,8 +132,6 @@ export function isClickClackAccountCurrent(params: {
   }
   const current = resolveClickClackAccountConfig(cfg, account.accountId);
   const endpoints = resolveClickClackAccountEndpoints(current);
-  // Startup resolves workspace selectors and discovers optional bot identity.
-  // Compare the authored selectors, not those transport-resolved replacements.
   return (
     current.enabled !== false &&
     Boolean(endpoints.baseUrl && current.workspace?.trim()) &&
@@ -258,19 +259,13 @@ export function resolveClickClackAccountMetadata(params: {
     systemPrompt: normalizeOptionalString(merged.systemPrompt),
     toolsAllow: merged.toolsAllow,
     defaultTo: merged.defaultTo?.trim() || "channel:general",
-    allowFrom: merged.allowFrom ?? ["*"],
+    allowFrom: resolveClickClackAllowFrom(merged),
     reconnectMs: resolveIntegerOption(merged.reconnectMs, DEFAULT_RECONNECT_MS, {
       min: MIN_RECONNECT_MS,
       max: MAX_RECONNECT_MS,
     }),
-    // Durable activity rows require an agent_activity:write bot token scope on
-    // the ClickClack side, so this stays a per-account opt-in (default off),
-    // matching the streaming-progress commentary opt-in precedent.
     agentActivity: merged.agentActivity === true,
-    // Native progress is a compatibility-sensitive endpoint opt-in.
     nativeProgress: merged.nativeProgress === true,
-    // Command-menu sync is best effort and current bot:write tokens include
-    // commands:write, so resolved accounts default on unless explicitly disabled.
     commandMenu: merged.commandMenu !== false,
     discussions: {
       enabled: merged.discussions?.enabled === true,
@@ -286,13 +281,12 @@ export function resolveClickClackAccountMetadata(params: {
     groups: merged.groups ?? {},
     config: {
       ...merged,
-      allowFrom: merged.allowFrom ?? ["*"],
+      allowFrom: resolveClickClackAllowFrom(merged),
     },
     apiEndpoint,
   };
 }
 
-/** Compatibility for explicit synchronous SDK account and scoped-access callers. */
 export function resolveClickClackAccount(
   params: Parameters<typeof resolveClickClackAccountMetadata>[0],
 ): ResolvedClickClackAccount {
@@ -311,7 +305,6 @@ export function resolveClickClackAccount(
     : account;
 }
 
-/** Operational callers prepare the current external credential without blocking the Gateway. */
 export async function resolveClickClackAccountAsync(
   params: Parameters<typeof resolveClickClackAccountMetadata>[0],
 ): Promise<ResolvedClickClackAccount> {
@@ -348,7 +341,6 @@ export async function resolveClickClackAccountAsync(
   }
 }
 
-/** Read-only snapshots use configured facts; the channel lifetime owns credential health. */
 export function inspectClickClackAccount(cfg: CoreConfig, rawAccountId?: string | null) {
   const accountId = normalizeAccountId(rawAccountId);
   const config = resolveClickClackAccountConfig(cfg, accountId);

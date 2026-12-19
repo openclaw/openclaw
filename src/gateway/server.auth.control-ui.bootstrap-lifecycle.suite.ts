@@ -153,7 +153,6 @@ export function registerControlUiBootstrapLifecycleSuite(): void {
     const { identityPath, identity } = await createOperatorIdentityFixture(
       "openclaw-bootstrap-node-reject-",
     );
-    // iOS uses the node-only setup handoff; Android remains approval-bound for this profile.
     const client = {
       id: "openclaw-android",
       version: "2026.3.30",

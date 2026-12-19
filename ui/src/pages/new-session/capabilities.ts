@@ -15,7 +15,6 @@ import type { DraftGatewayState } from "./draft-gateway-state.ts";
 
 registerChatComposerEnglish();
 
-/** Synchronous tool intent survives renderer changes and is read directly at submission. */
 export class NewSessionCapabilities {
   private readonly skillCatalog: ComposerSkillCatalog;
   private toolOverridesValue: SessionToolOverrides | null = null;

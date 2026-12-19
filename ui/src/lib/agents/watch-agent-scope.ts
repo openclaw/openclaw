@@ -24,7 +24,6 @@ export function watchAgentScope(
       );
     };
     sync();
-    // Watch semantic scope changes across selection-source replacements.
     return selection.subscribe(sync);
   };
 }

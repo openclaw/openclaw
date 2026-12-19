@@ -7,6 +7,7 @@ import {
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import type { SessionActivityFields } from "../../gateway/session-utils-core.js";
 import type { GatewaySessionRow } from "../../gateway/session-utils.types.js";
 import {
   isPrivateSessionAudience,
@@ -84,8 +85,12 @@ export const SessionListRowSchema = Type.Object(
       "contextTokens",
       "totalTokens",
       "status",
+      "backgroundProcessCount",
+      "waitingForBackgroundProcess",
+      "yieldWaitReasons",
       "childSessions",
     ]).properties,
+    subagentRunState: Type.Optional(Type.Literal("paused")),
     agentId: Type.String(),
     kind: stringEnum(SESSION_LIST_KINDS),
     channel: Type.String(),
@@ -120,6 +125,18 @@ export type GatewaySessionListRow = Omit<
 
 export type SessionListRow = Static<typeof SessionListRowSchema>;
 
+export function sessionToolActivity(row: SessionActivityFields): SessionActivityFields {
+  return {
+    ...(row.backgroundProcessCount !== undefined
+      ? { backgroundProcessCount: row.backgroundProcessCount }
+      : {}),
+    ...(row.waitingForBackgroundProcess !== undefined
+      ? { waitingForBackgroundProcess: row.waitingForBackgroundProcess }
+      : {}),
+    ...(row.yieldWaitReasons !== undefined ? { yieldWaitReasons: row.yieldWaitReasons } : {}),
+  };
+}
+
 export function resolveSessionToolContext(opts?: {
   agentId?: string;
   agentSessionKey?: string;
@@ -132,8 +149,6 @@ export function resolveSessionToolContext(opts?: {
   return {
     cfg,
     a2aPolicy: createAgentToAgentPolicy(cfg, { sandboxed: opts?.sandboxed }),
-    // Only read-tool constructors accept this host-bound scope. The temporary
-    // auxiliary run keeps its execution identity but can read just the observed session.
     sessionVisibility: opts?.sessionReadScopeKey
       ? ("self" as const)
       : resolveEffectiveSessionToolsVisibility({ cfg, sandboxed: opts?.sandboxed === true }),
@@ -146,11 +161,6 @@ export function resolveSessionToolContext(opts?: {
   };
 }
 
-/**
- * Admit one read call. Under the sandbox spawn-tree clamp, the authenticated requester may also
- * read sessions they created, decided per row by the visibility owner. The current session's
- * audience is read once here: results land in its transcript.
- */
 export async function resolveSessionReadToolContext(
   opts: Parameters<typeof resolveSessionToolContext>[0],
   callGateway: AgentToolGatewayRequestCaller = callAgentToolGatewayRequest,
@@ -158,7 +168,6 @@ export async function resolveSessionReadToolContext(
   const context = resolveSessionToolContext(opts);
   let creatorReads: SessionCreatorReads | undefined;
   const profileId = resolveGatewayToolOperatorSelection().operatorAuthority?.profileId;
-  // The Gateway owner is owner-equivalent on every session, so its sharing role names no creator.
   if (
     context.restrictToSpawned &&
     !opts?.sessionReadScopeKey &&
@@ -175,7 +184,6 @@ export async function resolveSessionReadToolContext(
       config: context.cfg,
     };
   }
-  // Creator rows are outside the spawn tree; discovery must not pre-drop them.
   return {
     ...context,
     restrictToSpawned: context.restrictToSpawned && !creatorReads,

@@ -63,12 +63,10 @@ it.each([false, true])("reads the warm owner (independent=%s)", (independent) =>
   createSource().verifyRead(independent),
 );
 
-// Windows SQLite handles do not allow renaming the open native database.
 it.runIf(process.platform !== "win32")(
   "keeps the original native rows when its pathname has been replaced",
   async () => {
     const { options, database, verifyRead } = createSource();
-    // Keep this fixture's committed bytes in its main file before moving the pathname.
     database.db.exec("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE");
     const originalPath = `${options.path}.original`;
     fs.renameSync(options.path, originalPath);

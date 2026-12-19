@@ -44,7 +44,6 @@ async function startRfbHarness(expectedStreams: number, endAfterRequest?: Promis
   let completedStreams = 0;
   const done = createDeferred();
   const { server, peers } = createSocketServer(cleanups, (socket) => {
-    // Session teardown destroys client sockets; the synthetic server owns the matching resets.
     socket.on("error", handlePeerTeardownError);
     connectionCount += 1;
     const reader = new SocketReader(socket);

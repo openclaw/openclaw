@@ -66,7 +66,6 @@ const finding = JSON.stringify({
 const skillPath = (...parts: string[]) => path.join(resolveWorkshopSkillsDir({}, "main"), ...parts);
 const live = (filePath?: string) => viewWorkshopSkill({}, "main", "deploy", filePath);
 
-/** Answers each diet call by role: rewrite plan, reviewer, or repair. */
 function scripted(replies: { plan?: string; audits: string[]; repair?: string }) {
   const calls: string[] = [];
   const prompts: string[] = [];
@@ -132,7 +131,6 @@ it("publishes a reviewed diet as one versioned change that restore fully undoes"
   expect(await listWorkshopChanges("main", { limit: 10 })).toEqual([change]);
   expect(change?.summary).toMatch(/^diet: SKILL\.md \d+\.\d → 0\.\d KB; moved 2 section\(s\)/);
   expect((await live()).content).toBe(`${FRONTMATTER}\n${SLIM}\n`);
-  // Moved sections are verbatim, with links re-pointed from the skill root to references/.
   expect((await live("references/branches.md")).content).toBe(
     [
       "# Deploy branches",
@@ -326,7 +324,6 @@ it("makes no further model call once learning leaves auto mode mid-diet", async 
 
 it("rechecks Workshop's live config from the completion harness before sending each prompt", async () => {
   await seed();
-  // The harness invokes the caller's guard in its own async context.
   const inHarness = AsyncLocalStorage.snapshot();
   const { complete, calls } = scripted({ audits: [clean] });
   const host = await import("openclaw/plugin-sdk/skill-workshop-host-runtime");
@@ -374,7 +371,6 @@ it("diets only oversized, settled skills and rotates rejected candidates by day"
     expect(await listWorkshopChanges("main", { limit: 10 })).toEqual([]);
   }
 
-  // Rejected diets keep both candidates eligible, so the selected names must really rotate.
   const other = LIVE.replace("name: deploy", "name: other");
   await seed();
   await seed(other, 2 * DAY_MS, "other");

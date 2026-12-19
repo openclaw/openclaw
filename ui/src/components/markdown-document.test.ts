@@ -1,4 +1,3 @@
-// Control UI tests cover full-document markdown behavior.
 import { describe, expect, it } from "vitest";
 import { htmlFragment } from "./markdown.test-support.ts";
 import { toSanitizedMarkdownHtml } from "./markdown.ts";

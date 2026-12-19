@@ -1,5 +1,3 @@
-// Z.ai live tests verify GLM completions against the real provider when live
-// credentials and live-test flags are enabled.
 import { completeSimple, type Model } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import { isTruthyEnvValue } from "../infra/env.js";
@@ -43,8 +41,6 @@ async function expectModelReturnsAssistantText(
       { apiKey: ZAI_KEY, maxTokens, reasoning: modelId === "glm-5.4" ? "max" : undefined },
     );
 
-  // A small probe cap can occasionally yield only hidden reasoning even though
-  // production allows much more output. Retry once, but still require visible text.
   const initial = await complete(1_024);
   let final = initial;
   let text = extractNonEmptyAssistantText(final.content);

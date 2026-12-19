@@ -1,4 +1,4 @@
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { asNullableRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayEventFrame } from "../api/gateway.ts";
 import {
   invalidateChatMetadataForSessionEvent,
@@ -16,34 +16,34 @@ export function handleShellMetadataEvent(
   event: GatewayEventFrame,
 ): void {
   const client = context?.gateway?.snapshot.client;
-  if (client && event.event === "sessions.changed") {
+  if (!context || !client) {
+    return;
+  }
+  if (event.event === "sessions.changed") {
     invalidateChatMetadataForSessionEvent(client, event.payload, {
-      hello: context?.gateway.snapshot.hello,
-      agentsList: context?.agents.state.agentsList,
+      hello: context.gateway.snapshot.hello,
+      agentsList: context.agents.state.agentsList,
     });
+    return;
   }
-  const modelInvalidation = modelCatalogEventInvalidation(event);
-  const metadataChange =
-    event.event === "chat.metadata.changed" ? asNullableRecord(event.payload) : undefined;
+  if (event.event !== "chat.metadata.changed") {
+    return;
+  }
+  const metadataChange = asNullableRecord(event.payload);
+  const agentId = readStringField(metadataChange, "agentId");
   const commandsChanged = metadataChange?.commandsChanged !== false;
-  if (client && modelAuthEventInvalidates(event)) {
-    invalidateModelAuthStatusRequests(
-      client,
-      typeof metadataChange?.agentId === "string" ? metadataChange.agentId : undefined,
-    );
+  const modelInvalidation = modelCatalogEventInvalidation(event);
+  if (modelAuthEventInvalidates(event)) {
+    invalidateModelAuthStatusRequests(client, agentId);
   }
-  if (
-    client &&
-    (modelInvalidation || (event.event === "chat.metadata.changed" && commandsChanged))
-  ) {
+  if (modelInvalidation || commandsChanged) {
     invalidateChatMetadataStore(
       client,
-      typeof metadataChange?.agentId === "string" ? { agentId: metadataChange.agentId } : undefined,
+      agentId === undefined ? undefined : { agentId },
       undefined,
       modelInvalidation ?? "preserve",
       {
         commandsChanged,
-        // Fulfillment observations change speed hints, not session descriptor facts.
         refreshSessionFacts: metadataChange?.authChanged !== false,
       },
     );

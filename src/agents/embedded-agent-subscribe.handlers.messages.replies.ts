@@ -1,6 +1,3 @@
-/**
- * Owns pending assistant reply directives and tool-media handoff.
- */
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import type { ReplyDirectiveParseResult } from "../auto-reply/reply/reply-directives.js";
@@ -24,7 +21,6 @@ export function hasReplyDirectiveMetadata(
   );
 }
 
-/** Moves queued tool media into a non-reasoning assistant reply payload. */
 export function consumePendingToolMediaIntoReply(
   state: PendingToolMediaState,
   payload: BlockReplyPayload,
@@ -38,8 +34,6 @@ export function consumePendingToolMediaIntoReply(
   }
   let mergedPayload: BlockReplyPayload;
   if ((payload.mediaUrls ?? []).some((url) => url.trim().length > 0)) {
-    // Pending tool media is a fallback delivery queue; explicit final media is
-    // the assistant's user-visible selection, while tool output remains in the transcript.
     const metadataByUrl = new Map(
       (pendingMedia.mediaUrls ?? []).map((url, index) => [
         url,
@@ -79,7 +73,6 @@ export function consumePendingToolMediaIntoReply(
   return mergedPayload;
 }
 
-/** Restores reserved tool media after its outbound delivery was rejected. */
 export function restorePendingToolMediaReply(
   state: PendingToolMediaState &
     Pick<EmbeddedAgentSubscribeState, "pendingToolMediaDeliveryFailed">,
@@ -108,7 +101,6 @@ export function restorePendingToolMediaReply(
   state.pendingToolMediaDeliveryFailed = true;
 }
 
-/** Reads queued tool media without clearing it. */
 export function readPendingToolMediaReply(state: PendingToolMediaState): BlockReplyPayload | null {
   if (state.pendingToolMediaUrls.length === 0 && !state.pendingToolAudioAsVoice) {
     return null;
@@ -152,8 +144,6 @@ export function recordPendingAssistantReplyDirectives(
     return;
   }
   const current = state.pendingAssistantReplyDirectives;
-  // Closing an inline span can retract provisional tags. Keep only source
-  // occurrences after the first still-unconsumed voice directive's boundary.
   const audioAsVoice = Boolean(
     parsed.audioAsVoice ||
     (current?.audioAsVoice &&
@@ -175,7 +165,6 @@ export function recordPendingAssistantReplyDirectives(
   };
 }
 
-/** Merges pending reply directives into one reply payload and clears them. */
 export function consumePendingAssistantReplyDirectivesIntoReply(
   state: Pick<EmbeddedAgentSubscribeState, "pendingAssistantReplyDirectives">,
   payload: BlockReplyPayload,
@@ -203,7 +192,6 @@ export function hasAssistantVisibleReply(params: {
   return resolveSendableOutboundReplyParts(params).hasContent || Boolean(params.audioAsVoice);
 }
 
-/** Exact tool-owned media that the managed WebChat pipeline may hide from display text. */
 export function resolveManagedStreamMediaUrls(
   state: Pick<EmbeddedAgentSubscribeState, "pendingToolMediaTrustByUrl">,
   mediaUrls: readonly string[],

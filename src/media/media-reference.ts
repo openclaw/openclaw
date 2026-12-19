@@ -17,7 +17,6 @@ export {
   parseInboundMediaUri,
 } from "./inbound-media-uri.js";
 
-/** Classifies media reference schemes before local resolution or sandbox rewriting. */
 export function classifyMediaReferenceSource(
   source: string,
   options?: { allowDataUrl?: boolean },
@@ -53,7 +52,6 @@ export function classifyMediaReferenceSource(
   };
 }
 
-/** Rewrites inbound media-store URIs to sandbox-relative paths for staged agent inputs. */
 export function resolveMediaReferenceSandboxPath(
   source: string,
   inboundDir = "media/inbound",
@@ -69,7 +67,6 @@ export function resolveMediaReferenceSandboxPath(
   };
 }
 
-/** Resolves inbound media:// URIs or first-level inbound file paths to concrete store files. */
 export async function resolveInboundMediaReference(source: string): Promise<{
   id: string;
   physicalPath: string;
@@ -95,8 +92,6 @@ export async function resolveInboundMediaReference(source: string): Promise<{
   const rawInboundDir = path.resolve(getMediaDir(), "inbound");
   const rawResolvedPath = path.resolve(localPath);
   const rawRel = path.relative(rawInboundDir, rawResolvedPath);
-  // Canonical fallback catches symlinks and moved state dirs before accepting direct paths. Both
-  // sides use the same existing-prefix spelling so a missing file still matches its store.
   let rel = rawRel;
   if (!rawRel || relativePathEscapesRoot(rawRel)) {
     const [canonicalInboundDir, canonicalPath] = await Promise.all([
@@ -118,7 +113,6 @@ export async function resolveInboundMediaReference(source: string): Promise<{
   };
 }
 
-/** Resolves a media reference while preserving whether it belongs to the inbound store. */
 export async function resolveMediaReferenceLocalPathInfo(source: string) {
   const normalizedSource = normalizeMediaReferenceSource(source);
   const inboundReference = await resolveInboundMediaReference(normalizedSource);
@@ -127,7 +121,6 @@ export async function resolveMediaReferenceLocalPathInfo(source: string) {
     : { kind: "local" as const, path: normalizedSource };
 }
 
-/** Converts inbound media references for callers that need a direct local file path. */
 export async function resolveMediaReferenceLocalPath(source: string): Promise<string> {
   return (await resolveMediaReferenceLocalPathInfo(source)).path;
 }

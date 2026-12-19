@@ -1,4 +1,3 @@
-// Module loader tests cover channel plugin module resolution and import failure handling.
 import fs from "node:fs";
 import path from "node:path";
 import { importFreshModule } from "openclaw/plugin-sdk/test-fixtures";

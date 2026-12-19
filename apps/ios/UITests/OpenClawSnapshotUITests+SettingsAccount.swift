@@ -24,17 +24,8 @@ extension OpenClawSnapshotUITests {
             "--openclaw-appearance", "dark", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let field = app.textFields["Enter setup code"]
-        XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        field.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 45))
-        app.buttons["Go to Chat"].tap()
+        submitGatewaySetupLink(in: app) { $0.typeText(setupCode) }
+        XCTAssertTrue(app.buttons["RootTabs.Sidebar.Show"].wait(for: \.isHittable, toEqual: true, timeout: 60))
         let fixture = try await control("release")
         XCTAssertGreaterThan(fixture["operatorConnections"] ?? 0, 0, "The app must be paired to this test's Gateway")
         func openSettings() throws {

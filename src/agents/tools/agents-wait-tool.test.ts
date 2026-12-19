@@ -1,5 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  captureAgent,
+  makeCall,
+  user,
+} from "../../../packages/agent-core/src/agent-loop.test-support.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { typeCheckSources } from "../../../test/helpers/typescript.js";
 import { projectAgentHistoryActivity } from "../../infra/agent-activity-events.js";
@@ -86,7 +91,6 @@ import {
   waitAtBoundary,
 } from "./agents-wait-tool.test-support.js";
 
-// These read cases retain the actual publisher while the tool's subscription stays mocked.
 function persistCollectorReadFixture(
   state: Pick<RegistryState, "publishSubagentRunsAfterAtomicStore">,
   entry: SubagentRunRecord,
@@ -206,6 +210,34 @@ describe("agents_wait", () => {
       .mockImplementation(async (runIds) => preparedRuns(() => selectRuns(records, runIds)));
   });
 
+  it("lets a chat correction end agents_wait while the child keeps running", async () => {
+    const child = addRun("working");
+    const tool = createMainSessionWaitTool();
+    const call = {
+      ...makeCall(tool.name),
+      arguments: { ids: [child.runId], awaitResults: true, timeoutSeconds: 3 },
+    };
+    const { agent, requests } = captureAgent([tool], {}, [
+      [call],
+      [{ type: "text", text: "done" }],
+    ]);
+    const run = agent.prompt("Collect the child result");
+    await vi.waitFor(() => expect(registryEvents.listeners.size).toBe(1));
+    const correction = user("Stop waiting");
+    agent.admitSteeringMessage(correction, "after-tool")();
+    await run;
+    expect(requests[1]?.slice(-2)).toMatchObject([
+      { role: "toolResult", details: { reason: "user_steer" } },
+      correction,
+    ]);
+    expect(registryEvents.listeners.size).toBe(0);
+    expect(child.execution.status).toBe("running");
+    addRun(child.runId, { status: "done" });
+    expect((await tool.execute("collect", { ids: [child.runId] })).details).toMatchObject({
+      completed: [{ runId: child.runId, result: "result-working" }],
+    });
+  });
+
   it("composes real collector outputs through discovery, describe, and generated declarations", async () => {
     onTestFinished(resetCodeModeTestState);
     addRun("ready", {
@@ -245,7 +277,6 @@ describe("agents_wait", () => {
       },
     });
     const { file } = result.value as { file: { content: string } };
-    // Consume the intact guest declaration, with opaque collector-specific output.
     expect(file.content).not.toContain("truncated: true");
     const fileName = "/collector-consumer.ts";
     const source =
@@ -402,7 +433,6 @@ describe("agents_wait", () => {
       timestamp: 2,
     });
     records.clear();
-    // Settled facts survive the display-limit omission, including a child that failed.
     const facts = { runId: "finished-child", sessionKey: "agent:worker:subagent:w", label: "W" };
     const completed = [
       { ...facts, status: "done", result: "x".repeat(40_000) },
@@ -774,7 +804,6 @@ describe("agents_wait", () => {
       registryEvents.read.mockImplementation(async (runIds) => {
         readCount += 1;
         if (readCount === 3) {
-          // Observe starvation without waiting for the runner's timeout or stopping publications.
           overranDeadline.resolve();
           await releaseExtraRead.promise;
         }
@@ -982,8 +1011,6 @@ describe("agents_wait", () => {
       };
       try {
         await read;
-        // Registry I/O starts before the worker returns its checkpoint. Advance
-        // the fake clock only after its watchdog clears and off-VM waiting begins.
         expect(
           await Promise.race([parked.promise.then(() => "parked"), result.then(() => "finished")]),
         ).toBe("parked");

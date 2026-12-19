@@ -1,16 +1,25 @@
 import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import { getRegisteredAgentHarness } from "../../agents/harness/registry.js";
-import type { GatewayAgentRuntime } from "../../shared/session-types.js";
 import type {
   WorkerPlacementExecutionMode,
   WorkerSessionPlacementRecord,
 } from "./placement-record.js";
+import type { WorkerDevicePlacementRequirement } from "./service-contract.js";
 
 export function resolveWorkerPlacementRuntimeChangeError(
   placement: Pick<WorkerSessionPlacementRecord, "executionMode" | "state">,
-  executionMode: WorkerPlacementExecutionMode | undefined,
+  next: ReturnType<typeof resolveWorkerPlacementCapabilities>,
   sessionLabel = "Session",
+  deviceFolder = false,
+  environment?: { inference?: "worker" },
 ): string | undefined {
+  const { executionMode } = next;
+  if (next.devicePlacement?.sandboxExec && environment?.inference === "worker") {
+    return `${sessionLabel} runs on a cloud device placed with worker-local inference, which OpenClaw runtimes don't support. Keep the current runtime, or stop the cloud device and dispatch again with Gateway inference.`;
+  }
+  if (deviceFolder && next.devicePlacement?.sandboxExec !== true) {
+    return `${sessionLabel} runs in a device folder, which only OpenClaw runtimes support while placement is ${placement.state}. Keep an OpenClaw model, or create a session in another workspace.`;
+  }
   if (executionMode === placement.executionMode) {
     return undefined;
   }
@@ -19,16 +28,15 @@ export function resolveWorkerPlacementRuntimeChangeError(
     : `${sessionLabel} cannot select a runtime without cloud placement support while cloud worker placement is ${placement.state}.`;
 }
 
-/** Returns the bounded placement contract declared by one active agent runtime. */
 export function resolveWorkerPlacementCapabilities(runtime: string): {
   executionMode?: WorkerPlacementExecutionMode;
-  devicePlacement?: NonNullable<GatewayAgentRuntime["devicePlacement"]>;
+  devicePlacement?: WorkerDevicePlacementRequirement;
 } {
   const runtimeId = runtime.trim();
   if (runtimeId === OPENCLAW_AGENT_RUNTIME_ID) {
     return {
-      executionMode: "worker-turn",
-      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: true },
+      executionMode: "remote-exec",
+      devicePlacement: { requiredNodeCommands: [], consumesWorkerSlot: false, sandboxExec: true },
     };
   }
   const placement = getRegisteredAgentHarness(runtimeId)?.harness.cloudPlacement;
@@ -39,8 +47,12 @@ export function resolveWorkerPlacementCapabilities(runtime: string): {
   if (!requirement) {
     return { executionMode: placement.mode };
   }
-  const requiredNodeCommands = [...new Set(requirement.requiredNodeCommands)].toSorted();
-  // Invalid declarations disable placement. Dropping a command would silently weaken authority.
+  // Index reads stay plain data reads on the plugin view; iterating would call plugin code,
+  // which a serial plugin replacement refuses while the previous generation is still listed.
+  const declared = requirement.requiredNodeCommands;
+  const requiredNodeCommands = [
+    ...new Set(Array.from({ length: declared.length }, (_, index) => declared[index]!)),
+  ].toSorted();
   if (
     requiredNodeCommands.length > 32 ||
     requiredNodeCommands.some(

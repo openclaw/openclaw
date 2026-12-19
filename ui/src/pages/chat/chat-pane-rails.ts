@@ -17,7 +17,6 @@ import {
 
 type ChatPaneSidebarLayout = Parameters<typeof isSidebarSlotVisible>[0];
 
-/** Shared by rail clicks and keyboard shortcuts; opening a panel is not a preference write. */
 export function openPreferredSidebarPanel(
   state: ChatPageHost,
   layout: ChatPaneSidebarLayout,
@@ -60,7 +59,6 @@ export function filesJump(
 }
 
 export function releaseAttachmentWorkspaceOwner(state: ChatPageHost, slot: SidebarSlotId): void {
-  // Closing the Files slot releases its previews, never their underlying files.
   if (slot === "workspace") {
     clearSessionWorkspacePreviews(state);
   }
@@ -69,7 +67,6 @@ export function releaseAttachmentWorkspaceOwner(state: ChatPageHost, slot: Sideb
 export function createChatPaneRails(params: {
   state: ChatPageHost;
   sidebarLayout: ChatPaneSidebarLayout;
-  /** Visibility only; all mutations still use sidebarLayout. */
   visibleLayout?: ChatPaneSidebarLayout;
   presentationId: string;
   presentation?: "desktop" | "mobile";
@@ -77,7 +74,6 @@ export function createChatPaneRails(params: {
   paneLabel?: string;
   presented: boolean;
   gatewaySnapshot: Parameters<typeof isDesktopPanelAvailable>[0];
-  setObserverVisibility: (visible: boolean) => void;
   updateSidebarLayout: ChatPageHost["updateSidebarLayout"];
   onOpenPanel?: (slot: SidebarSlotId) => void;
 }) {
@@ -85,16 +81,14 @@ export function createChatPaneRails(params: {
   const isPanelVisible = (slot: SidebarSlotId) =>
     isSidebarSlotVisible(params.visibleLayout ?? sidebarLayout, slot);
   const openPanelSlot = (slot: SidebarSlotId) => {
-    params.updateSidebarLayout(openPreferredSidebarPanel(state, sidebarLayout, slot));
     if (slot === "companion") {
-      params.setObserverVisibility(true);
+      void state.openSessionCompanion?.("");
+      return;
     }
+    params.updateSidebarLayout(openPreferredSidebarPanel(state, sidebarLayout, slot));
     params.onOpenPanel?.(slot);
   };
   const closePanelSlot = (slot: SidebarSlotId) => {
-    if (slot === "companion") {
-      params.setObserverVisibility(false);
-    }
     releaseAttachmentWorkspaceOwner(state, slot);
     params.updateSidebarLayout(closeSlot(sidebarLayout, slot));
   };

@@ -91,10 +91,10 @@ transport selection and are not rejected by this plugin.
   process. When OTel export is configured and
   the plugin is enabled, that same CLI process starts one exporter instance for
   the run and flushes buffered spans, metrics, and logs before the process exits.
-  The CLI waits at most 5 seconds for the diagnostic-event queue to drain and 10
-  more for the flush, so an unreachable collector cannot hold the command open.
-  A collector that accepts the connection but never answers can still delay exit
-  until the exporter's own request timeout (`OTEL_EXPORTER_OTLP_TIMEOUT`).
+  The CLI waits at most 5 seconds for the diagnostic-event queue to drain, and
+  the plugin waits at most 3 seconds for its final flush, so an unreachable or
+  unresponsive collector cannot hold the command open. If the collector hasn't
+  answered by then, the plugin logs a warning that unsent telemetry may be lost.
   Plugin registration resources remain open until exporter cleanup finishes,
   even when either wait times out.
   In JSON output mode, these one-shot runs suppress only the stdout JSONL log

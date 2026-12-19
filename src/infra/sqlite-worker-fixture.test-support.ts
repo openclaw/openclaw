@@ -60,7 +60,6 @@ export function holdCreatedFileCallback(pathname: string) {
   return holdFileOpenCallback(pathname, "wx+");
 }
 
-// Hold the actual successful OS callback while its native owner settles.
 export function holdFileOpenCallback(pathname: string, expectedFlags: "wx+" | "r") {
   const entered = createDeferredCore();
   let descriptor: number | undefined;

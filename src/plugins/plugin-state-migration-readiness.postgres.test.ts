@@ -44,9 +44,7 @@ it.skipIf(!connection)(
             withOpenClawTestState({ label: "plugin-readiness-postgres" }, async (state) => {
               await state.writeConfig(config);
               withEngineStoreAdmission(() => openOpenClawStateDatabase({ env: state.env }));
-              // Gateway startup loads plugins asynchronously, so the worker reads the ledger first.
               expect(await readPluginStateMigrationReadinessAsync({ env: state.env })).toEqual([]);
-              // Request-time synchronous loads must reuse that result on the Gateway thread.
               expect(readPluginStateMigrationReadiness({ env: state.env })).toEqual([]);
             }),
         );

@@ -51,7 +51,6 @@ export type WorkerConnectionOptions = {
   heartbeatParams?: () => Pick<WorkerHeartbeatParams, "githubGeneration">;
   onHeartbeat?: (result: WorkerHeartbeatResult, assertCurrent: () => void) => Promise<void>;
   onConnectionFailure?: (error: Error | undefined) => void;
-  /** The compressed hello has flushed; local preparation can no longer delay its send. */
   onHelloSent?: () => void;
 };
 
@@ -79,8 +78,6 @@ export class WorkerAdmissionError extends Error {
   }
 }
 
-// One worker admission window; the launch adapter also uses it to cap re-arms
-// within the minted credential's lifetime.
 export const WORKER_ADMISSION_DEADLINE_MS = 120_000;
 
 export class WorkerAdmissionDeadlineExceededError extends Error {
@@ -90,8 +87,6 @@ export class WorkerAdmissionDeadlineExceededError extends Error {
   }
 }
 
-// Only the initial admission boundary can author this result. A reconnect deadline
-// after execution started cannot prove that replaying the turn is safe.
 export const WorkerAdmissionDeadlineResultSchema = workerProtocolObject({
   status: z.literal("not-started"),
   reason: z.literal("admission-deadline"),
@@ -100,13 +95,6 @@ export const WorkerAdmissionDeadlineResultSchema = workerProtocolObject({
     .min(1)
     .refine((value) => Buffer.byteLength(value, "utf8") <= 4_096 && !/[\r\n\0]/u.test(value)),
 });
-export type WorkerAdmissionDeadlineResult = z.infer<typeof WorkerAdmissionDeadlineResultSchema>;
-
-export function parseWorkerAdmissionDeadlineResult(
-  value: unknown,
-): WorkerAdmissionDeadlineResult | undefined {
-  return WorkerAdmissionDeadlineResultSchema.safeParse(value).data;
-}
 
 export class WorkerFencedError extends Error {
   constructor(readonly reason: WorkerProtocolCloseReason) {
@@ -145,7 +133,6 @@ export function formatWorkerConnectionFailure(
     options.connectParams.admission.credential,
     ...(access ? [access.clientId, access.clientSecret] : []),
   ];
-  // Scrub before truncating so a cut credential cannot escape into stderr or IPC.
   for (const credential of credentials) {
     for (const value of [
       credential,

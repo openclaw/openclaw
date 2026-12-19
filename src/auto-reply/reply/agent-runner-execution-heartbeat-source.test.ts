@@ -66,7 +66,6 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
         | undefined;
       let sendError: unknown;
       runAgent.mockImplementationOnce(async (runParams: RunEmbeddedAgentInternalParams) => {
-        // Exercise the actual runner policy and tool factory while the run owns delivery.
         const message = (
           await createOpenClawToolsAsync({
             config: runParams.config,
@@ -144,8 +143,6 @@ describe.each(["cli", "embedded"] as const)("%s source delivery", (runtime) => {
       } catch (error) {
         sourceFailure = error;
       }
-      // CLI is already admitted by its candidate owner; embedded admission is
-      // deferred to the runner. Both must retain the original live authority.
       if (!isCli) {
         try {
           await params.preparedRunAdmission!.admit(runtime, "source-test-runtime");

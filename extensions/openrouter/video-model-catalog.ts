@@ -39,8 +39,6 @@ type OpenRouterVideoModelCatalogCapabilities = VideoGenerationProviderCapabiliti
 type OpenRouterVideoRequestConfig = Parameters<typeof sanitizeConfiguredModelProviderRequest>[0];
 
 function normalizeNumberArray(value: unknown): number[] {
-  // OpenRouter reports "any duration" as -1 for some models; the runtime resolver drops
-  // non-positive values, so the catalog must not carry them either.
   return Array.isArray(value)
     ? value.filter(
         (entry): entry is number =>
@@ -63,10 +61,17 @@ function normalizeFrameImageRoles(value: unknown): Array<"first_frame" | "last_f
 
 function buildOpenRouterVideoModelCapabilities(
   model: Record<string, unknown>,
+  inputImageRoles: VideoGenerationModelCapabilitiesContext["inputImageRoles"] = [],
 ): OpenRouterVideoModelCatalogCapabilities {
   const aspectRatios = normalizeTrimmedStringList(model.supported_aspect_ratios);
   const durations = normalizeNumberArray(model.supported_durations);
   const frameImages = normalizeFrameImageRoles(model.supported_frame_images);
+  const referencesOnly = inputImageRoles.every(
+    (role) => normalizeOptionalString(role)?.toLowerCase() === "reference_image",
+  );
+  const maxInputImages = referencesOnly
+    ? Math.max(frameImages.length, inputImageRoles.length)
+    : frameImages.length;
   const resolutions = normalizeResolutionArray(model.supported_resolutions);
   const sizes = normalizeTrimmedStringList(model.supported_sizes);
   const allowedPassthroughParameters = normalizeTrimmedStringList(
@@ -105,8 +110,9 @@ function buildOpenRouterVideoModelCapabilities(
     generate: modeCapabilities,
     imageToVideo: {
       enabled: frameImages.length > 0,
+      supportedImageRoles: [...frameImages, "reference_image"],
       ...modeCapabilities,
-      ...(frameImages.length > 0 ? { maxInputImages: frameImages.length } : {}),
+      ...(frameImages.length > 0 ? { maxInputImages } : {}),
     },
     videoToVideo: {
       enabled: false,
@@ -156,7 +162,6 @@ async function fetchOpenRouterModels(params: {
   const kind = params.surface === "videos" ? "video" : "image";
   const label = `OpenRouter ${kind} models request failed`;
   return await getCachedLiveCatalogValue({
-    // Reordered equivalent policies may refetch; distinct auth/network policies stay isolated.
     keyParts: ["openrouter", `${kind}-models`, baseUrl, params.apiKey, request ?? null],
     load: async () => {
       const { response, release } = await fetchOpenRouterVideoGet({
@@ -178,7 +183,6 @@ async function fetchOpenRouterModels(params: {
   });
 }
 
-/** Image models OpenRouter serves for this key, from `GET /images/models`. */
 export async function listOpenRouterImageModelCatalog(
   ctx: UnifiedModelCatalogProviderContext,
 ): Promise<UnifiedModelCatalogEntry[] | null> {
@@ -271,5 +275,5 @@ export async function resolveOpenRouterVideoModelCapabilities(
     (row): row is Record<string, unknown> =>
       isRecord(row) && normalizeOptionalString(row.id) === ctx.model,
   );
-  return model ? buildOpenRouterVideoModelCapabilities(model) : undefined;
+  return model ? buildOpenRouterVideoModelCapabilities(model, ctx.inputImageRoles) : undefined;
 }

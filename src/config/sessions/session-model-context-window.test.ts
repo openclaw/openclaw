@@ -146,7 +146,6 @@ it("keeps the current turn's request when its tool frames exceed the byte cap, n
       maxEvents: 100,
     }).map(({ entry }) => entry.seq),
   ).toEqual([0, 3, 4, 5]);
-  // A displaced result whose call precedes the request cannot ride along without that call.
   const displaced = [
     requests[0]!,
     requests[1]!,

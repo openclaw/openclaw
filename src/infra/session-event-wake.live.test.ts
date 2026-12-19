@@ -28,7 +28,6 @@ async function readMessages(config: OpenClawConfig, sessionKey: string): Promise
   const { storePath, entry } = await loadGatewaySessionEntryReadOnlyInWorker({
     cfg: config,
     key: sessionKey,
-    // The child Gateway's writes cannot invalidate this process's retained exact-row facts.
     exactRead: false,
   });
   if (!entry?.sessionId) {
@@ -140,7 +139,6 @@ describeLive("session event wake through a live Gateway", () => {
           path.join(workspace, "AGENTS.md"),
           "Follow exact reply instructions. Reply markers are opaque identifiers: copy every character verbatim without shortening or changing case. This workspace contains only synthetic live-test data.\n",
         );
-        // The external gate establishes foreground-final-before-process-exit ordering.
         await writeGateFixture(workspace, "completion", completionReply, exitCode);
         if (busySibling) {
           await writeGateFixture(workspace, "sibling", siblingReply, 0);
@@ -270,8 +268,6 @@ describeLive("session event wake through a live Gateway", () => {
         await vi.waitFor(
           async () => {
             expect(instance.logs()).not.toContain("Async work scope is closed");
-            // Internal sessions require a result; a persisted reply alone can
-            // precede finalization or recovery and is not a settled snapshot.
             const described = await client!.request<{ session: { hasActiveRun: boolean } }>(
               "sessions.describe",
               { key: sessionKey },
@@ -319,7 +315,6 @@ describeLive("session event wake through a live Gateway", () => {
           ).toContain(siblingReply);
         }
 
-        // The success case also exercises an ordinary main-session schedule.
         if (!busySibling) {
           const scheduled = await client.request<{ id: string }>("cron.add", {
             agentId: "main",

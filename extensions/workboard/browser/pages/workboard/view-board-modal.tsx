@@ -35,9 +35,7 @@ export type BoardDraft = {
   create?: boolean;
   unlinkAutomation?: boolean;
   sessions?: WorkboardSessionsBoardSpec;
-  /** Editable copy of the whole saved scope; fields the editor does not show pass through. */
   scope?: SessionsBoardScope;
-  /** Opens the board's filters, which otherwise start collapsed under Advanced. */
   openScope?: boolean;
 };
 const originals = new WeakMap<
@@ -54,14 +52,12 @@ const SCOPE_OPTIONS = [
 type ScopeOption = (typeof SCOPE_OPTIONS)[number][0];
 
 function scopeIncludes(scope: SessionsBoardScope | undefined, option: ScopeOption): boolean {
-  // Subagents stay on a board unless its scope opts out; the other sessions opt in.
   return option === "includeSubagents"
     ? scope?.includeSubagents !== false
     : scope?.[option] === true;
 }
 
 function sessionColumnsKey(spec: WorkboardSessionsBoardSpec): string {
-  // The fallback selection treats an omitted flag and an explicit false alike.
   return JSON.stringify(
     spec.columns.map((column) => ({ ...column, fallback: column.fallback ?? false })),
   );
@@ -107,9 +103,10 @@ export function BoardModal(props: {
   draft: BoardDraft;
   automation?: BoardAutomationState;
   pageError?: string | null;
+  directoryError?: string | null;
+  onRetryDirectory?: () => void;
   onSaveError: (message?: string) => void;
   client: GatewayBrowserClient | null;
-  /** Session choices for a Sessions board's picked-session filter. */
   sessions: readonly SessionsScopeChoice[];
   readonly canWrite: boolean;
   onSaved: (board: WorkboardBoardMetadata) => void;
@@ -574,6 +571,8 @@ export function BoardModal(props: {
                 disabled={saving() || !props.canWrite}
                 client={props.client}
                 sessions={props.sessions}
+                directoryError={props.directoryError}
+                onRetryDirectory={props.onRetryDirectory}
                 onChange={props.onChange}
               />
             ) : undefined}

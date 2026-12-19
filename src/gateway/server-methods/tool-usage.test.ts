@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { restoreAndClearMocks } from "../../test-utils/mock-cleanup.js";
 import { toolUsageHandlers } from "./tool-usage.js";
 
 const mocks = vi.hoisted(() => ({
@@ -38,12 +39,9 @@ beforeEach(() => {
     ],
   });
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
-});
+afterEach(restoreAndClearMocks);
 
-async function invoke(method: string, params: Record<string, unknown> = {}) {
+async function invoke(method: string, params: Record<string, unknown>) {
   const respond = vi.fn();
   await toolUsageHandlers[method]!({
     params,

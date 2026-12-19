@@ -97,7 +97,6 @@ const pendingAgentQuestions = resolveGlobalMap<string, PendingAgentQuestion>(
   },
 );
 
-/** One reservation owns dispatch refusal while input is being resolved. */
 function reserveQuestionInput(state: PendingAgentQuestion, authority?: QuestionInputAuthority) {
   let refused = false;
   const refuse = (error: unknown): never => {
@@ -112,7 +111,6 @@ function reserveQuestionInput(state: PendingAgentQuestion, authority?: QuestionI
         throw new Error("pending question is no longer current");
       }
     } catch (error) {
-      // A known pre-dispatch refusal cannot be recovered as someone else's answer.
       refuse(error);
     }
   };
@@ -152,7 +150,6 @@ function reserveQuestionInput(state: PendingAgentQuestion, authority?: QuestionI
   };
 }
 
-/** Registers one gateway question as the next plain-text claim target for its session. */
 export function registerPendingAgentQuestion(params: {
   channelAnswerScope?: string;
   questionId: string;
@@ -212,14 +209,12 @@ export function registerPendingAgentQuestion(params: {
   };
 }
 
-/** Verified native-channel facts; absence of a stable sender is explicit. */
 export type ChannelQuestionCaller = Readonly<{
   channelId: string;
   accountId: string;
   senderId: string | null;
 }>;
 
-/** Apply the creator's frozen strict-collaboration choice at native input admission. */
 export async function authorizePendingAgentQuestionChannelAnswer(params: {
   cfg: OpenClawConfig;
   questionId: string;
@@ -228,8 +223,6 @@ export async function authorizePendingAgentQuestionChannelAnswer(params: {
 }): Promise<boolean> {
   const state = params.sessionKey ? pendingAgentQuestions.get(params.sessionKey.trim()) : undefined;
   if (!state || state.kind !== "gateway" || state.questionId !== params.questionId) {
-    // Standalone/client questions have no run binding. The Gateway question
-    // manager still owns terminal state after an agent run releases its binding.
     return true;
   }
   const authority = state.answerAuthority;
@@ -267,7 +260,6 @@ export async function authorizePendingAgentQuestionChannelAnswer(params: {
   );
 }
 
-/** Core ingress claims require the question creator's policy, not an answering-turn owner. */
 export async function claimPendingAgentQuestionAnswerFromCaller(params: {
   sessionKey?: string;
   text: string;
@@ -316,7 +308,6 @@ export async function claimPendingAgentQuestionAnswerFromCaller(params: {
   );
 }
 
-/** Owns reservation and persistence; absent questions return before checking caller authority. */
 export async function claimPendingAgentQuestionAnswer(params: {
   channelAnswerScope?: string;
   sessionKey?: string;
@@ -335,7 +326,6 @@ function readClaimableQuestion(key: string | undefined) {
     : undefined;
 }
 
-/** Retain the exact question across mailbox admission; a replacement cannot inherit this reply. */
 export function capturePendingChannelQuestion(sessionKey: string, scope: string) {
   const key = sessionKey.trim();
   const captured = readClaimableQuestion(key);
@@ -361,7 +351,6 @@ export function capturePendingChannelQuestion(sessionKey: string, scope: string)
     );
 }
 
-/** Core ingress revalidates its prepared route after question and source preparation. */
 export async function claimPreparedPendingAgentQuestionAnswer(
   params: Parameters<typeof claimPendingAgentQuestionAnswer>[0],
   assertPreparedCurrent: () => Promise<void>,
@@ -401,8 +390,6 @@ async function claimQuestionAnswer(
   let retainReservation = false;
   try {
     if (state.kind === "gateway" && !state.answer) {
-      // Both registration owners attach the answer before this continuation.
-      // Failed registration leaves this input available for ordinary steering.
       try {
         await state.registration;
       } catch {
@@ -416,8 +403,6 @@ async function claimQuestionAnswer(
       await reservation.prepareCurrent();
     }
     reservation.assertCurrent();
-    // Secret answers never create transcript custody. Only commit source bytes
-    // the caller already staged; ordinary callbacks retain their shipped behavior.
     if (state.kind !== "secret" || stagedSource) {
       try {
         if (sourceRecorder) {
@@ -429,7 +414,6 @@ async function claimQuestionAnswer(
           await params.persist?.();
         }
       } catch (error) {
-        // A failed ACP source write must reject while its asking turn is still open.
         options.onSourcePersistenceFailed?.();
         if (stagedSource) {
           throw new QuestionDispatchRefusedError("Question answer source was not persisted", {
@@ -473,8 +457,6 @@ async function claimQuestionAnswer(
         return false;
       }
       const rejection = readQuestionRejection(error);
-      // These resolve rejections precede commitment. UNAVAILABLE can follow a
-      // saved secret, and waiter rejection can follow commitment, so neither qualifies.
       if (rejection?.code === "INVALID_REQUEST" || rejection?.code === "FORBIDDEN") {
         if (
           rejection.code === "INVALID_REQUEST" &&
@@ -484,8 +466,6 @@ async function claimQuestionAnswer(
         }
         throw error;
       }
-      // The existing bounded waiter owns the deadline, not a shorter grace timer.
-      // Only this submission's receipt proves consumption; missing proof forbids replay.
       const answer = await state.answer?.catch(() => undefined);
       retainReservation = true;
       if (
@@ -506,7 +486,6 @@ async function claimQuestionAnswer(
   }
 }
 
-/** Cancels a question before the same inbound message takes another route. */
 export async function cancelPendingAgentQuestionForSession(params: {
   sessionKey?: string;
   resolvedBy: string;
@@ -532,14 +511,11 @@ export async function cancelPendingAgentQuestionForSession(params: {
       consumed = await withQuestionDispatchAuthority(reservation, () => state.settle());
       return consumed;
     }
-    // Shipped ordinary early cancellation is replayed by the registration owner.
-    // Source-bound cancellation instead waits here, retaining its exact assertion.
     state.cancelRequested = !sourceBound;
     if (sourceBound && !state.answer) {
       try {
         await state.registration;
       } catch {
-        // Registration failed before cancellation dispatch; leave the input unclaimed.
         return false;
       }
     }
@@ -567,7 +543,6 @@ export async function cancelPendingAgentQuestionForSession(params: {
   }
 }
 
-/** Presents one warned secret prompt and keeps its answer out of durable question records. */
 function runAgentHarnessSecretInput(
   params: RunAgentHarnessGatewayQuestionParams,
 ): Promise<string | undefined> {
@@ -614,14 +589,12 @@ function runAgentHarnessSecretInput(
       params.promptOptions,
     ).catch(() => {
       if (finish()) {
-        // Delivery errors can contain secret prompt data; record only the failed outcome.
         log.warn("Secret input prompt delivery failed; the pending input request was cancelled.");
       }
     });
   });
 }
 
-/** Registers, presents, and waits for one harness-owned gateway question record. */
 export async function runAgentHarnessGatewayQuestion(
   params: RunAgentHarnessGatewayQuestionParams,
 ): Promise<QuestionWaitAnswerResult> {
@@ -705,8 +678,6 @@ async function runScopedAgentHarnessQuestion(
   };
   const onAbort = () => {
     prompt.close();
-    // Release the session slot synchronously so a replacement request can register
-    // while the best-effort gateway cancellation finishes.
     claim.dispose();
     void cancel("run-abort").catch(() => undefined);
   };
@@ -721,8 +692,6 @@ async function runScopedAgentHarnessQuestion(
     if (request.id !== questionId) {
       throw new Error("question.request returned an unexpected question id");
     }
-    // Cancellation can race registration. Retry against the committed ID and
-    // never present a stale prompt after the inbound message took another route.
     if (claim.isCancellationRequested() || params.signal?.aborted) {
       const terminal = await cancel(params.signal?.aborted ? "run-abort" : "superseded-input");
       if (terminal?.status === "answered") {
@@ -754,12 +723,10 @@ async function runScopedAgentHarnessQuestion(
       if (terminal.status === "answered") {
         watchdogAttempt?.progress("semantic", "human_input:resolved");
       }
-      // The receipt belongs to the input claim, not the harness/model answer.
       return terminal.status === "answered"
         ? { status: terminal.status, answers: terminal.answers }
         : terminal;
     };
-    // A registration-time answer may briefly race the prompt; its terminal signal closes delivery.
     const delivery = deliverAgentHarnessQuestionPrompt(
       params.delivery,
       questionId,
@@ -789,9 +756,7 @@ async function runScopedAgentHarnessQuestion(
       if (terminal?.status === "answered") {
         return terminal;
       }
-    } catch {
-      // Preserve the original bridge failure.
-    }
+    } catch {}
     if (params.signal?.aborted) {
       return { status: "cancelled" };
     }

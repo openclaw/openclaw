@@ -155,7 +155,6 @@ describe("openai transport stream", () => {
         id: "gpt-5.4",
         api: "openai-chatgpt-responses",
         baseUrl: "https://proxy.example.com/v1",
-        // Custom URLs require explicit instruction/cache-key support.
         compat: { supportsInstructions: true, supportsPromptCacheKey: true },
       } as never),
       cacheContext as never,

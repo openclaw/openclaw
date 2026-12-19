@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Live ClawHub skill install proof for package-backed Docker/Testbox lanes.
+
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
@@ -24,7 +24,7 @@ cleanup_clawhub_skill_install_home() {
 }
 trap cleanup_clawhub_skill_install_home EXIT
 
-# TODO: Use Node's stdin entrypoint again after Bun accepts `--input-type=module -`.
+
 run_node_module() {
   local exit_code=0
   openclaw_node_module_path="$(mktemp "$openclaw_skill_install_temp_root/node-module.XXXXXX.mjs")"

@@ -7,7 +7,6 @@ import type {
 
 type ReleasedOperation = NonNullable<AgentHarnessAttemptParams["replyOperation"]>;
 
-// A third-party consumer handles the published alternatives exhaustively.
 function describeResult(result: NonNullable<ReleasedOperation["result"]>): string {
   switch (result.kind) {
     case "completed":

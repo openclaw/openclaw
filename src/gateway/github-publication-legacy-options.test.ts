@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { removeTempDirectoryAsync } from "../infra/sqlite-readonly-location-cleanup.js";
 import { createSqliteSnapshotStagingDirectory } from "../infra/sqlite-snapshot-staging.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import {
   callPersonalPublicationRpc,
   createPersonalPublicationFixture,
@@ -28,10 +29,7 @@ let fixture: Awaited<ReturnType<typeof createPersonalPublicationFixture>>;
 beforeEach(async () => {
   fixture = await createPersonalPublicationFixture();
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 async function expectOptions(expected: Record<string, unknown>) {
   const [ok, result, error] = await callPersonalPublicationRpc(fixture, "sessions.github.options");
@@ -72,7 +70,6 @@ it.each([`DROP TABLE ${lifecycleTable}`, `DELETE FROM ${lifecycleTable}`])(
       headCommit: NEW_HEAD,
     });
     const db = openOpenClawStateDatabase().db;
-    // v2026.9.1 receipts have no lifecycle companion.
     db.exec(removeLifecycle);
     await expectOptions({
       shared: { source: "system-configured", accountId: 42, login: "roboclaw-bot" },

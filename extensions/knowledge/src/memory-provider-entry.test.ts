@@ -1,13 +1,18 @@
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, writeFile, readFile } from "node:fs/promises";
+import { chmod, mkdir, writeFile, readFile, symlink } from "node:fs/promises";
 import path from "node:path";
+import {
+  createWorkspaceMemoryFileClient,
+  registerAgentWorkspaceAccess,
+} from "openclaw/plugin-sdk/agent-workspace-runtime";
 import type { FeatureOperation } from "openclaw/plugin-sdk/feature-contract";
-import type { OpenClawPluginToolFactory } from "openclaw/plugin-sdk/plugin-entry";
+import { listMemoryFiles } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, onTestFinished } from "vitest";
 import { contract } from "./contract.js";
 import plugin from "./index.js";
-import { selectedMemoryFilePage } from "./memory-import-sources.js";
+import { dailyNoteClaims, selectedMemoryFilePage } from "./memory-import-sources.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import { deriveMemoryFlushRequestId } from "./publication-request-id.js";
 import {
@@ -17,13 +22,44 @@ import {
   useTestTempDirs,
   defaultOrder,
 } from "./test-support.js";
+import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
+
+it.each([
+  ["We", "memory/2026-11-09.md"],
+  ["May", "custom-memory/nested/2026-11-09-handover.md"],
+])(
+  "keeps quoted relative dates but rejects filename-only dates: %s in %s",
+  (subject, sourcePath) => {
+    const quote = `${subject} shipped parcel #204812 and box #2048 today.`;
+    const preference = "The team prefers concise handoffs.";
+    const relative = {
+      kind: "event" as const,
+      text: `${subject} shipped parcel #204812 and box #2048.`,
+      occurred_at: "2026-11-09",
+      sourceRelativeDates: { occurred_at: { quote, expression: "today" } },
+    };
+    const result = dailyNoteClaims(sourcePath, {
+      excerpt: `${quote} ${preference}`,
+      items: [relative, { kind: "preference", text: preference, occurred_at: "2026-11-09" }],
+    });
+    expect(result.items).toEqual([relative]);
+  },
+);
+
+it("accepts reset-note filenames for checks and checkpoints", () => {
+  const file = { path: "memory/2026-12-07-release-review.md", sha256: "a".repeat(64) };
+  const schema = contract.operations.memory_import_progress;
+  expect(Check(schema.input, { operation: "check", files: [file] })).toBe(true);
+  expect(Check(schema.input, { operation: "complete", file })).toBe(true);
+  expect(Check(schema.output, { completed: [file.path] })).toBe(true);
+});
 
 it("entry retains native tools, denies untrusted provider callers and prompt honors missing capabilities", async () => {
   const base = tempDirs.make("knowledge-entry-");
   let capability;
-  const factories = new Map<string, OpenClawPluginToolFactory>();
+  const { factories, registerTool } = captureToolFactories();
   plugin.register(
     hostApi(base, {
       extra: {
@@ -31,17 +67,13 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
           capability = c;
         },
         ...sessionActions(),
-        registerTool(factory: OpenClawPluginToolFactory, options: { name: string }) {
-          factories.set(options.name, factory);
-        },
+        registerTool,
       },
     }).api,
   );
   expect(factories.size).toBe(
     Object.values<FeatureOperation>(contract.operations).filter((o) => o.tool).length,
   );
-  // Exercise the factories the host calls, not just the names in the manifest. Even
-  // the old UI's exact run-ID format cannot select a Scribe on its own.
   const sessionKey = "agent:main:dock:scribe";
   const listed = (scope?: unknown) =>
     [...factories.values()]
@@ -77,7 +109,6 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
     capability!.providerRuntime.open({ cfg: {}, agentId: "main", context: {} }),
   ).rejects.toThrow(/authority/);
   expect(capability!.promptBuilder({ availableTools: new Set() })).toStrictEqual([]);
-  // Page-State upkeep guidance appears only when the agent can edit pages.
   const tools = ["knowledge_grep", "knowledge_remember", "knowledge_record", "knowledge_save_page"];
   const prompt = (t: string[]) =>
     capability!.promptBuilder({ availableTools: new Set(t) }).join("\n");
@@ -85,7 +116,6 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   expect(prompt([...tools, "knowledge_status", "knowledge_ontology"])).toContain(
     "knowledge-capture",
   );
-  // The capture rule applies to page edits even without knowledge_remember.
   const pageOnly = prompt([
     "knowledge_grep",
     "knowledge_record",
@@ -95,7 +125,6 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
   ]);
   expect(pageOnly).toContain("knowledge-capture");
   expect(pageOnly).not.toMatch(/knowledge_remember/);
-  // Writes are on by default, so the provider owns the pre-compaction flush.
   expect(capability!.providerFlushPlanResolver({}).persistenceToolNames).toStrictEqual([
     "knowledge_remember",
     "knowledge_save_page",
@@ -103,7 +132,6 @@ it("entry retains native tools, denies untrusted provider callers and prompt hon
 });
 
 it("entry registers without reading the host runtime, as CLI metadata loading requires", () => {
-  // The host's CLI-metadata runtime throws on any property read.
   const runtime: any = new Proxy(
     {},
     {
@@ -113,8 +141,6 @@ it("entry registers without reading the host runtime, as CLI metadata loading re
     },
   );
   let capability: any;
-  // CLI metadata loading hands registration a deliberately partial API; no single
-  // OpenClawPluginApi assertion accepts it (the shared service/session helpers are narrower).
   plugin.register({
     id: "knowledge",
     pluginConfig: {},
@@ -139,7 +165,6 @@ it("flush plan provides tool persistence only for writable real vaults", async (
     "knowledge_record",
     "knowledge_ontology",
   ]);
-  // Host-owned scheduling, path and model fields stay unset.
   expect(Object.keys(plan).toSorted(defaultOrder)).toStrictEqual([
     "lookupToolNames",
     "persistenceToolNames",
@@ -251,7 +276,6 @@ it("grep and lookup expose empty and usable evidence for Active Memory", async (
       factories.set(options!.name, factory);
     },
   });
-  // The feature adapter must expose the page count in both transcript details and JSON text.
   const assertCount = async (name: any, input: any, count: any, total: any) => {
     const tool = factories.get(name)(f.tool.tool),
       result = await tool.execute(randomUUID(), input);
@@ -304,10 +328,7 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   ).rejects.toThrow(/Invalid automatic recall input/);
   await f.recall(saved, { summary: "approved", projects: ["x".repeat(500)] });
   const metadata = (await f.current(saved.id, { metadataView: "full" })).metadata;
-  // f.recall above wrote an approved recall block.
   const recall = metadata!.recall as Record<string, unknown>;
-  // Many individually bounded records still exceed one response; use authored
-  // synthetic fixtures to exercise the production scan/worker/provider chain.
   for (let n = 0; n < 35; n++) {
     const id = randomUUID();
     const m = {
@@ -334,7 +355,6 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   const limited = await provider.candidates({ kind: "project", limit: 1 });
   expect(limited.hits.length).toBe(1);
   expect(limited.coverage).toBe("partial");
-  // A huge manually-authored key must fail closed, never reach automatic recall.
   const id = randomUUID(),
     m = {
       ...metadata,
@@ -351,64 +371,333 @@ it("recall keys and whole candidate responses stay bounded with honest partial c
   expect(!invalid.hits.some((h: any) => h.reference.id === id)).toBeTruthy();
 });
 
-it("publishes a daily fact with its own checkpoint and refuses a bare or mismatched completion", async () => {
-  const f = await memoryFixture(tempDirs);
-  const workspace = tempDirs.make("knowledge-daily-notes-");
-  const text = "Orchidglass release notes require two signatures.";
-  const file = {
-    path: "memory/2026-12-07.md",
-    sha256: createHash("sha256").update(text).digest("hex"),
-  };
-  await mkdir(path.join(workspace, "memory"));
-  await writeFile(path.join(workspace, file.path), text);
-  await writeFile(path.join(workspace, "MEMORY.md"), "Unselected long-term memory.");
-  const checkpoints = new Map<string, string>();
-  Object.assign(f.api.runtime.state, {
-    openKeyedStoreV2: () => ({
-      lookup: checkpoints.get.bind(checkpoints),
-      lookupMany: async (keys: string[]) =>
-        keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
-      register: checkpoints.set.bind(checkpoints),
-    }),
-  });
-  Object.assign(f.tool.tool, {
-    workspaceDir: workspace,
-    toolBindings: { knowledge_scribe: { kind: "memory", sources: ["daily-notes"] } },
-  });
-  const check = { operation: "check" } as const;
-  expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
-  await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
-    files: [file],
-    completed: [],
-  });
-  await expect(
-    f.service.memory_import_progress(
-      { operation: "check", files: [{ path: "MEMORY.md" }] },
-      f.tool,
-    ),
-  ).rejects.toThrow(/not selected/);
-  const complete = { operation: "complete" as const, file };
-  const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
-  await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
-    /without a source outcome/,
+const unicodeMemoryPath = [
+  "custom-memory",
+  ...Array<string>(10).fill("😀".repeat(50)),
+  "client.md",
+].join("/");
+
+for (const { sourcePath, enabled, extraPaths, sandbox, remote } of [
+  {
+    sourcePath: "memory/2026-12-07.md",
+    enabled: true,
+    extraPaths: [],
+    sandbox: false,
+    remote: false,
+  },
+  {
+    sourcePath: "custom-memory/client.md",
+    enabled: false,
+    extraPaths: ["custom-memory"],
+    sandbox: false,
+    remote: false,
+  },
+  {
+    sourcePath: "custom-memory/client.md",
+    enabled: false,
+    extraPaths: ["custom-memory"],
+    sandbox: true,
+    remote: false,
+  },
+  {
+    sourcePath: "custom-memory/client.md",
+    enabled: false,
+    extraPaths: ["custom-memory"],
+    sandbox: false,
+    remote: true,
+  },
+  {
+    sourcePath: ["custom-memory", ...Array<string>(5).fill("n".repeat(200)), "client.md"].join("/"),
+    enabled: false,
+    extraPaths: ["custom-memory"],
+    sandbox: false,
+    remote: false,
+  },
+  {
+    sourcePath: unicodeMemoryPath,
+    enabled: false,
+    extraPaths: ["custom-memory"],
+    sandbox: false,
+    remote: false,
+  },
+]) {
+  it.runIf((!sandbox && sourcePath.length <= 1000) || process.platform === "linux")(
+    `imports ${sourcePath === unicodeMemoryPath ? "a previously valid Unicode path" : sourcePath.length > 1000 ? "a long configured path" : sourcePath} with search enabled=${enabled}, sandbox=${sandbox}, remote=${remote}, refusing unverified completion`,
+    async () => {
+      const f = await memoryFixture(tempDirs);
+      const workspace = tempDirs.make("knowledge-daily-notes-");
+      const logicalWorkspace =
+        sandbox || remote ? path.join(workspace, "logical-workspace") : workspace;
+      const sandboxCwd = sandbox ? path.join(workspace, "working-copy") : workspace;
+      const sandboxBin = path.join(workspace, "sandbox-bin");
+      if (sandbox) {
+        await mkdir(sandboxCwd);
+        await mkdir(sandboxBin);
+        for (const utility of ["sh", "python3", "stat", "readlink", "sha256sum", "awk"]) {
+          const executable = spawnSync("sh", ["-c", 'command -v "$1"', "lookup", utility], {
+            encoding: "utf8",
+          }).stdout.trim();
+          await symlink(executable, path.join(sandboxBin, utility));
+        }
+        await writeFile(
+          path.join(sandboxCwd, "MEMORY.md"),
+          "A working copy is not the source corpus.",
+        );
+      }
+      const text = "Orchidglass release notes require two signatures.";
+      const file = {
+        path: sourcePath,
+        sha256: createHash("sha256").update(text).digest("hex"),
+      };
+      await mkdir(path.dirname(path.join(workspace, file.path)), { recursive: true });
+      await writeFile(path.join(workspace, file.path), text);
+      const rootNote = "Unselected long-term memory.";
+      await writeFile(path.join(workspace, "MEMORY.md"), rootNote);
+      const excluded = path.posix.join(path.posix.dirname(sourcePath), "excluded.md");
+      await writeFile(path.join(workspace, excluded), "This excluded fact must not be imported.");
+      const checkpoints = new Map<string, unknown>();
+      const checkedFiles = new Set<string>();
+      let denyRemoteRead = false;
+      let removeDiscoveredChild = false;
+      if (remote) {
+        const unexpected = async () => {
+          throw new Error("Unexpected remote workspace operation");
+        };
+        const files = createWorkspaceMemoryFileClient({
+          workspaceDir: logicalWorkspace,
+          remoteWorkspaceDir: workspace,
+          signal: new AbortController().signal,
+          request: unexpected,
+          subscribe: unexpected,
+        });
+        onTestFinished(
+          registerAgentWorkspaceAccess(logicalWorkspace, {
+            bridge: {
+              readFile: async ({ filePath }) => {
+                if (denyRemoteRead) {
+                  throw new Error("Remote workspace read denied");
+                }
+                return await readFile(
+                  path.resolve(workspace, path.relative(logicalWorkspace, filePath)),
+                );
+              },
+              writeFile: unexpected,
+              stat: unexpected,
+            },
+            memoryFiles: {
+              ...files,
+              listFiles: async (_root, paths, multimodal, skipped, excludedPaths) =>
+                (await listMemoryFiles(workspace, paths, multimodal, skipped, excludedPaths)).map(
+                  (source) => path.resolve(logicalWorkspace, path.relative(workspace, source)),
+                ),
+            },
+          }),
+        );
+      }
+      Object.assign(f.api.runtime.state, {
+        openKeyedStoreV2: () => ({
+          lookup: checkpoints.get.bind(checkpoints),
+          lookupMany: async (keys: string[]) =>
+            keys.map((key) => ({ ok: true, value: checkpoints.get(key) })),
+          register: checkpoints.set.bind(checkpoints),
+          delete: checkpoints.delete.bind(checkpoints),
+        }),
+      });
+      Object.assign(f.tool.tool, {
+        workspaceDir: logicalWorkspace,
+        fsPolicy: { root: logicalWorkspace, workspaceOnly: true },
+        ...(sandbox
+          ? {
+              sandbox: {
+                workspaceDir: sandboxCwd,
+                installedSkillRoots: {},
+                run: async ({ argv, input }: { argv: readonly string[]; input?: string }) => {
+                  const args = argv.slice(1);
+                  if (
+                    removeDiscoveredChild &&
+                    argv[0] === "python3" &&
+                    argv[3] === path.dirname(path.join(workspace, file.path)) &&
+                    argv[4] === "1"
+                  ) {
+                    args.splice(
+                      1,
+                      0,
+                      `import os, sys
+from contextlib import contextmanager
+script = sys.argv.pop(1)
+scan = os.scandir
+@contextmanager
+def disappearing(target):
+    with scan(target) as directory:
+        entries = list(directory)
+    os.unlink(os.path.join(target, "transient.tmp"))
+    yield iter(entries)
+os.scandir = disappearing
+exec(script)`,
+                    );
+                  }
+                  const command = spawnSync(argv[0]!, args, {
+                    cwd: sandboxCwd,
+                    input,
+                    encoding: "utf8",
+                    env: { PATH: sandboxBin },
+                    timeout: 5_000,
+                    maxBuffer: 4_000_000,
+                  });
+                  if (command.error) {
+                    throw command.error;
+                  }
+                  if (command.status === null) {
+                    throw new Error("The sandbox fixture command did not finish.");
+                  }
+                  return { code: command.status, stdout: command.stdout, stderr: command.stderr };
+                },
+              },
+            }
+          : {}),
+        config: { memory: { search: { enabled, extraPaths, excludePaths: [excluded] } } },
+        toolBindings: {
+          knowledge_scribe: { kind: "memory", sources: ["daily-notes"] },
+          ...(sandbox
+            ? {
+                knowledge_memory_import_workspace: {
+                  workspaceDir: logicalWorkspace,
+                  resolvePath: (targetPath: string) =>
+                    path.resolve(workspace, path.relative(logicalWorkspace, targetPath)),
+                },
+              }
+            : {}),
+          knowledge_memory_import_progress: ({
+            completion,
+            files,
+            requireSource,
+          }: {
+            completion?: { readReceipt?: string };
+            files?: { path: string }[];
+            requireSource?: { path: string };
+          }) => {
+            for (const checkedFile of files ?? []) {
+              checkedFiles.add(checkedFile.path);
+            }
+            return requireSource
+              ? checkedFiles.has(requireSource.path)
+              : completion?.readReceipt === "read";
+          },
+        },
+      });
+      const check = { operation: "check" } as const;
+      expect(Check(contract.operations.memory_import_progress.input, check)).toBe(true);
+      if (sandbox) {
+        await writeFile(
+          path.join(path.dirname(path.join(workspace, file.path)), "transient.tmp"),
+          "Temporary editor file.",
+        );
+        removeDiscoveredChild = true;
+        await expect(f.service.memory_import_progress(check, f.tool)).rejects.toThrow();
+        removeDiscoveredChild = false;
+      }
+      await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+        files: [file],
+        completed: [],
+      });
+      await expect(
+        f.service.memory_import_progress(
+          { operation: "check", files: [{ path: "MEMORY.md" }] },
+          f.tool,
+        ),
+      ).rejects.toThrow(/not selected/);
+      await expect(
+        f.service.memory_import_progress(
+          { operation: "check", files: [{ path: excluded }] },
+          f.tool,
+        ),
+      ).rejects.toThrow(/not selected/);
+      const complete = { operation: "complete" as const, file };
+      const result = { excerpt: text, items: [{ kind: "fact" as const, text }] };
+      if (remote) {
+        await mkdir(path.dirname(path.join(logicalWorkspace, file.path)), { recursive: true });
+        await writeFile(
+          path.join(logicalWorkspace, file.path),
+          "The local shadow is not the source.",
+        );
+        await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+          files: [file],
+          completed: [],
+        });
+        denyRemoteRead = true;
+        await expect(f.service.memory_import_progress(check, f.tool)).rejects.toThrow();
+        await expect(
+          f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
+        ).rejects.toThrow();
+        denyRemoteRead = false;
+      }
+      await expect(f.service.memory_import_progress(complete, f.tool)).rejects.toThrow(
+        /without a source outcome/,
+      );
+      await expect(
+        f.service.memory_import_progress(
+          { ...complete, result: { ...result, excerpt: "From a different file." } },
+          f.tool,
+        ),
+      ).rejects.toThrow();
+      expect(checkpoints.size).toBe(0);
+      await expect(
+        f.service.memory_import_progress({ ...complete, result }, f.tool),
+      ).resolves.toMatchObject({ completed: [] });
+      const facts = async () =>
+        (await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits;
+      expect(await facts()).toHaveLength(0);
+      await expect(
+        f.service.memory_import_progress({ operation: "save", file, result }, f.tool),
+      ).resolves.toMatchObject({ completed: [], saved: 1 });
+      await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+        files: [file],
+        completed: [],
+      });
+      const verified = { ...complete, result, readReceipt: "read" };
+      await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+        completed: [file.path],
+        saved: 0,
+        alreadyKnown: 1,
+      });
+      expect(await facts()).toHaveLength(1);
+      if (sourcePath === unicodeMemoryPath) {
+        const [hit] = await facts();
+        await expect(
+          f.service.record_detail({ id: hit!.record.id }, f.tool),
+        ).resolves.toMatchObject({
+          record: { attribution: sourcePath },
+        });
+      }
+      await expect(f.service.memory_import_progress(verified, f.tool)).resolves.toMatchObject({
+        completed: [file.path],
+        unchanged: true,
+      });
+      expect([...checkpoints.values()]).toEqual([file.sha256]);
+      if (sandbox) {
+        const unreadable = path.join(workspace, "unreadable");
+        await mkdir(unreadable, { mode: 0 });
+        f.tool.tool.toolBindings.knowledge_scribe = { kind: "memory", sources: ["memory-md"] };
+        f.tool.tool.config.memory.search.extraPaths = ["unreadable"];
+        try {
+          await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+            files: [
+              { path: "MEMORY.md", sha256: createHash("sha256").update(rootNote).digest("hex") },
+            ],
+            completed: [],
+          });
+          f.tool.tool.config.memory.search.excludePaths = ["MEMORY.md"];
+          await expect(f.service.memory_import_progress(check, f.tool)).resolves.toMatchObject({
+            files: [],
+            completed: [],
+          });
+        } finally {
+          await chmod(unreadable, 0o700);
+        }
+      }
+    },
   );
-  await expect(
-    f.service.memory_import_progress(
-      { ...complete, result: { ...result, excerpt: "From a different file." } },
-      f.tool,
-    ),
-  ).rejects.toThrow(/does not occur/);
-  expect(checkpoints.size).toBe(0);
-  await expect(
-    f.service.memory_import_progress({ ...complete, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [file.path], saved: 1 });
-  expect((await f.service.grep({ query: "Orchidglass", kind: "claim" }, f.tool)).hits).toHaveLength(
-    1,
-  );
-  await expect(
-    f.service.memory_import_progress({ ...complete, result }, f.tool),
-  ).resolves.toMatchObject({ completed: [file.path], unchanged: true });
-});
+}
 
 it("continues a selected directory after the last returned filename", async () => {
   const notes = Array.from(

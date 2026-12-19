@@ -5,7 +5,6 @@ export type MeetingBrowserAudioCaptureRequest = {
   meetingUrl: string;
 };
 
-/** Captures browser playback before the native virtual microphone bus. */
 export function createMeetingBrowserAudioCaptureSource(
   params: MeetingBrowserAudioCaptureRequest & {
     ownershipSource: string;

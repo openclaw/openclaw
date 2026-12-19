@@ -12,12 +12,10 @@ type PluginEnableOptions = {
   updateChannelConfig?: boolean;
 };
 
-/** Keep install policy while staging a plugin whose required settings are not configured yet. */
 export function prepareConfigForDisabledInstall(
   config: OpenClawConfig,
   pluginId: string,
 ): OpenClawConfig {
-  // Reuse the disable toggle so the staged entry lands on the canonical policy key.
   const next = setPluginEnabledInConfig(config, pluginId, false, { updateChannelConfig: false });
   const resolvedId = normalizePluginId(normalizeChatChannelId(pluginId) ?? pluginId);
   const entries = { ...next.plugins?.entries };
@@ -27,7 +25,6 @@ export function prepareConfigForDisabledInstall(
   return { ...next, plugins: { ...next.plugins, entries } };
 }
 
-/** Result of enabling a plugin in config. */
 export type PluginEnableResult = {
   config: OpenClawConfig;
   enabled: boolean;
@@ -35,7 +32,6 @@ export type PluginEnableResult = {
   reason?: string;
 };
 
-/** Enables a plugin in config unless global, denylist, or allowlist policy blocks it. */
 export function enablePluginInConfig(
   cfg: OpenClawConfig,
   pluginId: string,
@@ -60,12 +56,6 @@ export function enablePluginInConfig(
   };
 }
 
-/**
- * Enables a plugin selected through an explicit user action.
- *
- * ClickClack is bundled without a separate install trust record, so selecting
- * it is the trust gesture that materializes its id in a restrictive allowlist.
- */
 export function enableExplicitlySelectedPluginInConfig(
   cfg: OpenClawConfig,
   pluginId: string,
@@ -82,7 +72,6 @@ export function enableExplicitlySelectedPluginInConfig(
   );
 }
 
-/** Review a managed plugin before an explicit setup action activates it. */
 export async function enablePluginWithCapabilityConsent(
   cfg: OpenClawConfig,
   pluginId: string,
@@ -124,11 +113,8 @@ export async function enablePluginWithCapabilityConsent(
         installed.enabled &&
         isPluginEnabledByDefaultForPlatform(installed)
       ) {
-        // Adding an explicit entry would replace the live plugin when only credentials changed.
         return { ...result, config: cfg };
       }
-      // Compare the original state, never the synthetic enabled config. Legacy
-      // plugins already running remain available without retroactive consent.
       if (
         installed &&
         (!installed.enabled || options.recordOfficialCapabilities) &&
@@ -149,7 +135,6 @@ export async function enablePluginWithCapabilityConsent(
       return result;
     });
   } catch (error) {
-    // A declined review is a policy result; prompt navigation and guard failures must unwind.
     if (!(error instanceof ManagedPluginLifecycleError)) {
       throw error;
     }

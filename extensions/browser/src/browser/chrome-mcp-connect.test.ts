@@ -9,7 +9,6 @@ import { closeChromeMcpSession, getChromeMcpPid } from "./chrome-mcp-session.js"
 
 const { warn } = vi.hoisted(() => ({ warn: vi.fn<(message: string) => void>() }));
 
-// Observe diagnostics before any additional logger redaction; keep the SDK and cleanup real.
 vi.mock("openclaw/plugin-sdk/logging-core", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/logging-core")>()),
   createSubsystemLogger: () => ({ child: () => ({ warn }) }),
@@ -33,7 +32,6 @@ describe("Chrome MCP subprocess startup diagnostics", () => {
     ownsDescendant = false;
     state = await createOpenClawTestState({ prefix: "chrome-mcp-startup-" });
     await state.writeConfig({ logging: { redactSensitive: "off" } });
-    // Worker env overlays do not change native os.homedir(); the runner isolates both homes.
     homeDir = os.homedir();
     profileName = path.join(homeDir, "profiles", "fixture-profile");
     const userDataDir = path.join(homeDir, "chrome", "Profile 1");
@@ -106,7 +104,6 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
     ["initialize", false, "normal"],
     ["initialize", true, "normal"],
     ["tools/list", false, "normal"],
-    // Windows deliberately taskkills before closing stdin; graceful EOF is POSIX-only.
     ...(process.platform === "win32"
       ? []
       : ([
@@ -154,7 +151,6 @@ for await (const line of readline.createInterface({ input: process.stdin })) {
       expect(tail).toMatch(/^x+\nstartup-tail-é /);
       expect(Buffer.byteLength(tail, "utf8")).toBeLessThanOrEqual(8192);
     },
-    // Forced shutdown crosses the SDK's two 2-second grace windows.
     10_000,
   );
 

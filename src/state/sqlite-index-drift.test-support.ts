@@ -104,7 +104,6 @@ export function createCanonicalAgentIndexDrift(databasePath: string): void {
                ('trajectory-session', 1, 'run-1', '{"type":"named"}', 2);
     `);
   expect(drifted.prepare("PRAGMA integrity_check").get()).toEqual({ integrity_check: "ok" });
-  // The replaced active-event unique index also backs the facts foreign key.
   expect(() => drifted.prepare("PRAGMA foreign_key_check").all()).toThrow(
     'foreign key mismatch - "session_transcript_active_event_facts" referencing "session_transcript_active_events"',
   );
@@ -113,7 +112,6 @@ export function createCanonicalAgentIndexDrift(databasePath: string): void {
 export function createCurrentAgentSqliteSchemaShape() {
   using canonical = open(":memory:");
   canonical.exec(OPENCLAW_AGENT_SCHEMA_SQL);
-  // The v46 writer publishes its lower reader floor outside the canonical DDL.
   canonical.exec("ALTER TABLE schema_meta ADD COLUMN min_reader INTEGER");
   return collectSqliteSchemaShape(canonical);
 }

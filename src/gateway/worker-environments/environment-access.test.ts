@@ -19,7 +19,6 @@ import { createWorkerNodePortalCarrier } from "./portal-node-carrier.js";
 import * as support from "./service.test-support.js";
 import { createWorkerEnvironmentStore } from "./store.js";
 import { createWorkerTunnelManager, type WorkerTunnelManager } from "./tunnel.js";
-import { measureLaunchTurn, readLaunchCapabilities } from "./worker-turn-launcher.test-support.js";
 
 type WorkerEnvironmentServiceError = support.WorkerEnvironmentServiceError;
 
@@ -303,7 +302,6 @@ describe("worker environment service", () => {
       });
       support.testState.config.cloudWorkers!.desktop = initiallyEnabled;
       const workerService = support.createService(support.createProvider(), { tunnelManager });
-      // Config publication can admit a request before its policy reconciliation runs.
       support.testState.config.cloudWorkers!.desktop = true;
       const observed = await workerService.observeDesktop({
         environmentId: record.environmentId,
@@ -420,7 +418,6 @@ describe("worker environment service", () => {
           })
         : environment;
       const sshStopCallsBeforeStart = sshStop.mock.calls.length;
-      // Keep the monotonic clock shared with real SQLite workers on its native epoch.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const starting = workerService.startTunnel({
         environmentId: environment.environmentId,
@@ -467,9 +464,6 @@ describe("worker environment service", () => {
       start: vi.fn(async (request: Parameters<WorkerTunnelManager["start"]>[0]) => ({
         environmentId: request.environmentId,
         ownerEpoch: request.ownerEpoch,
-        measureLaunchTurn,
-        readLaunchCapabilities,
-        launchTurn: vi.fn(),
         runWorkspaceCommand: vi.fn(),
         syncWorkspace: vi.fn(),
         stop: async () => {},

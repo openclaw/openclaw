@@ -58,8 +58,6 @@ it.each(["get", "all", "run", "iterate"] as const)(
       }
       db.close();
       const before = calls;
-      // Observation may reject the closed database before native statement validation.
-      // Neither invalid-state path may execute callbacks or acquire pending custody.
       expect(outcome(() => execute(statement, []))).toEqual({
         name: "Error",
         code: "ERR_INVALID_STATE",
@@ -77,7 +75,6 @@ it.each(["exec", "all"] as const)("retains custody across failing %s callbacks",
   const observations: boolean[] = [];
   db.function("callback", () => {
     observations.push(hasPendingSqliteNativeExecution(db));
-    // Nested native work cannot settle its enclosing operation.
     db.prepare("SELECT 1").get();
     observations.push(hasPendingSqliteNativeExecution(db));
     throw failure;
@@ -109,7 +106,6 @@ it("binds iterators immediately and holds custody until exhaustion or explicit r
 
   const next = statement.iterate(3);
   expect(next.next().value).toEqual({ value: 3 });
-  // Completed and explicitly returned cursors cannot settle their successor.
   rows.return?.();
   expect(hasPendingSqliteNativeExecution(db)).toBe(true);
   next.return?.();
@@ -170,7 +166,6 @@ it.each(["all", "close"] as const)("settles RETURNING cursors on %s", (method) =
   expect(rows.next().done).toBe(false);
   expect(hasPendingSqliteNativeExecution(db)).toBe(true);
   if (method === "close") {
-    // Statement finalization is optional on older supported Node versions.
     if (statement.close) {
       statement.close();
     } else {

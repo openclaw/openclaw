@@ -85,7 +85,6 @@ function replaceProviderAuthState<T>(
   return Object.keys(next).length > 0 ? next : undefined;
 }
 
-/** Sets or clears explicit auth profile order for a provider. */
 export async function setAuthProfileOrder(params: {
   agentDir?: string;
   provider: string;
@@ -100,7 +99,6 @@ export async function setAuthProfileOrder(params: {
   return await updateAuthProfileStoreWithLock({
     agentDir: params.agentDir,
     sharedStoreWrite: params.sharedStoreWrite,
-    // Keep inherited IDs in local order; pruning them silently undoes the requested switch.
     ...(order ? { saveOptions: { preserveOrderProfileIds: order } } : {}),
     updater: (store) => {
       if (!order && listProviderAuthStateEntries(store.order, providerKey).length === 0) {
@@ -133,7 +131,6 @@ export function upsertAuthProfile(params: {
   });
 }
 
-/** Upsert the selected profile in the canonical writer without replacing neighboring profiles. */
 export async function upsertAuthProfileAsync(
   params: Parameters<typeof upsertAuthProfile>[0],
 ): Promise<void> {
@@ -161,14 +158,11 @@ function providerAuthStoreOwners(requestedAgentDir?: string): Array<string | und
     resolveAuthProfileDatabasePath(agentDir) ===
       resolveAuthProfileDatabasePath(resolveSharedMainAuthAgentDir())
   ) {
-    // Main login writes shared credentials; clear that owner before its local overrides.
-    // Other agents must not erase credentials inherited from the shared store.
     owners.unshift(undefined);
   }
   return owners;
 }
 
-/** Removes auth profiles and related state for a provider, optionally narrowed to exact IDs. */
 export async function removeProviderAuthProfilesWithLock(params: {
   cfg?: OpenClawConfig;
   provider: string;
@@ -238,7 +232,6 @@ async function createAuthProfileRemovalTarget(params: {
   profileIds?: ReadonlySet<string>;
   provider?: string;
 }): Promise<AuthProfileRemovalTarget> {
-  // Removal compares the physical write target, without inherited credentials.
   const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(params.agentDir, {
     allowKeychainPrompt: false,
     inheritedAuthDir: params.agentDir,
@@ -283,7 +276,6 @@ type AuthProfileRemovalResult =
   | { kind: "contention" }
   | { kind: "updated"; stores: AuthProfileStore[] };
 
-/** Physical credential owners affected by one explicit removal. No secret material. */
 export type AuthProfileRemovalScope = {
   readonly agentDir?: string;
   readonly databasePath: string;
@@ -306,7 +298,6 @@ async function prepareAuthProfileRemovalPeers(
         profileId,
         generation: credential,
       })) {
-        // Direct targets own their reference cleanup and generation check already.
         if (
           !targets.some(
             (owner) =>
@@ -478,8 +469,6 @@ async function removeAuthProfileTargetsWithLocks(
       }
     }
     try {
-      // Publication rechecks captured auth, so one scrub after deletion also
-      // covers refreshes that were planned before logout. Failure restores auth.
       await removePersistedPluginModelCatalogCredentials({
         candidates: catalogStores,
         credentials,
@@ -515,11 +504,6 @@ async function removeAuthProfileTargetsWithLocks(
   });
 }
 
-/**
- * Removes profiles from every store that owns them. Auth profiles can be
- * adopted by a provider-specific owner agent dir, so removing only the caller's
- * store lets the profile reappear on the next status read and auth warmup.
- */
 export async function removeAuthProfilesAcrossOwnerStores(params: {
   cfg?: OpenClawConfig;
   provider?: string;
@@ -544,8 +528,6 @@ export async function removeAuthProfilesAcrossOwnerStores(params: {
   for (let attempt = 0; attempt < OAUTH_REMOVAL_MAX_ATTEMPTS; attempt += 1) {
     const owners =
       params.provider === undefined ? [params.agentDir] : providerAuthStoreOwners(params.agentDir);
-    // An explicit main dir and the implicit shared owner can name one legacy database.
-    // Capture it once, or the first removal makes its duplicate target look stale.
     const profilesByOwner = new Map(
       owners.map((owner) => [
         isSharedMainAuthProfileAgentDir(owner) ? undefined : owner,
@@ -584,7 +566,6 @@ export async function removeAuthProfilesAcrossOwnerStores(params: {
         await params.onIncomplete(surviving.profiles, surviving.scopes);
       }
     };
-    // Config cleanup must not make a later credential generation eligible for this removal.
     let result: AuthProfileRemovalResult;
     try {
       await params.beforeRemove?.(
@@ -597,7 +578,6 @@ export async function removeAuthProfilesAcrossOwnerStores(params: {
       throw error;
     }
     if (result.kind === "updated") {
-      // A captured peer may have reconnected while config cleanup was awaiting I/O.
       await reconcileSurvivors(true);
       return true;
     }
@@ -609,7 +589,6 @@ export async function removeAuthProfilesAcrossOwnerStores(params: {
   return false;
 }
 
-/** Clear the last-good profile pointer for a provider under the store lock. */
 export async function clearLastGoodProfileWithLock(params: {
   provider: string;
   profileId: string;
@@ -630,7 +609,6 @@ export async function clearLastGoodProfileWithLock(params: {
   });
 }
 
-/** Mark a profile as successfully used and update ordering/usage metadata. */
 export async function markAuthProfileSuccess(params: {
   store: AuthProfileStore;
   provider: string;

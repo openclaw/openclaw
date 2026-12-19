@@ -1,16 +1,15 @@
-// Covers silent-pairing approval provenance and superseded-record pruning.
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
 import { approveBootstrapDevicePairing, approveDevicePairing } from "./device-pairing-approval.js";
+import { mutatePairedDevice } from "./device-pairing-fixtures.test-support.js";
 import {
   getPairedDevice,
   hasPairedCardRenderer,
   listDevicePairing,
   pruneSupersededSilentPairedDevices,
   requestDevicePairing,
-  withPairedDeviceRecords,
 } from "./device-pairing.js";
 
 const suiteRootTracker = createSuiteTempRootTracker({ prefix: "openclaw-device-pairing-prune-" });
@@ -36,22 +35,18 @@ async function cleanupSuite(): Promise<void> {
   await suiteRootTracker.cleanup();
 }
 
-// Rewrites a paired record without approvedVia to simulate approvals that
-// predate provenance tracking.
-async function stripApprovalProvenance(baseDir: string, deviceId: string): Promise<void> {
-  await withPairedDeviceRecords(baseDir, (pairedByDeviceId) => {
-    const device = pairedByDeviceId[deviceId];
-    if (!device) {
-      throw new Error(`expected paired device ${deviceId}`);
-    }
+function stripApprovalProvenance(baseDir: string, deviceId: string) {
+  return mutatePairedDevice(baseDir, deviceId, (device) => {
     delete device.approvedVia;
-    return { value: undefined, persist: true };
   });
 }
 
-// Ages every just-approved record past the recent-approval grace window.
-function agedNowMs(): number {
-  return Date.now() + 120_000;
+function agedPruneParams(baseDir: string, anchor: { deviceId: string }) {
+  return {
+    deviceId: anchor.deviceId,
+    baseDir,
+    nowMs: Date.now() + 120_000,
+  };
 }
 
 async function pairDevice(params: {
@@ -173,11 +168,7 @@ describe("pruneSupersededSilentPairedDevices", () => {
     });
     const anchor = await pairDevice({ baseDir, deviceId: "anchor", approvedVia: "silent" });
 
-    const removed = await pruneSupersededSilentPairedDevices({
-      deviceId: anchor.deviceId,
-      baseDir,
-      nowMs: agedNowMs(),
-    });
+    const removed = await pruneSupersededSilentPairedDevices(agedPruneParams(baseDir, anchor));
 
     expect(removed.map((entry) => entry.deviceId).toSorted()).toEqual(["stale-1", "stale-2"]);
     expect(removed[0]?.roles).toEqual(["operator"]);
@@ -206,11 +197,7 @@ describe("pruneSupersededSilentPairedDevices", () => {
       await pairDevice({ ...metadata, deviceId: "profile-a" });
       const anchor = await pairDevice({ ...metadata, deviceId: "profile-b" });
 
-      const removed = await pruneSupersededSilentPairedDevices({
-        deviceId: anchor.deviceId,
-        baseDir,
-        nowMs: agedNowMs(),
-      });
+      const removed = await pruneSupersededSilentPairedDevices(agedPruneParams(baseDir, anchor));
 
       const remaining = (await listDevicePairing(baseDir)).paired.map((device) => device.deviceId);
       expect(remaining.toSorted()).toEqual(["profile-a", "profile-b"]);
@@ -218,33 +205,22 @@ describe("pruneSupersededSilentPairedDevices", () => {
     },
   );
 
-  // The anchor carries the mixed-case id so the exclusion must normalize the
-  // stored clientId before the early return; without normalization the anchor
-  // would cluster with the canonical-id sibling and prune it.
   test("keeps browser profiles when the anchor clientId differs only in case", async () => {
     const baseDir = await makeBaseDir();
-    await pairDevice({
+    const metadata = {
       baseDir,
-      deviceId: "profile-a",
       approvedVia: "silent",
-      clientId: "openclaw-control-ui",
       clientMode: "ui",
       displayName: "OpenClaw Web UI",
-    });
+    } as const;
+    await pairDevice({ ...metadata, deviceId: "profile-a", clientId: "openclaw-control-ui" });
     const anchor = await pairDevice({
-      baseDir,
+      ...metadata,
       deviceId: "profile-b",
-      approvedVia: "silent",
       clientId: "OpenClaw-Control-UI",
-      clientMode: "ui",
-      displayName: "OpenClaw Web UI",
     });
 
-    const removed = await pruneSupersededSilentPairedDevices({
-      deviceId: anchor.deviceId,
-      baseDir,
-      nowMs: agedNowMs(),
-    });
+    const removed = await pruneSupersededSilentPairedDevices(agedPruneParams(baseDir, anchor));
 
     expect(removed).toEqual([]);
     const remaining = (await listDevicePairing(baseDir)).paired.map((device) => device.deviceId);
@@ -253,28 +229,17 @@ describe("pruneSupersededSilentPairedDevices", () => {
 
   test("trusted-cidr approvals never anchor a prune", async () => {
     const baseDir = await makeBaseDir();
-    await pairDevice({
+    const metadata = {
       baseDir,
-      deviceId: "cidr-stale",
       approvedVia: "trusted-cidr",
       clientId: "node-host",
       clientMode: "node",
       displayName: "megaclaw",
-    });
-    const anchor = await pairDevice({
-      baseDir,
-      deviceId: "cidr-anchor",
-      approvedVia: "trusted-cidr",
-      clientId: "node-host",
-      clientMode: "node",
-      displayName: "megaclaw",
-    });
+    } as const;
+    await pairDevice({ ...metadata, deviceId: "cidr-stale" });
+    const anchor = await pairDevice({ ...metadata, deviceId: "cidr-anchor" });
 
-    const removed = await pruneSupersededSilentPairedDevices({
-      deviceId: anchor.deviceId,
-      baseDir,
-      nowMs: agedNowMs(),
-    });
+    const removed = await pruneSupersededSilentPairedDevices(agedPruneParams(baseDir, anchor));
 
     expect(removed).toEqual([]);
     expect(await getPairedDevice("cidr-stale", baseDir)).not.toBeNull();
@@ -285,8 +250,6 @@ describe("pruneSupersededSilentPairedDevices", () => {
     await pairDevice({ baseDir, deviceId: "in-flight", approvedVia: "silent" });
     const anchor = await pairDevice({ baseDir, deviceId: "anchor", approvedVia: "silent" });
 
-    // Real now: the sibling was approved milliseconds ago, so a concurrent
-    // handshake that has not registered its connection yet must survive.
     const removed = await pruneSupersededSilentPairedDevices({
       deviceId: anchor.deviceId,
       baseDir,
@@ -301,7 +264,6 @@ describe("pruneSupersededSilentPairedDevices", () => {
     await pairDevice({ baseDir, deviceId: "stale", approvedVia: "silent" });
     await pairDevice({ baseDir, deviceId: "live", approvedVia: "silent" });
     const anchor = await pairDevice({ baseDir, deviceId: "anchor", approvedVia: "silent" });
-    // A pruned device may still have a queued repair request; it must go too.
     await requestDevicePairing(
       {
         deviceId: "stale",
@@ -315,9 +277,7 @@ describe("pruneSupersededSilentPairedDevices", () => {
     );
 
     const removed = await pruneSupersededSilentPairedDevices({
-      deviceId: anchor.deviceId,
-      baseDir,
-      nowMs: agedNowMs(),
+      ...agedPruneParams(baseDir, anchor),
       protectedDeviceIds: ["live"],
       isDeviceConnected: (deviceId) => deviceId === "live",
     });
@@ -335,9 +295,7 @@ describe("pruneSupersededSilentPairedDevices", () => {
     const anchor = await pairDevice({ baseDir, deviceId: "anchor", approvedVia: "silent" });
 
     const removed = await pruneSupersededSilentPairedDevices({
-      deviceId: anchor.deviceId,
-      baseDir,
-      nowMs: agedNowMs(),
+      ...agedPruneParams(baseDir, anchor),
       protectedDeviceIds: [],
       isDeviceConnected: (deviceId) => deviceId === "live",
     });
@@ -356,11 +314,7 @@ describe("pruneSupersededSilentPairedDevices", () => {
     await pairDevice({ baseDir, deviceId: "stale", approvedVia: "silent" });
     const anchor = await pairDevice({ baseDir, deviceId: "anchor-owner" });
 
-    const removed = await pruneSupersededSilentPairedDevices({
-      deviceId: anchor.deviceId,
-      baseDir,
-      nowMs: agedNowMs(),
-    });
+    const removed = await pruneSupersededSilentPairedDevices(agedPruneParams(baseDir, anchor));
 
     expect(removed).toEqual([]);
     expect(await getPairedDevice("stale", baseDir)).not.toBeNull();
@@ -372,11 +326,7 @@ describe("pruneSupersededSilentPairedDevices", () => {
     await stripApprovalProvenance(baseDir, legacy.deviceId);
     const anchor = await pairDevice({ baseDir, deviceId: "anchor", approvedVia: "silent" });
 
-    const removed = await pruneSupersededSilentPairedDevices({
-      deviceId: anchor.deviceId,
-      baseDir,
-      nowMs: agedNowMs(),
-    });
+    const removed = await pruneSupersededSilentPairedDevices(agedPruneParams(baseDir, anchor));
 
     expect(removed).toEqual([]);
     expect(await getPairedDevice("legacy", baseDir)).not.toBeNull();
@@ -398,11 +348,7 @@ describe("pruneSupersededSilentPairedDevices", () => {
     });
     await expect(hasPairedCardRenderer(baseDir)).resolves.toBe(true);
 
-    await pruneSupersededSilentPairedDevices({
-      deviceId: anchor.deviceId,
-      baseDir,
-      nowMs: agedNowMs(),
-    });
+    await pruneSupersededSilentPairedDevices(agedPruneParams(baseDir, anchor));
 
     await expect(hasPairedCardRenderer(baseDir)).resolves.toBe(false);
   });

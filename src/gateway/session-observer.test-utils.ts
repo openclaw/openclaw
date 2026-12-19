@@ -89,7 +89,6 @@ export async function flushObserver(): Promise<void> {
 }
 
 export function createObserverTimerTracker() {
-  // Install after unrelated timers: these controlled fixtures schedule only observer work.
   const nativeSetTimeout = setTimeout;
   const nativeClearTimeout = clearTimeout;
   const ownedTimers = new Set<ReturnType<typeof setTimeout>>();
@@ -158,7 +157,6 @@ export function createHarness(options?: {
     readSession: readSession as never,
     persistDigest: persistDigest as never,
   });
-  // Restore native exports; only this observer retains the rearmed spies.
   prepareSpy.mockRestore();
   prepareSpy.mockImplementation(prepareModel);
   completeSpy.mockRestore();

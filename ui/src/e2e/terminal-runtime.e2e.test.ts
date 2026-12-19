@@ -27,8 +27,6 @@ async function loadRuntime(page: Page): Promise<void> {
   const moduleUrl = new URL("src/components/terminal/terminal-runtime.ts", suite.server.baseUrl)
     .href;
 
-  // This suite exercises the real terminal runtime in a private document. The
-  // application router and dev-client reloads do not own this document's lifetime.
   const fixtureUrl = new URL("terminal-runtime-fixture", suite.server.baseUrl).href;
   await page.route(fixtureUrl, (route) =>
     route.fulfill({
@@ -37,8 +35,6 @@ async function loadRuntime(page: Page): Promise<void> {
     }),
   );
   await page.goto(fixtureUrl);
-  // addScriptTag resolves before the module body runs, so the global is not
-  // observable yet; wait for the assignment instead of racing page.evaluate.
   await page.addScriptTag({
     content: `globalThis.openclawTerminalRuntimeModule = import(${JSON.stringify(moduleUrl)});`,
     type: "module",
@@ -125,7 +121,6 @@ suite.define(() => {
           if (!bounds) {
             throw new Error("Terminal canvas is not visible");
           }
-          // The real terminal renderer owns cell metrics; use its public dimensions.
           const metrics = await readTerminalCanvasState(canvas);
           await page.mouse.move(bounds.x + 1, bounds.y + metrics.cellHeight * 1.5);
           await page.mouse.down();
@@ -175,8 +170,6 @@ suite.define(() => {
 
         await page.clock.runFor(2_500);
 
-        // Retain the real API for the first copy above; control only the transport
-        // outcomes below, not the terminal's selection/copy/notification handlers.
         await page.evaluate(() => {
           const state = {
             fallback: false,
@@ -234,18 +227,14 @@ suite.define(() => {
         expect(await toast.textContent()).toContain("Copied to clipboard");
         await page.clock.runFor(2_500);
         await drag();
-        // A clipboard write settling after its terminal is hidden must not notify
-        // whichever conversation/tool has replaced that terminal.
         await panel.getByRole("button", { name: "Hide terminal", exact: true }).click();
         await canvas.waitFor({ state: "hidden" });
         await page.evaluate(() => (window as ClipboardWindow).terminalClipboard.settle!());
         expect(await toast.count()).toBe(0);
 
-        // The chrome-free terminal has its own toast host, including narrow screens.
         await page.clock.resume();
         await page.setViewportSize({ width: 420, height: 800 });
         await page.emulateMedia({ colorScheme: "dark" });
-        // A fresh mock document has no server-side PTY roster to restore.
         await page.evaluate(() => sessionStorage.removeItem("openclaw.terminal.sessions.v1"));
         await page.goto(suite.server.baseUrl + "focus/terminal");
         await canvas.waitFor();
@@ -256,7 +245,6 @@ suite.define(() => {
           data: output,
         });
         await panel.locator(".tabstrip-tab.is-live").waitFor();
-        // Font completion refits the terminal before the drag samples its cell geometry.
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await pauseVirtualClock(page);
         await drag();
@@ -265,7 +253,7 @@ suite.define(() => {
       },
     );
   });
-  it("keeps app-handled keys out of terminal input without suppressing terminal controls", async () => {
+  it("forwards committed text once while preserving app-handled keys and terminal controls", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await loadRuntime(page);
       const result = await page.evaluate(async () => {
@@ -279,39 +267,120 @@ suite.define(() => {
           size: { columns: 80, rows: 24 },
           onData: (bytes) => input.push(new TextDecoder().decode(bytes)),
         });
-        const key = (value: string, ctrlKey = false) =>
+        const key = (value: string, ctrlKey = false, keyCode = 0, code?: string) =>
           host.dispatchEvent(
             new KeyboardEvent("keydown", {
               key: value,
-              code: value === "`" ? "Backquote" : `Key${value.toUpperCase()}`,
+              code:
+                code ??
+                (value === "Unidentified"
+                  ? ""
+                  : value === "Enter"
+                    ? "Enter"
+                    : value === "`"
+                      ? "Backquote"
+                      : `Key${value.toUpperCase()}`),
+              keyCode,
               ctrlKey,
               bubbles: true,
               cancelable: true,
             }),
           );
+        const beforeInput = (data: string | null, inputType = "insertText", isComposing = false) =>
+          host.dispatchEvent(
+            new InputEvent("beforeinput", {
+              data,
+              inputType,
+              isComposing,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        const committedText = (data: string) => {
+          key("Unidentified", false, 229);
+          beforeInput(data);
+        };
         const handleShortcut = (event: KeyboardEvent) => event.preventDefault();
         document.addEventListener("keydown", handleShortcut, { capture: true, once: true });
         key("`", true);
+        document.addEventListener("keydown", handleShortcut, { capture: true, once: true });
+        committedText("x");
         const handled = input.splice(0);
         key("a");
+        beforeInput("a");
         key("c", true);
         key("v", true);
         const controls = input.splice(0);
-        // Without an app handler (e.g. a focused terminal document), the same
-        // chord still belongs to the terminal rather than toggling a dock.
         key("`", true);
         const unhandled = input.splice(0);
+        key("Enter", false, 13);
+        const hardwareEnter = input.splice(0);
+        for (const character of "ls abc123") {
+          committedText(character);
+        }
+        key("Enter", false, 13, "");
+        beforeInput(null, "insertParagraph");
+        const committed = input.splice(0);
+        host.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        key("Unidentified", false, 229);
+        beforeInput("あ", "insertCompositionText", true);
+        host.dispatchEvent(new CompositionEvent("compositionend", { data: "あ", bubbles: true }));
+        beforeInput("あ");
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", "paste");
+        host.dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+        );
+        beforeInput("paste", "insertFromPaste");
+        const compositionAndPaste = input.splice(0);
+        const multiline = "first\nsecond\r\nthird\r";
+        controller.write(new TextEncoder().encode("\x1b[?2004h"));
+        controller.terminal.paste(multiline);
+        const bracketedPaste = input.splice(0);
+        committedText(multiline);
+        beforeInput(multiline);
+        const bracketedCommit = input.splice(0);
+        committedText("z");
+        key("Enter", false, 13, "");
+        beforeInput(null, "insertParagraph");
+        const bracketedTyping = input.splice(0);
+        controller.write(new TextEncoder().encode("\x1b[?2004l"));
+        committedText(multiline);
+        const unbracketedCommit = input.splice(0);
+        controller.write(new TextEncoder().encode("\x1b[?2004h"));
         controller.setReadOnly(true);
         key("b");
+        committedText(multiline);
         const readOnly = input.splice(0);
         controller.dispose();
         key("d");
+        committedText(multiline);
         host.remove();
-        return { handled, controls, unhandled, readOnly, disposed: input };
+        return {
+          handled,
+          controls,
+          unhandled,
+          hardwareEnter,
+          committed,
+          compositionAndPaste,
+          bracketedPaste,
+          bracketedCommit,
+          bracketedTyping,
+          unbracketedCommit,
+          readOnly,
+          disposed: input,
+        };
       });
       expect(result.handled).toEqual([]);
       expect(result.controls).toEqual(["a", "\u0003"]);
       expect(result.unhandled.join("")).not.toBe("");
+      expect(result.hardwareEnter).toEqual(["\r"]);
+      expect(result.committed.join("")).toBe("ls abc123\r");
+      expect(result.compositionAndPaste).toEqual(["あ", "paste"]);
+      expect(result.bracketedPaste).toEqual(["\x1b[200~first\nsecond\r\nthird\r\x1b[201~"]);
+      expect(result.unbracketedCommit).toEqual(["first\nsecond\r\nthird\r"]);
+      expect(result.bracketedTyping).toEqual(["z", "\r"]);
+      expect(result.bracketedCommit).toEqual(result.bracketedPaste);
       expect(result.readOnly).toEqual([]);
       expect(result.disposed).toEqual([]);
     });
@@ -362,7 +431,6 @@ suite.define(() => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page, context }) => {
       await loadRuntime(page);
       const cdp = await context.newCDPSession(page);
-      // Observe browser-owned roots without wrapping or retaining the callbacks.
       const documentListeners = async () => {
         try {
           const { result } = await cdp.send("Runtime.evaluate", {

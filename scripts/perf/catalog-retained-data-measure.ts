@@ -1,12 +1,3 @@
-/**
- * Warm catalog retained-data census: 40 providers and 10,000 immutable remote models.
- * Run timing and allocation separately, alternating baseline/candidate launches:
- * node --import ./scripts/tsx.mjs scripts/perf/catalog-retained-data-measure.ts
- *   [--owner-file /absolute/baseline-owner.ts] [--iterations 3000]
- *   [--allocation [--profile /absolute/census.heapprofile]]
- * --owner-file replaces only the production census owner, preserving its import URLs.
- * This owner microbenchmark excludes Gateway startup, task transport, and idle timers.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

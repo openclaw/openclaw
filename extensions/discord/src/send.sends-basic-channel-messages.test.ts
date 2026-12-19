@@ -7,6 +7,7 @@ import {
   type APIMessageTopLevelComponent,
 } from "discord-api-types/v10";
 import { fromMarkdown } from "mdast-util-from-markdown";
+import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
   createDiscordLoopbackRest,
@@ -547,6 +548,94 @@ it.each([
       missing[0] ?? "permission check did not identify missing ViewChannel/SendMessages",
     ),
   });
+});
+
+function missingFile() {
+  vi.mocked(loadWebMedia).mockRejectedValueOnce(
+    new MediaFetchError("http_error", "missing", { status: 404 }),
+  );
+  return { mediaUrl: "https://example.org/missing.pdf" };
+}
+
+const missingFileNotice = "[File not found. Send a working link or attach the file directly.]";
+
+it("posts a linked caption once and reports partial delivery when its file is missing", async () => {
+  const { send, postMock } = sendHarness(["answer"]);
+  const onDeliveryResult = vi.fn();
+  await expect(
+    send("Answer", {
+      ...missingFile(),
+      reply: { messageId: "prompt", scope: "first" },
+      onDeliveryResult,
+    }),
+  ).rejects.toMatchObject({ sentBeforeError: true, deliveryResult: { messageIds: ["answer"] } });
+  expect(postMock).toHaveBeenCalledOnce();
+  expect(requestBody(postMock)).toMatchObject({
+    content: `Answer\n\n${missingFileNotice}`,
+    message_reference: { message_id: "prompt" },
+  });
+  expect(onDeliveryResult.mock.calls[0]?.[0].receipt.parts[0].kind).toBe("text");
+});
+
+it.each([
+  ["accepted", { id: "notice", channel_id: "thread" }, ["starter", "notice"]],
+  ["rejected", httpError(400), ["starter"]],
+] as const)("keeps the forum receipt when the notice alone is %s", async (_, response, ids) => {
+  const { send, postMock } = sendHarness([], ChannelType.GuildForum);
+  queue(postMock, { id: "thread", message: { id: "starter" } }, response);
+  await expect(send("Answer", missingFile())).rejects.toMatchObject({
+    deliveryResult: {
+      messageIds: ids,
+      receipt: { threadId: "thread", platformMessageIds: ids },
+    },
+  });
+  expect(postMock).toHaveBeenCalledTimes(2);
+  expect(requestBody(postMock).message).toMatchObject({ content: "Answer" });
+  expect(requestPath(postMock, 1)).toBe(Routes.channelMessages("thread"));
+  expect(requestBody(postMock, 1).content).toBe(missingFileNotice);
+});
+
+it("keeps the forum starter and the full caption in one thread on a missing file", async () => {
+  const { send, postMock } = sendHarness([], ChannelType.GuildForum);
+  queue(
+    postMock,
+    { id: "thread", message: { id: "starter" } },
+    { id: "middle", channel_id: "thread" },
+    { id: "tail", channel_id: "thread" },
+  );
+  const ids = ["starter", "middle", "tail"];
+  await expect(send("a".repeat(4000) + "end", missingFile())).rejects.toMatchObject({
+    deliveryResult: {
+      threadId: "thread",
+      messageIds: ids,
+      receipt: { threadId: "thread", platformMessageIds: ids },
+    },
+  });
+  expect(postMock).toHaveBeenCalledTimes(3);
+  expect(requestPath(postMock, 2)).toBe(Routes.channelMessages("thread"));
+  expect(requestBody(postMock, 2).content).toBe(`end\n\n${missingFileNotice}`);
+});
+
+it("reports the accepted caption chunk when a later missing-file post fails", async () => {
+  const { send, postMock } = sendHarness(["accepted"]);
+  const error = httpError(400);
+  postMock.mockRejectedValueOnce(error);
+  await expect(send("a".repeat(2500), missingFile())).rejects.toMatchObject({
+    cause: error,
+    deliveryResult: { messageIds: ["accepted"], receipt: { platformMessageIds: ["accepted"] } },
+  });
+  expect(postMock).toHaveBeenCalledTimes(2);
+});
+
+it.each([
+  ["", 404],
+  ["Answer", 503],
+] as const)("does not post %j after download status %i", async (text, status) => {
+  const { send, postMock } = sendHarness();
+  const error = new MediaFetchError("http_error", "unavailable", { status });
+  vi.mocked(loadWebMedia).mockRejectedValueOnce(error);
+  await expect(send(text, { mediaUrl: "https://example.org/file.pdf" })).rejects.toBe(error);
+  expect(postMock).not.toHaveBeenCalled();
 });
 
 it("preserves implicit reply scope and delivery progress in upload fallback chunks", async () => {

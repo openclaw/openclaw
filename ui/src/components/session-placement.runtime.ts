@@ -13,7 +13,7 @@ import type { SessionCapability } from "../lib/sessions/session-capability.ts";
 import { resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import { requestPlaceCatalog } from "../pages/new-session/cloud-target.ts";
 import { projectDevicePlacements } from "../pages/new-session/device-placement.ts";
-import { draftCloudProfileSupportsExecutionMode } from "../pages/new-session/discovery.ts";
+import { resolveDraftCloudRuntimeUnsupportedReason } from "../pages/new-session/model-target.ts";
 import { showConfirmDialog } from "./confirm-dialog.ts";
 import {
   repositorySessionNeedsWorker,
@@ -191,13 +191,7 @@ export async function changeSessionPlacement(params: {
           if (!workerAccess.allowed) {
             return workerAccess.reason;
           }
-          if (runtime?.cloudPlacementSupported === false) {
-            return t("newSession.cloudRuntimeUnsupported", { runtime: runtime.id });
-          }
-          return runtime?.cloudPlacementExecutionMode &&
-            !draftCloudProfileSupportsExecutionMode(profile, runtime.cloudPlacementExecutionMode)
-            ? t("newSession.cloudProfileRuntimeUnsupported", { runtime: runtime.id })
-            : undefined;
+          return resolveDraftCloudRuntimeUnsupportedReason(runtime, profile);
         },
         loadCatalog: async () => {
           const catalog = await requestPlaceCatalog(client, runtime?.id);

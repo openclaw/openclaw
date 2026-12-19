@@ -117,7 +117,6 @@ describe("audit methods against a real audit store", () => {
         ),
       );
 
-      // Negative control: untrimmed filter values miss the planted row at the store.
       const untrimmed = await listAuditEvents({
         limit: 20,
         filters: { agentId: " main ", runId: " run-trim-1 " },

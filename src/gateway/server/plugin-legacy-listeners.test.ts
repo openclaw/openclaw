@@ -153,7 +153,6 @@ describe("legacy channel webhook ports", () => {
   };
 
   const listening = async () => {
-    // Registration publications coalesce in one microtask; socket readiness is event-driven.
     await Promise.resolve();
     await Promise.all(
       httpServers
@@ -168,7 +167,6 @@ describe("legacy channel webhook ports", () => {
     const response = await new Promise<IncomingMessage>((resolve, reject) => {
       request(
         {
-          // Probe the listener with a new connection, never a pooled retired socket.
           agent: false,
           host: "127.0.0.1",
           port: claim.port + offset,
@@ -506,7 +504,6 @@ describe("legacy channel webhook ports", () => {
 
   it("reports an occupied port and retries on a route change after it is freed", async () => {
     const blocker = createServer();
-    // A wildcard bind can coexist with the loopback listener on macOS.
     blocker.listen(endpoint(1));
     await once(blocker, "listening");
     try {
@@ -567,7 +564,6 @@ describe("legacy channel webhook ports", () => {
     try {
       await Promise.all(callbacks.map(({ entered }) => entered.promise));
       for (const { offset } of callbacks) {
-        // A prior keep-alive response must not supply the retired-port probe's socket.
         expect(
           await send(offset, "/healthz", { headers: { Connection: "keep-alive" } }),
         ).toMatchObject({ status: 200, body: "ok" });
@@ -583,7 +579,6 @@ describe("legacy channel webhook ports", () => {
         server.on("request", retiredRequests);
       }
       for (const { offset } of callbacks) {
-        // A refused connect or a reset both close the probe; neither may dispatch a callback.
         await expect(send(offset, `/callback-${offset}`)).rejects.toMatchObject({
           code: expect.stringMatching(/^ECONN(?:REFUSED|RESET)$/),
         });

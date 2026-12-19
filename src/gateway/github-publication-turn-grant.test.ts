@@ -1,4 +1,3 @@
-// Install the existing synthetic GitHub transport before loading publication owners.
 // oxfmt-ignore
 import {
   createPublicationActionFixture,
@@ -39,13 +38,11 @@ type Principal = "owner" | "admin" | "member" | "guest";
 type Entry = "control-ui" | "discord-owner" | "telegram-owner" | "linked-channel";
 type Outcome = "ok" | "refused";
 
-// github_publish takes its rights from the calling turn's grant (MATRIX P column): owner and admin
-// write, the member its own session's PR, the guest nothing. The session's PR belongs to the member.
-const EXPECTED: Record<Principal, Record<"inspect" | "edit" | "merge", Outcome>> = {
-  owner: { inspect: "ok", edit: "ok", merge: "ok" },
-  admin: { inspect: "ok", edit: "ok", merge: "ok" },
-  member: { inspect: "refused", edit: "ok", merge: "refused" },
-  guest: { inspect: "refused", edit: "refused", merge: "refused" },
+const EXPECTED: Record<Principal, Record<"inspect" | "edit" | "merge" | "close", Outcome>> = {
+  owner: { inspect: "ok", edit: "ok", merge: "ok", close: "ok" },
+  admin: { inspect: "ok", edit: "ok", merge: "ok", close: "ok" },
+  member: { inspect: "ok", edit: "ok", merge: "refused", close: "ok" },
+  guest: { inspect: "refused", edit: "refused", merge: "refused", close: "refused" },
 };
 const CELLS: [Principal, Entry][] = [
   ["owner", "control-ui"],
@@ -131,8 +128,6 @@ async function admitTurn(
   return prepared?.authority;
 }
 
-// The agent tool reaches the Gateway as the in-process System client with the method's least
-// scopes, carrying the turn's admitted authority (server-plugin-in-process-authority.ts).
 async function callAsTurn(
   f: Fixture,
   authority: AdmittedRunOperatorAuthority | undefined,
@@ -172,7 +167,6 @@ async function callAsTurn(
           await createGitHubPublishTool({}).execute("turn-grant", args);
           return "ok" as const;
         } catch (error) {
-          // A GitHub-side rejection proves the Gateway admitted the action.
           if (String(error).includes("Required checks have not passed")) {
             return "ok" as const;
           }
@@ -209,6 +203,7 @@ describe("github_publish rights come from the calling turn's grant", () => {
         mergeMethod: "squash",
         ...f.expected,
       }),
+      close: await callAsTurn(f, authority, { action: "close", ...f.expected }),
     };
     expect(outcome, `${principal} x ${entry}`).toEqual(EXPECTED[principal]);
   });

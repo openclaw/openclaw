@@ -2,17 +2,16 @@ import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import { build } from "tsdown";
+import type { InlineConfig } from "tsdown";
 import { expect, it } from "vitest";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import buildConfigs from "../../tsdown.config.js";
 import { createScriptTestHarness } from "./test-helpers.js";
+import { withFixtureBuild } from "./tsdown-build.test-support.js";
 
 const { createTempDir } = createScriptTestHarness();
 const execFileAsync = promisify(execFile);
 
-// Execute the real relocated launcher on POSIX; only the Windows OS helper is
-// emulated. Its identity comes from the helper response, not USERNAME/USERSID.
 it.skipIf(process.platform === "win32")(
   "reads private Windows credentials without a package tree or identity environment",
   async () => {
@@ -28,14 +27,12 @@ it.skipIf(process.platform === "win32")(
     }
     const root = fs.realpathSync(createTempDir("github-launcher-build-"));
     const output = path.join(root, "build");
-    const { bundles } = await build({
+    const buildOptions: InlineConfig = {
       ...selected,
-      config: false,
       outDir: output,
       dts: false,
-      logLevel: "silent",
-    });
-    try {
+    };
+    await withFixtureBuild(buildOptions, async () => {
       const relocated = path.join(root, "relocated");
       fs.renameSync(output, relocated);
       const entry = path.join(relocated, "worker", "github-exec-launcher.mjs");
@@ -94,10 +91,6 @@ if (process.argv[2] === "owner") {
         });
       }
       expect(helperHeader?.toString("ascii")).toBe("MZ");
-    } finally {
-      for (const bundle of bundles) {
-        await bundle[Symbol.asyncDispose]();
-      }
-    }
+    });
   },
 );

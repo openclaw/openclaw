@@ -21,7 +21,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// A local model (for example a running llama.cpp) is available, but it is not the agent's choice.
 const localModel = { provider: "llama-cpp", id: "local", name: "Local model", available: true };
 
 it.each([
@@ -33,7 +32,6 @@ it.each([
     vi.spyOn(window, "open").mockReturnValue(null);
     const { context, request, answer } = loginHarness();
     const originalRequest = request.getMockImplementation()!;
-    // Hold every catalog read after sign-in: the dialog must not depend on one.
     const laterCatalog = deferred<unknown>();
     let catalogReads = 0;
     request.mockImplementation(async (method, ...args) => {
@@ -122,8 +120,6 @@ it("names the account a sign-in connected under its heading", async () => {
   }
 });
 
-// The provider's rolled-up status is its worst account, so one expired account must not hide
-// which account this sign-in added or renewed.
 const account = (
   id: string,
   status: "ok" | "expired",

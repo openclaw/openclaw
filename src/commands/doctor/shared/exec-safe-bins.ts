@@ -7,6 +7,7 @@ import {
   normalizeConfiguredSafeBins,
   normalizeConfiguredTrustedSafeBinDirs,
 } from "../../../infra/exec-safe-bin-config.js";
+import { SAFE_BIN_PROFILES } from "../../../infra/exec-safe-bin-policy.js";
 import {
   listInterpreterLikeSafeBins,
   resolveMergedSafeBinProfileFixtures,
@@ -18,9 +19,7 @@ import {
 import { getTrustedSafeBinDirs, isTrustedSafeBinPath } from "../../../infra/exec-safe-bin-trust.js";
 
 type ExecSafeBinCoverageHit = {
-  /** Config scope that owns the safeBins entry. */
   scopePath: string;
-  /** Normalized binary name from safeBins. */
   bin: string;
   kind: "missingProfile" | "riskySemantics";
   isInterpreter?: boolean;
@@ -36,11 +35,8 @@ type ExecSafeBinScopeRef = {
 };
 
 type ExecSafeBinTrustedDirHintHit = {
-  /** Config scope that owns the safeBins entry. */
   scopePath: string;
-  /** Binary name configured in safeBins. */
   bin: string;
-  /** Resolved executable path outside trusted safe-bin directories. */
   resolvedPath: string;
 };
 
@@ -89,7 +85,10 @@ function inspectSafeBinProfiles(scope: ExecSafeBinScopeRef) {
   const riskyHits = listRiskyConfiguredSafeBins(scope.safeBins);
   const riskyBins = new Set(riskyHits.map((hit) => hit.bin));
   const missingBins = scope.safeBins.filter(
-    (bin) => !scope.mergedProfiles[bin] && !riskyBins.has(normalizeSafeBinName(bin)),
+    (bin) =>
+      !scope.mergedProfiles[bin] &&
+      !Object.hasOwn(SAFE_BIN_PROFILES, bin) &&
+      !riskyBins.has(normalizeSafeBinName(bin)),
   );
   return { interpreterBins, riskyHits, missingBins };
 }
@@ -233,8 +232,6 @@ export function maybeRepairExecSafeBinProfiles(cfg: OpenClawConfig): {
     if (missingBins.length === 0) {
       continue;
     }
-    const profileHolder =
-      asNullableRecord(scope.exec.safeBinProfiles) ?? (scope.exec.safeBinProfiles = {});
     for (const bin of missingBins) {
       if (interpreterBins.has(bin)) {
         warnings.push(
@@ -242,12 +239,14 @@ export function maybeRepairExecSafeBinProfiles(cfg: OpenClawConfig): {
         );
         continue;
       }
+      const profileHolder =
+        asNullableRecord(scope.exec.safeBinProfiles) ?? (scope.exec.safeBinProfiles = {});
       if (profileHolder[bin] !== undefined) {
         continue;
       }
-      profileHolder[bin] = {};
+      profileHolder[bin] = { maxPositional: 0 };
       changes.push(
-        `- ${scope.scopePath}.safeBinProfiles.${bin}: added scaffold profile {} (review and tighten flags/positionals).`,
+        `- ${scope.scopePath}.safeBinProfiles.${bin}: added scaffold profile { maxPositional: 0 } (stdin-only; no positional arguments).`,
       );
     }
   }

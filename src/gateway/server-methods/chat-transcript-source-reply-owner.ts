@@ -9,7 +9,6 @@ import { readAssistantDisplayContent } from "../../shared/assistant-display-cont
 import type { AssistantDisplayContentBlock } from "./chat-assistant-content.js";
 import type { ResolvedAssistantTranscriptScope } from "./chat-transcript-persistence.js";
 
-/** Read display content already owned by a committed source-reply mirror on the active branch. */
 export async function readCommittedSourceReplyContent(params: {
   scope: ResolvedAssistantTranscriptScope;
   payload: ReplyPayload;

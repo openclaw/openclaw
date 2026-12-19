@@ -19,9 +19,7 @@ export function SubagentReaderHeader(props: {
   onBack: () => void;
   stop: (Parameters<typeof PaneSubagentStop>[0] & { target: string }) | undefined;
   details: ChatDetailsViewProps | undefined;
-  /** Supplied by the chrome owner for desktop, including embedded child panes. */
   desktop?: { sessionKey: string };
-  /** Explicit native presentation, including child panes without a mobile host. */
   mobile?: boolean;
 }) {
   const mobileStop = (): ChatSubagentMobileStop | undefined => {
@@ -39,7 +37,6 @@ export function SubagentReaderHeader(props: {
             confirmLabel: t("chat.subagentsPanel.stopConfirmAction"),
             cancelLabel: t("common.cancel"),
           },
-          // The native callback captures and revalidates its session/run and access.
           onConfirm: stop.onAbort,
         }
       : undefined;

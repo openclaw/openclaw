@@ -1,4 +1,3 @@
-// Verifies provider auth environment trust decisions.
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { buildApiKeyCredential } from "./provider-auth-helpers.js";
 

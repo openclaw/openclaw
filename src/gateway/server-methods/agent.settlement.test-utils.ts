@@ -1,4 +1,3 @@
-// Register these cases from their original describes in the shared agent.test.ts graph.
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -32,6 +31,7 @@ import { cleanupSessionStateForTest } from "../../test-utils/session-state-clean
 import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { dispatchAgentRunFromGateway } from "../agent-turn/agent-run-dispatch.js";
 import { createAgentTurnIo } from "../agent-turn/io.js";
+import { sessionParams } from "./agent.session-fixtures.test-support.js";
 import {
   observeAgentSubagentCleanup,
   withPluginSubagentTestState,
@@ -41,6 +41,7 @@ import {
   expectRecordFields,
   getAgentTestMocks,
   invokeAgent,
+  mainAgentParams,
   makeContext,
   primeMainAgentRun,
   useTestStateDir,
@@ -75,11 +76,7 @@ export function registerSuccessfulAgentSettlementCase() {
         const commandCallCount = mocks.agentCommand.mock.calls.length;
 
         const respond = await invokeAgent(
-          {
-            message: "background cli task",
-            sessionKey: "agent:main:main",
-            idempotencyKey: "gateway-agent-run",
-          },
+          sessionParams("background cli task", "agent:main:main", "gateway-agent-run"),
           { reqId: "gateway-agent-run", context },
         );
         expect(respond.mock.calls).toContainEqual([
@@ -176,8 +173,6 @@ export function registerAgentTerminalDiagnosticCases(makeStateDir: () => string)
         terminalOutcome: expect.objectContaining({ error: scenario.expectedError }),
       }),
     );
-    // Only the host-authored notice crosses the public wait boundary. Other
-    // producer diagnostics remain internal; timeout retains its existing summary.
     await expect(waitForAgentJob({ runId, source: "agent", timeoutMs: 0 })).resolves.toMatchObject({
       status: scenario.timeout ? "timeout" : "error",
       error: scenario.expectedWaitError,
@@ -204,18 +199,10 @@ export function registerCompactionSessionSettlementCase() {
       };
     });
 
-    await invokeAgent(
-      {
-        message: "rotate session",
-        agentId: "main",
-        sessionKey: "agent:main:main",
-        idempotencyKey: "agent-session-rotation",
-      },
-      {
-        reqId: "agent-session-rotation",
-        context,
-      },
-    );
+    await invokeAgent(mainAgentParams("rotate session", "agent-session-rotation"), {
+      reqId: "agent-session-rotation",
+      context,
+    });
 
     expect(trackedSessionId).toBe("rotated-session-id");
     expect(await waitForAgentJob({ runId: "agent-session-rotation", timeoutMs: 0 })).toMatchObject({
@@ -280,8 +267,6 @@ export function registerYieldedRequesterSettlementCase(
           if (params.requesterSessionKey !== childSessionKey) {
             return false;
           }
-          // The transport crosses the real agent admission boundary before the
-          // predecessor's lifecycle end is delivered, as in the production race.
           await invokeAgent(
             {
               message: "The worker finished; verify and return its result.",
@@ -298,7 +283,6 @@ export function registerYieldedRequesterSettlementCase(
               reqId: nextRunId,
               client: backendGatewayClient(),
               respond: wakeRespond,
-              // This wake awaits SQLite; keep the outer lifecycle wait on real timers.
               flushDispatch: false,
             },
           );

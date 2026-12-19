@@ -21,7 +21,6 @@ export function syncSessionPanelInputs(host: HTMLElement): void {
   inputHandlers.get(host)?.();
 }
 
-/** Observe the existing data owner; it retains admission, polling and mutation authority. */
 export function useSessionPanel<Data extends SessionPanelData>(
   host: HTMLElement,
   readInputs: () => SessionPanelProps,
@@ -44,7 +43,6 @@ export function useSessionPanel<Data extends SessionPanelData>(
     const identityChanged = nextIdentity !== identity;
     identity = nextIdentity;
     data.sync(inputs);
-    // A show request can precede the related identity setters in the same batch.
     syncSelection(identityChanged);
   };
   onSettled(() => {
@@ -52,7 +50,6 @@ export function useSessionPanel<Data extends SessionPanelData>(
     inputHandlers.set(host, () => {
       const inputs = readInputs();
       if (!inputs.presented || JSON.stringify([inputs.sessionKey, inputs.agentId]) !== identity) {
-        // Retire old reads immediately, then admit only the final related host inputs.
         data.sync({ ...inputs, presented: false });
       }
       if (!queued) {

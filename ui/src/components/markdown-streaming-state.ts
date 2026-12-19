@@ -4,9 +4,7 @@ export type FenceMarker = { length: number; marker: "`" | "~"; container: boolea
 const STREAMING_CACHE_LIMIT = 8;
 
 export type StreamingMarkdownSplit = {
-  /** End of the stable prefix, outside unfinished block containers. */
   boundary: number;
-  /** Absolute offset where remend may start, or null while a fence remains open. */
   tailRepairStart: number | null;
 };
 

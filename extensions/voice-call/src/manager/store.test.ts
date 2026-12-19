@@ -35,7 +35,6 @@ vi.mock("node:timers/promises", async (importOriginal) => ({
   setTimeout: sleepMock,
 }));
 
-// These names are persisted storage contracts, independent of private store declarations.
 const EVENTS = "call-record-events";
 const CHUNKS = "call-record-event-chunks";
 const CHUNK_LIMIT = 48_048;
@@ -103,7 +102,6 @@ async function mutateOfflineCallStore(
   await closeStore();
   const databasePath = path.join(storePath, "state", "openclaw.sqlite");
   const replacementPath = `${databasePath}.corruption-fixture`;
-  // A cold physical copy models restart corruption without stale in-process write receipts.
   fs.copyFileSync(databasePath, replacementPath, fs.constants.COPYFILE_EXCL);
   fs.renameSync(replacementPath, databasePath);
   try {
@@ -369,7 +367,6 @@ it("prunes old snapshot chunks while retaining later in-process call updates", a
 
 it("prunes the oldest replayable snapshots, not the terminal update after a clock rollback", async () => {
   const env = { OPENCLAW_STATE_DIR: storePath };
-  // The restored database was written when the host clock was a day ahead of this process.
   const beforeStep = Date.now() + 24 * 60 * 60 * 1_000;
   const seeded = makeCall({ callId: "call-seeded", state: "listening" });
   const bytes = Buffer.from(JSON.stringify(seeded));
@@ -381,10 +378,8 @@ it("prunes the oldest replayable snapshots, not the terminal update after a cloc
   const keyOnly = `${prefix}000002:third`;
   const explicit = { ...meta, persistedAt: beforeStep, sequence: 1 };
   const eventRows = [
-    // The two explicit rows sort by locale key, opposite registration time and binary key order.
     { key: tiedKey, createdAt: beforeStep + 999, value: explicit },
     { key: secondKey, createdAt: beforeStep + 1_000, value: explicit },
-    // Field sequence 1 overrides key sequence 9; legacy keys supply 2 or default to 0.
     { key: oldestKey, createdAt: beforeStep, value: { ...meta, chunkCount: 2 } },
     { key: keyOnly, createdAt: beforeStep, value: meta },
     ...Array.from({ length: 996 }, (_, index) => ({
@@ -404,7 +399,6 @@ it("prunes the oldest replayable snapshots, not the terminal update after a cloc
   });
   await persistCallRecord(storePath, ended);
   await closeStore();
-  // Ordinary persistence prunes after registration: the new terminal event must survive it.
   expect((await restore(storePath)).activeCalls.has(seeded.callId)).toBe(false);
   expect(await findCall(storePath, seeded.callId)).toEqual(ended);
 
@@ -418,7 +412,6 @@ it("prunes the oldest replayable snapshots, not the terminal update after a cloc
   await expect(afterTerminal.lookup(oldestKey)).resolves.toBeUndefined();
   await expect(afterTerminal.lookup(secondKey)).resolves.toEqual(explicit);
 
-  // A guarded write prunes before registration and must not evict the preceding terminal event.
   const next = makeCall({ callId: "call-next" });
   await persistCallRecord(storePath, next, undefined, { assertCurrent() {} });
   await closeStore();
@@ -558,10 +551,8 @@ it("finds retained snapshots outside recent history and preserves internal-id pr
 });
 
 it("keeps restore order when the host clock steps backward mid-call", async () => {
-  // Synthetic future clock: stamps seeded by earlier tests in this file stay below it.
   vi.useFakeTimers({ now: new Date("2027-01-15T18:59:15.153Z") });
   const listening = await saveCall("call-clock-step", { state: "listening" });
-  // WSL2 clock correction: the terminal snapshot now stamps ~4s earlier than the previous write.
   vi.setSystemTime(new Date("2027-01-15T18:59:11.000Z"));
   const ended = await saveCall("call-clock-step", {
     state: "hangup-bot",
@@ -606,7 +597,6 @@ it("orders new snapshots after stored stamps when the clock is behind them", asy
     ],
   );
 
-  // Restarting seeds the ordering clock from stored snapshots before accepting new writes.
   await restore(storePath);
   const ended = await saveCall("call-ahead", {
     state: "hangup-bot",

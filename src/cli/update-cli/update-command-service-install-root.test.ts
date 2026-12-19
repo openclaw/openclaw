@@ -4,16 +4,15 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { GatewayServiceState } from "../../daemon/service-types.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { inspectManagedGatewayServiceBeforeUpdate } from "./update-command-service-plan.js";
 import { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-revalidation.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
-// The fixture is a systemd-style command; Windows inspection requires a managed task source.
 const itOnPosix = it.skipIf(process.platform === "win32");
 let home: string;
 
 beforeEach(() => {
-  // Service policy applies only to the account's canonical profile; give the fixture one.
   home = dirs.make("update-service-install-root-");
   vi.stubEnv("HOME", home);
   vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
@@ -22,10 +21,7 @@ beforeEach(() => {
   mockSystemAccountHome();
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function writeInstall(root: string, version: string) {
   await fs.mkdir(path.join(root, "dist"), { recursive: true });
@@ -42,7 +38,6 @@ function stoppedService(root: string): GatewayServiceState {
     running: false,
     loadState: { status: "loaded" },
     env: { HOME: home },
-    // `openclaw gateway install` writes the entry's real path into the unit.
     command: {
       programArguments: [process.execPath, path.join(root, "dist", "index.js"), "gateway"],
     },
@@ -51,10 +46,6 @@ function stoppedService(root: string): GatewayServiceState {
   };
 }
 
-/**
- * pnpm 12's global virtual store: the global entry `openclaw` resolves into a
- * versioned store directory, and an update points the entry at a new one.
- */
 async function pnpmStoreLayout() {
   const store = path.join(home, "pnpm-home", "store", "v11", "links", "@", "openclaw");
   const previous = path.join(store, "2026.11.4", "hash-a", "node_modules", "openclaw");
@@ -71,7 +62,7 @@ async function pnpmStoreLayout() {
     await fs.unlink(entry);
     await fs.symlink(next, entry);
   };
-  return { previous, next, entry, state, verdict, before, swap };
+  return { previous, entry, verdict, before, swap };
 }
 
 itOnPosix.each([
@@ -96,7 +87,6 @@ itOnPosix.each([
       state.command?.programArguments.push("--verbose");
     }
 
-    // The restart names the updated install root; the unit still names the old store path.
     const revalidated = revalidateManagedGatewayServiceAfterUpdate({
       state,
       root: layout.entry,

@@ -12,7 +12,6 @@ type Dispose = () => void;
 type SourceContract<S, T> = {
   read(source: S): T;
   subscribe(source: S, notify: () => void): Dispose;
-  /** Mutable snapshots invalidate by notification, never by object identity. */
   equality: "revision" | ((previous: T, next: T) => boolean);
 };
 
@@ -24,7 +23,6 @@ export type SourceProjection<S, T> = {
   dispose(this: void): void;
 };
 
-/** Capability owners publish mutable state through the same subscription contract. */
 export function projectOwner<S extends { subscribe(notify: () => void): Dispose }, T>(
   source: S,
   read: (source: S) => T,
@@ -37,7 +35,6 @@ export function projectOwner<S extends { subscribe(notify: () => void): Dispose 
   });
 }
 
-/** Local owners publish through the same lazy projection subscription. */
 export function projectMutableSource<S, T>(source: S, read: (source: S) => T) {
   let notify = () => {};
   return {
@@ -55,13 +52,11 @@ export function projectMutableSource<S, T>(source: S, read: (source: S) => T) {
   };
 }
 
-/** Read-through owner view; only revision tracks, never the sampled owner reads or subscriptions. */
 export function projectSource<S, T>(
   initialSource: S,
   contract: SourceContract<S, T>,
 ): SourceProjection<S, T> {
   let source = initialSource;
-  // Reactive primitive: untrack keeps sampled owner reads outside revision tracking.
   const readSnapshot = () => untrack(() => contract.read(source));
   let value = readSnapshot();
   let lastRead = value;
@@ -93,7 +88,6 @@ export function projectSource<S, T>(
       return;
     }
     connected = true;
-    // Owners remove their listeners synchronously; detached callbacks are not replayed.
     disconnect = contract.subscribe(source, () => {
       const next = readSnapshot();
       const changed = contract.equality === "revision" || !contract.equality(value, next);
@@ -106,8 +100,6 @@ export function projectSource<S, T>(
     value = readSnapshot();
     lastRead = value;
   };
-  // A lazy, dependency-free memo gives probes a temporary lifetime and tracked
-  // readers a shared lifetime. It never reruns merely because the owner publishes.
   const observation = createMemo(
     () => {
       observed = true;
@@ -154,7 +146,6 @@ export function projectSource<S, T>(
       if (disposed) {
         return () => {};
       }
-      // Each subscription has its own identity, including duplicate callbacks.
       const entry = () => listener();
       listeners.add(entry);
       connect();

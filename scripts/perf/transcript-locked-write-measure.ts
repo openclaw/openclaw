@@ -1,17 +1,3 @@
-/**
- * Locked transcript append CPU/allocation versus retained history length.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/transcript-locked-write-measure.ts
- *   --iterations 100 --sessions 1000 --lengths 100,1000,10000 [--allocations]
- *   [--owner /absolute/base-session-message-rewrite.worker.ts]
- * Alternate base/candidate processes; allocation sampling is a separate pass.
- * Uses the real bound transcript worker and transfer framing with synthetic grants.
- * Timed work includes commit, its snapshot comparison/publication, and receipt decode.
- * Fixture creation, initial reads, and final stored-row digests are outside timing.
- * Statement tracing runs for one separate append, outside CPU/allocation measurement.
- * Accept identical stored/returned rows with lower work, CPU or allocation; this
- * owner measurement makes no claim about whole-Gateway latency or live authority.
- * Each run creates and removes its own fixture under the checkout's .local directory.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -186,7 +172,6 @@ try {
         let committed: unknown;
         collector = createSqliteWorkerTransferCollector("patch", (value) => {
           assert(isRecord(value) && value.kind === "session-transcript-locked");
-          // The paired worker owns this private typed publication; framing validated its bytes.
           committed = value;
         });
         const index = sequence++;
@@ -208,7 +193,6 @@ try {
             content: `Synthetic appended ${index}`,
           }),
         };
-        // --owner loads a revision-matched worker whose snapshot contract may be row-based.
         Object.assign(input, { snapshot });
         withSqliteWorkerOperationAdmission({ port: port1 }, () =>
           backend.execute({
@@ -272,7 +256,6 @@ try {
       const observer = new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
           gc.push(entry.duration);
-          // This observer subscribes only to Node's GC performance entries.
           const detail: unknown = Reflect.get(entry, "detail");
           assert(isRecord(detail) && typeof detail.kind === "number");
           const kind = String(detail.kind);

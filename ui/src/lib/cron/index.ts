@@ -6,6 +6,7 @@ import {
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type { CronAddResult } from "../../../../packages/gateway-protocol/src/schema/cron.types.js";
+import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { buildCronScriptSwitchPayload } from "../../../../src/cron/script-payload.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronRunResult } from "../../api/types.ts";
@@ -81,13 +82,11 @@ async function withCronBusy(
     return undefined;
   }
   const pending = state.cronMutations;
-  // A new batch dismisses the last result. Overlapping commands own only their job's feedback.
   if (!pending.size) {
     state.cronActionFeedback.clear();
   } else if (jobId !== null) {
     state.cronActionFeedback.delete(jobId);
   }
-  // A pause owns its switch; saves, runs and other commands keep the page-wide lock.
   const pendingKey = kind === "toggle" ? jobId : null;
   pending.set(pendingKey, kind);
   const isCurrent = () => state.cronMutations === pending;
@@ -151,13 +150,12 @@ function clearCronEditState(state: CronState) {
   state.cronNotice = null;
   state.cronEditingJob = null;
   state.cronCloningJob = null;
+  state.cronFormEdited = false;
 }
 
 function resetCronFormToDefaults(state: CronState, agentId: string | null) {
   state.cronCloningJob = null;
   state.cronForm = { ...DEFAULT_CRON_FORM, agentId: agentId ?? "" };
-  // A fresh form starts visually clean; validation re-arms on the first change
-  // or submit so required-field errors do not greet the user immediately.
   state.cronFieldErrors = {};
 }
 
@@ -206,7 +204,6 @@ function buildFailureAlert(
 
 type CronSaveResult = { saved: false } | { saved: true; jobId: string };
 
-/** Accept only the displayed definition, signed in as the named recipient. */
 export async function acceptCronHandoff(state: CronState, job: CronJob, receiver: string) {
   if (
     !job.pendingOwnerProfileId ||
@@ -242,7 +239,6 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     const editingJob = state.cronEditingJob;
     const sourceJob = editingJob ?? state.cronCloningJob;
     const sourcePayload = sourceJob?.payload ?? null;
-    // Form fields cannot represent process commands, anchors, or full timestamp precision.
     const schedule =
       sourceJob && hasUnchangedCronSchedule(form, sourceJob)
         ? editingJob
@@ -257,8 +253,6 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
       : buildCronPayload(form, sourcePayload, Boolean(editingJob));
     const selectedDeliveryMode = form.deliveryMode;
     const normalizedDeliveryAccountId = form.deliveryAccountId.trim();
-    // Update patches need null to clear stored routing; create payloads must
-    // omit blanks because the Gateway accountId schema rejects empty strings.
     const deliveryAccountId =
       selectedDeliveryMode === "announce"
         ? normalizedDeliveryAccountId || (editingJob?.delivery?.accountId ? null : undefined)
@@ -266,7 +260,6 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     const ownerTarget = selectedDeliveryMode === "announce" && form.deliveryTarget === "owner";
     const previousDelivery =
       editingJob?.delivery?.mode === "webhook" ? undefined : editingJob?.delivery;
-    // Owner lookup may be account-scoped, but must never inherit a conversation or thread target.
     const ownerChannel =
       form.deliveryChannel !== "last" ? form.deliveryChannel.trim() || undefined : undefined;
     const delivery = selectedDeliveryMode
@@ -337,12 +330,11 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
     const sessionKeyRaw = form.sessionKey.trim();
     const sessionKey = sessionKeyRaw || (editingJob?.sessionKey ? null : undefined);
     const job: Record<string, unknown> = {
-      // Without a name, cron.add names a new automation from its prompt and an edit keeps the old one.
       name: form.name.trim() || undefined,
       description: form.description.trim(),
       agentId: agentId === null ? null : agentId || undefined,
       sessionKey,
-      enabled: form.enabled,
+      ...(!editingJob || editingJob.enabled || form.enabled ? { enabled: form.enabled } : {}),
       ...(state.cronCloningJob?.payload.kind === "script" ? { activationPending: true } : {}),
       ...(form.scheduleKind === "at" || form.scheduleKind === "on-exit"
         ? { deleteAfterRun: form.deleteAfterRun }
@@ -418,9 +410,16 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
         resetCronFormToDefaults(state, agentId);
         state.cronCreateOpen = false;
       }
-      result = { saved: true, jobId: ("job" in response ? response.job : response).id };
-      if (response.warning) {
-        reportFeedback(response.warning, "cronNotice");
+      const savedJob = "job" in response ? response.job : response;
+      result = { saved: true, jobId: savedJob.id };
+      const notice = [
+        savedJob.reauthorizationRequired && t("cron.attention.reauthorizationNotice"),
+        response.warning,
+      ]
+        .filter(Boolean)
+        .join(" ");
+      if (notice) {
+        reportFeedback(notice, "cronNotice");
       }
     }
     await reloadCronJobsSnapshot(state);
@@ -438,13 +437,13 @@ async function updateCronJobDefinition(
   patch: Record<string, unknown>,
   operation: "save" | "toggle",
   isCurrent: () => boolean,
-  reportFeedback: (message: string) => void,
+  reportFeedback: (message: string, destination?: CronFeedbackTarget) => void,
 ): Promise<boolean> {
   const form = state.cronForm;
   const selectedJob = state.cronEditingJob;
   const ownsEditor = () => state.cronEditingJob === job && state.cronForm === form;
   try {
-    const updatedJob = await patchCronJobDefinition(client, job, patch);
+    const { warning, ...updatedJob } = await patchCronJobDefinition(client, job, patch);
     if (!isCurrent()) {
       return false;
     }
@@ -453,10 +452,18 @@ async function updateCronJobDefinition(
     );
     if (ownsEditor()) {
       if (operation === "toggle") {
-        setCronEditState(state, updatedJob, { ...form, enabled: updatedJob.enabled });
+        setCronEditState(
+          state,
+          updatedJob,
+          { ...form, enabled: updatedJob.enabled },
+          state.cronFormEdited,
+        );
       } else {
         startCronEdit(state, updatedJob);
       }
+    }
+    if (warning) {
+      reportFeedback(warning, "cronNotice");
     }
     return true;
   } catch (error) {
@@ -469,7 +476,6 @@ async function updateCronJobDefinition(
       operation === "toggle" &&
       state.cronEditingJob?.id !== job.id
     ) {
-      // The other editor is not a recovery target. Attribute the rejection to the original switch.
       reportFeedback(t("cron.changedOnGateway"));
       return false;
     }
@@ -506,7 +512,6 @@ async function updateCronJobDefinition(
   }
 }
 
-// Mutations reload the list and scheduler status so both canonical views stay current.
 async function reloadCronJobsSnapshot(state: CronState) {
   await Promise.all([
     loadCronJobsPage(state, { tableFilters: true, refresh: true }),
@@ -519,8 +524,6 @@ export async function toggleCronJob(
   job: CronJob,
   enabled: boolean,
 ): Promise<boolean> {
-  // Report whether the update RPC itself succeeded; the follow-up list reload
-  // can be queued or fail without invalidating the confirmed toggle.
   let updated = false;
   await withCronBusy(
     state,
@@ -544,10 +547,14 @@ export async function toggleCronJob(
   return updated;
 }
 
-/** Replaces the agent turn with the script its history matched; schedule and delivery stay. */
-export async function switchCronJobToScript(state: CronState, job: CronJob, script: string) {
+export async function applyCronReviewOffer(state: CronState, job: CronJob, offer: CronReviewOffer) {
   await withCronBusy(state, job, async (client, reportFeedback, isCurrent) => {
-    const patch = { payload: buildCronScriptSwitchPayload(job.payload, script) };
+    const patch = {
+      payload:
+        offer.kind === "script"
+          ? buildCronScriptSwitchPayload(job.payload, offer.script)
+          : { kind: "agentTurn" as const, message: offer.message },
+    };
     if (
       await updateCronJobDefinition(state, client, job, patch, "save", isCurrent, reportFeedback)
     ) {
@@ -591,8 +598,6 @@ export async function runCronJob(
         cronRunNotStartedMessage(result),
         isCronRunNotStartedNotice(result) ? "cronNotice" : "cronError",
       );
-      // Invalid persisted specs create a skipped history entry with diagnostics;
-      // true no-op outcomes have no new history to fetch.
       if ("reason" in result && result.reason === "invalid-spec") {
         await loadCronRuns(state);
       }
@@ -628,7 +633,6 @@ export async function removeCronJob(state: CronState, job: CronJob) {
 }
 
 export function invalidateCronRefresh(state: CronState) {
-  // Retire page reads without canceling an already accepted mutation chain.
   retireCronStatusRequest(state);
   retireCronRunsRequest(state);
   retireCronJobsRequest(state);
@@ -637,12 +641,11 @@ export function invalidateCronRefresh(state: CronState) {
 }
 
 export function invalidateCronMutation(state: CronState) {
-  // Already-dispatched writes may finish, but retired replies cannot change a retained draft.
   state.cronMutations = new Map();
   state.cronActionFeedback.clear();
 }
 
-function setCronEditState(state: CronState, job: CronJob, form: CronFormState) {
+function setCronEditState(state: CronState, job: CronJob, form: CronFormState, edited = false) {
   retireCronSelectedJobRead(state);
   if (!state.cronMutations.size && state.cronEditingJob?.id !== job.id) {
     state.cronActionFeedback.clear();
@@ -653,6 +656,7 @@ function setCronEditState(state: CronState, job: CronJob, form: CronFormState) {
   state.cronCloningJob = null;
   state.cronRunsJobId = job.id;
   state.cronForm = form;
+  state.cronFormEdited = edited;
   state.cronFieldErrors = validateCronForm(form, state.cronEditingJob);
 }
 

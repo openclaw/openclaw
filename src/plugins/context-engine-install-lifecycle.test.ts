@@ -293,7 +293,6 @@ module.exports = { id: "vendor-plugin", kind: "context-engine", register(api) {
       await disposePluginRegistryInstances(registry);
     }
 
-    // The install ledger survives source failure. No runtime introspection is available here.
     persisted.plugins!.installs = {
       [plugin.id]: {
         source: "path",

@@ -1,15 +1,3 @@
-// Gateway pre-claim owner benchmark: real source admission, GitHub HTTP and SQLite
-// READY reserve claim. No provider allocation, node bind, or session-target admission.
-// Uses anonymous public reads; never reads the operator's GitHub credentials.
-// Run on baseline/candidate, alternating at least five samples per arm:
-// node --import ./scripts/tsx.mjs scripts/perf/worker-workspace-preparation-measure.ts \
-//   --state-dir <fresh-directory> --commit <public-openclaw-commit> --samples 5
-// For ABAB in one process, materialize the base revision's provider-intent.ts beside
-// that module under a temporary name, then pass its path with --baseline-module.
-// Each sample starts a fresh intent owner: READY omits machine/OS selectors and
-// dispatch explicitly selects their defaults, matching Control UI dispatch.
-// Win: warm preparation p50/p95 <=200ms, no immutable metadata HTTP on the warm path,
-// and an exact READY reserve claimed for every sample. Cold admission is separate.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -90,7 +78,6 @@ const createOwner = (createIntent: typeof intentsModule.createWorkerProviderInte
     getConfig: () => config,
     projectNamespace: "workspace-preparation-bench",
     providerFor: () => provider,
-    // This workload begins after runtime artifacts have been admitted for READY.
     prepareNodeArtifacts: async () => ({ artifacts }),
     isStopping: () => false,
     withLock: async (_id, run) => run(),

@@ -25,7 +25,6 @@ import {
 
 const dirs = useSessionStoreTempDirs(afterAll, "openclaw-sdk-replay-");
 
-/** Persist through the real writer so SDK reads exercise worker selection and admission. */
 async function fixture(name: string) {
   const scope = {
     agentId: "main",
@@ -100,7 +99,6 @@ describe("canonical transcript replay groups", () => {
       });
       parentId = carrier.id;
     }
-    // A large unrelated tail must not consume the point-selected replay budget.
     await appendSessionTranscriptMessageByIdentity({
       ...scope,
       parentId,
@@ -136,7 +134,6 @@ describe("canonical transcript replay groups", () => {
     } finally {
       observation.restore();
     }
-    // The inherited write-lock path must use its prepared worker, not reacquire the lock.
     await withSessionTranscriptWriteLock(scope, async () => {
       await expect(
         readSessionTranscriptReplayGroups({ ...scope, entryIds: [user!.messageId] }),
@@ -210,7 +207,6 @@ describe("canonical transcript replay groups", () => {
         timestamp: new Date(1000).toISOString(),
       });
       const databaseOptions = toDatabaseOptions(resolveSqliteTranscriptReadScope(scope));
-      // Establish the branch fixture through the native projection writer; the SDK read stays off-thread.
       runOpenClawAgentWriteTransaction(
         (database) => reconcileSessionTranscriptIndexInTransaction(database.db, scope.sessionId),
         databaseOptions,
@@ -275,7 +271,6 @@ describe("canonical transcript replay groups", () => {
         entryIds: [prior!.messageId, admitted.messageId, later!.messageId],
       });
     const result = await runWithSessionTranscriptReadFence(receipt, read);
-    // A context engine that compacted mid-turn already holds the admitted turn.
     expect(result).toEqual([
       expect.objectContaining({
         entryId: prior!.messageId,

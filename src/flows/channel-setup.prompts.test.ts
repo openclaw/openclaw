@@ -1,4 +1,3 @@
-// Channel setup prompt tests cover prompt choices and validation.
 import { describe, expect, it, vi } from "vitest";
 import { createWizardPrompter } from "../../test/helpers/wizard-prompter.js";
 import type { ChannelSetupDmPolicy } from "../channels/plugins/setup-wizard-types.js";

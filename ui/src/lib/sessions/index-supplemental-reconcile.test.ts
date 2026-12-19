@@ -87,7 +87,7 @@ function publishLineage(
   publishActiveSessionLineage(
     owner,
     row.key,
-    { rowsByParent: {}, topmostRow: row, lookupFailed: false },
+    { rowsByParent: {}, topmostRow: row },
     sessions.inheritRow,
     () => true,
   );

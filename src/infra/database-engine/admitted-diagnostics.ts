@@ -29,7 +29,6 @@ function unknownStore(
   return result;
 }
 
-/** Configured paths and admission facts only; never opens stores or probes PostgreSQL. */
 export function describeAdmittedDatabaseStores(config: OpenClawConfig): DatabaseStoreDiagnostic[] {
   const selections = describeDatabaseEngineSelection(config);
   const observed = new Map<string, DatabaseStoreDiagnostic[]>();

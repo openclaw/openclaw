@@ -5,7 +5,10 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "tsdown";
 import { describe, expect, it, vi } from "vitest";
-import type { TranslationMemoryEntry } from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
+import {
+  serializeControlUiTranslationMemory,
+  type TranslationMemoryEntry,
+} from "../../scripts/lib/control-ui-i18n-sync-plan.ts";
 import {
   createPublicSessionLocalesLoader,
   createPublicSessionLocalesPlugin,
@@ -62,14 +65,12 @@ describe("public reader locale build", () => {
     }
     fs.writeFileSync(
       memoryPath,
-      [
+      serializeControlUiTranslationMemory([
         memoryEntry("common.copy", "Copy", "Copier", ["publicReader.copy"]),
         memoryEntry("publicReader.logIn", "Log in", "Connexion"),
         memoryEntry("publicReader.top", "Outdated source", "Obsolète"),
         memoryEntry("common.unrelated", "Other UI", "Autre"),
-      ]
-        .map((record) => JSON.stringify(record))
-        .join("\n") + "\n",
+      ]),
     );
     const inputs = [new Set<string>(), new Set<string>()];
     const outDir = path.join(root, "dist");

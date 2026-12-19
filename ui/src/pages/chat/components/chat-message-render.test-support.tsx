@@ -230,7 +230,6 @@ export function createChatMessageHarness() {
     }
     messageMounts.clear();
     view.remove();
-    // These detached render fixtures own the callbacks a live chat pane normally releases.
     for (const subscriber of mediaSubscribers) {
       releaseChatMediaResourceOwner(subscriber);
     }

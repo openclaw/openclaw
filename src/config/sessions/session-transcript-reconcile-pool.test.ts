@@ -219,7 +219,6 @@ it("reconciles a dirty projection while the parent retains serving Gateway owner
   let owner: ReturnType<typeof acquireGatewayStateOwner> | undefined;
   try {
     await seed(options, "parent-owner", "synthetic ownership");
-    // Seeding may retain a worker writer; this fixture starts with only its native handle.
     const { database } = await openDirtyDatabase(options);
     owner = acquireGatewayStateOwner({
       databasePath: openOpenClawStateDatabase({ env }).path,
@@ -365,7 +364,6 @@ it.each(["complete", "native-exit", "pool-timeout", "task-timeout", "stalled-ret
         close();
       });
       if (ending === "complete") {
-        // Simulate an orphan appearing after preflight, while the finalized plan's ACK is held.
         database.db
           .prepare("DELETE FROM transcript_events WHERE session_id = ?")
           .run(orphanSessionId);

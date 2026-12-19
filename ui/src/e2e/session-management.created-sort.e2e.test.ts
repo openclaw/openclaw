@@ -21,7 +21,6 @@ suite.define(() =>
         );
         const newestKey = "agent:main:external-new";
         const newestRow = createdRow(newestKey, "External newest", baseTime + 1_000);
-        // Sticky membership preserves the full prior page when a newer session enters.
         const expectedVisibleKeys = [newestKey, ...olderRows.map((row) => row.key)];
         const gateway = await ui.installSessionRows(page, olderRows, {
           sessionKey: olderRows[0]?.key,
@@ -48,7 +47,6 @@ suite.define(() =>
           sessionKey: newestKey,
           updatedAt: newestRow.updatedAt,
         });
-        // Cross the full refresh window and deliver its nested mock response timer.
         await page.clock.runFor(5_001);
         await expect
           .poll(() => ui.requestCount(gateway, "sessions.list"))

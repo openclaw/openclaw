@@ -2,7 +2,6 @@ import records from "./en-records.js";
 import scribes from "./en-scribes.js";
 import settings from "./en-settings.js";
 
-// Copy is split by surface so each catalog file stays reviewable; key paths stay under `knowledge`.
 export default {
   knowledge: {
     common: {

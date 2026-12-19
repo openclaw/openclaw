@@ -1,4 +1,3 @@
-// Preserve module setup before modules that consume it.
 // oxfmt-ignore
 import {
   cleanupPreparedModelRuntimeHarness,
@@ -104,7 +103,6 @@ async function createRenewalLifecycle() {
   await owner.loadFullModelCatalog!({ refresh: true });
   const observedCatalogs: ModelCatalogSnapshot[] = [];
   const broadcast = vi.fn(() => {
-    // A connected consumer receives serialized status, not the owner's live status getters.
     const current = getPublishedPreparedModelCatalogOwnerSnapshot({ config, agentId: "main" });
     if (!current) {
       throw new Error("Metadata publication omitted its model owner");
@@ -202,9 +200,7 @@ it.for(["usage", "removed", "failed"] as const)(
     try {
       await entered.promise;
       const pendingCatalog = structuredClone(original);
-      // A background expiry renewal shows no pending check.
       expect(pendingCatalog.pendingProviders).toBeUndefined();
-      // An unrelated refresh during discovery must not turn progress into a metadata change.
       await harness.lifecycle.refresh();
       await harness.lifecycle.read({ agentId: "main" });
       expect.soft([harness.broadcast.mock.calls.length, ...buildCounts()]).toEqual([0, 0, 0]);
@@ -217,7 +213,6 @@ it.for(["usage", "removed", "failed"] as const)(
       const published = publications.mock.calls.flatMap(([event]) =>
         event.phase === "catalog-published" ? [event] : [],
       );
-      // A silent renewal had no pending status, so settling it changes no refresh status.
       expect(published).toEqual(
         change === "failed" ? [] : [publication(change !== "usage", false)],
       );

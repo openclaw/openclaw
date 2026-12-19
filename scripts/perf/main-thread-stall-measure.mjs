@@ -1,10 +1,3 @@
-// Run with node --import ./scripts/tsx.mjs on the approved Node 26 benchmark host.
-// Native control polling: main-thread-stall-measure.mjs worker-service 21 1000000
-// Compare five counterbalanced base/candidate pairs. Allocation is sampled separately
-// from untraced wall/CPU time; this measures the monitored decode probe, not a Gateway.
-// Leaf-attribution proof: main-thread-stall-measure.mjs flight (Node 26 native profiler).
-// Native launch cost: --expose-gc main-thread-stall-measure.mjs native-spawn 5 50
-// Use Linux with jemalloc for fork measurements; heap is ~1.76 GB of resident doubles.
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pbkdf2Sync, scryptSync } from "node:crypto";
@@ -23,11 +16,9 @@ import { createStallFlightRecorder as createDefaultStallRecorder } from "../../s
 
 const [mode = "phase", countText = "21", iterationsText = "200000", recorderModule] =
   process.argv.slice(2);
-// An explicit baseline snapshot avoids switching a checkout used by another proof.
 const createStallFlightRecorder = recorderModule
   ? (await import(recorderModule)).createStallFlightRecorder
   : createDefaultStallRecorder;
-// Node 24: interrupt 5 1200 [pinned baseline recorder module URL].
 if (mode === "interrupt") {
   const { stallCpuOwner } = await import("../../src/logging/diagnostic-stall-cpu.test-support.ts");
   const warnings = [];
@@ -69,8 +60,6 @@ if (mode === "interrupt") {
   }
   process.exit(0);
 }
-// Linux: kernel 5 3600 (blocked) or kernel 5 0 (idle A/A control).
-// Compare pinned base/candidate builds in ABBA order; no operator data is needed.
 if (mode === "kernel") {
   const workers = [];
   const track = (worker) => workers.push(worker);

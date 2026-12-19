@@ -1,11 +1,3 @@
-/*
- * Vendored Carapace v0.6.2 (MIT) primitives from styles/tokens.css,
- * themes.css, themes/product.css, components.css, and candidate/{controls,
- * feedback,data,application,embed}.css. Uses the neutral application palette,
- * product radii, shadows, and motion with embed system font stacks.
- * Page composition follows the maintainer report site's home/report/people
- * styles, scoped here so each self-contained page works under the nonce CSP.
- */
 const LIGHT_THEME = `
   color-scheme: light;
   --oc-bg-page: oklch(0.985 0 0);
@@ -554,8 +546,8 @@ body[data-report-page="people"] .person-activity-table th, body[data-report-page
 body[data-report-page="people"] .person-activity-table thead th, body[data-report-page="person"] .person-activity-table thead th { color: var(--oc-text-muted); font-size: 11px; text-transform: uppercase; }
 body[data-report-page="people"] .person-activity-table tbody th, body[data-report-page="person"] .person-activity-table tbody th { color: var(--oc-text-primary); font: 760 12px/1.35 var(--oc-font-mono); }
 body[data-report-page="people"] .person-activity-table td, body[data-report-page="person"] .person-activity-table td { color: var(--oc-text-secondary); font-size: 12px; line-height: 1.4; }
-body[data-report-page="people"] .breadcrumbs, body[data-report-page="person"] .breadcrumbs { display: flex; gap: 8px; color: var(--oc-text-muted); font-size: 12px; margin-bottom: 12px; }
-body[data-report-page="people"] .breadcrumbs a, body[data-report-page="person"] .breadcrumbs a { color: var(--oc-accent-primary); }
+.breadcrumbs { display: flex; gap: 8px; color: var(--oc-text-muted); font-size: 12px; margin-bottom: 12px; }
+.breadcrumbs a { color: var(--oc-accent-primary); }
 @media (max-width: 760px) {
 body[data-report-page="people"] .people-header, body[data-report-page="person"] .people-header, body[data-report-page="sessions"] .people-header, body[data-report-page="people"] .month-row, body[data-report-page="person"] .month-row, body[data-report-page="people"] .activity-row, body[data-report-page="person"] .activity-row { grid-template-columns: 1fr; }
 body[data-report-page="people"] .month-label, body[data-report-page="person"] .month-label { padding-top: 0; }

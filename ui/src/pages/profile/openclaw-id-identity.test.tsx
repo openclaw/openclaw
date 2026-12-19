@@ -141,7 +141,6 @@ it("holds the row's place while loading and retries a failed load", async () => 
     return { linked: [] };
   }) as unknown as GatewayBrowserClient["request"];
   const view = mount(request);
-  // The row is present from first paint, before the Gateway answers.
   expect(view.container.textContent).toContain("OpenClaw ID");
   expect(view.container.textContent).toContain("Loading");
   releaseStatus();
@@ -154,7 +153,6 @@ it("holds the row's place while loading and retries a failed load", async () => 
   expect(view.getByText("Link")).toBeDefined();
 });
 
-// This browser holds an OpenClaw ID sign-in, so Link uses link_held first.
 function holdSignIn() {
   const storageKey = "openclaw.openclawId.account";
   const account = JSON.stringify({
@@ -213,7 +211,6 @@ it("explains when self-linking requires a Claw owner's approval", async () => {
   const client = createTestGatewayClient(request);
   const view = mount(client.request.bind(client));
   await waitForSolid(() => expect(view.container.textContent).toContain("Not linked"));
-  // The row says when Link links and how a first link is made otherwise.
   expect(view.getByRole("button", { name: "Link OpenClaw ID" })).toBeDefined();
   expect(view.container.textContent).toContain("same verified email as this sign-in");
   view.getByText("Link").click();

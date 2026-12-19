@@ -14,7 +14,47 @@ import type {
 import { runPluginCleanup } from "./plugin-instance-scope.js";
 import type { MemoryBackendRegistration } from "./registry-contribution-types.js";
 
-/** Caller-bound open steps shared by the slot owner and the passive backends it opens. */
+const MEMORY_STORE_FIELD_NAMES = new Set([
+  "title",
+  "tags",
+  "excerpt",
+  "kind",
+  "subject",
+  "attribution",
+]);
+
+function isValidStoreFields(
+  fields: MemoryProviderCapabilities["storeFields"],
+  storeEnabled: boolean,
+): boolean {
+  if (fields === undefined) {
+    return true;
+  }
+  if (!storeEnabled || !Array.isArray(fields)) {
+    return false;
+  }
+  const seen = new Set<string>();
+  return fields.every((entry) => {
+    if (
+      !entry ||
+      typeof entry !== "object" ||
+      typeof entry.field !== "string" ||
+      !MEMORY_STORE_FIELD_NAMES.has(entry.field) ||
+      seen.has(entry.field)
+    ) {
+      return false;
+    }
+    seen.add(entry.field);
+    return (
+      (entry.required === undefined || typeof entry.required === "boolean") &&
+      (entry.description === undefined || typeof entry.description === "string") &&
+      (entry.values === undefined ||
+        (Array.isArray(entry.values) &&
+          entry.values.length > 0 &&
+          entry.values.every((value: unknown) => typeof value === "string" && value.length > 0)))
+    );
+  });
+}
 
 function isValidMemoryProviderCapabilities(
   capabilities: MemoryProviderCapabilities | undefined,
@@ -27,7 +67,8 @@ function isValidMemoryProviderCapabilities(
     Array.isArray(capabilities.candidates) &&
     capabilities.candidates.every((kind) => kind === "trigger" || kind === "project") &&
     typeof capabilities.projectFilter === "boolean" &&
-    (capabilities.store === undefined || typeof capabilities.store === "boolean")
+    (capabilities.store === undefined || typeof capabilities.store === "boolean") &&
+    isValidStoreFields(capabilities.storeFields, capabilities.store === true)
   );
 }
 
@@ -39,7 +80,6 @@ export async function waitForMemoryCallerRead(context: MemoryCallerContext): Pro
   context.assertCurrent();
 }
 
-/** Revalidates the caller after open, checks the handle shape, and binds it to its provider. */
 export async function settleMemoryProviderOpen(
   result: MemoryProviderOpenResult,
   providerId: string,
@@ -84,18 +124,12 @@ export async function settleMemoryProviderOpen(
   };
 }
 
-/**
- * Lets the selected slot owner open passive backends under its own open() authority.
- * The owner's context shares the caller's authority object, so access keeps a frozen copy
- * taken before the owner runs. Backend leases the owner leaves open close with its lease.
- */
 export function createMemoryBackendAccess(
   backends: readonly MemoryBackendRegistration[],
   params: MemoryProviderOpenParams,
 ) {
   const caller = params.context;
   const { authority } = caller;
-  // Host-minted audiences are already frozen; every other nested value is copied.
   const callerContext: MemoryCallerContext = Object.freeze({
     authority: Object.freeze(
       authority.kind === "operator"

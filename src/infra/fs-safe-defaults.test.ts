@@ -1,4 +1,3 @@
-// Covers native selection at the real process configuration boundary.
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";

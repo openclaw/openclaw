@@ -13,7 +13,6 @@ import {
 } from "../../../sessions/session-upstream-links.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 
-/** Backend binding ownership redeems the existing host initializer's exact creation handle. */
 export function createNativeSessionInitializationOwner<TStore, TIdentity, TBinding>(options: {
   validateBinding: (binding: TBinding) => TBinding;
   writeBinding: (
@@ -39,7 +38,6 @@ export function createNativeSessionInitializationOwner<TStore, TIdentity, TBindi
   const initializations = new WeakMap<SessionInitialization, Ownership>();
 
   return {
-    /** Capture cleanup ownership before any potentially committing binding or link write. */
     prepare(
       this: void,
       params: {
@@ -162,7 +160,6 @@ export function createNativeSessionInitializationOwner<TStore, TIdentity, TBindi
       ) {
         throw new Error(options.errors.ownerChanged);
       }
-      // Reject indeterminate native work before either local deletion commits.
       ownership.assertCleanupAllowed?.();
       return ownership.cleanup;
     },

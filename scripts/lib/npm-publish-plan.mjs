@@ -27,9 +27,6 @@ export function parsePublicationCliValues(command, argv) {
   return values;
 }
 
-// npm may accept a publish before its exact version becomes readable. Publication
-// callers keep their one-shot probes; only postpublish readback uses this budget.
-// Large packages (openclaw, @openclaw/diffs) have taken up to an hour to appear.
 export function npmRegistryReadbackDeadline() {
   const timeoutMs = Number(process.env.OPENCLAW_NPM_READBACK_TIMEOUT_MS ?? 60 * 60_000);
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2_147_483_647) {
@@ -197,7 +194,6 @@ async function fetchNpmRegistryWithRetry(params, reader) {
       if (response?.ok) {
         await cancelNpmRegistryResponseBody(response);
       }
-      // An owning collection's cancellation is not a transient attempt timeout.
       params.signal?.throwIfAborted();
       if (
         !(error instanceof RetryableNpmRegistryError) &&
@@ -277,8 +273,6 @@ export async function fetchNpmRegistryPackumentWithRetry(params) {
       try {
         return JSON.parse(body);
       } catch (error) {
-        // A completed response with invalid content is not registry propagation
-        // or a transport failure; never turn it into deferred publication success.
         throw new Error(
           `${params.packageName}: npm publication-route probe returned invalid JSON.`,
           { cause: error },
@@ -371,7 +365,6 @@ export async function fetchNpmRegistryTarballWithRetry(params) {
     { ...params, timeoutMs: params.timeoutMs ?? 60_000 },
     {
       label,
-      // Redirects cannot change the registry owner selected by the verified packument.
       redirect: "manual",
       read: (response, signal) =>
         readBoundedResponseBytes(response, label, maxBytes, {
@@ -490,7 +483,6 @@ export function resolveNpmVersionPublicationDecision(params) {
     return { route: "npm-readback", supersededBy: /** @type {string} */ (primaryVersion) };
   }
   if (!params.published) {
-    // Placeholder selectors (0.0.0) are expected before a first real publication.
     if (primaryState === "ahead") {
       throwUnsafeNpmDistTag(
         params.publishPlan.publishTag,

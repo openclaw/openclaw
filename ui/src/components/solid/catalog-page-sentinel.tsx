@@ -1,7 +1,6 @@
 import { createMemo, onSettled } from "solid-js";
 import { observeIntersection } from "../../lib/reactive/observers.ts";
 
-/** One mount belongs to one usable cursor. Keep the request and retry policy in the catalog. */
 export function CatalogPageSentinel(props: { initialCount?: number; onLoadMore: () => void }) {
   let edge!: HTMLDivElement;
   const initialCount = createMemo(() => props.initialCount);
@@ -12,7 +11,6 @@ export function CatalogPageSentinel(props: { initialCount?: number; onLoadMore: 
       count % 2 === 1 &&
       getComputedStyle(edge).getPropertyValue("--catalog-row-columns").trim() === "2"
     ) {
-      // The first server page can lose a card to installed filtering or deduplication.
       props.onLoadMore();
       return undefined;
     }

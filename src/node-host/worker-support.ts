@@ -28,7 +28,6 @@ type NodeHostWorkerInput =
 
 export function parseNodeHostWorkerInput(line: string): NodeHostWorkerInput | null {
   try {
-    // The app-owned stdin pipe carries typed frames from this same runtime build.
     return JSON.parse(line) as NodeHostWorkerInput;
   } catch {
     return null;
@@ -76,7 +75,6 @@ export class NodeHostWorkerBridgeClient implements NodeHostClient {
     }
 
     const id = `gateway-${this.nextRequestId++}`;
-    // The native bridge requires a finite timeout even when the MCP caller owns cancellation.
     const timeoutMs = resolveTimerTimeoutMs(
       isMcpQuestion && opts?.timeoutMs === null
         ? addTimerTimeoutGraceMs(MCP_ELICITATION_TIMEOUT_MS)

@@ -59,8 +59,6 @@ function attachStderrLineLogger(params: {
   }
   const debug = (message: string) => params.logger.debug?.(message);
   if (!(params.stderr instanceof Readable)) {
-    // Injected adapters do not promise stream completion; retain their
-    // per-chunk behavior so diagnostics after child exit stay visible.
     params.stderr.on("data", (chunk) => {
       debug(`${params.prefix}: ${String(chunk).trim()}`);
     });
@@ -102,7 +100,6 @@ export function createLocalMeetingRealtimeAudioTransport(params: {
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch (error) {
-    // Output spawn errors can arrive after input construction has already failed.
     outputProcess.on("error", () => {});
     void terminateMeetingBridgeProcess(outputProcess, {
       graceMs: LOCAL_BRIDGE_TERMINATION_GRACE_MS,

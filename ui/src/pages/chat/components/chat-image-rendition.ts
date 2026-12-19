@@ -1,6 +1,5 @@
 import type { ChatImageRenditionWidth } from "../../../../../src/shared/chat-image-renditions.js";
 
-/** Blob-backed authenticated images cannot use native srcset selection. */
 export function chatImageRenditionWidth(view: "inline"): 480 | 960;
 export function chatImageRenditionWidth(view: "viewer"): ChatImageRenditionWidth;
 export function chatImageRenditionWidth(view: "inline" | "viewer"): ChatImageRenditionWidth {

@@ -10,7 +10,6 @@ export type ContextEngineMaintenanceResources = {
   release: () => Promise<void>;
 };
 
-/** Maintenance owns cooperating descendants through the operation's actual settlement. */
 export async function runContextEngineMaintenanceWork(
   run: () => Promise<void>,
   signal: AbortSignal,
@@ -18,7 +17,6 @@ export async function runContextEngineMaintenanceWork(
 ): Promise<void> {
   const work = new AsyncWorkScope();
   const context = work.run(() => AsyncLocalStorage.snapshot());
-  // Accepted background work follows maintenance shutdown, not foreground completion.
   const cancel = () => context(() => work.beginClose(signal.reason));
   signal.addEventListener("abort", cancel, { once: true });
   if (signal.aborted) {
@@ -28,12 +26,10 @@ export async function runContextEngineMaintenanceWork(
     await work.track(run);
   } finally {
     try {
-      // Normal completion must not abort work that returned an early result.
       await AsyncWorkScope.runWhenAllIdle(
         () => [work],
         () => context(() => work.beginClose()),
       );
-      // Abort descendants still own resources; lease release can then admit its cleanup here.
       await AsyncWorkScope.runWhenAllIdle(
         () => [work],
         () =>
@@ -92,7 +88,6 @@ export async function disposeDeferredMaintenanceContextEngine(
   } catch (error) {
     failures.push(error);
   }
-  // Admission failure still joins the same release, without repeating an admitted cleanup.
   await releaseResources();
   for (const error of failures) {
     log.warn("context engine dispose failed after deferred maintenance", {

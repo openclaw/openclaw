@@ -22,7 +22,6 @@ import {
   withAgentToolGatewayRuntimeIdentity,
 } from "./in-process-gateway.js";
 
-/** Capture message routing before preparation can await or the Gateway can retire. */
 export function createMessageToolGateway(
   params: Record<string, unknown>,
   options?: {
@@ -39,7 +38,6 @@ export function createMessageToolGateway(
     hasScheduledAuthority: boolean;
   },
 ): MessageActionGateway | undefined {
-  // Agent tools take no per-call Gateway; keep the retired fields away from channel plugins.
   delete params.gatewayUrl;
   delete params.gatewayToken;
   if (options?.conversationReadOrigin === "direct-operator") {

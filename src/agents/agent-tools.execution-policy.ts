@@ -17,7 +17,6 @@ import {
 import { projectEffectiveExecPolicy } from "./session-permission-exec-mode.js";
 import type { PreparedToolConstruction } from "./tool-construction-preparation.js";
 
-/** Final exec policy for one tool assembly; the turn model's `byProvider` ceiling binds last. */
 export function projectAgentToolsExecPolicy(params: {
   options?: InternalCodingToolsOptions;
   execConfig: Parameters<typeof projectEffectiveExecPolicy>[0]["base"];
@@ -59,7 +58,6 @@ type BrowserLoopbackParams = {
   assertConfigCurrent?: () => void;
 };
 
-/** Bind the config owner before asynchronous catalog preparation starts. */
 export function captureLocalBrowserLoopbackConfig(
   config: InternalCodingToolsOptions["config"],
 ): () => void {
@@ -80,13 +78,11 @@ function canPrepareLocalBrowserLoopback(params: BrowserLoopbackParams): boolean 
     !params.workspaceOnly &&
     params.options?.config?.browser?.ssrfPolicy === undefined &&
     isConversationToolAllowed(params.capabilityProfile, "exec") &&
-    // Native programs have independent authority; Gateway tools honor the deployment ceiling.
     (params.options?.nativeHarnessExecution === true ||
       isGatewayToolAllowedWithoutAction("exec", params.options?.config))
   );
 }
 
-/** Browser previews inherit only existing unrestricted execution on this host. */
 function prepareLocalBrowserLoopbackPolicy(
   params: BrowserLoopbackParams,
   sandbox?: ReturnType<typeof resolveSandboxRuntimeStatus>,
@@ -109,8 +105,6 @@ function prepareLocalBrowserLoopbackPolicy(
     },
     sandbox,
   );
-  // Empty floors only identify whether host policy could permit this surface.
-  // A needs-approvals result never grants access until the current owner is read.
   const possible =
     preparation.kind === "resolved" ? preparation.defaults : preparation.resolve({ version: 1 });
   return possible.effectiveHost === "gateway" &&
@@ -120,7 +114,6 @@ function prepareLocalBrowserLoopbackPolicy(
     : undefined;
 }
 
-/** Capture session/config policy once; only the approval owner is read at effect. */
 function createLocalBrowserLoopbackAssertion(
   params: BrowserLoopbackParams,
   readExecApprovals?: () => ExecApprovalsFile,
@@ -147,8 +140,6 @@ function createLocalBrowserLoopbackAssertion(
   return () => {
     params.options?.abortSignal?.throwIfAborted();
     params.options?.assertInvocationCurrent?.();
-    // An unrelated config publication also retires this optional grant until
-    // the next turn, avoiding a second conversation-policy owner at effect.
     assertConfigCurrent();
     if (!allowed()) {
       throw new Error("Automatic loopback preview requires current unrestricted local execution");
@@ -156,7 +147,6 @@ function createLocalBrowserLoopbackAssertion(
   };
 }
 
-/** Optional policy preparation must never disable ordinary browser tools. */
 export function createLocalBrowserLoopbackPreparation(params: BrowserLoopbackParams) {
   if (!canPrepareLocalBrowserLoopback(params)) {
     return undefined;
@@ -185,7 +175,6 @@ export function createLocalBrowserLoopbackPreparation(params: BrowserLoopbackPar
           );
         }
       } catch {
-        // The deprecated sync factory may not have a prepared sandbox/session owner.
         pending.assertCurrent = undefined;
       }
     },
@@ -219,7 +208,6 @@ export function createLocalBrowserLoopbackPreparation(params: BrowserLoopbackPar
           await prepare();
         }
       } catch {
-        // Missing optional policy authority leaves ordinary tool assembly intact.
         pending.assertCurrent = undefined;
       }
       shared.assertCurrent();

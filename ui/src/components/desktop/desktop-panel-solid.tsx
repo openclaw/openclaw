@@ -41,7 +41,6 @@ import desktopStyles from "./desktop-panel.css?inline";
 
 type Methods = { handleToggleRequest(event: Event): void };
 type DesktopPanelElement = SolidBridgeElement<DesktopPanelInputs, Methods>;
-// Preserve the native host's source and dock intent through context remounts.
 const owners = new WeakMap<HTMLElement, DesktopPanelOwner>();
 const ownerFor = (host: DesktopPanelElement) => {
   let owner = owners.get(host);
@@ -189,7 +188,6 @@ function PictureInPictureButton(props: {
   );
 }
 
-/** Only the notice is replaced on failure; the live desktop and controls stay mounted. */
 function DesktopActionNotice(props: {
   outcome?: { result: Promise<void> };
   pending?: boolean;
@@ -214,7 +212,6 @@ function DesktopActionNotice(props: {
   );
 }
 
-/** Compose the document and dock views without owning connection state. */
 function DesktopPresentation(props: {
   view: DesktopPanelOwner["view"];
   presentation?: DesktopPanelPresentationContext | null;
@@ -224,6 +221,7 @@ function DesktopPresentation(props: {
     props.view.documentMode ? undefined : props.presentation?.platform,
   );
   const desktop = createMemo(() => platform() === "desktop");
+  let reconnectButton: HTMLButtonElement | undefined;
   const content = {
     get state(): DesktopPanelState {
       return props.view.content.state === "picker" &&
@@ -311,6 +309,9 @@ function DesktopPresentation(props: {
       return (
         <DesktopPanelRecovery
           {...props.view.content.recovery}
+          reconnectRef={(button) => {
+            reconnectButton = button;
+          }}
           inventoryError={props.view.content.state === "inventory-error"}
           presentation={platform()}
         />
@@ -352,14 +353,12 @@ function DesktopPresentation(props: {
   );
   const openWindow = () => {
     const target = props.view.focusTarget();
-    // Read the current target at click time; workspace pop-outs never take input.
     openDesktopFocus(
       target.basePath,
       target.source,
       target.workspaceControls ? false : target.control,
     );
   };
-  // Stable options identity; getters consume current owner facts without remounting the viewer.
   const rail = {
     get platform(): "desktop" | "mobile" {
       return platform() ?? "desktop";
@@ -413,6 +412,21 @@ function DesktopPresentation(props: {
       return (
         props.view.content.state === "connecting" && props.view.content.transition !== "connecting"
       );
+    },
+    onMenuDisconnect: (focusDocument: Document | null) => {
+      reconnectButton = undefined;
+      props.view.onDisconnect();
+      if (!focusDocument) {
+        return;
+      }
+      queueMicrotask(() => {
+        if (
+          focusDocument.activeElement === focusDocument.body &&
+          reconnectButton?.checkVisibility({ visibilityProperty: true })
+        ) {
+          reconnectButton.focus({ preventScroll: true });
+        }
+      });
     },
     onFullscreen: (button: HTMLButtonElement) => void props.view.fullscreenMode.toggle(button),
     clipboardControl,

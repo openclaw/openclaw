@@ -6,6 +6,7 @@ import { takeWorkspaceHashMemo } from "../gateway/worker-environments/workspace-
 import { isPathInside } from "../infra/path-guards.js";
 import { tightenPrivateDirRootSync } from "../infra/private-dir-mode.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
+import type { NodeExecutionContext } from "../worker/node-execution-context.js";
 import type {
   NodeWorkerPreparedWorkspaceInput,
   NodeWorkerPreparedWorkspaceResult,
@@ -81,14 +82,15 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const WORKSPACE_RETENTION_DELETE_LIMIT = 256;
 const MANIFEST_FILE_PATTERN = /^[a-f0-9]{64}\.json$/u;
 
-/** Runs trusted worker transport commands only from a node-owned session workspace. */
 export class NodeWorkerWorkspaceRuntime {
   private readonly root: string;
   private readonly seedsRoot: string;
   private readonly env: NodeJS.ProcessEnv;
+  private readonly containerIsolation: boolean;
   private readonly isolation?: NodeWorkerCommandIsolation;
   private readonly deviceFolders: NodeWorkerDeviceFolders;
   private readonly platformTrust?: NodeWorkerPlatformTrust;
+  readonly executionContext?: NodeExecutionContext;
   private readonly credentialScrubber?: NodeWorkerCredentialScrubber;
   private readonly prepared: NodeWorkerPreparedWorkspaceRuntime;
   private readonly acquireWorkspaceIdentity: ReturnType<typeof createNodeWorkerWorkspaceAcquirer>;
@@ -97,7 +99,6 @@ export class NodeWorkerWorkspaceRuntime {
   private readonly activeWorkspaceOperations = new Map<string, number>();
   private readonly publicationQueue = new KeyedAsyncQueue();
   private readonly latestTransferredManifest = new Map<string, string>();
-  // Per-generation capture hash memo; lets upload captures skip re-hashing unchanged trees.
   private readonly workspaceHashMemos = new Map<string, Map<string, string>>();
   private readonly deletingWorkspaceGenerations = new Set<string>();
   private readonly activeRetainProtections = new Map<string, Set<string>>();
@@ -114,6 +115,8 @@ export class NodeWorkerWorkspaceRuntime {
       folders?: readonly string[];
       managedIdentityTransport?: NodeWorkerManagedIdentityTransport;
       platformTrust?: NodeWorkerPlatformTrust;
+      executionContext?: NodeExecutionContext;
+      containerIsolation?: boolean;
       filesystemIsolation?: boolean;
     } = {},
   ) {
@@ -125,15 +128,16 @@ export class NodeWorkerWorkspaceRuntime {
     fs.mkdirSync(configuredRoot, { recursive: true, mode: 0o700 });
     this.root = fs.realpathSync.native(configuredRoot);
     tightenPrivateDirRootSync(this.root, 0o700);
-    // Git artifacts are machine caches, outside the per-lease state scrub boundary.
     const home = env.HOME ?? env.USERPROFILE ?? os.homedir();
     this.seedsRoot = path.resolve(home, ".openclaw-worker", "git-seeds");
     this.platformTrust = options.platformTrust;
+    this.executionContext = options.executionContext;
     this.env = snapshotNodeWorkerExecutionEnv(
       env,
       options.managedIdentityTransport,
       this.platformTrust,
     );
+    this.containerIsolation = options.containerIsolation === true;
     this.isolation = options.filesystemIsolation
       ? { bundleRoot: this.root, env: this.env }
       : undefined;
@@ -182,7 +186,6 @@ export class NodeWorkerWorkspaceRuntime {
     await probe.cleanup();
   }
 
-  /** Only the fresh provisioning owner may register, before Gateway readiness is committed. */
   async prepare(
     input: NodeWorkerPreparedWorkspaceInput,
     signal?: AbortSignal,
@@ -206,8 +209,6 @@ export class NodeWorkerWorkspaceRuntime {
     request: Omit<NodeWorkerManagedWorkspaceRequest, "sessionKey"> & { sessionKey?: string },
   ): Promise<NodeWorkerWorkspaceAcquisition | undefined> {
     if (this.isDeviceFolder(request.workspaceDir)) {
-      // Older worker-launch callers did not carry a bound session key. Preserve their
-      // unmanaged workspace behavior without interpreting an arbitrary cwd as consent.
       const { sessionKey } = request;
       return sessionKey ? this.acquireWorkspaceIdentity({ ...request, sessionKey }) : undefined;
     }
@@ -369,7 +370,6 @@ export class NodeWorkerWorkspaceRuntime {
             continue;
           }
           const key = workspaceGenerationKey({ ...session, generation: targetGeneration });
-          // Transfer artifacts stay recoverable only while their retained target is missing.
           const retained =
             params.snapshot.retainedGenerations.has(key) &&
             (generation !== undefined || !existingGenerations.has(targetGeneration));
@@ -385,7 +385,6 @@ export class NodeWorkerWorkspaceRuntime {
             hasMore = true;
             return;
           }
-          // A launch or workspace command can claim this generation while filesystem reads await.
           await refreshLaunches();
           if (currentProtection().has(candidate.generationKey)) {
             continue;
@@ -400,7 +399,6 @@ export class NodeWorkerWorkspaceRuntime {
                 if (currentProtection().has(candidate.generationKey)) {
                   return false;
                 }
-                // No claim may begin after this final check and before recursive removal settles.
                 this.deletingWorkspaceGenerations.add(candidate.generationKey);
                 return true;
               },
@@ -512,8 +510,6 @@ export class NodeWorkerWorkspaceRuntime {
     gateway?: NodeWorkerTransferGateway,
   ): Promise<NodeWorkerWorkspaceExecResult> {
     signal?.throwIfAborted();
-    // Logical drain joins the private operation queue without opening user files.
-    // It must still succeed after the user moves the folder or revokes its roots.
     const draining = input.argv[0] === NODE_WORKSPACE_DRAIN_COMMAND;
     const deviceFolder = draining ? input.deviceFolder : this.deviceFolders.validateCommand(input);
     if (input.argv[0] === NODE_WORKSPACE_VALIDATE_DEVICE_FOLDER_COMMAND) {
@@ -556,8 +552,6 @@ export class NodeWorkerWorkspaceRuntime {
         ) {
           throw new Error("INVALID_REQUEST: prepared workspace registration is missing or changed");
         }
-        // Drain proves prior queued work settled, including an interrupted prepared
-        // mutation whose durable row is now retiring; it does not reopen that workspace.
         if (input.argv[0] === NODE_WORKSPACE_DRAIN_COMMAND) {
           const drained = this.publicationQueue.enqueue(sessionRootCandidate, async () => {});
           const workspaceDir =
@@ -663,8 +657,6 @@ export class NodeWorkerWorkspaceRuntime {
               hashMemo: takeWorkspaceHashMemo(this.workspaceHashMemos, generationKey),
               signal,
             });
-            // A snapshot sent before this transfer knows only the old base. Keep the latest
-            // result across command gaps; supersede it on transfer or drop it with its generation.
             if (
               selectedTransfer.direction !== "publication" &&
               !(selectedTransfer.direction === "download" && selectedTransfer.attachments) &&
@@ -677,8 +669,6 @@ export class NodeWorkerWorkspaceRuntime {
           if (selectedTransfer.direction !== "publication") {
             return await runTransfer();
           }
-          // Register before releasing editing serialization so a queued drain joins
-          // the entire transfer, including its finally cleanup, without serializing edits.
           const operation = this.publicationQueue.enqueue(sessionRootCandidate, runTransfer);
           return () => operation;
         }
@@ -695,8 +685,11 @@ export class NodeWorkerWorkspaceRuntime {
           ) {
             throw new Error("INVALID_REQUEST: workspace inspection root is unavailable");
           }
-          const stdout = await inspectSessionWorkspace(workspaceDir, input.input, () =>
-            signal?.throwIfAborted(),
+          const stdout = await inspectSessionWorkspace(
+            workspaceDir,
+            input.input,
+            () => signal?.throwIfAborted(),
+            { deviceFolder: Boolean(deviceFolder) },
           );
           return projectWorkspaceOperationResult(workspaceDir, stdout, input.argv);
         }
@@ -704,7 +697,6 @@ export class NodeWorkerWorkspaceRuntime {
           if (input.nativeProcessOwner || input.process) {
             assertProcessCurrent();
           }
-          // Reset never accepts a caller path: only the identity-derived workspace can be removed.
           fs.rmSync(workspacePath, { recursive: true, force: true });
         }
         const workspaceDir = deviceFolder
@@ -717,6 +709,7 @@ export class NodeWorkerWorkspaceRuntime {
           workspaceDir,
           homeDir,
           env: this.env,
+          containerIsolation: this.containerIsolation,
           isolation,
           signal,
           timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
@@ -727,8 +720,6 @@ export class NodeWorkerWorkspaceRuntime {
           quiescence: this.quiescence,
         });
       };
-      // A publication snapshot only reads the quiesced workspace. Register its whole
-      // lifetime with the existing drain owner without waiting for checkpoint upload.
       const admitted = await (publicationSnapshot
         ? this.publicationQueue.enqueue(sessionRootCandidate, execute)
         : serializeNodeWorkerWorkspace(sessionRootCandidate, execute));

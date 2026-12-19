@@ -1,6 +1,3 @@
-/**
- * Runtime boundary checks for bundled plugin public-surface facade imports.
- */
 import fs from "node:fs";
 import path from "node:path";
 import { resolveConfigPath } from "../config/paths.js";
@@ -93,7 +90,6 @@ function getFacadeManifestRegistry(params: {
   }).manifestRegistry.plugins;
 }
 
-/** Resolves the concrete plugin module location recorded in the manifest registry. */
 export function resolveRegistryPluginModuleLocation(
   params: BundledPluginPublicSurfaceParams,
 ): FacadeModuleLocationLike | null {
@@ -132,12 +128,10 @@ function resolveBundledPluginManifestRecord(
   );
 }
 
-/** Resolves the stable plugin id used for telemetry and error reporting. */
 export function resolveTrackedFacadePluginId(params: FacadeActivationCheckParams): string {
   return resolveBundledPluginManifestRecord(params)?.id ?? params.dirName;
 }
 
-/** Evaluates whether a bundled plugin's api/runtime-api facade is currently enabled. */
 export function resolveBundledPluginPublicSurfaceAccess(params: FacadeActivationCheckParams): {
   allowed: boolean;
   pluginId?: string;
@@ -198,7 +192,6 @@ export function resolveBundledPluginPublicSurfaceAccess(params: FacadeActivation
   };
 }
 
-/** Resolves bundled facade access and throws unless the facade is allowed to load. */
 export function resolveActivatedBundledPluginPublicSurfaceAccessOrThrow(
   params: FacadeActivationCheckParams,
 ) {

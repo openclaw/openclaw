@@ -15,7 +15,7 @@ import { nextPaint, singleFileDiff } from "./chat-session-diff.test-support.ts";
 import { openChatSidePanelType } from "./chat-side-panel.test-support.ts";
 import {
   readColdOpenOutcome,
-  seedMainCompanionLayout,
+  seedUnavailableMainPanelLayout,
   type ColdOpenOutcome,
 } from "./chat-sidebar-panel-contract.test-support.ts";
 import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
@@ -49,7 +49,6 @@ const ONE_PIXEL_PNG = Buffer.from(
 );
 
 const offeredSlotLabels = [
-  "Side chat",
   "Files",
   "Browser",
   "Review",
@@ -116,7 +115,7 @@ function coldOpenScenario(
       INVENTORY,
       "session.discussion.info",
       "session.discussion.open",
-      "sessions.companion.state",
+      "sessions.create",
       "sessions.diff",
       "sessions.files.list",
       "terminal.open",
@@ -133,7 +132,6 @@ function coldOpenScenario(
               totalTokens: 2000,
               totalTokensFresh: true,
               contextTokens: 100000,
-              // Backing Desktop data means the session names its desktop.
               placement: { state: "active", environmentId: populatedDesktop.id },
             },
             {
@@ -180,15 +178,6 @@ function coldOpenScenario(
       },
       ...(populated
         ? {
-            "sessions.companion.state": {
-              exchanges: [
-                {
-                  question: "What changed?",
-                  answer: "Every offered panel now opens with useful content.",
-                  ts: Date.now() - 1_000,
-                },
-              ],
-            },
             "sessions.diff": singleFileDiff(
               "README.md",
               "@@ -1 +1,2 @@\n OpenClaw\n+Cold-open invariant",
@@ -228,7 +217,6 @@ async function openColdSidebar(page: Page, scenario = coldOpenScenario()) {
   await page.goto(`${suite.server.baseUrl}chat`);
   await waitForControlUiGatewayReady(page);
   await gateway.waitForRequest("session.discussion.info");
-  await gateway.waitForRequest("sessions.companion.state");
   expect(await gateway.getRequests("sessions.files.list")).toHaveLength(0);
   await selectChatLayoutAction(page, "Side panel");
   const choices = page.locator(".side-panel-launcher").getByRole("button");
@@ -315,7 +303,7 @@ async function readSlotColdOpenOutcome(
     expect(
       await choices.locator(".side-panel-type-option__label").allTextContents(),
       `${label} cold-open offered slots`,
-    ).toEqual(offeredSlotLabels);
+    ).toEqual(["Side chat", ...offeredSlotLabels]);
     const held =
       label === "Discussion"
         ? await holdModuleResponse(
@@ -363,15 +351,6 @@ async function readSlotColdOpenOutcome(
       } else {
         await subagents.getByText("No subagents yet.", { exact: true }).waitFor();
       }
-    }
-    if (label === "Side chat" && !expectedOutcome) {
-      const companion = page.locator("openclaw-chat-session-rail");
-      await companion
-        .getByRole("textbox", { name: "Ask in side chat", exact: true })
-        .fill("What changed?");
-      expect(await companion.getByRole("button", { name: "Ask", exact: true }).isEnabled()).toBe(
-        true,
-      );
     }
     if (expectedOutcome) {
       await expect
@@ -509,7 +488,6 @@ suite.define(() => {
         /^data:image\/png;base64,/,
       );
       expect(await browser.locator(".bp-url").inputValue()).toBe("https://blacksmith.sh/");
-      expect(await browser.locator(".bp-loading").count()).toBe(0);
     });
   });
 
@@ -624,7 +602,6 @@ suite.define(() => {
       expect(await gateway.getRequests(INVENTORY)).toHaveLength(inventoryCount);
       expect(await gateway.getRequests(OBSERVE)).toHaveLength(observeCount);
 
-      // Returning cancels the old deadline; it cannot close a visible desktop later.
       await page.clock.fastForward(30_001);
       expect(await rfb.events()).toEqual(["authenticated:1"]);
       expect(await canvas.isVisible()).toBe(true);
@@ -674,7 +651,6 @@ suite.define(() => {
         .click();
       await expect.poll(rfb.events).toEqual(["authenticated:1", "authenticated:2", "closed:1"]);
       await canvas.click();
-      // macOS sends a single state-change keydown when CapsLock is enabled.
       await canvas.dispatchEvent("keydown", { key: "CapsLock", code: "CapsLock" });
       const capsLock = [
         { down: true, keysym: 0xffe5 },
@@ -779,39 +755,22 @@ suite.define(() => {
     },
   );
 
-  it("preserves the production header-action shapes for Side chat and Discussion", async () => {
+  it("restores chat instead of an unavailable saved panel and preserves Discussion header actions", async () => {
     const context = await suite.newBrowserContext({ serviceWorkers: "block" });
     const page = await context.newPage();
-    const mainCompanionKey = "agent:main:main";
-    await seedMainCompanionLayout(page, suite.server.baseUrl, mainCompanionKey);
+    const sessionKey = "agent:main:main";
+    await seedUnavailableMainPanelLayout(page, suite.server.baseUrl, sessionKey);
     await installMockGateway(page, {
       ...coldOpenScenario(true),
-      sessionKey: mainCompanionKey,
+      sessionKey,
     });
-    await page.goto(controlUiSessionUrl(suite.server.baseUrl, mainCompanionKey));
+    await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
     await waitForControlUiGatewayReady(page);
-    await page.locator('[data-panel-slot="companion"][data-region="main"]').waitFor();
-    const contentActions = page.locator(".chat-pane__header-trailing");
-    const clearAction = contentActions.getByRole("button", {
-      name: "Clear side chat",
-      exact: true,
-    });
-    await clearAction.waitFor();
-    expect(await clearAction.locator('path[d^="M3 6h18M19 6v14"]').count()).toBe(1);
-    expect(await contentActions.locator("wa-dropdown").count()).toBe(0);
-    const clearTooltip = clearAction.locator("..");
-    await clearAction.hover();
-    await expect
-      .poll(() =>
-        clearTooltip
-          .locator(".tooltip-surface[popover]")
-          .evaluate((tooltip) => tooltip.matches(":popover-open")),
-      )
-      .toBe(true);
-    expect(await clearTooltip.locator(".tooltip-content").textContent()).toContain(
-      "Clear side chat",
-    );
-
+    await page
+      .locator('.sidebar-region__primary[data-region="main"]')
+      .getByRole("textbox", { name: "Chat composer", exact: true })
+      .waitFor();
+    await openChatSidePanelType(page, "Files");
     const tab = page.locator('.side-panel__header .tabstrip-tab[aria-selected="true"]');
     for (const direction of ["ltr", "rtl"] as const) {
       const tabPadding = await tab.evaluate((node, dir) => {

@@ -12,7 +12,6 @@ import {
 } from "./server-methods/gateway-personal-caller.js";
 import type { GatewaySessionRow } from "./session-utils.types.js";
 
-/** Live issuer identity; negotiation and storage support are checked at admission, not after Stop. */
 export function isSessionArchiveUndoIssuer(client: GatewayClient | null): boolean {
   return Boolean(
     client?.connId &&
@@ -24,7 +23,6 @@ export function isSessionArchiveUndoIssuer(client: GatewayClient | null): boolea
   );
 }
 
-/** Hello and RPC admission must agree before clients request a receipt on ordinary Archive. */
 export function supportsSessionArchiveUndo(
   client: GatewayClient | null,
   cfg: OpenClawConfig,
@@ -37,7 +35,6 @@ export function supportsSessionArchiveUndo(
   );
 }
 
-/** Event recipients use their own connection, not the tool that published the edit. */
 export function receivesLegacySessionPins(client: GatewayClient | null | undefined): boolean {
   return (
     client?.connect.role === "operator" &&
@@ -47,12 +44,10 @@ export function receivesLegacySessionPins(client: GatewayClient | null | undefin
   );
 }
 
-/** A request may also originate from a tool in the current execution context. */
 export function usesLegacySessionPins(client: GatewayClient | null | undefined): boolean {
   return receivesLegacySessionPins(client) && !getGatewayToolCallerIdentity();
 }
 
-/** Undefined retains legacy state; null omits pin metadata from non-authoritative history/events. */
 export function presentSessionPin(row: GatewaySessionRow, pin: boolean | null | undefined): void {
   if (pin === undefined) {
     return;

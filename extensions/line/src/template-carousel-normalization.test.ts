@@ -1,4 +1,3 @@
-// Line tests cover provider-valid carousel normalization and fallback behavior.
 import { describe, expect, it } from "vitest";
 import { buildTemplateMessageFromPayload } from "./template-messages.js";
 import type { LineTemplateMessagePayload } from "./types.js";
@@ -20,12 +19,13 @@ const column = (
   actions: (options?.actions ?? ["Open"]).map(action),
 });
 
+function render(columns: CarouselPayload["columns"], altText?: string) {
+  return buildTemplateMessageFromPayload({ type: "carousel", columns, altText });
+}
+
 describe("LINE carousel normalization", () => {
   it("treats empty titles as absent and preserves the titleless text budget", () => {
-    const message = buildTemplateMessageFromPayload({
-      type: "carousel",
-      columns: [column("A".repeat(100), { title: "" }), column("B", { title: "" })],
-    });
+    const message = render([column("A".repeat(100), { title: "" }), column("B", { title: "" })]);
 
     expect(message).toMatchObject({
       type: "template",
@@ -40,42 +40,31 @@ describe("LINE carousel normalization", () => {
   });
 
   it("uses text fallback when an empty title is beside a real title", () => {
-    expect(
-      buildTemplateMessageFromPayload({
-        type: "carousel",
-        columns: [column("A", { title: "" }), column("B", { title: "Second" })],
-      }),
-    ).toEqual({ type: "text", text: "A (Open)\nSecond: B (Open)" });
+    expect(render([column("A", { title: "" }), column("B", { title: "Second" })])).toEqual({
+      type: "text",
+      text: "A (Open)\nSecond: B (Open)",
+    });
   });
 
   it("returns content-preserving text for unequal action counts", () => {
     expect(
-      buildTemplateMessageFromPayload({
-        type: "carousel",
-        columns: [column("A", { actions: ["One", "Two"] }), column("B", { actions: ["Three"] })],
-      }),
+      render([column("A", { actions: ["One", "Two"] }), column("B", { actions: ["Three"] })]),
     ).toEqual({ type: "text", text: "A (One / Two)\nB (Three)" });
   });
 
   it("preserves fallback alt text within the provider limit", () => {
     const altText = "a".repeat(1600);
-    expect(
-      buildTemplateMessageFromPayload({
-        type: "carousel",
-        columns: [column("A", { actions: [] })],
-        altText,
-      }),
-    ).toEqual({ type: "text", text: `${"a".repeat(1500)}\nA` });
+    expect(render([column("A", { actions: [] })], altText)).toEqual({
+      type: "text",
+      text: `${"a".repeat(1500)}\nA`,
+    });
   });
 
   it("filters blank labels before applying the three-action provider cap", () => {
-    const message = buildTemplateMessageFromPayload({
-      type: "carousel",
-      columns: [
-        column("A", { actions: ["", "One", "Two", "Three"] }),
-        column("B", { actions: ["", "Four", "Five", "Six"] }),
-      ],
-    });
+    const message = render([
+      column("A", { actions: ["", "One", "Two", "Three"] }),
+      column("B", { actions: ["", "Four", "Five", "Six"] }),
+    ]);
 
     expect(message).toMatchObject({
       type: "template",

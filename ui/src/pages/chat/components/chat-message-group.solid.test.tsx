@@ -92,7 +92,6 @@ it("shares mobile layout only for earlier-message actions and preserves updates"
       { key: "second", message: { ...message, content: "Second message", timestamp: 1001 } },
     ],
   });
-  // AgentRunFrame always owns assistant chrome around its representative messages.
   const frame = mountSolid(() => (
     <MessageGroup
       group={{ ...group, role: "assistant" }}
@@ -129,6 +128,46 @@ it("shares mobile layout only for earlier-message actions and preserves updates"
     view.unmount();
     vi.unstubAllGlobals();
   }
+});
+
+function reasoningOnlyGroup() {
+  const message = {
+    role: "assistant",
+    content: [{ type: "thinking", thinking: "Checking the evidence." }],
+    timestamp: 1000,
+  };
+  return {
+    kind: "group" as const,
+    key: "reasoning-group",
+    role: "assistant",
+    messages: [{ key: "reasoning-1", message, hasVisibleContent: false }],
+    visibleContent: "none" as const,
+    timestamp: 1000,
+    isStreaming: false,
+  };
+}
+
+it("keeps run-frame identity and timestamp when the representative is reasoning-only", () => {
+  const view = mountSolid(() => (
+    <MessageGroup
+      group={reasoningOnlyGroup()}
+      options={{ showReasoning: true, frameContent: [<span>Answer body</span>], frameFooter: true }}
+    />
+  ));
+  flush();
+  expect(view.container.querySelector(".chat-group--turn-block")).toBeNull();
+  expect(view.container.querySelector(".chat-avatar")).not.toBeNull();
+  expect(view.container.querySelector(".chat-group-footer")).not.toBeNull();
+  expect(view.container.querySelector(".chat-group-timestamp")).not.toBeNull();
+});
+
+it("keeps a standalone reasoning-only group as a quiet activity block", () => {
+  const view = mountSolid(() => (
+    <MessageGroup group={reasoningOnlyGroup()} options={{ showReasoning: true }} />
+  ));
+  flush();
+  expect(view.container.querySelector(".chat-group--turn-block")).not.toBeNull();
+  expect(view.container.querySelector(".chat-group-footer")).toBeNull();
 });
 
 it.each([false, true])(
@@ -177,7 +216,6 @@ it.each([
   ["ends with its answer", true],
   ["is still working", false],
 ])("gives progress before tool calls no reply actions when an unframed group %s", (_, answered) => {
-  // Claude, Gemini and other providers mark progress only with a `toolUse` stop, not a phase.
   const progress = (text: string, timestamp: number) => ({
     role: "assistant",
     content: [
@@ -416,7 +454,6 @@ it("keeps frame stream options narrow and live through replacement and first-bub
 
 it("paints every right-side user turn with the viewer accent and only peers with identity hues", () => {
   const profile = (id: string) => ({ id, name: id, identity: { type: "profile" as const, id } });
-  // [sender, viewer profile, peer]; without a viewer profile every user turn is the viewer's.
   for (const [sender, userId, peer] of [
     [profile("viewer"), "viewer", false],
     [profile("peer"), "viewer", true],
@@ -735,7 +772,6 @@ it("mounts only selected tool replacements and keeps their context, projection, 
     expect(mountedSignal?.aborted).toBe(true);
     expect(dispose).toHaveBeenCalledOnce();
     expect(reportError).not.toHaveBeenCalled();
-    // Replacing the application owner retires subscriptions from the parked tree.
     selected = replacement;
     for (const listener of listeners) {
       listener();

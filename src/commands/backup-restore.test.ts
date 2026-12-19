@@ -1,4 +1,3 @@
-// Backup restore tests cover verified whole-archive extraction and fresh-target safety.
 import { randomBytes } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
@@ -302,8 +301,6 @@ describe("backupRestoreCommand", () => {
       const targetPath = state.path("restored");
       await fs.mkdir(outputDir, { recursive: true });
       await state.writeText("operator-note.txt", "restore me\n");
-      // Incompressible and larger than two compression blocks, so the archive
-      // must hold several gzip members that verify and restore read as one stream.
       const largePayload = randomBytes(9 * 1024 * 1024);
       await fs.writeFile(state.statePath("large-payload.bin"), largePayload);
       const pluginSkillTarget = state.statePath("plugin-source", "canvas");

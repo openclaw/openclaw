@@ -1,4 +1,3 @@
-// Capability approvals follow the paired-device lifecycle, not the device-auth request TTL.
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";

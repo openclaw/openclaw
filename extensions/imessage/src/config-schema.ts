@@ -10,7 +10,7 @@ import {
   isValidInboundPathRootPattern,
   refineChannelDmPolicy,
 } from "openclaw/plugin-sdk/channel-config-schema";
-import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-core";
+import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-config-ui-hints";
 import type { ChannelConfigUiHint } from "openclaw/plugin-sdk/core";
 import { z } from "zod";
 
@@ -119,8 +119,6 @@ const IMessageAccountSchemaBase = z
 
 export const IMessageConfigSchema = IMessageAccountSchemaBase.extend({
   ...rootPolicyShape,
-  // Account-level schemas skip allowFrom validation because accounts inherit
-  // allowFrom from the parent channel config at runtime.
   accounts: z.record(z.string(), IMessageAccountSchemaBase.optional()).optional(),
   defaultAccount: z.string().optional(),
 }).superRefine((value, ctx) => {

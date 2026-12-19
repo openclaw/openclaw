@@ -105,7 +105,6 @@ it("rejects a no-op import, dropped result, changed owner, and mutated source", 
 it("requires package-bound proof before publishing a successful retirement cell", () => {
   const versions = { baselineVersion: "2026.9.4", candidateVersion: "2026.9.6" };
   const digest = "a".repeat(64);
-  // The native lane completes 66 phases, including overlapping and repeated spans.
   const phases = [
     ["prepare-native-assignment-proof", "started"],
     ["repeated-phase", "started"],

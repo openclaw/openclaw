@@ -33,7 +33,6 @@ type ActiveNodePortalStream = {
 const UNSUPPORTED_NODE_PORTAL_MESSAGE =
   "Portals require a connected cloud-worker node with portal-stream support; reconnect or update the worker node, then retry";
 
-/** Opens one ticketed node connection per request while its durable portal owner remains current. */
 export function createWorkerNodePortalCarrier(options: {
   store: Pick<WorkerEnvironmentStore, "get">;
 }) {
@@ -82,7 +81,6 @@ export function createWorkerNodePortalCarrier(options: {
 
   const closePortal = (portal: ActiveNodePortal): Promise<void> => {
     if (!portal.closePromise) {
-      // Retain completion before abort callbacks can reenter close or carrier shutdown.
       portal.closePromise = Promise.resolve()
         .then(async () => {
           await Promise.all([...portal.streams].map(stopStream));
@@ -96,7 +94,6 @@ export function createWorkerNodePortalCarrier(options: {
   const connectPortal = async (
     portal: ActiveNodePortal,
     remotePort: number,
-    // The transport's final dispatch predicate is synchronous; callers use resident authority.
     assertCurrent?: () => void,
     touch?: () => Promise<void>,
   ): Promise<Duplex> => {
@@ -109,7 +106,6 @@ export function createWorkerNodePortalCarrier(options: {
       portal,
       controller: new AbortController(),
     };
-    // Publish the connection before node discovery yields so owner teardown can fence it.
     portal.streams.add(active);
     try {
       assertCurrent?.();
@@ -139,7 +135,6 @@ export function createWorkerNodePortalCarrier(options: {
           }
         },
       });
-      // The invocation lives for the splice; finishing before attachment is a dial failure.
       const invocationFinished = active.invocation.then((result) => {
         throw new Error(
           result.error?.message?.trim() ||
@@ -223,7 +218,6 @@ export function createWorkerNodePortalCarrier(options: {
       try {
         await findCurrentNode(binding, capturedRuntime, portal.controller.signal);
         return {
-          // Per-connection resource guards survive the operation that published the URL.
           connect: (assertCurrent, touch) =>
             connectPortal(portal, request.remotePort, assertCurrent, touch),
           close: () => closePortal(portal),

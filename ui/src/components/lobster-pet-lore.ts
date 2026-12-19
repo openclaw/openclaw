@@ -60,8 +60,6 @@ const RARE_NAMES: Partial<Record<LobsterPetPaletteId, string>> = {
   goldenretro: "24K",
 };
 
-// Keep legacy random-name slots stable. Dedicated character discoveries are
-// keyed by palette id, not these older visitor names.
 const PET_NAMES = [
   "Pinchy",
   "Barnaby",
@@ -100,8 +98,6 @@ export function lobsterRandomName(seed: number): string {
   );
 }
 
-// Like pet names and bottle fortunes, Lobsterdex lore is an English-only
-// easter-egg channel rather than product UI copy.
 export const LOBSTER_PALETTE_LORE: Record<LobsterPetPaletteId, LobsterPaletteLore> = {
   crimson: {
     flavor: "The classic red, first in every tide pool.",

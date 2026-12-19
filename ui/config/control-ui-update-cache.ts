@@ -23,14 +23,12 @@ const sourceInputs = [
 ];
 
 function moduleKey(id: string): string {
-  // Inline CSS and ordinary CSS are different modules; pnpm store versions are not.
   const query = id.match(/[?#].*$/u)?.[0] ?? "";
   const physical = id
     .replace(/[?#].*$/u, "")
     .replace(/\\/g, "/")
     .replace(/\/node_modules\/\.pnpm\/[^/]+\/node_modules\//gu, "/node_modules/");
   const first = physical.indexOf("/node_modules/");
-  // Hoisted installs copy one version under each dependent; keep each copy distinct.
   if (first !== -1 && first !== physical.lastIndexOf("/node_modules/")) {
     return physical.slice(first + 1) + query;
   }
@@ -73,7 +71,6 @@ function stableName(file: string, index: number): string {
 function jsMapping(chunks: ChunkGraph): Map<string, string> {
   return new Map(
     staticClosure(chunks)
-      // Nearly every leaf imports this runtime. Keep that native hash dependency.
       .filter((chunk) => chunk.name !== "rolldown-runtime")
       .map((chunk, index) => [chunk.fileName, stableName(chunk.fileName, index)]),
   );
@@ -116,8 +113,6 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
             createHash("sha256").update(fs.readFileSync(file)).digest("hex"),
           ])
           .toSorted(([left], [right]) => left!.localeCompare(right!));
-        // Vite fills preload arrays after hashing. Include their configuration and
-        // source-owned closure inputs, not just the resolver function's text.
         const preload = config.build.modulePreload;
         configIdentity = JSON.stringify({
           toolchain: [viteVersion, rolldownVersion],
@@ -156,7 +151,6 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
               identities.set(key, id);
             }
           }
-          // Ordered module IDs also retain CSS and side-effect import order.
           shape = createHash("sha256")
             .update(configIdentity)
             .update(
@@ -187,8 +181,6 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
         if (rewritten !== code || code.includes("__VITE_PRELOAD__")) {
           affected.add(chunkKey(chunk));
         }
-        // Fixed-width substitutions preserve the inherited map, as in Vite's
-        // __VITE_IS_MODERN__ replacement. Never add whitespace around a string.
         return rewritten === code ? null : { code: rewritten, map: null };
       },
       augmentChunkHash(chunk) {
@@ -198,7 +190,6 @@ export function controlUiUpdateCachePlugins(): Plugin[] {
         order: "pre",
         handler(_options, bundle) {
           const mapped = jsMapping(bundle);
-          // Let Vite's existing owner discover real JS/CSS preload dependencies.
           for (const chunk of Object.values(bundle)) {
             if (chunk.type === "chunk") {
               chunk.code = replaceReferences(
