@@ -289,6 +289,7 @@ describe("dispatchReplyFromConfig owner settlement", () => {
             abort: new AbortController(),
             receipt: createDeferred<{ visibleReplySent: boolean }>(),
             entered: false,
+            settling: false,
           }
         : undefined;
     const dispatcher = createReplyDispatcher({
@@ -296,6 +297,9 @@ describe("dispatchReplyFromConfig owner settlement", () => {
       deliver: async () => {
         if (stopped) {
           stopped.entered = true;
+          if (stopped.settling) {
+            queueMicrotask(() => stopped.abort.abort());
+          }
           return { finalization: stopped.receipt.promise };
         }
         if (outcome === "failed") {
@@ -310,6 +314,7 @@ describe("dispatchReplyFromConfig owner settlement", () => {
     if (stopped) {
       const waitForIdle = dispatcher.waitForIdle.bind(dispatcher);
       dispatcher.waitForIdle = () => {
+        stopped.settling = true;
         const pending = waitForIdle();
         if (stopped.entered) {
           queueMicrotask(() => stopped.abort.abort());
@@ -344,6 +349,7 @@ describe("dispatchReplyFromConfig owner settlement", () => {
         },
       });
       if (stopped) {
+        expect(stopped.abort.signal.aborted).toBe(true);
         expect(diagnosticMocks.logMessageProcessed).toHaveBeenLastCalledWith(
           expect.objectContaining({ outcome: "skipped", reason: "reply_operation_aborted" }),
         );
