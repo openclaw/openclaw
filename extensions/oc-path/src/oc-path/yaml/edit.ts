@@ -26,7 +26,7 @@ export function setYamlOcPath(ast: YamlAst, path: OcPath, newValue: unknown): Ya
   if (ast.doc.contents === null) {
     throw new OcPathEditError("no-root");
   }
-  guardYamlSentinel(newValue, formatOcPath(path));
+  guardYamlValue(newValue, formatOcPath(path));
 
   const match = resolveYamlOcPath(ast, path);
   if (match === null || match.kind === "root") {
@@ -61,7 +61,7 @@ export function insertYamlOcPath(
   if (ast.doc.contents === null) {
     throw new OcPathEditError("no-root");
   }
-  guardYamlSentinel(newValue, `${formatOcPath(parentPath)}/${formatInsertionMarker(marker)}`);
+  guardYamlValue(newValue, `${formatOcPath(parentPath)}/${formatInsertionMarker(marker)}`);
 
   const match = resolveYamlOcPath(ast, parentPath);
   if (match === null) {
@@ -140,16 +140,19 @@ function formatInsertionMarker(
   return marker.kind === "keyed" ? `+${marker.key}` : `+${marker.index}`;
 }
 
-function guardYamlSentinel(value: unknown, ocPath: string): void {
+function guardYamlValue(value: unknown, ocPath: string): void {
+  if (typeof value === "number" && !Number.isFinite(value)) {
+    throw new OcPathEditError("parse-error", "YAML numbers must be finite");
+  }
   guardSentinel(value, ocPath);
   if (Array.isArray(value)) {
-    value.forEach((item, index) => guardYamlSentinel(item, `${ocPath}/${index}`));
+    value.forEach((item, index) => guardYamlValue(item, `${ocPath}/${index}`));
     return;
   }
   if (value !== null && typeof value === "object") {
     for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
       guardSentinel(key, `${ocPath}/${key}`);
-      guardYamlSentinel(child, `${ocPath}/${key}`);
+      guardYamlValue(child, `${ocPath}/${key}`);
     }
   }
 }
