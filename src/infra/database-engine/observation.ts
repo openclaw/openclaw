@@ -64,7 +64,7 @@ function reportSlowDatabaseStatement(params: {
     threadId,
     isMainThread,
   };
-  getDatabaseLogger().warn("slow database statement", warningFields);
+  getDatabaseLogger().warn("slow database statement", { ...warningFields, consoleMessage: false });
   if (channels.slowStatement.hasSubscribers) {
     const event: SlowDatabaseStatementEvent = {
       ...warningFields,
@@ -90,6 +90,7 @@ export function attributesSqliteStatements(operationLabel: string): boolean {
     operationLabel.startsWith("trajectory.") ||
     operationLabel.startsWith("audit.writer.") ||
     operationLabel.startsWith("knowledge.") ||
+    operationLabel === "session.archive.materialize" ||
     operationLabel === "session.lifecycle.delete" ||
     operationLabel === "cold transcript selection" ||
     operationLabel === "cold transcript snapshot" ||

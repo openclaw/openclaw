@@ -2,7 +2,7 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { Virtualizer } from "@tanstack/virtual-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   handleMarkdownCodeBlockClick,
   renderMarkdownCodeBlock,
@@ -43,14 +43,13 @@ import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
 import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   requireElement,
   resizeObservers,
   threadProps,
   transcriptDomState,
   transcriptRows,
   transcriptSize,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
 function measureRows(container: HTMLElement, height: number) {
@@ -67,8 +66,7 @@ function railState(viewport: HTMLElement) {
   };
 }
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it("reserves only the matching width and appearance, including text scale, width policy and recovery", () => {
   const context = createInitializationContext();

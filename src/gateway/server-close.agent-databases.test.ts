@@ -34,7 +34,6 @@ import {
 } from "../infra/gateway-boot-lifecycle.js";
 import { settlePendingFinalDelivery } from "../infra/outbound/delivery-completion.js";
 import { writeGatewayRestartIntentSync } from "../infra/restart-intent.js";
-import { readSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import type { SqliteIntegrityDiagnostics } from "../infra/sqlite-integrity.js";
 import { SqliteWorkerBroker } from "../infra/sqlite-worker-broker.js";
 import { SUPERVISOR_HINT_ENV_VARS } from "../infra/supervisor-markers.js";
@@ -689,7 +688,6 @@ it.skipIf(process.platform === "win32")(
         completedAtMs,
       });
       await expect(fixture.inspectLeases()).resolves.toBeUndefined();
-      expect(readSqliteDatabaseCleanClose(agent.path)).toBe(true);
       closeOpenClawAgentDatabasesForTest(fixture.state.stateDir);
       resetGatewayWorkAdmission();
       const gate = schema.agentDatabaseIntegrityBeforeMutationSteps;

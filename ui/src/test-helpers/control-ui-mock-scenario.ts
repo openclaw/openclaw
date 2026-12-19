@@ -7,6 +7,7 @@ import { SESSION_ABORT_KEEPS_QUEUE } from "../../../packages/gateway-protocol/sr
 import type { ControlUiBootstrapConfig } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import type {
   AgentsListResult,
+  GatewaySessionsDefaults,
   ModelCatalogEntry,
   UpdateAvailable,
   UpdateScheduleState,
@@ -83,6 +84,7 @@ export interface ControlUiMockGatewayScenario
     string,
     {
       messages: unknown[];
+      defaults?: GatewaySessionsDefaults;
       hasMore?: boolean;
       olderCursor?: string;
       totalMessages?: number;

@@ -709,7 +709,7 @@ extension OpenClawChatViewModel {
     /// changes remain queued; ambiguous results fail closed until canonical
     /// history or explicit retry resolves them.
     /// Returns false when the queue refuses (caller keeps the failure path).
-    func preserveFailedLiveSend(
+    func preserveFailedLiveSend( // swiftlint:disable:this function_parameter_count
         runId: String,
         text: String,
         replyToId: String?,

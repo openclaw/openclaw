@@ -1,6 +1,7 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
+import { settleOwedServiceDefinition } from "../cli/update-cli/update-command-owed.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
@@ -190,6 +191,7 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
         log.warn(`Launcher refresh failed: ${String(e)}`),
       );
       await attachInstallerGitWrapper(trial.previous, prefix);
+      await settleOwedServiceDefinition(trial.runId);
     }
     if (!trial.reported) {
       trial.reported = true;

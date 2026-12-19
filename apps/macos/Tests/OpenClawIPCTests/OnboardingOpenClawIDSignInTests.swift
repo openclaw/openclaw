@@ -23,6 +23,151 @@ struct OnboardingOpenClawIDSignInTests {
         #expect(service.accountUnavailableReason != nil)
     }
 
+    @Test func `account lookup refuses an approval file in place of the Discovery array`() async throws {
+        let http = Discovery(invalidLookup: true)
+        let service = OnboardingOpenClawIDSignInService(
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
+            environment: Self.environment(http: http))
+        await #expect(throws: OpenClawIDNodeEnrollmentError.malformed) { try await service.perform(.signIn) }
+        #expect(await http.bearers == ["fixture-id-token", "ds_fixture"])
+        #expect(await http.mailboxPosts == 0)
+    }
+
+    @Test func `an abandoned request explains the conflict instead of offering immediate resubmission`() throws {
+        let conflict = OpenClawIDNodeEnrollmentError.discoveryRejected(409)
+        let step = try OnboardingOpenClawIDSignInService.requestProblem(conflict, hostname: "studio.example.test")
+        #expect(step == .outstandingV2(claw: "studio.example.test"))
+    }
+
+    @Test func `reopening v2 enrollment checks admission instead of resubmitting`() async throws {
+        let environment = Self.environment(http: Discovery())
+        let pending = MacOpenClawIDDevice(
+            hostname: "studio.example.test",
+            clawID: "studio",
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: nil,
+            approvedWith: .recoveryV2)
+        try environment.store.stageRecovery(pending)
+        defer {
+            environment.store.save(pending)
+            environment.store.clearPendingRecovery(pending.deviceEnrollmentID)
+            environment.store.save(nil)
+        }
+        let service = OnboardingOpenClawIDSignInService(
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
+            environment: environment)
+        #expect(try await service.start(.connect) == .pendingV2(claw: pending.hostname))
+        #expect(environment.store.load() == nil)
+        #expect(environment.store.pendingRecovery() == pending)
+        #expect(throws: OpenClawIDNodeEnrollmentError.notAdmitted) { try environment.store.stageRecovery(pending) }
+    }
+
+    @Test(arguments: [true, false])
+    func `pending recovery checks a signed successor before installing the same device`(admitted: Bool) async throws {
+        let http = Discovery()
+        var environment = Self.environment(http: http)
+        let store = environment.store
+        let pending = MacOpenClawIDDevice(
+            hostname: "studio.example.test",
+            clawID: Discovery.studio,
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: nil,
+            approvedWith: .recoveryV2,
+            ownerAccountID: "acct_fixture")
+        try store.stageRecovery(pending)
+        let successor = UUID()
+        var checked: [UUID] = []
+        environment.confirmRecovery = { device, _, account in
+            #expect(account == "acct_fixture")
+            #expect(store.pendingRecovery() == device)
+            checked.append(device.deviceEnrollmentID)
+            if device == pending || !admitted { throw OpenClawIDNodeTransportError.wrongRoute }
+        }
+        environment.updateRecovery = { device, _, route in
+            #expect(device == pending)
+            #expect(route == "signed-successor")
+            return successor
+        }
+        environment.install = { device, _ in
+            #expect(admitted)
+            #expect(device.deviceEnrollmentID == successor)
+            store.save(device)
+        }
+        let service = OnboardingOpenClawIDSignInService(
+            configuration: Self.configuration,
+            databaseURL: store.databaseURL,
+            nodeInvitations: Self.nodeInvitations(),
+            environment: environment)
+        if admitted {
+            #expect(try await service.perform(.resumeV2) == .connectedV2(claw: pending.hostname))
+            #expect(store.pendingRecovery() == nil)
+            #expect(store.load()?.deviceEnrollmentID == successor)
+            #expect(store.load()?.ownerAccountID == "acct_fixture")
+        } else {
+            await #expect(throws: OpenClawIDNodeTransportError.wrongRoute) { try await service.perform(.resumeV2) }
+            #expect(store.load() == nil)
+            #expect(store.pendingRecovery()?.deviceEnrollmentID == successor)
+            #expect(throws: OpenClawIDNodeEnrollmentError.notAdmitted) {
+                try store.stageRecovery(pending, replacing: pending.deviceEnrollmentID)
+            }
+            store.save(store.pendingRecovery())
+            store.clearPendingRecovery(successor)
+        }
+        store.save(nil)
+        #expect(checked == [pending.deviceEnrollmentID, successor])
+    }
+
+    @Test(arguments: [true, false])
+    func `remote owner offers sign in again only without a current Discovery session`(active: Bool) {
+        let device = MacOpenClawIDDevice(
+            hostname: "studio.example.test",
+            clawID: Discovery.studio,
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: nil,
+            approvedWith: .recoveryV2)
+        let session = OpenClawIDDiscoverySession(token: "fixture", accountID: "owner", email: nil, expiresAt: .max)
+        let presentation = OpenClawIDSettingsModel.enrolledPresentation(
+            device, device: "Mac",
+            needsSignIn: MacOpenClawIDDeviceStore.signInEnded(saved: active ? session : nil, device: device, now: 0))
+        #expect(presentation == .remoteOwner(claw: device.hostname, needsSignIn: !active))
+    }
+
+    @Test func `only a v1 owner running tools skips sign in again`() {
+        let store = Self.environment(http: Discovery()).store
+        let device = { (approvedWith: MacOpenClawIDDevice.Approval) in
+            MacOpenClawIDDevice(
+                hostname: "studio.example.test", clawID: Discovery.studio,
+                discoveryOrigin: Self.configuration.discoveryOrigin, deviceEnrollmentID: UUID(),
+                nodeEnrollmentID: UUID(), approvedWith: approvedWith)
+        }
+        #expect(store.needsSignIn(device(.recoveryV2)))
+        #expect(!store.needsSignIn(device(.recoveryKit)))
+    }
+
+    @Test func `saved v2 claw never supplies a v1 node target or device key`() async throws {
+        let store = Self.environment(http: Discovery()).store
+        let device = MacOpenClawIDDevice(
+            hostname: "studio.example.test",
+            clawID: "studio",
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: UUID(),
+            approvedWith: .recoveryV2)
+        store.save(device)
+        defer { store.save(nil) }
+        #expect(store.requiresV2(hostname: device.hostname, clawID: "other"))
+        #expect(store.requiresV2(hostname: "other.example.test", clawID: device.clawID))
+        #expect(store.nodeTarget(device) == nil)
+        await #expect(throws: OpenClawIDNodeEnrollmentError.unsupportedVersion) { try await store.deviceKey(device) }
+    }
+
     @Test func `callback must carry this attempt's state and issuer`() throws {
         let issuer = Self.configuration.issuer
         let good =
@@ -70,6 +215,46 @@ struct OnboardingOpenClawIDSignInTests {
         // A member adds this Mac from another of their devices, without an invite.
         #expect(try await service.perform(.selectClaw(Discovery.team)) == .addMemberDevice(
             claw: "team-k7x2q.crabd.me", device: "Fixture Mac"))
+    }
+
+    @Test func `sign in lists v1 claws when Discovery mounts no v2 routes`() async throws {
+        let http = Discovery(v2Status: 404)
+        let service = OnboardingOpenClawIDSignInService(
+            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            environment: Self.environment(http: http))
+        let claws = try await service.perform(.signIn)
+        guard case let .claws(account, listed) = claws else {
+            Issue.record("expected the claw picker, got \(claws)")
+            return
+        }
+        #expect(account == "owner@example.test")
+        #expect(listed.map(\.id) == [Discovery.studio, Discovery.lab, Discovery.team])
+        #expect(try await service.perform(.selectClaw(Discovery.studio)) == .chooseApproval(
+            claw: "studio-k7x2q.crabd.me", device: "Fixture Mac"))
+    }
+
+    @Test(arguments: [(404, true), (503, true), (503, false)])
+    func `an unavailable v2 lookup falls back only for a Mac without a v2 claw`(
+        status: Int,
+        holdsV2: Bool) async throws
+    {
+        let environment = Self.environment(http: Discovery(v2Status: status))
+        if holdsV2 {
+            environment.store.save(MacOpenClawIDDevice(
+                hostname: "studio-k7x2q.crabd.me",
+                clawID: Discovery.studio,
+                discoveryOrigin: Self.configuration.discoveryOrigin,
+                deviceEnrollmentID: UUID(),
+                nodeEnrollmentID: nil,
+                approvedWith: .recoveryV2))
+        }
+        defer { environment.store.save(nil) }
+        let service = OnboardingOpenClawIDSignInService(
+            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            environment: environment)
+        await #expect(throws: OpenClawIDNodeEnrollmentError.discoveryRejected(status)) {
+            try await service.perform(.signIn)
+        }
     }
 
     @Test func `an account without claws and a cancelled sign in`() async throws {
@@ -375,7 +560,12 @@ struct OnboardingOpenClawIDSignInTests {
         private(set) var mailboxPosts = 0
         private var admitted = false
 
-        init(empty: Bool = false) {
+        private let invalidLookup: Bool
+        private let v2Status: Int
+
+        init(empty: Bool = false, invalidLookup: Bool = false, v2Status: Int = 200) {
+            self.invalidLookup = invalidLookup
+            self.v2Status = v2Status
             let claws: [[String: Any]] = empty ? [] : [
                 ["claw_id": Self.studio, "hostname": "studio-k7x2q.crabd.me", "relationship": "owner", "online": true],
                 ["claw_id": Self.lab, "hostname": "lab-k7x2q.crabd.me", "relationship": "owner", "online": false],
@@ -402,6 +592,13 @@ struct OnboardingOpenClawIDSignInTests {
                     "session": "ds_fixture", "account_id": "acct_fixture", "email": "owner@example.test",
                     "expires_at": 9_999_999_999,
                 ])
+            case ("GET", "/v2/claws/\(Self.studio)/route"):
+                #expect(bearer == nil)
+                return json(["route": "signed-successor"])
+            case ("GET", "/v2/account/claws"):
+                #expect(bearer == "ds_fixture")
+                guard self.v2Status == 200 else { return .init(status: self.v2Status, body: Data()) }
+                return self.invalidLookup ? json(["v": 1]) : json([])
             case ("GET", "/v1/claws"): return .init(status: 200, body: self.claws)
             case ("POST", "/v1/devices"): return json([:])
             case let ("GET", path) where path.hasSuffix("/descriptor"):

@@ -9,7 +9,7 @@ read_when:
 title: "Database schemas"
 ---
 
-OpenClaw stores control-plane state in the shared state database and agent data in one database per agent. SQLite is the default; shared state and agent stores also support the [PostgreSQL engine](/reference/database-engines). SQLite schema migrations run forward when a database opens. Doctor supports owner-supplied consecutive forward migrations for PostgreSQL state and agent schemas, with exact predecessor backups. Older OpenClaw builds refuse databases written by a newer schema.
+OpenClaw stores control-plane state in the shared state database and agent data in one database per agent. SQLite is the default; shared state and agent stores also support the [PostgreSQL engine](/gateway/postgresql). SQLite schema migrations run forward when a database opens. Doctor supports owner-supplied consecutive forward migrations for PostgreSQL state and agent schemas, with exact predecessor backups. Older OpenClaw builds refuse databases written by a newer schema.
 
 Linux [durable background exec](/gateway/background-process) stores its restart
 ownership facts in the first-use `durable_background_processes` shared-state table.
@@ -21,7 +21,7 @@ For runtime contributors, start with
 owners, admission once per load, scoped write receipts, memory-only final
 authority guards, and session actors. The
 [migration inventory](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access-inventory.md)
-records remaining main-thread call sites and their classifications.
+records remaining main-thread call sites and the ratchet that prevents growth.
 
 PostgreSQL shared-state generation requires PostgreSQL 16+, preserves lazy feature
 fragments, and keeps engine schema versions in lockstep. See
@@ -171,23 +171,15 @@ for ordering, rollback, and the writer families that still retain native guards.
 
 SQLite format, schema-version, required-index, and table-existence validation
 runs once per physical database per process load. Startup and runtime opens
-never run integrity scans. A regular
-`<database>.seal` file can carry admitted facts across clean restarts: the owner
-writes it after a successful `TRUNCATE` checkpoint and native close, and unlinks
-it before the next write. Startup reuses it only when its checksum, schema
-identity, device, inode, stable birthtime, size, and nanosecond modification time
-match, journals are absent or empty, and full verification is at most seven days
-old. A hit skips startup snapshot, readiness, and schema inspection. The plain
-checksum-protected write needs no rename or fsync protocol; an incomplete or
-rejected seal falls back to bounded schema admission, and integrity
-verification waits for Doctor or `openclaw doctor --full-integrity-check`.
+never run integrity scans. A new process takes bounded schema admission, and
+integrity verification waits for Doctor or `openclaw doctor --full-integrity-check`.
+A leftover `<database>.seal` file from an earlier release is ignored.
 
 Admitted physical facts are shared with all workers and handles for the process
 lifetime. Final close retires row caches, write receipts, and pathname bindings;
 explicitly process-lived schema and quarantine facts remain with the
 physical file descriptor. Reopen reuses them without validation SQL after identifying
-the file. A clean-close seal carries validated facts across process restarts.
-File identity uses volume, inode, and stable
+the file. File identity uses volume, inode, and stable
 birthtime captured once with `fstat` on the retained admission descriptor, not SQL.
 Admission lookups and established borrowers reuse those shared facts without
 checking the pathname again. Shared-state handle lookups, including lease storage
@@ -200,9 +192,9 @@ migrations and repairs run quick integrity with full checks of affected tables;
 automatic callers (Gateway startup, systemd activation, and update admission)
 run no integrity scan. Explicit verification and recovery retain full checks,
 and observed corruption still revokes admission.
-Silent corruption with unchanged metadata is outside the seal's guarantee and
-is caught by normal SQLite access or the next explicit verification. See
-[clean-close seal and integrity checks](/reference/database-schemas/integrity-and-recovery#integrity-checks)
+Silent corruption is caught by normal SQLite access or the next explicit
+verification. See
+[integrity checks](/reference/database-schemas/integrity-and-recovery#integrity-checks)
 for the crash argument, verification interval, and maintenance behavior.
 
 Shared-state and agent read-only connections reuse bounded prepared statements
@@ -493,8 +485,7 @@ uncertain outcomes, and service restart reloads it. Active notifications retain
 their current subscription checks and delivery receipts; persisted subscriptions
 and receipt retention are unchanged.
 
-The Gateway does not schedule full-database scans. Startup reuses recent
-clean-close seals or takes bounded schema admission; it never runs or queues an
+The Gateway does not schedule full-database scans. Startup takes bounded schema admission; it never runs or queues an
 integrity scan. Doctor and explicit verification retain full checks. See [integrity admission and Doctor maintenance](/reference/database-schemas/integrity-and-recovery#integrity-checks)
 for the seven-day verification interval and operator-requested verification.
 
@@ -520,7 +511,7 @@ reader job. Open the page that matches your task and stay there.
 
 | Page                                                                                                                                               | Read it when                                                                                             |
 | -------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| [Database engines](/reference/database-engines)                                                                                                    | Selecting PostgreSQL, understanding SQLite anchors, or observing statements and worker requests.         |
+| [PostgreSQL operator guide](/gateway/postgresql)                                                                                                   | Selecting PostgreSQL, understanding SQLite anchors, or observing statements and worker requests.         |
 | [Database layout](/reference/database-schemas/layout)                                                                                              | The two database roles, their on-disk paths, and the tables behind individual features.                  |
 | [Versioning contract](/reference/database-schemas/versioning)                                                                                      | How schema versions are recorded, when a bump is required, and how updaters cross one.                   |
 | [Per-person and companion storage](/reference/database-schemas/personal-data)                                                                      | Personal GitHub connections, personal model accounts, and Apple companion delivery journals.             |

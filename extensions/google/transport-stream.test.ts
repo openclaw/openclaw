@@ -597,6 +597,77 @@ describe("google transport stream", () => {
     },
   );
 
+  it.each([
+    {
+      name: "opted-in xhigh",
+      id: "gemini-4-hydrogen",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      reasoning: "xhigh",
+      expected: "XHIGH",
+    },
+    {
+      name: "opted-in max clamps to xhigh",
+      id: "gemini-4-hydrogen",
+      thinkingLevelMap: { minimal: null, xhigh: "xhigh" },
+      reasoning: "max",
+      expected: "XHIGH",
+    },
+    {
+      name: "explicit null xhigh floor",
+      id: "gemini-4-carbon",
+      thinkingLevelMap: { minimal: null, xhigh: null },
+      reasoning: "xhigh",
+      expected: "HIGH",
+    },
+    {
+      name: "unmapped xhigh floor",
+      id: "gemini-4-argon",
+      thinkingLevelMap: undefined,
+      reasoning: "xhigh",
+      expected: "HIGH",
+    },
+  ] as const)(
+    "serializes $name through the managed transport",
+    async ({ id, thinkingLevelMap, reasoning, expected }) => {
+      for (const api of ["google-generative-ai", "google-vertex"] as const) {
+        mockGoogleTextResponse();
+        const streamFn =
+          api === "google-vertex"
+            ? createGoogleVertexTransportStreamFn()
+            : createGoogleGenerativeAiTransportStreamFn();
+        const model = {
+          ...buildGeminiModel({
+            id,
+            ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+          }),
+          api,
+          provider: api === "google-vertex" ? "google-vertex" : "google",
+        };
+        const stream = await streamFn(
+          model,
+          { messages: [{ role: "user", content: "Reply with ok.", timestamp: 0 }] },
+          {
+            apiKey: "test-key",
+            reasoning,
+            project: "test-project",
+            location: "us-central1",
+          } as Parameters<typeof streamFn>[2],
+        );
+        const result = await stream.result();
+        expect(result.stopReason).toBe("stop");
+        const call = requireMockCall(
+          guardedFetchMock,
+          guardedFetchMock.mock.calls.length - 1,
+          "Google request",
+        );
+        const payload = parseRequestJsonBody(requireRequestInit(call, "Google request"));
+        expect(
+          (payload.generationConfig as { thinkingConfig?: unknown } | undefined)?.thinkingConfig,
+        ).toEqual({ includeThoughts: true, thinkingLevel: expected });
+      }
+    },
+  );
+
   it.each(["google-generative-ai", "google-vertex"] as const)(
     "round-trips keyword parameters through the managed %s transport",
     async (api) => {

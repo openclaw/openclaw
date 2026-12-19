@@ -15,6 +15,7 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { formatAgentRuntimeLabel } from "../shared/agent-runtime-display.js";
 import { sessionActivityTimestamp } from "../shared/session-activity-timestamp.js";
 import { formatGoalSummary } from "../shared/session-goal-display.js";
@@ -595,9 +596,11 @@ export function filterSessionEntries(
     if (
       selection.isCronRun ||
       (opts.excludeCron === true && (selection.isCron || entry.createdVia === "cron")) ||
+      (opts.excludeCronKeys === true && selection.isCron) ||
       (opts.excludeSystem === true && selection.isSystem) ||
       (opts.excludeDock === true && selection.isDock) ||
       (opts.excludeSubagents === true && selection.isSubagent) ||
+      (opts.excludeSubagentKeys === true && isSubagentSessionKey(storeKey)) ||
       (!includeGlobal && storeKey === "global") ||
       (!includeUnknown && storeKey === "unknown") ||
       (agentFilter && storeKey !== "global" && target.agentId !== agentFilter) ||

@@ -41,6 +41,7 @@ import {
 import {
   type ContextHandoffRecord,
   createNativeSessionBindingScope,
+  emitContextHandoff,
   selectNativeSwitchHistory,
   withContextHandoff,
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
@@ -1114,6 +1115,13 @@ export async function runAcpHarnessAttempt(params: {
         developerInstructions,
       ctx: { ...turnContext, contextTokenBudget: promptBudget },
       bootstrapContextRunKind: input.bootstrapContextRunKind,
+      execContext: contained
+        ? {
+            execOverrides: input.execOverrides,
+            bashElevated: input.bashElevated,
+            toolNames: () => targetToolNames,
+          }
+        : undefined,
     });
     if (bootstrapAppended && built.systemPromptReplaced) {
       await runtime.close({
@@ -1648,6 +1656,15 @@ export async function runAcpHarnessAttempt(params: {
         }
         started = true;
         recorder?.markSentToProvider?.();
+        if (handoffRecord) {
+          emitContextHandoff({
+            runId: input.runId,
+            sessionKey,
+            provider: input.provider,
+            model: input.modelId,
+            record: handoffRecord,
+          });
+        }
         input.onExecutionStarted?.();
       },
       onOutputEvent: async (

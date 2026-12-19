@@ -6,6 +6,8 @@ import { expect, it } from "vitest";
 import { resolveUpdateAvailability } from "../commands/status.update.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { withTestDir } from "../test-helpers/temp-dir.js";
+import { withEnvAsync } from "../test-utils/env.js";
+import { traceStarts } from "./git-worker-lifecycle.test-support.js";
 import { checkUpdateStatus } from "./update-check.js";
 import { withUpdateInstallStatus } from "./update-install-status.js";
 
@@ -80,13 +82,20 @@ it(
     const shallowBefore = await fs.readFile(path.join(receiver, ".git", "shallow"), "utf8");
     await git(receiver, "config", "fetch.prune", "true");
     await git(receiver, "config", "fetch.pruneTags", "true");
+    await git(receiver, "config", "maintenance.auto", "true");
     await git(receiver, "config", "remote.origin.tagOpt", "--tags");
     await git(receiver, "tag", "operator-tag");
     await git(receiver, "update-ref", "refs/remotes/origin/retained", initial);
     const beforeKiB = await objectStorageKiB(receiver);
     const configBefore = await fs.readFile(path.join(receiver, ".git", "config"), "utf8");
 
-    const result = await inspect(receiver, { timeoutMs: 5000 });
+    const trace = path.join(path.dirname(receiver), "status.trace");
+    const result = await withEnvAsync({ GIT_TRACE2_EVENT: trace }, () =>
+      inspect(receiver, { timeoutMs: 5000 }),
+    );
+    expect(await traceStarts(trace, "fetch")).toHaveLength(1);
+    expect(await traceStarts(trace, "maintenance")).toHaveLength(0);
+    expect(await traceStarts(trace, "gc")).toHaveLength(0);
     const unrelated = await runCommandWithTimeout(
       ["git", "-C", receiver, "cat-file", "-e", unrelatedBlob],
       { timeoutMs: 5000 },

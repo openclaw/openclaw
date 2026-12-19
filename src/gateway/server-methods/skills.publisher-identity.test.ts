@@ -7,6 +7,7 @@ import { SkillsSearchResultSchema } from "../../../packages/gateway-protocol/src
 import { respondJson } from "../../../test/helpers/gateway-integration-fixtures.js";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { resolveClawHubCatalogIconUrl } from "../../plugins/catalog-icon-registry.js";
+import { unstubGlobalsAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 
 vi.mock("../../config/config.js", () => ({
@@ -189,10 +190,7 @@ describe("ClawHub publisher identity across skills.search and skills.detail", ()
     );
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  });
+  afterEach(unstubGlobalsAndEnvs);
 
   it("preserves publisher and registry identity from https://registry.example", async () => {
     const registry = "https://registry.example";

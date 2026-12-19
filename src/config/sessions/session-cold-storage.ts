@@ -2,8 +2,10 @@ import path from "node:path";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { iterateProjectedAgentRunSessionKeys } from "../../infra/agent-run-projection.js";
 import { buildProjectedAgentRunIndex } from "../../infra/agent-run-registry.js";
+import { getDatabaseEngineInput } from "../../infra/database-engine/context.js";
 import { tryWithSessionColdFileUnlink } from "../../infra/session-cold-backup-custody.js";
 import { readDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
+import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   collectSessionControllerTargets,
@@ -110,7 +112,7 @@ async function archiveSessionColdBatch(
     signal: options.signal,
     fn: async () => {
       assertCurrent();
-      const cooled = new Set<string>();
+      const databaseOptions = workerDatabaseOptions(options.databaseOptions);
       const now = Date.now();
       const storeIdentity = [
         source.readIdentity.key,
@@ -118,11 +120,54 @@ async function archiveSessionColdBatch(
         source.readIdentity.canonicalPath,
       ].join("\0");
       const scan = cleanupScans.get(storePath);
-      cleanupScans.delete(storePath);
       const idleFingerprint =
         scan?.identity === storeIdentity && scan.idleUntil !== undefined && scan.idleUntil > now
           ? scan.fingerprint
           : undefined;
+      if (
+        !getDatabaseEngineInput("agent") &&
+        options.detachBeforeMs === undefined &&
+        !pendingSweeps.has(storePath)
+      ) {
+        const idle = await withSessionHistoryWorkerDatabase(
+          { ...databaseOptions, ...source },
+          async (owner) => {
+            const result = await owner
+              .isColdStoreIdle(
+                {
+                  env: databaseOptions.env,
+                  beforeMs: options.beforeMs,
+                  cleanupIdleFingerprint: idleFingerprint,
+                  deferIdlePageReclamation: options.deferIdlePageReclamation === true,
+                },
+                options.signal,
+              )
+              .catch((error: unknown) => {
+                // A busy reader can't rule out work. Leave selection to the archive process.
+                if (
+                  error instanceof WorkerTaskError &&
+                  (error.code === "overloaded" || error.code === "timeout")
+                ) {
+                  return false;
+                }
+                throw error;
+              });
+            owner.assertCurrent();
+            return result;
+          },
+        );
+        assertCurrent();
+        if (idle) {
+          return {
+            archivedTranscripts: 0,
+            externalizedTranscripts: 0,
+            envelopeBytes: 0,
+            attemptedTranscripts: 0,
+          };
+        }
+      }
+      const cooled = new Set<string>();
+      cleanupScans.delete(storePath);
       for (const cache of [restoredUntil, oversizedUntil]) {
         for (const [key, until] of cache) {
           if (until <= now) {
@@ -136,7 +181,7 @@ async function archiveSessionColdBatch(
         cleanupCursor: cleanupCursors.get(storePath),
         cleanupIdleFingerprint: idleFingerprint,
         source,
-        databaseOptions: workerDatabaseOptions(options.databaseOptions),
+        databaseOptions,
         admissionIdentities: [
           ...(collectSessionControllerTargets(undefined, options.ownerStorePath).get(
             options.ownerStorePath,

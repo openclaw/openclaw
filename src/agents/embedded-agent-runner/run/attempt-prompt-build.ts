@@ -485,6 +485,7 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     promptToolResultAggregateMaxChars,
     createToolResultPromptProjectionState(input.toolResultPromptProjectionState),
+    true,
   );
   const { aggregatePressureEngaged } = promptToolResultTruncation;
   sessionMessages = promptToolResultTruncation.messages;
@@ -642,8 +643,6 @@ export async function prepareEmbeddedAttemptPromptContext(input: {
     promptToolResultMaxChars,
     ...(runtimeContextMessageForCurrentTurn ? { runtimeContextMessageForCurrentTurn } : {}),
     runtimeContextFragments: contextFragments,
-    runtimeContextForHistory: (history: readonly unknown[]) =>
-      contextFragmentsFor(omitCarriedSnapshots(history)),
     systemPromptForHook,
   };
 }

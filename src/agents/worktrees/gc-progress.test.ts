@@ -19,6 +19,7 @@ it("reports all deferred and failed outcomes after issue details fill up", () =>
     eligibleCount: 0,
     deferredCount: 72,
     failedCount: 1,
+    failuresByStage: { idle: 1 },
     protectedCount: 71,
   });
   expect(progress.result.issues).toHaveLength(64);
@@ -37,7 +38,10 @@ it("keeps the first failures when failures alone fill the report", () => {
     progress.error("limits", new Error("removal failed"), `candidate-${index}`);
   }
 
-  expect(progress.result.failedCount).toBe(70);
+  progress.error("snapshots", new Error("snapshot failed"), "late");
+  expect(progress.result.failedCount).toBe(71);
+  expect(progress.result.failuresByStage).toEqual({ limits: 70, snapshots: 1 });
+  expect(formatWorktreeGcResult(progress.result)).toContain("snapshots (1 failed)");
   expect(progress.result.issues.map((issue) => issue.id)).toEqual(
     Array.from({ length: 64 }, (_, index) => `candidate-${index}`),
   );
@@ -62,6 +66,7 @@ it("keeps new failures visible when retained creations fill the report", () => {
     outcome: "partial",
     issueCount: 71,
     failedCount: 70,
+    failuresByStage: { orphans: 69, snapshots: 1 },
     deferredCount: 1,
     protectedCount: 1,
   });

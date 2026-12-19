@@ -27,6 +27,7 @@ import {
   isAgentHarnessThreadBusyRefusal,
 } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
+import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   createMissingReplyNotice,
   resolveReplyCompletion,
@@ -406,7 +407,7 @@ export async function handleAgentExecutionError(params: {
     });
     return { kind: "aborted", reason: "restart" };
   }
-  if (findLocalWorkerTaskFailure(err)) {
+  if (err instanceof TranscriptContinuationUnsupportedError || findLocalWorkerTaskFailure(err)) {
     return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
   }
   if (isCompactionFailure) {

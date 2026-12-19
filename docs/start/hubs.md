@@ -115,7 +115,7 @@ Use these hubs to discover more of the documentation, including deep dives and r
 - [Agent send CLI](/tools/agent-send)
 - [Terminal UI](/web/tui)
 - [Browser control](/tools/browser)
-- [Browser (Linux troubleshooting)](/tools/browser-linux-troubleshooting)
+- [Browser (Linux troubleshooting)](/tools/browser/troubleshooting#linux)
 - [Polls](/cli/message)
 
 ## Nodes, media, voice
@@ -140,7 +140,7 @@ Use these hubs to discover more of the documentation, including deep dives and r
 
 ## macOS companion app (advanced)
 
-- [macOS dev setup](/platforms/mac/dev-setup)
+- [macOS dev setup](https://github.com/openclaw/openclaw/blob/main/contributing/platforms/mac/dev-setup.md)
 - [macOS menu bar](/platforms/mac/menu-bar)
 - [macOS voice wake](/platforms/mac/voicewake)
 - [macOS voice overlay](/platforms/mac/voice-overlay)
@@ -191,7 +191,7 @@ Use these hubs to discover more of the documentation, including deep dives and r
 ## Testing + release
 
 - [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test.md)
-- [Release policy](/reference/RELEASING)
+- [Release policy](https://github.com/openclaw/openclaw/blob/main/contributing/reference/RELEASING.md)
 - [Device models](/reference/device-models)
 
 ## Related

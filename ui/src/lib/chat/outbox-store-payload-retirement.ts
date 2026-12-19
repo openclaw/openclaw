@@ -84,7 +84,7 @@ export function retireRemovedOutboxPayloads(
     }
     const removed = references(JSON.parse(previous)).filter((ref) => !remaining.has(ref.key));
     if (removed.length) {
-      void removeOutboxPayloads(removed);
+      void removeOutboxPayloads(removed).catch(() => {});
     }
   } catch {}
 }

@@ -36,6 +36,11 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
 import { isTestDefaultMemorySlotDisabled } from "../plugins/config-state.js";
+import {
+  markPluginToolRefusedBeforeEntry,
+  PluginInstanceUnavailableError,
+  readPluginToolRefusedBeforeEntry,
+} from "../plugins/plugin-instance-error.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -525,6 +530,11 @@ async function invokeGatewayToolWithSignal(
       owner: { disposals: params.disposals, sessionChecks },
       signal: params.signal,
     },
+  }).catch((error: unknown) => {
+    // No tool call has started while tools resolve, so a plugin swap here is safe to retry.
+    throw error instanceof PluginInstanceUnavailableError
+      ? markPluginToolRefusedBeforeEntry(error, toolName)
+      : error;
   });
   const { agentId, tools, workspaceDir } = resolved;
   const requestedAgentId = normalizeOptionalString(params.input.agentId);
@@ -645,6 +655,10 @@ async function invokeGatewayToolWithSignal(
       result,
     };
   } catch (err) {
+    // Only the requested tool's own pre-entry refusal is safe to retry; a nested tool's is not.
+    if (readPluginToolRefusedBeforeEntry(err) === toolName) {
+      throw err;
+    }
     const inputStatus = resolveToolInputErrorStatus(err);
     if (inputStatus !== null) {
       return failure(

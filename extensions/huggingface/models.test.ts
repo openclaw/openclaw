@@ -25,6 +25,74 @@ it.each([503, 200])("keeps the advisory catalog for HTTP %s with no rows", async
   });
 });
 
+it("recognizes listed NemoChonk previews without overriding route restrictions", async () => {
+  const nano = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
+  const flash = "mistralai/NemoChonk-Flash-422B-A24B-Preview";
+  stubModels([
+    { id: nano, providers: [{ context_length: 65536, supports_tools: false }] },
+    { id: flash, reasoning: null, architecture: { input_modalities: ["text"] } },
+  ]);
+  const models = await discoverHuggingfaceModels("synthetic-key");
+  expect(models).toMatchObject([
+    {
+      id: nano,
+      input: ["text", "image"],
+      reasoning: true,
+      contextWindow: 65536,
+      compat: { supportsTools: false, thinkingLevels: ["low", "high", "max"] },
+    },
+    { id: flash, reasoning: false, input: ["text"] },
+  ]);
+  expect(models[1]?.compat?.thinkingRequired).toBeUndefined();
+});
+
+it("does not offer an effort selector when no live route accepts it", async () => {
+  const id = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
+  stubModels([
+    {
+      id,
+      providers: [
+        { supported_parameters: ["tools"] },
+        { status: "error", supported_parameters: ["reasoning_effort"] },
+      ],
+    },
+  ]);
+  const [model] = await discoverHuggingfaceModels("synthetic-key");
+  expect(model?.reasoning).toBe(false);
+  expect(model?.compat?.thinkingLevels).toBeUndefined();
+});
+
+it("respects nested capability denials on a sparse Hugging Face route", async () => {
+  const id = "mistralai/NemoChonk-Nano-95B-A7B-Preview";
+  stubModels([
+    { id, capabilities: { image_input: { supported: false }, thinking: { supported: false } } },
+  ]);
+  const [model] = await discoverHuggingfaceModels("synthetic-key");
+  expect(model).toMatchObject({ id, input: ["text"], reasoning: false });
+  expect(model?.compat?.thinkingLevels).toBeUndefined();
+});
+
+it("limits preview effort selection to the Hugging Face route", async () => {
+  const id = "mistralai/NemoChonk-Flash-422B-A24B-Preview";
+  stubModels([
+    {
+      id,
+      reasoning: { mandatory: true, supported_efforts: ["low", "high"], default_effort: "low" },
+    },
+  ]);
+  const [model] = await discoverHuggingfaceModels("synthetic-key");
+  expect(model).toMatchObject({
+    id,
+    reasoning: true,
+    compat: {
+      thinkingLevels: ["low", "high"],
+      defaultThinkingLevel: "low",
+      supportedReasoningEfforts: ["low", "high"],
+    },
+  });
+  expect(model?.thinkingLevelMap?.max).not.toBe("max");
+});
+
 it("limits discovered models to every available route regardless of provider order", async () => {
   const bundledModel = HUGGINGFACE_MODEL_CATALOG[0]!;
   stubModels([

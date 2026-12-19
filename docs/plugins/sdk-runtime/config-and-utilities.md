@@ -96,7 +96,7 @@ unchanged. Do not reject code only because the profile is AOT.
 
 Keep fixed programs as normal source functions, runtime schemas in codegen-free
 validators, and syntax checks in parsers. Declare worker and child entries and
-runtime dependencies. See [Runtime execution profiles](/concepts/runtime-profiles).
+runtime dependencies. See [Runtime execution profiles](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md).
 
 ### Process and network utilities
 
@@ -298,6 +298,12 @@ an owner claim.
 `runCommandFromIngress`. The agent's runtime selection (including Claude CLI),
 fallbacks, and tool policy then apply as they do for a typed message. The default
 `runner: "embedded"` runs `runEmbeddedAgent` on the given provider and model.
+
+Pass `senderIsOwner: false` to keep a consult on guest permissions even when
+`senderId` matches `commands.ownerAllowFrom`. Omit `senderIsOwner` to let
+OpenClaw look up the sender in the configured owner list. Set it to `true`
+only for an authenticated owner. Keep passing `senderId` for `toolsBySender`
+rules.
 
 Model-picker integrations use two focused runtime subpaths. Import the typed
 `ModelPickerAction` and `ModelPickerCapabilityProfile` contracts from

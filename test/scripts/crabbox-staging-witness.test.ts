@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   realpathSync,
+  rmdirSync,
   truncateSync,
   unlinkSync,
   writeFileSync,
@@ -209,9 +210,28 @@ describe.skipIf(process.platform === "win32")("Crabbox staging witness object pr
     },
   );
 
-  it.each([false, true])(
-    "stops obsolete fsck and preserves staged files when packs change (unjoined=%s)",
-    async (unjoined) => {
+  it("lets Git assess an unchanged pack path in a loose object store", async () => {
+    const f = fixture();
+    const pack = join(f.params.witness.gitDir, "objects", "pack");
+    rmdirSync(pack);
+    const absent = await verifySourceWitness(f.params);
+    expect(absent.ok).toBe(true);
+    writeFileSync(pack, "unchanged");
+    if (absent.ok) {
+      expect(() => absent.revalidate()).toThrow("source witness changed");
+    }
+    await verifySourceWitness(f.params);
+    expect(fsck.budgets).toHaveLength(2);
+  });
+
+  it.each([
+    { directory: "objects/pack", unjoined: false },
+    { directory: "objects/pack", unjoined: true },
+    { directory: "objects", unjoined: false },
+    { directory: ".", unjoined: false },
+  ])(
+    "stops obsolete fsck and preserves staged files when $directory changes (unjoined=$unjoined)",
+    async ({ directory, unjoined }) => {
       const f = fixture();
       const draft = join(f.params.payloadRoot, "draft.txt");
       writeFileSync(draft, "pending");
@@ -225,7 +245,7 @@ describe.skipIf(process.platform === "win32")("Crabbox staging witness object pr
         fsck.duringCheck = async ({ signal }) => {
           vi.advanceTimersByTime(2_000);
           expect(signal?.aborted).toBe(false);
-          mkdirSync(join(f.params.witness.gitDir, "objects", "pack", "incoming"));
+          mkdirSync(join(f.params.witness.gitDir, directory, "incoming"));
           vi.advanceTimersByTime(2_000);
           expect(signal?.aborted).toBe(true);
           throw failure;

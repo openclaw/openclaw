@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { Compile } from "typebox/compile";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../../packages/gateway-protocol/src/client-info.js";
 import { WizardNextResultSchema } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import type { ModelsAuthLoginFlowOptions } from "../../commands/models/auth.js";
@@ -11,6 +12,7 @@ import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { prepareTailscalePublishedOrigin } from "../tailscale-published-origin.js";
 import type { GatewayClient } from "./client-types.js";
 import { modelsAuthLoginHandlers } from "./models-auth-login.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 import { whenAdmittedWizardSessionSettled } from "./setup-admission.js";
 import type * as SetupExecution from "./system-agent-execution.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
@@ -176,6 +178,19 @@ function harness(config: OpenClawConfig = {}) {
 }
 
 describe("models.authLogin ownership", () => {
+  it.each([false, true])(
+    "opts into account naming only when advertised (%s)",
+    async (supported) => {
+      const h = harness();
+      if (supported) {
+        h.client.connect.caps = [GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME];
+      }
+      await h.start();
+      expect(await h.next()).toMatchObject({ done: true, status: "done" });
+      expect(hooks.login).toHaveBeenLastCalledWith(expect.anything(), supported);
+    },
+  );
+
   beforeEach(() => {
     hooks.choice.mockReturnValue(choice);
     hooks.login.mockResolvedValue(result);
@@ -237,11 +252,7 @@ describe("models.authLogin ownership", () => {
         return { ok: true, modelRef: "fixture/model", latencyMs: 1, lines: [] };
       });
       const respond = await h.start();
-      expect(respond).toHaveBeenCalledWith(
-        true,
-        { sessionId: "login", done: false, status: "running" },
-        undefined,
-      );
+      expectRpcResult(respond, { sessionId: "login", done: false, status: "running" });
       expect(h.tracker.wizardSessions.get("login")?.getStatus()).toBe("running");
       expect(hooks.login).toHaveBeenCalledTimes(credentialOnly ? 1 : 0);
       expect(hooks.activate).toHaveBeenCalledTimes(credentialOnly ? 0 : 1);
@@ -451,11 +462,7 @@ describe("models.authLogin ownership", () => {
     await h.cancel();
     const status = h.invoke("wizard.status", { sessionId: "login" });
     release.resolve();
-    expect(await status).toHaveBeenCalledWith(
-      true,
-      { status: "cancelled", error: "cancelled" },
-      undefined,
-    );
+    expectRpcResult(await status, { status: "cancelled", error: "cancelled" });
   });
 
   it.each(["https://gateway.example", "http://localhost:18789", undefined])(
@@ -577,11 +584,7 @@ describe("models.authLogin ownership", () => {
 
     it("is consumed by another admin connection that reads it first", async () => {
       const { lost, read } = await lostReply();
-      expect(await read("someone-else", "other-person")).toHaveBeenCalledWith(
-        true,
-        lost,
-        undefined,
-      );
+      expectRpcResult(await read("someone-else", "other-person"), lost);
       expectRejected(await read("returned"), notFound);
     });
   });

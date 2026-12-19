@@ -72,6 +72,13 @@ vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal)
   };
 });
 
+const handoffMock = vi.hoisted(() => ({ emit: vi.fn() }));
+vi.mock("openclaw/plugin-sdk/agent-harness-session-runtime", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("openclaw/plugin-sdk/agent-harness-session-runtime")>();
+  return { ...actual, emitContextHandoff: handoffMock.emit };
+});
+
 const containedMock = vi.hoisted(() => ({ prepare: vi.fn() }));
 vi.mock("./agy-contained.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./agy-contained.js")>();
@@ -1534,9 +1541,12 @@ it("seeds a switch into an ACP agent with a bounded view its reply records", asy
       })),
     buildSessionContext: () => ({ messages: history }),
   });
+  handoffMock.emit.mockClear();
+  let announcedBeforeReply: unknown[] = [];
   streamMock.consume.mockImplementationOnce(
     async ({ onPromptStarted, onOutputEvent }: Parameters<typeof consumeAcpTurnStream>[0]) => {
       await onPromptStarted?.({ authoritative: true });
+      announcedBeforeReply = handoffMock.emit.mock.calls.map(([event]) => event);
       await onOutputEvent?.({ type: "text_delta", text: "SWITCHED_REPLY" });
       return { terminalStatus: "completed" };
     },
@@ -1558,6 +1568,15 @@ it("seeds a switch into an ACP agent with a bounded view its reply records", asy
     role: "assistant",
     __openclaw: { contextHandoff: { previousModel: "mock/previous", omitted: expect.any(Number) } },
   });
+  // The running turn learns of the view when the prompt is sent, not when the reply is saved.
+  expect(announcedBeforeReply).toEqual([
+    expect.objectContaining({
+      runId: "run-1",
+      provider: "acpx",
+      model: "test-model",
+      record: { previousModel: "mock/previous", omitted: expect.any(Number) },
+    }),
+  ]);
 });
 
 describe("runAcpHarnessAttempt assistant segments", () => {
@@ -2184,6 +2203,20 @@ describe("runAcpHarnessAttempt contained turns", () => {
     const promptText = streamMock.consume.mock.calls[0]?.[0]?.turn?.text as string;
     expect(promptText).toContain("Antigravity built-in tools are disabled in this turn");
     expect(promptText).toContain("no other tools are available. Answer without calling tools.");
+  });
+
+  it("passes served exec/process tool names to the prompt build helper", async () => {
+    const spy = vi.spyOn(
+      await import("openclaw/plugin-sdk/agent-harness-runtime"),
+      "resolveAgentHarnessBeforePromptBuildResult",
+    );
+    toolsMock.open.mockResolvedValueOnce({ ...loopback(), toolNames: ["exec", "process"] });
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+    await runContained(
+      makeInput({ pluginHarnessToolPolicyRestricted: true }),
+      containedRuntime(["default"]),
+    );
+    expect(spy.mock.calls.at(-1)?.[0]?.execContext?.toolNames()).toEqual(["exec", "process"]);
   });
 });
 

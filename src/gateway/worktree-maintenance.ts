@@ -26,7 +26,10 @@ import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { toErrorObject } from "../infra/errors.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
-import { createHostIoPressureProbe } from "../infra/host-io-pressure.js";
+import {
+  createBtrfsReservationProbe,
+  createHostIoPressureProbe,
+} from "../infra/host-io-pressure.js";
 import {
   cleanScratch,
   closeScratchCleanupCursor,
@@ -41,6 +44,14 @@ import {
 import { onMaintenanceWorktreeArchive } from "../sessions/session-lifecycle-events.js";
 import { prepareScratchMaintenanceTargets } from "./scratch-maintenance-custody.js";
 import { sweepLocalWorkspaceManifests } from "./worker-environments/local-workspace-gc.js";
+
+export class WorktreeCleanupRetryConflictError extends Error {
+  constructor(jobId: string) {
+    super(
+      `Worktree cleanup job ${jobId} does not retry deferred worktrees. Wait for it to finish, then run openclaw worktrees gc --retry-deferred again.`,
+    );
+  }
+}
 
 type MaintenanceRequest = { jobId?: string; retryDeferred?: boolean };
 type MaintenanceOwner = {
@@ -92,6 +103,7 @@ export function startWorktreeMaintenance(params: {
   const artifactStall = createWorktreeGcStallMonitor();
   const reportStall = (message: string | undefined) => message && params.onError(message);
   let receipt: ManagedWorktreeGcReceipt | undefined;
+  let retriesDeferred = false;
   let sweepPending = false;
   const suspended = new Error("Worktree cleanup yielded to Gateway suspension");
   const configChanged = new Error(
@@ -104,6 +116,7 @@ export function startWorktreeMaintenance(params: {
   const scratchCursor: ScratchCleanupCursor = {};
   const scratchDeferred = new ScratchCleanupPressureError("host IO pressure");
   const hasIoPressure = createHostIoPressureProbe();
+  const hasStatePressure = createBtrfsReservationProbe({ reservationRoot: resolveStateDir });
   const isActive = () =>
     !scheduler.signal.aborted &&
     owners.get(params.getRuntimeConfig) === owner &&
@@ -274,6 +287,9 @@ export function startWorktreeMaintenance(params: {
         return structuredClone(receipt);
       }
       if (receipt?.state === "queued" || receipt?.state === "running") {
+        if (retryDeferred && !retriesDeferred) {
+          throw new WorktreeCleanupRetryConflictError(receipt.jobId);
+        }
         return structuredClone(receipt);
       }
       const config = params.getRuntimeConfig();
@@ -289,6 +305,7 @@ export function startWorktreeMaintenance(params: {
         error: null,
       };
       receipt = current;
+      retriesDeferred = retryDeferred === true;
       const suspension = new AbortController();
       let yielding = false;
       const assertCurrent = () => {
@@ -334,9 +351,16 @@ export function startWorktreeMaintenance(params: {
                 });
                 await previousDrain;
                 assertCurrent();
+                let hostPressure = false;
                 let scratchPressure = false;
+                const updateScratchPressure = async () => {
+                  hostPressure = await hasIoPressure();
+                  // Remember a high watermark even if the host is already under pressure.
+                  const statePressure = await hasStatePressure(!hostPressure);
+                  scratchPressure = hostPressure || statePressure;
+                };
                 try {
-                  scratchPressure = await hasIoPressure();
+                  await updateScratchPressure();
                   const assertScratchCurrent = () => {
                     assertBetweenRemovals();
                     if (scratchPressure) {
@@ -354,7 +378,7 @@ export function startWorktreeMaintenance(params: {
                         assertBetweenRemovals();
                         await pause(milliseconds, suspension.signal);
                         assertBetweenRemovals();
-                        scratchPressure = await hasIoPressure();
+                        await updateScratchPressure();
                       },
                       cursor: scratchCursor,
                       signal: scheduler.signal,
@@ -373,7 +397,8 @@ export function startWorktreeMaintenance(params: {
                     params.onError(`Scratch cleanup failed: ${String(error)}`);
                   }
                 }
-                if (scratchPressure) {
+                // A local reservation spike can skip scratch without delaying every removal.
+                if (hostPressure) {
                   pressureBackoffUntil = scheduler.now() + PRESSURE_BACKOFF_MS;
                   nextRemovalAt = Math.max(nextRemovalAt, pressureBackoffUntil);
                 }
@@ -389,7 +414,12 @@ export function startWorktreeMaintenance(params: {
                     await closeScratchCleanupCursor(scratchCursor, record.path);
                     await beforeRemoval();
                   },
-                  beforeTemplateRemoval: beforeRemoval,
+                  beforeTemplateRemoval: async (subvolume) => {
+                    assertBetweenRemovals();
+                    if (!subvolume) {
+                      await beforeRemoval();
+                    }
+                  },
                   beforeArtifactRemoval: assertBetweenRemovals,
                   beforeOrphanRemoval: async (alreadyRetired) => {
                     assertBetweenRemovals();
@@ -399,6 +429,10 @@ export function startWorktreeMaintenance(params: {
                   },
                   checkpoint: async (progress) => {
                     Object.assign(current, progress);
+                    current.issues = progress.issues.slice();
+                    if (progress.failuresByStage) {
+                      current.failuresByStage = { ...progress.failuresByStage };
+                    }
                     if ((yielding ||= suspension.signal.aborted)) {
                       return;
                     }

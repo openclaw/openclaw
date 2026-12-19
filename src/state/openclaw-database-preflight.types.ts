@@ -12,7 +12,6 @@ export type AgentDatabasePreflightStats = {
   schemaSnapshotCount: number;
   statePreflightMs?: number;
   agentPreflightMs?: number;
-  stateSealCount?: number;
 };
 
 export type IncompatibleOpenClawDatabase = {
@@ -22,6 +21,7 @@ export type IncompatibleOpenClawDatabase = {
   foundVersion: number;
   supportedVersion: number;
   writerAppVersion?: string;
+  readerFloor?: number;
 };
 
 export type IndeterminateOpenClawDatabase = {
@@ -106,6 +106,7 @@ export type OpenClawDatabasePreflightOptions = {
         registeredDatabases: readonly { agentId: string; path: string }[],
       ) => readonly { agentId: string; path: string }[]);
   configuredAgentDatabaseCandidatePaths?: readonly string[];
+  nativeAgentDatabaseOwners?: ReadonlyMap<string, string | undefined>;
   inspectHeldAgentDatabaseTargets?: readonly { agentId: string; path: string }[];
   agentAdmissionConfig?: OpenClawConfig;
   openStateSchemaReadAdmission?: OpenClawStateSchemaReadAdmission;

@@ -218,7 +218,7 @@ package use that same captured source, including when the plugin supplies a
 canonical file URL. Other databases sharing the worker remain open.
 
 AOT hosts admit embedded plugins only. See
-[Runtime execution profiles](/concepts/runtime-profiles#plugins-fetched-after-the-build).
+[Runtime execution profiles](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md#plugins-fetched-after-the-build).
 
 Busy plugins admit replacement and fence new retained work on the old instance.
 Existing agent runs keep their original callbacks while new runs wait for the

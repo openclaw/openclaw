@@ -290,8 +290,12 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
   const digest = createHash("sha256");
   let count = 0;
   let objectBytes = 0n;
-  const packDirectory = join(gitDir, "objects", "pack");
-  let packStamp: string | undefined;
+  const objects = join(gitDir, "objects");
+  const watched = new Map<string, string | undefined>([
+    [gitDir, undefined],
+    [objects, undefined],
+    [join(objects, "pack"), undefined],
+  ]);
   const record = (path: string) => {
     remainingTime(deadline);
     const stat = lstatSync(path, { bigint: true, throwIfNoEntry: false });
@@ -308,8 +312,8 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
       throw new Error("source witness object storage exceeds its inspection budget");
     }
     const stamp = storageStamp(stat);
-    if (path === packDirectory) {
-      packStamp ??= stamp;
+    if (watched.has(path) && watched.get(path) === undefined) {
+      watched.set(path, stamp);
     }
     digest.update(`${path}\0${stamp}\0`);
     return stat;
@@ -369,14 +373,16 @@ function storageIdentity(gitDir: string, payloadRoot: string, ref: string, deadl
       }
     }
   };
-  walk(join(gitDir, "objects"), 0);
-  const checkPackDirectory = () => {
-    const current = lstatSync(packDirectory, { bigint: true, throwIfNoEntry: false });
-    if ((current && storageStamp(current)) !== packStamp) {
-      throw witnessChanged();
+  walk(objects, 0);
+  const checkStoragePaths = () => {
+    for (const [path, stamp] of watched) {
+      const current = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+      if ((current && storageStamp(current)) !== stamp) {
+        throw witnessChanged();
+      }
     }
   };
-  return { identity: digest.digest("hex"), objectBytes, checkPackDirectory };
+  return { identity: digest.digest("hex"), objectBytes, checkStoragePaths };
 }
 
 async function verifyBlobs(
@@ -538,7 +544,7 @@ export async function verifySourceWitness(params: {
       : invalidated.signal;
     const monitor = setInterval(() => {
       try {
-        before.checkPackDirectory();
+        before.checkStoragePaths();
       } catch (error) {
         invalidated.abort(error);
       }
@@ -546,7 +552,7 @@ export async function verifySourceWitness(params: {
     monitor.unref();
     let fsckStatus: number;
     try {
-      before.checkPackDirectory();
+      before.checkStoragePaths();
       fsckStatus = await runManagedCommand({
         bin: "git",
         args: [
@@ -580,7 +586,7 @@ export async function verifySourceWitness(params: {
       clearInterval(monitor);
     }
     signal.throwIfAborted();
-    before.checkPackDirectory();
+    before.checkStoragePaths();
     if (fsckStatus !== 0) {
       throw new Error(
         fsckFailure(fsckStatus) ?? "source witness Git fsck could not verify local objects",
