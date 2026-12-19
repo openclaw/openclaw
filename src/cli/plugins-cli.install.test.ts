@@ -571,6 +571,15 @@ describe("plugins cli install", () => {
     expect(configWriteMock).not.toHaveBeenCalled();
   });
 
+  it("labels a ClawHub install on this host as started from the CLI", async () => {
+    setTty(false);
+    primeSuccessfulClawHubPluginInstall();
+
+    await installAccepted("clawhub:demo");
+
+    expect(mockCallArg(installClawHub)).toMatchObject({ clawhubInstallSource: "openclaw-cli" });
+  });
+
   it("preserves invocation-wide policy acknowledgement across the ClawHub lifecycle lease", async () => {
     setTty(false);
     primeSuccessfulClawHubPluginInstall();
