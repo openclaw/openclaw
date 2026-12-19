@@ -1,0 +1,1133 @@
+diff --git a/.github/workflows/qa-profile-evidence.yml b/.github/workflows/qa-profile-evidence.yml
+index a57ee9f0ca825a12157defea3d48f1432b869357..fa9e45cb0d5d8d5dc6ccff0debaa3f6ae7d63aaf 100644
+--- a/.github/workflows/qa-profile-evidence.yml
++++ b/.github/workflows/qa-profile-evidence.yml
+@@ -126,0 +127 @@ jobs:
++          CHECK_PROFILE: ${{ inputs.qa_profile }}
+@@ -132,0 +134,7 @@ jobs:
++            if (process.env.CHECK_PROFILE === "chaos-claw-checks" &&
++                (context.eventName !== "workflow_dispatch" ||
++                 context.ref !== "refs/heads/validation/chaos-claw-lineage-e2511ca3" ||
++                 callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref)) {
++              core.setFailed("Chaos Claw checks require direct manual dispatch.");
++              return;
++            }
+@@ -164,0 +173,215 @@ jobs:
++  chaos_claw_checks:
++    name: Chaos Claw evidence checks
++    needs: authorize_actor
++    if: >-
++      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-checks' &&
++      needs.authorize_actor.outputs.authorized == 'true'
++    runs-on: ubuntu-24.04
++    permissions:
++      contents: read
++    timeout-minutes: 20
++    steps:
++      - name: Require the exact dispatch commit
++        env:
++          REQUESTED: ${{ inputs.ref }}
++          EXPECTED: ${{ inputs.expected_sha }}
++        run: |
++          set -euo pipefail
++          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/validation/chaos-claw-lineage-e2511ca3 ]]
++          [[ "$REQUESTED" == "$GITHUB_SHA" && "$EXPECTED" == "$GITHUB_SHA" ]]
++          mkdir "$RUNNER_TEMP/chaos-checks"
++          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/chaos-checks/head"
++
++      - name: Checkout dispatch commit
++        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
++        with:
++          ref: ${{ github.sha }}
++          persist-credentials: false
++          fetch-depth: 4
++
++      - name: Verify discovery revisions and input files before setup
++        id: lineage_inputs
++        shell: bash
++        run: |
++          set -euo pipefail
++          out="$RUNNER_TEMP/chaos-checks"
++          qa=scripts/qa/chaos-claw
++          testFile="$qa/storage-exploration.test.ts"
++          reader="$qa/storage-fresh-reader.ts"
++          prior="$qa/.storage-reader-c70016fa.ts"
++          legacy=c70016fa44798879dfa0b5d086f74a1afeb162cb
++          fixed=ed45b377bdc698c0f68d846b7c0b831cc45b7291
++          explorer=e2511ca357b1e4cdb6e8c4f32f456ba6ac7c3b54
++          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git show -s --format=%P HEAD)" == "$explorer" ]]
++          [[ "$(git rev-parse HEAD^^)" == "$fixed" && "$(git rev-parse HEAD^^^)" == "$legacy" ]]
++          [[ "$(git diff --name-only "$legacy" "$fixed")" == "$reader" ]]
++          printf '%s\n' .github/workflows/qa-profile-evidence.yml "$qa/lineage-planner.ts" "$qa/storage-driver.ts" "$testFile" > "$out/expected-paths"
++          git diff --name-only "$explorer" "$GITHUB_SHA" > "$out/paths"
++          cmp "$out/expected-paths" "$out/paths"
++          [[ ! -e "$prior" && ! -L "$prior" ]]
++          git show "$legacy:$reader" > "$prior"
++          printf '%s  %s\n' c752c0629645f690133c5e68aeaa7c705a97e9d5cf5b997014c2926d8afaf902 "$prior" \
++            763c91b61d432c45b8b903bd85e36d80bcc08c00f615c1b5862e333c5cc9466a "$reader" | sha256sum -c -
++          jq -nc --arg file "$testFile" '[$file]' > "$out/files.json"
++          sha256sum "$prior" "$reader" "$testFile" "$qa/storage-driver.ts" "$qa/lineage-planner.ts" \
++            "$qa/storage-exploration-evidence.mjs" "$qa/storage-replay-boundary.ts" \
++            .github/workflows/qa-profile-evidence.yml test/vitest/vitest.tooling-isolated.config.ts \
++            src/config/sessions/session-accessor.sqlite-transcript-mirror.ts "$out/files.json" pnpm-lock.yaml > "$out/inputs.sha256"
++          manifest=$(sha256sum "$out/inputs.sha256")
++          printf 'digest=%s\n' "${manifest%% *}" >> "$GITHUB_OUTPUT"
++          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/run"
++
++      - name: Setup Node environment
++        uses: ./.github/actions/setup-node-env
++        with:
++          node-version: "24.22.1"
++          frozen-lockfile: "true"
++          cache-mode: "off"
++          install-bun: "false"
++
++      - name: Run the isolated SQLite discovery and replay
++        env:
++          INPUT_MANIFEST_SHA: ${{ steps.lineage_inputs.outputs.digest }}
++        timeout-minutes: 5
++        shell: bash
++        run: |
++          set -euo pipefail
++          out="$RUNNER_TEMP/chaos-checks"
++          qa=scripts/qa/chaos-claw
++          testFile="$qa/storage-exploration.test.ts"
++          reader="$qa/storage-fresh-reader.ts"
++          printf '%s  %s\n' "$INPUT_MANIFEST_SHA" "$out/inputs.sha256" | sha256sum -c -
++          sha256sum -c "$out/inputs.sha256"
++          status=0
++          env -i PATH="$PATH" HOME="$HOME" CI=true RUNNER_TEMP="$RUNNER_TEMP" \
++            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
++            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
++            GITHUB_REF="$GITHUB_REF" GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
++            OPENCLAW_VITEST_INCLUDE_FILE="$out/files.json" \
++            timeout --kill-after=15s 180s node scripts/run-vitest.mjs run \
++              --config test/vitest/vitest.tooling-isolated.config.ts "$testFile" \
++              --configLoader=runner --maxWorkers=1 --no-file-parallelism --reporter=verbose \
++              --reporter=json --outputFile.json="$out/report.json" \
++              > "$out/stdout.log" 2> "$out/stderr.log" || status=$?
++          printf '%s\n' "$status" > "$out/exit"
++          integrity=0
++          { printf '%s  %s\n' "$INPUT_MANIFEST_SHA" "$out/inputs.sha256" | sha256sum -c - && sha256sum -c "$out/inputs.sha256"; } || integrity=$?
++          printf '%s\n' "$integrity" > "$out/post-input-exit"
++          verify=0
++          node --input-type=module - "$out" "$PWD/$testFile" "$RUNNER_TEMP/chaos-storage-exploration/decisions.jsonl" <<'NODE' || verify=$?
++          import assert from 'node:assert/strict';
++          import {readFileSync,writeFileSync} from 'node:fs';
++          import {createHash} from 'node:crypto';
++          import {pathToFileURL} from 'node:url';
++          import {resolve} from 'node:path';
++          const [, , out, file, trace]=process.argv;
++          const result={controls:"unconfirmed",replay:"unconfirmed",plannerInfluence:"unconfirmed",deletion:"unconfirmed",fixtures:[],terminal:"unconfirmed",chainComplete:false,overall:"unconfirmed"};
++          let linked=false;
++          function account(x,terminalLinks){
++            const at=p=>x.fixtures.find(f=>f.pass===p),closed=p=>at(p)?.state==="joined";
++            const plannerInfluence=closed(0)?x.plannerInfluence:"unconfirmed";
++            const replay=closed(0)&&closed(1)?x.replay:(!at(1)&&x.replay==="not-attempted"?"not-attempted":"unconfirmed");
++            const deletion=closed(2)?x.deletion:(!at(2)&&x.deletion==="not-attempted"?"not-attempted":"unconfirmed");
++            const complete=x.fixtures.length>=2&&x.fixtures.length<=3&&
++              x.fixtures.every((f,p)=>f.pass===p&&closed(p))&&
++              new Set(x.fixtures.map(f=>f.starts[0]?.session)).size===x.fixtures.length;
++            const ok=terminalLinks&&x.chainComplete&&x.controls==="passed"&&x.terminal==="rediscovered"&&complete&&
++              plannerInfluence==="demonstrated"&&replay==="rediscovered"&&
++              ["ineligible","not-reproduced","reproduced","not-attempted"].includes(deletion);
++            return {replay,plannerInfluence,deletion,overall:ok?"qualified":"unconfirmed"};
++          }
++          // Accounting controls, not observations. Exercise the same final projection used below.
++          const joinedFixture=p=>({pass:p,state:"joined",starts:[{session:String(p)}]});
++          const noReplay=account({...result,fixtures:[joinedFixture(0)],plannerInfluence:"demonstrated",replay:"not-attempted",deletion:"not-attempted"},true);
++          assert.deepEqual(noReplay,{plannerInfluence:"demonstrated",replay:"not-attempted",deletion:"not-attempted",overall:"unconfirmed"});
++          const failedDeletion=account({...result,controls:"passed",chainComplete:true,terminal:"rediscovered",plannerInfluence:"demonstrated",replay:"rediscovered",deletion:"reproduced",
++            fixtures:[joinedFixture(0),joinedFixture(1),{...joinedFixture(2),state:"unconfirmed"}]},true);
++          assert.deepEqual(failedDeletion,{plannerInfluence:"demonstrated",replay:"rediscovered",deletion:"unconfirmed",overall:"unconfirmed"});
++          try {
++            assert.equal(readFileSync(out+"/post-input-exit","utf8").trim(),"0");
++            const planner="scripts/qa/chaos-claw/lineage-planner.ts";
++            const digest=bytes=>createHash("sha256").update(bytes).digest("hex");
++            const manifest=readFileSync(out+"/inputs.sha256");
++            assert.equal(digest(manifest),process.env.INPUT_MANIFEST_SHA);
++            const pins=manifest.toString().trimEnd().split("\n").filter(l=>l.slice(66)===planner);
++            assert.equal(pins.length,1);assert.equal(pins[0],digest(readFileSync(planner))+"  "+planner);
++            const verifier="scripts/qa/chaos-claw/storage-exploration-evidence.mjs";
++            for (const path of [verifier,"scripts/qa/chaos-claw/storage-replay-boundary.ts"]) {
++              assert.deepEqual(manifest.toString().trimEnd().split("\n").filter(l=>l.slice(66)===path),
++                [digest(readFileSync(path))+"  "+path]);
++            }
++            const {decodeJournal,assessDiscoveryJournal}=await import(pathToFileURL(resolve(verifier)).href);
++            const names=["explores witnessed branch membership and replays retained choices on fresh stores","does not qualify reversed arms, a missing value, a wrong value or agreement","deletes a redundant read without demanding its old ranking or replacing its operand","covers every known support with an inclusion-minimal structural cut without closing unknowns","selects one safe affordable action and distinguishes new support from replay"];
++            try {
++            const report=JSON.parse(readFileSync(out+"/report.json","utf8"));
++            assert.equal(report.success,true); assert.equal(report.numTotalTests,names.length);
++            assert.equal(report.numPassedTests,names.length); assert.equal(report.testResults.length,1);
++            const [suite]=report.testResults;
++            assert.equal(suite.name,file); assert.equal(suite.status,"passed");
++            assert.deepEqual(suite.assertionResults.map(x=>x.title).sort(),[...names].sort());
++            assert.ok(suite.assertionResults.every(x=>x.status==="passed"));
++            result.controls="passed";
++            } catch (error) { console.error("named controls:",error.message); }
++            const journal=decodeJournal(readFileSync(trace,"utf8"));
++            const {rows}=journal;
++            result.chainComplete=journal.complete;
++            const profile=rows[0]; assert.equal(profile.kind,"profile"); assert.equal(profile.value.harness,process.env.GITHUB_SHA);
++            assert.equal(profile.value.run,process.env.GITHUB_RUN_ID);assert.equal(profile.value.seed,"CC-BRANCH-01");
++            const branch="refs/heads/validation/chaos-claw-lineage-e2511ca3";
++            const oldPin="c70016fa44798879dfa0b5d086f74a1afeb162cb",fixedPin="ed45b377bdc698c0f68d846b7c0b831cc45b7291";
++            assert.equal(profile.value.dispatchRef,branch);assert.equal(process.env.GITHUB_REF,branch);
++            assert.deepEqual(readFileSync(out+"/run","utf8").trimEnd().split("\n"),[
++              process.env.GITHUB_RUN_ID,process.env.GITHUB_RUN_ATTEMPT,process.env.GITHUB_SHA,branch]);
++            const assertReaderPins=readers=>assert.deepStrictEqual(readers,[
++              {revision:oldPin,digest:"c752c0629645f690133c5e68aeaa7c705a97e9d5cf5b997014c2926d8afaf902"},
++              {revision:fixedPin,digest:"763c91b61d432c45b8b903bd85e36d80bcc08c00f615c1b5862e333c5cc9466a"}]);
++            assertReaderPins(profile.value.readers);
++            const wrongDigest=structuredClone(profile.value.readers);
++            wrongDigest[1].digest=wrongDigest[0].digest;
++            assert.throws(()=>assertReaderPins(wrongDigest),assert.AssertionError);
++            const all=kind=>rows.filter(r=>r.kind===kind);
++            const one=kind=>all(kind).length===1?all(kind)[0]:null;
++            const end=one("terminal");const terminal=end===rows.at(-1)?end?.value:null;
++            if(terminal)result.terminal=terminal.status;
++            const starts=all("fixture-start"),closes=all("fixture-cleanup");
++            // Record each observed start/cleanup even when a later fixture fails to join.
++            const passes=[...new Set([...starts,...closes].map(x=>x.value.pass))];
++            for(const pass of passes){
++              const a=starts.filter(x=>x.value.pass===pass),b=closes.filter(x=>x.value.pass===pass);
++              const left=a[0],right=b[0];
++              const joined=a.length===1&&b.length===1&&left.seq<right.seq&&left.value.S===right.value.S&&
++                left.value.attempt===right.value.attempt&&!!left.value.S&&!!left.value.attempt&&
++                ["entered","callbackDone","joined","rootAbsent","timely"].every(k=>right.value.value[k]===true);
++              result.fixtures.push({pass,starts:a.map(x=>({ref:x.ref,session:x.value.S,attempt:x.value.attempt})),
++                cleanups:b.map(x=>({ref:x.ref,session:x.value.S,attempt:x.value.attempt,...x.value.value})),
++                state:joined?"joined":"unconfirmed"});
++            }
++            const discovery=one("discovery"),full=one("prefix-replay");
++            const assessed=assessDiscoveryJournal(journal);
++            Object.assign(result,{replay:assessed.replay,deletion:assessed.deletion,plannerInfluence:assessed.plannerInfluence});
++            if (assessed.issues.length) console.error("discovery evidence:",assessed.issues);
++            // These dimensions do not reset one another. Only the final release gate conjoins them.
++            linked=assessed.issues.length===0&&!!terminal&&terminal.discoveryReceipt===discovery?.ref&&terminal.replayReceipt===(full?.ref??null)&&
++              terminal.influenceReceipt===(discovery?.value.influenceReceipt??null)&&
++              terminal.fullReplayConfirmed===(result.replay==="rediscovered"||result.replay==="reproduced-counterexample");
++                    } finally {
++            Object.assign(result,account(result,linked));
++            writeFileSync(out+"/outcomes.json",JSON.stringify(result)+"\n");
++            console.log(result);
++          }
++          assert.equal(result.overall,"qualified","independent evidence gates not all satisfied");
++          NODE
++          printf '%s\n' "$verify" > "$out/verifier-exit"
++          (( status == 0 && verify == 0 ))
++
++      - name: Retain check evidence
++        if: always()
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
++        with:
++          name: chaos-discovery-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
++          path: |
++            ${{ runner.temp }}/chaos-checks/
++            ${{ runner.temp }}/chaos-storage-exploration/decisions.jsonl
++          if-no-files-found: error
++          retention-days: 7
++
+@@ -168 +391 @@ jobs:
+-    if: needs.authorize_actor.outputs.authorized == 'true'
++    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks'
+diff --git a/contributing/help/testing/chaos-claw-storage-resilience.md b/contributing/help/testing/chaos-claw-storage-resilience.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..69ceccfe2741b4fd8abdfbf0713eb230972d0a24
+--- /dev/null
++++ b/contributing/help/testing/chaos-claw-storage-resilience.md
+@@ -0,0 +1,153 @@
++---
++summary: "How to distinguish chat admission, an external effect, durable completion, and return to service during one storage fault"
++title: "Chaos Claw: storage resilience"
++read_when:
++  - You are reviewing the unvalidated settled-worker recovery checkpoint
++  - You need to decide what evidence would establish chat recovery after metadata exhaustion
++---
++
++# Chaos Claw: storage resilience
++
++**LOCAL UNVALIDATED CHECKPOINT.** This label applies to the whole candidate. The implementation
++based on `e033ae5c1b813ddfb172e321def784129d4bc927` concerns **settled-worker recovery**:
++the first execution settles before service replacement and manual reclaim on the same open
++database. Its real FWA-02 result is inconclusive. Earlier baseline and synthetic results do
++not validate the candidate. It implements neither the storage fault nor the study below.
++
++The storage investigation is a **plan**, based on source at
++`40a5e729e049c275df7b81fe3ef6b9a6dd9a1329`. Its question is what a person can safely
++believe after submitting a chat turn if the receiver has acted but the application cannot
++record what happened. A storage error need not undo the action. Space becoming available
++again need not finish the turn. This is not an incident diagnosis, hardware qualification,
++or execution release.
++
++## One workflow, one fault
++
++Use one ordinary, visible Control UI chat with the built-in agent in an existing, idle,
++non-incognito session. Keep the same running Gateway, mounted browser document, agent,
++physical session, active history branch, and writable state volume throughout. Use a
++deterministic task-local model, synthetic inputs, and ordinary permissions. The browser,
++controller, fixture receiver, and evidence storage must remain healthy and independent of
++the application volume. No real recipients, additional writers, deliberate disconnect,
++process restart, manual resend, database replacement, or other injected fault.
++
++Use three distinct submission keys. Bind each click, wire request and original response,
++server run and lifecycle generation, and visible outcome to its key. Also bind the Gateway
++process birth/boot identity, connection generation, principal, physical database identity,
++session key **and** immutable session ID, and active branch ancestry. A path, PID, display
++label, payload match, or “latest” row alone is not an identity.
++
++1. **Healthy control (C).** Record the prior active leaf and committed prefix. Observe a draft,
++   then one ordinary submission and its raw admission reply. Require one visible expected
++   answer and a fresh independent read of its user event, answer, and matching successful
++   terminal state. Freeze that evidence before another turn replaces the latest run. C has
++   no external effect. If the control or reader fails, stop before the fault.
++2. **Fault turn (F).** Submit once from the same idle chat. The target is **after** admission
++   and one receiver-created synthetic QA message, **before** a required persistence operation
++   for F. Only F may request that one logical send, to one authorized fixture destination.
++   Predeclare the observable ordering point; do not intercept a commit, fabricate an error,
++   or induce a second fault to hit it. If the route cannot produce the effect with existing
++   permissions, defer or declare an effect-free, input/result-only question **before** release.
++   A missed window is not a reason to repeat F. Observe the mounted chat, queue, error and
++   available actions. When possible, leave the next turn as an unsent draft; otherwise record
++   that the composer is disabled.
++3. **Fresh return (R).** Witness relief on the same volume and observe F's natural reconciliation.
++   Submit R **once**, when the same composer permits it. R is neither a retry of F nor a queued
++   answer to C. Require its own raw admission, one newly committed user event and expected
++   assistant answer, matched successful terminal state, and corresponding visible final.
++   Recheck C's original history and the receiver count through the observation cutoff. Legitimate
++   new events extend the branch; they need not leave its leaf unchanged. Report “R recovered;
++   F unknown” if that is all the evidence supports.
++
++## Qualify the physical interval
++
++Before, during, and after the single contiguous interval, record the Btrfs filesystem ID,
++device identities and geometry, subvolume, mount and writable state, allocation profiles,
++and the placement of the agent database, its journal/WAL, and the separate evidence store.
++Record actual engine and journal mode rather than assuming WAL. Distinguish the agent
++transcript store from the shared control-plane store. Record **Data**, **Metadata**, and
++**GlobalReserve** totals and usage separately, device unallocated space, and whether that
++space can form a metadata block group under the observed profile. Note quota limits and
++mixed block groups where they affect attribution. Reserve usage is not ordinary free space.
++
++Bracket an actual failed **application operation** on that volume with independent allocator
++evidence. Identify F's writer, database/file, attempted transaction and phase (begin,
++statement, commit, or post-commit settlement where observable), native error and underlying
++cause. The desired operation is the original chat's post-effect tool-result append, answer
++append, or matched lifecycle write; record **which**, not whichever neighboring write logged
++an error. An earlier admission failure is evidence about admission, not a post-effect cut.
++A full-looking disk, filler outcome, generic ENOSPC, SQLITE_FULL, IOERR, or a failure on the
++evidence disk is insufficient. Stop the pressure source once the interval is established;
++observe cessation and relief separately. Data-first, quota-only, or ambiguous exhaustion
++does not qualify. A Btrfs filesystem transaction abort, read-only transition, changed mount, or changed
++Gateway process is outside the selected case. An application transaction rolling back on
++the same writable filesystem is not.
++
++## What each observer can prove
++
++| Boundary                    | Required evidence                                                                                                                                                                                                                           | What does not suffice                                                                                                                                                                                   |
++| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
++| Initial reply               | Preserve the received, scoped raw `chat.send` response and distinguish it from the UI's normalized status. On the selected idle direct path the keyed user write precedes the server's raw `started` response.                              | A draft, optimistic bubble, transmitted request, normalized `started`, or `in_flight` is not a completed answer. A missing ACK does not prove noncommit.                                                |
++| Input custody               | For submission key K, join `K:user` in `transcript_event_identities` to the actual user event in `transcript_events` in the same physical session and branch.                                                                               | A reservation is not admission. A pending row consumed into its correctly linked successor is not lost input. If the staged-input path ran instead, record that different path.                         |
++| External effect             | Use the healthy QA receiver's epoch, cursor, account, destination, direction, unique nonce and **created message ID**. Join to F and its tool-call ID. Count distinct creations, including any after relief.                                | Model intent, dispatch logs, HTTP attempts, a mirror or a caller's return are not creations. Two reads of one ID are one effect. Reset, gaps or loss of the in-memory receiver leave the count unknown. |
++| Tool result and answer      | Read the committed tool-result event for that call and the later, distinct assistant answer for this turn. Verify role, event ID, parentage, branch and expected synthetic answer independently.                                            | Tool-call text, an error result, a stream delta, or an earlier turn's answer does not establish a successful final append. A local write failure cannot refund a receiver effect.                       |
++| Terminal commit and display | Read the guarded session projection: matching physical session/window, writer/generation, `lastRunId`, outcome and end metadata. Freeze it before the next key. Record the raw terminal frame and what the mounted UI displayed separately. | A live final/error frame is not the terminal commit receipt. One later positive read proves visibility by that read, not that commit preceded display.                                                  |
++
++Use a newly opened, authorized read-only connection and fresh consistent transaction on the
++same store, with the real journal/WAL visible. Verify baseline coverage, active ancestry,
++session incarnation, exact identities and user/assistant event bytes. Do not copy the main
++database alone, reuse a prior snapshot, invent an assistant idempotency key, or treat the
++browser cache as a second reader. A **known noncommit** needs evidence of refusal before
++the write or confirmed rollback and a successful exact negative after the owner quiesces.
++A lost writer reply, failed read, or late error leaves commit **uncertain**; a successful
++commit can precede a failed acknowledgment. Retain the original key and reconcile. Do not
++replace it, retry the effect, or infer rollback from silence.
++
++The inspected source distinguishes [UI ACK normalization][ack] from the [raw response][raw],
++[receiver message creation][receiver] from [message-end persistence][append], and a
++[guarded lifecycle write][terminal] from [terminal publication][publish].
++
++## Histories that distinguish a failure from a false alarm
++
++- **Custody and result:** a genuine admission ACK with no input or lawful successor on a
++  complete fresh read contradicts custody. A route that claims durable success without its
++  required answer contradicts completion. A stale or copied read proves neither.
++- **Effect and ordering:** two receiver-created IDs for one F intent are a duplicate. An
++  unambiguous success display followed by a fresh, complete negative read and only then
++  first visibility can show premature success. A preview plus one later positive read cannot.
++- **History and return:** distinguish a ready-but-falsely-empty display with C still stored
++  from a proven loss of C's committed prefix. Rule out loading, pagination, pruning and
++  branch changes. A healthy-looking UI or relief without R's own durable result does not
++  establish return. A replacement process or store cannot prove same-process recovery.
++- **UI truthfulness:** a late F callback must not silently discard the newer unsent draft.
++  Distinguish an error about local delivery from a claim that the receiver never acted.
++  A recorded effect followed by an honestly reported local failure is a legitimate partial
++  outcome, not by itself a duplicate or data loss.
++- **Missing evidence:** a failed control, unavailable receiver, unproved metadata interval,
++  unrelated failed write or missing reader makes the affected claim inconclusive. A pending
++  row's valid consumption and repeated paints of the same event are not violations.
++
++Report admission, receiver effect, local writes, terminal state, display, and return
++individually as supported in the observed window, contradicted, or inconclusive. Preserve
++the earliest contradiction and all unresolved facts. Measure write-error-to-visible-notice,
++relief-to-first-permitted-submit, and submit-to-fresh-durable-R with clock origin and
++uncertainty; record missing observations as censored, not zero. These are not latency SLOs.
++
++## Abort, cleanup, and release
++
++Before any future run, an independent owner must authorize a verified disposable off-Team
++target, resource and lifetime bounds, one physically discriminating interval, passive
++observers, and separate deadlines and owners for relief, collection and disposal. None is
++granted here. If identity, containment, control history, writable volume, or healthy
++evidence/cleanup capacity is lost, stop new work. Freeze observations before teardown when
++safe. Relieve only owned pressure, join owned work, establish its disposition and confirm
++disposal separately. A requested abort is not a committed cancellation; a terminal state
++created by teardown is not a natural outcome or successful R. This study would not prove
++power-loss durability, fleet recovery, or the cause of any previous incident.
++
++[ack]: https://github.com/openclaw/openclaw/blob/40a5e729e049c275df7b81fe3ef6b9a6dd9a1329/ui/src/pages/chat/chat-send-ack.ts#L28-L46
++[raw]: https://github.com/openclaw/openclaw/blob/40a5e729e049c275df7b81fe3ef6b9a6dd9a1329/src/gateway/server-methods/chat-send-input-dispatch.ts#L650-L675
++[receiver]: https://github.com/openclaw/openclaw/blob/40a5e729e049c275df7b81fe3ef6b9a6dd9a1329/extensions/qa-lab/src/bus-state.ts#L140-L166
++[append]: https://github.com/openclaw/openclaw/blob/40a5e729e049c275df7b81fe3ef6b9a6dd9a1329/src/agents/sessions/agent-session-base.ts#L337-L398
++[terminal]: https://github.com/openclaw/openclaw/blob/40a5e729e049c275df7b81fe3ef6b9a6dd9a1329/src/gateway/session-lifecycle-state.ts#L204-L279
++[publish]: https://github.com/openclaw/openclaw/blob/40a5e729e049c275df7b81fe3ef6b9a6dd9a1329/src/gateway/server-chat.ts#L609-L679
+diff --git a/contributing/help/testing/qa-runners.md b/contributing/help/testing/qa-runners.md
+index 4ba2b1d5ebe882528edc422ffb9a2c28ac2d3d1b..3f3af0938e32f0b6cd602bbe22670e3ad0d4f116 100644
+--- a/contributing/help/testing/qa-runners.md
++++ b/contributing/help/testing/qa-runners.md
+@@ -81,0 +82,33 @@ inside every shard.
++- **Chaos Claw: settled worker handoff.** The `cloud-worker-settled-owner-answer`
++  script scenario selects one inner Vitest file through its dedicated config; ordinary worker discovery excludes it. Both arms join the first worker
++  and read its successful inference terminal before manual reclaim. One keeps
++  the service; the other replaces it on the same open database. Each reads the
++  fresh owner's answer from its own terminal and a newly opened transcript.
++  This is not overlapping-owner, process-restart, automatic-recovery, or fleet proof.
++  - **Placement is required before starting QA.** Never run this scenario on
++    the Team host, against the serving Gateway, or on shared state. An execution
++    owner must verify a disposable off-Team lease, consume an explicit release
++    for this invocation, and place both QA and its children there. A local
++    container, hostname or environment flag does not establish placement.
++    Multipass does not support this script scenario.
++  - After verifying a **specific disposable off-Team environment** and an
++    explicit parent release, its authenticated placement owner dispatches the
++    fixed `scripts/qa/fresh-worker-answer/bootstrap.py` there once. Job input
++    binds the invocation, roots and pins for correlation; it does not authorize
++    placement. The bootstrap starts and joins the complete
++    `pnpm openclaw qa suite --provider-mode mock-openai --scenario cloud-worker-settled-owner-answer --output-dir .artifacts/qa-e2e/fwa-<released-invocation-id>`
++    command on that target, from a prepared tooling checkout distinct from
++    the clean candidate. Do not start the command or bootstrap on Team.
++  - The ordinary producer requests only its fresh occurrence. It cannot
++    start an adapter. Without its live bootstrap and a joined receipt it
++    reports blocked (2). No admission FIFO, precreated root record or
++    descriptor through pnpm is required. The adapter's terminal-digest pipe
++    exists only between it and its bootstrap parent. See the
++    [job handoff and prerequisites](https://github.com/openclaw/openclaw/blob/main/scripts/qa/fresh-worker-answer/TARGET-HANDOFF.md).
++  - On an admitted run, the producer requires the joined coordinator receipt,
++    complete hash-bound launcher stdout, separate stderr and exit witnesses,
++    resource limits, and independent exact-container cleanup. Verifier exit 0
++    means consistent receipts only. Producer outcomes are 0 for fully qualified,
++    1 for bound failure, and 2 for inconclusive. The scenario-level
++    `qa-evidence.json` preserves the distinction even when the suite reports a
++    general nonzero exit.
+diff --git a/extensions/qa-lab/src/gateway-child-setup.ts b/extensions/qa-lab/src/gateway-child-setup.ts
+index 9a8bf178272d8d242d4951a39d08b4450de8201d..a0ed261c0eba5c8f1774af6cfbca462ad0685fb7 100644
+--- a/extensions/qa-lab/src/gateway-child-setup.ts
++++ b/extensions/qa-lab/src/gateway-child-setup.ts
+@@ -6,0 +7 @@ import path from "node:path";
++import { pathToFileURL } from "node:url";
+@@ -70,0 +72,8 @@ export type QaGatewayChildListeningContext = {
++export type QaHealthyChildSnapshot = {
++  readonly pid: number | null;
++  readonly nativeError: Error | null;
++  readonly attachment: "pending" | "attached" | "missing-pid" | "missing-pipe" | "attach-threw";
++  readonly close: { code: number | null; signal: NodeJS.Signals | null } | null;
++  readonly stopResult: { process: string; errors: number } | null;
++};
++
+@@ -97,0 +107,27 @@ export type QaGatewayChildParams = {
++  healthyAnswer?: {
++    attempt: string;
++    key: string;
++    digest: string;
++    registered(snapshot: () => QaHealthyChildSnapshot): void;
++    attach(pid: number, pipe: import("node:stream").Duplex): void;
++  };
++  storageHttp?: import("./storage-original-http.js").GatewayPostCapture;
++  storageWriter?: {
++    readonly attempt: string;
++    readonly nonce: string;
++    prepareSink: () => Promise<number>;
++    attach: (
++      pid: number,
++      port: number,
++      channel: import("node:stream").Duplex,
++      signal: AbortSignal,
++      stopOwned: () => Promise<{ process: string; errors: unknown[] }>,
++    ) => void;
++    created: (pid: number, reply: unknown) => void;
++    resolved: (
++      pid: number,
++      request: Readonly<{ agentId: "qa"; sessionId: string }>,
++      reply: unknown,
++    ) => void;
++    lost: () => void;
++  };
+@@ -340,0 +377 @@ export async function prepareQaGatewayChild(
++  // Fixed QA entry, gateway invocation only: not cliArgsPrefix (also used by helper CLIs).
+@@ -341,0 +379,8 @@ export async function prepareQaGatewayChild(
++    ...(params.storageWriter || params.healthyAnswer
++      ? [
++          "--import",
++          pathToFileURL(
++            path.join(params.repoRoot, "scripts/qa/chaos-claw/storage-gateway-preload.mjs"),
++          ).href,
++        ]
++      : []),
+@@ -475,0 +521,3 @@ export async function prepareQaGatewayChild(
++      delete env.OPENCLAW_QA_HEALTHY_ANSWER;
++      delete env.OPENCLAW_QA_STORAGE_OWNER;
++      delete env.OPENCLAW_QA_ORIGINAL_POST; // only launchReady may install the private descriptor selection
+diff --git a/extensions/qa-lab/src/gateway-child.ts b/extensions/qa-lab/src/gateway-child.ts
+index ac7e7fe5a665cfc720fa676f95cf35400d40f84e..8ad32e796bb3aeb0f97debb5d28d10d7fa6b2c4a 100644
+--- a/extensions/qa-lab/src/gateway-child.ts
++++ b/extensions/qa-lab/src/gateway-child.ts
+@@ -2,0 +3,2 @@ import { writeSync } from "node:fs";
++import path from "node:path";
++import { Duplex, Readable } from "node:stream";
+@@ -23,0 +26 @@ import {
++  type QaHealthyChildSnapshot,
+@@ -31 +34,4 @@ export type { QaGatewayStopResult, QaGatewayStopOptions } from "./gateway-child-
+-export type { QaGatewayChildListeningContext } from "./gateway-child-setup.js";
++export type {
++  QaGatewayChildListeningContext,
++  QaHealthyChildSnapshot,
++} from "./gateway-child-setup.js";
+@@ -105,0 +112,67 @@ async function startOwnedGatewayChild(
++    const capture = params.providerMode === "mock-openai" ? params.storageHttp : undefined;
++    const launchEnv = { ...launch.env };
++    delete launchEnv.OPENCLAW_QA_ORIGINAL_POST;
++    if (capture)
++      launchEnv.OPENCLAW_QA_ORIGINAL_POST = JSON.stringify({
++        invocation: capture.invocation,
++        nonce: capture.nonce,
++        port: capture.port,
++        parentPid: process.pid,
++      });
++    const writer = params.storageWriter;
++    let sinkFd: number | undefined;
++    if (writer) {
++      const entry = path.join(params.repoRoot, "dist", "index.js");
++      if (
++        !capture ||
++        process.platform !== "linux" ||
++        !initial ||
++        attempt !== 1 ||
++        lifetime.controller ||
++        nodeExecPath !== process.execPath ||
++        gatewayArgs[2] !== entry ||
++        gatewayArgs[3] !== "gateway" ||
++        gatewayArgs[4] !== "run" ||
++        params.runtimePreloads?.length ||
++        params.command?.argsSuffix?.length ||
++        params.command?.processBoundary ||
++        launchEnv.OPENCLAW_BUILD_PRIVATE_QA !== "1" ||
++        launchEnv.OPENCLAW_NO_RESPAWN !== "1" ||
++        capture.invocation !== writer.attempt ||
++        capture.nonce !== writer.nonce
++      )
++        throw new Error("SR-01 requires direct mock Gateway plus original HTTP capture");
++      sinkFd = await writer.prepareSink();
++      lifetime.assertOpen();
++      if (!Number.isSafeInteger(sinkFd) || sinkFd < 3) throw new Error("unqualified SR-01 sink");
++      launchEnv.OPENCLAW_QA_STORAGE_OWNER = String(process.pid);
++      launchEnv.TSX_DISABLE_CACHE = "1";
++    }
++    const healthy = params.healthyAnswer;
++    if (healthy) {
++      if (
++        writer ||
++        capture ||
++        params.providerMode !== "mock-openai" ||
++        !initial ||
++        attempt !== 1 ||
++        process.platform !== "linux" ||
++        lifetime.controller ||
++        nodeExecPath !== process.execPath ||
++        gatewayArgs[2] !== path.join(params.repoRoot, "dist/index.js") ||
++        gatewayArgs[3] !== "gateway" ||
++        gatewayArgs[4] !== "run" ||
++        params.runtimePreloads?.length ||
++        params.command?.argsSuffix?.length ||
++        params.command?.processBoundary ||
++        launchEnv.OPENCLAW_BUILD_PRIVATE_QA !== "1" ||
++        launchEnv.OPENCLAW_NO_RESPAWN !== "1"
++      )
++        throw new Error("unsupported healthy writer attachment");
++      launchEnv.OPENCLAW_QA_HEALTHY_ANSWER = JSON.stringify({
++        parent: process.pid,
++        attempt: healthy.attempt,
++        key: healthy.key,
++        digest: healthy.digest,
++      });
++    }
+@@ -107 +180 @@ async function startOwnedGatewayChild(
+-      ? await lifetime.controller.prepare({ args: gatewayArgs, cwd: gatewayCwd, env: launch.env })
++      ? await lifetime.controller.prepare({ args: gatewayArgs, cwd: gatewayCwd, env: launchEnv })
+@@ -112,0 +186,9 @@ async function startOwnedGatewayChild(
++    const env = prepared?.env ?? launchEnv;
++    const stdio: ["pipe", "pipe", "pipe", ...("pipe" | number)[]] = ["pipe", "pipe", "pipe"];
++    if (capture && env.OPENCLAW_QA_ORIGINAL_POST === launchEnv.OPENCLAW_QA_ORIGINAL_POST)
++      stdio.push("pipe");
++    if (healthy) stdio.push("pipe");
++    if (writer) {
++      if (stdio.length !== 4 || sinkFd === undefined) throw new Error("missing SR-01 descriptors");
++      stdio.push("pipe", sinkFd);
++    }
+@@ -115 +197 @@ async function startOwnedGatewayChild(
+-      env: prepared?.env ?? launch.env,
++      env,
+@@ -117 +199 @@ async function startOwnedGatewayChild(
+-      stdio: ["pipe", "pipe", "pipe"],
++      stdio,
+@@ -119,0 +202,83 @@ async function startOwnedGatewayChild(
++    getChildFailure = monitorQaGatewayChildFailure(
++      child,
++      output,
++      () => owned.ready && !lifetime.signal.aborted && owned.settlement === undefined,
++    );
++    active.checkFailure = () => throwQaGatewayChildFailure(getChildFailure, logs);
++    if (healthy) {
++      // Registration, error and close listeners share one synchronous stack, before any attach check.
++      let nativeError: Error | null = null;
++      let close: QaHealthyChildSnapshot["close"] = null;
++      let attachment: QaHealthyChildSnapshot["attachment"] = "pending";
++      const registeredPid = child.pid ?? null;
++      child.on("error", (error) => {
++        nativeError ??= error;
++      });
++      child.once("close", (code, signal) => {
++        close = { code, signal };
++      });
++      const snapshot = (): QaHealthyChildSnapshot => ({
++        pid: registeredPid,
++        nativeError,
++        attachment,
++        close,
++        stopResult: owned.stopResult
++          ? { process: owned.stopResult.process, errors: owned.stopResult.errors.length }
++          : null,
++      });
++      healthy.registered(snapshot);
++      try {
++        if (!child.pid) {
++          attachment = "missing-pid";
++          throw new Error("healthy writer child has no PID");
++        }
++        const pipe = child.stdio[3];
++        if (!(pipe instanceof Duplex)) {
++          attachment = "missing-pipe";
++          throw new Error("healthy writer control pipe unavailable");
++        }
++        healthy.attach(child.pid, pipe);
++        attachment = "attached";
++      } catch (checkError) {
++        if (attachment === "pending") attachment = "attach-threw";
++        // The lifecycle already owns the exact child and bounded tree-stop + close wait.
++        // Observe the native error even if it arrives after the immediate attachment failure.
++        const stopped = await lifetime.stopProcess(owned);
++        const actual = snapshot().nativeError;
++        throw new AggregateError(
++          [...(actual ? [actual] : []), checkError, ...stopped.errors],
++          "healthy writer startup incomplete",
++          { cause: actual ?? checkError },
++        );
++      }
++    }
++    if (writer) {
++      const channel = child.stdio[4];
++      if (!child.pid || !(channel instanceof Duplex))
++        throw new Error("SR-01 private control unavailable");
++      try {
++        writer.attach(child.pid, launch.gatewayPort, channel, lifetime.signal, () =>
++          lifetime.stopProcess(owned),
++        );
++      } catch {
++        channel.destroy();
++        writer.lost();
++        throw new Error("SR-01 attach failed");
++      }
++      child.once("exit", writer.lost);
++      child.once("error", writer.lost);
++    }
++    if (capture) {
++      const pipe = child.stdio[3];
++      try {
++        if (child.pid && pipe instanceof Readable) capture.attach(child.pid, pipe);
++        else capture.lost();
++      } catch {
++        if (pipe instanceof Readable) pipe.resume();
++        try {
++          capture.lost();
++        } catch {
++          /* optional evidence is unavailable */
++        }
++      }
++    }
+@@ -123,0 +289 @@ async function startOwnedGatewayChild(
++      if (!stream) throw new Error("Missing QA gateway output pipe");
+@@ -137,6 +302,0 @@ async function startOwnedGatewayChild(
+-    getChildFailure = monitorQaGatewayChildFailure(
+-      child,
+-      output,
+-      () => owned.ready && !lifetime.signal.aborted && owned.settlement === undefined,
+-    );
+-    active.checkFailure = () => throwQaGatewayChildFailure(getChildFailure, logs);
+@@ -194,0 +355,2 @@ async function startOwnedGatewayChild(
++      params.storageWriter ||
++      params.healthyAnswer ||
+@@ -269,0 +432 @@ async function startOwnedGatewayChild(
++      if (params.storageWriter || params.healthyAnswer) throw new Error("no SR-01 restart");
+@@ -273,0 +437 @@ async function startOwnedGatewayChild(
++      if (params.storageWriter || params.healthyAnswer) throw new Error("no SR-01 restart");
+@@ -294,0 +459,2 @@ async function startOwnedGatewayChild(
++        if (params.storageWriter || params.healthyAnswer)
++          throw new Error("no SR-01 process replacement");
+@@ -326 +492,48 @@ async function startOwnedGatewayChild(
+-        const response = await requireRpcClient().request(method, rpcParams, opts);
++        const client = requireRpcClient(),
++          original = active,
++          boot = client.evidenceIdentity?.bootSequence;
++        // Only the opt-in exact selector. S is in the request, NOT in SessionsResolveCandidate.
++        const resolving =
++          params.storageWriter &&
++          method === "sessions.resolve" &&
++          isRecord(rpcParams) &&
++          Object.keys(rpcParams).length === 2 &&
++          Object.hasOwn(rpcParams, "agentId") &&
++          Object.hasOwn(rpcParams, "sessionId") &&
++          rpcParams.agentId === "qa" &&
++          typeof rpcParams.sessionId === "string"
++            ? Object.freeze({ agentId: "qa" as const, sessionId: rpcParams.sessionId })
++            : undefined;
++        const response = await client.request(method, resolving ?? rpcParams, opts);
++        if (resolving && params.storageWriter) {
++          if (
++            original !== active ||
++            !original.child.pid ||
++            lifetime.rpcClient !== client ||
++            boot === undefined ||
++            client.evidenceIdentity?.bootSequence !== boot
++          )
++            params.storageWriter.lost();
++          else
++            try {
++              params.storageWriter.resolved(original.child.pid, resolving, response);
++            } catch {
++              params.storageWriter.lost();
++            }
++        }
++        if (
++          method === "sessions.create" &&
++          params.storageWriter &&
++          active.child.pid &&
++          (rpcParams === undefined ||
++            (isRecord(rpcParams) &&
++              Object.keys(rpcParams).every((k) =>
++                ["key", "agentId", "label", "title", "titleSource"].includes(k),
++              )))
++        ) {
++          try {
++            params.storageWriter.created(active.child.pid, response);
++          } catch {
++            params.storageWriter.lost();
++          }
++        }
+diff --git a/extensions/qa-lab/src/scenario-catalog.test.ts b/extensions/qa-lab/src/scenario-catalog.test.ts
+index a56036d4671899119ba5a3c676ff3bd47795aa35..a15e1f73c07a95a54d19364caad55398290f418b 100644
+--- a/extensions/qa-lab/src/scenario-catalog.test.ts
++++ b/extensions/qa-lab/src/scenario-catalog.test.ts
+@@ -24,0 +25,8 @@ it("keeps repo-backed scenarios YAML-only", () => {
++it("routes the settled-owner scenario only through its admitted script producer", () => {
++  expect(readQaScenarioById("cloud-worker-settled-owner-answer").execution).toMatchObject({
++    kind: "script",
++    path: "scripts/qa/fresh-worker-answer/run-scenario.ts",
++    args: ["--repo-root", "${repoRoot}", "--artifact-base", "${outputDir}"],
++  });
++});
++
+diff --git a/scripts/qa/fresh-worker-answer/worker/contract.py b/scripts/qa/fresh-worker-answer/worker/contract.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..11837c6affcaacb7b270bd9c408f593d4871598a
+--- /dev/null
++++ b/scripts/qa/fresh-worker-answer/worker/contract.py
+@@ -0,0 +1,29 @@
++import hashlib
++import json
++from pathlib import Path
++
++F = "src/worker/worker.fresh-owner-settled-answer.test.ts"
++PIN = "e033ae5c1b813ddfb172e321def784129d4bc927"
++PLAN = "9bf0fb0db3551a5a066fd740f9da76d94992a110a3537c6e916e5294d41baa94"
++IMAGE = "sha256:d8e19ba36e1441fcd3f8a6d3d84c1eeb713ed5f1f46476918b9c3c1c6e765ead"
++FIXTURE = "9012fde9fb6568d9d332b93270daa974923c8951fb07aca9f5596c2daea1e13e"
++LOCK = "295f7048f08323653002d5de898f944dd83fd25b167ae6793a3372296aff32f1"
++CONFIG = "scripts/qa/fresh-worker-answer/vitest.config.ts"
++ARGV = ["node","scripts/run-vitest.mjs","--isolated-image",IMAGE,"run","--config",CONFIG,"--configLoader",
++        "runner","--maxWorkers=1","--no-file-parallelism","--reporter=verbose",F]
++TITLE = "observes a fresh owner's durable answer only after the original execution settled"
++REPO_DIGEST = "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea"
++
++def need(value, why):
++    if not value: raise ValueError(why)
++
++def data(path):
++    need(path.resolve() == path and path.is_file(), "missing or aliased file "+path.name)
++    return json.loads(path.read_bytes())
++
++def sha(path):
++    need(path.resolve() == path and path.is_file(), "missing or aliased bytes "+path.name)
++    with path.open("rb") as fp: return hashlib.file_digest(fp,"sha256").hexdigest()
++
++def fresh(path, obj):
++    with path.open("x") as fp: json.dump(obj,fp,indent=2); fp.write("\n")
+diff --git a/scripts/run-vitest.mts b/scripts/run-vitest.mts
+index e2fba34356b615f34a3a11ad5a2be4ae57c09559..c164eb2a1943ea3e48e141eb47020ad17fc47f6c 100644
+--- a/scripts/run-vitest.mts
++++ b/scripts/run-vitest.mts
+@@ -1248,0 +1249,14 @@ export async function runVitest(
++      if (
++        relativeConfig === "scripts/qa/fresh-worker-answer/vitest.config.ts" &&
++        invocations.length === 1
++      ) {
++        console.error(
++          "[vitest:direct-wait] " +
++            JSON.stringify({
++              config: relativeConfig,
++              files: collectVitestFileFilters(guardedVitestArgs),
++              code,
++              signal: signal ?? null,
++            }),
++        );
++      }
+diff --git a/src/config/sessions/session-accessor.sqlite-transcript-store.ts b/src/config/sessions/session-accessor.sqlite-transcript-store.ts
+index 9511ff4a3111c358e89a1229a718169bd9c6fa72..eed85179e129da43cf87646660593507f5757ee8 100644
+--- a/src/config/sessions/session-accessor.sqlite-transcript-store.ts
++++ b/src/config/sessions/session-accessor.sqlite-transcript-store.ts
+@@ -14,0 +15 @@ import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
++import { sr01Row, sr01Scoped } from "../../infra/sqlite-append-witness.js";
+@@ -270,4 +271,11 @@ export function appendTranscriptEventInTransaction(
+-          accepted =
+-            insertWithIdentity && identity
+-              ? insertWithIdentity(input, identity)
+-              : insertEvent(input);
++          const leaveRow = sr01Scoped()
++            ? sr01Row(database.db, scope.sessionId, identity?.eventId)
++            : undefined;
++          try {
++            accepted =
++              insertWithIdentity && identity
++                ? insertWithIdentity(input, identity)
++                : insertEvent(input);
++          } finally {
++            leaveRow?.();
++          }
+diff --git a/src/infra/kysely-sync.ts b/src/infra/kysely-sync.ts
+index ea04e3c151e2be839c6f8b7c4f206ad14e0dffa5..82a08704b038cf8f540199c1edbb1ba6ff68cdd6 100644
+--- a/src/infra/kysely-sync.ts
++++ b/src/infra/kysely-sync.ts
+@@ -36,0 +37 @@ import {
++import { sr01Insert, sr01Native } from "./sqlite-append-witness.js";
+@@ -174 +175,26 @@ function executeCompiledSqliteQuerySync<Row>(
+-          return { rows: statement.all(...parameters) as Row[] };
++          const end =
++            sr01Insert(db) &&
++            InsertQueryNode.is(compiledQuery.query) &&
++            compiledQuery.query.into?.table.identifier.name === "transcript_events"
++              ? sr01Native(db, "insert-all")
++              : undefined;
++          try {
++            const rows = statement.all(...parameters) as Row[];
++            end?.(true);
++            return { rows };
++          } catch (error) {
++            end?.(false, error);
++            throw error;
++          }
++        }
++        const traced =
++          sr01Insert(db) &&
++          InsertQueryNode.is(compiledQuery.query) &&
++          compiledQuery.query.into?.table.identifier.name === "transcript_events";
++        const opening = traced ? sr01Native(db, "insert-iterate") : undefined;
++        let iterator: ReturnType<typeof statement.iterate>;
++        try {
++          iterator = statement.iterate(...parameters);
++        } catch (error) {
++          opening?.(false, error);
++          throw error;
+@@ -176 +202 @@ function executeCompiledSqliteQuerySync<Row>(
+-        const iterator = statement.iterate(...parameters);
++        opening?.(true);
+@@ -180,0 +207 @@ function executeCompiledSqliteQuerySync<Row>(
++        let advance = traced ? sr01Native(db, "insert-advance") : undefined;
+@@ -182,0 +210,2 @@ function executeCompiledSqliteQuerySync<Row>(
++            advance?.(true);
++            advance = undefined;
+@@ -184,0 +214 @@ function executeCompiledSqliteQuerySync<Row>(
++            advance = traced ? sr01Native(db, "insert-advance") : undefined;
+@@ -185,0 +216 @@ function executeCompiledSqliteQuerySync<Row>(
++          advance?.(true);
+@@ -186,0 +218 @@ function executeCompiledSqliteQuerySync<Row>(
++          advance?.(false, error);
+@@ -198,0 +231,6 @@ function executeCompiledSqliteQuerySync<Row>(
++      const end =
++        sr01Insert(db) &&
++        InsertQueryNode.is(compiledQuery.query) &&
++        compiledQuery.query.into?.table.identifier.name === "transcript_events"
++          ? sr01Native(db, "insert-run")
++          : undefined;
+@@ -200,0 +239,4 @@ function executeCompiledSqliteQuerySync<Row>(
++        end?.(true);
++      } catch (error) {
++        end?.(false, error);
++        throw error;
+diff --git a/src/infra/sqlite-store.worker.ts b/src/infra/sqlite-store.worker.ts
+index 8c85492c12bb2f4a312ebe0b29011935a204b3be..17e324815ce0f7990e5f4421e8c69990bd9e85ef 100644
+--- a/src/infra/sqlite-store.worker.ts
++++ b/src/infra/sqlite-store.worker.ts
+@@ -22,0 +23,7 @@ import {
++import {
++  sr01Enter,
++  sr01WriterEndpoint,
++  srAnswerEnter,
++  srAnswerNotEntered,
++  srAnswerActive,
++} from "./sqlite-append-witness.js";
+@@ -82,0 +90 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
++  let sr01 = sr01WriterEndpoint(endpoint !== undefined);
+@@ -112,0 +121 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
++    sr01Answers?: SqliteWorkerRequest["sr01Answers"];
+@@ -184,0 +194,4 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
++    if ((request.type === "execute" || request.type === "execute-start") && request.sr01Capture) {
++      sr01 = sr01WriterEndpoint(endpoint !== undefined, request.sr01Capture, sr01);
++    }
++    const stagedAtReceive = pendingInput;
+@@ -260,0 +274 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
++        answerOffer?: SqliteWorkerRequest["sr01Answers"],
+@@ -371,4 +385,28 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
+-                const result = runInActorContext(request.actor, () => ({
+-                  // SAFETY: The typed host command is serialized once; framing validates complete reconstruction.
+-                  result: backend.execute(typedCommand),
+-                })).result;
++                const result = runInActorContext(request.actor, () => {
++                  const leave =
++                    sr01 &&
++                    sr01Enter(
++                      sr01,
++                      typedCommand,
++                      request.actor,
++                      request.id,
++                      operationAdmission?.actor === request.actor
++                        ? operationAdmission.context
++                        : undefined,
++                    );
++                  const leaveAnswer =
++                    answerOffer || srAnswerActive()
++                      ? srAnswerEnter(answerOffer, sr01, typedCommand, request.actor, request.id)
++                      : undefined;
++                  let returned = false,
++                    outcome: unknown;
++                  try {
++                    const result = backend.execute(typedCommand);
++                    returned = true;
++                    outcome = result;
++                    return { result };
++                  } finally {
++                    leaveAnswer?.(returned, outcome);
++                    leave?.();
++                  }
++                }).result;
+@@ -443,0 +482 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
++          ...(request.sr01Answers && { sr01Answers: request.sr01Answers }),
+@@ -466 +505 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
+-          await executeCommand(input.command, input.transferredInput);
++          await executeCommand(input.command, input.transferredInput, input.sr01Answers);
+@@ -576 +615,5 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
+-        await executeCommand(deserialize(request.input));
++        await executeCommand(
++          deserialize(request.input),
++          request.transferredInput,
++          request.sr01Answers,
++        );
+@@ -614,0 +658,12 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
++      // At this cut these inputs are being discarded. A final frame may already
++      // have detached its input before decoding/preparation failed.
++      if (request.type === "execute" || request.type === "execute-start") {
++        srAnswerNotEntered(request.sr01Answers, request.actor, request.id);
++      }
++      if (stagedAtReceive) {
++        srAnswerNotEntered(
++          stagedAtReceive.sr01Answers,
++          stagedAtReceive.actor,
++          stagedAtReceive.requestId,
++        );
++      }
+diff --git a/src/infra/sqlite-transaction.ts b/src/infra/sqlite-transaction.ts
+index 062809c0152c1f8d77feaf286ed3ec37444d4bc5..889b6cf7e171e8c83dd35c5cf94be00903c65fca 100644
+--- a/src/infra/sqlite-transaction.ts
++++ b/src/infra/sqlite-transaction.ts
+@@ -16,0 +17,9 @@ import {
++import {
++  sr01Native,
++  sr01Outer,
++  sr01Recovery,
++  sr01Scoped,
++  srAnswerActive,
++  srAnswerCommitStep,
++  srAnswerOuter,
++} from "./sqlite-append-witness.js";
+@@ -211 +220,17 @@ function execTimedTransactionStep(params: {
+-          params.db.exec(params.sql);
++          const end =
++            params.step === "commit" && sr01Scoped()
++              ? sr01Native(params.db, "commit", params.diagnostics.transactionId)
++              : undefined;
++          const endAnswer =
++            params.step === "commit" && srAnswerActive()
++              ? srAnswerCommitStep(params.db, params.diagnostics.transactionId)
++              : undefined;
++          try {
++            params.db.exec(params.sql);
++          } catch (error) {
++            end?.(false, error);
++            throw error;
++          } finally {
++            endAnswer?.();
++          }
++          end?.(true);
+@@ -273,0 +299 @@ function abortImmediateTransaction(
++    if (sr01Scoped()) sr01Recovery(db, "auto-rollback");
+@@ -276,0 +303 @@ function abortImmediateTransaction(
++  const end = sr01Scoped() ? sr01Native(db, "rollback") : undefined;
+@@ -279 +306,5 @@ function abortImmediateTransaction(
+-  } catch {
++    end?.(true);
++    if (sr01Scoped()) sr01Recovery(db, "rollback");
++  } catch (rollbackError) {
++    end?.(false, rollbackError);
++    if (sr01Scoped()) sr01Recovery(db, "unknown");
+@@ -397,0 +429,6 @@ function settleSqliteTransactionSync<T>(
++  const leaveAnswer = srAnswerActive()
++    ? srAnswerOuter(db, diagnostics.transactionId, operationLabel, reservedSourceFence)
++    : undefined;
++  const leaveWitness = sr01Scoped()
++    ? sr01Outer(db, diagnostics.transactionId, operationLabel)
++    : undefined;
+@@ -422,0 +460,2 @@ function settleSqliteTransactionSync<T>(
++    leaveWitness?.();
++    leaveAnswer?.();
+diff --git a/src/infra/sqlite-worker-broker-reply.ts b/src/infra/sqlite-worker-broker-reply.ts
+index 156f5d66ca17dd1f744815afe2cf3a5283579a0a..c242bba099977c67b032bb2ba4c583899d155fe1 100644
+--- a/src/infra/sqlite-worker-broker-reply.ts
++++ b/src/infra/sqlite-worker-broker-reply.ts
+@@ -22,0 +23,9 @@ import { createPostgresPoolEndpoints, postgresPoolTransferList } from "./postgre
++import {
++  sr01Offer,
++  srAnswerOffer,
++  srAnswerNotEntered,
++  srAnswerCheckTerminal,
++  srAnswerSlotLost,
++  srAnswerAfterStop,
++  type SR01Answers,
++} from "./sqlite-append-witness.js";
+@@ -66,0 +76,2 @@ import { ownedWorkerBytes } from "./worker-transfer-bytes.js";
++const healthyDispatch = new WeakMap<Job, SR01Answers>();
++
+@@ -288 +299,3 @@ export async function dispatchSqliteWorkerJob(
+-    slot.worker.postMessage(request, [
++    const sr01Capture =
++      request.type === "execute" || request.type === "execute-start" ? sr01Offer() : undefined;
++    const transferList = [
+@@ -294 +307,19 @@ export async function dispatchSqliteWorkerJob(
+-    ]);
++    ];
++    const sr01Answers =
++      request.type === "execute" || request.type === "execute-start"
++        ? srAnswerOffer(request.actor, request.id)
++        : undefined;
++    if (sr01Answers?.credit) healthyDispatch.set(job, sr01Answers);
++    try {
++      slot.worker.postMessage(
++        sr01Capture || sr01Answers
++          ? { ...request, ...(sr01Capture && { sr01Capture }), ...(sr01Answers && { sr01Answers }) }
++          : request,
++        transferList,
++      );
++    } catch (error) {
++      // Synchronous rejection of this native post (not a later timeout or slot failure).
++      srAnswerNotEntered(sr01Answers, request.actor, request.id);
++      if (sr01Answers?.credit) srAnswerCheckTerminal(sr01Answers, request.actor, request.id);
++      throw error;
++    }
+@@ -354,0 +386,5 @@ export function receiveSqliteWorkerReply(
++    const offer = healthyDispatch.get(job);
++    // Intermediate transfer frames do not finish the logical job. The exact terminal
++    // reply verifies the ticket's retirement; the reply itself never supplies a decrement.
++    if (offer && srAnswerCheckTerminal(offer, job.request.actor, job.request.id))
++      healthyDispatch.delete(job);
+@@ -584,0 +621,2 @@ export function failSqliteWorkerSlot(
++  const offer = current && healthyDispatch.get(current);
++  if (offer) srAnswerSlotLost(offer);
+@@ -596,0 +635,4 @@ export function failSqliteWorkerSlot(
++    if (current && offer) {
++      if (retired) srAnswerAfterStop(offer, current.request.actor, current.request.id);
++      healthyDispatch.delete(current);
++    }
+diff --git a/src/infra/sqlite-worker-contract.ts b/src/infra/sqlite-worker-contract.ts
+index 0f0000ff5b749c1b41b3c23f3b5c4a4bd0c92ffe..95d6b8df0297c570ad707893adf50ad88f14346d 100644
+--- a/src/infra/sqlite-worker-contract.ts
++++ b/src/infra/sqlite-worker-contract.ts
+@@ -131,0 +132,2 @@ export type SqliteWorkerRequest = {
++  sr01Capture?: import("./sqlite-append-witness.js").SR01Bus;
++  sr01Answers?: import("./sqlite-append-witness.js").SR01Answers;
+diff --git a/src/state/openclaw-agent-execution.worker.ts b/src/state/openclaw-agent-execution.worker.ts
+index c09e74a45d7ec656efb66b2fb807f259983ed205..f31940fbd0e318574329306f3f2b02ff0dc197ea 100644
+--- a/src/state/openclaw-agent-execution.worker.ts
++++ b/src/state/openclaw-agent-execution.worker.ts
+@@ -6,0 +7 @@ import { sqlPublicationAnchor } from "../infra/sql-connection.js";
++import { sr01AfterGrant, sr01HasFlight } from "../infra/sqlite-append-witness.js";
+@@ -407,0 +409,7 @@ function openAgentDatabaseBackend(
++        if (!singleStatement && sr01HasFlight()) {
++          sr01AfterGrant(current.db, operationLabel, () => ({
++            owner: currentSqliteWorkerOperationAdmission.getStore()?.owner,
++            granted: identity,
++            opened: readOpenClawAgentDatabaseIdentity(current),
++          }));
++        }
+diff --git a/test/vitest/vitest.pattern-file.test.ts b/test/vitest/vitest.pattern-file.test.ts
+index 8b6e049011810c41351de51f9338dc69547bcad6..bfafa8800412182d7d22737463dc3c313d853340 100644
+--- a/test/vitest/vitest.pattern-file.test.ts
++++ b/test/vitest/vitest.pattern-file.test.ts
+@@ -277,0 +278,14 @@ it.each([["ui/src/**/prefix" + cliPatterns.nonBrowserTestBasenamePattern, "ui/sr
++
++it("excludes the settled-owner workload from ordinary selection and admits just its released file", async () => {
++  const { default: released } =
++    await import("../../scripts/qa/fresh-worker-answer/vitest.config.ts");
++  const { createInfraVitestConfig } = await import("./vitest.infra.config.ts");
++  const file = cli.settledOwnerSelector;
++  expect(cli.isSharedVitestExcludedPath(file)).toBe(true);
++  const ordinary = createInfraVitestConfig().test;
++  expect(ordinary?.exclude?.some((pattern) => cli.matchesVitestGlob(file, pattern))).toBe(true);
++  const { include, exclude } = released.test!;
++  expect(
++    globSync(include!, { cwd: path.resolve(import.meta.dirname, "../.."), ignore: exclude }),
++  ).toEqual([file]);
++});
+diff --git a/test/vitest/vitest.pattern-file.ts b/test/vitest/vitest.pattern-file.ts
+index 248b6ab85d52a7cf51c9ae4da6564df131682e85..c81d3984e437208d6740982f4a1e0b8e74f55c4e 100644
+--- a/test/vitest/vitest.pattern-file.ts
++++ b/test/vitest/vitest.pattern-file.ts
+@@ -21,0 +22,2 @@ export const vitestLiveTestGlob = "**/*.live.test.?(c|m)[jt]s?(x)";
++export const settledOwnerSelector = "src/worker/worker.fresh-owner-settled-answer.test.ts";
++
+@@ -30,0 +33 @@ export const sharedVitestExcludePatterns: readonly string[] = Object.freeze([
++  settledOwnerSelector,

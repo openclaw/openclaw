@@ -135,7 +135,7 @@ jobs:
           script: |
             const job = JSON.parse(process.env.JOB_CONTEXT ?? "{}");
             const callerWorkflowRef = process.env.CALLER_WORKFLOW_REF ?? "";
-            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence"].includes(process.env.CHECK_PROFILE) &&
+            if (["chaos-claw-healthy","chaos-claw-compare","chaos-claw-lineage","chaos-claw-monitor","chaos-claw-evidence","chaos-claw-combined"].includes(process.env.CHECK_PROFILE) &&
                 (context.eventName !== "workflow_dispatch" ||
                  context.ref !== "refs/heads/validation/chaos-claw-healthy-abe3dc4a" ||
                  callerWorkflowRef !== "openclaw/openclaw/.github/workflows/qa-profile-evidence.yml@" + context.ref ||
@@ -984,10 +984,262 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  combined_framework:
+    name: Verify resolved framework
+    needs: authorize_actor
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.qa_profile == 'chaos-claw-combined' &&
+      needs.authorize_actor.outputs.authorized == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind the manual dispatch to the reviewed candidate and retained public journal
+        env:
+          REQUESTED: ${{ inputs.ref }}
+          EXPECTED: ${{ inputs.expected_sha }}
+          PARENT: ${{ inputs.trusted_ref }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == openclaw/openclaw && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$GITHUB_REF" == refs/heads/validation/chaos-claw-healthy-abe3dc4a ]]
+          [[ "$GITHUB_SHA" == "$EXPECTED" && "$EXPECTED" == "$REQUESTED" && "$(git rev-parse HEAD)" == "$EXPECTED" ]]
+          [[ "$PARENT" == 98365b3bd1f8d157cb50dee0360fdf2489927982 && "$(git show -s --format=%P HEAD)" == "$PARENT" ]]
+          out="$RUNNER_TEMP/cc-combined"
+          mkdir -m 0700 "$out" "$out/checks"
+          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$GITHUB_REF" > "$out/job"
+          git diff --name-only "$PARENT" HEAD > "$out/changed"
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml scripts/qa/chaos-claw/combined-gate.py scripts/qa/chaos-claw/combined-resolutions.patch scripts/qa/chaos-claw/combined-selectors.json | cmp - "$out/changed"
+          git diff --check "$PARENT" HEAD
+          qa=scripts/qa/chaos-claw
+          printf '%s\n' "52818219ed31f45553e3ed90c7b3c428e4a3b57ae3ae8e44671301ed09d09512  $qa/combined-resolutions.patch" "0ef383fad25a5ecd488ca3bcee06966f355415345961733ff3c1bbad65a33ca5  $qa/combined-gate.py" | sha256sum --check
+          sha256sum .github/workflows/qa-profile-evidence.yml "$qa/combined-resolutions.patch" "$qa/combined-gate.py" > "$out/harness.sha256"
+          echo "7f2f3c5ef50817891244deac0777dc42c79554c62cf0107df4427ae58ac87a34  $qa/combined-selectors.json" | sha256sum --check
+          cp "$qa/combined-selectors.json" "$RUNNER_TEMP/selectors.json"
+          cp "$qa/combined-resolutions.patch" "$qa/combined-gate.py" "$RUNNER_TEMP/"
+          cat > "$RUNNER_TEMP/cc-paths" <<'FILES'
+          extensions/qa-channel/src/bus-client.test.ts
+          extensions/qa-channel/src/bus-client.ts
+          extensions/qa-channel/src/original-post-observer.ts
+          extensions/qa-lab/src/bus-server.ts
+          extensions/qa-lab/src/bus-state.ts
+          extensions/qa-lab/src/control-ui-gateway.e2e.test-support.ts
+          extensions/qa-lab/src/lab-server.test.ts
+          extensions/qa-lab/src/lab-server.ts
+          extensions/qa-lab/src/lab-server.types.ts
+          extensions/qa-lab/src/live-transports/shared/live-gateway.runtime.ts
+          extensions/qa-lab/src/storage-original-http.ts
+          extensions/qa-lab/src/storage-reply-hold.test.ts
+          extensions/qa-lab/src/storage-reply-hold.ts
+          qa/scenarios/runtime/cloud-worker-settled-owner-answer.yaml
+          scripts/qa/chaos-claw/healthy-c-owner.mts
+          scripts/qa/chaos-claw/healthy-readback.py
+          scripts/qa/chaos-claw/healthy-storage-nomination.test.ts
+          scripts/qa/chaos-claw/healthy-storage-nomination.ts
+          scripts/qa/chaos-claw/lineage-planner.ts
+          scripts/qa/chaos-claw/lineage-simulation.test.ts
+          scripts/qa/chaos-claw/lineage-simulation.ts
+          scripts/qa/chaos-claw/mounted-chat.test.ts
+          scripts/qa/chaos-claw/mounted-chat.ts
+          scripts/qa/chaos-claw/mounted-control-turn.ts
+          scripts/qa/chaos-claw/mounted-storage-inputs.ts
+          scripts/qa/chaos-claw/one-chat-baseline.mts
+          scripts/qa/chaos-claw/original-post-transport.test.ts
+          scripts/qa/chaos-claw/original-post-transport.ts
+          scripts/qa/chaos-claw/pressure-frontier.ts
+          scripts/qa/chaos-claw/prospective-storage-admission.ts
+          scripts/qa/chaos-claw/receiver-storage-inputs.ts
+          scripts/qa/chaos-claw/storage-admission.test.ts
+          scripts/qa/chaos-claw/storage-admission.ts
+          scripts/qa/chaos-claw/storage-answer-commits.test.ts
+          scripts/qa/chaos-claw/storage-answer-commits.ts
+          scripts/qa/chaos-claw/storage-control-evidence.test.ts
+          scripts/qa/chaos-claw/storage-control-evidence.ts
+          scripts/qa/chaos-claw/storage-driver.test.ts
+          scripts/qa/chaos-claw/storage-driver.ts
+          scripts/qa/chaos-claw/storage-exploration-evidence.mjs
+          scripts/qa/chaos-claw/storage-exploration-evidence.test.mjs
+          scripts/qa/chaos-claw/storage-exploration.test.ts
+          scripts/qa/chaos-claw/storage-fresh-reader.test.ts
+          scripts/qa/chaos-claw/storage-fresh-reader.ts
+          scripts/qa/chaos-claw/storage-gateway-link.test.ts
+          scripts/qa/chaos-claw/storage-gateway-link.ts
+          scripts/qa/chaos-claw/storage-gateway-peer.ts
+          scripts/qa/chaos-claw/storage-gateway-preload.mjs
+          scripts/qa/chaos-claw/storage-gateway-wire.ts
+          scripts/qa/chaos-claw/storage-input-binding.test.ts
+          scripts/qa/chaos-claw/storage-input-stamp.ts
+          scripts/qa/chaos-claw/storage-io-native.test.ts
+          scripts/qa/chaos-claw/storage-io-native.ts
+          scripts/qa/chaos-claw/storage-io.test.ts
+          scripts/qa/chaos-claw/storage-io.ts
+          scripts/qa/chaos-claw/storage-outcome.test.ts
+          scripts/qa/chaos-claw/storage-outcome.ts
+          scripts/qa/chaos-claw/storage-records.test.ts
+          scripts/qa/chaos-claw/storage-records.ts
+          scripts/qa/chaos-claw/storage-replay-boundary.ts
+          scripts/qa/chaos-claw/storage-replay-comparison.ts
+          scripts/qa/chaos-claw/writer-witness-actor.test.ts
+          scripts/qa/chaos-claw/writer-witness-sink.test.ts
+          scripts/qa/chaos-claw/writer-witness-sink.ts
+          scripts/qa/fresh-worker-answer/TARGET-HANDOFF.md
+          scripts/qa/fresh-worker-answer/bootstrap.py
+          scripts/qa/fresh-worker-answer/checker.mjs
+          scripts/qa/fresh-worker-answer/fixtures/bootstrap-receipt-deadline.unexecuted.json
+          scripts/qa/fresh-worker-answer/fixtures/bootstrap.unexecuted.json
+          scripts/qa/fresh-worker-answer/fixtures/case-duration.unexecuted.json
+          scripts/qa/fresh-worker-answer/fixtures/selector-mapper-v2.unexecuted.json
+          scripts/qa/fresh-worker-answer/fixtures/shared-deadline.unexecuted.json
+          scripts/qa/fresh-worker-answer/fixtures/synthetic-control.json
+          scripts/qa/fresh-worker-answer/fixtures/synthetic-replacement.json
+          scripts/qa/fresh-worker-answer/fixtures/target-handoff.unexecuted.json
+          scripts/qa/fresh-worker-answer/plan.json
+          scripts/qa/fresh-worker-answer/run-scenario.ts
+          scripts/qa/fresh-worker-answer/target_adapter.py
+          scripts/qa/fresh-worker-answer/tests/README.md
+          scripts/qa/fresh-worker-answer/tests/bootstrap_fixture.py
+          scripts/qa/fresh-worker-answer/tests/occurrence_peer.py
+          scripts/qa/fresh-worker-answer/tests/producer_observer.mjs
+          scripts/qa/fresh-worker-answer/tests/run_bindings.py
+          scripts/qa/fresh-worker-answer/tests/test_bootstrap_cases.py
+          scripts/qa/fresh-worker-answer/tests/test_fixture_teardown.py
+          scripts/qa/fresh-worker-answer/tests/test_receipt_cases.py
+          scripts/qa/fresh-worker-answer/tests/test_review_repairs.py
+          scripts/qa/fresh-worker-answer/tests/test_selector_receipts.py
+          scripts/qa/fresh-worker-answer/verify.d.mts
+          scripts/qa/fresh-worker-answer/verify.mjs
+          scripts/qa/fresh-worker-answer/verify.test.mjs
+          scripts/qa/fresh-worker-answer/vitest.config.ts
+          scripts/qa/fresh-worker-answer/worker/candidate.sha256
+          scripts/qa/fresh-worker-answer/worker/coordinator.py
+          scripts/qa/fresh-worker-answer/worker/image_inventory.py
+          scripts/qa/fresh-worker-answer/worker/preparation.py
+          scripts/qa/fresh-worker-answer/worker/selector_mapper.py
+          scripts/qa/fresh-worker-answer/worker/source.sha256
+          scripts/qa/fresh-worker-answer/worker/stream_receipt.py
+          scripts/qa/fresh-worker-answer/worker/supervisor.py
+          src/agents/embedded-agent-subscribe.handlers.ts
+          src/agents/session-tool-result-guard.ts
+          src/agents/sessions/session-manager-actor-append.ts
+          src/config/sessions/session-actor-sqlite.ts
+          src/config/sessions/session-actor.worker.ts
+          src/infra/sqlite-append-witness.test.ts
+          src/infra/sqlite-append-witness.ts
+          src/infra/sqlite-native-observer.ts
+          src/worker/worker.fresh-owner-settled-answer.test.ts
+          test/qa-channel-message-tool-delivery.test.ts
+          FILES
+          mapfile -t paths < "$RUNNER_TEMP/cc-paths"
+          git archive --format=tar --output="$RUNNER_TEMP/framework.tar" 98365b3bd1f8d157cb50dee0360fdf2489927982 -- "${paths[@]}"
+          python3 -I -S - "$GITHUB_EVENT_PATH" "$RUNNER_TEMP" <<'PY'
+          import base64,hashlib,json,lzma,pathlib,sys
+          event=json.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          buf=base64.b64decode(event["inputs"]["journal_xz"],validate=True)
+          digest=lambda b:hashlib.sha256(b).hexdigest()
+          if digest(buf)!="b0daade889bc2a915282a5b00823ccf225e7812fa5dd03d22f2c24e9cf53fc41":
+              sys.exit("Unrecognized compressed input")
+          data=lzma.decompress(buf,memlimit=67108864)
+          if digest(data)!="72dbaf15cd3976a60a4dd6df01eb53e6c58369424ca42888911131949561bfd8" or len(data)!=555466 or len(data.splitlines())!=306:
+              sys.exit("Wrong historical journal")
+          work=pathlib.Path(sys.argv[2])
+          with (work/"discovery.jsonl").open("xb") as f:f.write(data)
+          (work/"discovery.jsonl").chmod(0o400)
+          (work/"cc-combined"/"journal.sha256").write_text(digest(data)+"\n")
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: cedf9f4c7c5e89f3594f72628114f64570c72f15
+          persist-credentials: false
+      - name: Materialize the reviewed 127-path draft and verify the full Git tree
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cc-combined"
+          test "$(git rev-parse HEAD)" = cedf9f4c7c5e89f3594f72628114f64570c72f15
+          test "$(git rev-parse HEAD^{tree})" = cec8f586466fec2e2379b22d0a4fb5134de96f11
+          test -z "$(git status --porcelain)"
+          tar -xf "$RUNNER_TEMP/framework.tar"
+          mapfile -t paths < "$RUNNER_TEMP/cc-paths"
+          git add --force -- "${paths[@]}"
+          git apply --index --whitespace=error --unidiff-zero "$RUNNER_TEMP/combined-resolutions.patch"
+          git diff --cached --check HEAD
+          git diff --cached --name-only HEAD > "$out/files"
+          test "$(wc -l < "$out/files")" -eq 127
+          git write-tree > "$out/tree"
+          test "$(cat "$out/tree")" = e676058718b3d2e309cfd95151f25825adfd3353
+          git diff --exit-code --quiet
+          echo '4ad221c054e8f8961652d2dfcc6a8ca8c8528040f62f6851ec446cb99eb84d01  pnpm-lock.yaml' | sha256sum --check
+          sha256sum pnpm-lock.yaml scripts/qa/chaos-claw/lineage-planner.ts > "$out/inputs.sha256"
+      - uses: ./.github/actions/setup-node-env
+        with:
+          node-version: "24.24.0"
+          install-bun: "false"
+          frozen-lockfile: "true"
+          cache-mode: "off"
+      - name: Run the combined offline checks without live QA
+        timeout-minutes: 23
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cc-combined"
+          test "$(git write-tree)" = e676058718b3d2e309cfd95151f25825adfd3353
+          git diff --exit-code --quiet
+          sha256sum --check "$out/inputs.sha256"
+          echo "0ef383fad25a5ecd488ca3bcee06966f355415345961733ff3c1bbad65a33ca5  $RUNNER_TEMP/combined-gate.py" | sha256sum --check
+          work=$(mktemp -d)
+          OPENCLAW_BUN_CACHE_ROOT="$work/bun-cache" bash scripts/stage-openclaw-bun.sh "$RUNNER_TEMP/cc-lint-toolchain" linux x64
+          corepack enable --install-directory "$work"
+          HOME="$work" PATH="$work:$PATH" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 pnpm --version
+          env -i PATH="$work:$PATH" HOME="$work" CI=true RUNNER_TEMP="$RUNNER_TEMP" TMPDIR="$work" \
+            CC_DISCOVERY_JOURNAL="$RUNNER_TEMP/discovery.jsonl" CC_RESULTS="$out/checks" \
+            python3 -I -S "$RUNNER_TEMP/combined-gate.py"
+          git diff --exit-code --quiet
+          sha256sum --check "$out/inputs.sha256"
+          test "$(git write-tree)" = e676058718b3d2e309cfd95151f25825adfd3353
+      - name: Check merged test routing without selecting the restricted workload
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/cc-combined"
+          work=$(mktemp -d)
+          title="excludes the settled-owner workload from ordinary selection and admits just its released file"
+          file=test/vitest/vitest.pattern-file.test.ts
+          code=0
+          env -i PATH="$PATH" HOME="$work" TMPDIR="$work" RUNNER_TEMP="$work" CI=true \
+            node scripts/run-vitest.mjs run --isolate --maxWorkers=1 --no-file-parallelism \
+            "$file" --testNamePattern "^$title$" --reporter=json --outputFile.json="$work/router.json" \
+            >"$work/console" 2>&1 || code=$?
+          printf '%s\n' "$code" > "$out/router-exit"
+          python3 -I -S - "$work/router.json" "$out" "$file" "$title" <<'PY'
+          import sys,json,pathlib
+          doc=json.loads(pathlib.Path(sys.argv[1]).read_bytes())
+          row,=doc["testResults"]
+          assert pathlib.Path(row["name"]).resolve()==pathlib.Path(sys.argv[3]).resolve()
+          cases=[c["title"] for c in row["assertionResults"] if c["status"]=="passed"]
+          assert cases==[sys.argv[4]] and doc['success'] and doc['numPassedTests']==1 and doc['numFailedTests']==0
+          (pathlib.Path(sys.argv[2])/"router.json").write_text(json.dumps(cases)+"\n")
+          PY
+          test "$code" = 0
+          git diff --exit-code --quiet
+          test "$(git write-tree)" = e676058718b3d2e309cfd95151f25825adfd3353
+          echo e676058718b3d2e309cfd95151f25825adfd3353 > "$out/checked"
+      - name: Retain sanitized case results and tree identities
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chaos-combined-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cc-combined/
+          if-no-files-found: error
+          retention-days: 7
+
   validate_selected_ref:
     name: Validate selected ref
     needs: authorize_actor
-    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence'
+    if: needs.authorize_actor.outputs.authorized == 'true' && inputs.qa_profile != 'chaos-claw-checks' && inputs.qa_profile != 'chaos-claw-healthy' && inputs.qa_profile != 'chaos-claw-compare' && inputs.qa_profile != 'chaos-claw-lineage' && inputs.qa_profile != 'chaos-claw-monitor' && inputs.qa_profile != 'chaos-claw-evidence' && inputs.qa_profile != 'chaos-claw-combined'
     runs-on: *linux_runner_ubuntu
     outputs:
       protocol_base_revision: ${{ steps.validate.outputs.protocol_base_revision }}
