@@ -357,7 +357,11 @@ it.skipIf(process.platform === "win32")("keeps filtered directory imports recove
     const { base, linked, invoke, requests } = await reader();
     const multiline = path.join(root, "directory\npeer");
     await fs.symlink(origin, multiline, "dir");
-    git(linked, ["remote", "add", "peer", origin]);
+    const bundle = path.join(root, "different.bundle");
+    git(origin, ["bundle", "create", bundle, "main"]);
+    const trailing = bundle + "\n";
+    await fs.symlink(origin, trailing, "dir");
+    git(linked, ["remote", "add", "peer", trailing]);
     const config = path.join(base, ".git", "config");
     const before = await fs.readFile(config);
     for (const [command, source] of [
@@ -365,6 +369,7 @@ it.skipIf(process.platform === "win32")("keeps filtered directory imports recove
       ["pull", origin],
       ["fetch", multiline],
       ["pull", multiline],
+      ["fetch", trailing],
     ]) {
       const rejected = await invoke([command, "--filter=blob:none", source, "main"]);
       expect(rejected.code).toBe(2);
@@ -383,9 +388,12 @@ it.skipIf(process.platform === "win32")("keeps filtered directory imports recove
 it.skipIf(skipHistoryLock)("paces absolute directory imports without registering the path", () =>
   withHistoryFixture(async ({ root, origin, reader, git, env, shim }) => {
     const tip = git(origin, ["rev-parse", "main"]).trim();
+    const trailing = path.join(root, "trailing\n");
+    await fs.symlink(origin, trailing, "dir");
     for (const [index, args] of [
       [origin, tip],
       [origin, "main"],
+      [trailing, "main"],
       ["--stdin", origin],
     ].entries()) {
       const { linked } = await reader();

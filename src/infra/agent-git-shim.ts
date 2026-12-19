@@ -218,6 +218,11 @@ sorts_all_refs_by_date() {
   done
   [ "$date_sort" = 1 ] && [ -z "$ref_stdin$ref_excluded" ]
 }
+read_fetch_url() {
+  # Keep trailing path newlines. Remove just Git's line ending and our sentinel.
+  url=$("$git" "$@" && printf .) || return 1
+  url=\${url%??}
+}
 resolve_fetch_path() {
   local_path=
   case $url in /*) local_path=$url ;; *)
@@ -369,7 +374,7 @@ $remotes
 EOF
           remotes=$bundle_remote
         elif [ -z "$fetch_remote" ]; then
-          url=$("$git" "$@" ls-remote --get-url) || return 1
+          read_fetch_url "$@" ls-remote --get-url || return 1
           resolve_fetch_path "$@" || return 1
           if is_fetch_bundle "$@"; then
             bundle_fetch=1
@@ -385,7 +390,7 @@ EOF
           direct_remote=
         fi
         [ -n "$remote" ] || continue
-        url=$("$git" "$@" ls-remote --get-url -- "$remote") || return 1
+        read_fetch_url "$@" ls-remote --get-url -- "$remote" || return 1
         resolve_fetch_path "$@" || return 1
         if is_fetch_bundle "$@"; then
           [ "$remote" != "$bundle_remote" ] || bundle_fetch=1
