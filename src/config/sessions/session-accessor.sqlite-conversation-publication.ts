@@ -134,6 +134,7 @@ function stageConversationRows(
   database: { db: EngineConnection },
   rows: {
     catalogues?: readonly ConversationCatalogRow[];
+    preserveExistingRefs?: readonly string[];
     associations?: readonly ConversationAssociationRow[];
     removedAssociations?: readonly ConversationAssociationRow[];
     nodes?: readonly ConversationBindingNode[];
@@ -175,6 +176,11 @@ function stageConversationRows(
     facts.set(JSON.stringify(["association", row.session_id, row.conversation_id, row.role]), {
       kind: "absent",
     });
+  }
+  // DO NOTHING omits conflicts from RETURNING. Cover the entire batch,
+  // then replace only inserted keys with their committed rows.
+  for (const ref of rows.preserveExistingRefs ?? []) {
+    facts.set(JSON.stringify(["catalogue", ref]), { kind: "unchanged" });
   }
   for (const row of rows.catalogues ?? []) {
     facts.set(JSON.stringify(["catalogue", row.conversation_id]), {
@@ -394,6 +400,7 @@ export function withConversationPublication(
   assertCurrent: () => void,
   expectedSource: () => ConversationPublicationSource & { identity: string },
   expectedKeys: () => readonly string[],
+  preserveExisting = false,
 ): SqliteWorkerAdmissionFactory {
   return (operation) => {
     const superseded = new Set<string>();
@@ -467,11 +474,12 @@ export function withConversationPublication(
         keys: expectedKeys(),
         invalidReceiptMessage: "Conversation registration receipt is invalid",
         isFact: (_key, fact) =>
-          fact.kind === "postimage" &&
-          isRecord(fact.value) &&
-          fact.value.kind === "catalogue" &&
-          isRecord(fact.value.row) &&
-          typeof fact.value.row.conversation_id === "string",
+          (preserveExisting && fact.kind === "unchanged") ||
+          (fact.kind === "postimage" &&
+            isRecord(fact.value) &&
+            fact.value.kind === "catalogue" &&
+            isRecord(fact.value.row) &&
+            typeof fact.value.row.conversation_id === "string"),
       });
       const installed = {
         ...receipt,

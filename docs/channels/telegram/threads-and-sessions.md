@@ -19,7 +19,7 @@ openclaw message thread list --channel telegram --account work --target=-1001 --
 openclaw message thread list --channel telegram --account work --target=456 --json
 ```
 
-The Gateway checks the selected account and agent before returning a page. It combines explicit topic settings, account-specific peer bindings, active bindings, saved conversations and topics the bot has observed. A wildcard binding does not add topic addresses. A title or status learned by one bot stays with that account. Older group cache entries without an account cannot supply a title. A saved address can still appear with no title. Use the returned target to reply.
+The Gateway checks the selected account and agent before returning a page. It combines explicit topic settings, account-specific peer bindings, active bindings, saved conversations and topics the bot has observed. A wildcard binding does not add topic addresses. A title or status learned by one bot stays with that account. Older group cache entries without an account cannot supply a title. A saved topic address can still appear with no title. In a DM, a reply ID on its own identifies a reply chain. Even if a known topic has the same number, the reply stays with its own agent. Use the returned target to reply.
 
 Choosing `--account` selects the bot. The CLI still lists topics for the current agent. If a topic is bound to another agent, an operator can list that agent's topics without changing the binding. For example, to check the `ops` agent on the `work` bot, run
 
@@ -30,6 +30,8 @@ openclaw gateway call conversations.list --params '{"agentId":"ops","channel":"t
 Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not provide a full list of old topics. If the right agent and bot have never seen a topic, send a command there, [import its ID](#import-missing-topics), or add its ID under the chat's `topics` configuration. Forums also accept topic links. In a channel inbox, check that the bot received a message in the conversation. Inboxes do not support topic imports.
 
 The terminal shows a reminder once per operator, account and chat. Concurrent terminal requests share the same reminder. If the first request stops before the terminal acknowledges it, the reminder becomes available again after one minute. JSON output and dry runs leave it unread. If the terminal cannot save the acknowledgement, it keeps the results and warns that the reminder may appear again. No reminder goes to Telegram.
+
+Forum lookups use the same call budget as messages and edits. If a lookup reports that the group is busy, wait for the indicated delay before trying again.
 
 A successful `--json` listing includes `payload.partial: true`. A dry run skips discovery and returns no page. A separate `payload.hasMore` tells you whether another page of known topics exists. Pass `payload.nextPageToken` to `--page-token` with the same account and chat. `thread.observedAt` is the last known observation time in milliseconds since the Unix epoch, when available. Reading the directory does not refresh it.
 
@@ -45,9 +47,10 @@ from Telegram. Preview the resolved addresses first. Repeat the command with
 openclaw message thread import --channel telegram --account work --target=-1012345678901 --topic 23 --topic https://t.me/c/12345678901/28
 ```
 
-Replace the example chat and topic IDs with your own. For a private chat with
-your bot, use numeric topic IDs. For a group, a public link must match the
-forum's current username. A message link with an explicit thread also works.
+Replace the example chat and topic IDs with your own. For a private chat,
+enable topic mode for the selected bot and use numeric topic IDs. For a
+group, a public link must match the forum's current username. A message
+link with an explicit thread also works.
 Check single-number links carefully. Telegram uses the same format for
 ordinary messages and topic creation messages. The bot can confirm the
 parent chat but cannot verify individual inactive topics.
@@ -76,6 +79,29 @@ their labels. Duplicate IDs count once. Conflicting names, disabled topics,
 known deletions and links from other chats need correction before retrying.
 An import never sends a message, creates a session, grants chat access or
 removes topics missing from the file. Listings still report partial coverage.
+
+### Replace an old conversation reference
+
+A private topic belongs to one bot on one Bot API endpoint. A forum topic
+belongs to the forum on that endpoint. Switching bots on the same account
+and endpoint preserves imported forum names. Changing the `apiRoot` path
+starts a separate directory for both kinds of topic.
+
+An older private session can lack a bot ID. OpenClaw keeps the history and
+label but cannot verify the original bot. If a saved `conversationRef` no
+longer works, verify the bot, endpoint, chat and topic in Telegram. List
+the current account's topics with `message thread list --json`. If the
+topic is missing, preview and apply an import for the verified ID.
+
+```bash
+openclaw message thread import --channel telegram --account work --target=456 --topic 77
+openclaw message thread import --channel telegram --account work --target=456 --topic 77 --apply
+openclaw message thread list --channel telegram --account work --target=456 --json
+```
+
+Find the matching `target` in `payload.threads`. Use its `conversationRef`
+in place of the old value in calls to `conversations.send`. Importing a
+topic leaves old references unchanged.
 
 ## Find configured topics
 
@@ -138,7 +164,7 @@ Telegram's Bot API cannot list every topic in a chat.
     Disabling `threadBindings.enabled` globally, for Telegram, or for one account leaves ordinary Telegram messages working.
 
     Template context exposes `MessageThreadId` and `IsForum`. DM chats with `message_thread_id` use thread-aware session keys when Telegram reports topics enabled. Native private-topic messages and title updates also establish topic scope when startup `getMe` data is stale.
-    The retired `dm.threadReplies` and `direct.*.threadReplies` overrides are gone; BotFather threaded mode is the single source of truth. Run `openclaw doctor --fix` to remove stale config keys.
+    A reply ID alone does not activate a topic binding. An ordinary reply stays with the chat's agent unless you explicitly set `direct.<chatId>.topics.<id>.agentId`. With topics enabled, that agent uses a separate session for the reply ID. With topics disabled, the reply shares the chat session. Run `openclaw doctor --fix` to remove the retired `dm.threadReplies` and `direct.*.threadReplies` overrides.
 
     Observed private-topic creation and rename events update the existing session's name in the connected Control UI without starting an agent turn. A manually chosen session label keeps priority over the native topic name. Renaming an unmessaged topic does not create a session.
 
@@ -176,9 +202,21 @@ First check the account and full topic address. Without confirmation, the comman
 openclaw message thread delete --channel telegram --account work --target=-1001:topic:23
 ```
 
-To proceed, repeat the command with `--confirm-delete work:-1001:topic:23`. The confirmation must match the account, chat and topic exactly. For a private topic, use the value the Gateway shows, such as `--confirm-delete work:bot:123456:456:topic:77`. The number after `bot` identifies the bot, even if you rotate its token. Replacing the bot requires a new confirmation.
+Check the account, Bot API endpoint, chat and topic, then repeat the command with the exact confirmation the Gateway shows. On the public Telegram API, the example uses `--confirm-delete work:-1001:topic:23`. A custom `apiRoot` adds `:api:` and an endpoint identifier. Include that suffix. Changing the endpoint requires a fresh confirmation. For a private topic, use the value the Gateway shows, such as `--confirm-delete work:bot:123456:456:topic:77`. The number after `bot` identifies the bot, even if you rotate its token. Replacing the bot requires a new confirmation.
 
-After Telegram confirms deletion, OpenClaw removes the topic from thread lists, saved destinations and search results for that account. It also releases the active thread binding. Local session history stays available. For private topics the deletion record belongs to the bot. Rotating its token preserves the record. Replacing the bot starts a separate record.
+Use the numeric forum ID for saved topics and bindings. You can send to a username directly, but usernames can move between forums. OpenClaw skips saved forum topics and bindings that identify the forum only by username. At startup, the Telegram log reports the account, the number of skipped bindings and up to five addresses. OpenClaw keeps the original records on disk. Verify the forum in Telegram, then use the integration that created the binding to bind the existing session to the numeric address, such as `-1001:topic:23`. Plugin authors can call `getSessionBindingService().bind` with the original account and target session key, the numeric conversation ID and `placement: "current"`. Use `targetKind: "session"` for ordinary and ACP sessions or `targetKind: "subagent"` for a subagent. Starting a new session creates a different target.
+
+After Telegram confirms deletion, OpenClaw hides the forum topic from thread lists, saved destinations, search results and active bindings for every bot using the same Bot API root. A different API root can serve an independent test network. Only the account that deleted the topic can retry cleanup of its cache and bindings. Other accounts keep their stored records. Cleanup leaves names, creators and bindings from other endpoints intact. Local session history stays available.
+
+For private topics the deletion record belongs to the Bot API root, account and bot. Rotating its token preserves the record. Replacing the bot or changing the root's path starts a separate record. Hostname capitalization and default ports do not change the root.
+
+If OpenClaw cannot read a forum topic's deletion record during startup, it keeps that binding on disk and skips it. Other verified bindings remain available. Check local storage and restart the Telegram account to restore the skipped bindings.
+
+Older bindings can lack an endpoint ID. Private bindings can also lack a bot ID. OpenClaw keeps these records on disk and warns you during cleanup. Repeating deletion leaves them in place.
+
+If a private topic binding lacks either ID, OpenClaw skips it at startup and logs the affected account. Verify the bot, Bot API endpoint and topic in Telegram, then use the original integration to bind the same session again. Binding a different session leaves the old record inactive.
+
+OpenClaw preserves private topic names saved without a bot ID, but leaves them out of topic listings and imports. If the current bot sees the same topic ID, the new activity appears without the old name. You can import a missing topic with a name for the current bot.
 
 If OpenClaw records the deletion but cannot clear the cache or binding, repeat the same command with the same bot to retry local cleanup. Once cleanup finishes, repeating the command leaves local data alone. An unfinished private cleanup skips names and bindings that another bot has replaced. If the warning says OpenClaw could not record the deletion, verify it in Telegram, check local storage and remove stale topic entries from configuration. Do not retry deletion in that case.
 

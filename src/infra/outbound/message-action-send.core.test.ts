@@ -218,6 +218,62 @@ describe("runMessageAction core send routing", () => {
     },
   );
 
+  it.each([
+    { field: "mediaUrl", source: { mediaUrl: "https://example.com/photo.png" } },
+    { field: "mediaUrls", source: { mediaUrls: ["https://example.com/photo.png"] } },
+    { field: "attachments", source: { attachments: [{ url: "https://example.com/photo.png" }] } },
+  ])("keeps the bound LINE sender and prefix when $field replaces a buffer", async ({ source }) => {
+    const { linePlugin } = await loadBundledPluginFacade<{ linePlugin: ChannelPlugin }>({
+      pluginId: "line",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    const to = "C1234567890abcdef1234567890abcdef";
+    const sendMedia = vi.fn().mockResolvedValue(receipt("line", "m1", to));
+    const request = vi.fn();
+    const buffer = "YWJj";
+    expect(linePlugin.actions?.resolveExecutionMode?.({ action: "send", args: { buffer } })).toBe(
+      "gateway",
+    );
+    registerPlugin(
+      "line",
+      { deliveryMode: "direct", sendText: vi.fn(), sendMedia },
+      {
+        config: {
+          listAccountIds: () => ["default", "work"],
+          resolveAccount: () => ({ enabled: true }),
+          isConfigured: () => true,
+        },
+        actions: linePlugin.actions,
+        messaging: linePlugin.messaging,
+        threading: linePlugin.threading,
+      },
+    );
+    await runMessageAction({
+      agentId: "main",
+      cfg: {
+        channels: {
+          line: {
+            enabled: true,
+            responsePrefix: "[Default]",
+            accounts: { default: {}, work: { responsePrefix: "[Work]" } },
+          },
+        },
+        bindings: [{ agentId: "main", match: { channel: "line", accountId: "work" } }],
+      },
+      gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI, request },
+      conversationReadOrigin: "direct-operator",
+      params: { channel: "line", target: `line:group:${to}`, message: "Photo", buffer, ...source },
+    });
+    expect(request).not.toHaveBeenCalled();
+    expect(sendMedia).toHaveBeenCalledOnce();
+    expect(mockFirstRecordArg(sendMedia, "LINE media")).toMatchObject({
+      accountId: "work",
+      mediaUrl: "https://example.com/photo.png",
+      text: "[Work] Photo",
+      to,
+    });
+  });
+
   it.each(["first", "all"] as const)(
     "keeps the original reply target when only the LINE delivery address is normalized (%s)",
     async (replyToMode) => {

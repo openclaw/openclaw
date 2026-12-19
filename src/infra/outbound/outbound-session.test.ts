@@ -271,6 +271,18 @@ describe("ensureOutboundSessionEntry", () => {
     });
   });
 
+  it("passes the plugin thread owner to the conversation registry", async () => {
+    await ensureOutboundSessionEntry({
+      cfg: {},
+      channel: "reef",
+      route: routeFixture({ threadId: 7, threadOwnerId: "origin" }),
+    });
+    expect(readMetadata()).toMatchObject({
+      threadOwnerId: "origin",
+      ctx: { MessageThreadId: 7 },
+    });
+  });
+
   it("does not persist an identifier-only target as a group title", async () => {
     const route = await resolveRoute({
       cfg: { session: { groupScope: "per-group" } } as OpenClawConfig,
