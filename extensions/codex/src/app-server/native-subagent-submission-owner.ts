@@ -56,10 +56,18 @@ import {
   readCollaborationWait,
   type CollaborationWait,
 } from "./native-subagent-turn-observation.js";
-import { isJsonObject, type JsonObject, type CodexServerNotification } from "./protocol.js";
+import {
+  isJsonObject,
+  type JsonObject,
+  type CodexServerNotification,
+  type CodexTurn,
+} from "./protocol.js";
 import { CodexThreadHistory } from "./thread-history.js";
 
-type SubmissionHistory = HistoryCompletion & { turn: JsonObject; turns: readonly JsonObject[] };
+type SubmissionHistory = HistoryCompletion & {
+  turn: JsonObject;
+  turns: readonly (CodexTurn | JsonObject)[];
+};
 
 type SubmissionCustody = {
   completionCustody?: AgentHarnessCompletionCustody;
@@ -1154,16 +1162,16 @@ export class CodexNativeSubagentSubmissionOwner {
     if (!successor) {
       return undefined;
     }
-    const details = await readHistoryCompletion(history, thread, successor, {
+    const { turn, ...details } = await readHistoryCompletion(history, thread, successor, {
       retryMissingItems: true,
     });
-    if (successor.status === "completed" && !details.completion) {
+    if (!isJsonObject(turn) || (successor.status === "completed" && !details.completion)) {
       return undefined;
     }
     // Admission measures distance by reference. Keep intervening turns and
     // replace the unloaded header at its original position before queueing.
-    turns[turns.indexOf(successor)] = details.turn;
-    return { ...details, turns };
+    turns[turns.indexOf(successor)] = turn;
+    return { ...details, turn, turns };
   }
 
   private promotedChild(state: ParentState, custody: SubmissionCustody): ChildState | undefined {

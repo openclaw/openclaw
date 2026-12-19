@@ -1834,7 +1834,10 @@ describe("native pending assignment inventory through registered monitor admissi
           thread: { ...thread, historyMode: "paginated", turns: [] },
         });
         target.setThreadTurns("child-thread", {
-          data: thread.turns.map(({ id, status }) => ({ id, status, items: [] })),
+          data: thread.turns.map(({ id, status }) => {
+            assert(status);
+            return { id, status, items: [] };
+          }),
         });
       };
       serve(peerClient, threadRead({ turnId, status: "inProgress", threadStatus: "active" }));
