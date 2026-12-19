@@ -320,6 +320,7 @@ describe("test-projects args", () => {
   });
 
   it.each([
+    ["--r", "."],
     ["--api", "51204"],
     ["--api=51204"],
     ["--sequence.sequencer", "./sequencer.mjs"],

@@ -209,7 +209,9 @@ export function vitestOptionConsumesNextArg(arg: string, nextArg?: string): bool
   if (nextArg === "true" || nextArg === "false") {
     return true;
   }
-  const takesValue = VITEST_OPTION_TAKES_VALUE.get(option);
+  const takesValue = VITEST_OPTION_TAKES_VALUE.get(
+    option.startsWith("--") && option.length === 3 ? option.slice(1) : option,
+  );
   if (takesValue !== undefined) {
     return takesValue;
   }
@@ -254,7 +256,6 @@ export function getVitestSubcommand(argv: string[]): string | undefined {
 export function resolveTestProjectsCliBoundary(argv: string[]) {
   const args = argv[0] === "--" ? argv.slice(1) : argv;
   const first = args.indexOf("--");
-  // Native list owns its first separator; other invocations consume a wrapper separator first.
   const nativeSeparator =
     first < 0 || getVitestSubcommand(args) === "list" ? first : args.indexOf("--", first + 1);
   return { args, nativeSeparator };
