@@ -22,9 +22,43 @@ function parseTranscriptMessageId(value: unknown): string | undefined {
   return typeof id === "string" && id.trim() ? id : undefined;
 }
 
+// Classify the hook's output before restoring routing. The queue records
+// the decision once. Equal-looking stored metadata cannot opt into a retry.
+const textOnlyRecaps = new WeakSet<object>();
+
+export function bindTelegramRecapDelivery(
+  payload: Readonly<ReplyPayload>,
+  {
+    expectedApiEndpointId,
+    expectedBotUserId,
+  }: {
+    expectedApiEndpointId: string;
+    expectedBotUserId?: number;
+  },
+) {
+  const data = payload.channelData?.telegram;
+  const telegram = isRecord(data) ? data : {};
+  if (payload.location || telegram.reaction !== undefined) {
+    throw new Error(
+      "Keep the Telegram fork recap as a message. Check reply hooks for reactions or locations.",
+    );
+  }
+  const bound = {
+    ...payload.channelData,
+    telegram: { ...telegram, linkPreview: false, expectedApiEndpointId, expectedBotUserId },
+  };
+  if (payload.channelData === undefined || isTelegramTextOnlyChannelData(payload.channelData)) {
+    textOnlyRecaps.add(bound);
+  }
+  return bound;
+}
+
 function isTelegramTextOnlyChannelData(
   channelData: NonNullable<ReplyPayload["channelData"]>,
 ): boolean {
+  if (textOnlyRecaps.has(channelData)) {
+    return true;
+  }
   if (Object.keys(channelData).length !== 1 || !isRecord(channelData.telegram)) {
     return false;
   }
