@@ -29,6 +29,7 @@ import { readChatHistoryCursor, readChatHistoryState } from "./session-message-c
 type LoadChatHistoryOptions = {
   deferBranches?: boolean;
   supersedeInFlight?: boolean | "append";
+  fresh?: boolean;
   startup?: boolean;
 };
 
@@ -110,12 +111,13 @@ export async function loadChatHistory(
     if (inFlight.refresh) {
       inFlight.refresh.startup ||= startup;
       inFlight.refresh.deferBranches &&= opts.deferBranches === true;
+      inFlight.refresh.fresh ||= opts.fresh === true;
       if (opts.supersedeInFlight === true) {
         inFlight.refresh.version = ++requests.historyVersion;
       }
       return inFlight.refresh.promise;
     }
-    if (!opts.supersedeInFlight && inFlight.key === requestKey) {
+    if (!opts.supersedeInFlight && !opts.fresh && inFlight.key === requestKey) {
       return inFlight.promise;
     }
     if (opts.supersedeInFlight !== "append" || requests.acceptedHistory) {
@@ -124,6 +126,7 @@ export async function loadChatHistory(
     const refresh = {
       startup: startup || inFlight.startup,
       deferBranches: opts.deferBranches === true,
+      fresh: opts.fresh === true,
       version: requests.historyVersion,
       promise: Promise.resolve<ObservedChatHistoryResult | undefined>(undefined),
     };
@@ -150,6 +153,7 @@ export async function loadChatHistory(
     method,
     inputRunIds,
     historyKey,
+    opts.fresh === true,
   ).then((result) => {
     const current = requests.historyLoad;
     if (current.phase === "in-flight" && current.request === promise) {

@@ -96,6 +96,7 @@ type SharedChatHistoryArgs = [
   historyState?: ChatHistoryState,
   initialHistory?: InitialChatHistoryReceipt,
   compactOpening?: boolean,
+  fresh?: boolean,
 ];
 
 export function requestSharedHistory(
@@ -121,6 +122,7 @@ export function requestSharedHistory(
     historyState,
     initialHistory,
     compactOpening,
+    fresh = false,
   ]: SharedChatHistoryArgs
 ): Promise<ChatHistoryResponse & { observation?: ChatHistoryObservation }> {
   consumerObservation.signal?.throwIfAborted();
@@ -146,8 +148,9 @@ export function requestSharedHistory(
   const existingOwner =
     shared && [...shared.consumers].some((entry) => entry.owner === consumerOwner);
   const consumer: SharedChatHistoryConsumer = { owner: consumerOwner, ...consumerObservation };
-  if (!shared || shared.controller.signal.aborted || existingOwner) {
+  if (fresh || !shared || shared.controller.signal.aborted || existingOwner) {
     let prepared =
+      !fresh &&
       method === "chat.startup" &&
       initialHistory?.isCurrent() &&
       initialHistory.paramsKey === JSON.stringify(params)
