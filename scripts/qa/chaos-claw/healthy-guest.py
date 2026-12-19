@@ -100,7 +100,7 @@ def stage(name, budget, args, *, isolated=True, cwd=None, extra=None):
     for setting in settings:
         action.extend(("-p",setting))
     action += ["/usr/bin/env","-i",*(k+"="+v for k,v in values.items()),*args]
-    limited = name in ("smoke","load","chat")
+    limited = name in ("smoke","load","chat","reservation-checks")
     result = supervise_chat(action,budget) if name=="chat" else subprocess.run(action, stdin=subprocess.DEVNULL,stdout=subprocess.PIPE if limited else subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL,timeout=budget+10)
     joined = unloaded(unit)
@@ -349,8 +349,8 @@ def nominate_live(report,challenge,observation_sha,until):
     import base64
     selector=qa/"healthy-storage-nomination.ts"
     planner=qa/"lineage-planner.ts"
-    for path,expected in ((selector,pins[str(selector)]),
-                          (planner,"0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501")):
+    planner_sha="0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501"
+    for path,expected in ((selector,pins[str(selector)]),(planner,planner_sha)):
         need(path.resolve(strict=True)==Path.cwd()/path and sha(path)==expected,"selection source drift")
     def encode(path):
         raw=path.read_bytes()
@@ -369,25 +369,34 @@ def nominate_live(report,challenge,observation_sha,until):
                  observationSha256=observation_sha,supervisorNowNs=str(before))
     glue="""import {readFileSync} from 'node:fs';
 if(process.version!=='v24.24.0') throw Error('node pin');
-const {nominateStorage}=await import(process.argv[1]);
+const {planStorageInspection}=await import(process.argv[1]);
 const {pins,report,members,eligible}=JSON.parse(readFileSync(0,'utf8'));
 const bytes=value=>Buffer.from(value,'base64');
-const choice=nominateStorage({pins,report:bytes(report),members:Object.fromEntries(
+const {result,planner}=planStorageInspection({pins,report:bytes(report),members:Object.fromEntries(
   Object.entries(members).map(([k,v])=>[k,bytes(v)]))},eligible);
-process.stdout.write(JSON.stringify(choice));"""
+const choice=JSON.stringify(result), audit=JSON.stringify(planner);
+if(Buffer.byteLength(choice)>16384 || Buffer.byteLength(audit)>1048576) throw Error('selection size');
+process.stdout.write(choice+'\\n'+audit);"""
     data=json.dumps(dict(pins=checked,report=value,members=members,eligible=eligible)).encode()
     answer=call(node,"--input-type=module","-e",glue,selector.resolve().as_uri(),env={},
                 input=data,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=4)
     after=time.monotonic_ns()
+    choice,separator,audit=answer.stdout.partition(b"\n")
     need(before<=after<until and sha(report)==report_hash and
          sha(out/"live-ready.json")==challenge and sha(out/"observation.json")==observation_sha and
-         len(answer.stdout)<=16384,"late or changed selection")
-    result=json.loads(answer.stdout)
+         separator and 0<len(choice)<=16384 and 0<len(audit)<=1048576,"late or changed selection")
+    result=json.loads(choice)
     need(set(result)=={"decision","admittedMenu","nomination"} and
          result["decision"]=="INSPECTED_CLOSE" and result["admittedMenu"]==[],"unexpected intervention")
+    chosen=result["nomination"]
+    plan=json.loads(audit)
+    need((chosen is None and plan is None) or
+         (isinstance(chosen,dict) and isinstance(plan,dict) and plan["winner"]==chosen["choice"] and
+          [x["id"] for x in plan["input"]["menu"]]==[plan["winner"]] and
+          [r["id"] for r in plan["ranks"]]==[plan["winner"]] and
+          plan["supportRefs"]==chosen["supportRefs"]),"unbound planner receipt")
     record("healthy-nomination.json",dict(pins=checked,selectorSha256=pins[str(selector)],
            endedNs=str(after),eligible=eligible,result=result))
-    chosen=result["nomination"]
     need(chosen and chosen["report"]==report_hash and chosen["ready"]==challenge and
          chosen["observation"]==observation_sha and
          dict(id=chosen["choice"],member=chosen["cut"]) in eligible,"missing bound nomination")
@@ -395,6 +404,10 @@ process.stdout.write(JSON.stringify(choice));"""
     need(0<len(raw)<=2816,"nomination exceeds private frame")
     payload=base64.urlsafe_b64encode(raw).rstrip(b"=")
     selection_sha=sha(out/"healthy-nomination.json")
+    record("healthy-planner.json",dict(schema="cc-healthy-planner-v1",pins=checked,
+           influence="not-demonstrated",
+           selectorSha256=pins[str(selector)],plannerSha256=planner_sha,eligible=eligible,
+           nominationSha256=selection_sha,plan=plan))
     return report_hash,selection_sha,payload
 
 
@@ -683,54 +696,84 @@ os.close(parent)
     verify_chrome()
     success("dependencies",480,["/bin/bash","-ec",'mkdir -p "$HOME/bin"; corepack enable --install-directory "$HOME/bin"; export PATH="$HOME/bin:$PATH"; pnpm install --frozen-lockfile'],isolated=False)
     browser_check("load",repo,[node,"--import","./scripts/tsx.mjs",str(qa/"healthy-browser.mjs")])
-    # Synthetic attribution checks only. No access to chat state, evidence,
-    # network, or controller. Never substitute these results for an actual write.
+    suites={"scripts/qa/chaos-claw/original-post-transport.test.ts":{"count":20,"sha256":"1d25e465f32751ad36beff79a3bca6c31bd866aa0caf7b9ce88bac7072b9096f","titles":[]},"scripts/qa/chaos-claw/storage-answer-commits.test.ts":{"count":16,"sha256":"1a585a903bc99ad99e2fe15e6604c8c3caef7fa1cbc9fe63ee58757c16e92441","titles":[]},"scripts/qa/chaos-claw/storage-control-evidence.test.ts":{"count":7,"sha256":"fd3de6b11c072488bf8ae8fa72961639745a7b1d0777892b8b123374df095c0f","titles":[]},"scripts/qa/chaos-claw/storage-driver.test.ts":{"count":26,"sha256":"70b4eb343080357b7d38259fa12c4e563384d98633ca3ac76caebe86319d45a4","titles":[]},"scripts/qa/chaos-claw/storage-fresh-reader.test.ts":{"count":6,"sha256":"531a884294254d054e35d436d9dc7ac5a5bf3a712fdcc98bc336e401caf53869","titles":[]},"scripts/qa/chaos-claw/storage-gateway-link.test.ts":{"count":11,"sha256":"5db8bf5ceec290ab0f7497765974ab1271736a2bd5a7ececaf6fdc9c3d6d8e37","titles":[]},"scripts/qa/chaos-claw/storage-input-binding.test.ts":{"count":47,"sha256":"643dd0c3b84e51115e091c413269ef2a7f4f70fa3a150b73243a2719fc3b824b","titles":[]},"scripts/qa/chaos-claw/storage-io-native.test.ts":{"count":24,"sha256":"ab9668c75f3cc7995cbfd4d349967ba80bb8e84a2a51f0f0091b6e8fc5154950","titles":[]},"scripts/qa/chaos-claw/storage-records.test.ts":{"count":18,"sha256":"6ce36586c5415a3d6504d5cad9282053458beb3af3fbf8e53acb67bc0961da38","titles":[]},"scripts/qa/chaos-claw/writer-witness-actor.test.ts":{"count":13,"sha256":"b91828d8d01cabd9310bb1a1c5f52e54e62bde4f9aab78629dbf0a86a060f028","titles":[]},"scripts/qa/chaos-claw/writer-witness-sink.test.ts":{"count":4,"sha256":"b28c0817568f9de805d9d878195f283a04806e9f47bb8fb3da426453a6c12575","titles":[]},"scripts/qa/chaos-claw/mounted-chat.test.ts":{"count":9,"sha256":"bda2019e2f7273298c7b02c24ac70fa9d892846a41c269ed31294c360b3e5e44","titles":[]},"scripts/qa/chaos-claw/storage-admission.test.ts":{"count":15,"sha256":"5960450236e0ce86bf295180bf35f94b16ddf25c312422c695ae7bcd6193d2c2","titles":[]},"scripts/qa/chaos-claw/storage-io.test.ts":{"count":29,"sha256":"6ca20257fc97fa92c2bb877037520542253903530ea36b7b83727ea9af4c22c0","titles":[]},"scripts/qa/chaos-claw/storage-outcome.test.ts":{"count":115,"sha256":"f9301a80dff8ca84ee80ec8e6f29e3187268ff2acd3b9aab11275d4d598f2ec4","titles":["recognizes transferred input custody, not a missing stage row","K01 admitted input missing","K02 wire final without answer","K03 second accepted ID","K04 displayed final then fresh absence then visible commit","K05 different read label, same transaction","K05 same store, wrong branch","K06 authoritative empty","K06 lost committed control","K07 final R without admitted input","K07 answer without R lifecycle success","K07 idle and no fresh read","K08 unrelated SQLITE_FULL","K08 wrong write despite same run","K09 control lacks visible final","K09 receiver reset","K10 late callback erases unsent R","K10 categorical no-effect copy","K10 unconditional retry advice","normalized status is not raw admission","wrong committed tool result","M in envelope differs from receiver","tool envelope has no M","wrong actual tool call","same digest but different captured envelope","missing append identity","neighbor event in same session/command","F stage receipt is not transcript ancestry","missing exact event lookup","wrong K:user despite correct run and body","data-only flags","mixed flags","same name but wrong emitter ABI","another filesystem","stop requested but not joined","safety stop","deadline releases are not successful releases","wrong activation receipt","ACK precedes the confirmed stop","overlapping decision/ACK with no causal link","failure response despite matching M","changed body despite matching M","old stop-after-failure ordering","capacity freed when stopping generator","capacity relief before the selected error","call_id component alone is not T","guest copied the same I/O label","deferred writeback lacks kernel linkage","I/O link belongs to another failure","overlap is not proof of order","changed mount","aborted frame alone","does not infer usable data capacity from a metadata error or a nonempty sample","can recover on R without resolving F","reads the actual event ID, receiver ID out:1 and active lineage true","reads the actual event ID, receiver ID wrong-M and active lineage true","reads the actual event ID, receiver ID out:1 and active lineage false","relates return undefined to actual guarded append and fresh row","relates return f to actual guarded append and fresh row","cannot repair a foreign preexisting run by overwriting it","refuses inconsistent pre-guard already-bound hash relation","refuses inconsistent pre-guard add-run-id hash relation","rejects equal payloads from different observed occurrences","does not ignore content in actual serialized append","does not ignore result data in actual serialized append","does not ignore sibling metadata in actual serialized append","does not ignore wrong stored run in actual serialized append","does not ignore missing stored run in actual serialized append","leaves item suffix unbound","leaves host bytes unbound","leaves missing worker unbound","leaves missing prediction unbound","retains an independently observed stored run discrepancy","retains an independently observed stored item discrepancy","retains an independently observed stored data discrepancy","retains an independently observed stored sibling discrepancy","cannot establish commit from input key","cannot establish commit from wrong decoded E","cannot establish commit from wrong seq","cannot establish commit from foreign fetch","cannot establish commit from stale read","cannot establish commit from missing digest","cannot establish commit from missing read","activation and ACK can be witnessed without any later writer fault","N01: duplicate reads of the same creation do not count twice","N02: a preview and later positive read alone do not date a commit","accepts an actual causal receipt when the clocks cannot order the write","matches storage only with two observed same-write grants for the sealed demand","metadata alone cannot confirm storage attribution: omitted demand","metadata alone cannot confirm storage attribution: missing original grant","metadata alone cannot confirm storage attribution: missing replay grant","metadata alone cannot confirm storage attribution: missing both grants","refuses a pair with duplicate","refuses a pair with repacked","refuses a pair with input drift","refuses a pair with no cleanup","refuses a pair with no creation","refuses a pair with same VM","refuses a pair with same job","refuses a pair with late seal","refuses a pair with bad signature","refuses a pair with changed materialization","refuses a pair with substituted revision","refuses a pair with both demands substituted","refuses a pair with invalid sealed demand","keeps recovery separate: one cause unknown","keeps recovery separate: both causes unknown","keeps recovery separate: other allocation evidence","accepts a JSZip member with exactly 64 MiB of decoded bytes","rejects a JSZip member that exceeds 64 MiB by one decoded byte","rejects legacy JSZip member error before end","rejects legacy JSZip member close before end","separates a contradicted return from a missing observation","two unobserved returns are not a replay match","retains an observed contradiction even when the two returns match"]},"scripts/qa/chaos-claw/healthy-storage-nomination.test.ts":{"count":11,"sha256":"58f87d52b7f0a00555260e6e5ef7cbcc7ca351d4bc208390f1cc092c4205c941","titles":["nominates from this live checkpoint without authority or a release","changes the nomination when valid support evidence changes with the same eligible choices","closes on a missing member or a substituted READY, observation, or report pin","rejects a different trial or expired healthy checkpoint","rejects missing or inconsistent storage witnesses even when the member bytes are repinned","produces one effect-free handoff for a distinct pending F on the same target","rejects a replayed C request and reuse of a spent release","rejects a substituted writer, generation, inode, FSID or process birth","rejects a different clock, a released acceptance, or a missing pre-ACK observation","refuses a missing or competing eligible singleton rather than choosing by array position","refuses a repinned report whose writer source or generation differs from its sealed rows"]},"scripts/qa/chaos-claw/lineage-simulation.test.ts":{"count":21,"sha256":"007c0df09534f444088dcc74ee9d6dbdcd423a642ecd966230d22f925db82428","titles":["walks the fired derivation once per shared event and excludes decoys and logical aliases","does not accept the anchor alone or incomplete, late, or substituted proof rows","keeps the singleton and joint minimal failures for all eight overlapping-route masks","finds all four cross-route minimal failures with no extras over sixteen disjoint-route masks","agrees with an exhaustive oracle for all 127 nonempty three-message conjunction families","executes a predicted cut, learns its surviving route, and revises the next omission menu","isolates a witnessed support change on a frozen forward decision and observes its actual winner","does not award choice influence for a valid new route that leaves the winner unchanged","certifies only the permitted omission domain and never drops a protected upstream event","retains uncovered masks at a decision or menu limit instead of declaring bounded safety","refuses nonpositive, unknown, cyclic, missing, and duplicate identities without a vacuous proof","recomputes the full run on fresh state and refuses changed inputs, evidence, or termination","rejects a forced legal non-winner even with matching choice and effect labels","protects a retry after EFF but counts it only when it arrives by EOT","shares a permanent outage from onset without erasing an earlier in-flight send or a peer send","refuses ambiguous timed identities, noncausal sends, and ill-defined failure windows","learns two successive surviving cuts and replays their actual derivations after a JSON round trip","rejects a suppressor whose deletion restores delivery under a larger failure set","rejects EFF equal to EOT before admitting a failure domain","allows individual omission at EFF minus one but protects the send at EFF from omission only","retains a sole late delivery as an incomplete baseline and refuses its replay"]},"extensions/qa-channel/src/bus-client.test.ts":{"count":20,"sha256":"021bd962b35fa10cf92ff39c38da37a0217c7a0121a8e3dd1c6c6710e575726e","titles":[]},"extensions/qa-lab/src/lab-server.test.ts":{"count":35,"sha256":"2d9cac84411d5b3549468475ccc3471742f0c769d26a0fb32a046451a236ac66","titles":[]},"extensions/qa-lab/src/storage-reply-hold.test.ts":{"count":6,"sha256":"b2eccf435967721f5a151f0078ecf322ed65eb04f2ea2cf2c0fb444bf9e48be4","titles":[]},"src/infra/sqlite-append-witness.test.ts":{"count":10,"sha256":"33ee08e809ecc3fe4ba290063cac8153f67a36ad678fa23d65a07cd153093fd0","titles":[]},"test/qa-channel-message-tool-delivery.test.ts":{"count":14,"sha256":"b587736dbe2345d8e7055392a7019557039b4fd92955c5963efb2fc65f8826de","titles":[]},"scripts/qa/chaos-claw/storage-exploration.test.ts":{"count":4,"sha256":"eb6624b2ffce1ab1a8a97a365bd81d850350016b1f8e270b1dec13c05db6cc6e","titles":["does not qualify reversed arms, a missing value, a wrong value or agreement","deletes a redundant read without demanding its old ranking or replacing its operand","covers every known support with an inclusion-minimal structural cut without closing unknowns","selects one safe affordable action and distinguishes new support from replay"]}}
+    planner=qa/"lineage-planner.ts"
+    need(sha(planner)=="0c880d68b2b96dd5d143df6f167de2e80a1a804c943b084797370b3ebfc74501","planner changed")
+    for name,wanted in suites.items():
+        need(sha(Path(name))==wanted["sha256"],"changed test")
+        pins[name]=wanted["sha256"]
+    pins[str(planner)]=sha(planner)
     verify()
-    success("reservation-checks",120,[node,"--input-type=module","-e",r"""
+    check_result=stage("reservation-checks",540,[node,"--input-type=module","-e",r"""
 import assert from 'node:assert/strict';
 import {readFileSync,writeFileSync,mkdtempSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {relative,join} from 'node:path';
-const root=mkdtempSync('/tmp/cc-reservation-');
-const files=join(root,'cases.json'), report=join(root,'report.json');
-const wanted=['scripts/qa/chaos-claw/storage-io.test.ts','scripts/qa/chaos-claw/storage-outcome.test.ts',
-              'scripts/qa/chaos-claw/healthy-storage-nomination.test.ts'];
-const expected=[29,87,11];
-writeFileSync(files,JSON.stringify(wanted),{flag:'wx',mode:0o400});
-const result=spawnSync(process.execPath,['scripts/run-vitest.mjs','run','--config','test/vitest/vitest.tooling-isolated.config.ts',...wanted,
+import {createHash} from 'node:crypto';
+const root=mkdtempSync('/tmp/cc-checks-');
+const expected=JSON.parse(process.argv[1]), results=[];
+const qa='scripts/qa/chaos-claw/', discovery=qa+'storage-exploration.test.ts';
+const all=Object.keys(expected);
+const locked='explores witnessed branch membership and replays retained choices on fresh stores';
+const groups=[all.filter(f=>f.startsWith(qa)&&f!==discovery),[discovery],...all.filter(f=>!f.startsWith(qa)).map(f=>[f])];
+const digest=b=>createHash('sha256').update(b).digest('hex');
+const titlesHash=names=>digest(JSON.stringify([...names].sort()));
+for(const [index,selected] of groups.entries()){
+  const files=join(root,index+'-files.json'),report=join(root,index+'-result.json');
+  writeFileSync(files,JSON.stringify(selected),{flag:'wx',mode:0o400});
+  const options=index<2?['--config','test/vitest/vitest.tooling-isolated.config.ts']:[];
+  const env=index<2?{...process.env,OPENCLAW_VITEST_INCLUDE_FILE:files}:process.env;
+  if(index===1) options.push('--testNamePattern','(does not qualify reversed arms|deletes a redundant read|covers every known support|selects one safe affordable action)');
+  const result=spawnSync(process.execPath,['scripts/run-vitest.mjs','run',...options,...selected,
     '--configLoader=runner','--maxWorkers=1','--no-file-parallelism','--reporter=json','--outputFile.json='+report],
-    {stdio:'ignore',env:{...process.env,OPENCLAW_VITEST_INCLUDE_FILE:files}});
-assert.equal(result.status,0);
-const doc=JSON.parse(readFileSync(report,'utf8'));
-assert.equal(doc.success,true);
-assert.equal(doc.numTotalTests,127);
-assert.equal(doc.numPassedTests,127);
-assert.deepEqual(doc.testResults.map(x=>relative(process.cwd(),x.name)).sort(),[...wanted].sort());
-for(const row of doc.testResults){
-  const idx=wanted.indexOf(relative(process.cwd(),row.name));
-  assert.equal(row.status,'passed');
-  assert.equal(row.assertionResults.length,expected[idx]);
-  for(const test of row.assertionResults)assert.equal(test.status,'passed');
-  const mustRun=['requires a real data grant in the failing buffered-write iteration',
-      'does not infer usable data capacity from a metadata error or a nonempty sample'];
-  if(idx===2){
-    const selectionTitles=[
-      "nominates from this live checkpoint without authority or a release",
-      "changes the nomination when valid support evidence changes with the same eligible choices",
-      "closes on a missing member or a substituted READY, observation, or report pin",
-      "rejects a different trial or expired healthy checkpoint",
-      "rejects missing or inconsistent storage witnesses even when the member bytes are repinned",
-      "produces one effect-free handoff for a distinct pending F on the same target",
-      "rejects a replayed C request and reuse of a spent release",
-      "rejects a substituted writer, generation, inode, FSID or process birth",
-      "rejects a different clock, a released acceptance, or a missing pre-ACK observation",
-      "refuses a missing or competing eligible singleton rather than choosing by array position",
-      "refuses a repinned report whose writer source or generation differs from its sealed rows"
-];
-    assert.deepEqual(row.assertionResults.map(t=>t.title).sort(),selectionTitles.sort());
-  }else assert.equal(row.assertionResults.filter(t=>t.title===mustRun[idx]).length,1);
+    {stdio:'ignore',env});
+  let doc;
+  try {doc=JSON.parse(readFileSync(report,'utf8'))} catch {process.stdout.write(JSON.stringify({group:index,exit:result.status,report:false}));process.exit(1)}
+  for (const row of doc.testResults) {
+    const file=relative(process.cwd(),row.name);
+    const tests=row.assertionResults.filter(t=>!(file===discovery&&t.title===locked&&['pending','skipped'].includes(t.status)));
+    const names=tests.map(t=>t.title);
+    const expectedFile=expected[file];
+    assert.ok(selected.includes(file)&&expectedFile);
+    const failed=tests.flatMap((t,i)=>t.status==='passed'?[]:[i]);
+    const titleOk=expectedFile.titles.every(title=>names.filter(name=>name===title).length===1);
+    const required=file===qa+'storage-io.test.ts'?'requires a real data grant in the failing buffered-write iteration':
+      file===qa+'storage-outcome.test.ts'?'does not infer usable data capacity from a metadata error or a nonempty sample':null;
+    const pass=row.status==='passed' && tests.length===expectedFile.count && failed.length===0 &&
+      titleOk && (!required||names.filter(n=>n===required).length===1) && digest(readFileSync(file))===expectedFile.sha256;
+    results.push({file,pass,count:tests.length,failed,titlesHash:titlesHash(names)});
+  }
+  const total=selected.reduce((n,f)=>n+expected[f].count,0);
+  const excluded=index===1?doc.testResults.flatMap(row=>row.assertionResults).filter(t=>t.title===locked&&['pending','skipped'].includes(t.status)).length:0;
+  if(result.status!==0||doc.success!==true||doc.numPassedTests!==total||doc.numTotalTests!==total+excluded||excluded>1||
+     !results.every(r=>r.pass)||!selected.every(f=>results.filter(r=>r.file===f).length===1)){
+     process.stdout.write(JSON.stringify({group:index,exit:result.status,results})); process.exit(1)
+  }
 }
-"""])
+assert.equal(results.length,all.length);
+process.stdout.write(JSON.stringify({results}));
+""",json.dumps(suites,separators=(",",":"))])
+    need(0<len(check_result.stdout)<=16384,"suite report missing")
+    suite_result=json.loads(check_result.stdout)
+    for row in suite_result.get("results",[]):
+        need(set(row)=={"file","pass","count","failed","titlesHash"} and row["file"] in suites and
+             type(row["pass"]) is bool and type(row["count"]) is int and
+             re.fullmatch("[a-f0-9]{64}",row["titlesHash"]) and
+             all(type(i) is int and i>=0 for i in row["failed"]),"invalid case record")
+    record("suites.json",dict(revision=head,attempt=trial,rows=suite_result.get("results",[]),
+                               excluded="historical-branch-only discovery"))
+    need(check_result.returncode==0 and sorted(r["file"] for r in suite_result["results"])==sorted(suites)
+         and all(r["pass"] and r["count"]==suites[r["file"]]["count"] and not r["failed"]
+                 for r in suite_result["results"]),"case mismatch")
+    verify()
+    success("static-checks",190,["/bin/bash","-euc",r"""
+      files=(scripts/qa/chaos-claw/{lineage-simulation,lineage-simulation.test,storage-outcome.test,storage-replay-comparison}.ts)
+      node scripts/run-tsgo.mjs --ignoreConfig --noEmit --strict --skipLibCheck --target es2023 --module nodenext --types node "${files[@]}"
+      node scripts/run-oxlint.mjs --tsconfig config/tsconfig/oxlint.scripts.json "${files[@]}"
+      node_modules/.bin/oxfmt --check "${files[@]}"
+      node scripts/run-tsgo.mjs --ignoreConfig --noEmit --strict --skipLibCheck --target es2023 --module nodenext --allowImportingTsExtensions --types node scripts/qa/chaos-claw/healthy-storage-nomination.ts
+    """])
+
     verify()
     success("build",600,["/bin/bash","-ec",'export PATH="$HOME/bin:$PATH"; pnpm build qaRuntime; pnpm run ui:build'],isolated=False)
     verify()

@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { structuralCuts } from "./lineage-planner.ts";
+import {
+  type DecisionInput,
+  type Support,
+  rankForward,
+  structuralCuts,
+} from "./lineage-planner.ts";
 
 type Obj = Record<string, unknown>;
 export type CheckpointPins = Readonly<{
@@ -80,6 +85,15 @@ function strings(x: unknown) {
 const esc = (x: string) => x.replaceAll("~", "~0").replaceAll("/", "~1");
 const sig = (cut: readonly string[]) => JSON.stringify([...cut].sort());
 
+type ResolvedSource = readonly [locator: string, memberSha256: string, valueSha256: string];
+type InspectionPlan = Readonly<{
+  supportRefs: readonly string[];
+  witnessSources: Readonly<Record<string, readonly ResolvedSource[]>>;
+  input: DecisionInput;
+  ranks: ReturnType<typeof rankForward>["ranks"];
+  winner: string;
+}>;
+
 export function nominateStorage(
   checkpoint: LiveCheckpoint,
   eligible: readonly EligibleChoice[],
@@ -88,12 +102,21 @@ export function nominateStorage(
   admittedMenu: readonly [];
   nomination: Nomination | null;
 }> {
-  const close = (nomination: Nomination | null) =>
-    Object.freeze({
+  return planStorageInspection(checkpoint, eligible).result;
+}
+
+export function planStorageInspection(
+  checkpoint: LiveCheckpoint,
+  eligible: readonly EligibleChoice[],
+) {
+  const close = (nomination: Nomination | null, planner: InspectionPlan | null = null) => ({
+    result: Object.freeze({
       decision: "INSPECTED_CLOSE" as const,
       admittedMenu: Object.freeze([] as const),
       nomination,
-    });
+    }),
+    planner,
+  });
   try {
     const { pins } = checkpoint;
     const r = decode(checkpoint.report, pins.reportSha256),
@@ -128,17 +151,20 @@ export function nominateStorage(
       }
       return v;
     }
-    function resolve(locator: string) {
+    function resolve(locator: string): ResolvedSource {
       const at = locator.indexOf("#/");
       must(at > 0);
-      let value: unknown = member(locator.slice(0, at));
+      const name = locator.slice(0, at);
+      let value: unknown = member(name);
       for (const encoded of locator.slice(at + 2).split("/")) {
         must(encoded && !/~(?![01])/.test(encoded));
         const k = encoded.replaceAll("~1", "/").replaceAll("~0", "~");
         must(value !== null && typeof value === "object" && Object.hasOwn(value, k));
         value = (value as Obj)[k];
       }
-      must(value !== null && value !== undefined);
+      const memberSha256 = hashes[name];
+      must(value !== null && value !== undefined && digest(memberSha256));
+      return [locator, memberSha256, sha(JSON.stringify(value))];
     }
     must(
       hashes["live-ready.json"] === pins.readySha256 &&
@@ -344,9 +370,10 @@ export function nominateStorage(
     );
     const atoms = new Set(supports.flat());
     must(atoms.size <= 10 && Object.keys(witnesses).length === atoms.size);
+    const resolved = new Map<string, ResolvedSource[]>();
     for (const atom of atoms) {
       must(Object.hasOwn(witnesses, atom));
-      for (const loc of strings(obj(witnesses[atom]).sources)) resolve(loc);
+      resolved.set(atom, strings(obj(witnesses[atom]).sources).map(resolve));
     }
     const cuts = list(structure.cuts).map(strings),
       expected = structuralCuts(supports, false).cuts;
@@ -362,17 +389,52 @@ export function nominateStorage(
       ),
     );
     if (matches.length !== 1) return close(null);
-    const { choice, i } = matches[0]!,
-      atom = choice.member;
-    const supportRefs = supports.flatMap((s, j) =>
-      s.includes(atom) ? ["/knownSupports/" + j] : [],
+    const fact = "mounted-chat/durable-visible-answer-on-state@" + pins.observationSha256;
+    const bindings = supports.map((members, j) => {
+      const ref = "/knownSupports/" + j;
+      const sources = members.map((member) => {
+        const locators = resolved.get(member);
+        must(locators);
+        return locators;
+      });
+      const receipt = sha(JSON.stringify([fact, pins.reportSha256, ref, members, sources]));
+      const support: Support = { fact, members, receipt };
+      return { ref, support };
+    });
+    const input: DecisionInput = {
+      seed: pins.reportSha256,
+      state: pins.readySha256,
+      step: 0,
+      remaining: 1,
+      menu: matches.map(({ choice }) => ({
+        id: choice.id,
+        group: "inspect",
+        safe: true,
+        cost: 1,
+        observes: fact,
+      })),
+      history: [],
+      witnesses: [],
+      supports: bindings.map((b) => b.support),
+    };
+    const { ranks, chosen } = rankForward(input);
+    const selected = matches.find(({ choice }) => choice.id === chosen);
+    const [top] = ranks;
+    must(
+      selected &&
+        ranks.length === 1 &&
+        top?.id === chosen &&
+        top.alternatives === supports.length &&
+        top.knownCutWidth === 1,
     );
-    must(supportRefs.length === supports.length);
+    const atom = selected.choice.member;
+    must(supports.every((s) => s.includes(atom)));
+    const supportRefs = bindings.map((b) => b.ref);
     return close(
       Object.freeze({
         cut: atom,
-        choice: choice.id,
-        cutRef: "/structure/cuts/" + i,
+        choice: chosen,
+        cutRef: "/structure/cuts/" + selected.i,
         supportRefs: Object.freeze(supportRefs),
         witnessRef: "/witnesses/" + esc(atom),
         sources: Object.freeze(strings(obj(witnesses[atom]).sources)),
@@ -381,6 +443,7 @@ export function nominateStorage(
         observation: pins.observationSha256,
         control,
       }),
+      { supportRefs, witnessSources: Object.fromEntries(resolved), input, ranks, winner: chosen },
     );
   } catch {
     return close(null);
