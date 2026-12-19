@@ -5,7 +5,6 @@ import {
   readDatabasePathIdentitySync,
 } from "../../infra/sqlite-worker-identity.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
-import { ownedWorkerBytes } from "../../infra/worker-transfer-bytes.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import { hasAgentDatabaseMaintenanceAuthority } from "../../state/openclaw-agent-db-lease.js";
 import { retainOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
@@ -25,6 +24,7 @@ import {
   getOpenClawDatabaseMaintenanceScope,
   isOpenClawDatabaseMaintenanceWorkerAccess,
 } from "../../state/openclaw-state-db-async-lifecycle.js";
+import type { MaterializedSessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import type {
   DeleteSessionEntryLifecycleParams,
   SqliteSessionReclamationDiagnostics,
@@ -485,18 +485,37 @@ export async function runSqliteSessionReclamation(
   );
 }
 
-function prepareReclamationWorkerTransferList(plan: SqliteArchiveReclamationPlan): ArrayBuffer[] {
+/**
+ * Baut eine Plan-Kopie fuer den Worker-Transfer, ohne den gecachten Plan zu
+ * veraendern.
+ *
+ * Vorher hat dieser Aufbau die transferierten Buffers direkt an die
+ * Plan-Objekte gehaengt; `postMessage` detacht sie danach. Wird derselbe Plan
+ * erneut verwendet (Retry nach einem busy-Refusal), waren die Buffers detached -
+ * der Retry bekam leere Archive-Bytes und der Cleanup wurde wieder fatal.
+ *
+ * Deshalb bekommen die transferierten Kopien **eigene** Buffers. Der gecachte
+ * Plan bleibt unveraendert und damit ueber mehrere Durchlaeufe verwendbar.
+ */
+export function prepareReclamationWorkerTransferPlan(plan: SqliteArchiveReclamationPlan): {
+  plan: SqliteArchiveReclamationPlan;
+  transferList: ArrayBuffer[];
+} {
   const buffers = new Set<ArrayBuffer>();
+  const materializedPlans: MaterializedSessionStateDeletePlan[] = [];
   for (const materializedPlan of plan.materializedPlans) {
     const archive = materializedPlan.archive;
     if (!archive) {
+      materializedPlans.push(materializedPlan);
       continue;
     }
-    const bytes = ownedWorkerBytes(archive.bytes);
-    materializedPlan.archive = { ...archive, bytes };
+    // Eigene Kopie der Bytes: der Original-Buffer bleibt unberuehrt.
+    const bytes = new Uint8Array(archive.bytes.byteLength);
+    bytes.set(archive.bytes);
+    materializedPlans.push({ ...materializedPlan, archive: { ...archive, bytes } });
     buffers.add(bytes.buffer);
   }
-  return [...buffers];
+  return { plan: { ...plan, materializedPlans }, transferList: [...buffers] };
 }
 
 const BACKGROUND_RECLAMATION_PLAN_KINDS = new Set<SqliteArchiveReclamationPlan["kind"]>([
@@ -542,10 +561,15 @@ async function runPreparedSqliteSessionReclamation(
     assertRequestCurrent(operation);
   };
   assertCommitAllowed();
+  // Der Worker bekommt eine Plan-Kopie mit eigenen Buffers. `postMessage`
+  // detacht die transferierten Buffers - wuerde der gecachte Plan selbst
+  // transferiert, waeren seine Archive-Bytes danach detached und ein Retry
+  // (z. B. nach einem busy-Refusal) wuerde leere Archive schreiben.
+  const transfer = prepareReclamationWorkerTransferPlan(plan);
   return await worker.run({
     claim,
     validationOwner: owner.validationOwner,
-    plan,
+    plan: transfer.plan,
     diagnostics: params.diagnostics,
     onResultReceived: params.onMaintenanceMcpCommit
       ? (result) => {
@@ -632,6 +656,6 @@ async function runPreparedSqliteSessionReclamation(
         }
         throw error;
       }),
-    transferList: prepareReclamationWorkerTransferList(plan),
+    transferList: transfer.transferList,
   });
 }
