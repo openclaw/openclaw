@@ -13,7 +13,7 @@ export type CliThreadAction = (typeof CHANNEL_THREAD_COMMANDS)[ThreadOperation];
 const operationNames = Object.keys(CHANNEL_THREAD_COMMANDS) as ThreadOperation[];
 const commandNames = new Set<string>(Object.values(CHANNEL_THREAD_COMMANDS));
 
-type DeliveryChannel = Pick<ChannelPlugin, "id" | "capabilities" | "threading">;
+export type DeliveryChannel = Pick<ChannelPlugin, "id" | "capabilities" | "threading">;
 
 export function acceptsDeliveryThreadId(plugin: Partial<DeliveryChannel>): boolean {
   // Catalogs can include partial channel descriptors. Only a declared opt-out

@@ -276,8 +276,7 @@ export function normalizeMessageActionInput(params: {
           target,
           toolContext,
           selectAfterLookup: typeof selected === "function" ? selected : undefined,
-          resolveAutoThreadId:
-            threadTarget === "delivery" ? params.threading.resolveAutoThreadId : undefined,
+          inherit: threadTarget === "delivery" && Boolean(params.threading.resolveAutoThreadId),
           nativeTarget: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions),
         }
       : undefined;

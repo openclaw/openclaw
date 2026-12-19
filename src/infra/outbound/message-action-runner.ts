@@ -687,7 +687,7 @@ export async function runMessageAction(
               plugin: channelPlugin,
             }));
 
-          if (route.threadRecipient?.resolveAutoThreadId) {
+          if (route.threadRecipient?.inherit) {
             input.preparedThreadTarget = resolvedTarget;
           }
 

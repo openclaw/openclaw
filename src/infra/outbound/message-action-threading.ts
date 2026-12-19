@@ -1,5 +1,6 @@
 import { readToolStringParam } from "../../agents/tools/common.js";
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
+import { deliveryThreadIssue, type DeliveryChannel } from "../../channels/plugins/thread-actions.js";
 import type {
   ChannelId,
   ChannelThreadingAdapter,
@@ -8,7 +9,6 @@ import type {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ResolvedActionContext } from "./message-action-contracts.js";
 
-type ResolveAutoThreadId = NonNullable<ChannelThreadingAdapter["resolveAutoThreadId"]>;
 type ResolveReplyTransport = NonNullable<ChannelThreadingAdapter["resolveReplyTransport"]>;
 type MatchesToolContextTarget = NonNullable<ChannelThreadingAdapter["matchesToolContextTarget"]>;
 
@@ -23,7 +23,7 @@ export function resolveAndApplyOutboundThreadId(
     to: string;
     accountId?: string | null;
     toolContext?: ChannelThreadingToolContext;
-    resolveAutoThreadId?: ResolveAutoThreadId;
+    autoThreadPlugin?: DeliveryChannel;
     resolveReplyTransport?: ResolveReplyTransport;
     replyToIsExplicit?: boolean;
   },
@@ -33,19 +33,24 @@ export function resolveAndApplyOutboundThreadId(
     return undefined;
   }
   const replyToId = readToolStringParam(actionParams, "replyTo");
-  const autoResolvedThreadId = threadId
-    ? undefined
-    : context.resolveAutoThreadId?.({
-        cfg: context.cfg,
-        accountId: context.accountId,
-        to: context.to,
-        toolContext: context.toolContext,
-        replyToId: context.replyToIsExplicit === false ? undefined : replyToId,
-      });
-  const resolvedThreadId = threadId ?? autoResolvedThreadId;
-  if (autoResolvedThreadId) {
-    actionParams.threadId = autoResolvedThreadId;
+  const plugin = threadId ? undefined : context.autoThreadPlugin;
+  const inherited = plugin?.threading?.resolveAutoThreadId?.({
+    cfg: context.cfg,
+    accountId: context.accountId,
+    to: context.to,
+    toolContext: context.toolContext,
+    replyToId: context.replyToIsExplicit === false ? undefined : replyToId,
+  });
+  if (plugin && inherited !== undefined) {
+    // Inheritance can run after explicit input validation. Check it before
+    // the resolved ID can select another account or reach a preview or send.
+    const issue = deliveryThreadIssue(plugin, inherited);
+    if (issue) {
+      throw new Error(issue);
+    }
+    actionParams.threadId = inherited;
   }
+  const resolvedThreadId = threadId ?? inherited;
   if (replyToId && resolvedThreadId) {
     const canonicalReplyToId = context.resolveReplyTransport?.({
       cfg: context.cfg,
@@ -74,9 +79,7 @@ export function resolveActionDeliveryThread(
     to,
     accountId: ctx.accountId,
     toolContext: ctx.input.toolContext,
-    resolveAutoThreadId: ctx.input.preparedThreadTarget
-      ? undefined
-      : threading?.resolveAutoThreadId,
+    autoThreadPlugin: ctx.input.preparedThreadTarget ? undefined : ctx.channelPlugin,
     resolveReplyTransport:
       replyToIsExplicit === undefined ? undefined : threading?.resolveReplyTransport,
     replyToIsExplicit,

@@ -644,14 +644,14 @@ export async function resolveMessageTarget(params: {
   if (resolvedTarget && params.threadRecipient?.selectAfterLookup) {
     applyMessageThreadId(params.args, params.threadRecipient.selectAfterLookup(resolvedTarget.to));
   }
-  if (resolvedTarget && params.threadRecipient?.resolveAutoThreadId) {
-    const { toolContext, resolveAutoThreadId, nativeTarget } = params.threadRecipient;
+  if (resolvedTarget && params.threadRecipient?.inherit) {
+    const { toolContext, nativeTarget } = params.threadRecipient;
     resolveAndApplyOutboundThreadId(params.args, {
       cfg: params.cfg,
       accountId: params.accountId,
       to: nativeTarget ?? resolvedTarget.to,
       toolContext,
-      resolveAutoThreadId,
+      autoThreadPlugin: params.plugin,
     });
   }
 
