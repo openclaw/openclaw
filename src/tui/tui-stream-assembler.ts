@@ -73,7 +73,13 @@ export class TuiStreamAssembler {
     return Boolean(this.runs.get(runId)?.displayText);
   }
 
-  finalize(runId: string, message: unknown, showThinking: boolean, errorMessage?: string): string {
+  finalize(
+    runId: string,
+    message: unknown,
+    showThinking: boolean,
+    errorMessage?: string,
+    showEmptyPlaceholder = true,
+  ): string {
     const state = this.runs.get(runId) ?? this.createRunState();
     this.updateRunState(state, message, showThinking);
     const responseText = resolveFinalAssistantText({
@@ -81,15 +87,14 @@ export class TuiStreamAssembler {
       errorMessage,
       message,
     });
-    const omitEmptyPlaceholder = responseText === "(no output)" && Boolean(state.thinkingText);
     const finalText = composeThinkingAndContent({
       thinkingText: state.thinkingText,
-      contentText: omitEmptyPlaceholder ? "" : responseText,
+      contentText: responseText,
       showThinking,
     });
 
     this.runs.delete(runId);
-    return finalText || "(no output)";
+    return finalText || (showEmptyPlaceholder ? "(no output)" : "");
   }
 
   drop(runId: string) {
