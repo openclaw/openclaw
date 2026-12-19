@@ -6,12 +6,7 @@
 import type { GetReplyOptions } from "../auto-reply/get-reply-options.types.js";
 import { mapReplyDispatchCounts } from "../auto-reply/reply/reply-dispatcher.types.js";
 import type { FinalizedMsgContext } from "../auto-reply/templating.js";
-import {
-  deliverInboundReplyWithMessageSendContextCore,
-  isDurableInboundReplyDeliveryHandled,
-  throwIfDurableInboundReplyDeliveryFailed,
-  type DurableInboundReplyDeliveryOptions,
-} from "../channels/turn/durable-delivery.js";
+import type { DurableInboundReplyDeliveryOptions } from "../channels/turn/durable-delivery.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   normalizeOutboundReplyPayloadCore,
@@ -113,25 +108,8 @@ export async function dispatchInboundReplyWithBase(
     delivery: {
       preparePayload: (payload): OutboundReplyPayload =>
         payload && typeof payload === "object" ? normalizeOutboundReplyPayloadCore(payload) : {},
-      deliver: async (payload, info) => {
-        if (durable) {
-          const result = await deliverInboundReplyWithMessageSendContextCore({
-            cfg: base.cfg,
-            channel: base.channel,
-            accountId: base.accountId,
-            agentId: base.agentId,
-            ctxPayload: base.ctxPayload,
-            payload,
-            info,
-            ...durable,
-          });
-          throwIfDurableInboundReplyDeliveryFailed(result);
-          if (isDurableInboundReplyDeliveryHandled(result)) {
-            return result.delivery;
-          }
-        }
-        return await deliver(payload as OutboundReplyPayload);
-      },
+      ...(durable ? { durable } : {}),
+      deliver: async (payload) => await deliver(payload as OutboundReplyPayload),
       onError: onDispatchError,
     },
     replyPipeline: {},
