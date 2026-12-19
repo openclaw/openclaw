@@ -350,26 +350,29 @@ function recordedRequests(
 }
 
 /**
- * Whether the next request on `route` replays `messages` whole, the decision `selectSwitchView`
- * makes: a history this route read from its start, one it returned to warm, or one that fits.
+ * The view the next request on `route` reads, the decision `selectSwitchView` makes: undefined
+ * when it replays `messages` whole (a history this route read from its start, one it returned to
+ * warm, or one that fits), "idle" inside this route's own idle return view, "switch" inside a
+ * view of another model's history.
  */
-export function replaysWholeHistory(params: {
+export function nextRequestView(params: {
   messages: readonly AgentMessage[];
   route: string;
   maxBytes: number;
   recorded?: readonly AgentMessage[];
   now: number;
   cacheLifetimeMs: (history: readonly AgentMessage[]) => number | undefined;
-}): boolean {
-  return (
-    !mayUseSwitchView(params.messages, params.route, params.recorded) ||
-    selectSwitchView({
-      ...params,
-      pendingStart: params.messages.length,
-      pointer: () => ({ sessionKey: "", historyTool: false }),
-      entryId: () => undefined,
-    }) === undefined
-  );
+}): "idle" | "switch" | undefined {
+  if (!mayUseSwitchView(params.messages, params.route, params.recorded)) {
+    return undefined;
+  }
+  const view = selectSwitchView({
+    ...params,
+    pendingStart: params.messages.length,
+    pointer: () => ({ sessionKey: "", historyTool: false }),
+    entryId: () => undefined,
+  });
+  return view && (view.idleRun ? "idle" : "switch");
 }
 
 /** The model that wrote the newest answer, as `provider/model`. */
@@ -695,6 +698,8 @@ export function selectSwitchView(params: {
       switched: boolean;
       /** The view opened a cold return of the same route rather than a switch. */
       idle?: true;
+      /** The view opens or continues this route's own idle run, not another model's history. */
+      idleRun?: true;
       /** On a switch, what the request's replies record so the run's later turns keep the view. */
       record?: ContextHandoffRecord;
     }
@@ -1145,6 +1150,7 @@ export function selectSwitchView(params: {
     omitted: selection.omitted,
     switched,
     ...(idle ? { idle: true as const } : {}),
+    ...(idle || (!opened && servedIdleView(current)) ? { idleRun: true as const } : {}),
     ...(opened
       ? {
           record: {

@@ -311,6 +311,7 @@ describe("keep-warm eligibility", () => {
     middleProvider?: string;
     signedReasoning?: number;
     copiedFork?: true;
+    idleView?: true;
     awaiting?: "none" | "command" | "retired";
   }) {
     const target = params.cacheRoute ?? {
@@ -425,6 +426,10 @@ describe("keep-warm eligibility", () => {
         // The current model's first request after another model's answer was served a switch view.
         ...(turn === 1 && params.firstAnswer
           ? { __openclaw: { contextHandoff: { previousModel: "anthropic/gpt-5.6", omitted: 1 } } }
+          : {}),
+        // A cold return of this route was served an idle view that left out the first turn.
+        ...(turn === 1 && params.idleView
+          ? { __openclaw: { contextHandoff: { omitted: 2, idle: true } } }
           : {}),
       });
     }
@@ -1487,6 +1492,9 @@ describe("keep-warm eligibility", () => {
       firstAnswer: { provider: "anthropic", bytes: 9_000_000 },
       slot: "ping",
     },
+    // Its requests continue its own idle return view: the summary compacts that view, so the
+    // next cold return applies it instead of opening another view.
+    { name: "a large session inside its own idle return view", idleView: true, slot: "summary" },
     // Another model's large answer makes this route's next request a switch view, so it pings.
     {
       name: "a large session another model answered earlier, beyond the switch cap",
@@ -1605,6 +1613,7 @@ describe("keep-warm eligibility", () => {
           ...("middleProvider" in row ? { middleProvider: row.middleProvider } : {}),
           ...("signedReasoning" in row ? { signedReasoning: row.signedReasoning } : {}),
           ...("copiedFork" in row ? { copiedFork: true as const } : {}),
+          ...("idleView" in row ? { idleView: true as const } : {}),
         });
         if ("nativeMemory" in row) {
           vi.spyOn(memoryState, "getMemoryProviderRuntime").mockReturnValue({} as never);
