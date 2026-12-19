@@ -273,9 +273,13 @@ sharing.
 HTTP 404 and 410 responses remove the dead subscription unless a newer
 registration has replaced it. Re-enable notifications in that browser to
 subscribe again. Other failures retain the subscription. Failed events are not
-automatically retried; `retry=false` records that decision. A cleanup warning
-means removal failed, so the stale subscription may be attempted on the next
-event. Correct the reported storage problem before testing again.
+automatically retried, because a push service can accept a notification and lose
+the connection before it answers; `retry=false` records that decision. So that a
+connection a push service or network device dropped while idle does not fail the
+next notification, the Gateway closes a pooled push-service connection after 15
+seconds without traffic and opens a fresh one for the next send. A cleanup
+warning means removal failed, so the stale subscription may be attempted on the
+next event. Correct the reported storage problem before testing again.
 
 ### A chat app account says Not delivered
 
