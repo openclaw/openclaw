@@ -3,6 +3,11 @@
 import { GatewayProtocolClient } from "@openclaw/gateway-client/browser";
 import { afterEach, expect, it, vi } from "vitest";
 import { GatewayRequestError } from "../api/gateway-connect-errors.ts";
+import {
+  gatewayErrorFrame,
+  gatewayEventFrame,
+  gatewaySuccessFrame,
+} from "../test-helpers/gateway-frames.test-support.ts";
 import { createShellConfig } from "./app-shell-gateway.test-support.ts";
 
 afterEach(() => vi.useRealTimers());
@@ -28,11 +33,7 @@ it.each([
         void Promise.resolve().then(() => {
           handlers.open();
           handlers.message(
-            JSON.stringify({
-              type: "event",
-              event: "connect.challenge",
-              payload: { nonce: "fixture" },
-            }),
+            JSON.stringify(gatewayEventFrame("connect.challenge", { nonce: "fixture" })),
           );
         });
         return {
@@ -49,23 +50,18 @@ it.each([
               revision++;
               rejectApply = () =>
                 handlers.message(
-                  JSON.stringify({
-                    type: "res",
-                    id: frame.id,
-                    ok: false,
-                    error: {
+                  JSON.stringify(
+                    gatewayErrorFrame(frame.id, {
                       code: "UNAVAILABLE",
                       message: "config.apply persisted but was not applied to the active Gateway",
-                    },
-                  }),
+                    }),
+                  ),
                 );
             } else {
               handlers.message(
-                JSON.stringify({
-                  type: "res",
-                  id: frame.id,
-                  ok: true,
-                  payload:
+                JSON.stringify(
+                  gatewaySuccessFrame(
+                    frame.id,
                     frame.method === "connect"
                       ? { type: "hello-ok" }
                       : {
@@ -77,7 +73,8 @@ it.each([
                           valid: true,
                           issues: [],
                         },
-                }),
+                  ),
+                ),
               );
             }
           },
