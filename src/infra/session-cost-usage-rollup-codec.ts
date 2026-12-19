@@ -30,6 +30,7 @@ export type UsageCostJsonlCheckpoint = {
 export type UsageCostSqliteCheckpoint = {
   kind: "sqlite";
   generation?: string | null;
+  rewriteUpdatedAtMs?: number;
   maxSeq: number;
   eventCount: number;
   size: number;

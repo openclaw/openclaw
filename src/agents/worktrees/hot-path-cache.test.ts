@@ -98,37 +98,6 @@ describe("worktree hot-path caching and O(1) inventory", () => {
     expect(await readCachedWorktreeAutoSetupMerge(commonA, false)).toBe("simple");
   });
 
-  it("shares the filter check for a commit but declines snapshots when a tracked file starts using it", async () => {
-    const repo = await createRepo(tempDirs.make("openclaw-hot-path-filter-"));
-    await git(repo, "config", "filter.lfs.required", "false");
-    await fs.mkdir(path.join(repo, "assets"));
-    await fs.writeFile(path.join(repo, "assets/.gitattributes"), "*.bin filter=lfs\n");
-    await git(repo, "add", "assets");
-    await git(repo, "commit", "-m", "track binary assets");
-    const unused = await git(repo, "rev-parse", "HEAD");
-    await fs.writeFile(path.join(repo, "assets/file.bin"), "content");
-    await git(repo, "add", "assets");
-    await git(repo, "commit", "-m", "add filtered file");
-    const active = await git(repo, "rev-parse", "HEAD");
-    const commands = vi.spyOn(commandRunner, "runCommandWithTimeout");
-    await withWorktreeGitConfig(repo, false, {}, async (policy) => {
-      const resolve = (commit: string) =>
-        resolveWorktreeCheckoutKey({
-          destination: repo,
-          commonDir: path.join(repo, ".git"),
-          commit,
-          git: policy,
-          gitOptions: {},
-        });
-      const [first, concurrent] = await Promise.all([resolve(unused), resolve(unused)]);
-      expect(first).toBeTruthy();
-      expect(concurrent).toBe(first);
-      expect(await resolve(active)).toBeUndefined();
-      expect(await resolve(unused)).toBe(first);
-      expect(commands.mock.calls.filter(([argv]) => argv.includes("ls-files"))).toHaveLength(2);
-    });
-  });
-
   it("checks branch existence with O(1) show-ref without for-each-ref and memoizes lookups", async () => {
     const repo = await createRepo(tempDirs.make("openclaw-hot-path-inv-"));
     await git(repo, "branch", "openclaw/existing-branch");

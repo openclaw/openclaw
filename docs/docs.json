@@ -1524,7 +1524,7 @@
     },
     {
       "source": "/ci/control-ui-size-budgets",
-      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#control-ui-assets"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#control-ui-size-budgets"
     },
     {
       "source": "/ci/watching-pull-request-ci",
@@ -2045,6 +2045,18 @@
     {
       "source": "/channels/slack/events",
       "destination": "/channels/slack/messaging"
+    },
+    {
+      "source": "/cli/update/status-and-history",
+      "destination": "/cli/update#update-status"
+    },
+    {
+      "source": "/reference/database-engines",
+      "destination": "/gateway/postgresql"
+    },
+    {
+      "source": "/logging",
+      "destination": "/gateway/logging"
     }
   ],
   "navigation": {
@@ -3272,7 +3284,6 @@
                       },
                       "gateway/audit",
                       "gateway/telemetry",
-                      "logging",
                       "gateway/opentelemetry",
                       {
                         "group": "OpenTelemetry",
@@ -3566,7 +3577,6 @@
                       {
                         "group": "Update",
                         "pages": [
-                          "cli/update/status-and-history",
                           "cli/update/repair-and-recovery",
                           "cli/update/how-updates-run"
                         ]
@@ -3903,7 +3913,6 @@
                   },
                   "reference/transcript-hygiene",
                   "reference/memory-config",
-                  "reference/database-engines",
                   "reference/database-schemas",
                   {
                     "group": "Database schemas",
@@ -3945,6 +3954,7 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.15",
                   "releases/2026.12.14",
                   "releases/2026.12.13",
                   "releases/2026.12.12",

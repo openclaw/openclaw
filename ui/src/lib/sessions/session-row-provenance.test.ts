@@ -12,12 +12,14 @@ describe("session row provenance", () => {
     const provenance = createSessionRowProvenance();
     const held = row({ snapshotAt: 10, derivedTitle: "Earlier", lastMessagePreview: "Preview" });
     const fresh = row({ snapshotAt: 20, rowMode: "compact", derivedTitle: "Current" });
+    using assign = vi.spyOn(Object, "assign");
     using hasOwn = vi.spyOn(Object, "hasOwn");
     const merged = provenance.mergeRow(held, fresh);
     const checks = hasOwn.mock.calls.filter(([target]) => target === merged);
 
     expect(merged).toEqual({ ...fresh, lastMessagePreview: "Preview" });
     expect(checks).toHaveLength(2);
+    expect(assign.mock.calls.filter(([target]) => target === merged)).toHaveLength(0);
   });
 
   it("retains omitted assistant enrichment but respects explicit clearing receipts", () => {

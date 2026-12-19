@@ -263,7 +263,7 @@ describe("OpenShell standalone worker CLI", () => {
           unrelated: source.cloudWorkers.profiles.unrelated,
           native: {
             provider: "device",
-            settings: { device: deviceId, inference: "worker" },
+            settings: { device: deviceId },
           },
         },
       });
@@ -276,6 +276,50 @@ describe("OpenShell standalone worker CLI", () => {
       expect((await readConfig(configPath)).cloudWorkers.profiles.native.settings.device).toBe(
         deviceId,
       );
+      const legacy = {
+        ...source,
+        cloudWorkers: {
+          ...source.cloudWorkers,
+          profiles: {
+            ...source.cloudWorkers.profiles,
+            native: { provider: "device", settings: { device: deviceId, inference: "worker" } },
+          },
+        },
+      };
+      const legacyText = JSON.stringify(legacy);
+      await fs.writeFile(configPath, legacyText);
+      await expect(configure(legacy, "--device", deviceId, "--apply")).rejects.toThrow(
+        "worker-local inference",
+      );
+      expect(await fs.readFile(configPath, "utf8")).toBe(legacyText);
+    });
+  });
+
+  it("refuses a required profile with any inference but Gateway, leaving config untouched", async () => {
+    await withConfigHome(async (_home, configPath) => {
+      const withInference = (inference: string) => ({
+        ...config(),
+        cloudWorkers: {
+          profiles: { native: { provider: "device", settings: { device: deviceId, inference } } },
+        },
+      });
+      run.mockResolvedValue({ code: 0, stdout: JSON.stringify({ deviceId }) });
+      vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      const local = withInference("local");
+      const localText = JSON.stringify(local);
+      await fs.writeFile(configPath, localText);
+      await expect(configure(local, "--device", deviceId, "--required", "--apply")).rejects.toThrow(
+        'Remove its settings.inference or set it to "gateway"',
+      );
+      expect(await fs.readFile(configPath, "utf8")).toBe(localText);
+
+      const gateway = withInference("gateway");
+      await fs.writeFile(configPath, JSON.stringify(gateway));
+      await configure(gateway, "--device", deviceId, "--required", "--apply");
+      expect((await readConfig(configPath)).cloudWorkers).toMatchObject({
+        requiredProfile: "native",
+        profiles: { native: { settings: { device: deviceId, inference: "gateway" } } },
+      });
     });
   });
 });

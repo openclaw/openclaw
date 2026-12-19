@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { server } from "vitest/browser";
 import type { StoredDurableComposerDraft } from "./composer-draft-store-codec.ts";
 import {
   listDurableChatDraftPresence,
+  prepareDurableComposerRecovery,
   readDurableComposerDraft,
   subscribeDurableComposerDraftChanges,
   writeDurableComposerDraft,
@@ -241,4 +242,161 @@ it("does not return partial presence after a cursor transaction abort", async ()
     return request;
   });
   expect(await listDurableChatDraftPresence(owner)).toEqual({ status: "storage-failed" });
+});
+
+const firstLegacyScope = "agent:work:first\u0000agent:work";
+const secondLegacyScope = "agent:work:second\u0000agent:work";
+const recoveredScope = (scopeKey: string) => `chat:v3:${scopeKey}`;
+
+it.each(server.browser === "webkit" ? [true] : [false, true])(
+  "recovers ordered drafts without bulk payload reads (buffer: %s)",
+  async (buffer) => {
+    const first = record(firstLegacyScope, {
+      text: "first draft",
+      revision: 3,
+      writeId: "first",
+      attachments: [attachment(buffer)],
+    });
+    const second = record(secondLegacyScope, {
+      text: "",
+      revision: 5,
+      writeId: "second",
+      attachments: [attachment(buffer)],
+    });
+    const ambiguous = record("global\u0000agent:work");
+    await seed([
+      second,
+      ambiguous,
+      ...Array.from({ length: 19 }, (_, index) =>
+        record(`chat:v3:existing-${index}`, { attachments: [attachment(buffer)] }),
+      ),
+      first,
+    ]);
+    prohibitBulkReads();
+    const result = await prepareDurableComposerRecovery(owner);
+    assert(result.status === "ready");
+    expect(result.entries.map((entry) => entry.scopeKey)).toEqual([
+      second.scopeKey,
+      ambiguous.scopeKey,
+    ]);
+    expect(result.entries[0]).toMatchObject({
+      revision: second.revision,
+      writeId: second.writeId,
+      text: "",
+      attachmentNames: ["application/octet-stream"],
+    });
+    const migrated = await readDurableComposerDraft({
+      ...owner,
+      scopeKey: recoveredScope(first.scopeKey),
+    });
+    assert(migrated.status === "found");
+    expect(migrated.draft).toMatchObject({
+      revision: first.revision,
+      writeId: first.writeId,
+      text: first.text,
+    });
+    expect(new Uint8Array(await migrated.draft.attachments[0]!.blob.arrayBuffer())).toEqual(
+      new Uint8Array([1, 2, 3]),
+    );
+    expect(await stored(first.scopeKey)).toMatchObject({ text: "", attachments: [] });
+    expect(await stored(second.scopeKey)).toEqual(second);
+    expect(await prepareDurableComposerRecovery(owner)).toEqual(result);
+  },
+);
+
+it("counts every active draft before migrating earlier legacy keys", async () => {
+  const legacy = record(firstLegacyScope);
+  const question = record("questions:v1:active");
+  const expiredComment = record("comments:v1:active", { updatedAt: Date.now() - expiry });
+  await seed([
+    legacy,
+    ...Array.from({ length: 18 }, (_, index) => record(`chat:v3:active-${index}`)),
+    question,
+    expiredComment,
+  ]);
+  prohibitBulkReads();
+  const result = await prepareDurableComposerRecovery(owner);
+  assert(result.status === "ready");
+  expect(result.entries.map((entry) => entry.scopeKey)).toEqual([legacy.scopeKey]);
+  expect(await stored(recoveredScope(legacy.scopeKey))).toBeUndefined();
+  expect(await stored(legacy.scopeKey)).toEqual(legacy);
+  expect(await stored(question.scopeKey)).toEqual(question);
+  expect(await stored(expiredComment.scopeKey)).toEqual(expiredComment);
+});
+
+it("rolls back earlier recovered drafts when a later transfer fails", async () => {
+  const first = record(firstLegacyScope);
+  const second = record(secondLegacyScope);
+  await seed([first, second]);
+  const notify = vi.fn();
+  onTestFinished(subscribeDurableComposerDraftChanges(notify));
+  const put = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, "put")
+    ?.value as IDBObjectStore["put"];
+  const attemptedDestinations: string[] = [];
+  vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+    this: IDBObjectStore,
+    value,
+    ...args
+  ) {
+    const draft = value as StoredDurableComposerDraft;
+    if (draft.scopeKey.startsWith("chat:v3:")) {
+      attemptedDestinations.push(draft.scopeKey);
+    }
+    if (draft.scopeKey === second.scopeKey && draft.text === "") {
+      throw new DOMException("Injected transfer failure", "QuotaExceededError");
+    }
+    return put.call(this, value, ...args);
+  });
+  expect(await prepareDurableComposerRecovery(owner)).toEqual({ status: "storage-failed" });
+  expect(attemptedDestinations).toEqual([
+    recoveredScope(first.scopeKey),
+    recoveredScope(second.scopeKey),
+  ]);
+  expect(await stored(first.scopeKey)).toEqual(first);
+  expect(await stored(second.scopeKey)).toEqual(second);
+  expect(await stored(recoveredScope(first.scopeKey))).toBeUndefined();
+  expect(await stored(recoveredScope(second.scopeKey))).toBeUndefined();
+  expect(notify).not.toHaveBeenCalled();
+});
+
+it("notifies after committing a legacy draft retired by a newer destination", async () => {
+  const legacy = record(firstLegacyScope, { revision: 5 });
+  const destination = record(recoveredScope(legacy.scopeKey), {
+    revision: 6,
+    text: "",
+    writeId: "newer-clear",
+  });
+  await seed([legacy, destination]);
+  let committed = false;
+  const transaction = Object.getOwnPropertyDescriptor(IDBDatabase.prototype, "transaction")
+    ?.value as IDBDatabase["transaction"];
+  vi.spyOn(state.database!, "transaction").mockImplementation(function (
+    this: IDBDatabase,
+    ...args
+  ) {
+    const current = transaction.apply(this, args);
+    if (current.mode === "readwrite") {
+      committed = false;
+      current.addEventListener("complete", () => {
+        committed = true;
+      });
+    }
+    return current;
+  });
+  const notifications: Array<{
+    committed: boolean;
+    record: Promise<StoredDurableComposerDraft | undefined>;
+  }> = [];
+  onTestFinished(
+    subscribeDurableComposerDraftChanges(() => {
+      notifications.push({ committed, record: stored(legacy.scopeKey) });
+    }),
+  );
+  expect(await prepareDurableComposerRecovery(owner)).toEqual({ status: "ready", entries: [] });
+  expect(notifications).toHaveLength(1);
+  expect(notifications[0]!.committed).toBe(true);
+  expect(await notifications[0]!.record).toMatchObject({ text: "", attachments: [] });
+  expect(await stored(destination.scopeKey)).toEqual(destination);
+  expect(await prepareDurableComposerRecovery(owner)).toEqual({ status: "ready", entries: [] });
+  expect(notifications).toHaveLength(1);
 });
