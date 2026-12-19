@@ -98,7 +98,8 @@ vi.mock("../../agents/agent-scope.js", () => ({
   listAgentEntries: mocks.listAgentEntries,
 }));
 
-vi.mock("../../agents/defaults.js", () => ({
+vi.mock("../../agents/defaults.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/defaults.js")>()),
   DEFAULT_CONTEXT_TOKENS: 8192,
 }));
 

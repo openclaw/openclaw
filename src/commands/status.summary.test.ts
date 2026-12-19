@@ -93,7 +93,8 @@ vi.mock("../status/summary.runtime.js", async (importOriginal) => {
   };
 });
 
-vi.mock("../agents/defaults.js", () => ({
+vi.mock("../agents/defaults.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/defaults.js")>()),
   DEFAULT_CONTEXT_TOKENS: 200_000,
   DEFAULT_MODEL: "gpt-5.5",
   DEFAULT_PROVIDER: "openai",
