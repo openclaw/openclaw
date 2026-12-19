@@ -1,5 +1,4 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import { isSystemCreatedSessionRow } from "../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { DEFAULT_SETTINGS_ROUTE, serializeSidebarEntry } from "../app-navigation.ts";
@@ -51,6 +50,7 @@ import {
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
 import { findSidebarHovercardRow } from "./app-sidebar-session-lookup.ts";
+import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import {
   createSidebarSessionRowsComparator,
   createSidebarSessionSelection,
@@ -88,7 +88,6 @@ import {
   storeSidebarSessionSortMode,
   type SidebarEmptyGroupsMode,
   type SidebarRecentSession,
-  type SidebarToolActivity,
   type SidebarSessionSortMode,
   type SidebarSessionStatusFilter,
 } from "./app-sidebar-session-types.ts";
@@ -318,11 +317,9 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   readonly attentionQuestions = createQuestionPromptState(() => {});
   declare attention: SessionAttention;
 
-  abstract get sidebarNarrationLines(): ReadonlyMap<string, string>;
-  abstract get sidebarTools(): ReadonlyMap<string, SidebarToolActivity>;
-  abstract get sidebarObserverDigests(): ReadonlyMap<string, SessionObserverDigest>;
   declare readonly sessionOrganizer: SessionOrganizer;
   declare readonly sidebarMenus: SidebarMenus;
+  abstract get narration(): SidebarNarration | null;
 
   get sessionDataContext() {
     return this.context;

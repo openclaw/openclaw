@@ -1,4 +1,3 @@
-import type { SessionObserverDigest } from "../../../packages/gateway-protocol/src/schema/sessions.js";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import { personalSessionPinKeys } from "../app-navigation.ts";
 import { isSessionRouteId, type RouteId } from "../app-route-paths.ts";
@@ -14,6 +13,7 @@ import {
 } from "./app-sidebar-agent-session-rows.ts";
 import type { SidebarSessionCatalog } from "./app-sidebar-session-catalogs.ts";
 import { findActiveSidebarLineageRow } from "./app-sidebar-session-lookup.ts";
+import type { SidebarNarration } from "./app-sidebar-session-narration.ts";
 import {
   buildSidebarSessionNavigationState,
   type SidebarSessionNavigationState,
@@ -62,9 +62,8 @@ export type SidebarProjectionHost = Parameters<typeof canWriteSidebarGroups>[0] 
   readonly sessionsShowSystem: boolean;
   readonly sessionsShowPreview: boolean;
   readonly sidebarEntries: readonly string[];
+  readonly narration: Pick<SidebarNarration, "read"> | null;
   readonly sidebarLiveActivity: boolean;
-  readonly sidebarNarrationLines: ReadonlyMap<string, string>;
-  readonly sidebarObserverDigests: ReadonlyMap<string, SessionObserverDigest>;
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOwnershipVisibility: { readonly filters: boolean };
   readonly sessionOrganizer: {
@@ -180,8 +179,6 @@ export function memoizedSidebarSections(
       context?.gateway.snapshot.client,
       host.sidebarLiveActivity,
       host.sessionsShowPreview,
-      host.sidebarNarrationLines,
-      host.sidebarObserverDigests,
       host.sessionProjection.revision,
     ],
     () => {
@@ -260,8 +257,7 @@ export function memoizedSidebarSections(
         subtitle: {
           sidebarLiveActivity: host.sidebarLiveActivity,
           showPreview: host.sessionsShowPreview,
-          narrationLines: host.sidebarNarrationLines,
-          observerDigests: host.sidebarObserverDigests,
+          activity: host.narration?.read(),
         },
       });
     },
