@@ -30,7 +30,10 @@ export function resolveGatewayStartupMaintenanceReason(error: unknown) {
   return findStartupMaintenanceRequiredError(error)?.reason;
 }
 
-export async function handleGatewayStartupMaintenance(error: unknown): Promise<boolean> {
+export async function handleGatewayStartupMaintenance(
+  error: unknown,
+  options?: { port?: string | number },
+): Promise<boolean> {
   const maintenance = findStartupMaintenanceRequiredError(error);
   if (!maintenance) {
     return false;
@@ -59,7 +62,9 @@ export async function handleGatewayStartupMaintenance(error: unknown): Promise<b
   let parked = false;
   try {
     const { parkCurrentLaunchAgentForMaintenance } = await import("../../daemon/launchd.js");
-    parked = await parkCurrentLaunchAgentForMaintenance();
+    parked = await parkCurrentLaunchAgentForMaintenance(
+      options?.port !== undefined ? { port: options.port } : undefined,
+    );
   } catch (parkError) {
     report(`Failed to park the managed LaunchAgent: ${formatErrorMessage(parkError)}`);
   }
