@@ -447,7 +447,7 @@ describe("Crabbox coordinator HTTPS client", () => {
     let activeUrl = "https://coord.example.com";
     const cli = vi.fn();
     const runner = createConsoleRunner({
-      cli: cli as unknown as Parameters<typeof createConsoleRunner>[0]["cli"],
+      cli: cli as unknown as NonNullable<Parameters<typeof createConsoleRunner>[0]>["cli"],
       resolveAuth: () => ({
         url: activeUrl,
         token: "tok",
