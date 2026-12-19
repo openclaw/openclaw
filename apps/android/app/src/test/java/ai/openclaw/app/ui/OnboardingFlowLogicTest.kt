@@ -427,8 +427,9 @@ class OnboardingFlowLogicTest {
   fun recoveryNodeApprovalCommandUsesRequestIdWhenAvailable() {
     assertEqualsCases(
       "openclaw nodes approve request-1" to recoveryNodeApprovalCommand(" request-1 "),
-      "openclaw nodes approve REQUEST_ID" to recoveryNodeApprovalCommand(null),
-      "openclaw nodes approve REQUEST_ID" to recoveryNodeApprovalCommand(" "),
+      null to recoveryNodeApprovalCommand(null),
+      null to recoveryNodeApprovalCommand(" "),
+      null to recoveryNodeApprovalCommand("request-1; invalid"),
     )
   }
 

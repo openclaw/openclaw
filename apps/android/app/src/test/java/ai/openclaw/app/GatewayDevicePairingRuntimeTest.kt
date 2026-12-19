@@ -1,13 +1,16 @@
 package ai.openclaw.app
 
+import ai.openclaw.app.gateway.DeviceIdentityStore
 import ai.openclaw.app.gateway.ErrorShape
 import ai.openclaw.app.gateway.GatewayRequestRejected
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -37,6 +40,77 @@ class GatewayDevicePairingRuntimeTest {
       .clear()
       .commit()
   }
+
+  @Test
+  fun nodeRefreshKeepsIdsDuringReadsAndRecoversAfterRepeatedFailures() =
+    runBlocking {
+      val gateway = createGateway()
+      val runtime = gateway.runtime
+      val self = readField<DeviceIdentityStore>(runtime, "identityStore").loadOrCreate().deviceId
+
+      fun snapshot(state: String) = """{"nodes":[{"nodeId":"$self","connected":true,"approvalState":"$state","pendingRequestId":"request-1"}]}"""
+
+      gateway.controlRuntimeTime()
+
+      fun pendingResponse() {
+        gateway.respond = { if (it.method == "node.list") snapshot("pending-approval") else null }
+      }
+
+      suspend fun refresh() {
+        val job = gateway.captureRefresh { runtime.refreshNodesDevices() }
+        gateway.request("node.list")
+        gateway.await { job.isCompleted }
+      }
+
+      pendingResponse()
+      refresh()
+      val exact = GatewayNodeCapabilityApproval.PendingApproval("request-1")
+      assertEquals(exact, runtime.nodeCapabilityApproval.value)
+
+      fun assertPendingWithoutRequestId() {
+        val pending = GatewayNodeCapabilityApproval.PendingApproval(null)
+        val nodes = runtime.nodesDevicesSummary.value.nodes
+        assertEquals(pending, runtime.nodeCapabilityApproval.value)
+        assertEquals(pending, nodes.single().approvalState)
+      }
+
+      // A stalled poll must neither hide a fresh ID nor extend it past the original deadline.
+      val release = CompletableDeferred<Unit>()
+      gateway.respond = {
+        if (it.method == "node.list") {
+          release.await()
+          throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "retry"))
+        }
+        null
+      }
+      gateway.clock.advanceTimeBy(29_000)
+      val slow = gateway.captureRefresh { runtime.refreshNodesDevices() }
+      gateway.request("node.list")
+      try {
+        assertEquals(exact, runtime.nodeCapabilityApproval.value)
+        gateway.clock.advanceTimeBy(1_000)
+        gateway.clock.runCurrent()
+        assertTrue(runtime.nodesDevicesRefreshing.value)
+        assertPendingWithoutRequestId()
+      } finally {
+        release.complete(Unit)
+      }
+      gateway.await { slow.isCompleted }
+      val reject = gateway.respond
+      pendingResponse()
+      refresh()
+      assertEquals(exact, runtime.nodeCapabilityApproval.value)
+      gateway.respond = reject
+      repeat(2) {
+        refresh()
+        assertPendingWithoutRequestId()
+      }
+
+      gateway.respond = { if (it.method == "node.list") snapshot("approved") else null }
+      refresh()
+      assertEquals(GatewayNodeCapabilityApproval.Approved, runtime.nodeCapabilityApproval.value)
+      assertEquals(null, runtime.nodesDevicesErrorText.value)
+    }
 
   @Test
   fun approveRefetchesListAndPublishesOnlyVerifiedSuccess() =
@@ -151,7 +225,7 @@ class GatewayDevicePairingRuntimeTest {
     val runtime = NodeRuntime(app, SecurePrefs(app, securePrefsOverride = securePrefs))
     return NodeRuntimeGatewayTestFixture(runtime).also {
       gatewayForCleanup = it
-      it.connect(methods = setOf("agents.list", "device.pair.list", "device.pair.approve", "device.pair.reject", "device.pair.remove"))
+      it.connect(methods = setOf("agents.list", "node.list", "device.pair.list", "device.pair.approve", "device.pair.reject", "device.pair.remove"))
       it.request("device.pair.list")
       it.await { !runtime.nodesDevicesRefreshing.value }
       it.requests.clear()
