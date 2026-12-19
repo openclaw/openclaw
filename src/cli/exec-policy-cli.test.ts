@@ -433,6 +433,27 @@ describe("exec-policy CLI", () => {
     expect(mocks.callGateway).not.toHaveBeenCalled();
   });
 
+  it.each(["客服", "---", "🚀"])(
+    "rejects the unrepresentable --agent %j instead of reporting main's terminal access",
+    async (agent) => {
+      mocks.state.config = {
+        agents: {
+          ownership: "explicit",
+          entries: { main: { tools: { profile: "messaging" } }, work: {} },
+        },
+      };
+
+      await expect(
+        runExecPolicyCommand(["show", "--agent", agent, "--json"]),
+      ).rejects.toMatchObject({
+        message: "Invalid --agent id. Run openclaw agents list to see configured agents.",
+      });
+
+      expectNoFailureOutput();
+      expect(mocks.callGateway).not.toHaveBeenCalled();
+    },
+  );
+
   it("renders an unstored fresh-install policy as defaults instead of missing", async () => {
     mocks.readExecApprovalsSnapshot.mockReturnValueOnce(
       approvalsSnapshot({
