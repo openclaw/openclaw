@@ -84,7 +84,15 @@ sessions (external channels, cron, hooks, subagents, and ACP remain owner-only;
 inline snapshots require `operator.write`). Without `console`, the worker view
 and command catalog still work.
 
-When `transport` is `auto` (default), supported brokered control-plane commands
+For a chat that already has CLI access, set `console: { mode: "session", access: "write" }`.
+The agent calls the same POSIX `exec` tool as the session. It uses that tool's
+working directory, environment and approvals. Do not set `workspace` or
+`passEnv`. This mode requires an admitted writer and an available session
+`exec` tool. It never falls back to direct host execution or HTTPS. Direct
+Control UI calls do not carry the agent's execution grant. Use the agent chat
+for these commands and the CLI for background jobs, cleanup and terminal actions.
+
+In the other modes, when `transport` is `auto` (default), supported brokered control-plane commands
 (`list`, `status` with a lease ID, `inspect`, `whoami`, `capacity` without
 `--provider`, `usage`, `heartbeat`, `share` read, `unshare`, `history`, `logs`,
 `events`, and `checkpoint` list/inspect/delete) talk directly to the Crabbox
@@ -118,7 +126,7 @@ over HTTPS as well without spawning the CLI.
 
 | Console setting  | Type     | Default                       | Meaning                                                                                                                                                                         |
 | ---------------- | -------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mode`           | string   | `observe`                     | Read and preview only. `review` enables one-time approvals. `guarded` routes fresh, unsynced runs through a trusted launcher.                                                   |
+| `mode`           | string   | `observe`                     | `session` delegates to chat exec. `observe` permits reads and previews. `review` enables one-time approvals. `guarded` routes fresh, unsynced runs through a trusted launcher.  |
 | `access`         | string   | `owner`                       | `owner` restricts all console tools and inline snapshots to `operator.admin`. `write` also permits unsandboxed `operator.write` dashboard/main WebChat and Control UI sessions. |
 | `transport`      | string   | `auto`                        | `auto` uses coordinator HTTPS for supported brokered control-plane commands with CLI fallback. `coordinator` requires HTTPS. `cli` always spawns the binary.                    |
 | `coordinator`    | object   | CLI config file               | Optional `{ url, token, mode? }` override for coordinator HTTPS (reuses workspace/user Crabbox CLI YAML when omitted).                                                          |
@@ -139,7 +147,7 @@ lease snapshot in chat, or `crabbox:fleet` for a dashboard widget.
 
 Use only trusted checkouts. Providers and jobs can execute code on the Gateway,
 transfer files, create billable machines, or release resources. Credentials and
-sensitive output do not belong in tool inputs or transcripts. Changes require
+sensitive output do not belong in tool inputs or transcripts. Outside session mode, changes require
 [one-time plugin approval](/plugins/plugin-permission-requests). Cleanup
 previews by default. In guarded mode, existing CLI leases offer only inspection
 and status. **Run command** always uses a fresh box in this mode. Sign-in and

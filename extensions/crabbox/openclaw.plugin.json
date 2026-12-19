@@ -238,10 +238,11 @@
             "enum": [
               "observe",
               "review",
-              "guarded"
+              "guarded",
+              "session"
             ],
             "default": "observe",
-            "description": "Observe only permits reads. Review asks for each change. Guarded routes fresh unsynced runs to a dedicated launcher."
+            "description": "Session uses the active chat exec tool and its permissions, working directory and environment. Observe only permits reads. Review asks for each change. Guarded routes fresh unsynced runs to a dedicated launcher."
           },
           "guardedRun": {
             "type": "string",

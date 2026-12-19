@@ -3,7 +3,7 @@ import { isAbsolute, resolve } from "node:path";
 import { executableFileExistsSync } from "openclaw/plugin-sdk/path-existence-runtime";
 import { resolveCrabboxBinary } from "../crabbox-binary.js";
 import { resolveManagedCrabboxBinaryPath } from "../crabbox-managed-binary.js";
-import { normalizeCoordinatorUrl, validateCoordinatorToken } from "./coordinator.js";
+import { normalizeCoordinatorUrl, validateCoordinatorToken } from "./coordinator-auth.js";
 import { record } from "./lease.js";
 import { identifier, unsafeText } from "./plan.js";
 
@@ -14,7 +14,7 @@ export type ConsoleCoordinatorSettings = {
 };
 
 export type ConsoleSettings = {
-  mode: "observe" | "review" | "guarded";
+  mode: "session" | "observe" | "review" | "guarded";
   access: "write" | "owner";
   transport: "auto" | "coordinator" | "cli";
   coordinator?: ConsoleCoordinatorSettings;
@@ -34,7 +34,7 @@ function resolveConsoleBinary(explicit?: string): string {
     return resolveCrabboxBinary({ explicit, pathEnv: process.env.PATH });
   }
   const managed = resolveManagedCrabboxBinaryPath(process.env);
-  if (executableFileExistsSync(managed)) {
+  if (executableFileExistsSync(managed, process.platform)) {
     return managed;
   }
   return resolveCrabboxBinary({ pathEnv: process.env.PATH });
@@ -71,7 +71,7 @@ export function consoleSettings(raw: unknown): ConsoleSettings {
     binary,
     passEnv = [],
   } = raw;
-  if (mode !== "observe" && mode !== "review" && mode !== "guarded") {
+  if (mode !== "session" && mode !== "observe" && mode !== "review" && mode !== "guarded") {
     throw new Error("Invalid console mode.");
   }
   if (access !== "write" && access !== "owner") {
@@ -92,7 +92,24 @@ export function consoleSettings(raw: unknown): ConsoleSettings {
     return resolve(input);
   }
   const cwd = workspace === undefined ? homedir() : path(workspace);
-  if (mode !== "observe" && (!workspace || cwd === homedir() || resolve(cwd, "..") === cwd)) {
+  if (
+    mode === "session" &&
+    (workspace !== undefined ||
+      (Array.isArray(passEnv) && passEnv.length) ||
+      raw.requireDoctor ||
+      coordinator ||
+      transport === "coordinator" ||
+      guardedRun)
+  ) {
+    throw new Error(
+      "Session mode uses the session CLI environment and working directory. Remove host-only settings.",
+    );
+  }
+  if (
+    mode !== "session" &&
+    mode !== "observe" &&
+    (!workspace || cwd === homedir() || resolve(cwd, "..") === cwd)
+  ) {
     throw new Error("Choose a trusted project directory before enabling reviewed operations.");
   }
   if (provider !== undefined && (typeof provider !== "string" || !identifier.test(provider))) {
@@ -127,9 +144,12 @@ export function consoleSettings(raw: unknown): ConsoleSettings {
     coordinator: parseCoordinator(coordinator),
     provider,
     workspace: cwd,
-    binary: resolveConsoleBinary(
-      binary === undefined || binary === "crabbox" ? undefined : path(binary),
-    ),
+    binary:
+      mode === "session" && binary === undefined
+        ? "crabbox"
+        : resolveConsoleBinary(
+            binary === undefined || binary === "crabbox" ? undefined : path(binary),
+          ),
     guardedRun: guardedRun === undefined ? undefined : path(guardedRun),
     passEnv: [...passEnv],
     timeoutSeconds: limit("timeoutSeconds", 900, 86400),

@@ -104,7 +104,12 @@ export function registerConsole(api: OpenClawPluginApi) {
         contextVersion: 2,
         create(context: OpenClawPluginToolContext<2>) {
           const { agentId, sessionKey, sessionId } = context;
-          if (!allowsConsoleCaller(config.access, context) || !agentId || !sessionKey) {
+          if (
+            (config.mode === "session" && !context.sessionExec) ||
+            !allowsConsoleCaller(config.access, context) ||
+            !agentId ||
+            !sessionKey
+          ) {
             return null;
           }
           return {
@@ -115,6 +120,8 @@ export function registerConsole(api: OpenClawPluginApi) {
               try {
                 const result = await current().execute(
                   {
+                    sessionExec: context.sessionExec,
+                    workspaceDir: context.workspaceDir,
                     agentId,
                     sessionKey,
                     sessionId,

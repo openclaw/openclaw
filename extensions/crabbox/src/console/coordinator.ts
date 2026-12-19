@@ -1,12 +1,12 @@
 import fs from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { normalizeCoordinatorUrl, validateCoordinatorToken } from "./coordinator-auth.js";
 import type { Plan } from "./plan.js";
 import { parseData, redact, runCli, type CallResult } from "./process.js";
 import type { ConsoleSettings } from "./settings.js";
 
 const BROKERED_PROVIDERS = new Set(["aws", "azure", "daytona", "gcp", "hetzner", "serve"]);
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const SHARED_BOOLEAN_FLAGS = new Set([
   "json",
   "jsonl",
@@ -24,16 +24,6 @@ const MAX_ERROR_BYTES = 128 * 1024;
 const COORDINATOR_CONFIG_MAX_BYTES = 256 * 1024;
 const MAX_DURATION_SECONDS = 86400 * 365;
 const YAML_REJECTED_SCALAR_PREFIX = /^[|>*&!]/u;
-
-function hasUnsafeTokenChar(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x20 || code === 0x7f) {
-      return true;
-    }
-  }
-  return false;
-}
 
 export type CoordinatorAuth = {
   url: string;
@@ -65,40 +55,6 @@ export type PinnedTransport =
       binary: string;
       argv: string[];
     };
-
-export function validateCoordinatorToken(raw: unknown): string {
-  if (typeof raw !== "string") {
-    throw new Error("Coordinator token must be a non-empty single-line string.");
-  }
-  const trimmed = raw.trim();
-  if (!trimmed || hasUnsafeTokenChar(trimmed)) {
-    throw new Error("Coordinator token must not contain whitespace or control characters.");
-  }
-  return trimmed;
-}
-
-export function normalizeCoordinatorUrl(raw: unknown): string {
-  if (typeof raw !== "string" || !raw.trim() || hasUnsafeTokenChar(raw.trim())) {
-    throw new Error("Invalid coordinator URL.");
-  }
-  let parsed: URL;
-  try {
-    parsed = new URL(raw.trim());
-  } catch {
-    throw new Error("Invalid coordinator URL.");
-  }
-  if (parsed.username || parsed.password || parsed.search || parsed.hash) {
-    throw new Error("Coordinator URL must not include credentials, query strings, or fragments.");
-  }
-  const protocol = parsed.protocol.toLowerCase();
-  const host = parsed.hostname.toLowerCase();
-  const loopback = LOOPBACK_HOSTS.has(host);
-  if (protocol !== "https:" && !(protocol === "http:" && loopback)) {
-    throw new Error("Coordinator URL must use https:// (or http:// on loopback).");
-  }
-  const pathname = parsed.pathname.replace(/\/+$/u, "");
-  return `${parsed.origin}${pathname}`;
-}
 
 function unquoteYaml(raw: string): string {
   const trimmed = raw.trim();
@@ -747,7 +703,7 @@ export async function runCoordinator(
           : { ok: true, coordinator: cleaned };
       return {
         ok: true,
-        state: "completed",
+        state: "succeeded",
         code: 0,
         stdout: JSON.stringify(okPayload),
         stderr: "",
@@ -757,7 +713,7 @@ export async function runCoordinator(
     }
     return {
       ok: true,
-      state: "completed",
+      state: "succeeded",
       code: 0,
       stdout: cleaned,
       stderr: "",

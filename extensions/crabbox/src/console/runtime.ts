@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import type {
+  OpenClawPluginToolContext,
   PluginServiceSchedulerV1,
   PluginServiceSessionWorkV1,
 } from "openclaw/plugin-sdk/plugin-entry";
@@ -7,7 +8,14 @@ import { actions, consoleTools, describeAction, docsFor, fieldsFor } from "./cat
 import { createConsoleRunner, previewCoordinator, type PinnedTransport } from "./coordinator.js";
 import { leaseView, record } from "./lease.js";
 import { parseInput, planCommand, type Plan } from "./plan.js";
-import { binaryFor, parseData, redact, type CallResult, type runCli } from "./process.js";
+import {
+  sessionResult,
+  binaryFor,
+  parseData,
+  redact,
+  type CallResult,
+  type runCli,
+} from "./process.js";
 import type { ConsoleSettings } from "./settings.js";
 
 type Caller = {
@@ -17,7 +25,12 @@ type Caller = {
   sessionId?: string;
   signal?: AbortSignal;
 };
-export type Execution = Caller & { agentId: string; assertCurrent: () => void };
+export type Execution = Caller & {
+  sessionExec?: OpenClawPluginToolContext<2>["sessionExec"];
+  workspaceDir?: string;
+  agentId: string;
+  assertCurrent: () => void;
+};
 type Dependencies = {
   run?: typeof runCli;
   scheduler?: PluginServiceSchedulerV1;
@@ -269,6 +282,9 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
     return resolvePreview(spec).view;
   }
   async function approval(who: Caller, raw: unknown) {
+    if (config.mode === "session") {
+      return undefined;
+    }
     const spec = command(who, raw);
     if (!spec || spec.preview || spec.access !== "review") {
       return undefined;
@@ -341,6 +357,31 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       },
     };
   }
+  async function invokeFor(who: Execution, spec: Plan, abort: AbortSignal): Promise<CallResult> {
+    if (config.mode !== "session") {
+      return run(config, spec, abort);
+    }
+    const delegate = who.sessionExec;
+    if (!delegate) {
+      throw new Error("Session exec is not available here. Use the active agent chat.");
+    }
+    who.assertCurrent();
+    abort.throwIfAborted();
+    const result = await delegate({
+      argv: [config.binary, ...spec.argv],
+      timeoutSeconds: Math.min(config.timeoutSeconds, spec.timeoutSeconds ?? config.timeoutSeconds),
+      signal: abort,
+    });
+    const info = result.details;
+    if (!record(info) || (info.status !== "completed" && info.status !== "failed")) {
+      throw new Error(
+        redact(
+          result.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+        ).slice(0, 1200) || "Check session exec status before retrying.",
+      );
+    }
+    return sessionResult(info, config.maxOutputKiB);
+  }
   async function guide(who: Execution, raw: unknown) {
     const i = parseInput(raw, ["topic", "filter", "offset", "limit"]);
     const offset = number(i.offset, 0),
@@ -380,7 +421,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       background: false,
       timeoutSeconds: 10,
     };
-    const result = await bounded(() => run(config, spec, combine(who.signal)));
+    const result = await bounded(() => invokeFor(who, spec, combine(who.signal)));
     const output = [result.stdout, result.stderr].filter(Boolean).join("\n");
     if (!result.ok && !/^usage[: ]/imu.test(output)) {
       throw new Error(output.slice(0, 400) || "No CLI help available.");
@@ -565,7 +606,7 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
       if (who.toolName === "crabbox_overview") {
         parseInput(raw, []);
         const result = await bounded(() =>
-          run(config, plan({ action: "list" }), combine(who.signal)),
+          invokeFor(who, plan({ action: "list" }), combine(who.signal)),
         );
         const data = parseData(result.stdout);
         const rows = record(data) ? (data.leases ?? data.machines) : data;
@@ -594,6 +635,34 @@ export function makeConsole(config: ConsoleSettings, deps: Dependencies = {}) {
         };
       }
       return detail(get(text(input.operationId), who), number(input.offset, 0));
+    }
+    if (config.mode === "session") {
+      if (!who.sessionExec || !who.workspaceDir) {
+        throw new Error("Session exec unavailable. Use the active agent chat.");
+      }
+      if (spec.preview) {
+        return { ...spec, workspace: who.workspaceDir, binary: config.binary, transport: "cli" };
+      }
+      if (
+        spec.access === "handoff" ||
+        spec.cleanup ||
+        spec.background ||
+        spec.action === "cancel"
+      ) {
+        throw new Error(
+          "Use the session CLI directly for terminal, cleanup, or background operations.",
+        );
+      }
+      return bounded(async () => {
+        const op = add(who, spec);
+        try {
+          finish(op, await invokeFor(who, spec, combine(who.signal)));
+          return detail(op);
+        } catch (error) {
+          fail(op, error);
+          throw error;
+        }
+      });
     }
     if (spec.preview) {
       return preview(spec);
