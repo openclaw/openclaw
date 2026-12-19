@@ -282,6 +282,69 @@ test("keeps both results when a poll acknowledges the first during storage", asy
   expect(peekSystemEvents(sessionKey)).toHaveLength(0);
 });
 
+test.each([false, true])(
+  "keeps the shared retry until both results are acknowledged, pollSecond=%s",
+  async (pollSecond) => {
+    prepareBatch();
+    const stored = createDeferredCore();
+    using fold = vi.spyOn(owedStore, "fold").mockReturnValue(stored.promise);
+    const second = { ...item, id: "exec:second", text: "second result" };
+    const combined = { ...item, text: `${item.text}\n${second.text}` };
+    using read = vi
+      .spyOn(owedStore, "readPendingOwed")
+      .mockImplementation(async (entry) =>
+        entry.id === item.id && mocks.enqueue.mock.calls.length < 2 ? combined : undefined,
+      );
+    using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
+    mocks.enqueue.mockImplementationOnce(() => {
+      throw new Error("refused before admission");
+    });
+    const remove = new Map<string, () => boolean>();
+    const completed = vi.fn();
+    let polled = false;
+    const wakes = [item, second].map((entry) =>
+      wakeOwedExec(
+        entry,
+        { expectedTarget: target },
+        (cancel) => {
+          if (polled && entry === item) {
+            cancel();
+          } else {
+            remove.set(entry.id, cancel);
+          }
+        },
+        1,
+        () => completed(entry.id),
+      ).finally(() => remove.delete(entry.id)),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(fold).toHaveBeenCalledTimes(1);
+    stored.resolve(undefined);
+    polled = true;
+    expect(remove.get(item.id)?.()).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledWith(item);
+    expect(peekSystemEvents(sessionKey)).toEqual([combined.text]);
+    if (pollSecond) {
+      expect(remove.get(second.id)?.()).toBe(true);
+    }
+    await vi.advanceTimersByTimeAsync(1_000);
+    await Promise.all(wakes);
+    expect(peekSystemEvents(sessionKey)).toHaveLength(0);
+    if (pollSecond) {
+      expect(mocks.enqueue).toHaveBeenCalledTimes(1);
+      expect(withheld).toHaveBeenCalledExactlyOnceWith(combined, "user-stop");
+      expect(completed).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.enqueue).toHaveBeenCalledTimes(2);
+      expect(mocks.enqueue.mock.calls[1]?.[0]).toBe(combined.text);
+      expect(withheld).not.toHaveBeenCalled();
+      expect(completed).toHaveBeenCalledWith(item.id);
+      expect(completed).toHaveBeenCalledWith(second.id);
+    }
+  },
+);
+
 test("releases the lane when every stored result is acknowledged", async () => {
   prepareBatch();
   const stored = createDeferredCore();

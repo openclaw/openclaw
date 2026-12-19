@@ -38,7 +38,20 @@ type HeldOccurrence = ReturnType<typeof claimSessionEventOccurrenceInput> & {
   releaseAuthority?: () => void;
   settled: Deferred<SessionEventOutcome>;
   accepted: Deferred<Awaited<SessionEventReceipt["accepted"]>>;
-  batch?: { receipt?: SessionEventReceipt; size: number; cancelled: Set<HeldOccurrence> };
+  batch?: SharedBatch;
+};
+
+type SharedBatch = {
+  size: number;
+  cancelled: Set<HeldOccurrence>;
+  cancel?: () => boolean;
+  folded?: { head: HeldOccurrence; settled: Deferred<boolean> };
+};
+
+type StoredRetry = (bind: (cancel: () => boolean) => void) => Promise<boolean>;
+
+type BatchReceipt = SessionEventReceipt & {
+  retryFolded?: (retry: StoredRetry) => Promise<boolean> | undefined;
 };
 
 const lanes = new Map<string, HeldOccurrence[]>();
@@ -66,7 +79,7 @@ export function enqueueBatchedSessionEventForHost(
   text: string,
   options: SessionEventOptions,
   mode: "shared" | "individual" = "shared",
-): SessionEventReceipt {
+): BatchReceipt {
   const target = options.expectedTarget;
   if (!target || options.occurrences || isCronRunSessionKey(options.sessionKey)) {
     return enqueueSessionEventForHost(text, options);
@@ -117,28 +130,50 @@ export function enqueueBatchedSessionEventForHost(
       if (!batch) {
         return !member.retired && claim.ownership.cancel();
       }
-      if (member.retired || batch.cancelled.has(member)) {
+      if ((member.retired && !batch.folded) || batch.cancelled.has(member)) {
         return false;
       }
       batch.cancelled.add(member);
       if (batch.cancelled.size < batch.size) {
         return false;
       }
-      if (batch.receipt) {
-        return batch.receipt.cancel();
+      if (batch.cancel) {
+        return batch.cancel();
+      }
+      if (batch.folded) {
+        return false;
       }
       for (const pending of batch.cancelled) {
         pending.ownership.cancel();
       }
       return true;
     },
+    retryFolded: (retry) => {
+      const batch = member.batch;
+      const folded = batch?.folded;
+      if (!batch || !folded) {
+        return undefined;
+      }
+      // Only the first row survives. Keep every removal callback alive through its retry.
+      if (folded.head === member) {
+        folded.settled.resolve(retry((cancel) => bindCancellation(batch, cancel)));
+      }
+      return folded.settled.promise;
+    },
     settled: member.settled.promise,
     accepted: member.accepted.promise,
   };
 }
 
+function bindCancellation(batch: SharedBatch, cancel: () => boolean) {
+  batch.cancel = cancel;
+  if (batch.cancelled.size === batch.size) {
+    cancel();
+  }
+}
+
 function retire(key: string, member: HeldOccurrence) {
-  if (member.retired || member.batch?.receipt) {
+  if (member.retired || member.batch?.cancel) {
     return;
   }
   member.retired = true;
@@ -283,6 +318,9 @@ function startSharedTurn(
   for (const member of group) {
     member.ownership.release();
   }
+  if (first.batch) {
+    first.batch.folded = { head: first, settled: createDeferredCore() };
+  }
   let receipt: SessionEventReceipt;
   try {
     const resolveGatewayContext = getSharedGatewayContextResolver(
@@ -298,11 +336,11 @@ function startSharedTurn(
     refuseSharedTurn(key, held, group, occurrences, error);
     return;
   }
-  const batch = {
-    receipt,
+  const batch: SharedBatch = first.batch ?? {
     size: group.length,
-    cancelled: first.batch?.cancelled ?? new Set<HeldOccurrence>(),
+    cancelled: new Set<HeldOccurrence>(),
   };
+  bindCancellation(batch, receipt.cancel);
   for (const member of group) {
     member.batch = batch;
     member.releaseAuthority?.();
