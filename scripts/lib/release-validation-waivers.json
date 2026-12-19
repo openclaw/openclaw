@@ -1,4 +1,33 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.18-beta.2",
+      "targetSha": "f433ad417a1f3d80d124ae6fc0afcc935647c9b9",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-36 (bun)",
+      "reason": "Dallin Romney approved 2026-12-19T06:42Z waiving final FRV #3 run 50449547715 failure: job 155666312280, intermittent cold-send preview test deadline (palette-session-draft.test.tsx:96)"
+    },
+    {
+      "targetVersion": "2026.12.18-beta.2",
+      "targetSha": "f433ad417a1f3d80d124ae6fc0afcc935647c9b9",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-29 (node)",
+      "reason": "Dallin Romney approved 2026-12-19T06:42Z waiving final FRV #3 run 50449547715 failure: job 155666338984, intermittent gateway config-reread beforeAll connect timeout; passed in FRV #1 and #2, cause unresolved, waived by operator"
+    },
+    {
+      "targetVersion": "2026.12.18-beta.2",
+      "targetSha": "f433ad417a1f3d80d124ae6fc0afcc935647c9b9",
+      "childRole": "normalCi",
+      "jobName": "checks-ui-e2e-real-gateway (1/3)",
+      "reason": "Dallin Romney approved 2026-12-19T06:42Z waiving final FRV #3 run 50449547715 failure: job 155666303683, intermittent activity disclosure detach click timeout"
+    },
+    {
+      "targetVersion": "2026.12.18-beta.2",
+      "targetSha": "f433ad417a1f3d80d124ae6fc0afcc935647c9b9",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Dallin Romney approved 2026-12-19T06:42Z waiving final FRV #3 run 50449547715 failure: job 155681429069, aggregate gate failing only on the three waived normalCi jobs"
+    }
+  ]
 }
