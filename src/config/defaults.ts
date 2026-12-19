@@ -28,7 +28,10 @@ import {
   normalizeAgentModelMapForConfig,
   normalizeAgentModelSelectionForConfig,
 } from "./model-input.js";
-import { materializeConfiguredProviderModelRows } from "./model-provider-rows.js";
+import {
+  materializeConfiguredProviderModelRows,
+  recordDefaultedReasoning,
+} from "./model-provider-rows.js";
 import { recordSelectedOmlxDefaults } from "./omlx-model-defaults.js";
 import {
   applyProviderConfigDefaultsForConfig,
@@ -365,6 +368,9 @@ export function applyModelDefaults(
         ) as ModelDefinitionConfig;
         if (recordOmissions) {
           recordSelectedOmlxDefaults(model, result, providerMaxTokens);
+        }
+        if (typeof raw.reasoning !== "boolean" && catalogModel?.reasoning === undefined) {
+          recordDefaultedReasoning(result);
         }
         return result;
       });

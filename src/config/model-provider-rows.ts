@@ -1,5 +1,44 @@
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { mergeModelCost } from "./model-cost.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
+
+const defaultedReasoningRows = new WeakSet<object>();
+
+export function recordDefaultedReasoning(row: object): void {
+  defaultedReasoningRows.add(row);
+}
+
+export function hasDefaultedReasoning(row: object | undefined): boolean {
+  return row !== undefined && defaultedReasoningRows.has(row);
+}
+
+function modelProviders(value: unknown) {
+  return asOptionalRecord(asOptionalRecord(asOptionalRecord(value)?.models)?.providers);
+}
+
+export function copyDefaultedReasoning(source: unknown, clone: unknown) {
+  const providers = modelProviders(source);
+  const copies = modelProviders(clone);
+  if (!providers || !copies) {
+    return;
+  }
+  for (const [id, provider] of Object.entries(providers)) {
+    const rows = asOptionalRecord(provider)?.models;
+    const clonedRows = asOptionalRecord(copies[id])?.models;
+    if (!Array.isArray(rows) || !Array.isArray(clonedRows)) {
+      continue;
+    }
+    rows.forEach((row: unknown, i) => {
+      const copy: unknown = clonedRows[i];
+      if (!isRecord(row) || !isRecord(copy)) {
+        return;
+      }
+      if (defaultedReasoningRows.has(row)) {
+        defaultedReasoningRows.add(copy);
+      }
+    });
+  }
+}
 
 export function getProviderModelId(model: ModelDefinitionConfig): string | undefined {
   return typeof model.id === "string" && model.id.trim() ? model.id : undefined;

@@ -1,3 +1,4 @@
+import { observesStreamedReasoning } from "@openclaw/ai/internal/openai-completions-compat";
 import { normalizeResolvedPricing } from "@openclaw/llm-core";
 import {
   findNormalizedProviderValue,
@@ -12,7 +13,10 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { mergeModelCost } from "../../config/model-cost.js";
 import { findConfiguredProviderModel } from "../../config/model-provider-config.js";
-import { materializeConfiguredProviderModelRows } from "../../config/model-provider-rows.js";
+import {
+  hasDefaultedReasoning,
+  materializeConfiguredProviderModelRows,
+} from "../../config/model-provider-rows.js";
 import { projectOmlxModelDefaults } from "../../config/omlx-model-defaults.js";
 import { projectConfigOntoRuntimeSourceSnapshot } from "../../config/runtime-source-projection.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -608,6 +612,10 @@ export function applyConfiguredProviderOverrides(params: {
           api: requestConfig.api ?? "openai-responses",
           baseUrl: requestConfig.baseUrl ?? discoveredModel?.baseUrl,
           reasoning: resolvedReasoning,
+          ...(!resolvedReasoning &&
+          (hasDefaultedReasoning(configuredModel) || observesStreamedReasoning(discoveredModel))
+            ? { reasoningSource: "default" }
+            : {}),
           input: normalizedInput,
           cost: (() => {
             const catalogCost = discoveredModel?.cost ?? configuredStaticCatalogModel?.cost;

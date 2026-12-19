@@ -3,6 +3,7 @@ import {
   type ConcreteConfigPathSegment,
 } from "../shared/dot-path.js";
 import type { EnvSubstitutionWarning } from "./env-substitution.js";
+import { copyDefaultedReasoning } from "./model-provider-rows.js";
 import { copyOmlxModelDefaults } from "./omlx-model-defaults.js";
 import {
   parseSecretRef,
@@ -70,6 +71,7 @@ export function cloneConfigWithResolutionFacts<T>(value: T): T {
   const cloned = structuredClone(value);
   copyConfigResolutionFacts(value, cloned);
   copyOmlxModelDefaults(value, cloned);
+  copyDefaultedReasoning(value, cloned);
   return cloned;
 }
 
