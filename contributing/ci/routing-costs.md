@@ -299,7 +299,7 @@ Preflight took 89–120 seconds, including 48–83 seconds of manifest planning;
 these hybrid runs already skipped preflight's exact dependency restore.
 
 Same-repository hybrid PR first attempts, automatic main runs, and admitted qualification dispatches
-request `blacksmith-2vcpu-ubuntu-2404` for baseline ratchets. Historical
+use the [baseline runner allocation](runners.md). Historical
 Blacksmith 4-class runs `36208877388` and `36209067188` took 85 and 91 seconds
 for the previous job. Their setup
 took 12–15 seconds and checks 39–40 seconds. Those different-head observations
