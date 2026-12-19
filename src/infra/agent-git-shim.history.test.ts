@@ -405,7 +405,9 @@ it.skipIf(skipHistoryLock)("paces absolute directory imports without registering
       [trailing, "main"],
       ["--stdin", origin],
     ].entries()) {
-      const { linked } = await reader();
+      const { base, linked } = await reader();
+      const config = path.join(base, ".git", "config");
+      const before = await fs.readFile(config);
       const trace = path.join(root, `directory-fetch-${index}.json`);
       const result = spawnSync(shim, ["-C", linked, "fetch", "--no-tags", ...args], {
         input: args.includes("--stdin") ? `${tip}\n` : "",
@@ -420,9 +422,7 @@ it.skipIf(skipHistoryLock)("paces absolute directory imports without registering
       const events = await fs.readFile(trace, "utf8");
       expect(events.includes("OPENCLAW_GIT_LOG_ACTIVE")).toBe(!args.includes("--stdin"));
       expect(git(linked, ["rev-parse", "FETCH_HEAD"])).toBe(`${tip}\n`);
-      expect(git(linked, ["config", "--local", "--name-only", "--list"])).not.toContain(
-        `remote.${origin}.`,
-      );
+      expect(await fs.readFile(config)).toEqual(before);
     }
   }),
 );
