@@ -37,6 +37,10 @@ import {
   resolveDefaultModelForAgent,
   resolveSessionModelFallbackAvailability,
 } from "../agents/model-selection-config.js";
+import {
+  buildModelAliasIndex,
+  resolveModelRefFromString,
+} from "../agents/model-selection-shared.js";
 import { resolveConfiguredThinkingDefault } from "../agents/model-thinking-default.js";
 import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatusAsync } from "../agents/sandbox/runtime-status.js";
@@ -49,6 +53,7 @@ import {
 import { normalizeGroupActivation } from "../auto-reply/group-activation.js";
 import { resolveSelectedAndActiveModel } from "../auto-reply/model-runtime.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.shared.js";
+import { resolveChannelModelOverride } from "../channels/model-overrides.js";
 import { resolveFreshSessionTotalTokens } from "../config/sessions.js";
 import { formatSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { resolveSessionLifecycleTimestampsAsync } from "../config/sessions/lifecycle-read.js";
@@ -74,6 +79,7 @@ import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
 import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
+import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { prepareTtsPreferences } from "../tts/tts-preferences.js";
 import {
@@ -763,11 +769,44 @@ export async function buildStatusReplyParts(
     (await Promise.all([providerUsageLine, sessionCostLine])).filter(Boolean).join("\n") ||
     undefined;
   const fallbackSessionEntry = params.fallbackSessionEntry ?? sessionEntry;
-  const fallbackModel = params.fallbackSessionEntry
+  let fallbackModel = params.fallbackSessionEntry
     ? (resolveSessionModelRef(cfg, fallbackSessionEntry, statusAgentId, {
         allowPluginNormalization: false,
       }) ?? modelRefs.selected)
     : modelRefs.selected;
+  if (
+    params.fallbackSessionEntry &&
+    !fallbackSessionEntry?.modelOverride?.trim() &&
+    !fallbackSessionEntry?.providerOverride?.trim() &&
+    !isModelSelectionLocked(fallbackSessionEntry)
+  ) {
+    const origin = sessionDeliveryOrigin(fallbackSessionEntry);
+    const channelModel = resolveChannelModelOverride({
+      cfg,
+      channel: statusChannel,
+      groupId: fallbackSessionEntry?.groupId,
+      groupChatType: fallbackSessionEntry?.chatType,
+      groupChannel: fallbackSessionEntry?.groupChannel,
+      groupSubject: fallbackSessionEntry?.subject,
+      parentSessionKey: fallbackSessionEntry?.parentSessionKey ?? parentSessionKey ?? sessionKey,
+      directUserIds: [origin?.nativeDirectUserId, origin?.from, origin?.to],
+    });
+    if (channelModel) {
+      const selection = {
+        cfg,
+        agentId: statusAgentId,
+        defaultProvider: configuredDefaultRef?.provider ?? provider,
+        allowPluginNormalization: false,
+        manifestPlugins: fallbackManifestPlugins,
+      };
+      fallbackModel =
+        resolveModelRefFromString({
+          ...selection,
+          raw: channelModel.model,
+          aliasIndex: buildModelAliasIndex(selection),
+        })?.ref ?? fallbackModel;
+    }
+  }
   const isChatCli =
     params.modelSelectionContext === "chat" &&
     (fallbackSessionEntry?.modelOverrideSource === "user" ||

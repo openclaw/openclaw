@@ -206,6 +206,7 @@ export function createSessionStatusTool(opts?: {
   activeModelId?: string;
   inputProvenance?: InputProvenance;
   recordedInputProvenance?: InputProvenance;
+  oneShotCliRun?: boolean;
   requesterThinkingLevel?: ThinkLevel;
   requesterFastMode?: EmbeddedRunFastModeParam;
   metadataSnapshot?: PluginMetadataSnapshot;
@@ -668,6 +669,7 @@ export function createSessionStatusTool(opts?: {
             fallbackSessionEntry: activeModelIdentity ? scopedResolved.entry : undefined,
             modelSelectionContext:
               isLiveRunSession &&
+              !opts?.oneShotCliRun &&
               (opts?.inputProvenance ?? opts?.recordedInputProvenance)?.kind === "external_user"
                 ? "chat"
                 : undefined,
