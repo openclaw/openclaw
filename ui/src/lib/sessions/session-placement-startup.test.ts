@@ -8,6 +8,10 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { useFakeClock as fakeTimers } from "../../test-helpers/fake-clock.ts";
+import {
+  gatewayErrorFrame,
+  gatewaySuccessFrame,
+} from "../../test-helpers/gateway-frames.test-support.ts";
 import { sessionRequest as gatewayRequest } from "./hydration-family.test-support.ts";
 import {
   deleteSessionPlacementDraft,
@@ -132,25 +136,19 @@ describe("session placement startup", () => {
       const { frames, pending, request } = pendingSend((frame) => {
         if (ready) {
           writes += 1;
-          pending.handleResponse({
-            type: "res",
-            id: frame.id,
-            ok: true,
-            payload: { runId: "initial-turn", status: "started" },
-          });
+          pending.handleResponse(
+            gatewaySuccessFrame(frame.id, { runId: "initial-turn", status: "started" }),
+          );
         } else {
-          pending.handleResponse({
-            type: "res",
-            id: frame.id,
-            ok: false,
-            error: {
+          pending.handleResponse(
+            gatewayErrorFrame(frame.id, {
               code: "UNAVAILABLE",
               message: "Agent is preparing",
               retryable: true,
               retryAfterMs: 500,
               details: { reason: "startup-sidecars", method: "chat.send" },
-            },
-          });
+            }),
+          );
         }
       });
       const outcome = start(request, { signal: abort.signal }, () => !abort.signal.aborted);
@@ -196,12 +194,9 @@ describe("session placement startup", () => {
       expect(settled).toBe(false);
       expect(request).not.toHaveBeenCalledWith("sessions.reclaim", expect.anything());
 
-      pending.handleResponse({
-        type: "res",
-        id: frame.id,
-        ok: true,
-        payload: { status: "started", runId: "accepted-after-cancellation" },
-      });
+      pending.handleResponse(
+        gatewaySuccessFrame(frame.id, { status: "started", runId: "accepted-after-cancellation" }),
+      );
       await expect(outcome).resolves.toEqual({ status: cleanup ? "cancelled" : "interrupted" });
       expect(request.mock.calls.filter(([method]) => method === "sessions.reclaim")).toHaveLength(
         cleanup ? 1 : 0,

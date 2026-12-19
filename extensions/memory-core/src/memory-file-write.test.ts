@@ -7,7 +7,7 @@ import {
   hashMemoryContent,
   readMemoryContent,
   resolveMemoryWritePath,
-} from "./short-term-promotion-memory-write.js";
+} from "./memory-file-write.js";
 
 const openState = vi.hoisted(() => ({
   failInPlaceWriteAfterBytes: null as number | null,
@@ -305,7 +305,7 @@ it.each(["append", "delete"] as const)(
 
     await commitMemoryContent({
       filePath: memoryPath,
-      tempPrefix: `${path.basename(memoryPath)}.promotion`,
+      tempPrefix: `${path.basename(memoryPath)}.write`,
       expectedHash: hashMemoryContent(unicode),
       expectedContent: unicode,
       content,
@@ -319,13 +319,13 @@ it.each(["append", "delete"] as const)(
   },
 );
 
-it("still creates a missing memory file (first promotion)", async () => {
+it("still creates a missing memory file", async () => {
   const memoryPath = await setupMemoryFile("placeholder");
   await fs.rm(memoryPath);
 
   await commitMemoryContent({
     filePath: memoryPath,
-    tempPrefix: `${path.basename(memoryPath)}.promotion`,
+    tempPrefix: `${path.basename(memoryPath)}.write`,
     content: "# Long-Term Memory\n\n- first entry\n",
   });
 

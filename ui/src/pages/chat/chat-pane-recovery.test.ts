@@ -6,6 +6,7 @@ import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -14,6 +15,7 @@ import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { emitGatewayEvent, renderedTranscript } from "./chat-state.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
 
 const cleanups: (() => void)[] = [];
@@ -76,16 +78,12 @@ async function sendAndObserve(ackMs = 7_100, status: "started" | "in_flight" = "
       state: type,
       message: { role: "assistant", content },
     });
-  const reply = {
-    role: "assistant",
-    content: "Hello!",
-    __openclaw: { id: "reply", seq: 2, runId },
-  };
-  const prompt = {
-    role: "user",
-    content: "Say hello",
-    __openclaw: { id: "prompt", seq: 1, idempotencyKey: runId + ":user" },
-  };
+  const reply = untimedMessage("assistant", "Hello!", { id: "reply", seq: 2, runId });
+  const prompt = untimedMessage("user", "Say hello", {
+    id: "prompt",
+    seq: 1,
+    idempotencyKey: runId + ":user",
+  });
   return { row, state, pane, messages, runId, request, tick, chat, prompt, reply };
 }
 
@@ -292,15 +290,13 @@ function queuedSendFixture() {
       "sessions.list": () => listRefresh.promise,
       "chat.history": () => ({ messages, sessionInfo: idle }),
       "chat.send": (params: { message: string; idempotencyKey: string }) => {
-        messages.push({
-          role: "user",
-          content: params.message,
-          __openclaw: {
+        messages.push(
+          untimedMessage("user", params.message, {
             id: "queued-user",
             seq: 1,
             idempotencyKey: `${params.idempotencyKey}:user`,
-          },
-        });
+          }),
+        );
         return { runId: params.idempotencyKey, status: "started", messageSeq: 1 };
       },
     },
@@ -350,11 +346,7 @@ it.each(["publication", "event"] as const)(
       status: "done",
     };
     const prompt = { role: "user", content: "Say hello", __openclaw: { id: "prompt", seq: 1 } };
-    const reply = {
-      role: "assistant",
-      content: "Hello!",
-      __openclaw: { id: "reply", seq: 2, runId },
-    };
+    const reply = untimedMessage("assistant", "Hello!", { id: "reply", seq: 2, runId });
     const host = makeChatHost({
       sessionKey: active.key,
       currentSessionId: active.sessionId,
@@ -379,11 +371,7 @@ it.each(["publication", "event"] as const)(
       host.sessionsResult = sessionsResult(idle);
       handlePageGatewayEvent(
         pane.state,
-        {
-          type: "event",
-          event: "sessions.changed",
-          payload: { ...idle, reason: "agent.run.ended" },
-        },
+        gatewayEventFrame("sessions.changed", { ...idle, reason: "agent.run.ended" }),
         () => true,
         { applied: true, row: idle },
       );

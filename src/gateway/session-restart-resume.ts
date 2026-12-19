@@ -777,7 +777,15 @@ async function resumeRestartStore(
           let pendingShellCalls: number | undefined;
           let replacement: Promise<unknown> | undefined;
           try {
-            const memoryImport = marker.memoryImport;
+            const memoryImport = marker.memoryImport && {
+              kind: marker.memoryImport.kind,
+              sources: marker.memoryImport.sources.filter((source) => source !== "dreams"),
+            };
+            if (memoryImport?.sources.length === 0) {
+              throw new Error(
+                "The selected diary is no longer available. Choose another source in Knowledge.",
+              );
+            }
             const requiredQueuedStartScope = memoryImport ? "operator.write" : undefined;
             const operatorSource = selectRestartResumeOperatorSource(entry, marker);
             authority = await prepareSessionSystemTurnAuthority({
