@@ -1,20 +1,31 @@
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { createTranscriptEventInserter } from "../config/sessions/transcript-payload.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { runSqliteDeferredTransactionSync } from "../infra/sqlite-transaction.js";
-import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "../state/openclaw-agent-db.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { doctorConfigRuntimeEntrypoints } from "./doctor-config-runtime.test-support.js";
 import { runDoctorChild } from "./doctor-session-child.test-support.js";
-import { createCanonicalRepairFixture } from "./doctor-session-repair-fixture.test-support.js";
 
 afterEach(() => closeOpenClawAgentDatabasesForTest());
 
 it("repairs deep owner aliases without losing a large healthy transcript", async () => {
   await withStateDirEnv("openclaw-doctor-canonical-scale-", async ({ stateDir }) => {
-    const { env, database } = createCanonicalRepairFixture(stateDir);
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     const storeTemplate = path.join(stateDir, "agents", "{agentId}", "sessions.json");
+    const scope = { agentId: "main", env };
+    const storePath = resolveSessionStorePathCore(storeTemplate, scope);
+    const database = () =>
+      openOpenClawAgentDatabase({
+        ...scope,
+        path: resolveSqliteTargetFromSessionStorePath(storePath, scope).path,
+      });
     const { db } = database();
     const aliasCount = 12_000;
     const eventCount = 200_000;
