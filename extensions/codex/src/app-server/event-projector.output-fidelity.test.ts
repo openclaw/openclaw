@@ -8,6 +8,10 @@ import {
   rawAssistant,
 } from "./event-projector.compact.test-support.js";
 import * as h from "./event-projector.test-harness.js";
+import {
+  createTranscriptMirrorTestHarness,
+  readMirrorMessages,
+} from "./transcript-mirror.test-harness.js";
 
 h.registerCodexEventProjectorTestLifecycle();
 
@@ -101,6 +105,72 @@ describe("Codex tool response fidelity", () => {
     expect(outcome(outputResult)).toBeUndefined();
     expect(outputText(outputResult)).toBe(output);
   });
+
+  const { createSqliteMirrorTarget } = createTranscriptMirrorTestHarness();
+  const direct = "text(await tools.openclaw_direct__exec({command: 'printf hello'}))";
+  it.each([
+    { scenario: "direct echo", input: direct, collapse: true },
+    {
+      scenario: "sandbox shell echo",
+      input: direct.replace("__exec", "__sandbox_exec"),
+      tool: "sandbox_exec",
+      collapse: true,
+    },
+    {
+      scenario: "opaque helper with identical output",
+      input: "text(await eval(load('shell'))('printf hello'))",
+    },
+    {
+      scenario: "different command with identical output",
+      input: direct.replace("printf hello", "echo hello"),
+    },
+    { scenario: "distinct outer output", input: direct, body: ["hello", "done"] },
+    {
+      scenario: "transformed script",
+      input: direct.replace("text(await", "text('computed:' + await"),
+      body: ["computed:hello"],
+    },
+  ])(
+    "checkpoints the command and preserves independent script output: $scenario",
+    async ({ input, tool = "exec", body = ["hello"], collapse = false }) => {
+      const target = await createSqliteMirrorTarget("codex-shell-echo-");
+      const projector = await h.createProjector({
+        ...(await h.createParams()),
+        ...target,
+        sessionTarget: target,
+      });
+      const outer = "call_outer";
+      const inner = "exec-11111111-2222-4333-8444-555555555555";
+      await raw(projector, { type: "custom_tool_call", call_id: outer, name: "exec", input });
+      projector.recordDynamicToolCall({
+        callId: inner,
+        tool,
+        arguments: { command: "printf hello" },
+      });
+      projector.recordDynamicToolResult({
+        callId: inner,
+        tool,
+        success: true,
+        contentItems: [{ type: "inputText", text: "hello" }],
+      });
+      const output = ["Script completed\nWall time 0.1 seconds\nOutput:\n", ...body].map(
+        (text) => ({ type: "input_text", text }),
+      );
+      await raw(projector, { type: "custom_tool_call_output", call_id: outer, output });
+      expect(await readMirrorMessages(target)).toEqual([
+        { role: "assistant", text: undefined },
+        { role: "toolResult", text: "hello" },
+        ...(collapse
+          ? []
+          : [
+              { role: "assistant", text: undefined },
+              { role: "toolResult", text: JSON.stringify(output, null, 2) },
+            ]),
+      ]);
+      const results = snapshot(projector).messagesSnapshot.filter((m) => m.role === "toolResult");
+      expect(results.map((m) => m.toolCallId)).toEqual(collapse ? [inner] : [inner, outer]);
+    },
+  );
 
   it.each(["before", "after"])(
     "uses the native collaboration failure when output arrives %s completion",

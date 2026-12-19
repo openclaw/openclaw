@@ -11,13 +11,18 @@ const STRING = /"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|`(?:\\[\s\S]|[^`\\
 const SCALAR = `(?:${STRING}|-?(?:0|[1-9]\\d*)(?:\\.\\d+)?(?:[eE][+-]?\\d+)?|true|false|null)`;
 const PROPERTY = `(?:${IDENTIFIER}|${STRING})\\s*:\\s*${SCALAR}`;
 const INPUT = `(?:${STRING}|\\{\\s*(?:${PROPERTY}(?:\\s*,\\s*${PROPERTY})*\\s*,?)?\\s*\\})`;
-const NATIVE_CALL = `await\\s+tools\\.(?<tool>apply_patch|exec_command)\\(\\s*(?<input>${INPUT}|${IDENTIFIER})\\s*\\)`;
+export type CodeModeShellCall = {
+  name: "exec" | "sandbox_exec";
+  arguments: Record<string, unknown>;
+};
+const TOOL_NAME = "apply_patch|exec_command|openclaw_direct__(?:sandbox_)?exec";
+const NATIVE_CALL = `await\\s+tools\\.(?<tool>${TOOL_NAME})\\(\\s*(?<input>${INPUT}|${IDENTIFIER})\\s*\\)`;
 const SEPARATOR = `\\s*(?:;|[\\r\\n])\\s*`;
 const WRAPPER = new RegExp(
   `^\\s*(?://[^\\r\\n]*\\r?\\n\\s*)*` +
     `(?:(?:const|let)\\s+(?<inputName>${IDENTIFIER})\\s*=\\s*(?<literal>${INPUT})${SEPARATOR})?` +
     `(?:text\\(\\s*${NATIVE_CALL}\\s*\\)|` +
-    `(?:const|let)\\s+(?<resultName>${IDENTIFIER})\\s*=\\s*await\\s+tools\\.(?<boundTool>apply_patch|exec_command)\\(\\s*(?<boundInput>${INPUT}|${IDENTIFIER})\\s*\\)${SEPARATOR}text\\(\\s*\\k<resultName>\\s*\\))\\s*;?\\s*$`,
+    `(?:const|let)\\s+(?<resultName>${IDENTIFIER})\\s*=\\s*await\\s+tools\\.(?<boundTool>${TOOL_NAME})\\(\\s*(?<boundInput>${INPUT}|${IDENTIFIER})\\s*\\)${SEPARATOR}text\\(\\s*\\k<resultName>\\s*\\))\\s*;?\\s*$`,
   "u",
 );
 
@@ -58,7 +63,9 @@ function readLiteral(input: string): unknown {
   return Object.fromEntries(entries);
 }
 
-export function readCodeModeNativeCall(source: unknown): CodeModeNativeCall | undefined {
+export function readCodeModeSingleCall(
+  source: unknown,
+): CodeModeNativeCall | CodeModeShellCall | undefined {
   if (typeof source !== "string") {
     return undefined;
   }
@@ -78,6 +85,13 @@ export function readCodeModeNativeCall(source: unknown): CodeModeNativeCall | un
     parse(`"use strict"; (async () => {\n${source}\n});`, { ecmaVersion: "latest" });
     const input = readLiteral(match.literal ?? operand);
     const tool = match.tool ?? match.boundTool;
+    if (
+      (tool === "openclaw_direct__exec" || tool === "openclaw_direct__sandbox_exec") &&
+      isJsonObject(input) &&
+      typeof input.command === "string"
+    ) {
+      return { name: tool === "openclaw_direct__exec" ? "exec" : "sandbox_exec", arguments: input };
+    }
     if (
       tool === "apply_patch" &&
       typeof input === "string" &&

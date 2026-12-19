@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { readCodeModeNativeCall } from "./event-projector-code-mode.js";
+import { readCodeModeSingleCall } from "./event-projector-code-mode.js";
 
 vi.mock("node:vm", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:vm")>();
@@ -14,13 +14,13 @@ vi.mock("node:vm", async (importOriginal) => {
 describe("Code Mode native call syntax", () => {
   it("projects literal commands without host string compilation", () => {
     expect(
-      readCodeModeNativeCall(
+      readCodeModeSingleCall(
         'const args = {cmd: "printf hello", workdir: "/workspace"}; text(await tools.exec_command(args));',
       ),
     ).toEqual({ name: "bash", arguments: { command: "printf hello", cwd: "/workspace" } });
     const input = "*** Begin Patch\n*** Delete File: fixture.txt\n*** End Patch";
     expect(
-      readCodeModeNativeCall(`text(await tools.apply_patch(${JSON.stringify(input)}));`),
+      readCodeModeSingleCall(`text(await tools.apply_patch(${JSON.stringify(input)}));`),
     ).toEqual({
       name: "apply_patch",
       arguments: { input },
@@ -31,7 +31,7 @@ describe("Code Mode native call syntax", () => {
     "rejects the invalid strict-mode binding %s",
     (binding) => {
       expect(
-        readCodeModeNativeCall(
+        readCodeModeSingleCall(
           `const ${binding} = {cmd: "printf hello"}; text(await tools.exec_command(${binding}));`,
         ),
       ).toBeUndefined();

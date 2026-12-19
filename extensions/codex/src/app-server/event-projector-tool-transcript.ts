@@ -1,4 +1,5 @@
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
   createAgentHarnessToolCallMessage,
   createAgentHarnessToolResultMessage,
@@ -14,7 +15,8 @@ import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import {
   codeModeCommandFailed,
-  readCodeModeNativeCall,
+  readCodeModeSingleCall,
+  type CodeModeShellCall,
   type CodeModeNativeCall,
 } from "./event-projector-code-mode.js";
 import {
@@ -64,6 +66,8 @@ const NATIVE_COMMAND_WORKSPACE_REJECTION_RE =
   /^\s*command rejected:\s*writing outside of the project;\s*rejected by user approval settings\s*$/iu;
 const CODE_MODE_RESULT_RE =
   /^\s*Script (completed|failed)\s*\r?\nWall time\s+\d+(?:\.\d+)?\s+seconds\s*\r?\nOutput:\s*([\s\S]*?)\s*$/iu;
+const CODE_MODE_COMPLETED_HEADER =
+  /^Script completed\nWall time \d+(?:\.\d+)? seconds(?: \(code-mode \d+(?:\.\d+)? seconds; overhead -?\d+(?:\.\d+)? seconds\))?\nOutput:\n$/u;
 const MAX_TOOL_APPROVAL_REVIEWS = 16;
 
 type ToolApprovalReviewOutcome = "approved" | "denied" | "reviewing";
@@ -94,6 +98,12 @@ export class CodexToolTranscriptProjection {
   private readonly approvalReviewsByCallId = new Map<string, ToolApprovalReviewState>();
   private readonly rawNativeToolOutputByCallId = new Map<string, string>();
   private readonly pendingRawOutputIds = new Set<string>();
+  private execEchoCandidate?: {
+    outerId: string;
+    call: CodeModeShellCall;
+    innerId?: string;
+    text?: string;
+  };
   private readonly rawCallsById = new Map<string, ToolTranscriptCallInput>();
   private readonly codeModeNativeCallsByCallId = new Map<
     string,
@@ -173,6 +183,18 @@ export class CodexToolTranscriptProjection {
     },
     resultContentSource?: ToolTranscriptResultInput["resultContentSource"],
   ): void {
+    const candidate = this.execEchoCandidate;
+    const [part] = params.contentItems;
+    if (
+      candidate?.innerId === params.callId &&
+      !this.resultIds.has(params.callId) &&
+      params.success &&
+      params.contentItems.length === 1 &&
+      part?.type === "inputText" &&
+      typeof part.text === "string"
+    ) {
+      candidate.text = part.text;
+    }
     this.recordToolResult({
       id: params.callId,
       name: params.tool,
@@ -259,6 +281,7 @@ export class CodexToolTranscriptProjection {
         arguments:
           type === "custom_tool_call" ? { input: item.input } : { arguments: item.arguments },
       });
+      this.execEchoCandidate = undefined;
       this.pendingRawOutputIds.add(callId);
     }
     if (
@@ -273,8 +296,12 @@ export class CodexToolTranscriptProjection {
       ) {
         args = { input: item.input };
       } else if (type === "custom_tool_call" && item.name === "exec") {
-        const call = readCodeModeNativeCall(item.input);
-        if (call) {
+        const call = readCodeModeSingleCall(item.input);
+        if (call && (call.name === "exec" || call.name === "sandbox_exec")) {
+          if (this.pendingRawOutputIds.size === 1) {
+            this.execEchoCandidate = { outerId: callId, call };
+          }
+        } else if (call && (call.name === "bash" || call.name === "apply_patch")) {
           this.codeModeNativeCallsByCallId.set(callId, { call, nativeItemObserved: false });
         }
         return;
@@ -311,12 +338,35 @@ export class CodexToolTranscriptProjection {
       return;
     }
     this.pendingRawOutputIds.delete(callId);
+    const rawCall = this.rawCallsById.get(callId);
+    const candidate = this.execEchoCandidate;
+    this.execEchoCandidate = undefined;
+    if (
+      type === "custom_tool_call_output" &&
+      candidate?.outerId === callId &&
+      candidate.text !== undefined &&
+      Array.isArray(item.output) &&
+      item.output.length === 2
+    ) {
+      const [header, echo] = item.output;
+      if (
+        isJsonObject(header) &&
+        header.type === "input_text" &&
+        typeof header.text === "string" &&
+        CODE_MODE_COMPLETED_HEADER.test(header.text) &&
+        isJsonObject(echo) &&
+        echo.type === "input_text" &&
+        echo.text === candidate.text
+      ) {
+        this.rawCallsById.delete(callId);
+        return;
+      }
+    }
     const text = readCodexResponseOutput(item);
     if (text === undefined) {
       return;
     }
     this.rawNativeToolOutputByCallId.set(callId, text);
-    const rawCall = this.rawCallsById.get(callId);
     const responseText =
       typeof item.output === "string"
         ? item.output
@@ -629,6 +679,18 @@ export class CodexToolTranscriptProjection {
   recordToolCall(params: ToolTranscriptCallInput): void {
     if (!params.id || !params.name || this.namesById.has(params.id)) {
       return;
+    }
+    if (this.execEchoCandidate) {
+      if (
+        params.name === this.execEchoCandidate.call.name &&
+        isDeepStrictEqual(params.arguments, this.execEchoCandidate.call.arguments) &&
+        params.id.startsWith("exec-") &&
+        !this.execEchoCandidate.innerId
+      ) {
+        this.execEchoCandidate.innerId = params.id;
+      } else {
+        this.execEchoCandidate = undefined;
+      }
     }
     this.namesById.set(params.id, params.name);
     this.progress.recordTranscriptCall(params);
