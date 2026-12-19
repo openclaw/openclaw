@@ -66,6 +66,15 @@ function retainThoughtSignature(
   return existing;
 }
 
+// Wire reasons added after @google/genai 2.32. Keep the installed enum exhaustive.
+type GoogleWireFinishReason =
+  | FinishReason
+  | "ESCALATION"
+  | "MALFORMED_RESPONSE"
+  | "MISSING_THOUGHT_SIGNATURE"
+  | "MODEL_ARMOR"
+  | "PUP_LIMITED_DISABLED";
+
 const stopReasons = new Map<string, StopReason>(
   Object.entries({
     STOP: "stop",
@@ -87,7 +96,12 @@ const stopReasons = new Map<string, StopReason>(
     TOO_MANY_TOOL_CALLS: "error",
     UNEXPECTED_TOOL_CALL: "error",
     NO_IMAGE: "error",
-  } satisfies Record<FinishReason, StopReason>),
+    ESCALATION: "error",
+    MALFORMED_RESPONSE: "error",
+    MISSING_THOUGHT_SIGNATURE: "error",
+    MODEL_ARMOR: "error",
+    PUP_LIMITED_DISABLED: "error",
+  } satisfies Record<GoogleWireFinishReason, StopReason>),
 );
 
 function mapStopReason(reason: string): StopReason {

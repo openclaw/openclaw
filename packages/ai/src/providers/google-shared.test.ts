@@ -392,6 +392,28 @@ it("closes partial text before reporting a failed candidate", async () => {
   });
 });
 
+it.each([
+  "ESCALATION",
+  "MALFORMED_RESPONSE",
+  "MISSING_THOUGHT_SIGNATURE",
+  "MODEL_ARMOR",
+  "PUP_LIMITED_DISABLED",
+])("reports %s as a typed Google generation failure", async (finishReason) => {
+  // SDK 2.32 does not declare these wire values yet.
+  const chunk = partialFinish(FinishReason.OTHER, "Provider rejected output");
+  Object.assign(chunk.candidates[0], { finishReason });
+  const { result, events } = await runFixture([chunk]);
+  expect(result).toMatchObject({
+    stopReason: "error",
+    errorCode: finishReason,
+    errorType: "google_generation_failed",
+    errorMessage: `Google generation stopped (${finishReason}): Provider rejected output`,
+  });
+  expect(events.map((event) => event.type)).toEqual(
+    "start text_start text_delta text_end error".split(" "),
+  );
+});
+
 it("preserves cancellation precedence over an observed candidate failure", async () => {
   const controller = new AbortController();
   const abortReason = Object.assign(new Error("Google run restarted"), { code: "GATEWAY_RESTART" });
