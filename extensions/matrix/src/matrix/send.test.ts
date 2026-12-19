@@ -657,6 +657,23 @@ describe("sendMessageMatrix threads", () => {
     });
   });
 
+  it.each([
+    ["reply", { replyToId: "4f1c2d3e-0000-4000-8000-00000000abcd" }],
+    ["thread", { threadId: "4f1c2d3e-0000-4000-8000-00000000abcd", replyToId: "$" }],
+  ])("sends no relation for a %s target that is not a Matrix event", async (_kind, opts) => {
+    const result = await send("check-in", opts);
+
+    expect(sentContent()).not.toHaveProperty("m.relates_to");
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt).not.toHaveProperty("replyToId");
+  });
+
+  it("keeps the real thread when its reply target is not a Matrix event", async () => {
+    await send("hello thread", { threadId: " $thread ", replyToId: "msg-1" });
+
+    expect(sentContent()["m.relates_to"]).toEqual({ rel_type: "m.thread", event_id: "$thread" });
+  });
+
   it("returns ordered receipts with extra content only on the first chunk", async () => {
     sendMessage
       .mockReset()

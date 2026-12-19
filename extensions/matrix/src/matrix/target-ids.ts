@@ -53,6 +53,11 @@ export function isMatrixRoomId(raw: string): boolean {
   return trimmed.startsWith("!") && trimmed.length > 1;
 }
 
+export function normalizeMatrixEventId(raw?: string | number | null): string | undefined {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  return trimmed.startsWith("$") && trimmed.length > 1 ? trimmed : undefined;
+}
+
 export function isMatrixInviteAutoJoinTarget(raw: string): boolean {
   const trimmed = raw.trim();
   if (trimmed === "*" || isMatrixRoomId(trimmed)) {
