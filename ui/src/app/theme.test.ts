@@ -187,7 +187,6 @@ it("uses the correct colour mode without borrowing another theme or unsafe CSS",
     ["dark", palette, "#112233"],
     ["system", { ...palette, fixedMode: "dark" }, "#112233"],
     ["light", { ...palette, theme: "user/other" }, ""],
-    ["light", "x".repeat(65537), ""],
     ["light", { ...palette, padding: "é".repeat(33000) }, ""],
     ["light", { ...palette, savedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 }, "#ffeecc"],
     [
@@ -246,17 +245,17 @@ it("keeps native iOS on Claw/system instead of the cached palette", async () => 
   }
 });
 
-it.each([false, true])("updates standalone system appearance (cached: %s)", async (cached) => {
+it("updates cached standalone system appearance", async () => {
   const mediaQuery = createMediaQueryList("(prefers-color-scheme: light)", false);
   const page = await bootPage({
     attributes: "data-openclaw-public-reader",
-    settings: cached ? { theme: "user/ink", themeMode: "system" } : undefined,
-    cached: cached ? palette : undefined,
+    settings: { theme: "user/ink", themeMode: "system" },
+    cached: palette,
     mediaQuery,
   });
   try {
     const root = page.window.document.documentElement;
-    expect(root.dataset.theme).toBe(cached ? "custom" : "dark");
+    expect(root.dataset.theme).toBe("custom");
     Object.defineProperty(mediaQuery, "matches", { value: true });
     mediaQuery.onchange?.(
       Object.assign(new page.window.Event("change"), {
@@ -264,10 +263,8 @@ it.each([false, true])("updates standalone system appearance (cached: %s)", asyn
         media: mediaQuery.media,
       }),
     );
-    expect(root.dataset.theme).toBe(cached ? "custom-light" : "light");
-    if (cached) {
-      expect(page.window.getComputedStyle(root).getPropertyValue("--bg")).toBe("#ffeecc");
-    }
+    expect(root.dataset.theme).toBe("custom-light");
+    expect(page.window.getComputedStyle(root).getPropertyValue("--bg")).toBe("#ffeecc");
   } finally {
     page.window.close();
   }

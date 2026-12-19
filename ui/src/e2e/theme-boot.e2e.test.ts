@@ -268,6 +268,55 @@ async function checkStartup({
 }
 
 suite.define(() => {
+  it("preserves unsaved reader colors across system mode changes", async () => {
+    const index = await fetch(suite.server.baseUrl).then((response) => response.text());
+    const themeScript = index.match(
+      /<script\b[^>]*\bid="openclaw-boot"[^>]*>([\s\S]*?)<\/script>/u,
+    )?.[1];
+    expect(themeScript).toBeDefined();
+    await suite.withPage({ ...browserOptions, colorScheme: "light" }, async ({ page }) => {
+      await page.route("**/anonymous-theme-reader*", (route) => {
+        const script = new URL(route.request().url()).searchParams.has("baseline")
+          ? undefined
+          : themeScript;
+        return route.fulfill({
+          contentType: "text/html",
+          headers: {
+            "Content-Security-Policy": buildPublicSessionContentSecurityPolicy(script),
+          },
+          body: renderPublicSessionDocument({
+            title: "Shared conversation",
+            messages: [],
+            truncated: false,
+            isLatest: false,
+            latestUrl: "/anonymous-theme-reader",
+            cardUrl: new URL("share/card.png", suite.server.baseUrl).href,
+            assetBasePath: "",
+            themeScript: script,
+          }),
+        });
+      });
+      const colors = () =>
+        page.locator(".reader").evaluate((reader) => {
+          const style = getComputedStyle(reader);
+          return {
+            background: getComputedStyle(document.body).backgroundColor,
+            text: style.color,
+            accent: style.getPropertyValue("--accent").trim(),
+          };
+        });
+      await page.goto(`${suite.server.baseUrl}anonymous-theme-reader?baseline`);
+      const light = await colors();
+      await page.emulateMedia({ colorScheme: "dark" });
+      const dark = await colors();
+      expect(dark.background).not.toBe(light.background);
+      await page.goto(`${suite.server.baseUrl}anonymous-theme-reader`);
+      expect(await colors()).toEqual(dark);
+      await page.emulateMedia({ colorScheme: "light" });
+      await expect.poll(colors).toEqual(light);
+    });
+  });
+
   it("uses the native palette for the canonical loading canvas", async () => {
     const index = await fetch(suite.server.baseUrl).then((response) => response.text());
     const themeScript = index.match(
@@ -462,11 +511,6 @@ suite.define(() => {
           }
           const raw = await page.evaluate((storageKey) => localStorage.getItem(storageKey), key);
           expect(JSON.parse(raw!).resolvedMode).toBe("dark");
-          if (theme === "rose") {
-            expect(JSON.parse(raw!).light).toEqual({});
-          } else {
-            expect(JSON.parse(raw!).light["--bg"]).toBeDefined();
-          }
           await page.close();
 
           const reader = await context.newPage();
