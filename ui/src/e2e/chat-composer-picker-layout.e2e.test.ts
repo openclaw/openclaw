@@ -22,6 +22,42 @@ const suite = createControlUiE2eSuite({
 });
 
 suite.define(() => {
+  it("keeps the model in place when effort becomes available after switching chats", async () => {
+    await suite.withPage({ viewport: { width: 1920, height: 778 } }, async ({ page }) => {
+      const key = "agent:main:dashboard:second";
+      const now = Date.now();
+      const session = createControlUiSessionRow(key, "Review notes", now - 60_000);
+      const gateway = await installMockGateway(page, {
+        models: [{ id: "gpt-5.5", name: "GPT-5.5", provider: "openai", supportsFastMode: false }],
+        sessions: [createControlUiSessionRow("agent:main:main", "Project plan", now), session],
+      });
+      await page.goto(suite.server.baseUrl + "chat");
+      await page.locator("[data-chat-model-select]").waitFor();
+      await page
+        .locator(
+          `.sidebar-recent-session[data-session-key="${key}"] a.sidebar-recent-session__link`,
+        )
+        .click();
+      const composer = page.locator(".chat-pane-cache__pane--visible .agent-chat__input");
+      const model = composer.locator("[data-chat-model-select]");
+      const effort = composer.locator("[data-chat-thinking-select]");
+      await expect.poll(() => model.textContent()).toContain("GPT-5.5");
+      await page.evaluate(() => document.fonts.ready);
+      expect(await effort.isVisible()).toBe(false);
+      const before = await layoutBox(model);
+      await gateway.emitGatewayEvent("sessions.changed", {
+        ...session,
+        updatedAt: now + 1,
+        reason: "patch",
+        thinkingLevels: thinkingLevels("low", "medium", "high"),
+        thinkingLevel: "medium",
+      });
+      await effort.waitFor();
+      expect(await effort.textContent()).toContain("Medium");
+      expect(await layoutBox(model)).toEqual(before);
+    });
+  });
+
   it("centers the composer plus and close icons on mobile and desktop", async () => {
     const offsets: number[] = [];
     for (const width of [393, 1280]) {
