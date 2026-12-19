@@ -90,7 +90,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
         if (
           scope === "explicit" &&
           result.bindingMode.kind !== "runtime-bound" &&
-          !routeInspection.explicitlyBound
+          !result.explicitlyBound
         ) {
           return null;
         }
