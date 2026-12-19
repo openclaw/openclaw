@@ -5,6 +5,7 @@ import type {
   QueueMode,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
@@ -105,10 +106,18 @@ export async function requestChatSend(
         }
         request.signal.throwIfAborted();
         if (params.retryLifecycleRevision !== undefined) {
-          const history = getChatHistoryLoadState(state);
+          let history = getChatHistoryLoadState(state);
           if (history.phase === "in-flight") {
             await history.promise;
             request.signal.throwIfAborted();
+            history = getChatHistoryLoadState(state);
+          }
+          if (history.phase === "failed" && history.retryable) {
+            throw new GatewayRequestError({
+              code: "UNAVAILABLE",
+              message: history.message,
+              retryable: true,
+            });
           }
           if (state.chatLoading || !reviewedChatRetryMatches(state, params)) {
             throw new Error(t("chat.sendErrors.activeLeafChanged"));

@@ -3832,9 +3832,11 @@ describe("handleSendChat", () => {
     { reset: false, replay: false },
     { reset: true, replay: false },
     { reset: true, replay: true },
+    { reset: false, replay: true, outage: true },
   ])(
     "rechecks the reviewed chat after a model setting is repaired %j",
-    async ({ reset, replay, advance }) => {
+    async ({ reset, replay, advance, outage }) => {
+      let unavailable = outage;
       const opened = retryHistory("original", "Previous turn");
       const session = {
         ...opened.sessionInfo,
@@ -3860,7 +3862,16 @@ describe("handleSendChat", () => {
         ],
         requestHandlers: {
           "chat.startup": { ...opened, sessionInfo: session },
-          "chat.history": retryHistory(reset ? "replacement" : "original", "Next turn"),
+          "chat.history": () => {
+            if (unavailable) {
+              throw new GatewayRequestError({
+                code: "UNAVAILABLE",
+                message: "Temporary history failure",
+                retryable: true,
+              });
+            }
+            return retryHistory(reset ? "replacement" : "original", "Next turn");
+          },
           "sessions.patch": async () => {
             started.resolve();
             await release.promise;
@@ -3888,12 +3899,34 @@ describe("handleSendChat", () => {
         : retryQueuedChatMessage(host, "retry", { source: "user" });
       try {
         await awaitGateBeforeSettlement(started.promise, retry, "No settings repair was requested");
+        if (outage) {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          onTestFinished(() => {
+            vi.useRealTimers();
+          });
+          const refresh = loadChatHistory(host, { deferBranches: true });
+          await vi.advanceTimersByTimeAsync(CHAT_HISTORY_RETRY_WINDOW_MS + 1);
+          await refresh;
+          expect(getChatHistoryLoadState(host).phase).toBe("failed");
+        }
         if (reset || advance) {
           await loadChatHistory(host, { deferBranches: true });
         }
       } finally {
         release.resolve();
         await retry;
+      }
+      if (outage) {
+        expect(requestCalls(host.request, "chat.send")).toHaveLength(0);
+        expectItems(host.chatQueue, { sendState: "waiting-reconnect", sendRunId: "original" });
+        unavailable = false;
+        host.connectionEpoch++;
+        await loadChatHistory(host, { deferBranches: true });
+        await resumeStoredChatOutboxes(host);
+        expect(
+          findRequestPayload(host.request, "chat.send", "retry after history returns")
+            .idempotencyKey,
+        ).toBe("original");
       }
       expect(requestCalls(host.request, "chat.send")).toHaveLength(reset ? 0 : 1);
       if (advance) {
