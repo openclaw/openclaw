@@ -341,6 +341,41 @@ OPENCLAW_WRAPPER="$HOME/.local/bin/openclaw-doppler" openclaw gateway install --
 openclaw doctor
 ```
 
+#### Set the macOS LaunchAgent umask
+
+The macOS LaunchAgent sets `Umask` to `077` (decimal `63` in its plist). The
+Gateway and its child processes inherit this default, so files they create in a
+shared directory can be inaccessible to another account. A manual plist edit
+can be replaced when OpenClaw reinstalls or repairs the service definition.
+
+If you already use a service wrapper, add `umask 007` before its final `exec`
+command and restart the Gateway. Keep the existing launcher and secrets setup.
+To restore the default, remove that line and restart again.
+
+If you have no wrapper and use a Node-based OpenClaw installation, create a
+dedicated wrapper. Run these commands from the account that owns the Gateway:
+
+```bash
+node_dir=$(dirname "$(command -v node)")
+cli_path=$(command -v openclaw)
+mkdir -p "$HOME/.local/bin"
+cat > "$HOME/.local/bin/openclaw-shared" <<EOF
+#!/bin/sh
+umask 007
+PATH="$node_dir:\$PATH"
+export PATH
+exec "$cli_path" "\$@"
+EOF
+chmod +x "$HOME/.local/bin/openclaw-shared"
+OPENCLAW_WRAPPER="$HOME/.local/bin/openclaw-shared" openclaw gateway install --force
+```
+
+This example lets the owning account and its group access newly created files,
+subject to each program's file mode and the directory's permissions. The wider
+umask also applies to new Gateway state files. Keep the `077` default on a
+single-user host. For this dedicated wrapper, return to the default by removing
+the wrapper as shown below. Don't remove a wrapper used for other purposes.
+
 To remove a persisted wrapper, clear `OPENCLAW_WRAPPER` while reinstalling:
 
 ```bash
