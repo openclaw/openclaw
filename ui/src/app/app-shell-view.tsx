@@ -625,6 +625,10 @@ export function ApplicationShell(props: {
               errors: view().overlaySnapshot.approvalErrors,
               nodeNames: view().overlaySnapshot.approvalNodeNames,
               sessions: sessionRows().read(),
+              describeSourceSession: (key) =>
+                view()
+                  .context.sessions.describe({ key, includeDerivedTitles: true })
+                  .then(({ session }) => session),
               currentSessionKey: view().sessionRoute ? props.host.activeSessionKey : undefined,
               onDecision: (
                 approvalId: string,
