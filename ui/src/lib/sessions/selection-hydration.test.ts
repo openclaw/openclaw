@@ -95,6 +95,107 @@ describe("session selection hydration", () => {
     expectRoster(sessions, "main", result);
     expect(reads).toBe(2);
   });
+  it.each([
+    { warm: false, opened: "after hello" },
+    { warm: true, opened: "after hello" },
+    { warm: false, opened: "offline" },
+    { warm: true, opened: "offline" },
+    { warm: false, opened: "cancelled offline" },
+  ])(
+    "admits one drawer read during a reconnect reply (previous roster: $warm, opened: $opened)",
+    async ({ warm, opened }) => {
+      const coordinator = createConnectionBootstrapCoordinator();
+      const result = sessionsResult([row("agent:main:active")]);
+      const read = vi.fn(() => result);
+      const h = createSubscriptionHydrationHarness(listRequest(read), "main", {
+        connectionBootstrap: coordinator,
+        initialRosterVisible: warm,
+      });
+      onTestFinished(() => h.sessions.dispose());
+      onTestFinished(() => coordinator.reset());
+      onTestFinished(
+        h.gateway.subscribe(({ client, phase }) =>
+          coordinator.synchronize({ client, connected: phase === "connected" }),
+        ),
+      );
+      h.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(Number(warm));
+      h.disconnect();
+      const open = () => {
+        h.sessions.setNavigationRosterVisible(false);
+        h.sessions.setNavigationRosterVisible(true);
+      };
+      if (opened !== "after hello") {
+        open();
+        if (opened === "cancelled offline") {
+          h.sessions.setNavigationRosterVisible(false);
+        }
+      }
+      const pane = {};
+      const sessionKey = "agent:main:main";
+      let run: string | undefined = "foreground";
+      coordinator.setForegroundRoute(sessionKey);
+      coordinator.setForegroundPane(pane, {
+        sessionKey,
+        client: h.client,
+        ready: true,
+        replyRunId: () => run,
+      });
+      coordinator.prioritizeReconnect(h.client);
+      h.connect();
+      await vi.advanceTimersByTimeAsync(0);
+      if (opened !== "offline") {
+        expect(read).toHaveBeenCalledTimes(Number(warm));
+        open();
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(read).toHaveBeenCalledTimes(Number(warm) + 1);
+      expectRoster(h.sessions, "main", result);
+      run = undefined;
+      coordinator.reconcileReply(pane);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(read).toHaveBeenCalledTimes(Number(warm) + 1);
+    },
+  );
+  it("only releases reconnect reads for the matching terminal session and run", async () => {
+    const coordinator = createConnectionBootstrapCoordinator();
+    const sessionKey = "agent:main:current";
+    const read = vi.fn(() => sessionsResult([row(sessionKey)]));
+    const h = createSubscriptionHydrationHarness(listRequest(read), "main", {
+      connectionBootstrap: coordinator,
+    });
+    onTestFinished(() => h.sessions.dispose());
+    onTestFinished(() => coordinator.reset());
+    coordinator.setForegroundRoute(sessionKey);
+    coordinator.setForegroundPane(
+      {},
+      {
+        sessionKey,
+        client: h.client,
+        ready: true,
+        replyRunId: () => "active",
+      },
+    );
+    coordinator.prioritizeReconnect(h.client);
+    coordinator.synchronize({ client: h.client, connected: true });
+    h.connect();
+    const terminal = {
+      sessionKeys: [sessionKey],
+      runId: "active",
+      status: "done" as const,
+      endedAt: 2,
+    };
+    h.sessions.reconcileRunTerminal({ ...terminal, sessionKeys: ["agent:main:other"] });
+    h.sessions.reconcileRunTerminal({ ...terminal, runId: "another" });
+    h.sessions.reconcileRunTerminal({ ...terminal, status: "queued" });
+    h.sessions.reconcileRunTerminal({ ...terminal, status: "running" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).not.toHaveBeenCalled();
+    h.sessions.reconcileRunTerminal(terminal);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(read).toHaveBeenCalledOnce();
+  });
   it("rehydrates an observed archive without opening the navigation roster", async () => {
     const archived = row("agent:main:archived", 1, { archived: true });
     const reads: unknown[] = [];

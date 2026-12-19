@@ -66,6 +66,21 @@ configured self-hosted access nor kills arbitrary external sessions. It is **not
 protection**: someone with a complete current copy may register first. Protect backups
 like the running installation. A valid key proves possession, not which computer is genuine.
 
+### Gateway signing key exposure
+
+Anyone who can run commands as the Gateway's OS user can read `openclaw-id/gateway-v2.key`
+in the state directory, including members using an unsandboxed tool-enabled agent.
+Protect the staged `gateway-v2.next.key`, `endpoint.key`, its staged copy and the
+node keys under `node-openclaw-id/` too. Refuse access through built-in file tools,
+including sandbox file bridges. That guard does not block shell access. On claws with
+members, [sandbox their tools](https://docs.openclaw.ai/gateway/sandboxing) without
+mounting the state directory or granting host execution.
+
+The signing key alone can take remote access offline through forged newer state and
+impersonate the claw while the real Gateway does not hold the registration. It cannot
+read data, change roles or membership, or approve devices on the real claw. Secure
+the host and perform a full remote access reset after key exposure.
+
 ## Proposed trust model
 
 Trust Discovery and the signed-in OpenClaw ID account to tell a device which claw is

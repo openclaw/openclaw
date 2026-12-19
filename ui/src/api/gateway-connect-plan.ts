@@ -23,6 +23,7 @@ import {
 import {
   CONTROL_UI_OPERATOR_SCOPES,
   CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT,
+  CONTROL_UI_ROLE_REFRESH_CAP,
   type ControlUiBootstrapProfileHint,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import {
@@ -154,6 +155,7 @@ export async function buildBrowserGatewayConnectPlan({
   serverCapabilities,
   signal: nativeSignal,
   remoteIngress,
+  roleRefreshScopes,
   pendingDeviceTokenRetry,
 }: {
   opts: GatewayBrowserConnectOptions;
@@ -163,6 +165,7 @@ export async function buildBrowserGatewayConnectPlan({
   serverCapabilities: readonly string[];
   signal: AbortSignal;
   remoteIngress: boolean;
+  roleRefreshScopes?: string[];
   pendingDeviceTokenRetry: boolean;
 }): Promise<ConnectPlan> {
   const role = CONTROL_UI_OPERATOR_ROLE;
@@ -211,15 +214,17 @@ export async function buildBrowserGatewayConnectPlan({
   };
   const deviceIdentity = nativeAuth ? null : await loadOrCreateDeviceIdentity().catch(() => null);
   if (deviceIdentity) {
-    selectedAuth = remoteIngress
-      ? {}
-      : selectBrowserGatewayConnectAuth(opts, deviceIdentity.deviceId, pendingDeviceTokenRetry);
+    selectedAuth =
+      remoteIngress || roleRefreshScopes
+        ? {}
+        : selectBrowserGatewayConnectAuth(opts, deviceIdentity.deviceId, pendingDeviceTokenRetry);
   }
   if (!nativeAuth) {
     selectedAuth.authPassword ??= selectedAuth.authToken;
   }
   const scopes =
     nativeAuth?.scopes ??
+    roleRefreshScopes ??
     resolveGatewayConnectScopes({
       requestedScopes: selectedAuth.authBootstrapToken
         ? opts.bootstrapProfile === CONTROL_UI_OWNER_BOOTSTRAP_PROFILE_HINT
@@ -258,6 +263,11 @@ export async function buildBrowserGatewayConnectPlan({
   }
   const mobileHost = isNativeMobileHost();
   const webClient = !nativeAuth && !mobileHost && client.id === GATEWAY_CLIENT_NAMES.CONTROL_UI;
+  const refreshRole =
+    webClient &&
+    (selectedAuth.usingStoredDeviceToken || roleRefreshScopes) &&
+    opts.scopes === undefined &&
+    !explicitGatewayToken;
   const inlineVideo =
     webClient && typeof window !== "undefined" && !isNativeEmbedHost() && !isNativeWebChromeHost();
   return {
@@ -278,6 +288,7 @@ export async function buildBrowserGatewayConnectPlan({
         },
         serverCapabilities,
         caps: [
+          ...(refreshRole ? [CONTROL_UI_ROLE_REFRESH_CAP] : []),
           "agent-kind",
           "approvals",
           "approval-review-evidence",

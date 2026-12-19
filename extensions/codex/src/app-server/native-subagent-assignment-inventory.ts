@@ -135,6 +135,10 @@ function sameWorker(entry: Pending, assignment: Pending): boolean {
   );
 }
 
+function findAssignmentByRunId(rows: readonly Pending[] | undefined, runId: string) {
+  return rows?.find((row) => row.runId === runId);
+}
+
 function savedSuccessor(
   assignment: Pending,
   recovery: ThreadRecovery | undefined,
@@ -163,7 +167,10 @@ function savedSuccessor(
     const matches = (row: Pending) =>
       row.nativeTurnId === id && row.runId !== assignment.runId && sameWorker(row, assignment);
     const live = rows.find(matches);
-    const delivered = !live && acknowledged.find(matches);
+    if (live) {
+      return interrupted ? { supersededBy: live, retiredTurnId: interrupted } : undefined;
+    }
+    const delivered = acknowledged.find(matches);
     if (delivered) {
       // An intermediate interruption can lead to a different answer. The
       // delivered endpoint cannot be adopted, even if it still appears active.
@@ -186,12 +193,16 @@ function savedSuccessor(
     if (!interrupted) {
       return undefined;
     }
-    const next = live ?? cached.find(matches);
+    const next = cached.find(matches);
     if (next) {
-      const current = rows.find((row) => row.runId === next.runId && sameWorker(row, assignment));
+      const current = findAssignmentByRunId(rows, next.runId);
       return {
         supersededBy:
-          current?.nativeTurnId && later.includes(current.nativeTurnId) ? current : next,
+          current?.nativeTurnId &&
+          sameWorker(current, assignment) &&
+          later.includes(current.nativeTurnId)
+            ? current
+            : next,
         retiredTurnId: interrupted,
       };
     }
@@ -858,9 +869,8 @@ export class CodexNativeSubagentAssignmentInventory {
             return;
           }
           const { childThreadId } = saved;
-          const retry = priorFailures
-            ?.get(childThreadId)
-            ?.find((entry) => entry.runId === saved.runId);
+          const previousRows = priorFailures?.get(childThreadId);
+          const retry = findAssignmentByRunId(previousRows, saved.runId);
           // Retries read the whole worker history. A reused run ID alone
           // cannot tell a resumed turn from an independent follow-up.
           const assignment =
@@ -870,7 +880,7 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           const worker = mergePositions(
-            priorFailures?.get(childThreadId),
+            previousRows,
             savedRows.filter((row) => row.childThreadId === childThreadId),
           ).filter((row) => row.nativeParentThreadId === assignment.nativeParentThreadId);
           const unbound = !assignment.nativeTurnId && !assignment.recordedCompletion;
@@ -993,7 +1003,7 @@ export class CodexNativeSubagentAssignmentInventory {
               return;
             }
             if (!applied) {
-              defer(saved, pending.some((row) => row.runId === successor.runId) ? "worker" : "row");
+              defer(saved, findAssignmentByRunId(pending, successor.runId) ? "worker" : "row");
               continue;
             }
             if (!retirement) {
