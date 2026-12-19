@@ -1,3 +1,4 @@
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { AuthProfileStore } from "./types.js";
@@ -12,6 +13,10 @@ export function buildAuthProfileId(params: {
   return `${profilePrefix}:${profileName}`;
 }
 
+export function resolveDefaultTokenProfileId(provider: string): string {
+  return `${normalizeProviderId(provider)}:manual`;
+}
+
 export function resolveAuthProfileMetadata(params: {
   cfg?: OpenClawConfig;
   store?: AuthProfileStore;
@@ -19,7 +24,6 @@ export function resolveAuthProfileMetadata(params: {
 }): { displayName?: string; email?: string } {
   const configured = params.cfg?.auth?.profiles?.[params.profileId];
   const stored = params.store?.profiles[params.profileId];
-  // Display labels can be configured without mutating stored credentials.
   return {
     displayName:
       normalizeOptionalString(configured?.displayName) ??

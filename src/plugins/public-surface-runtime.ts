@@ -1,4 +1,3 @@
-// Loads plugin public runtime surfaces through documented entrypoints.
 import path from "node:path";
 import { resolveUserPath } from "../utils.js";
 import { areBundledPluginsDisabled, resolveBundledPluginsDir } from "./bundled-dir.js";
@@ -9,10 +8,10 @@ import {
 import { isPathInside } from "./path-safety.js";
 import { pluginCacheExistsSync, pluginCacheRealpathSync } from "./plugin-cache-files.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
+import type { PluginOrigin } from "./plugin-origin.types.js";
 import { getPluginLoadedEntry } from "./plugin-runtime-artifact-binding.js";
 import { resolvePluginRuntimeRecord } from "./runtime-context.js";
 
-/** Normalizes a bundled public artifact subpath and rejects traversal/absolute paths. */
 function normalizeBundledPluginArtifactSubpath(artifactBasename: string): string {
   if (
     path.posix.isAbsolute(artifactBasename) ||
@@ -40,7 +39,6 @@ function normalizeBundledPluginArtifactSubpath(artifactBasename: string): string
   return normalized;
 }
 
-/** Normalizes a bundled plugin directory name and rejects path-like values. */
 function normalizeBundledPluginDirName(dirName: string): string {
   const normalized = dirName.trim();
   if (
@@ -56,7 +54,25 @@ function normalizeBundledPluginDirName(dirName: string): string {
   return normalized;
 }
 
-/** Resolves a source-tree public surface artifact path for bundled plugin development. */
+function resolveNodeModulesBuiltPublicSurface(pluginRoot: string, artifactBasename: string) {
+  const physicalRoot = pluginCacheRealpathSync(pluginRoot);
+  if (
+    !physicalRoot?.split(path.sep).includes("node_modules") ||
+    path.basename(path.dirname(physicalRoot)) !== "extensions"
+  ) {
+    return null;
+  }
+  const packageRoot = path.resolve(physicalRoot, "../..");
+  for (const dist of ["dist", "dist-runtime"]) {
+    const boundaryRoot = path.join(packageRoot, dist, "extensions", path.basename(physicalRoot));
+    const modulePath = path.join(boundaryRoot, artifactBasename);
+    if (pluginCacheExistsSync(modulePath)) {
+      return { modulePath, boundaryRoot };
+    }
+  }
+  return null;
+}
+
 export function resolveBundledPluginSourcePublicSurfacePath(params: {
   sourceRoot: string;
   dirName: string;
@@ -68,18 +84,25 @@ export function resolveBundledPluginSourcePublicSurfacePath(params: {
   for (const ext of PUBLIC_SURFACE_SOURCE_EXTENSIONS) {
     const sourceCandidate = path.resolve(params.sourceRoot, dirName, `${sourceBaseName}${ext}`);
     if (pluginCacheExistsSync(sourceCandidate)) {
-      return sourceCandidate;
+      return (
+        (isTypeScriptPackageEntry(sourceCandidate)
+          ? resolveNodeModulesBuiltPublicSurface(
+              path.resolve(params.sourceRoot, dirName),
+              artifactBasename,
+            )?.modulePath
+          : undefined) ?? sourceCandidate
+      );
     }
   }
   return null;
 }
 
-/** Resolves a public surface artifact within one installed plugin root. */
 export function resolvePluginRootPublicSurfaceLocation(params: {
   pluginRoot: string;
   artifactBasename: string;
   pluginId?: string;
   entrySource?: string;
+  origin?: PluginOrigin;
 }): { modulePath: string; boundaryRoot: string } | null {
   const artifactBasename = normalizeBundledPluginArtifactSubpath(params.artifactBasename);
   const record = resolvePluginRuntimeRecord(params);
@@ -103,8 +126,6 @@ export function resolvePluginRootPublicSurfaceLocation(params: {
     throw new Error(`Plugin public surface entry must stay inside its plugin root: ${entrySource}`);
   }
   const sourceArtifacts = PUBLIC_SURFACE_SOURCE_EXTENSIONS.map((ext) => `${sourceBaseName}${ext}`);
-  // Sidecars share the registered entry's source/build family and captured membership;
-  // otherwise a stale build can split API state from the active source instance.
   const preferredArtifacts =
     entrySource && isTypeScriptPackageEntry(entrySource)
       ? sourceArtifacts.filter(isTypeScriptPackageEntry)
@@ -131,6 +152,16 @@ export function resolvePluginRootPublicSurfaceLocation(params: {
       }
       checkedPaths.add(candidate);
       if (exists(candidate)) {
+        if (
+          !instance &&
+          (record?.origin ?? params.origin) === "bundled" &&
+          isTypeScriptPackageEntry(candidate)
+        ) {
+          const built = resolveNodeModulesBuiltPublicSurface(pluginRoot, artifactBasename);
+          if (built) {
+            return built;
+          }
+        }
         return { modulePath: candidate, boundaryRoot: pluginRoot };
       }
     }
@@ -147,6 +178,7 @@ function resolvePublicSurfaceFromBundledDir(params: {
   const resolved = resolvePluginRootPublicSurfaceLocation({
     pluginRoot: path.resolve(params.bundledPluginsDir, params.dirName),
     artifactBasename: params.artifactBasename,
+    origin: "bundled",
   });
   if (resolved !== null) {
     return resolved.modulePath;
@@ -195,7 +227,6 @@ export function resolveRetainedDoctorPath(params: {
   if (!directory) {
     return null;
   }
-  // Host-retained Doctor contracts remain available after runtime externalization.
   for (const dist of ["dist", "dist-runtime"]) {
     const candidate = path.resolve(params.rootDir, dist, directory, `${dirName}.js`);
     if (pluginCacheExistsSync(candidate)) {
@@ -224,7 +255,6 @@ function resolveExplicitEnvBundledPluginsDir(env: NodeJS.ProcessEnv): string | u
     : undefined;
 }
 
-/** Resolves a bundled plugin public surface artifact across source, dist, and package layouts. */
 export function resolveBundledPluginPublicSurfacePath(params: {
   rootDir: string;
   dirName: string;

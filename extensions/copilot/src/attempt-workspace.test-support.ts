@@ -19,7 +19,7 @@ export function registerCopilotWorkspaceTests({
   makeParams: (overrides: Partial<Params>) => Params;
   makeSandboxStub: (overrides?: Partial<harness.SandboxContext>) => harness.SandboxContext;
   createStubToolBridge: () => Awaited<ReturnType<typeof createCopilotToolBridge>>;
-  requireCreateSessionConfig: (sdk: copilot.FakeSdk) => Record<string, unknown>;
+  requireCreateSessionConfig: (sdk: copilot.FakeSdk) => copilot.SdkConfig;
   workspaceBootstrapMock: { loadCopilotWorkspaceInstructions: Mock };
 }) {
   it.each(["unsandboxed", "rw", "ro"] as const)("routes the %s workspace", async (mode) => {
@@ -48,7 +48,7 @@ export function registerCopilotWorkspaceTests({
       const config = requireCreateSessionConfig(sdk);
       expect(config.workingDirectory).toBe(cwd ?? effectiveWorkspaceDir);
       if (mode === "unsandboxed") {
-        expect(config.instructionDirectories).toEqual([workspaceDir]);
+        expect(config.instructions?.directories).toEqual([workspaceDir]);
         expect(prepareRetry).toHaveBeenCalledExactlyOnceWith({ cwd: bridgeArgs.cwd });
         expect(prepareRetry.mock.invocationCallOrder[0]).toBeLessThan(
           createBridge.mock.invocationCallOrder[0]!,

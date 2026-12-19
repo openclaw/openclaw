@@ -155,6 +155,11 @@ plugins can set `path` to a plugin HTTP route (see
 (`control` or `agent`), `order` sorts among plugin tabs, and `requiredScopes`
 hides the tab from connections lacking those operator scopes:
 
+For access management and other settings pages, set `placement: "settings"`. The
+page appears in the Settings navigation and search instead of Pages, and direct
+links open it with the Settings shell. Its URL, plugin renderer, and required
+scopes stay unchanged.
+
 Bundled plugins whose page already has a matching native Control UI route can set
 `placement: "route:<pluginId>"`. The host rejects native-route claims from external
 plugins or from bundled plugins whose ID does not own that route. The sidebar opens
@@ -223,7 +228,10 @@ normal session navigation. This message grants no session access, accepts no
 arbitrary URL, and returns no credentials or session content. Standalone pages
 should retain an ordinary Control UI link as their non-embedded path. Use
 `buildControlUiSessionPath` from `openclaw/plugin-sdk/session-discussion` to build
-that path.
+that path. For stored sessions, await `prepareStoredSessionControlUiPathResolver()`
+once, then use its synchronous resolver with the current config at disclosure. It
+returns a path only when normal read routing preserves the stored agent and key.
+`parseControlUiSessionPath` validates a received path without choosing an origin.
 
 ```typescript
 api.session.controls.registerControlUiDescriptor({
@@ -279,13 +287,17 @@ api.agent.events.registerAgentEventSubscription({
 ```
 
 Both filters must match for delivery. Omit a filter or pass an empty array to
-leave that dimension unrestricted. `phases` must be an array of non-empty
+receive all public streams or all phases, respectively. To receive private
+[tool attempt and review events](/plugins/hooks/tool-policy#tool-attempts-and-automatic-reviews),
+include `exec_audit` in `streams`. `phases` must be an array of non-empty
 strings; registration trims each string. A non-empty phase filter matches only
 events whose `data` is an object with a string `phase` in that list. Events with
 no phase or a non-string phase are excluded.
 Set `payload: "metadata"` to retain only own enumerable top-level `data` fields
-containing strings of at most 256 characters, numbers, booleans, or `null`, without
-reading accessors; omitted `payload` or `"full"` preserves the full cloned payload.
+containing strings of at most 256 UTF-16 code units, numbers, booleans, or `null`,
+without reading accessors. On `exec_audit` events with no own `data.pluginId` field,
+`data.toolCallId` follows the worker limit of 256 Unicode code points. Omitted
+`payload` or `"full"` preserves the full cloned payload.
 
 Subscribe narrowly: event payloads are cloned per matching subscription. The
 host applies stream and phase filters before cloning payloads or allocating
@@ -402,6 +414,11 @@ By default, paths still derive from `params.cfg.ssh.workspaceRoot` and the sandb
 scope. `preprovisionedWorkdir: { runtimeId, remoteWorkspaceDir }` adopts an existing
 placement-owned worktree without seeding or refreshing its files.
 
+Before seeding or adopting a remote runtime, the shared backend verifies custody
+of the runtime root and every ancestor. A concurrent publication winner must pass
+the same runtime-root check. See [SSH workspace ownership](/gateway/sandboxing/ssh-backend).
+Preprovisioned worktrees remain under their placement lifecycle's ownership.
+
 Initial seeding stages all required workspace trees beside the final runtime root
 and atomically publishes the complete directory without replacement. Concurrent
 publication preserves the first workspace, even if a caller later empties its
@@ -427,7 +444,12 @@ after completion or failure; optional `formatFailure(stderr, exitCode)` customiz
 command failure messages. Remote PTY requests affect the command built by the
 adapter; the local transport still runs with piped input.
 
-Pass the reserved `assertRuntimeCurrent` as the session's `assertCurrent`. The
+Pass the reserved `assertRuntimeCurrent` as the session's `assertCurrent`. Optional
+`prepareCurrent` performs asynchronous physical selection checks before the final
+synchronous assertion; supply it on both the session and returned
+`SandboxBackendExecSpec` when deferred execution needs that preparation. Core
+exec consumers await it at process admission, after approval and transport setup.
+The assertion still owns immediate in-process revocation. The
 shared owner checks it around asynchronous preparation, and uploads recheck after
 local traversal immediately before spawning. Provider authority remains with the
 transport command: preparing local argv or retaining connection credentials does

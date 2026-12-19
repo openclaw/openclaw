@@ -1,4 +1,3 @@
-/** Tests secrets runtime refresh handling for auth-profile stores. */
 import fs from "node:fs/promises";
 import os from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

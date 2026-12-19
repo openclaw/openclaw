@@ -8,9 +8,7 @@ import {
 } from "discord-api-types/v10";
 import type { OpenClawConfig, DiscordActionConfig } from "openclaw/plugin-sdk/config-contracts";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { GatewayPlugin } from "../internal/gateway.js";
-import { createInternalTestClient } from "../internal/test-builders.test-support.js";
-import { registerGateway, unregisterGateway } from "../monitor/gateway-registry.js";
+import { withDiscordReactionTracking } from "../internal/reaction-tracking.js";
 import { clearPresences, setPresence } from "../monitor/presence-cache.js";
 import { DiscordThreadInitialMessageError } from "../send.js";
 import * as discordGuildActionRuntime from "../send.js";
@@ -329,6 +327,38 @@ describe("handleDiscordAction messaging", () => {
     }
   });
 
+  it("does not resolve a DM or track when reactions are disabled", async () => {
+    const bind = vi.fn();
+    await expect(
+      withDiscordReactionTracking(bind, () =>
+        handleMessagingAction(
+          "react",
+          { to: "user:U1", messageId: "M1", emoji: "✅", trackToolCalls: true },
+          { reactions: false },
+          discordCfg({ groupPolicy: "open" }),
+        ),
+      ),
+    ).rejects.toThrow(/reactions are disabled/);
+    expect(resolveDiscordTargetChannelId).not.toHaveBeenCalled();
+    expect(bind).not.toHaveBeenCalled();
+  });
+
+  it("does not track a failed reaction add", async () => {
+    const bind = vi.fn();
+    vi.mocked(reactMessageDiscord).mockRejectedValueOnce(new Error("provider failed"));
+    await expect(
+      withDiscordReactionTracking(bind, () =>
+        handleMessagingAction(
+          "react",
+          { channelId: "C1", messageId: "M1", emoji: "✅", trackToolCalls: true },
+          {},
+          discordCfg({ groupPolicy: "open" }),
+        ),
+      ),
+    ).rejects.toThrow("provider failed");
+    expect(bind).not.toHaveBeenCalled();
+  });
+
   it("resolves Discord DM targets for reaction adds", async () => {
     const cfg: OpenClawConfig = discordCfg({
       groupPolicy: "open",
@@ -338,7 +368,21 @@ describe("handleDiscordAction messaging", () => {
     const resolveReactionTarget = vi.fn(async () => ({ channelId: "DM1" }));
     vi.mocked(resolveDiscordTargetChannelId).mockImplementation(resolveReactionTarget);
 
-    await handleMessagingAction("react", { to: "user:U1", messageId: "M1", emoji: "✅" }, {}, cfg);
+    const bind = vi.fn();
+    await withDiscordReactionTracking(bind, () =>
+      handleMessagingAction(
+        "react",
+        { to: "user:U1", messageId: "M1", emoji: "✅", trackToolCalls: true },
+        {},
+        cfg,
+      ),
+    );
+    expect(bind).toHaveBeenCalledWith({
+      accountId: "work",
+      channelId: "DM1",
+      messageId: "M1",
+      emoji: "✅",
+    });
 
     expectProviderCall(resolveReactionTarget, ["user:U1"], { cfg, accountId: "work" });
     expectProviderCall(reactMessageDiscord, ["DM1", "M1", "✅"], { cfg, accountId: "work" });
@@ -1428,40 +1472,6 @@ describe("handleDiscordGuildAction", () => {
     expect(fetchChannelInfoDiscord).toHaveBeenCalledTimes(resolvesChannel ? 1 : 0);
   });
 
-  it("reuses the gateway-owned normalized emoji list across requests with different limits", async () => {
-    const client = createInternalTestClient();
-    registerGateway("default", {
-      fetchGuildEmojis: client.fetchGuildEmojis.bind(client),
-    } as GatewayPlugin);
-    listGuildEmojisDiscord.mockResolvedValueOnce([
-      { id: "3", name: "zeta", animated: false, roles: ["role-1"] },
-      { id: "1", name: "alpha", animated: true, managed: true },
-      { id: "2", name: "beta", available: true },
-      { id: null, name: "missing-id" },
-      { id: "4", name: null },
-    ]);
-
-    try {
-      const first = await handleGuildAction("emojiList", { guildId: "G1", limit: 1 });
-      const second = await handleGuildAction("emojiList", { guildId: "G1", limit: 2 });
-
-      expect(first.details).toEqual({
-        ok: true,
-        emojis: [{ name: "alpha", identifier: "alpha:1", animated: true }],
-      });
-      expect(second.details).toEqual({
-        ok: true,
-        emojis: [
-          { name: "alpha", identifier: "alpha:1", animated: true },
-          { name: "beta", identifier: "beta:2" },
-        ],
-      });
-      expect(listGuildEmojisDiscord).toHaveBeenCalledTimes(1);
-    } finally {
-      unregisterGateway("default");
-    }
-  });
-
   it.each([
     {
       action: "memberInfo",
@@ -1763,9 +1773,9 @@ describe("handleDiscordGuildAction - channel management", () => {
     ["categoryDelete", { categoryId: "CAT1" }, deleteChannelDiscord, ["CAT1"]],
     [
       "channelEdit",
-      { channelId: "C1", clearParent: true },
+      { channelId: "C1", clearParent: true, appliedTags: [] },
       editChannelDiscord,
-      [editPayload({ parentId: null })],
+      [editPayload({ parentId: null, appliedTags: [] })],
     ],
     [
       "channelMove",
@@ -1922,4 +1932,3 @@ describe("handleDiscordAction per-account gating", () => {
     },
   );
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

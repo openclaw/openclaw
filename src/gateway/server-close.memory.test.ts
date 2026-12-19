@@ -1,13 +1,17 @@
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Worker } from "node:worker_threads";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate, waitForGate } from "../agents/entered-gate.test-support.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
+import { createPluginRecord } from "../plugins/loader-records.js";
+import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import { PluginInvocationScope } from "../plugins/plugin-invocation-scope.js";
 import {
   captureActivePluginRegistrySnapshot,
   createPluginRegistryOwner,
@@ -23,6 +27,7 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
+import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import { captureEnv, setTestEnvValue } from "../test-utils/env.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { getFreePort } from "../test-utils/ports.js";
@@ -50,7 +55,7 @@ const beforeSettlement = (
   settlement: Promise<unknown>,
   signal: AbortSignal,
   phase: string,
-) => withinTest(awaitGateBeforeSettlement(gate, settlement, `Settled before ${phase}`), signal);
+) => waitForGate(gate, settlement, `Settled before ${phase}`, signal);
 
 async function createFixture(label: string) {
   const original = captureActivePluginRegistrySnapshot();
@@ -119,8 +124,7 @@ async function createFixture(label: string) {
 
 it("settles accepted Memory sync before closing its existing executor", async ({ signal }) => {
   const fixture = await createFixture("gateway-memory-sync-close");
-  const embeddingEntered = createDeferredCore();
-  const releaseEmbedding = createDeferredCore();
+  const embeddingGate = createEnteredGate();
   const closePreludeEntered = createDeferredCore();
   const beforeEmbedBatch = vi.fn(async () => {});
   fixture.config.memory!.search!.sources = ["memory"];
@@ -148,10 +152,7 @@ it("settles accepted Memory sync before closing its existing executor", async ({
       shared.db
         .prepare("SELECT lease_id FROM agent_database_leases WHERE path = ? ORDER BY lease_id")
         .all(agentPath);
-    beforeEmbedBatch.mockImplementation(async () => {
-      embeddingEntered.resolve();
-      await releaseEmbedding.promise;
-    });
+    beforeEmbedBatch.mockImplementation(embeddingGate.wait);
     const acceptedLeases = readLeases();
     expect(acceptedLeases.length).toBeGreaterThan(0);
     expect(requests()).toContainEqual(agentOpen);
@@ -165,7 +166,6 @@ it("settles accepted Memory sync before closing its existing executor", async ({
           return;
         }
         closeRequested = true;
-        // The first report precedes awaited source reads and the first publication.
         markGatewayRestartDraining();
         beginGatewayShutdownCleanup();
         closing = server.close({ reason: "accepted Memory sync close" });
@@ -173,11 +173,11 @@ it("settles accepted Memory sync before closing its existing executor", async ({
       },
     });
     void syncing.catch(() => {});
-    await beforeSettlement(embeddingEntered.promise, syncing, signal, "accepted embedding");
+    await beforeSettlement(embeddingGate.entered, syncing, signal, "accepted embedding");
     assert(closing, "Memory sync did not report progress before embedding");
     await beforeSettlement(closePreludeEntered.promise, closing, signal, "close prelude");
     expect(readLeases()).toEqual(acceptedLeases);
-    releaseEmbedding.resolve();
+    embeddingGate.release();
     await syncing;
     await closing;
     expect(requests()).not.toContainEqual(agentOpen);
@@ -190,10 +190,10 @@ it("settles accepted Memory sync before closing its existing executor", async ({
     expect(chunks.all("memory/shutdown.md")).toEqual([
       { text: expect.stringContaining("Keep the synthetic blue release preference.") },
     ]);
-    expect(cached.get()).toMatchObject({ count: 1 });
+    expect(cached.get()).toMatchObject({ count: 0 });
     expect(live.all(agentPath)).toEqual([]);
   } finally {
-    releaseEmbedding.resolve();
+    embeddingGate.release();
     await Promise.allSettled([syncing, closing]);
     try {
       await fixture.cleanup();
@@ -258,6 +258,61 @@ it("drains memory before stalled connection cleanup while preserving terminal cl
   }
 });
 
+it("closes memory and channel transports after the requesting plugin scope ends", async () => {
+  const fixture = await createFixture("gateway-retired-request-close");
+  const close = vi.fn(async () => {});
+  const memory = fixture.registry(close);
+  const channelIds = ["discord", "slack", "clickclack", "x"];
+  const stopped: string[] = [];
+  const hooks: string[] = [];
+  for (const id of channelIds) {
+    const record = createPluginRecord({
+      id,
+      source: "fixture",
+      origin: "config",
+      enabled: true,
+      configSchema: false,
+    });
+    memory.registry.plugins.push(record);
+    const api = memory.createApi(record, { config: fixture.config });
+    api.on("gateway_stop", async () => {
+      hooks.push(id);
+    });
+    api.registerChannel({
+      plugin: {
+        ...createChannelTestPluginBase({ id }),
+        gateway: {
+          startAccount: ({ abortSignal }) =>
+            new Promise<void>((resolve) => {
+              abortSignal.addEventListener("abort", () => resolve(), { once: true });
+            }),
+          stopAccount: async () => {
+            stopped.push(id);
+          },
+        },
+      },
+    });
+  }
+  try {
+    const { server, kernel } = await fixture.start(memory);
+    await openManager(fixture, memory);
+    for (const id of channelIds) {
+      await kernel.startChannel(id);
+    }
+    const instances = memory.registry.plugins.flatMap((record) => getPluginInstance(record) ?? []);
+    const request = new PluginInvocationScope(memory.registry, instances);
+    const deferredClose = request.run(() => AsyncLocalStorage.bind(() => server.close()));
+    request.release();
+    await expect(deferredClose()).resolves.toBeUndefined();
+    expect(close).toHaveBeenCalledOnce();
+    expect(stopped.toSorted()).toEqual(channelIds.toSorted());
+    expect(hooks.toSorted()).toEqual(channelIds.toSorted());
+    expect(memory.instance.lifecycle.signal.aborted).toBe(true);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 it("closes one managed memory runtime exactly once across repeated owner close calls", async () => {
   const discoveryEnv = captureEnv([
     "OPENCLAW_DISABLE_BUNDLED_PLUGINS",
@@ -290,7 +345,6 @@ it("closes one managed memory runtime exactly once across repeated owner close c
     await Promise.allSettled([owner.close()]);
     await fixture.cleanup();
   }
-  // Vitest cleanup must not resurrect the inner fixture's disabled selector.
   vi.unstubAllEnvs();
   expect({
     disabled: process.env.OPENCLAW_DISABLE_BUNDLED_PLUGINS,

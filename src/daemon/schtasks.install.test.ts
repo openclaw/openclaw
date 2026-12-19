@@ -1,16 +1,21 @@
-// Windows schtasks install tests cover scheduled task installation behavior.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { beforeEach, describe, expect, it as base, vi } from "vitest";
 import { decodeWindowsLauncherScript } from "../infra/windows-launcher-encoding.js";
+import { resolveNodeServiceIdentityEnvironment } from "./constants.js";
 import {
   installScheduledTask,
   stageScheduledTask,
   uninstallScheduledTask,
 } from "./schtasks-install.js";
-import { readScheduledTaskCommand, resolveTaskScriptPath } from "./schtasks-layout.js";
+import {
+  buildStartupLauncherScript,
+  readScheduledTaskCommand,
+  resolveStartupEntryPath,
+  resolveTaskScriptPath,
+} from "./schtasks-layout.js";
 import { auditGatewayServiceConfig, SERVICE_AUDIT_CODES } from "./service-audit.js";
 import { buildServiceEnvironment } from "./service-env.js";
 
@@ -18,7 +23,6 @@ const taskProbe = vi.hoisted(() =>
   vi.fn(() => ({ status: 0, stdout: '{"state":4,"enabled":true}', stderr: "" })),
 );
 
-// Install tests control registration separately; runtime probes never inspect host tasks.
 vi.mock("node:child_process", async () => ({
   ...(await vi.importActual<typeof import("node:child_process")>("node:child_process")),
   spawnSync: taskProbe,
@@ -26,7 +30,6 @@ vi.mock("node:child_process", async () => ({
 
 const resolveWindowsOemEncodingMock = vi.hoisted(() => vi.fn((): string | null => null));
 
-// Pin code page detection so launcher encoding never depends on the host ACP.
 vi.mock("../infra/windows-encoding.js", async () => {
   const actual = await vi.importActual<typeof import("../infra/windows-encoding.js")>(
     "../infra/windows-encoding.js",
@@ -47,9 +50,6 @@ vi.mock("./schtasks-control.js", async (original) => ({
   ...(await original<typeof import("./schtasks-control.js")>()),
   stopRegisteredScheduledTask: async () => false,
 }));
-// Captures the XML payload at /Create /XML time before the production code's
-// `finally` block deletes the temp file. Indexed by the position in
-// `schtasksCalls` so individual tests can pin which create-call they assert on.
 const xmlPayloadCaptures: Array<{ index: number; xml: string }> = [];
 
 // mock-isolation: Registration and mutation responses belong to the synthetic Task Scheduler.
@@ -63,11 +63,8 @@ vi.mock("./schtasks-exec.js", () => {
       if (typeof xmlPath === "string") {
         try {
           const raw = await fs.readFile(xmlPath);
-          // Strip the UTF-16 LE BOM and decode for readable assertions.
           xmlPayloadCaptures.push({ index, xml: raw.slice(2).toString("utf16le") });
-        } catch {
-          // Mock cannot block production cleanup; tests assert via captured payloads.
-        }
+        } catch {}
       }
     }
     const querying = argv[0] === "/Query" && argv.includes("/XML");
@@ -271,17 +268,15 @@ describe("installScheduledTask", () => {
     });
 
     expect(schtasksCalls[0]).toEqual(["/Query", "/TN", "OpenClaw Gateway", "/XML"]);
-    expect(schtasksCalls[3]?.[0]).toBe("/Change");
-    expect(schtasksCalls[4]).toEqual(["/Query", "/TN", "OpenClaw Gateway", "/XML"]);
-    // Battery-flag XML re-apply runs between /Change and /Run on upgrades.
-    expect(schtasksCalls[5]?.slice(0, 5)).toEqual([
+    expect(schtasksCalls.map((call) => call[0])).not.toContain("/Change");
+    expect(schtasksCalls[3]?.slice(0, 5)).toEqual([
       "/Create",
       "/F",
       "/TN",
       "OpenClaw Gateway",
       "/XML",
     ]);
-    expect(schtasksCalls[7]).toEqual(["/Run", "/TN", "OpenClaw Gateway"]);
+    expect(schtasksCalls[5]).toEqual(["/Run", "/TN", "OpenClaw Gateway"]);
   });
 
   it("rejects line breaks in command arguments, env vars, and descriptions", async ({
@@ -334,30 +329,22 @@ describe("installScheduledTask", () => {
 
     expect(scriptPath).toContain("苗振");
     expectInitialTaskQuery();
-    expect(schtasksCalls[3]).toEqual([
-      "/Change",
-      "/TN",
-      "OpenClaw Gateway",
-      "/TR",
-      expect.stringContaining("gateway.vbs"),
-    ]);
-    expect(schtasksCalls[3]?.[4]).toContain(launcherPath);
-    // wscript requires a BOM for UTF-16; XML owns the interactive principal.
     expect(rawLauncher.subarray(0, 2)).toEqual(Buffer.from([0xff, 0xfe]));
-    expect(schtasksCalls[5]?.slice(0, 5)).toEqual([
+    expect(schtasksCalls[3]?.slice(0, 5)).toEqual([
       "/Create",
       "/F",
       "/TN",
       "OpenClaw Gateway",
       "/XML",
     ]);
-    expect(schtasksCalls[5]).not.toContain("/RU");
-    expect(schtasksCalls[5]).not.toContain("/NP");
-    const xml = xmlPayloadCaptures.find((entry) => entry.index === 5)?.xml;
+    expect(schtasksCalls[3]).not.toContain("/RU");
+    expect(schtasksCalls[3]).not.toContain("/NP");
+    const xml = xmlPayloadCaptures.find((entry) => entry.index === 3)?.xml;
     expect(xml).toContain("<UserId>WORKSTATION\\alice</UserId>");
     expect(xml).toContain("<LogonType>InteractiveToken</LogonType>");
+    expect(xml).toContain(`<Command>${launcherPath}</Command>`);
     expect(launcher).toContain(`WScript.Quit shell.Run("""${scriptPath}""", 0, True)`);
-    expectTaskRunCall(7);
+    expectTaskRunCall(5);
   });
 
   it("fails the install instead of writing an unrepresentable cmd launcher", async ({
@@ -483,6 +470,30 @@ describe("installScheduledTask", () => {
     expect(remaining).toEqual([]);
   });
 
+  it.for(["gateway", "node"])(
+    "requires stop verification only for Gateway Startup entries (%s)",
+    async (kind, { profile: { env } }) => {
+      const serviceEnv =
+        kind === "node" ? { ...env, ...resolveNodeServiceIdentityEnvironment(env) } : env;
+      schtasksResponses.push(okSchtasksResponse, missingTaskResponse, missingTaskResponse);
+      const startupPath = resolveStartupEntryPath(serviceEnv);
+      const launcher = buildStartupLauncherScript({
+        scriptPath: resolveTaskScriptPath(serviceEnv),
+      });
+      await fs.mkdir(path.dirname(startupPath), { recursive: true });
+      await fs.writeFile(startupPath, launcher);
+
+      const uninstall = uninstallScheduledTask({ env: serviceEnv, stdout: new PassThrough() });
+      if (kind === "gateway") {
+        await expect(uninstall).rejects.toThrow();
+        expect(await fs.readFile(startupPath, "utf8")).toBe(launcher);
+      } else {
+        await uninstall;
+        await expect(fs.access(startupPath)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    },
+  );
+
   it("refreshes an existing Password task without discarding its stored credential or triggers", async ({
     profile: { env },
   }) => {
@@ -516,55 +527,64 @@ describe("installScheduledTask", () => {
     await fs.access(scriptPath);
   });
 
-  it("warns and activates an existing task when an ordinary policy refresh fails", async ({
+  it("leaves an existing task unchanged and activates it when an ordinary policy refresh is denied", async ({
     profile: { env },
   }) => {
-    schtasksResponses.push(okSchtasksResponse, okSchtasksResponse, accessDeniedResponse);
+    schtasksResponses.push(okSchtasksResponse, accessDeniedResponse);
     const warn = vi.fn();
     await installScheduledTask({
-      env,
+      env: { ...env, USERNAME: "alice" },
       stdout: new PassThrough(),
       programArguments: ["node", "gateway.js"],
       warn,
     });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("Access is denied"));
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /left unchanged.*Access is denied\. Windows registers a task that starts at boot only from an elevated terminal; rerun this command from a terminal opened with Run as administrator\.$/u,
+      ),
+    );
     expect(schtasksCalls.map((call) => call[0])).toEqual([
       "/Query",
       "/Query",
-      "/Query",
-      "/Change",
       "/Query",
       "/Create",
       "/Query",
       "/Run",
     ]);
-    expectTaskRunCall(7);
+    expectTaskRunCall(5);
   });
 
   it.for([
     {
-      kind: "new",
-      responses: [
-        missingTaskResponse,
-        okSchtasksResponse,
-        okSchtasksResponse,
-        accessDeniedResponse,
-      ],
-      commands: ["/Query", "/Query", "/Create", "/Query", "/Run", "/Query", "/Change", "/End"],
-      runIndex: 4,
+      description: "with stderr",
+      response: accessDeniedResponse,
+      message: "schtasks run failed: ERROR: Access is denied.",
+    },
+    {
+      description: "with no output",
+      response: { code: 1, stdout: "", stderr: "" },
+      message:
+        "schtasks run failed: exit code 1 with no output. Check the TaskScheduler/Operational log in Event Viewer.",
     },
   ])(
-    "propagates /Run failure after registering a $kind task",
-    async ({ responses, commands, runIndex }, { profile: { env } }) => {
-      schtasksResponses.push(...responses);
+    "propagates /Run failure $description after registering a new task",
+    async ({ response, message }, { profile: { env } }) => {
+      schtasksResponses.push(missingTaskResponse, okSchtasksResponse, okSchtasksResponse, response);
       await expect(installDefaultGatewayTask(env)).rejects.toMatchObject({
-        errors: expect.arrayContaining([
-          expect.objectContaining({ message: "schtasks run failed: ERROR: Access is denied." }),
-        ]),
+        errors: expect.arrayContaining([expect.objectContaining({ message })]),
       });
       expectInitialTaskQuery();
-      expect(schtasksCalls.map((call) => call[0])).toEqual(commands);
-      expectTaskRunCall(runIndex);
+      expect(schtasksCalls.map((call) => call[0])).toEqual([
+        "/Query",
+        "/Query",
+        "/Create",
+        "/Query",
+        "/Run",
+        "/Query",
+        "/Change",
+        "/End",
+      ]);
+      expectTaskRunCall(4);
     },
   );
 

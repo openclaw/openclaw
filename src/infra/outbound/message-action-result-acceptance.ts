@@ -67,8 +67,6 @@ export async function annotateSourceDelivery(
   ctx: ResolvedActionContext,
   replyToIsExplicit: boolean,
 ): Promise<MessageActionResult> {
-  // Current-source identity comes from the authorized route and delivery receipt,
-  // not the reply mode; automatic runs also use this marker to avoid false fallbacks.
   const authorization = ctx.input.messageActionAuthorization;
   if (result.kind === "broadcast" || !authorization?.toolContext) {
     return result;
@@ -80,7 +78,7 @@ export async function annotateSourceDelivery(
     cfg: ctx.cfg,
     accountId: ctx.accountId,
     currentAccountId: authorization.requesterAccountId ?? ctx.input.defaultAccountId,
-    sessionKey: ctx.input.sessionKey,
+    sessionKey: ctx.input.sourceReplySessionKey,
     sessionId: ctx.input.sessionId,
     agentId: ctx.agentId,
     toolContext: authorization.toolContext,
@@ -95,8 +93,6 @@ export async function annotateSourceDelivery(
     throwIfAborted(ctx.abortSignal);
     ctx.input.assertDirectAdapterHandoff?.();
   } catch (error) {
-    // Optional annotation cannot erase accepted delivery or known partial progress.
-    // Keep the original result and error without adding an unproven source route.
     if (hasAcceptedMessageActionResult(result, authorization.scheduled !== undefined)) {
       return result;
     }

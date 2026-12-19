@@ -3,18 +3,16 @@ import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
-import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
+import { resolveStateDir, resolveUserPath } from "openclaw/plugin-sdk/state-paths";
 import {
   asBoolean,
   asOptionalRecord as readRecord,
   readStringValue as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { resolveUserPath } from "openclaw/plugin-sdk/text-utility-runtime";
 
 const RETIRED_HOST_KEYS = ["root", "port", "liveReload"] as const;
 
 function readLegacyCanvasRoot(config: OpenClawConfig): unknown {
-  // Stable releases merged canvasHost into plugin host config; plugin keys won.
   const legacyHost = readRecord(readRecord(config)?.canvasHost);
   const pluginHost = readRecord(resolvePluginConfigObject(config, "canvas")?.host);
   return { ...legacyHost, ...pluginHost }.root;
@@ -41,10 +39,7 @@ export function resolveLegacyCanvasDocumentsDir(params: {
     if (fs.realpathSync(legacyDir) === fs.realpathSync(coreDir)) {
       return null;
     }
-  } catch {
-    // Missing or unreadable paths still need source inspection; only a proven
-    // canonical alias may bypass migration without examining its documents.
-  }
+  } catch {}
   return legacyDir;
 }
 
@@ -66,7 +61,6 @@ export function listLegacyCanvasDocumentIds(documentsDir: string): string[] {
   }
 }
 
-/** Removes retired file-host settings while preserving the route enablement choice. */
 export function migrateCanvasHostConfig(config: OpenClawConfig): {
   config: OpenClawConfig;
   changes: string[];
@@ -75,12 +69,8 @@ export function migrateCanvasHostConfig(config: OpenClawConfig): {
   const canvasConfig = resolvePluginConfigObject(config, "canvas");
   const existingHost = readRecord(canvasConfig?.host);
   const configuredRoot = readLegacyCanvasRoot(config);
-  // An unresolved template is not evidence that its source directory is absent.
-  // Doctor's resolved config pass can retire it once the source is inspectable.
   let retainRoot = readString(configuredRoot)?.includes("${") === true;
   if (!retainRoot) {
-    // Normalization also runs before migration and through setup. Only a verified
-    // empty source may lose its retry locator; unreadable sources remain pending.
     try {
       const legacyDir = resolveLegacyCanvasDocumentsDir({
         config,

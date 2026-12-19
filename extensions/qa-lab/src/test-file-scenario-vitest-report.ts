@@ -76,20 +76,18 @@ export async function readNativeVitestExecutionFailure(params: {
     return `Vitest exited successfully without a passed assertion for the requested test file ${params.scenario.execution.path}.`;
   }
   const testNamePattern =
-    params.scenario.execution.kind === "playwright"
-      ? params.scenario.execution.testNamePattern
-      : undefined;
+    params.scenario.execution.kind === "script"
+      ? undefined
+      : params.scenario.execution.testNamePattern;
   if (testNamePattern) {
     let requestedTestName: RegExp;
     try {
-      // Vitest resolves string --testNamePattern values with the same RegExp constructor.
       requestedTestName = new RegExp(testNamePattern);
     } catch {
       return `Vitest exited successfully with an invalid requested test name pattern ${JSON.stringify(testNamePattern)}.`;
     }
     if (
       !passedAssertions.some((assertion) => {
-        // Native JSON fullName uses spaces; v5 selection joins the title chain with >.
         return (
           typeof assertion.title === "string" &&
           isStringArray(assertion.ancestorTitles) &&

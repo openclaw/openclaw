@@ -170,7 +170,6 @@ describe("doctor state integrity", () => {
       return accessSync(target, mode);
     });
     const readFileSync = fs.readFileSync;
-    // Source isolation must not depend on whether the test host uses tmpfs.
     vi.spyOn(fs, "readFileSync").mockImplementation(
       (target, options?: fs.ReadFileSyncOptions | BufferEncoding | null) => {
         if (typeof options === "string") {
@@ -287,6 +286,34 @@ describe("doctor state integrity", () => {
         "config-driven routing, identity, and model selection will ignore them",
       );
       expect(text).not.toContain(roster === "list" ? "agents.entries" : "agents.list");
+    },
+  );
+
+  it.each([
+    { code: "EACCES", shouldWarn: true },
+    { code: "ENOENT", shouldWarn: false },
+  ] as const)(
+    "$shouldWarn a warning when the agents dir cannot be scanned ($code)",
+    async ({ code, shouldWarn }) => {
+      const agentsRoot = path.join(stateDir, "agents");
+      const readdir = fs.readdirSync;
+      vi.spyOn(fs, "readdirSync").mockImplementation((target, options) => {
+        if (path.resolve(String(target)) === path.resolve(agentsRoot)) {
+          const message = code === "EACCES" ? "permission denied" : "no such file or directory";
+          throw Object.assign(new Error(`${code}: ${message}, scandir '${agentsRoot}'`), { code });
+        }
+        // oxlint-disable-next-line openclaw-boundaries/no-recursive-readdir -- Transparent access-denial spy; preserve the Doctor caller options.
+        return readdir(target, options);
+      });
+      const text = await runStateIntegrityText({});
+      if (shouldWarn) {
+        expect(text).toContain("Could not scan");
+        expect(text).toContain("for orphan agent directories: EACCES: permission denied");
+        expect(text).toContain(`scandir '$OPENCLAW_HOME${path.sep}.openclaw${path.sep}agents'`);
+        expect(text).not.toContain(agentsRoot);
+      } else {
+        expect(text).not.toContain("orphan agent directories");
+      }
     },
   );
 
@@ -408,6 +435,22 @@ describe("state storage", () => {
   });
 
   describe("cloud-synced state directories", () => {
+    it.each([
+      { segments: ["Mobile Documents", "com~apple~CloudDocs"], storage: "iCloud Drive" },
+      { segments: ["CloudStorage", "Box-Box"], storage: "CloudStorage provider" },
+    ])("detects account-home $storage rather than relocated HOME", ({ segments, storage }) => {
+      const home = fs.realpathSync(tempDirs.make("openclaw-cloud-storage-"));
+      const relocatedHome = path.join(home, "relocated");
+      vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
+      vi.spyOn(os, "homedir").mockReturnValue(relocatedHome);
+      vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: home });
+      const stateDir = path.join(home, "Library", ...segments, "state");
+      expect(detectMacCloudSyncedStateDir(stateDir)).toEqual({ path: stateDir, storage });
+      expect(
+        detectMacCloudSyncedStateDir(path.join(relocatedHome, "Library", ...segments, "state")),
+      ).toBeNull();
+    });
+
     it.each([false, true])(
       "resolves a missing macOS state leaf through its ancestor (local symlink=%s)",
       (local) => {
@@ -425,9 +468,7 @@ describe("state storage", () => {
         }
         const stateDir = path.join(syncedDir, "OpenClaw", ".openclaw");
         expect(fs.existsSync(stateDir)).toBe(false);
-        vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-        vi.spyOn(os, "homedir").mockReturnValue(home);
-        expect(detectMacCloudSyncedStateDir(stateDir)).toEqual(
+        expect(detectMacCloudSyncedStateDir(stateDir, home)).toEqual(
           local ? null : { path: stateDir, storage: "CloudStorage provider" },
         );
       },

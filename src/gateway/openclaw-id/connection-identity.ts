@@ -1,5 +1,3 @@
-// Connection identity and current-owner disclosure checks consume the claw authority.
-// Display claims never authorize access and are bound to the registered owner subject.
 import type {
   Channel,
   IrohEndpointKey,
@@ -7,7 +5,6 @@ import type {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 
-/** Who a connection is, as `openclawId.status` reports it to that connection. */
 export type OpenClawIdConnectionIdentity =
   | { kind: "local"; accountEmail: string | null; accountName: string | null }
   | { kind: "none" }
@@ -27,12 +24,10 @@ export type OpenClawIdConnectionIdentity =
       invitedBy: { name: string | null; email: string | null } | null;
     };
 
-/** Builds the status projection and live owner checks over the service's authority. */
 export function createOpenClawIdConnectionAccess(params: {
   enabled: () => boolean;
   getAuthority: () => Promise<OpenClawIdAuthority>;
 }) {
-  // Prepare asynchronous hashing, but recheck live membership/config at the actual send.
   const prepareOwnerClientCheck = async (
     channel: Exclude<Channel, "mailbox"> | undefined,
     peerKey: string | undefined,
@@ -50,9 +45,7 @@ export function createOpenClawIdConnectionAccess(params: {
   };
 
   return {
-    /** Prepares a synchronous current-owner guard for event publication. */
     prepareOwnerClientCheck,
-    /** Counts active owner certificates; callers must authorize the owner before disclosing. */
     async ownerDeviceCount(): Promise<number> {
       const owner = await params.getAuthority();
       const { isOwnerDeviceActive } =
@@ -64,13 +57,6 @@ export function createOpenClawIdConnectionAccess(params: {
           ).length
         : 0;
     },
-    /**
-     * Whether a Gateway client may read and manage people: the direct-loopback
-     * operator (who already holds the Gateway token and runs the root ceremonies),
-     * or a tunnel client whose authenticated device key belongs to an owner device
-     * that is active right now (listed, current epoch, unexpired). Members and
-     * every other client are refused; a scope alone is never enough.
-     */
     async isOwnerClient(
       channel: Exclude<Channel, "mailbox"> | undefined,
       peerKey: string | undefined,
@@ -78,12 +64,6 @@ export function createOpenClawIdConnectionAccess(params: {
       return (await prepareOwnerClientCheck(channel, peerKey))();
     },
 
-    /**
-     * Who this connection is, for the account menu: the direct-loopback operator,
-     * or over the tunnel the owner device (its label and the claw's OpenClaw ID
-     * owner account) or the member (their own account, role and the name and email
-     * reported when they joined), plus inviter display details. No member roster.
-     */
     async connectionIdentity(
       channel: "local_operator" | "tunnel" | undefined,
       peerKey: string | undefined,
@@ -96,7 +76,6 @@ export function createOpenClawIdConnectionAccess(params: {
       const store = await params.getAuthority();
       const peer = channel === "tunnel" && peerKey ? await store.resolvePeer(peerKey) : undefined;
       const record = store.current();
-      // Display claims belong to the linked account, not an unrelated local sign-in.
       const profile =
         record?.owner_profile?.sub === record?.discovery.owner_account_id ||
         (channel === "local_operator" && !record?.discovery.owner_account_id)
@@ -131,7 +110,7 @@ export function createOpenClawIdConnectionAccess(params: {
         }
         return {
           kind: "member",
-          role: peer.role,
+          role: member?.effectiveRole ?? "unassigned",
           accountId: peer.accountId,
           email: member?.email ?? null,
           displayName: member?.displayName ?? null,

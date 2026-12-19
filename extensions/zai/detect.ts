@@ -42,7 +42,6 @@ const PROBE_ENDPOINTS = [
 
 const UNSUPPORTED_MODEL_ERROR_CODES = new Set(["1211", "1311"]);
 
-/** Cap for the Z.AI probe error body; bounds untrusted error responses to avoid unbounded buffering/OOM. */
 const ZAI_DETECT_ERROR_BODY_MAX_BYTES = 16 * 1024 * 1024;
 
 function isUnsupportedModelResult(result: ProbeResult): boolean {
@@ -71,7 +70,6 @@ export async function detectZaiEndpoint(params: {
   timeoutMs?: number;
   fetchFn?: typeof fetch;
 }): Promise<ZaiDetectedEndpoint | null> {
-  // Never auto-probe in vitest; it would create flaky network behavior.
   if (process.env.VITEST && !params.fetchFn) {
     return null;
   }
@@ -115,7 +113,6 @@ export async function detectZaiEndpoint(params: {
       let errorCode: string | undefined;
       let errorMessage: string | undefined;
       try {
-        // Invalid UTF-8 must not become an endpoint-classification signal.
         const json = await readProviderJsonResponse<{
           error?: { code?: unknown; message?: unknown };
           code?: unknown;
@@ -123,10 +120,7 @@ export async function detectZaiEndpoint(params: {
           message?: unknown;
         }>(res, "Z.AI endpoint check", {
           maxBytes: ZAI_DETECT_ERROR_BODY_MAX_BYTES,
-          // Resolve immediately before body consumption so headers and every
-          // body shape share one operation budget, including slow-drip streams.
           timeoutMs: resolveTimeoutMs,
-          // The probe's deadline owns the budget, including caller timeouts over 30s.
           chunkTimeoutMs: 0,
           onTimeout: ({ timeoutMs: bodyTimeoutMs }) =>
             new Error(`Z.AI check error body timed out after ${bodyTimeoutMs}ms`),
@@ -143,9 +137,7 @@ export async function detectZaiEndpoint(params: {
         if (typeof msg === "string") {
           errorMessage = msg;
         }
-      } catch {
-        // ignore malformed / stalled / oversized error bodies
-      }
+      } catch {}
 
       return { ok: false, status: res.status, errorCode, errorMessage };
     } catch {
@@ -159,36 +151,34 @@ export async function detectZaiEndpoint(params: {
   }
 
   const probeCandidates = (() => {
+    const codingPrimary = PROBE_ENDPOINTS.map<ProbeCandidate>(({ endpoint, codingBaseUrl }) => ({
+      endpoint: `coding-${endpoint}`,
+      baseUrl: codingBaseUrl,
+      modelId: ZAI_CODING_DEFAULT_MODEL_ID,
+      note: `Verified GLM-5.4 on coding-${endpoint} endpoint.`,
+    }));
     const general = PROBE_ENDPOINTS.map<ProbeCandidate>(({ endpoint, baseUrl }) => ({
       endpoint,
       baseUrl,
       modelId: ZAI_DEFAULT_MODEL_ID,
       note: `Verified GLM-5.2 on ${endpoint} endpoint.`,
     }));
-    const codingModels = PROBE_ENDPOINTS.flatMap<ProbeCandidate>(({ endpoint, codingBaseUrl }) => [
-      {
-        endpoint: `coding-${endpoint}`,
-        baseUrl: codingBaseUrl,
-        modelId: ZAI_CODING_DEFAULT_MODEL_ID,
-        note: `Verified GLM-5.3 on coding-${endpoint} endpoint.`,
-      },
-      {
-        endpoint: `coding-${endpoint}`,
-        baseUrl: codingBaseUrl,
-        modelId: "glm-5.1",
-        note: `Verified GLM-5.1 on coding-${endpoint} endpoint; GLM-5.3 is unavailable.`,
-        fallback: true,
-      },
-    ]);
-    const codingFallback = PROBE_ENDPOINTS.map<ProbeCandidate>(({ endpoint, codingBaseUrl }) => ({
+    const coding51 = PROBE_ENDPOINTS.map<ProbeCandidate>(({ endpoint, codingBaseUrl }) => ({
+      endpoint: `coding-${endpoint}`,
+      baseUrl: codingBaseUrl,
+      modelId: "glm-5.1",
+      note: `Verified GLM-5.1 on coding-${endpoint} endpoint; GLM-5.4 is unavailable.`,
+      fallback: true,
+    }));
+    const coding47 = PROBE_ENDPOINTS.map<ProbeCandidate>(({ endpoint, codingBaseUrl }) => ({
       endpoint: `coding-${endpoint}`,
       baseUrl: codingBaseUrl,
       modelId: "glm-4.7",
-      note: `Coding Plan${endpoint === "cn" ? " CN" : ""} endpoint verified, but this key/plan does not expose GLM-5.3 or GLM-5.1 there. Defaulting to GLM-4.7.`,
+      note: `Coding Plan${endpoint === "cn" ? " CN" : ""} endpoint verified, but this key/plan does not expose GLM-5.4 or GLM-5.1 there. Defaulting to GLM-4.7.`,
       fallback: true,
     }));
 
-    const candidates = [...general, ...codingModels, ...codingFallback];
+    const candidates = [...codingPrimary, ...general, ...coding51, ...coding47];
     switch (params.endpoint) {
       case "global":
       case "cn":

@@ -16,7 +16,7 @@ Use this path to prepare application or deployment artifacts from a source
 checkout. For a normal CLI installation, start with [Install](/install).
 
 For a manually enabled, unsigned macOS 27-only CI artifact, see
-[Experimental AOT Actions builds](/install/standalone-aot-actions). This experiment
+[Experimental AOT Actions builds](https://github.com/openclaw/openclaw/blob/main/contributing/install/standalone-aot-actions.md). This experiment
 does not replace the Mac app release or qualify macOS 15 support.
 
 ## Build the default JIT executable
@@ -96,11 +96,20 @@ module-resolution context.
 ```
 
 The production-pinned Bun supports JIT and bytecode. It does not provide the
-experimental AOT compiler. Selecting `--compile-aot` with a Bun that lacks that
+experimental AOT compiler, which ships in the current
+[Bun canary](https://github.com/oven-sh/bun/releases/tag/canary). Download the
+canary for the build host and run the builder with it:
+
+```bash
+./bun-darwin-aarch64/bun scripts/build-bun-standalone.mjs ./standalone-aot --compile-aot
+```
+
+Canary builds change daily and can rename or remove compiler options; the builder
+follows the current canary and keeps no support for older ones. Selecting `--compile-aot` with a Bun that lacks that
 capability stops with a diagnostic; it does not silently fall back to JIT or
 bytecode. An AOT artifact needs its own runtime and signing qualification.
 
-AOT artifacts select the `embedded-aot` [runtime execution profile](/concepts/runtime-profiles).
+AOT artifacts select the `embedded-aot` [runtime execution profile](https://github.com/openclaw/openclaw/blob/main/contributing/concepts/runtime-profiles.md).
 Host Code Mode using the Node executor, QA expressions, and plugins fetched after
 the build run interpreted. Each feature emits one performance notice per process;
 use a JIT build for full speed. Fetched CJS/TypeScript plugins load from disk
@@ -116,8 +125,8 @@ does not silently switch executors.
 The sidecar retains the canonical worker deployment archive for transfer to paired
 nodes. It does not retain loose host worker modules. A standalone node uses the
 same executable's generic Bun runner to prewarm and execute a transferred worker
-bundle, preserving its normal bundle and protocol checks. In a run-only AOT build,
-that portable worker graph runs interpreted; embedded host worker threads still
+bundle, preserving its normal bundle and protocol checks. In an AOT build, that
+portable worker graph runs interpreted; embedded host worker threads still
 execute their compiled entries. Worker repository synchronization and project-setup
 Git commands are generated from configuration data without requiring retained
 function bodies. Qualify this child path on the exact signed artifact without
@@ -141,6 +150,11 @@ Rerun it when the builder reports missing or stale metadata.
 After source discovery, source AOT relinks the emitted graph from its declared
 entries so exports used only by removed imports do not fail module URL validation.
 This packaging pass preserves the original TypeScript inputs for native compilation.
+Build constants such as `SEALED_RUNTIME_BUILD` select the same code as the completed
+build: statements after an exit that a constant makes unconditional are not compiled,
+and neither are the modules only they import.
+Imports with a computed specifier are resolved by the runtime loader, even when the
+native compiler can work out their value. This matches emitted-JavaScript builds.
 Emitted-JavaScript builds keep the first bundle and its resource ownership; they
 may retain unused outputs from eliminated dynamic imports.
 Source AOT also requires the repository-supported Node executable on `PATH` for
@@ -163,29 +177,22 @@ do not match their declared types. Type errors still stop compilation.
 
 AOT-only options apply to either input mode:
 
-- `--trim` removes unused compiler/runtime features. Trimmed AOT builds retain
-  the interpreter and the password, TOML, YAML, JSON5, and JSONC APIs for fetched
-  plugins and same-executable children. The builder supplies these
-  `compile.trim.allow` entries because code loaded after compilation cannot
-  retain the features it needs. No API is called eagerly to keep it alive.
-  `--trim-locales <locale,...>` requires `--trim` or `--trim-allow` and retains
-  the selected locales.
-- `--trim-allow run[,jit]` enables trimming while retaining Bun's subprocess runner
-  and, optionally, its JIT. Both AOT modes pass these retention options through
-  the compiler's build API. The JIT support companion does not inherit AOT options.
+- Every AOT build keeps Bun's script runner, its interpreter, and the password,
+  TOML, YAML, JSON5, and JSONC APIs. OpenClaw re-runs its own executable for the
+  SQLite check, npm, and transferred workers, and Bun leaves that runner out of AOT
+  executables unless it is named in `compile.trim.allow`. Code loaded after
+  compilation, such as fetched plugins, cannot keep these features itself. Bun
+  still removes developer commands such as `bun install` and `bun test`.
+- `--trim-allow jit` also keeps the JIT compilers. The manifest still declares no
+  JIT entitlement for AOT, so qualify macOS signing separately. The JIT support
+  companion does not inherit AOT options.
+- `--trim-locales <locale,...>` keeps only the selected locales.
 - `--no-compile-function-source` omits function source text. Source serialization
   consumers need their own qualification with this option.
 - `--disallow-code-generation-from-strings` denies ordinary string evaluation;
   `=strict` also denies VM string execution. The strict option breaks host NodeVM
   execution. These settings do not prohibit every guest interpreter.
 - `--explain[=<report>]` writes compiler diagnostics. It can be repeated.
-- Compiler analysis uses Bun's defaults. `--aot-disable <name,...>` is an explicit
-  diagnostic opt-out and can be repeated. Bun defines and validates the names;
-  a name supported by one compiler revision may not exist in another. Use an
-  opt-out only for a measured build limitation, then qualify the resulting
-  artifact and record the option in build comparisons.
-- `--aot-log-type-mismatches` inventories mismatches and changes generated code;
-  rebuild without it for performance measurements.
 
 A hardened compiler can additionally omit ShadowRealm. Keep WebAssembly and FFI
 when qualifying the compatible hardened variant; disabling either is a different
@@ -329,8 +336,10 @@ this same option.
 
 Omitted plugins contribute no entrypoints, plugin assets, or sidecar metadata.
 Their exclusively owned chunks and dependencies are removed; dependencies needed
-by retained code stay. Discovery sees only the selected set as bundled. Official
-channel and provider catalogs keep offering omitted plugins for installation,
+by retained code stay. Discovery sees only the selected set as bundled.
+Chunk selection resolves relative references against the declared package files,
+so unrelated files on the build host do not change the selected graph.
+Official channel and provider catalogs keep offering omitted plugins for installation,
 and configuration references receive the normal `openclaw plugins install`
 guidance. On-demand installs use the normal plugin installer and configured state
 directory; they do not modify the executable or its sidecar. Cached help for the

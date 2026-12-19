@@ -44,7 +44,6 @@ import {
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
 
-/** Validates a prepared assistant from bounded indexed message metadata. */
 export function canRebasePreparedAssistantInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -158,7 +157,7 @@ export function canRebasePreparedAssistantInTransaction(
             message: {
               role: true,
               excludeFromContext: true,
-              __openclaw: { contextFreeCommand: true },
+              __openclaw: { contextFreeCommand: true, humanAddressed: true },
               provenance: { kind: true, sourceChannel: true },
             },
           }).as("message_json"),
@@ -173,7 +172,6 @@ export function canRebasePreparedAssistantInTransaction(
   );
   const newerFacts = newerRoles.map((row) => {
     const event = scanJsonObjectFields(row.message_json, ["message"]);
-    // SQLite's depth limit does not make a valid navigation envelope corrupt.
     assertTranscriptNavigationValid(event.valid ? 1 : 0);
     const message = event.first.get("message");
     const fields = scanJsonObjectFields(message?.kind === "object" ? message.text : "{}", [
@@ -183,9 +181,11 @@ export function canRebasePreparedAssistantInTransaction(
       "provenance",
     ]).first;
     const internal = fields.get("__openclaw");
-    const command = scanJsonObjectFields(internal?.kind === "object" ? internal.text : "{}", [
-      "contextFreeCommand",
-    ]).first.get("contextFreeCommand");
+    const internalFields = scanJsonObjectFields(
+      internal?.kind === "object" ? internal.text : "{}",
+      ["contextFreeCommand", "humanAddressed"],
+    ).first;
+    const command = internalFields.get("contextFreeCommand");
     const provenance = fields.get("provenance");
     const source = scanJsonObjectFields(provenance?.kind === "object" ? provenance.text : "{}", [
       "kind",
@@ -203,6 +203,8 @@ export function canRebasePreparedAssistantInTransaction(
         readJsonPredicateScalar(command) === true
           ? 1
           : 0,
+      human_addressed:
+        readJsonPredicateScalar(internalFields.get("humanAddressed")) === true ? 1 : 0,
       provenance_kind: jsonScannedValue(source.get("kind")),
       provenance_source_channel: jsonScannedValue(source.get("sourceChannel")),
     };
@@ -270,16 +272,22 @@ export type TranscriptAppendParentPreparation = {
     | null;
 };
 
-/** Checks the durable tree directly when the materialized active-path projection is dirty. */
 export function isTranscriptEntryOnActivePathInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
   entryId: string,
 ): boolean {
-  const tree = scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId));
-  return selectSessionTranscriptTreePathNodes(tree, tree.leafId).some(
+  return readActiveTranscriptPathInTransaction(database, sessionId).some(
     (node) => node.id === entryId,
   );
+}
+
+export function readActiveTranscriptPathInTransaction(
+  database: Pick<OpenClawAgentDatabase, "db" | "path">,
+  sessionId: string,
+) {
+  const tree = scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId));
+  return selectSessionTranscriptTreePathNodes(tree, tree.leafId);
 }
 
 function transcriptEntryIsAncestor(
@@ -305,8 +313,6 @@ function transcriptEntryIsAncestor(
     }
   }
   const db = getSessionKysely(database.db);
-  // Bound ancestry work even for malformed cycles or very deep metadata chains.
-  // Keep dangling and null parents in the walk: they can be the requested ancestor.
   const ancestor = executeSqliteQueryTakeFirstSync(
     database.db,
     db
@@ -341,7 +347,6 @@ function transcriptEntryIsAncestor(
   return ancestor?.parent_id === candidateId;
 }
 
-/** Selects visible identity inside the append transaction, independently of the raw side cursor. */
 export function readTranscriptVisibleTailEntryIdInTransaction(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
@@ -398,8 +403,6 @@ export function readTranscriptVisibleTailEntryIdInTransaction(
   );
   for (const row of navigation) {
     const event: unknown = JSON.parse(row.event_json);
-    // Controls can reference an earlier branch or cross a reset. Their complete
-    // prefix belongs to the canonical tree resolver, not a second control policy.
     if (isSessionTranscriptLeafControl(event)) {
       needsPrefix = true;
       break;
@@ -442,8 +445,6 @@ function readActiveTranscriptAppendParentId(
   const resolveFromNavigation = () =>
     scanSessionTranscriptTree(readTranscriptNavigationEvents(database, sessionId)).appendParentId;
   if (!retainedNavigation && !latest) {
-    // Exact imports captured the append cursor while rebuilding their projection,
-    // even though they did not transfer identity or idempotency ownership.
     const current = executeSqliteQueryTakeFirstSync(
       database.db,
       db
@@ -491,7 +492,6 @@ function readActiveTranscriptAppendParentId(
       return treeEntry.appendParentId;
     }
     if (actor) {
-      // A retained leaf can target older history that a reset normalized away.
       return resolveFromNavigation();
     }
     const leafReferencesKnown =
@@ -501,19 +501,20 @@ function readActiveTranscriptAppendParentId(
     if (isSessionTranscriptLeafControl(event) && leafReferencesKnown) {
       return treeEntry.appendParentId;
     }
-  } catch {
-    // Fall through to the tolerant full-tree resolver.
-  }
+  } catch {}
   return resolveFromNavigation();
 }
 
-function readTranscriptNavigationEvents(
+export function readTranscriptNavigationEvents(
   database: Pick<OpenClawAgentDatabase, "db" | "path">,
   sessionId: string,
+  throughSeq?: number,
 ): unknown[] {
   const actor = readSessionActorTransactionState(database, { sessionId });
   if (actor?.transcript.complete) {
-    return structuredClone(actor.transcript.navigation);
+    const rows = actor.transcript.navigation;
+    const end = throughSeq === undefined ? -1 : rows.findIndex((row) => row.seq > throughSeq);
+    return structuredClone(end === -1 ? rows : rows.slice(0, end));
   }
   const db = getSessionKysely(database.db);
   return Array.from(
@@ -527,6 +528,7 @@ function readTranscriptNavigationEvents(
           ),
         )
         .where("session_id", "=", sessionId)
+        .$if(throughSeq !== undefined, (query) => query.where("seq", "<=", throughSeq!))
         .orderBy("seq", "asc"),
     ),
     (row) => JSON.parse(row.event_json) as unknown,

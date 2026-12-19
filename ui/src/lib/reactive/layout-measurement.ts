@@ -3,7 +3,6 @@ import { cancelLayout, scheduleLayout } from "../layout-frame.ts";
 import { observeFontLoading } from "./font-loading.ts";
 import { observeResize } from "./observers.ts";
 
-/** Coalesce size and defined invalidations; returned writes run after layout reads. */
 export function createLayoutMeasurement<T>(
   changed: () => T,
   measure: (invalidation: T | undefined) => (() => void) | void,
@@ -11,10 +10,8 @@ export function createLayoutMeasurement<T>(
     targets: (invalidation: T | undefined) => readonly Element[];
     mutations?: () => Node;
     fonts?: boolean;
-    /** Admit a known empty layout before a measurable element exists. */
     measureWithoutTarget?: boolean;
-    /** Keyboard and disclosure commits need geometry before the next animation frame. */
-    changeTiming?: "sync";
+    changeTiming?: "sync" | (() => "sync" | undefined);
   },
 ) {
   const key = {};
@@ -53,7 +50,9 @@ export function createLayoutMeasurement<T>(
     if (!ready) {
       return;
     }
-    if (options.changeTiming === "sync") {
+    const timing =
+      typeof options.changeTiming === "function" ? options.changeTiming() : options.changeTiming;
+    if (timing === "sync") {
       cancelLayout(key);
       read()?.();
     } else {
@@ -68,7 +67,6 @@ export function createLayoutMeasurement<T>(
   });
   onSettled(() => {
     ready = true;
-    // Font metrics can settle without resizing the measured viewport.
     const stopFonts = options.fonts ? observeFontLoading(document.fonts, schedule) : undefined;
     const mutationObserver = options.mutations ? new MutationObserver(schedule) : undefined;
     if (mutationObserver && options.mutations) {

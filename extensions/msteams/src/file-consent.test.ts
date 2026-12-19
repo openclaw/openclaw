@@ -1,4 +1,3 @@
-// Msteams tests cover file consent plugin behavior.
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { uploadToConsentUrl as uploadConsentFile } from "./file-consent.js";
@@ -6,20 +5,24 @@ import { resolveMSTeamsSharePointUploadTimeoutMs } from "./request-timeout.js";
 import { buildUserAgent } from "./user-agent.js";
 
 const { lookupMock } = vi.hoisted(() => ({ lookupMock: vi.fn() }));
-vi.mock("node:dns/promises", () => ({ lookup: lookupMock }));
+vi.mock("node:dns/promises", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("node:dns/promises") & { default: typeof import("node:dns/promises") }
+  >();
+  const overrides = {
+    lookup: lookupMock,
+  };
+  return { ...actual, ...overrides, default: { ...actual.default, ...overrides } };
+});
 
 afterEach(() => {
   vi.unstubAllGlobals();
   lookupMock.mockReset();
 });
 
-// Helper: a resolveFn that returns a public IP by default
 const publicResolve = async () => ({ address: "13.107.136.10" });
-// Helper: a resolveFn that returns a private IP
 const privateResolve = (ip: string) => async () => ({ address: ip });
-// Helper: a resolveFn that returns multiple addresses
 const multiResolve = (ips: string[]) => async () => ips.map((address) => ({ address }));
-// Helper: a resolveFn that fails
 const failingResolve = async () => {
   throw new Error("DNS failure");
 };
@@ -59,8 +62,6 @@ const responseWithCancel = (status: number, statusText?: string) => {
   return { response: new Response(body, { status, statusText }), cancel };
 };
 
-// ─── validateConsentUploadUrl ────────────────────────────────────────────────
-
 describe("validateConsentUploadUrl", () => {
   it("rejects invalid URLs", async () => {
     await expect(
@@ -98,8 +99,6 @@ describe("validateConsentUploadUrl", () => {
     ).rejects.toThrow("not in the allowed domains");
   });
 });
-
-// ─── uploadToConsentUrl (integration with validation) ────────────────────────
 
 describe("uploadToConsentUrl", () => {
   it("aborts consent uploads that do not finish before the request timeout", async () => {

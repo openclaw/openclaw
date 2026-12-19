@@ -172,8 +172,6 @@ function maskedFrame(opcode: 0x81 | 0x88 | 0x89 | 0x8a, text: string, compressed
 }
 
 function injectReceiveChunk(stream: IncomingMessage["socket"], frames: Buffer[]) {
-  // Exercise the installed receiver through one actual upgraded stream chunk,
-  // independent of how TCP splits writes; never set private receiver policy here.
   stream.pause();
   stream.unshift(Buffer.concat(frames));
   stream.resume();
@@ -220,8 +218,6 @@ describe("authenticated operator request starts", () => {
         await expect(sendTraceRequest(ws, "warmup")).resolves.toMatchObject({ ok: true });
         const { stream } = capture.get();
         expect(ws.extensions).toContain("permessage-deflate");
-        // This case isolates cheap-start batching. Other owner cases advance the
-        // work clock to prove the elapsed-work fairness boundary independently.
         const now = performance.now();
         const clock = vi.spyOn(performance, "now").mockReturnValue(now);
         restoreClock = () => clock.mockRestore();
@@ -232,13 +228,11 @@ describe("authenticated operator request starts", () => {
           }
           return responsesById.size === ids.length;
         });
-        // Observe failures immediately; cleanup still joins the response promise.
         void allResponses.catch(() => {});
         const markerResponse = onceMessage(
           ws,
           (value) => value.type === "res" && value.id === ids.at(-1),
         );
-        // Chrome also compresses small requests when the extension is negotiated.
         injectReceiveChunk(
           stream,
           ids.map((id) => maskedFrame(0x81, rpc(id), true)),
@@ -403,7 +397,9 @@ describe("authenticated operator request starts", () => {
     },
   );
 
-  it("keeps local frames raw and compresses remote frames both ways without stalling", async () => {
+  it("keeps local frames raw and compresses remote frames both ways without stalling", async ({
+    signal,
+  }) => {
     await writeConfigFile({ gateway: { trustedProxies: ["127.0.0.1"] } });
     const registry = createEmptyPluginRegistry();
     let responseStream: IncomingMessage["socket"] | undefined;
@@ -423,7 +419,6 @@ describe("authenticated operator request starts", () => {
       acceptsDeflatedSegments,
       context,
     }) => {
-      // Presence can publish before the client receives this response.
       using writes = responseStream ? vi.spyOn(responseStream, "write") : undefined;
       respond(true, {
         echoed: (req.params as { text: string }).text,
@@ -440,11 +435,13 @@ describe("authenticated operator request starts", () => {
         context.broadcast("presence", { presence: listSystemPresence() });
       }
     };
-    registry.gatewayHandlers["test.segments"] = async ({ respond }) => {
+    registry.gatewayHandlers["test.segments"] = async ({ req, respond, context }) => {
+      if (req.id === "segments-again") {
+        context.broadcast("presence", { presence: listSystemPresence() });
+      }
       respond(true, { messages: new SerializedJsonArray(sharedBytes) });
     };
     registerMethods(registry, ["test.segments", "test.echo"]);
-    // Real Gateways advertise many plugin methods; push hello past the compression threshold.
     for (let index = 0; index < 64; index++) {
       registry.gatewayMethodDescriptors.push(
         createPluginGatewayMethodDescriptor({
@@ -481,7 +478,6 @@ describe("authenticated operator request starts", () => {
           peer.terminate();
         }
       }
-      // Peers may cap the server window; its inflater rejects farther back-references.
       const socket = open({
         perMessageDeflate: { serverMaxWindowBits: 10 },
         headers: { "x-forwarded-for": "198.51.100.10" },
@@ -492,7 +488,6 @@ describe("authenticated operator request starts", () => {
       const [upgrade] = (await upgraded) as [IncomingMessage];
       expect(upgrade.headers["sec-websocket-extensions"]).toContain("server_max_window_bits=10");
       const { stream } = capture.get();
-      // Device tokens ride in hello; secrets never share a compressed frame.
       responseStream = stream;
       const beforeHello = stream.bytesWritten;
       const hello = JSON.stringify(await connectOk(socket, { token, prePairDevice: true }));
@@ -514,23 +509,31 @@ describe("authenticated operator request starts", () => {
         return bytes;
       };
       const request = (id: string, text: string) => rpc(id, "test.echo", { text });
-      // A worker's window-15 cache must not bypass this peer's window-10 limit.
-      // The second response reuses the same segment with a fresh RPC envelope.
       for (const id of ["segments-first", "segments-again"]) {
-        const response = once(socket, "message");
+        const response = on(socket, "message", { signal });
         const before = stream.bytesWritten;
-        socket.send(rpc(id, "test.segments"));
-        const [data] = await response;
         const expected = JSON.stringify({
           type: "res",
           id,
           ok: true,
           payload: { messages: sharedMessages },
         });
-        expect(rawDataToString(data)).toBe(expected);
+        try {
+          socket.send(rpc(id, "test.segments"));
+          for await (const [data] of response) {
+            const text = rawDataToString(data);
+            const frame = JSON.parse(text);
+            if (frame.type !== "res" || frame.id !== id) {
+              continue;
+            }
+            expect(text).toBe(expected);
+            break;
+          }
+        } finally {
+          await response.return?.();
+        }
         expect(stream.bytesWritten - before).toBeLessThan(Buffer.byteLength(expected) / 4);
       }
-      // Live session/tool events stay raw below the threshold.
       const smallText = "x".repeat(GATEWAY_PER_MESSAGE_DEFLATE.threshold / 2);
       expect(await echo("small", smallText)).toBeGreaterThan(smallText.length);
       const inlineText = "x".repeat(MAX_PREAUTH_PAYLOAD_BYTES * 2);
@@ -541,13 +544,10 @@ describe("authenticated operator request starts", () => {
       ] as const) {
         expect(await echo(id, text)).toBeLessThan(text.length / 4);
       }
-      // Repeats farther apart than the negotiated window must not be referenced.
       const windowText = randomBytes(1536).toString("base64").repeat(16);
       await echo("window", windowText);
-      // Barely compressible frames still round-trip.
       const randomText = randomBytes(384 * 1024).toString("base64");
       await echo("random", randomText);
-      // Fragmented compressed requests inflate once the final fragment arrives.
       const fragmented = request("fragmented", inlineText);
       const split = fragmented.length >> 1;
       await echo("fragmented", inlineText, () => {
@@ -556,7 +556,6 @@ describe("authenticated operator request starts", () => {
         socket.send(fragmented.slice(split), { fin: false });
         socket.send("", { fin: true });
       });
-      // Inflated size stays bounded by the authenticated frame limit.
       const closed = once(socket, "close");
       socket.send(request("bomb", "x".repeat(MAX_PAYLOAD_BYTES)));
       expect((await closed)[0]).toBe(1009);
@@ -572,8 +571,6 @@ describe("authenticated operator request starts", () => {
       const receiver = (socket as WebSocket & { _receiver: object })["_receiver"];
       const descriptor = Object.getOwnPropertyDescriptor(receiver, "_allowSynchronousEvents");
       expect(descriptor).toMatchObject({ value: false, writable: true });
-      // Fault injection is confined to this dependency-drift case. The burst
-      // regression above exercises the source handoff without private mutation.
       Object.defineProperty(receiver, "_allowSynchronousEvents", {
         ...descriptor,
         writable: false,

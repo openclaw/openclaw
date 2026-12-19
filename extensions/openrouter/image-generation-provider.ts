@@ -21,8 +21,6 @@ import { normalizeOpenRouterBaseUrl } from "./provider-catalog.js";
 const DEFAULT_MODEL = "google/gemini-3.1-flash-image-preview";
 const DEFAULT_TIMEOUT_MS = 180_000;
 const MAX_IMAGE_RESULTS = 4;
-// Chat responses for Gemini image models carry an encrypted reasoning blob next to each image,
-// measured at 0.47-0.70x the image's base64 size.
 const CHAT_ENCODED_PAYLOADS_PER_IMAGE = 2;
 const SUPPORTED_MODELS = [
   DEFAULT_MODEL,
@@ -226,13 +224,12 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
           agentDir: req.agentDir,
           authStore: req.authStore,
           capability: "image",
-          // Preserve the existing resolved header contract; postJsonRequest supplies
-          // the JSON content type for both chat-completion and dedicated image requests.
           jsonContentType: false,
         });
 
       const model = normalizeOptionalString(req.model) ?? DEFAULT_MODEL;
       const imageConfig = buildImageConfig(req, model);
+      const aspectRatio = normalizeOptionalString(req.aspectRatio);
       const count = resolveIntegerOption(req.count, 1, { min: 1, max: MAX_IMAGE_RESULTS });
       const canonicalBaseUrl = normalizeOpenRouterBaseUrl(baseUrl);
       const inputReferences = (req.inputImages ?? []).map((image) => ({
@@ -244,7 +241,7 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
             model,
             prompt: req.prompt,
             n: 1,
-            ...(imageConfig.aspect_ratio ? { aspect_ratio: imageConfig.aspect_ratio } : {}),
+            ...(aspectRatio ? { aspect_ratio: aspectRatio } : {}),
             ...(imageConfig.image_size ? { resolution: imageConfig.image_size } : {}),
             ...(inputReferences.length > 0 ? { input_references: inputReferences } : {}),
           }
@@ -263,14 +260,13 @@ export function buildOpenRouterImageGenerationProvider(): ImageGenerationProvide
             n: count,
             ...(Object.keys(imageConfig).length > 0 ? { image_config: imageConfig } : {}),
           };
-      // Dedicated image requests return one image; legacy chat endpoints accept
-      // the whole count. Either route fails the batch if any request fails.
       const generated = await Promise.all(
         Array.from({ length: canonicalBaseUrl ? count : 1 }, async () => {
           const payload = await postJsonResponse<unknown>({
             url: canonicalBaseUrl ? `${canonicalBaseUrl}/images` : `${baseUrl}/chat/completions`,
             headers,
             body,
+            signal: req.signal,
             timeoutMs: req.timeoutMs ?? DEFAULT_TIMEOUT_MS,
             fetchFn: fetch,
             allowPrivateNetwork,

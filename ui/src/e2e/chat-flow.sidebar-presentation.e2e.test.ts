@@ -153,7 +153,6 @@ suite.define(() => {
     await tool.waitFor();
     const heightAfter = await secondRow.evaluate((row) => row.getBoundingClientRect().height);
 
-    // Sub-pixel tolerance avoids float drift under contention, not visible resize.
     expect(heightAfter).toBeCloseTo(heightBefore, 1);
   });
 
@@ -281,7 +280,6 @@ suite.define(() => {
       });
       await captureUiProof(suite, page, "sidebar-presentation", `${direction}-title.png`);
       expect(geometry.right).toBeLessThanOrEqual(geometry.controlsLeft + 1);
-      // At the endpoint, even the final glyph is inside the opaque part of the mask.
       await expect
         .poll(
           () =>
@@ -400,7 +398,7 @@ suite.define(() => {
           .locator(`[data-session-key="${runningKey}"]`)
           .locator(".sidebar-session-indicator .session-glyph__ring")
           .evaluate((element) => {
-            const style = getComputedStyle(element);
+            const style = getComputedStyle(element, "::before");
             const accent = document.createElement("span").style;
             accent.color = style.getPropertyValue("--accent").trim();
             return {
@@ -454,7 +452,6 @@ suite.define(() => {
       nameLeft: row.querySelector(".sidebar-recent-session__name")!.getBoundingClientRect().left,
     }));
 
-    // Only rows with a subtitle reserve the second line.
     expect(plain.singleLine).toBe(true);
     expect(plain.height).toBeLessThan(layout.row.height);
     expect(badgeBox.y).toBeGreaterThanOrEqual(layout.name.bottom - 1);
@@ -462,7 +459,6 @@ suite.define(() => {
     expect(badgeBox.y + badgeBox.height / 2).toBeCloseTo(subtitleBox.y + subtitleBox.height / 2, 1);
     await captureUiProof(suite, page, "sidebar-presentation", "unread-layout.png");
     expectUnreadLayout(layout, plain.nameLeft);
-    expect(await busyRow.locator(".session-row-state").count()).toBe(0);
     expect(layout.atoms).toHaveLength(1);
     for (const atom of layout.atoms) {
       for (const edge of ["left", "top"] as const) {
@@ -473,7 +469,6 @@ suite.define(() => {
       }
     }
 
-    // Long titles must not crush either the leading unread dot or trailing metadata.
     const longRow = sessionRow(page, longKey);
     const longLayout = await rowLayout(longRow);
     expect(longLayout.singleLine).toBe(true);

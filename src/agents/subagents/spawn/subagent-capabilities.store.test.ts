@@ -11,7 +11,7 @@ import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
 import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import { writeSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry-store.js";
 import * as sessionEntryReads from "../../../config/sessions/session-entry-read-runtime.js";
-import { projectionLane } from "../../../config/sessions/session-transcript-worker-resources.js";
+import { sessionStoreLane } from "../../../config/sessions/session-transcript-worker-resources.js";
 import type { SessionEntry } from "../../../config/sessions/types.js";
 import { createDirectChatContext } from "../../../gateway/server-chat.agent-events.test-helpers.js";
 import {
@@ -97,14 +97,12 @@ describe("persisted subagent capability lookups", () => {
       return refs;
     }
     const retired = await readRun();
-    // The cached scope must release both lazy error stacks and its observation callback.
     await expectCollected(...retired);
     await withPreparedRead(
       () => {
         expect(store.get(key)?.spawnDepth).toBe(2);
         return (async () => {
           await withPreparedRead(() => store.get(key), { retain: true });
-          // The nested scope copies its entries; releasing it must preserve the live parent.
           expect(store.get(key)?.spawnDepth).toBe(2);
         })();
       },
@@ -183,7 +181,6 @@ describe("persisted subagent capability lookups", () => {
               await seed(created, "created-child", { updatedAt: 2, spawnDepth: 4 });
               expect(readCreated().map((entry) => entry?.spawnDepth)).toEqual([4, 4]);
 
-              // Rebinding a context updates its copies; rebinding a copy creates a separate owner.
               bindSessionRowProjection(context, () => undefined);
               expect(getSessionRowProjection(copied)).toBeUndefined();
               bindSessionRowProjection(copied, () => projection);
@@ -315,7 +312,6 @@ describe("persisted subagent capability lookups", () => {
         try {
           expect(prepared.read()).toEqual(["exec", "tool-1"]);
           writeEntries(storePath, { [key]: { ...entry, inheritedToolDeny: ["exec", "write"] } });
-          // A new preparation may read new policy, but cannot renew this retained guard.
           await expect(withPreparedRead(() => prepared.read())).rejects.toThrow(
             "Session capability metadata changed",
           );
@@ -342,8 +338,8 @@ describe("persisted subagent capability lookups", () => {
       expect(resolveCapabilities("agent:main:subagent:missing", { cfg, store }).depth).toBe(1);
     });
     let entryReads = 0;
-    const run = projectionLane.pool.run.bind(projectionLane.pool);
-    vi.spyOn(projectionLane.pool, "run").mockImplementation(async (input, controls) => {
+    const run = sessionStoreLane.pool.run.bind(sessionStoreLane.pool);
+    vi.spyOn(sessionStoreLane.pool, "run").mockImplementation(async (input, controls) => {
       const request = typeof input === "function" ? await input() : input;
       if (request.kind === "session-exact-entries") {
         entryReads += 1;

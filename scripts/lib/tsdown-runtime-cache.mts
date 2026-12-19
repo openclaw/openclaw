@@ -19,7 +19,6 @@ export const TSDOWN_CACHE_PENDING_ENV = "OPENCLAW_TSDOWN_CACHE_PENDING";
 export const TSDOWN_CACHE_GROUPS_ENV = "OPENCLAW_TSDOWN_CACHE_GROUPS";
 type PendingCache = { step: BuildCacheStep; state: BuildCacheState };
 
-/** Only the wrapper's validated, runtime-only invocations may restore build outputs. */
 export function cacheTsdownRuntimeConfigs(configs: UserConfig[]): UserConfig[] {
   const pendingRoot = process.env[TSDOWN_CACHE_PENDING_ENV];
   if (!pendingRoot || process.env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD !== "1") {
@@ -30,14 +29,11 @@ export function cacheTsdownRuntimeConfigs(configs: UserConfig[]): UserConfig[] {
   const selected = configs.filter(
     (config) => !filters.length || filters.includes(config.name ?? ""),
   );
-  // Declaration graphs and CLI overrides keep their original compiler ownership.
   if (!selected.length || selected.some((config) => config.dts)) {
     return configs;
   }
   const groups = new Map<string, UserConfig[]>();
   for (const config of selected) {
-    // The combined core graph includes generated plugin inputs. Its existing
-    // compiler stays authoritative; only independent package trees are reused.
     const output = config.outDir;
     if (!output?.startsWith("packages/")) {
       continue;
@@ -69,7 +65,6 @@ export function cacheTsdownRuntimeConfigs(configs: UserConfig[]): UserConfig[] {
   const compiler = resolveTsdownCompilerIdentity();
   const omitted = new Set<UserConfig>();
   for (const [output, members] of groups) {
-    // Copy outputs are absent from tsdown's chunk inventory; keep their compiler ownership.
     if (members.some((config) => config.copy)) {
       continue;
     }
@@ -90,8 +85,6 @@ export function cacheTsdownRuntimeConfigs(configs: UserConfig[]): UserConfig[] {
       const files = [
         ...new Set([...staticInputs, ...inputs.map((file) => path.resolve(rootDir, file))]),
       ].toSorted();
-      // Directory membership catches newly preferred resolution candidates without
-      // invalidating a package for unrelated source-byte edits elsewhere.
       const directories = [
         ...new Set(inputs.map((file) => path.dirname(path.resolve(rootDir, file)))),
       ].toSorted();
@@ -181,15 +174,12 @@ export function cacheTsdownRuntimeConfigs(configs: UserConfig[]): UserConfig[] {
             step: { ...step, cache: { ...step.cache!, outputs: [...outputs].toSorted() } },
             state: { ...state, signature: inputSignature(consumedInputs), consumedInputs },
           };
-          // The parent publishes only after checking compiler diagnostics and exit status.
           fs.writeFileSync(path.join(pendingRoot, `${step.label}.json`), JSON.stringify(pending));
         });
       };
     }
   }
   if (selected.every((config) => omitted.has(config))) {
-    // tsdown rejects an empty selected graph. This is a dedicated wrapper child,
-    // and all selected output trees have already been restored and verified.
     process.exit(0);
   }
   return configs.filter((config) => !omitted.has(config));

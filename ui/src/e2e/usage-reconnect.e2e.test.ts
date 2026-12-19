@@ -14,7 +14,6 @@ const suite = createControlUiE2eSuite({
     `Playwright Chromium is not available at ${executablePath}`,
 });
 
-// Mirrors the module-private default usage TTL asserted by this flow.
 const USAGE_PAYLOAD_TTL_MS = 5 * 60_000;
 
 const messages = { total: 2, user: 1, assistant: 1, toolCalls: 0, toolResults: 0, errors: 0 };
@@ -100,7 +99,6 @@ function installUsage(page: Page, usage: unknown, responses: Record<string, unkn
 
 async function setVisibility(page: Page, visible: boolean, advanceMs = 0) {
   if (advanceMs) {
-    // Expire the payload without running five minutes of unrelated timers.
     await page.clock.setSystemTime((await page.evaluate(() => Date.now())) + advanceMs);
   }
   await page.evaluate((isVisible) => {
@@ -171,7 +169,6 @@ suite.define(() => {
       const fresh = { status: "fresh" as const, cachedFiles: 2, pendingFiles: 0, staleFiles: 0 };
       const partialSessions = sessionsUsage(refreshing, "Historical lineage", partialTotals);
       const freshSessions = sessionsUsage(fresh, "Historical lineage", freshTotals);
-      // Reproduce the original API response separately from the fixed stale-rollup response.
       const originalResponse = {
         ...partialSessions,
         totals: Object.fromEntries(Object.keys(totals).map((key) => [key, 0])),
@@ -322,7 +319,9 @@ suite.define(() => {
       await waitForRequestCount(gateway, "sessions.usage", 2);
 
       await gateway.setMethodResponse("sessions.usage", currentInstanceResult);
-      await page.getByRole("button", { name: "Current instance", exact: true }).click();
+      await page.getByRole("button", { name: "Display", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Sessions", exact: true }).click();
+      await page.getByRole("menuitemradio", { name: "Current instance", exact: true }).click();
       await gateway.resolveDeferred("sessions.usage", staleFamilyResult);
       await expect.poll(() => refreshButton(page).isEnabled()).toBe(true);
 

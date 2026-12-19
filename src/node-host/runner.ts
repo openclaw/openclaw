@@ -26,7 +26,12 @@ import { redactRegisteredSecretValues } from "../logging/secret-redaction-regist
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { VERSION } from "../version.js";
-import { configureNodeHost, loadNodeHostConfig, type NodeHostGatewayConfig } from "./config.js";
+import {
+  configureNodeHost,
+  loadNodeHostConfig,
+  refreshNodeHostOpenClawIdTarget,
+  type NodeHostGatewayConfig,
+} from "./config.js";
 import { startNodeHostConnection } from "./connection.js";
 import { canReuseNodeHostDeviceToken } from "./gateway-auth.js";
 import { createNodeHostGatewayCandidateConnection } from "./gateway-candidate-connection.js";
@@ -46,10 +51,15 @@ import {
   setNodeHostLauncherRestartArguments,
   watchNodeHostParentStdin,
 } from "./launcher-client.js";
+import {
+  dialableNodeHostOpenClawIdTarget,
+  sameNodeHostOpenClawIdScope,
+} from "./openclaw-id-target.js";
 import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 
 type NodeHostRunOptions = {
+  preparedRuntime?: Awaited<ReturnType<typeof prepareNodeHostRuntime>>;
   gatewayTarget?: NodeHostGatewayConfig;
   gatewayHost: string;
   gatewayPort: number;
@@ -60,15 +70,10 @@ type NodeHostRunOptions = {
   gatewayBootstrapToken?: string;
   gatewayBootstrapExpiresAtMs?: number;
   preferGatewayBootstrapToken?: boolean;
-  /** Stop cleanly after the first authenticated hello (used before service install). */
   stopAfterFirstConnect?: boolean;
-  /** Host worker sessions for this process even when durable node config is disabled. */
   forceWorkerRuns?: boolean;
-  /** Disposable cloud host: computer control stays on the private environment carrier. */
   ephemeral?: boolean;
-  /** Provider recovery must retain this exact device, saved config, and node token. */
   resumeDeviceId?: string;
-  /** Optional WebSocket context path (e.g. "/openclaw-gw"). */
   gatewayContextPath?: string;
   nodeId?: string;
   displayName?: string;
@@ -120,7 +125,6 @@ async function resolveNodeHostGatewayCredentials(params: {
     return auth;
   }
   if (canReuseDeviceToken) {
-    // GatewayClient rereads the current paired token when connecting.
     return {};
   }
   const mode = params.config.gateway?.mode === "remote" ? "remote" : "local";
@@ -145,20 +149,13 @@ function buildNodeHostLocalAuthConfig(config: OpenClawConfig): OpenClawConfig {
     "gateway.remote.password",
   ]);
   if (nextConfig.gateway?.remote) {
-    // Local node-host must not inherit gateway.remote.* auth material, which can
-    // suppress GatewayClient device-token fallback and cause local token mismatches.
     nextConfig.gateway.remote.token = undefined;
     nextConfig.gateway.remote.password = undefined;
   }
   return nextConfig;
 }
 
-/**
- * The saved Gateway endpoint when a node credential exists to reconnect without a setup code.
- * Node tokens are not bound to an endpoint, so callers must present the reconnect as conditional.
- */
 export async function loadResumableNodeHostGateway(): Promise<NodeHostGatewayConfig | undefined> {
-  // A failed first enrollment saves the endpoint before any device token exists.
   const gateway = (await loadNodeHostConfig())?.gateway;
   if (gateway?.kind === "openclaw-id") {
     return gateway;
@@ -175,7 +172,7 @@ export async function loadResumableNodeHostGateway(): Promise<NodeHostGatewayCon
     : undefined;
 }
 
-export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
+export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected: true } | void> {
   const workSignal = getAsyncWorkSignal();
   if (workSignal?.aborted) {
     return;
@@ -255,7 +252,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
     ) {
       throw new Error("Pairing setup code has expired.");
     }
-    // The existing pairing can reconnect; never submit its expired fallback bearer.
     gatewayBootstrapToken = undefined;
     reuseDeviceTokenOnly = true;
   }
@@ -307,17 +303,37 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
       cloudflareAccessByCandidate.set(candidate, credentials);
     }
   });
-  const preparedRuntime = await prepareNodeHostRuntime({
-    config: cfg,
-    env: process.env,
-    enableAgentRuns: true,
-    receivesLocalMcpPolicy: true,
-    forceWorkerRuns: opts.forceWorkerRuns,
-    ephemeral: opts.ephemeral,
-    installedAppsSharingEnabled: config.installedAppsSharing,
-    desktopSharingEnabled: opts.desktopSharingEnabled,
-    commands: config.commands,
-  });
+  const preparedRuntime =
+    opts.preparedRuntime ??
+    (await prepareNodeHostRuntime({
+      config: cfg,
+      env: process.env,
+      enableAgentRuns: true,
+      receivesLocalMcpPolicy: true,
+      forceWorkerRuns: opts.forceWorkerRuns,
+      ephemeral: opts.ephemeral,
+      installedAppsSharingEnabled: config.installedAppsSharing,
+      desktopSharingEnabled: opts.desktopSharingEnabled,
+      commands: config.commands,
+    }));
+  let isolatedDesktopWarningShown = false;
+  const warnAboutIsolatedDesktop = (manifest: typeof preparedRuntime.manifest) => {
+    if (
+      isolatedDesktopWarningShown ||
+      process.platform !== "win32" ||
+      process.env.CLAWCTL_GATEWAY_ISOLATION !== "enabled" ||
+      !manifest.commands.some(
+        (command) => command === "computer.act" || command === "screen.snapshot",
+      )
+    ) {
+      return;
+    }
+    isolatedDesktopWarningShown = true;
+    writeStderrLine(
+      "node host warning: the Windows MSIX CLI runs computer control and screenshots on an isolated agent desktop, not your signed-in Windows desktop, even when started from your terminal. Windows Hub is the supported interactive Windows desktop node route, but its computer.act support is pending: https://github.com/openclaw/openclaw-windows-node/issues/1871\nThis node will continue with its existing command surface.",
+    );
+  };
+  warnAboutIsolatedDesktop(preparedRuntime.manifest);
   logInfo(`node-host: advertised commands: ${preparedRuntime.manifest.commands.join(", ")}`);
   const deviceIdentity = resumeIdentity ?? (await loadOrCreateDeviceIdentityAsync());
   const { token, password } =
@@ -334,9 +350,9 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
   let consecutivePermanentGatewayRejections = 0;
   const autoUpdateAbort = new AbortController();
   let autoUpdateStart: Promise<void> | undefined;
-  let autoUpdater: { stop: () => Promise<void> } | undefined;
+  let autoUpdater: { stop: () => Promise<void>; wake: () => void } | undefined;
   const persistWinningGateway = (winningGateway: NodeHostGatewayConfig) => {
-    if (resumeConfig) {
+    if (resumeConfig || gateway.kind === "openclaw-id") {
       return;
     }
     void configureNodeHost({
@@ -354,11 +370,31 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
     gateway.kind === "openclaw-id" && gateway.openclawId
       ? await import("./openclaw-id-transport.js").then(({ startNodeTunnelTransport }) =>
           startNodeTunnelTransport({
-            target: gateway.openclawId!,
+            target: dialableNodeHostOpenClawIdTarget(gateway.openclawId!),
+            readTarget: async () => {
+              const current = await loadNodeHostConfig();
+              if (
+                current?.nodeId !== nodeId ||
+                current.gateway?.kind !== "openclaw-id" ||
+                !current.gateway.openclawId
+              ) {
+                throw new Error("OpenClaw ID node target changed; restart the node host");
+              }
+              const target = current.gateway.openclawId;
+              const initial = gateway.openclawId!;
+              if (!sameNodeHostOpenClawIdScope(target, initial)) {
+                throw new Error("OpenClaw ID node target changed; restart the node host");
+              }
+              return dialableNodeHostOpenClawIdTarget(target);
+            },
+            persistTarget: (target, expected) =>
+              refreshNodeHostOpenClawIdTarget({ nodeId, expected, target }),
             onTerminal: (error) => {
               writeStderrLine(error.message);
               void finish(1);
             },
+            onRefusal: (error) =>
+              writeStderrLine(`OpenClaw ID connection refused: ${error.message}`),
           }),
         )
       : undefined;
@@ -366,6 +402,8 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
     await tunnel.close();
     throw new Error("OpenClaw ID node targets cannot fall back to another transport");
   }
+  let firstHelloReceived = false;
+  let stoppedSuccessfully = false;
   const client = createNodeHostGatewayCandidateConnection({
     candidates: gatewayCandidates,
     candidateUrls: tunnel ? new Map([[gateway, tunnel.url]]) : undefined,
@@ -392,8 +430,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
       mode: GATEWAY_CLIENT_MODES.NODE,
       role: "node",
       scopes: [],
-      // Pair the built-in MCP command family up front. Server inventory is
-      // restart-scoped availability, not a capability upgrade requiring re-pairing.
       caps: preparedRuntime.manifest.caps,
       commands: preparedRuntime.manifest.commands,
       computerUse: preparedRuntime.manifest.computerUse,
@@ -441,6 +477,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
       }
     },
     onHelloOk: (hello, url, tlsFingerprint, cloudflareAccess) => {
+      firstHelloReceived = true;
       consecutivePermanentGatewayRejections = 0;
       writeStderrLine(
         `node host gateway connected: ${tunnel ? tunnel.formatDiagnostic(url) : url}`,
@@ -479,12 +516,8 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
       if (++consecutivePermanentGatewayRejections < 3) {
         return;
       }
-      const remediation =
-        typeof rejection.gatewayErrorMessage === "string"
-          ? rejection.gatewayErrorMessage
-          : error.message;
       writeStderrLine(
-        `node host gateway permanently rejected connection (${rejection.gatewayErrorType}): ${remediation}; exiting`,
+        "node host gateway permanently rejected connection (proxy_attribution_required): check gateway.trustedProxies and forwarded client headers; exiting",
       );
       void finish(1);
     },
@@ -498,8 +531,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
         `node host gateway reconnect paused after close (${info.code}): ${reason}${detail}; ${action}`,
       );
       if (shouldExit) {
-        // Terminal auth/version pauses restart under a supervisor; close MCP
-        // subprocesses first so restart loops cannot orphan server processes.
         void finish(1).finally(() => requestExitAfterOneShotOutput(undefined, 1));
       }
     },
@@ -513,7 +544,10 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
     prepared: preparedRuntime,
     client,
     writeStderrLine,
-    onManifestChanged: (manifest) => client.updateNodeManifest(manifest),
+    onManifestChanged: (manifest) => {
+      warnAboutIsolatedDesktop(manifest);
+      client.updateNodeManifest(manifest);
+    },
   });
 
   async function announceLauncherReady(url: string, tlsFingerprint?: string) {
@@ -560,7 +594,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
     if (opts.parentStdin) {
       args.push("--parent-stdin");
     }
-    // One-use pairing credentials are replaced by the authenticated device state.
     await setNodeHostLauncherRestartArguments(args);
     if (autoUpdateAbort.signal.aborted) {
       return;
@@ -579,12 +612,11 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
       }
     });
     await autoUpdateStart;
+    autoUpdater?.wake();
   }
 
   let stopping = false;
   const { promise: stopped, resolve: resolveStopped } = createDeferredCore();
-  // A pending Promise alone does not keep Node alive. Pairing pauses can close
-  // the last socket, so retain a handle until a signal finishes the foreground host.
   const lifetimeInterval = setInterval(() => {}, 1_000_000);
   let stopWatchingParent = () => {};
   const removeSignalHandlers = () => {
@@ -597,8 +629,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
     stopping = true;
     try {
       autoUpdateAbort.abort();
-      // A failed lazy import was already reported by the hello handler; shutdown
-      // still owns client and runtime cleanup.
       await autoUpdateStart?.catch(() => undefined);
       await autoUpdater?.stop();
       const failures: unknown[] = [];
@@ -631,13 +661,13 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
       writeStderrLine(`node host shutdown failed: ${formatErrorMessage(error)}`);
     } finally {
       removeSignalHandlers();
+      stoppedSuccessfully = finalExitCode === 0;
       process.exitCode = finalExitCode;
       resolveStopped();
     }
   };
   const onSigint = AsyncLocalStorage.bind(() => void finish(130));
   const onSigterm = AsyncLocalStorage.bind(() => void finish(143));
-  // Startup can outlive CLI cancellation; the outer CLI retains its signal exit code.
   const onWorkAbort = AsyncLocalStorage.bind(() => void finish(0));
   process.on("SIGINT", onSigint);
   process.on("SIGTERM", onSigterm);
@@ -666,4 +696,12 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<void> {
     throw error;
   }
   await stopped;
+  if (
+    opts.stopAfterFirstConnect &&
+    firstHelloReceived &&
+    stoppedSuccessfully &&
+    !workSignal?.aborted
+  ) {
+    return { connected: true };
+  }
 }

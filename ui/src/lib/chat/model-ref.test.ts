@@ -17,6 +17,18 @@ const ambiguous = createAmbiguousModelCatalog("gpt-5-mini", "openai", "openroute
 
 describe("chat-model-ref helpers", () => {
   it.each([
+    ["claude-cli", "Opus 5.5", "opus", "Opus 5.5"],
+    ["claude-cli", "Sonnet 5.5", "sonnet", "Sonnet 5.5"],
+    ["anthropic", "Claude Opus 5.5", " OPUS ", "Claude Opus 5.5"],
+    ["openai", "GPT-5.5", "gpt", "GPT-5.5"],
+    ["example", "Opus 5.5", "op", "Opus 5.5 · op"],
+    ["example", "Octopus 5.5", "opus", "Octopus 5.5 · opus"],
+    ["example", "Opus 5.5", "opus-prod", "Opus 5.5 · opus-prod"],
+    ["example", "Opus 5.5", "writing", "Opus 5.5 · writing"],
+    ["example", "Opus 5.5", "5.5", "Opus 5.5 · 5.5"],
+    ["example", "Opus 5.5 writing", "writing", "Opus 5.5 writing · writing"],
+    ["example", "Opus 5.5", "Opus 5.5 (custom)", "Opus 5.5 (custom)"],
+    ["clawrouter", "Opus 5.5 via ClawRouter", "opus", "Opus 5.5"],
     ["clawrouter", "Example Model via ClawRouter", "Example Model", "Example Model"],
     ["clawrouter", "Example Model", "Example Model via ClawRouter", "Example Model"],
     ["clawrouter", "Example Model", "Example Model", "Example Model"],
@@ -58,8 +70,23 @@ describe("chat-model-ref helpers", () => {
     expect(normalizeChatModelOverrideValue("gpt-5-mini", ambiguous)).toBe("gpt-5-mini");
   });
 
-  it("does not double-prefix provider-native catalog ids", () => {
-    expect(buildQualifiedChatModelValue("openrouter/auto", "openrouter")).toBe("openrouter/auto");
+  it.each(["openrouter/auto", "openrouter/free"])("keeps the native OpenRouter ref %s", (id) => {
+    expect(buildQualifiedChatModelValue(id, "openrouter")).toBe(id);
+  });
+
+  it("keeps a literal namespaced model distinct from an unprefixed sibling", () => {
+    const catalog = [
+      { provider: "acme", id: "foo-1", name: "Short" },
+      { provider: "acme", id: "acme/foo-1", name: "Namespaced" },
+    ];
+    const lookup = buildCatalogDisplayLookup(catalog);
+    expect(catalog.map((entry) => buildChatModelOptionFromLookup(entry, lookup))).toEqual([
+      { value: "acme/foo-1", label: "Short" },
+      { value: "acme/acme/foo-1", label: "Namespaced" },
+    ]);
+    expect(resolve("foo-1", "acme", catalog)).toBe("acme/foo-1");
+    expect(resolve("acme/foo-1", "acme", catalog)).toBe("acme/acme/foo-1");
+    expect(resolve("acme/acme/foo-1", "acme", catalog)).toBe("acme/acme/foo-1");
   });
 
   it.each([

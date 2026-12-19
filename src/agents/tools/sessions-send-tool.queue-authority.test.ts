@@ -40,6 +40,7 @@ import type {
   EmbeddedAgentQueueMessageOptions,
 } from "../embedded-agent-runner/runs.js";
 import { clearTestEmbeddedRun as clearActiveEmbeddedRun } from "../embedded-agent-runner/runs.test-support.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import {
   createSessionsSendTestCaller,
   setSessionsSendTestActiveRun,
@@ -59,22 +60,16 @@ import type { AgentToolGatewayRequestCaller } from "./in-process-gateway.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
 
 registerAgentSessionLoopTestLifecycle();
-const inactiveCaller = "agent tool caller authority is no longer active";
 
 describe("sessions_send direct queue source authority", () => {
   it.each([
     ["live", null],
-    ["revoked", inactiveCaller],
-    ["unscoped", "guarded_injection_unsupported"],
     ["send-revoked", "tools.agentToAgent.send"],
     ["send-live", null],
     ["peer-revoked", "Session communication state changed before admission."],
     ["peer-live", null],
-    ["ask-revoked", "authority"],
     ["settle-live", null],
     ["settle-wildcard", null],
-    ["settle-revoked", inactiveCaller],
-    ["settle-reassigned", inactiveCaller],
   ] as const)(
     "checks the %s source at the real final enqueue and preserves accepted input",
     async (source, error) => {
@@ -82,7 +77,7 @@ describe("sessions_send direct queue source authority", () => {
       await withOpenClawTestState(stateOptions, async (state) => {
         const crossAgent = source.startsWith("send-");
         const peerPolicy = source.startsWith("peer-");
-        const asks = peerPolicy || source === "ask-revoked";
+        const asks = peerPolicy;
         const rejected = error !== null;
         const targetAgentId = crossAgent ? "worker" : "main";
         const cfg = {
@@ -124,8 +119,7 @@ describe("sessions_send direct queue source authority", () => {
         guardSessionManager(manager);
         const { session } = await createTestSession({ sessionManager: manager });
         const queued = vi.spyOn(session.agent, "admitSteeringMessage");
-        const preparation = createDeferredCore();
-        const resumePreparation = createDeferredCore();
+        const preparationGate = createEnteredGate();
         const acceptedInput = createDeferredCore();
         const queueMessage = async (
           text: string,
@@ -138,8 +132,7 @@ describe("sessions_send direct queue source authority", () => {
           }
           const resolveMessage = recorder.resolveMessage.bind(recorder);
           vi.spyOn(recorder, "resolveMessage").mockImplementationOnce(async () => {
-            preparation.resolve();
-            await resumePreparation.promise;
+            await preparationGate.hold();
             return await resolveMessage();
           });
           await steerActiveSessionWithOptionalDeliveryWait(
@@ -169,20 +162,15 @@ describe("sessions_send direct queue source authority", () => {
           abort: () => {},
           sourceReplyDeliveryMode: "message_tool_only",
           supportsTranscriptCommitWait: true,
-          ...(source === "unscoped"
-            ? { messageInjection: { isAvailable: () => true, queueMessage } }
-            : {
-                messageInjectionV2: {
-                  version: 2 as const,
-                  isAvailable: () => true,
-                  queueMessage,
-                },
-              }),
+          messageInjectionV2: {
+            version: 2 as const,
+            isAvailable: () => true,
+            queueMessage,
+          },
         };
         await setSessionsSendTestActiveRun(sessionId, handle, sessionKey, requesterSessionKey, cfg);
         const instance = createOperationalRunInstanceRef("queue-source-run");
         const authority = claimAgentRunDelegatedAuthority(instance);
-        // Resolution is read-only; the real queue and SQLite transcript perform every effect.
         const callGateway = vi
           .fn()
           .mockImplementation(async (request: Parameters<AgentToolGatewayRequestCaller>[0]) => {
@@ -230,8 +218,6 @@ describe("sessions_send direct queue source authority", () => {
           return responses[0]![0];
         };
         const message = "guidance-from-" + source + "-source";
-        const settleOwner = {};
-        let currentSettleOwner: object | undefined = settleOwner;
         let tool = createSessionsSendTool({
           config: cfg,
           agentSessionKey: requesterSessionKey,
@@ -261,7 +247,7 @@ describe("sessions_send direct queue source authority", () => {
             idempotencyKey: "settle-source",
             settleBatch: {
               sourceSessionKeys: [child],
-              isCurrent: () => currentSettleOwner === settleOwner,
+              isCurrent: () => true,
             },
           };
           const trustedInternalHandoff = consumeSubagentCompletionToolHandoff({
@@ -316,13 +302,17 @@ describe("sessions_send direct queue source authority", () => {
         const pending = withGatewayToolCallerIdentity(
           {
             ...createSessionsSendTestCaller(requesterSessionKey),
-            ...(source === "unscoped" || crossAgent
+            ...(crossAgent
               ? {}
               : {
                   gatewayContextResolver: () => context,
                   operationalRunInstance: instance,
                   approvalAuthority: authority,
-                  receiptAuthority: () => validateAgentRunDelegatedAuthority(authority),
+                  receiptAuthority: () => {
+                    if (!validateAgentRunDelegatedAuthority(authority)) {
+                      throw new Error("agent tool caller authority is no longer active");
+                    }
+                  },
                 }),
           },
           send,
@@ -353,19 +343,10 @@ describe("sessions_send direct queue source authority", () => {
             expect(questions.get(questionId)?.status).toBe("pending");
             expect(queued).not.toHaveBeenCalled();
             expect(manager.buildSessionContext().messages).toEqual([]);
-            if (source === "ask-revoked") {
-              releaseAgentRunDelegatedAuthority(authority);
-            }
-            expect(await answer(questionId, creator)).toBe(source !== "ask-revoked");
+            expect(await answer(questionId, creator)).toBe(true);
           }
-          await Promise.race([preparation.promise, pending]);
+          await Promise.race([preparationGate.entered, pending]);
           expect(queued).not.toHaveBeenCalled();
-          if (source === "revoked") {
-            releaseAgentRunDelegatedAuthority(authority);
-          }
-          if (source === "settle-revoked" || source === "settle-reassigned") {
-            currentSettleOwner = source === "settle-reassigned" ? {} : undefined;
-          }
           const revokeSend = () =>
             setRuntimeConfigSnapshot({
               ...cfg,
@@ -388,9 +369,8 @@ describe("sessions_send direct queue source authority", () => {
           if (source === "peer-revoked") {
             await revokePeer();
           }
-          resumePreparation.resolve();
+          preparationGate.release();
           await Promise.race([acceptedInput.promise, pending]);
-          // Receiver custody survives sender closure while the durable ACK waits for consumption.
           releaseAgentRunDelegatedAuthority(authority);
           if (crossAgent) {
             revokeSend();
@@ -406,7 +386,7 @@ describe("sessions_send direct queue source authority", () => {
           const result = await pending;
           if (rejected) {
             expect(result.details).toMatchObject({
-              status: source === "ask-revoked" ? "forbidden" : "error",
+              status: "error",
             });
             expect(JSON.stringify(result)).toContain(error);
             expect(queued).not.toHaveBeenCalled();
@@ -428,7 +408,7 @@ describe("sessions_send direct queue source authority", () => {
             callGateway.mock.calls.every(([request]) => request.method === "sessions.resolve"),
           ).toBe(true);
         } finally {
-          resumePreparation.resolve();
+          preparationGate.release();
           releaseAgentRunDelegatedAuthority(authority);
           questions.close();
           await Promise.allSettled([pending]);

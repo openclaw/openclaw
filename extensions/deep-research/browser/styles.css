@@ -147,6 +147,8 @@
 .deep-research-report {
   white-space: pre-wrap;
   line-height: 1.65;
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 .deep-research-report .deep-research-citation {
   padding: 0 4px;

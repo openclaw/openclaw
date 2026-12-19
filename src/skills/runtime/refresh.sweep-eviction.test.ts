@@ -17,7 +17,6 @@ import {
   refreshSkillsDiscovery,
 } from "./refresh.js";
 
-/** Matches MAX_SOURCES in refresh.ts. A sweep past this cap evicts the overflow. */
 const SOURCE_CAP = 128;
 
 type SkillChange = { reason: string; workspaceDir?: string };

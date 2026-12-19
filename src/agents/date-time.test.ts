@@ -37,7 +37,6 @@ it("uses a 24-hour locale even when its hour digits are not Latin", () => {
 
 it("labels current time as UTC when the host timezone identifier is unresolved", () => {
   const options = new Intl.DateTimeFormat().resolvedOptions();
-  // Node can omit this field for POSIX timezone settings such as TZ=UTC0.
   Reflect.deleteProperty(options, "timeZone");
   vi.spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions").mockReturnValue(options);
 
@@ -48,7 +47,6 @@ it("labels current time as UTC when the host timezone identifier is unresolved",
 it("keeps configured zones fixed while host fallback follows timezone changes", () => {
   const RealDateTimeFormat = Intl.DateTimeFormat;
   let hostTimezone = "UTC";
-  // Thread workers cannot change Intl's host timezone through process.env.TZ.
   vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locales, options) {
     return new RealDateTimeFormat(locales, {
       ...options,

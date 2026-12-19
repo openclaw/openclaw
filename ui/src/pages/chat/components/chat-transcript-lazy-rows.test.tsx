@@ -1,19 +1,14 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { mountTestTranscript } from "../test-helpers/chat-transcript-native.tsx";
 import { createMessageGroup } from "./chat-message.test-support.ts";
 import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
 import type { NativeTranscriptView } from "./chat-transcript-rows.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-  type TestContentRow,
-} from "./chat-transcript.test-support.ts";
+import { type TestContentRow, useTranscriptDom } from "./chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 function row(key: string, view: NativeTranscriptView): TestContentRow {
   return { kind: "content", key, content: new GuardedTranscriptItem([view], view) };
@@ -22,32 +17,36 @@ function row(key: string, view: NativeTranscriptView): TestContentRow {
 const group = (role: "user" | "assistant", content: string, timestamp: number) =>
   createMessageGroup({ role, content, timestamp }, role);
 
+function completedFrame(
+  key: string,
+  runId: string,
+  answer: ReturnType<typeof group>,
+): NativeTranscriptView {
+  return {
+    kind: "frame",
+    frame: {
+      kind: "agent-run-frame",
+      key,
+      runId,
+      boundaryId: "boundary",
+      outcome: { kind: "completed", actionOwner: answer.messages[0]! },
+      parts: [answer],
+    },
+    options: {
+      streamOptions: {},
+      partDependencies: (part) => [part],
+      renderGroupOptions: () => ({ showReasoning: false }),
+      isWorkExpanded: () => false,
+      onToggleWork: () => {},
+    },
+  };
+}
+
 it("commits a cached run's message body with its row shell", async () => {
-  const answer = createMessageGroup(
-    { role: "assistant", content: "The cached run answer", timestamp: 3 },
-    "assistant",
-  );
+  const answer = group("assistant", "The cached run answer", 3);
   const mounting = mountTestTranscript("cached-run-first-frame", [
-    row("run:cached", {
-      kind: "frame",
-      frame: {
-        kind: "agent-run-frame",
-        key: "run:cached",
-        runId: "cached",
-        boundaryId: "boundary",
-        outcome: { kind: "completed", actionOwner: answer.messages[0]! },
-        parts: [answer],
-      },
-      options: {
-        streamOptions: {},
-        workPreviews: new Map(),
-        renderGroupOptions: () => ({ showReasoning: false }),
-        isWorkExpanded: () => false,
-        onToggleWork: () => {},
-      },
-    }),
+    row("run:cached", completedFrame("run:cached", "cached", answer)),
   ]);
-  // The helper renders synchronously before waiting for deferred row cleanup.
   const firstCommit = document.querySelector(".chat-virtual-row")?.textContent;
   const firstGroup = document.querySelector(".chat-virtual-row .chat-group.assistant");
   const view = await mounting;
@@ -122,24 +121,7 @@ it("loads stream and run rows without losing the adjacent message or the latest 
     expect(currentToggle).toHaveBeenCalledOnce();
     expect(view.container.querySelector(".chat-group.user")).toBe(messageGroup);
     expect(document.activeElement).toBe(reply);
-    renderTail({
-      kind: "frame",
-      frame: {
-        kind: "agent-run-frame",
-        key: "run:answer",
-        runId: "run",
-        boundaryId: "boundary",
-        outcome: { kind: "completed", actionOwner: answer.messages[0]! },
-        parts: [answer],
-      },
-      options: {
-        streamOptions: {},
-        workPreviews: new Map(),
-        renderGroupOptions: () => ({ showReasoning: false }),
-        isWorkExpanded: () => false,
-        onToggleWork: () => {},
-      },
-    });
+    renderTail(completedFrame("run:answer", "run", answer));
     await waitForSolid(() => expect(view.container.textContent).toContain("Completed run answer"));
     flush();
     expect(view.container.querySelector(".chat-group.user")).toBe(messageGroup);

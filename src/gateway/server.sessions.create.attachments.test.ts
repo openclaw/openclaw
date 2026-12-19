@@ -48,18 +48,18 @@ test.each(["initial", "follow-up"] as const)(
     const options = { ...controlUiClient, context };
     const bytes = Buffer.from("order,total\nMarch-1,19.95\nMarch-2,25.00\n");
     const input = {
-      message: "Summarize the attached orders.",
+      message: turn === "initial" ? "" : "Summarize the attached orders.",
       attachments: [
         { fileName: "orders.csv", mimeType: "text/csv", content: bytes.toString("base64") },
       ],
     };
-    // Keep public input admission, workspace preparation, and reply staging real.
-    // Only model execution is replaced with an observation of its prepared input.
     gatewayReplyMock.mockImplementation((ctx, opts, cfg) =>
       getReplyFromConfig(ctx, opts, withFullRuntimeReplyConfig(cfg ?? getRuntimeConfig())),
     );
     dispatchInboundMessageMock.mockReset();
-    const run = vi.spyOn(replyRun, "runPreparedReply").mockResolvedValue(undefined);
+    const run = vi
+      .spyOn(replyRun, "runPreparedReply")
+      .mockResolvedValue({ text: "Orders received." });
     let key: string | undefined;
     try {
       const created = await successfulSessionRequest<{ key: string }>(

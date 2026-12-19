@@ -16,7 +16,8 @@ import { PROXY_ENV_KEYS } from "../../infra/net/proxy-env.js";
 import { generateLocalProxyLeaf } from "../../proxy-capture/ca.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
-import { acquireTestPortBlock, type TestPortClaim } from "../../test-utils/port-claims.js";
+import { reserveTestPortListener, type TestPortClaim } from "../../test-utils/port-claims.js";
+import * as testPorts from "../../test-utils/ports.js";
 import {
   mintSecretSentinel,
   resolveSecretSentinel,
@@ -28,6 +29,13 @@ import {
   type SecretEgressProxyAuditEvent,
   type SecretEgressProxyHandle,
 } from "./proxy-server.js";
+import {
+  basicProxyAuth,
+  copyInitialCa,
+  RAW_UPSTREAM_RESPONSES,
+  readProxyResponse,
+  registeredPassword,
+} from "./proxy-server.test-support.js";
 
 describe("secret egress proxy", () => {
   type OriginRequest = {
@@ -62,49 +70,15 @@ describe("secret egress proxy", () => {
     return targetProxy.registerProcess([{ name: "SERVICE_API_KEY", sentinel, allowedHosts }]).env;
   }
 
-  function copyInitialCa(sourceDir: string, targetDir: string): void {
-    for (const file of ["root-ca.pem", "root-ca-key.pem", "leaf-key.pem"]) {
-      fs.copyFileSync(path.join(sourceDir, file), path.join(targetDir, file));
-    }
-  }
-
   async function listen(server: Server, host = "127.0.0.1"): Promise<number> {
-    const claim = await acquireTestPortBlock({ offsets: [0] });
+    const { claim } = await reserveTestPortListener({
+      offsets: [0],
+      host,
+      createListener: () => server,
+    });
     portClaims.push(claim);
     servers.push(server);
-    server.listen(claim.port, host);
-    await once(server, "listening");
     return claim.port;
-  }
-
-  function basicProxyAuth(password: string): string {
-    return `Basic ${Buffer.from(`openclaw:${password}`).toString("base64")}`;
-  }
-
-  const registeredPassword = (env: Record<string, string>) =>
-    new URL(env.HTTPS_PROXY ?? "").password;
-
-  async function readProxyResponse(socket: Socket, headersOnly = false, onContinue?: () => void) {
-    let output = "";
-    if (!headersOnly) {
-      socket.setEncoding("utf8");
-    }
-    for await (const chunk of socket.iterator({ destroyOnReturn: false })) {
-      output += chunk.toString();
-      if (output.startsWith("HTTP/1.1 100 Continue\r\n\r\n")) {
-        onContinue?.();
-      }
-      const headEnd = output.indexOf("\r\n\r\n");
-      const length = /(?:^|\r\n)content-length:\s*(\d+)/iu.exec(output.slice(0, headEnd));
-      if (
-        headEnd >= 0 &&
-        (headersOnly ||
-          (length && Buffer.byteLength(output.slice(headEnd + 4)) >= Number(length[1])))
-      ) {
-        return output;
-      }
-    }
-    return output;
   }
 
   async function rawConnect(params: {
@@ -123,25 +97,6 @@ describe("secret egress proxy", () => {
     const response = await readProxyResponse(socket, true);
     return { response, socket };
   }
-
-  // Raw upstream bytes: Node's own server cannot emit a Content-Length before a
-  // UTF-8 Content-Disposition, which is the order real upstreams commonly send.
-  const RAW_UPSTREAM_RESPONSES = new Map<string, Buffer>([
-    [
-      "/cjk-attachment",
-      Buffer.concat([
-        Buffer.from("HTTP/1.1 200 OK\r\nContent-Length: 4\r\nContent-Disposition: attachment; "),
-        Buffer.from('filename="附件_2026-09-21.log"', "utf8"),
-        Buffer.from("\r\nConnection: close\r\n\r\nfile"),
-      ]),
-    ],
-    [
-      "/invalid-trailer",
-      Buffer.from(
-        "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nTrailer: Expires\r\nConnection: close\r\n\r\nfile",
-      ),
-    ],
-  ]);
 
   async function requestThroughProxy(params: {
     mode?: "tls" | "plaintext" | "forward";
@@ -327,7 +282,6 @@ describe("secret egress proxy", () => {
     httpPort = await listen(createServer(recordOrigin));
     proxyEnv = proxy.registerProcess().env;
     if (!seed) {
-      // Capture after cold setup succeeds, before a case can mutate its files.
       const dir = seedDirs.make("openclaw-egress-proxy-seed-");
       try {
         copyInitialCa(caDir, dir);
@@ -362,6 +316,24 @@ describe("secret egress proxy", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
     vi.unstubAllEnvs();
+  });
+
+  it("serves through an origin whose port probe was won by an unclaimed listener", async () => {
+    const competing = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () => createServer(),
+    });
+    servers.push(competing.listener);
+    await competing.claim.release();
+    vi.spyOn(testPorts, "getDeterministicFreePortBlock").mockResolvedValueOnce(
+      competing.claim.port,
+    );
+    originPort = await listen(createHttpsServer(originLeaf, recordOrigin));
+
+    expect(originPort).not.toBe(competing.claim.port);
+    await expect(requestThroughProxy({})).resolves.toMatchObject({ status: 200, body: "ok" });
+    expect(originRequests.map(({ url }) => url)).toEqual(["/"]);
+    expect(competing.listener.listening).toBe(true);
   });
 
   it.each([
@@ -664,14 +636,12 @@ describe("secret egress proxy", () => {
   });
 
   it("survives a refused reset and releases an accepted tunnel ended without bytes", async () => {
-    // curl resets refused CONNECT tunnels; wait for the refusal before resetting.
     const refused = await rawConnect({});
     expect(refused.response).toContain("407 Proxy Authentication Required");
     const closed = once(refused.socket, "close");
     refused.socket.resetAndDestroy();
     await closed;
 
-    // The listener must still serve traffic after the reset.
     const getPeer = captureProxySocket();
     const stillAlive = await rawConnect({
       auth: basicProxyAuth(registeredPassword(proxyEnv)),
@@ -808,13 +778,11 @@ describe("secret egress proxy", () => {
   });
 
   it("completes CONNECT and verified TLS for a hostname longer than 64 characters", async () => {
-    // Object-storage endpoint shape from #152529: <bucket>.<account-id>.<provider-domain>.
     const longHostname = `${"a".repeat(40)}.${"b".repeat(32)}.example.com`;
     expect(longHostname.length).toBeGreaterThan(64);
     const sentinel = mintSecretSentinel("unused-secret-value", { label: "long-hostname" });
     proxyEnv = registerSentinel(sentinel, [longHostname]);
 
-    // The leaf is minted from the CONNECT hostname, so no DNS lookup or request is needed.
     const { response, socket } = await rawConnect({
       auth: basicProxyAuth(registeredPassword(proxyEnv)),
       target: `${longHostname}:${originPort}`,
@@ -1011,7 +979,6 @@ describe("secret egress proxy", () => {
   });
 
   function captureProxySocket() {
-    // Bun delivers connections natively, but both runtimes register socket listeners.
     const listeners = vi.spyOn(net.Socket.prototype, "once");
     return () => {
       const socket = listeners.mock.contexts.find(
@@ -1029,7 +996,6 @@ describe("secret egress proxy", () => {
   it.each(["idle", "server-speaks-first"])(
     "expires an %s tunnel without forwarding or retaining sniff listeners",
     async (kind) => {
-      // Certificate preparation is real I/O; only the idle sniff uses the fake clock.
       await requestThroughProxy({ mode: "plaintext" });
       originRequests.length = 0;
       auditEvents.length = 0;
@@ -1072,7 +1038,6 @@ describe("secret egress proxy", () => {
       expect(connected.response).toContain("200 Connection Established");
       const peer = getPeer();
       const revoked = createDeferredCore();
-      // Revoke after the read guard but before the awaited sniff resumes.
       peer.prependOnceListener("readable", () =>
         queueMicrotask(() => {
           active = false;

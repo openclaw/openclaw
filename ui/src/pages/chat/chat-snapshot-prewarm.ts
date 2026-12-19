@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { finishBootFrame } from "../../app/boot-composer.ts";
 import { loadChatDetailsDesktopComposition } from "./components/chat-details-desktop-loader.ts";
 import { readStoredChatSnapshotRecord } from "./session-snapshot-database.ts";
 import {
@@ -40,6 +41,7 @@ export function peekPrewarmedChatSnapshot(): PrewarmedSnapshot | undefined {
 
 export function discardPrewarmedChatSnapshot(cacheKey?: string): void {
   if (pending && (cacheKey === undefined || pending.cacheKey === cacheKey)) {
+    finishBootFrame();
     pending.cancelled = true;
     pending = undefined;
   }
@@ -74,7 +76,6 @@ export function prewarmChatSnapshot(cacheKey: string): Promise<void> {
         const snapshot = asOptionalRecord(asOptionalRecord(record)?.snapshot);
         const details = asOptionalRecord(snapshot?.details);
         const docking = asOptionalRecord(details?.docking);
-        // Only the viewport identity is known before the pane supplies its other layout facts.
         if (docking?.wide === true && matchesDockingViewport(docking.layout)) {
           entry.detailsReady = loadChatDetailsDesktopComposition().then(
             () => undefined,
@@ -86,17 +87,19 @@ export function prewarmChatSnapshot(cacheKey: string): Promise<void> {
       .catch(() => undefined),
   };
   pending = entry;
-  // Validate once before mount; dispatch reads facts without adopting display rows.
   entry.ready = (async () => {
     try {
       const [{ readPrewarmedChatSnapshot }] = await Promise.all([
         import("./session-snapshot-store.ts"),
         loadChatHistoryStateValidator(),
       ]);
-      if (pending === entry) {
-        await readPrewarmedChatSnapshot(cacheKey);
+      if (pending !== entry || (await readPrewarmedChatSnapshot(cacheKey))) {
+        return;
       }
     } catch {}
+    if (pending === entry) {
+      finishBootFrame();
+    }
   })();
   return entry.ready;
 }

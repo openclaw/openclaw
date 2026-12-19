@@ -21,8 +21,6 @@ const background = "agent:main:interaction-b";
 const pane = ".chat-pane-cache__pane--active";
 const composer = `${pane} .agent-chat__composer-combobox textarea`;
 
-// From the isolated Gateway's synthetic full-row/patch capture. Keep the explicit
-// null receipts: their wire cost and client handling exist even on an empty session.
 const eventLoadReceiptDefaults: Record<string, unknown> = {
   participants: [],
   participantCount: 0,
@@ -129,12 +127,20 @@ const eventLoadReferenceFields =
     " ",
   );
 
-/** Observe native wire delivery; the external producer owns rows, history and subscriptions. */
 function installEventLoadProbe() {
-  // The bridge exposes completion, not domain state. Capture the same existing
-  // host→runtime registration as the cold-load probe, then retire interception.
   const NativeWeakMap = window.WeakMap;
   const paneOwners = new NativeWeakMap<HTMLElement, ChatPaneRuntime>();
+  type RunPublication = {
+    frame: number | null;
+    pendingRunPublication?: boolean;
+    framePending?: boolean;
+    pendingViews?: Set<unknown>;
+    viewTimer?: unknown;
+    viewTasks?: unknown;
+    cancelViewSlice?: unknown;
+    flushingViews?: boolean;
+  };
+  const runPublications = new NativeWeakMap<object, RunPublication>();
   class RegistrationWeakMap<K extends WeakKey, V> extends NativeWeakMap<K, V> {
     override set(host: K, owner: V): this {
       if (
@@ -149,12 +155,33 @@ function installEventLoadProbe() {
       ) {
         capturePane(host, owner);
       }
+      if (
+        typeof host === "object" &&
+        host !== null &&
+        typeof owner === "object" &&
+        owner !== null &&
+        "values" in owner &&
+        "frame" in owner &&
+        (owner.frame === null || typeof owner.frame === "number") &&
+        "fields" in owner &&
+        Array.isArray(owner.fields) &&
+        owner.fields.includes("chatStream") &&
+        owner.fields.includes("chatToolMessages") &&
+        "batch" in owner &&
+        typeof owner.batch === "function" &&
+        "publish" in owner &&
+        typeof owner.publish === "function"
+      ) {
+        // SAFETY: This is the existing state→run-publication registration. Optional
+
+        runPublications.set(host, owner as RunPublication);
+      }
       return super.set(host, owner);
     }
   }
   function capturePane(host: HTMLElement, owner: object) {
     // SAFETY: capture checks the chat host, owner.element identity, and runtime
-    // render method at its existing host→runtime registration boundary.
+
     paneOwners.set(host, owner as ChatPaneRuntime);
   }
   window.WeakMap = RegistrationWeakMap;
@@ -212,6 +239,7 @@ function installEventLoadProbe() {
   let applicationSettledAt = 0;
   let applicationSettledFrameAt = 0;
   let applicationCompletionPending = false;
+  let renderPublicationDrained = () => false;
   let expectedTools = 0;
   let stopResultObserver: (() => void) | undefined;
   const appliedResults: Array<{ id: string; output: string | undefined; received: boolean }> = [];
@@ -274,7 +302,6 @@ function installEventLoadProbe() {
           return;
         }
         delivered++;
-        // Fixtures are ASCII, so UTF-16 length equals their UTF-8 wire bytes.
         bytes += event.data.length;
         if (event.data.includes('"sessionKey":"agent:main:interaction-a"')) {
           foregroundEvents++;
@@ -395,15 +422,11 @@ function installEventLoadProbe() {
               foregroundLastSequence = seq;
             }
           }
-          // Native delivery already owns this task. The production client and receipt
-          // probes use EventTarget listeners; avoid the mock probe's timer queue.
           EventTarget.prototype.dispatchEvent.call(
             currentSocket,
             new MessageEvent("message", { data: event.data }),
           );
           if (active && emittedAt && seq) {
-            // Synchronous listeners only: Solid's later microtasks are deliberately
-            // excluded. Long Tasks and frame gaps include their blocking work.
             dispatchSpans.push({
               offsetMs: receivedAt - started,
               durationMs: performance.now() - receivedAt,
@@ -432,6 +455,19 @@ function installEventLoadProbe() {
       if (!host || !owner) {
         throw new Error("Event-load application runtime was not captured");
       }
+      const runPublication = owner.state ? runPublications.get(owner.state) : undefined;
+      if (!runPublication) {
+        throw new Error("Event-load run publication owner was not captured");
+      }
+      renderPublicationDrained = () =>
+        runPublication.frame == null &&
+        !runPublication.pendingRunPublication &&
+        !runPublication.framePending &&
+        !runPublication.pendingViews?.size &&
+        runPublication.viewTimer == null &&
+        runPublication.viewTasks == null &&
+        !(Object.hasOwn(runPublication, "cancelViewSlice") && runPublication.cancelViewSlice) &&
+        !runPublication.flushingViews;
       expectedTools = options.toolCount;
       const finalIdentity = JSON.stringify([
         "event-load-foreground",
@@ -445,22 +481,19 @@ function installEventLoadProbe() {
           result?.resultReceived === true &&
           result.output === `Tool ${expectedTools} complete.` &&
           state.toolStreamSyncTimer == null &&
-          state.chatStreamRenderFrame == null,
+          state.chatStreamRenderFrame == null &&
+          renderPublicationDrained(),
         );
       };
       const client = owner.context.gateway.snapshot.client;
       if (!client) {
         throw new Error("Event-load application client is unavailable");
       }
-      // App-level and existing protocol subscribers run first. Observe the
-      // applied entry before the owner's bounded live-tool window evicts it.
       stopResultObserver = client.addEventListener((event) => {
         if (active && event.seq !== undefined) {
           const emission = emissionsBySequence.get(event.seq);
           if (emission) {
             const appliedAt = performance.now();
-            // This subscriber follows application dispatch, including any socket
-            // queue; Solid's later DOM settlement has its separate drain metric.
             applicationAges.push({
               offsetMs: appliedAt - started,
               ageMs: performance.timeOrigin + appliedAt - emission.emittedAt,
@@ -618,7 +651,9 @@ function installEventLoadProbe() {
         followLocked: state?.chatFollowLocked,
         readingHistory: state?.chatReadingHistory,
         appliedResults: appliedResults.length,
-        pendingToolRender: Boolean(state?.toolStreamSyncTimer || state?.chatStreamRenderFrame),
+        pendingToolRender:
+          Boolean(state?.toolStreamSyncTimer || state?.chatStreamRenderFrame) ||
+          !renderPublicationDrained(),
       };
     },
     verifyAppliedResults() {
@@ -659,8 +694,6 @@ function installEventLoadProbe() {
         foregroundFirstDeliveredAt !== 0 &&
         entry.offsetMs < last &&
         entry.offsetMs + entry.durationMs > first;
-      // The RAF timestamp bounds frame intervals; callback execution time could
-      // otherwise admit the following idle frame into the completed turn.
       const turnGaps = frameGaps.filter(
         (entry) => inTurn(entry) && entry.offsetMs < applicationSettledFrameAt - started,
       );
@@ -755,20 +788,23 @@ export function createEngineEventLoadScenarios(
   inventory = 1_000,
   interactionsOnly = false,
 ): EngineScenario[] {
-  return ([-1, 0, 5, 20, 100, "pageup"] as const).map((entry) => {
+  return ([-1, 0, 5, 20, 100, "pageup", "end"] as const).map((entry) => {
     const pageUpProof = entry === "pageup";
-    const count = entry === "pageup" ? 0 : entry;
+    const endProof = entry === "end";
+    const count = pageUpProof || endProof ? 0 : entry;
     let wire: Awaited<ReturnType<typeof createEventLoadWire>>;
     let fixtureRows: Parameters<typeof createEventLoadWire>[0];
     let heldRows = 0;
     let toolPreparationMs = 0;
     let roster: ReturnType<typeof createTeamScaleSidebarListOwner>;
     return {
-      id: pageUpProof
-        ? "event-load-pageup"
-        : count === -1
-          ? "event-load-unloaded"
-          : `event-load-${count}`,
+      id: endProof
+        ? "event-load-end"
+        : pageUpProof
+          ? "event-load-pageup"
+          : count === -1
+            ? "event-load-unloaded"
+            : `event-load-${count}`,
       explicitOnly: true,
       route: controlUiSessionPath(foreground),
       expected: `${Math.max(0, count)} background sessions at one tool/s (two durable-message receipts/s and one status patch/2 s) plus ${count === -1 ? 0 : toolCount} foreground tools preserve typing, scroll, route/session switches and current history.`,
@@ -862,7 +898,6 @@ export function createEngineEventLoadScenarios(
         await page.evaluate(async (url) => {
           await Reflect.get(window, "__eventLoad").connect(url);
           const gateway = (window as MockGatewayWindow).openclawControlUiE2eGateway!;
-          // The external source owns this stream's sequence; retire the mock tick timer.
           gateway.suspendLatest();
           for (const method of [
             "chat.history",
@@ -907,7 +942,6 @@ export function createEngineEventLoadScenarios(
             .filter({ hasText: "verify-event-load-1" });
           await summary.waitFor({ state: "visible" });
           if ((await summary.getAttribute("aria-expanded")) === "false") {
-            // This is fixture setup; keep the composer's native typing focus.
             await summary.evaluate((element: HTMLElement) => element.click());
           }
           const tool = page
@@ -923,9 +957,11 @@ export function createEngineEventLoadScenarios(
         await page.locator(composer).focus();
       },
       run: async (page) => {
-        if (pageUpProof) {
+        if (pageUpProof || endProof) {
           try {
-            return await verifyEventLoadPageUp(page, toolCount);
+            return endProof
+              ? await verifyEventLoadEnd(page, toolCount)
+              : await verifyEventLoadPageUp(page, toolCount);
           } finally {
             wire.finish();
           }
@@ -988,7 +1024,6 @@ export function createEngineEventLoadScenarios(
             throw new Error("Event load lost native input");
           }
           const scrolling = await phase(page, "scroll", async () => {
-            // Reader input retires queued follow/reveal work before the synthetic sweep.
             await page.locator(`${pane} .chat-thread`).press("ArrowUp");
             const scroll = await page.locator(`${pane} .chat-thread`).evaluate(
               async (thread) => {
@@ -1071,8 +1106,6 @@ export function createEngineEventLoadScenarios(
                         };
                       };
                       const before = capture();
-                      // Keep the target fixed while the current render opportunity finishes.
-                      // This diagnostic runs only in an observation already marked as failed.
                       await new Promise<void>((resolve) => {
                         setTimeout(resolve, 0);
                       });
@@ -1146,7 +1179,6 @@ export function createEngineEventLoadScenarios(
           );
           evidence.appliedResultCount = appliedResults.count;
           evidence.orderedAppliedResults = appliedResults.ordered;
-          // These are user-idle intervals under event load, not no-work CPU claims.
           const engine = page.context().browser()!.browserType().name();
           if (engine !== "chromium" && engine !== "webkit" && engine !== "firefox") {
             throw new Error(`Unsupported idle engine: ${engine}`);
@@ -1164,8 +1196,6 @@ export function createEngineEventLoadScenarios(
           });
           const idleMetrics = (await idle.stop()).metrics;
           const afterIdle = await page.evaluate(() => Reflect.get(window, "__eventLoad").ready());
-          // Collector calls bracket the phase; retain their uncertainty instead of
-          // attributing their CPU to only the frames received inside the phase.
           evidence.idleMinimumWindowMs = idlePhase.actionWallMs;
           evidence.idleMaximumWindowMs = afterIdle.elapsed - beforeIdle.elapsed;
           evidence.idleMinimumBackgroundFrames = idlePhase.backgroundReceived;
@@ -1387,30 +1417,130 @@ export function createEngineEventLoadScenarios(
   });
 }
 
-/** Run on a fresh, prepared event-load-0 fixture instead of its timed run. */
-async function verifyEventLoadPageUp(page: Page, toolCount: number) {
-  if (toolCount < 4) {
-    throw new Error("PageUp overlap proof needs at least four foreground tools");
-  }
-  // This separate fixture does not contribute samples to the timing matrix.
+async function verifyEventLoadEnd(page: Page, toolCount: number) {
   await page.evaluate((expected) => {
     const load = Reflect.get(window, "__eventLoad");
     load.start({ duration: 120_000, toolCount: expected });
     load.phase("typing", "");
   }, toolCount);
-  let proofHandle:
-    | JSHandle<{
-        entryId: string;
-        text: string;
-        top: number;
-        appliedAtCapture: number;
-        maxDrift: number;
-        samples: number;
-        settledFrames: number;
-      }>
-    | undefined;
   try {
-    // Native typing releases the first half through the same producer gate.
+    await page.locator(composer).press("x");
+    await page.waitForFunction(
+      (firstHalf) => {
+        const state = Reflect.get(window, "__eventLoad").reader();
+        return state.appliedResults === firstHalf && !state.pendingToolRender;
+      },
+      Math.ceil(toolCount / 2),
+    );
+    const thread = page.locator(`${pane} .chat-thread`);
+    await thread.press("PageUp");
+    await page.waitForFunction(() => {
+      const element = document.querySelector<HTMLElement>(
+        ".chat-pane-cache__pane--active .chat-thread",
+      );
+      const state = Reflect.get(window, "__eventLoad").reader();
+      return (
+        state.readingHistory &&
+        element &&
+        element.scrollHeight - element.clientHeight - element.scrollTop > 8
+      );
+    });
+    await thread.evaluate((element) => {
+      element.addEventListener(
+        "keydown",
+        (event) => {
+          if (event instanceof KeyboardEvent && event.key === "End") {
+            const load = Reflect.get(window, "__eventLoad");
+            Reflect.set(window, "__eventLoadEndApplied", load.reader().appliedResults);
+            load.beginScroll();
+          }
+        },
+        { once: true },
+      );
+    });
+    await thread.press("End");
+    const appliedAtEnd = await page.evaluate(() => Reflect.get(window, "__eventLoadEndApplied"));
+    if (typeof appliedAtEnd !== "number" || appliedAtEnd >= toolCount) {
+      throw new Error("Foreground output drained before native End overlap");
+    }
+    await page
+      .waitForFunction(
+        ({ expected, position }) => {
+          const element = document.querySelector<HTMLElement>(
+            ".chat-pane-cache__pane--active .chat-thread",
+          );
+          const state = Reflect.get(window, "__eventLoad").reader();
+          if (!element) {
+            return false;
+          }
+          const distance = Math.abs(
+            element.scrollHeight - element.clientHeight - element.scrollTop,
+          );
+          const geometry = `${element.scrollTop}:${element.scrollHeight}:${element.clientHeight}`;
+          position.stable =
+            state.appliedResults === expected &&
+            !state.pendingToolRender &&
+            distance <= 8 &&
+            position.geometry === geometry
+              ? position.stable + 1
+              : 0;
+          position.geometry = geometry;
+          return position.stable >= 3;
+        },
+        { expected: toolCount, position: { stable: 0, geometry: "" } },
+        { polling: "raf", timeout: 120_000 },
+      )
+      .catch(async (error: unknown) => {
+        const geometry = await thread.evaluate((element) => ({
+          scrollTop: element.scrollTop,
+          scrollHeight: element.scrollHeight,
+          clientHeight: element.clientHeight,
+          distance: element.scrollHeight - element.clientHeight - element.scrollTop,
+        }));
+        throw new Error(
+          `Native End did not hold the completed stream: ${JSON.stringify(geometry)}`,
+          { cause: error },
+        );
+      });
+    const applied = await page.evaluate(() =>
+      Reflect.get(window, "__eventLoad").verifyAppliedResults(),
+    );
+    const geometry = await thread.evaluate((element) => ({
+      distance: element.scrollHeight - element.clientHeight - element.scrollTop,
+    }));
+    return {
+      correctnessOnly: true,
+      nativeEndAtEnd: true,
+      nativeEndAppliedAtCapture: appliedAtEnd,
+      nativeEndDistance: geometry.distance,
+      appliedResultCount: applied.count,
+      orderedAppliedResults: applied.ordered,
+    };
+  } finally {
+    await page.evaluate(() => Reflect.get(window, "__eventLoad").finish());
+  }
+}
+
+async function verifyEventLoadPageUp(page: Page, toolCount: number) {
+  if (toolCount < 4) {
+    throw new Error("PageUp overlap proof needs at least four foreground tools");
+  }
+  await page.evaluate((expected) => {
+    const load = Reflect.get(window, "__eventLoad");
+    load.start({ duration: 120_000, toolCount: expected });
+    load.phase("typing", "");
+  }, toolCount);
+  type PageUpProof = {
+    entryId: string;
+    text: string;
+    top: number;
+    appliedAtCapture: number;
+    maxDrift: number;
+    samples: number;
+    settledFrames: number;
+  };
+  let proofHandle: JSHandle<false | PageUpProof> | undefined;
+  try {
     await page.locator(composer).press("x");
     await page.waitForFunction(
       (firstHalf) => {
@@ -1427,103 +1557,131 @@ async function verifyEventLoadPageUp(page: Page, toolCount: number) {
       );
       return thread && Math.abs(thread.scrollHeight - thread.clientHeight - thread.scrollTop) <= 8;
     });
-    await page.evaluate(() => Reflect.get(window, "__eventLoad").beginScroll());
-    await threadLocator.press("PageUp");
-    // Wait for the browser's native paging motion, not an assigned scrollTop.
-    await page.waitForFunction(
-      ({ expected, position }) => {
-        const thread = document.querySelector<HTMLElement>(
-          ".chat-pane-cache__pane--active .chat-thread",
-        );
-        const state = Reflect.get(window, "__eventLoad").reader();
-        if (!thread || !state.followLocked || !state.readingHistory) {
-          return false;
+    await threadLocator.evaluate((thread) => {
+      Reflect.set(window, "__eventLoadPageUpEnded", false);
+      const finished = () => {
+        if (thread.scrollHeight - thread.clientHeight - thread.scrollTop > 8) {
+          Reflect.set(window, "__eventLoadPageUpEnded", true);
+          thread.removeEventListener("scrollend", finished);
         }
-        const away = thread.scrollHeight - thread.clientHeight - thread.scrollTop > 8;
-        position.stable = away && position.top === thread.scrollTop ? position.stable + 1 : 0;
-        position.top = thread.scrollTop;
-        if (position.stable < 3) {
-          return false;
-        }
-        if (state.appliedResults >= expected) {
-          throw new Error("Foreground output drained before native PageUp overlap was captured");
-        }
-        return true;
-      },
-      { expected: toolCount, position: { top: -1, stable: 0 } },
-      { polling: "raf" },
-    );
-    proofHandle = await threadLocator.evaluateHandle((thread) => {
-      const viewport = thread.getBoundingClientRect();
-      // Durable fixture messages survive the bounded live-tool window. Do not
-      // capture a transient tool-result body or rely on a retained DOM identity.
-      const anchor = [...thread.querySelectorAll<HTMLElement>(".chat-text")].find((element) => {
-        const entryId = element
-          .closest(".chat-bubble[data-entry-id]")
-          ?.getAttribute("data-entry-id");
-        const bounds = element.getBoundingClientRect();
-        return (
-          entryId &&
-          /^(?:interaction-0-|event-load-call-)\d+$/u.test(entryId) &&
-          !element.closest(".chat-tool-msg-body") &&
-          bounds.top >= viewport.top &&
-          bounds.bottom <= viewport.bottom &&
-          bounds.height > 0
-        );
-      });
-      const entryId = anchor?.closest(".chat-bubble[data-entry-id]")?.getAttribute("data-entry-id");
-      if (!anchor || !entryId) {
-        throw new Error("Native PageUp did not expose a complete durable text anchor");
-      }
-      return {
-        entryId,
-        text: anchor.textContent ?? "",
-        top: anchor.getBoundingClientRect().top,
-        appliedAtCapture: Reflect.get(window, "__eventLoad").reader().appliedResults,
-        maxDrift: 0,
-        samples: 0,
-        settledFrames: 0,
       };
+      thread.addEventListener("scrollend", finished);
+      thread.addEventListener(
+        "keydown",
+        (event) => {
+          if (event instanceof KeyboardEvent && event.key === "PageUp") {
+            Reflect.get(window, "__eventLoad").beginScroll();
+          }
+        },
+        { once: true },
+      );
     });
-    await page.waitForFunction(
-      ({ proof, expected }) => {
-        const thread = document.querySelector<HTMLElement>(
-          ".chat-pane-cache__pane--active .chat-thread",
-        );
-        const state = Reflect.get(window, "__eventLoad").reader();
-        const anchor = [...(thread?.querySelectorAll<HTMLElement>(".chat-text") ?? [])].find(
-          (element) =>
-            element.textContent === proof.text &&
-            element.closest(".chat-bubble[data-entry-id]")?.getAttribute("data-entry-id") ===
-              proof.entryId,
-        );
-        if (!thread || !anchor || !state.followLocked || !state.readingHistory) {
-          throw new Error("Incoming foreground output replaced native PageUp reader intent");
-        }
-        const drift = Math.abs(anchor.getBoundingClientRect().top - proof.top);
-        proof.maxDrift = Math.max(proof.maxDrift, drift);
-        proof.samples++;
-        if (drift > 2 || thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 8) {
-          throw new Error(`Incoming foreground output moved the PageUp anchor by ${drift}px`);
-        }
-        proof.settledFrames =
-          state.appliedResults === expected && !state.pendingToolRender
-            ? proof.settledFrames + 1
-            : 0;
-        return proof.settledFrames >= 3;
-      },
-      { proof: proofHandle, expected: toolCount },
-      { polling: "raf", timeout: 120_000 },
-    );
+    const readerPosition: { top: number; stable: number; proof?: PageUpProof } = {
+      top: -1,
+      stable: 0,
+    };
+    const [captured] = await Promise.all([
+      page.waitForFunction(
+        ({ expected, position }) => {
+          const thread = document.querySelector<HTMLElement>(
+            ".chat-pane-cache__pane--active .chat-thread",
+          );
+          const state = Reflect.get(window, "__eventLoad").reader();
+          if (
+            !thread ||
+            (!position.proof &&
+              (!state.followLocked ||
+                !state.readingHistory ||
+                !Reflect.get(window, "__eventLoadPageUpEnded")))
+          ) {
+            return false;
+          }
+          if (!position.proof) {
+            const away = thread.scrollHeight - thread.clientHeight - thread.scrollTop > 8;
+            position.stable = away && position.top === thread.scrollTop ? position.stable + 1 : 0;
+            position.top = thread.scrollTop;
+            if (position.stable < 3) {
+              return false;
+            }
+            const viewport = thread.getBoundingClientRect();
+            const anchor = [...thread.querySelectorAll<HTMLElement>(".chat-text")].find(
+              (element) => {
+                const entryId = element
+                  .closest(".chat-bubble[data-entry-id]")
+                  ?.getAttribute("data-entry-id");
+                const bounds = element.getBoundingClientRect();
+                return (
+                  entryId &&
+                  /^(?:interaction-0-|event-load-call-)\d+$/u.test(entryId) &&
+                  !element.closest(".chat-tool-msg-body") &&
+                  bounds.top >= viewport.top &&
+                  bounds.bottom <= viewport.bottom &&
+                  bounds.height > 0
+                );
+              },
+            );
+            const entryId = anchor
+              ?.closest(".chat-bubble[data-entry-id]")
+              ?.getAttribute("data-entry-id");
+            if (!anchor || !entryId) {
+              throw new Error("Native PageUp did not expose a complete durable text anchor");
+            }
+            if (state.appliedResults >= expected) {
+              throw new Error(
+                "Foreground output drained before native PageUp overlap was captured",
+              );
+            }
+            position.proof = {
+              entryId,
+              text: anchor.textContent ?? "",
+              top: anchor.getBoundingClientRect().top,
+              appliedAtCapture: Reflect.get(window, "__eventLoad").reader().appliedResults,
+              maxDrift: 0,
+              samples: 0,
+              settledFrames: 0,
+            };
+          }
+          const proof = position.proof;
+          const anchor = [...(thread?.querySelectorAll<HTMLElement>(".chat-text") ?? [])].find(
+            (element) =>
+              element.textContent === proof.text &&
+              element.closest(".chat-bubble[data-entry-id]")?.getAttribute("data-entry-id") ===
+                proof.entryId,
+          );
+          if (!thread || !anchor || !state.followLocked || !state.readingHistory) {
+            throw new Error("Incoming foreground output replaced native PageUp reader intent");
+          }
+          const drift = Math.abs(anchor.getBoundingClientRect().top - proof.top);
+          proof.maxDrift = Math.max(proof.maxDrift, drift);
+          proof.samples++;
+          if (drift > 2 || thread.scrollHeight - thread.clientHeight - thread.scrollTop <= 8) {
+            throw new Error(`Incoming foreground output moved the PageUp anchor by ${drift}px`);
+          }
+          proof.settledFrames =
+            state.appliedResults === expected && !state.pendingToolRender
+              ? proof.settledFrames + 1
+              : 0;
+          return proof.settledFrames >= 3 && proof;
+        },
+        { position: readerPosition, expected: toolCount },
+        { polling: "raf", timeout: 120_000 },
+      ),
+      threadLocator.press("PageUp"),
+    ]);
+    proofHandle = captured;
     const applied = await page.evaluate(() =>
       Reflect.get(window, "__eventLoad").verifyAppliedResults(),
     );
-    const readerEvidence = await proofHandle.evaluate((proof) => ({
+    const proof = await proofHandle.jsonValue();
+    if (!proof) {
+      throw new Error("Native PageUp anchor proof did not complete");
+    }
+    const readerEvidence = {
       nativePageUpPreserved: true,
       pageUpAppliedAtCapture: proof.appliedAtCapture,
       pageUpMaxAnchorDriftPx: proof.maxDrift,
       pageUpSamples: proof.samples,
-    }));
+    };
     if (readerEvidence.pageUpAppliedAtCapture >= toolCount) {
       throw new Error("PageUp proof captured no remaining foreground results");
     }
@@ -1539,7 +1697,6 @@ async function verifyEventLoadPageUp(page: Page, toolCount: number) {
   }
 }
 
-/** Correctness runs after the profiler stops, so it cannot inflate event CPU. */
 export async function verifyEngineEventLoad(page: Page, count: number, toolCount = 200) {
   const evidence: Record<string, boolean> = {};
   await page.evaluate(() => Reflect.get(window, "__eventLoad").settle());
@@ -1636,52 +1793,103 @@ export async function verifyEngineEventLoad(page: Page, count: number, toolCount
       );
     }, foreground);
     await frames(page);
-    // The scroll exercise deliberately leaves the retained pane reading older history.
-    const latest = page.locator(`${pane} .chat-scroll-to-bottom`);
-    if (await latest.isVisible()) {
-      await latest.press("Enter");
-    }
-    await page
-      .locator(`${pane} .chat-text`)
-      .getByText("Event load foreground completed.", { exact: true })
-      .waitFor();
-    // Mounted final text can precede a completed Latest journey. Require both
-    // visible content and the physical end to remain stable across three frames.
-    await page.waitForFunction(
-      ({ position }) => {
+    let latestStage = "page-up";
+    try {
+      const scrollable = await page
+        .locator(`${pane} .chat-thread`)
+        .evaluate((thread) => thread.scrollHeight - thread.clientHeight > 8);
+      evidence.foregroundLatestActivated = scrollable;
+      if (scrollable) {
+        await page.locator(`${pane} .chat-thread`).press("PageUp");
+        const latest = page.locator(`${pane} .chat-scroll-to-bottom`);
+        latestStage = "visible-latest";
+        await latest.waitFor({ state: "visible" });
+        latestStage = "activate-latest";
+        await latest.press("Enter");
+      }
+      latestStage = "final-text";
+      await page
+        .locator(`${pane} .chat-text`)
+        .getByText("Event load foreground completed.", { exact: true })
+        .waitFor();
+      latestStage = "settle-end";
+      await page.waitForFunction(
+        ({ position }) => {
+          const thread = document.querySelector<HTMLElement>(
+            ".chat-pane-cache__pane--active .chat-thread",
+          );
+          const final = [...(thread?.querySelectorAll<HTMLElement>(".chat-text") ?? [])].find(
+            (element) => element.textContent?.trim() === "Event load foreground completed.",
+          );
+          const viewport = thread?.getBoundingClientRect();
+          const bounds = final?.getBoundingClientRect();
+          const finalRow = final?.closest(".chat-virtual-row")?.getBoundingClientRect();
+          const atEnd = Boolean(
+            thread &&
+            final?.checkVisibility({ checkOpacity: true, visibilityProperty: true }) &&
+            viewport &&
+            bounds &&
+            finalRow &&
+            Math.abs(
+              viewport.bottom -
+                finalRow.bottom -
+                Number.parseFloat(getComputedStyle(thread).paddingBottom),
+            ) <= 8 &&
+            bounds.bottom > viewport.top &&
+            bounds.top < viewport.bottom &&
+            bounds.right > viewport.left &&
+            bounds.left < viewport.right &&
+            Math.abs(thread.scrollHeight - thread.clientHeight - thread.scrollTop) <= 8,
+          );
+          const geometry = JSON.stringify([
+            thread?.scrollTop,
+            thread?.scrollHeight,
+            thread?.clientHeight,
+            bounds?.top,
+            bounds?.bottom,
+            finalRow?.bottom,
+          ]);
+          position.stable = atEnd && geometry === position.geometry ? position.stable + 1 : 0;
+          position.geometry = geometry;
+          return position.stable >= 3;
+        },
+        { position: { geometry: "", stable: 0 } },
+        { polling: "raf" },
+      );
+    } catch (error) {
+      const geometry = await page.evaluate((stage) => {
         const thread = document.querySelector<HTMLElement>(
           ".chat-pane-cache__pane--active .chat-thread",
         );
         const final = [...(thread?.querySelectorAll<HTMLElement>(".chat-text") ?? [])].find(
           (element) => element.textContent?.trim() === "Event load foreground completed.",
         );
-        const viewport = thread?.getBoundingClientRect();
         const bounds = final?.getBoundingClientRect();
-        const atEnd = Boolean(
-          thread &&
-          final?.checkVisibility({ checkOpacity: true, visibilityProperty: true }) &&
-          viewport &&
-          bounds &&
-          bounds.bottom > viewport.top &&
-          bounds.top < viewport.bottom &&
-          bounds.right > viewport.left &&
-          bounds.left < viewport.right &&
-          Math.abs(thread.scrollHeight - thread.clientHeight - thread.scrollTop) <= 8,
-        );
-        const geometry = JSON.stringify([
-          thread?.scrollTop,
-          thread?.scrollHeight,
-          thread?.clientHeight,
-          bounds?.top,
-          bounds?.bottom,
-        ]);
-        position.stable = atEnd && geometry === position.geometry ? position.stable + 1 : 0;
-        position.geometry = geometry;
-        return position.stable >= 3;
-      },
-      { position: { geometry: "", stable: 0 } },
-      { polling: "raf" },
-    );
+        return {
+          stage,
+          scrollTop: thread?.scrollTop,
+          scrollHeight: thread?.scrollHeight,
+          clientHeight: thread?.clientHeight,
+          endDistance: thread ? thread.scrollHeight - thread.clientHeight - thread.scrollTop : null,
+          viewport: thread?.getBoundingClientRect().toJSON(),
+          final: bounds?.toJSON(),
+          finalRowBottom: final?.closest(".chat-virtual-row")?.getBoundingClientRect().bottom,
+          bottomPadding: thread && getComputedStyle(thread).paddingBottom,
+          finalRowKey: final
+            ?.closest("[data-virtual-row-key]")
+            ?.getAttribute("data-virtual-row-key"),
+          finalVisible: final?.checkVisibility({ checkOpacity: true, visibilityProperty: true }),
+          tail: [...(thread?.children ?? [])].slice(-4).map((child) => ({
+            tag: child.tagName,
+            class: child.className,
+            bounds: child.getBoundingClientRect().toJSON(),
+          })),
+        };
+      }, latestStage);
+      throw new Error(`Latest did not settle at the transcript end: ${JSON.stringify(geometry)}`, {
+        cause: error,
+      });
+    }
     evidence.foregroundFinalVisible = true;
     evidence.foregroundLatestAtEnd = true;
     const context = await getControlUiContextHandle(page);

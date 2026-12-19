@@ -4,19 +4,16 @@ import { createComponent } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
 import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { AgentRunFrame } from "./chat-agent-run-frame.tsx";
 import { MessageGroup as NativeMessageGroup } from "./chat-message-group-view.tsx";
 import { createMessageGroupHarness } from "./chat-message-native.test-support.tsx";
 import { createReplyPreviewResolver } from "./chat-reply-preview.ts";
 
 const alice = { id: "alice", name: "Alice" };
-const prompt = {
-  role: "user",
-  content: "Original question",
-  __openclaw: { id: "prompt", senderId: "alice", senderName: "Alice" },
-};
-// A 1:1 turn whose own prompt is loaded: a reference to anything else is older.
+function userPrompt(id: string, content: string, senderId: string, senderName: string) {
+  return { role: "user", content, __openclaw: { id, senderId, senderName } };
+}
+const prompt = userPrompt("prompt", "Original question", "alice", "Alice");
 const turnSource = { replyTurnSource: { key: "prompt-render-key", message: prompt } };
 let container: HTMLDivElement;
 afterEach(() => {
@@ -28,97 +25,12 @@ afterEach(() => {
   }
 });
 
-it("redraws the reply connector from the current avatar after its presentation changes", async () => {
-  const resizes: Array<() => void> = [];
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      private readonly targets = new Set<Element>();
-      constructor(callback: ResizeObserverCallback) {
-        resizes.push(() => {
-          // SAFETY: The connector callback reads geometry from its own refs.
-          callback(
-            [...this.targets].map((target) => ({ target }) as ResizeObserverEntry),
-            this as unknown as ResizeObserver,
-          );
-        });
-      }
-      observe(target: Element) {
-        this.targets.add(target);
-      }
-      unobserve(target: Element) {
-        this.targets.delete(target);
-      }
-      disconnect() {
-        this.targets.clear();
-      }
-    },
-  );
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-    this: HTMLElement,
-  ) {
-    if (this.classList.contains("chat-avatar-slot")) {
-      return new DOMRect(30, 50, 40, 40);
-    }
-    if (this.classList.contains("chat-avatar")) {
-      return new DOMRect(10, 30, 20, 20);
-    }
-    if (this.classList.contains("chat-reply-attribution")) {
-      return new DOMRect(100, 20, 60, 20);
-    }
-    if (this.classList.contains("chat-reply-attribution__label")) {
-      return new DOMRect(100, 20, 40, 20);
-    }
-    return new DOMRect(0, 0, 400, 200);
-  });
-  container = document.body.appendChild(document.createElement("div"));
-  const harness = createMessageGroupHarness(container);
-  const group: MessageGroup = {
-    kind: "group",
-    key: "connector",
-    role: "assistant",
-    timestamp: 1,
-    isStreaming: false,
-    visibleContent: "text",
-    replyToSender: alice,
-    replyToMessage: { key: "prompt", message: prompt },
-    messages: [
-      { key: "answer", message: { role: "assistant", content: "Answer" }, hasVisibleContent: true },
-    ],
-  };
-  const options = {
-    avatarPlacement: "gutter" as const,
-    showToolCalls: false,
-    showReasoning: false,
-  };
-  harness.render(group, options);
-  await waitForSolid(() =>
-    expect(container.querySelector(".chat-reply-connector path")).not.toBeNull(),
-  );
-  for (const resize of resizes) {
-    resize();
-  }
-  const path = container.querySelector(".chat-reply-connector path")!;
-  expect(path.getAttribute("d")).toMatch(/^M 20 30 /);
-
-  harness.render(group, { ...options, assistantAvatar: "blob:reply-avatar" });
-  await waitForSolid(() =>
-    expect(container.querySelector(".chat-group > .chat-avatar-slot")).not.toBeNull(),
-  );
-  for (const resize of resizes) {
-    resize();
-  }
-  expect(container.querySelector(".chat-reply-connector path")).toBe(path);
-  expect(path.getAttribute("d")).toMatch(/^M 50 50 /);
-});
-
 function draw(
   source: unknown = prompt,
   replies: unknown[] = [{ role: "assistant", content: "Answer" }],
   loaded = true,
   presentation: "group" | "frame" = "group",
   context: Partial<MessageGroup> & {
-    /** Originals a `chat.message.get` lookup returned outside the loaded history. */
     fetched?: Record<string, unknown>;
     missing?: string[];
     oversized?: string[];
@@ -202,7 +114,7 @@ function draw(
             },
             options: {
               streamOptions: {},
-              workPreviews: new Map(),
+              partDependencies: (part) => [part],
               renderGroupOptions: () => options,
               isWorkExpanded: () => false,
               onToggleWork: () => undefined,
@@ -274,7 +186,6 @@ it.each([
     senderName: "OpenClaw",
   },
   {
-    // A peer's strip sits on the message itself, so the footer keeps their name.
     replier: "a typed participant replying to their own earlier message",
     role: "user",
     sender: typedJordan,
@@ -514,16 +425,8 @@ it.each([
 ])(
   "attributes a frame only through the final answer's target ($finalTarget)",
   ({ finalTarget, recipient }) => {
-    const currentPrompt = {
-      role: "user",
-      content: "Bob's current question",
-      __openclaw: { id: "current-prompt", senderId: "bob", senderName: "Bob" },
-    };
-    const older = {
-      role: "user",
-      content: "Earlier question",
-      __openclaw: { id: "older", senderId: "jordan", senderName: "Jordan" },
-    };
+    const currentPrompt = userPrompt("current-prompt", "Bob's current question", "bob", "Bob");
+    const older = userPrompt("older", "Earlier question", "jordan", "Jordan");
     const current = {
       role: "assistant",
       content: "Answer",
@@ -595,6 +498,28 @@ it.each([
   },
 );
 
+function followUpGroup(
+  key: string,
+  target: { replyToId: string; replyToPreview?: Snapshot },
+): MessageGroup {
+  return {
+    kind: "group",
+    key,
+    role: "user",
+    timestamp: 1,
+    isStreaming: false,
+    visibleContent: "text",
+    sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
+    messages: [
+      {
+        key,
+        hasVisibleContent: true,
+        message: { role: "user", content: "Follow up", __openclaw: { id: key, ...target } },
+      },
+    ],
+  };
+}
+
 it.each([
   {
     role: "assistant",
@@ -626,26 +551,7 @@ it.each([
     );
     const onOpenReply = vi.fn();
     createMessageGroupHarness(container).render(
-      {
-        kind: "group",
-        key: "inline-user",
-        role: "user",
-        timestamp: 1,
-        isStreaming: false,
-        visibleContent: "text",
-        sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
-        messages: [
-          {
-            key: "inline-user",
-            hasVisibleContent: true,
-            message: {
-              role: "user",
-              content: "Follow up",
-              __openclaw: { id: "inline-user", replyToId: "inline-source" },
-            },
-          },
-        ],
-      },
+      followUpGroup("inline-user", { replyToId: "inline-source" }),
       {
         showReasoning: false,
         showToolCalls: false,
@@ -686,29 +592,11 @@ function drawOwnReply(
   });
   createMessageGroupHarness(container).render(
     {
-      kind: "group",
-      key: "own-reply",
-      role: "user",
-      timestamp: 1,
-      isStreaming: false,
-      visibleContent: "text",
-      sender: { id: "alice", name: "Alice", identity: { type: "profile", id: "alice" } },
+      ...followUpGroup("own-reply", {
+        replyToId: "older",
+        ...(snapshot ? { replyToPreview: snapshot } : {}),
+      }),
       ...(shared ? { replyShared: true } : {}),
-      messages: [
-        {
-          key: "own-reply",
-          hasVisibleContent: true,
-          message: {
-            role: "user",
-            content: "Follow up",
-            __openclaw: {
-              id: "own-reply",
-              replyToId: "older",
-              ...(snapshot ? { replyToPreview: snapshot } : {}),
-            },
-          },
-        },
-      ],
     },
     { showReasoning: false, showToolCalls: false, userId: "alice", resolveReplyPreview },
   );

@@ -1,4 +1,3 @@
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withinTest } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it } from "vitest";
 import { buildMatrixToolProgressMentionSafetyPrompt } from "../../live-transports/matrix/scenarios/scenario-runtime-prompts.js";
@@ -7,6 +6,7 @@ import {
   buildChannelStreamingFixtureEvents,
   resolveTelegramChannelStreamingPause,
 } from "./mock-openai-events.js";
+import { classifyMockOpenAiRequest, normalizeResponsesInput } from "./mock-openai-input.js";
 import {
   anthropicCall,
   completedResult,
@@ -23,12 +23,15 @@ import {
   expectAnthropicMessagesJson,
   expectOk,
   makeToolOutputWithCallId,
+  outputItem,
   outputItems,
   outputToolCall,
+  outputToolCallId,
   postJson,
   outputText,
   postResponses,
   requireRecord,
+  readDebugRequest,
 } from "./server.test-harness.js";
 
 const { startMockServer } = createMockServerTestHarness();
@@ -38,6 +41,19 @@ const EXEC_PROMPT =
 
 const ERROR_PROMPT =
   "Tool progress error QA check: read `denied.txt` before answering. After the read fails, reply exactly `PROGRESS_OK`.";
+
+const SENDER_CONTEXT = {
+  type: "function_call_output",
+  name: "openclaw_current_sender",
+  output: '{"sender":{"id":"qa-user"}}',
+};
+const NOTIFICATION_CONTEXT = {
+  type: "function_call_output",
+  name: "notifications",
+  namespace: "slack",
+  call_id: null,
+  output: "Alice mentioned you.",
+};
 
 const RUNNING_OUTPUT =
   "Command still running (session lucky-slug, pid 3128). Use process (list/poll/log/write/send-keys/submit/paste/kill/clear/remove) for follow-up.";
@@ -92,6 +108,131 @@ async function requestProgress(route: string, prompt: string, results: ProgressR
   };
   return (await expectOk(postJson(server, `/v1/${route}`, body))).json();
 }
+
+it.each([
+  {
+    name: "apply_patch",
+    prompt:
+      "tool search qa check target=apply_patch. Call apply_patch exactly once and then summarize.",
+  },
+  { name: "exec", prompt: EXEC_PROMPT },
+])("rejects malformed $name completion without planning another call", async ({ name, prompt }) => {
+  const server = await startMockServer();
+  const options = { tools: [{ type: "function", name }] };
+  const call = outputToolCall(await respond(server, prompt, options), name);
+  const linked = {
+    type: "function_call_output",
+    call_id: outputToolCallId(call, "completed-call"),
+    output: "",
+  };
+  for (const context of [SENDER_CONTEXT, NOTIFICATION_CONTEXT]) {
+    expect(
+      outputToolCall(await respond(server, userInputs(prompt, context), options), name),
+    ).toMatchObject({ name });
+    const completed = await respond(
+      server,
+      userInputs(prompt, context, call, linked, context),
+      options,
+    );
+    expect(outputItems(completed).map((item) => item.type)).toEqual(["message"]);
+  }
+  const currentContext = {
+    type: "message",
+    role: "user",
+    content: [
+      textBlock(
+        '<external_openclaw_current_sender>{"sender":{"id":"qa-user"}}</external_openclaw_current_sender>',
+      ),
+    ],
+  };
+  expect(
+    outputToolCall(await respond(server, userInputs(currentContext, prompt), options), name),
+  ).toMatchObject({ name });
+  for (const withCall of [false, true]) {
+    for (const type of ["function_call_output", "custom_tool_call_output"]) {
+      for (const linkage of [
+        {},
+        { call_id: null },
+        { call_id: " ", tool_call_id: "\t", tool_use_id: "\n" },
+      ]) {
+        const failed = await respond(
+          server,
+          userInputs(prompt, ...(withCall ? [call] : []), {
+            type,
+            ...(type === "custom_tool_call_output" ? { name } : {}),
+            ...linkage,
+            output: "Ordinary tool completed.",
+          }),
+          options,
+        );
+        expectResponseText(failed, "BUG-TOOL-PROGRESS-CALL-MISMATCH");
+        expect(outputItems(failed).map((item) => item.type)).toEqual(["message"]);
+      }
+    }
+  }
+});
+
+it("finishes native Responses tool progress with unlinked sender context in its history", async () => {
+  const server = await startMockServer();
+  const options = { tools: [{ type: "function", name: "exec" }] };
+  const input = userInputs(EXEC_PROMPT, SENDER_CONTEXT, NOTIFICATION_CONTEXT);
+  const plan = await respond(server, input, options);
+  const call = outputToolCall(plan, "exec");
+  expect(call).toMatchObject({
+    type: "function_call",
+    arguments: JSON.stringify({ command: "true" }),
+  });
+  const completed = await respond(
+    server,
+    [
+      ...input,
+      call,
+      makeToolOutputWithCallId(String(call.call_id), ""),
+      { ...NOTIFICATION_CONTEXT, output: "Trailing sender context." },
+    ],
+    options,
+  );
+  expectResponseText(completed, "PROGRESS_OK");
+});
+
+it.each([
+  ["function", "function_call", "function_call_output"],
+  ["custom", "custom_tool_call", "custom_tool_call_output"],
+] as const)(
+  "keeps named context separate from linked native %s results",
+  async (toolType, callType, outputType) => {
+    const server = await startMockServer();
+    const prompt =
+      "tool search qa check target=apply_patch. Call apply_patch exactly once and then summarize.";
+    const options = { tools: [{ type: toolType, name: "apply_patch" }] };
+    const initial = await respond(server, prompt, options);
+    const call = outputItem(initial);
+    expect(call).toMatchObject({ type: callType, name: "apply_patch" });
+    const callId = outputToolCallId(call, "linked-native-call");
+
+    for (const key of ["call_id", "tool_call_id", "tool_use_id"] as const) {
+      const completed = await respond(
+        server,
+        userInputs(
+          prompt,
+          call,
+          { type: outputType, [key]: callId, output: "" },
+          "Continue the OpenClaw runtime event.",
+        ),
+        options,
+      );
+      expect(outputItem(completed).type).toBe("message");
+      const debug = await readDebugRequest(server);
+      expect(debug).toMatchObject({ toolOutput: "", toolOutputCallId: callId });
+      expect(debug).not.toHaveProperty("plannedToolName");
+    }
+
+    for (const context of [SENDER_CONTEXT, NOTIFICATION_CONTEXT]) {
+      const pending = await respond(server, userInputs(prompt, context), options);
+      expect(outputItem(pending)).toMatchObject({ type: callType, name: "apply_patch" });
+    }
+  },
+);
 
 it("honors the Matrix required failure after exit 0", async () => {
   const prompt = buildMatrixToolProgressMentionSafetyPrompt(
@@ -160,6 +301,32 @@ it.each<[string, ProgressResult[], boolean, string]>([
   expectResponseText(await requestProgress("responses", prompt, results), expected);
 });
 
+it("preserves the Telegram current-session answer through the candidate completion check", async () => {
+  const server = await startMockServer();
+  const turn = userInputs(
+    "Telegram current session_status QA check. Call session_status with sessionKey set to current, then reply with the exact QA marker and resolved session key.",
+    functionCall(
+      "dispatch_action",
+      { id: "session_status", args: { sessionKey: "current" } },
+      "status",
+    ),
+    makeToolOutputWithCallId(
+      "status",
+      "🧵 Session: agent:qa:telegram:group:-123 • updated just now",
+    ),
+  );
+  const final = await respond(server, turn);
+  expectResponseText(final, "QA-TELEGRAM-CURRENT-SESSION-OK agent:qa:telegram:group:-123");
+  const check = await respond(server, [
+    ...turn,
+    ...outputItems(final),
+    ...userInputs(
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+    ),
+  ]);
+  expectResponseText(check, "NO_REPLY");
+});
+
 it("selects commentary, exec, and final delivery for the actual Telegram scenario prompt", async () => {
   const server = await startMockServer();
   const captured = new Error("captured the scenario's provider input");
@@ -198,6 +365,42 @@ it("selects commentary, exec, and final delivery for the actual Telegram scenari
     { type: "function_call", name: "exec" },
   ]);
   const call = outputToolCall(plan, "exec");
+  const result = makeToolOutputWithCallId(String(call.call_id), "SLACK-QA-OUTPUT-00000000");
+  const completed = [...input, ...outputItems(plan), result];
+  const answer = await request(completed);
+  expectStage(answer, "final_answer", "SLACK-QA-COMMENTARY-DONE-00000000");
+  const checkInput = [
+    ...completed,
+    ...outputItems(answer),
+    ...userInputs(
+      "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status.",
+    ),
+  ];
+  expectResponseText(await request(checkInput), "NO_REPLY");
+  const debug = await readDebugRequest(server);
+  expect(debug.requestKind).toBe("fixture-completion-check");
+  expect(debug.toolOutputCallId).toBe(call.call_id);
+  expect(debug.plannedToolName).toBeUndefined();
+  const items = normalizeResponsesInput(checkInput);
+  for (const [index, change] of [
+    [-2, { content: [{ type: "output_text", text: "SLACK-QA-COMMENTARY-DONE-FFFFFFFF" }] }],
+    [-2, { phase: "commentary" }],
+    [-3, { output: "SLACK-QA-OUTPUT-FFFFFFFF" }],
+    [-3, { is_error: true }],
+    [-3, { isError: true }],
+    [-3, { call_id: "other" }],
+    [-4, { name: "read" }],
+    [-4, { arguments: JSON.stringify({ command: "other" }) }],
+    [-5, { content: [{ type: "output_text", text: "SLACK-QA-COMMENTARY-FFFFFFFF" }] }],
+    [0, { content: "An unrelated operation" }],
+    [-1, { content: "Continue unfinished work" }],
+  ] as const) {
+    const changed = items.with(index, { ...items.at(index), ...change });
+    expect(classifyMockOpenAiRequest(changed, {}), JSON.stringify(change)).not.toBe(
+      "fixture-completion-check",
+    );
+  }
+
   const running = [...input, call, makeToolOutputWithCallId(String(call.call_id), RUNNING_OUTPUT)];
   const poll = outputToolCall(await request(running), "process");
   expect(poll.arguments).toBe(
@@ -288,15 +491,10 @@ describe("Telegram policy hot-reload mock provider", () => {
   it("holds an incomplete preview before the final answer with timestamped sender context", async ({
     signal,
   }) => {
-    const completionGate = createDeferred<void>();
-    const server = await startMockServer({
-      telegramChannelStreamingPause: () => completionGate.promise,
-    });
-    const fixture = policyFixture(
-      40,
-      "TG-RELOAD-root-a1b2c3d4",
-      "hot reload keeps this conversation connected",
-    );
+    const server = await startMockServer();
+    const marker = "TG-RELOAD-root-a1b2c3d4";
+    const hold = server.holdTelegramPolicyPreview(marker, signal);
+    const fixture = policyFixture(40, marker, "hot reload keeps this conversation connected");
     const prompt = `[Sat 2026-10-03 11:56 UTC] ${senderEnvelope}${fixture.prompt}`;
     const response = await postResponses(server, {
       model: "gpt-5.6-luna",
@@ -332,9 +530,12 @@ describe("Telegram policy hot-reload mock provider", () => {
         expect(await readEvents()).toBe(false);
       }
       expect(preview).toBe(fixture.preview);
+      expect(events.filter((event) => event.type === "response.output_text.delta")).toMatchObject([
+        { delta: fixture.preview },
+      ]);
       expect(events.map((event) => event.type)).not.toContain("response.output_text.done");
       expect(events.map((event) => event.type)).not.toContain("response.completed");
-      completionGate.resolve();
+      hold.release();
       while (!(await readEvents())) {}
       expect(events.find((event) => event.type === "response.output_text.done")?.text).toBe(
         fixture.expected,
@@ -343,7 +544,7 @@ describe("Telegram policy hot-reload mock provider", () => {
         outputText(events.find((event) => event.type === "response.completed")?.response),
       ).toBe(fixture.expected);
     } finally {
-      completionGate.resolve();
+      hold.cancel();
       await reader.cancel();
     }
     expect(resolveTelegramChannelStreamingPause(prompt)).toEqual({ previewPauseMs: 3_000 });

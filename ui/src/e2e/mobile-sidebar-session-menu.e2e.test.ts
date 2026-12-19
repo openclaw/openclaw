@@ -1,5 +1,9 @@
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { BrowserContextOptions, Locator, Page } from "playwright";
 import { expect, it } from "vitest";
+import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
+import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   controlUiBundledGatewayUrl,
   controlUiBundledSettingsStorageKey,
@@ -16,6 +20,7 @@ import {
   controlUiSessionUrl,
   createSessionManagementE2eSuite,
   installMockGateway,
+  requireRecord,
   sessionsListResponse,
   waitForMobileSidebarDrawerOpen,
   waitForSessionRosterHydration,
@@ -168,20 +173,17 @@ async function expectTwoLineTitleSpace(
         expect(await box(badge)).toEqual(restingBadge);
         if (pointer === "fine") {
           const gap = actions.x - title.x - title.width;
-          // Actions sit 2px inside the resting title edge, centered on the trailing column.
           expect(resting.width - title.width).toBeCloseTo(actions.width + gap + 2, 0);
         }
       }
       if (pointer !== "fine") {
-        const pin = row.locator("[data-sidebar-session-pin]");
-        await expect.poll(() => actionOpacity(pin)).toBe("1");
+        const menu = row.locator("[data-sidebar-session-menu]");
+        await expect.poll(() => actionOpacity(menu)).toBe("1");
         const bounds = await box(row),
           center = bounds.y + bounds.height / 2;
         expect((await box(part(row, "subtitle"))).y).toBeGreaterThan(center);
-        for (const button of [pin, row.locator("[data-sidebar-session-archive]")]) {
-          const target = await box(button);
-          expect(Math.abs(target.y + target.height / 2 - center)).toBeLessThanOrEqual(1);
-        }
+        const target = await box(menu);
+        expect(Math.abs(target.y + target.height / 2 - center)).toBeLessThanOrEqual(1);
       }
       for (const [parentKey, descendantKey] of [
         [rootKey, childKey],
@@ -249,7 +251,6 @@ async function expectTwoLineTitleSpace(
   );
 }
 
-// Coarse pointers that can hover activate both shipped media-query branches.
 const hybridSuite = createControlUiE2eSuite({
   name: "Control UI two-line sidebar titles with a hovering coarse pointer",
   browserLaunchOptions: {
@@ -265,7 +266,111 @@ hybridSuite.define(() => {
 });
 
 suite.define(() => {
-  it("reveals the full active path after Waiting on, direct navigation, and browser history", async () => {
+  it.each([true, false])(
+    "keeps tablet session titles readable with nested actions (touch=%s)",
+    async (touch) => {
+      await suite.withPage(pageOptions(1024, 1366, touch), async ({ page }) => {
+        const parentKey = "agent:main:tablet-planning";
+        const childKey = "agent:main:tablet-research";
+        const leafKey = "agent:main:tablet-notes";
+        await seedSidebarSettings(page, suite.server.baseUrl, {
+          navWidth: 320,
+          sidebarAgentsMode: "chip",
+          themeMode: "dark",
+        });
+        await page.addInitScript(() =>
+          localStorage.setItem("openclaw:sidebar:sessions:show-preview", "false"),
+        );
+        const gateway = await installMockGateway(page, {
+          sessionKey: parentKey,
+          sessions: [
+            sessionRow(parentKey, "Plan the next release", 3, { childSessions: [childKey] }),
+            sessionRow(childKey, "Investigate tablet navigation", 2, {
+              spawnedBy: parentKey,
+              childSessions: [leafKey],
+            }),
+            sessionRow(leafKey, "Summarize research notes", 1, { spawnedBy: childKey }),
+          ],
+        });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, parentKey));
+        await waitForSessionRosterHydration(page);
+        const parent = page.locator(`[data-session-key="${parentKey}"]`);
+        const child = page.locator(`[data-session-key="${childKey}"]`);
+        const leaf = page.locator(`[data-session-key="${leafKey}"]`);
+        for (const row of [parent, child]) {
+          const toggle = row.locator("[data-child-session-toggle]");
+          await toggle.waitFor();
+          if ((await toggle.getAttribute("aria-expanded")) !== "true") {
+            await toggle.click();
+          }
+        }
+        await leaf.waitFor();
+        await evaluateControlUiContext(
+          page,
+          (context, key) =>
+            context.sessions.setPullRequestSummary(key, { numbers: [123], state: "open" }),
+          parentKey,
+        );
+        await page.mouse.move(1010, 1350);
+        await page.evaluate(() => (document.activeElement as HTMLElement)?.blur());
+        if (process.env.OPENCLAW_CAPTURE_UI_PROOF === "1") {
+          const frame = await takeControlUiScreenshotFrame(
+            page,
+            page.locator(".shell-nav"),
+            [part(parent, "name"), part(child, "name"), part(leaf, "name")],
+            { animations: "disabled" },
+          );
+          await writeFile(path.join(suite.artifactDir, `tablet-touch-${touch}.png`), frame.png);
+        }
+        for (const row of [parent, child, leaf]) {
+          const title = await box(part(row, "name"));
+          expect(title.width).toBeGreaterThan(100);
+          if (touch) {
+            expect(await row.locator("[data-sidebar-session-pin]").isVisible()).toBe(false);
+            expect(await row.locator("[data-sidebar-session-archive]").isVisible()).toBe(false);
+            const menu = row.locator("[data-sidebar-session-menu]");
+            const target = await box(menu);
+            expect(target.width).toBe(44);
+            expect(target.height).toBe(44);
+            expect(title.x + title.width).toBeLessThanOrEqual(target.x);
+            const toggle = row.locator("[data-child-session-toggle]");
+            if (await toggle.count()) {
+              expect(target.x + target.width).toBeLessThanOrEqual((await box(toggle)).x);
+            }
+          } else {
+            await row.hover();
+            await expect
+              .poll(() => actionOpacity(row.locator("[data-sidebar-session-archive]")))
+              .toBe("1");
+            expect(await row.locator("[data-sidebar-session-menu]").isVisible()).toBe(false);
+          }
+        }
+        if (touch) {
+          const menu = child.locator("[data-sidebar-session-menu]");
+          await menu.focus();
+          await page.keyboard.press("Enter");
+          await menuItem(page, "Archive session").waitFor();
+          await page.keyboard.press("Escape");
+          await parent.locator("[data-sidebar-session-menu]").tap();
+          await menuItem(page, "Pin session").waitFor();
+          await menuItem(page, "Archive session").click();
+          await page
+            .getByRole("button", { name: "Archive only this session", exact: true })
+            .click();
+          await expect
+            .poll(async () =>
+              (await gateway.getRequests("sessions.patch")).some((request) => {
+                const params = requireRecord(request.params);
+                return params.key === parentKey && params.archived === true;
+              }),
+            )
+            .toBe(true);
+        }
+      });
+    },
+  );
+
+  it("reveals the full active path after direct navigation and browser history", async () => {
     await suite.withPage({ viewport: { width: 1440, height: 1000 } }, ({ page }) =>
       runActiveSessionRevealScenario(page, suite.server.baseUrl),
     );
@@ -304,7 +409,6 @@ suite.define(() => {
             { id: "reports", pluginId: "reports", label: "Reports", icon: "chartBar" },
           ],
         });
-        // Bind the UI to the same Gateway origin as the seeded preferences.
         await page.addInitScript({ content: createControlUiMockSameOriginGatewayScript() });
         await page.addInitScript(
           ({ key, gatewayUrl, railShortcuts }) => {
@@ -330,7 +434,6 @@ suite.define(() => {
         await plugin.locator(".nav-item__icon").waitFor();
         await group.locator(".sidebar-recent-session").waitFor();
         await session.waitFor();
-        // Rail pins are flat navigation refs; sessions and their actions stay in Sessions.
         expect(await rail.locator(".sidebar-recent-session").count()).toBe(0);
         for (const width of [320, 390, 768]) {
           await page.setViewportSize({ width, height: 844 });
@@ -440,11 +543,9 @@ suite.define(() => {
         const titleWidth = () => widthOf(title);
         const restingWidth = await titleWidth();
         await page.mouse.move(389, 649);
-        // Keep the drawer increase modest; reclaim reading space inside its rows.
         const drawerBox = await page.locator(".shell-nav").boundingBox();
         expect(drawerBox?.width).toBeGreaterThanOrEqual(330);
         expect(drawerBox?.width).toBeLessThanOrEqual(336);
-        // Reserve one 36px menu target without starving the title beside the rail.
         expect(restingWidth).toBeGreaterThanOrEqual(180);
         const plainRow = page.locator(`[data-session-key="${plainKey}"]`);
         const plainTitle = part(plainRow, "name");
@@ -464,9 +565,18 @@ suite.define(() => {
         expect(await row.locator("[data-sidebar-session-pin]").isVisible()).toBe(false);
         expect(await row.locator("[data-sidebar-session-archive]").isVisible()).toBe(false);
         const menuButton = row.locator("[data-sidebar-session-menu]");
-        // Allow only roundoff from the drawer's translated box coordinates.
         await expectSessionGeometry(row, true);
-        // Empty metadata must not reserve a second row just for the menu.
+        const toolbarGlyph = await box(
+          page.locator(".sidebar-session-toolbar .sidebar-new-session svg"),
+        );
+        const toolbarCenter = toolbarGlyph.x + toolbarGlyph.width / 2;
+        const groupActions = page.locator(
+          '[data-session-section="category:Research"] .sidebar-recent-sessions__head .sidebar-session-group-actions svg',
+        );
+        for (const glyph of [menuButton.locator("svg"), groupActions.last()]) {
+          const target = await box(glyph);
+          expect(Math.abs(target.x + target.width / 2 - toolbarCenter)).toBeLessThanOrEqual(1);
+        }
         expect((await box(plainRow)).height).toBeCloseTo(44, 1);
         expect(
           await plainTitle.evaluate((element) => ({
@@ -501,7 +611,12 @@ suite.define(() => {
         });
         expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
         expect(scroll.scrollTop).toBeGreaterThan(0);
-        expectVerticalBounds(await box(back), menuBox);
+        const backBox = await box(back);
+        expectVerticalBounds(backBox, menuBox);
+        if (pointer === "coarse") {
+          await page.touchscreen.tap(backBox.x + backBox.width / 2, backBox.y + backBox.height / 2);
+          await expect.poll(() => menuItem(page, "Move to group").isVisible()).toBe(true);
+        }
       });
     },
   );

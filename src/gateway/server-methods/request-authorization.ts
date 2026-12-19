@@ -8,13 +8,8 @@ import {
   gatewayStartupUnavailableDetails,
   GATEWAY_STARTUP_RETRY_AFTER_MS,
 } from "../../../packages/gateway-protocol/src/startup-unavailable.js";
-import { raceWithTimeout } from "../../../packages/retry/src/index.js";
-import { listAgentIds, tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
-import { captureGatewayToolCallerAssertion } from "../../agents/tools/gateway-caller-context.js";
-import { resolveSessionStoreCompatibilityAgentId } from "../../config/legacy.default-agent-owner.js";
-import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
-import { prepareSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target.js";
-import { isPerAgentSessionStoreConfig } from "../../config/sessions/session-store-config.js";
+import { racePromiseWithAbortSignal, raceWithTimeout } from "../../../packages/retry/src/index.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { PluginRegistry } from "../../plugins/registry-types.js";
@@ -24,25 +19,22 @@ import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import type { SessionOperatorScope } from "../../shared/session-method-scopes-base.js";
 import {
   createAgentDatabaseAdmissionErrorShape,
-  listAgentDatabaseAdmissionRefusals,
-  readAgentDatabaseAdmissionRefusal,
   readAgentDatabaseReadAdmissionRefusal,
 } from "../../state/agent-database-admission.js";
 import type { ExpectedProfileBinding } from "../expected-profile.js";
 import type { GatewayMethodRegistryView } from "../methods/descriptor.js";
+import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
 import {
   prepareGatewaySessionAccessAuthority,
   type GatewaySessionAccessAuthority,
 } from "../session-access-authority.js";
 import {
+  isAgentRunStartMethod,
   isDirectSessionReadMethod,
   sessionMutationTargetFields,
 } from "../session-method-policy.js";
-import {
-  resolveRequestedSessionAgentId,
-  resolveSessionCreateAgentId,
-} from "../session-request-agent.js";
+import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import type { SessionRowReadView } from "../session-row-prepared-read.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
@@ -52,162 +44,38 @@ import {
   resolveChatSendAuthorizationParams,
   resolveDirectIncognitoTargets,
   resolveDirectSessionTargets,
-  resolveSessionMutationTargets,
 } from "../session-sharing-target-input.js";
-import { isGatewayAdmin, SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
 import type { SessionSubscribePhase } from "../slow-request-diagnostics.js";
-import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import { gatewayRouterUploadPolicyError } from "./core-handlers.js";
 import { authorizeAuthenticatedProfileForMethod } from "./gateway-client-identity.js";
-import { authorizeGatewayMethod } from "./method-authorization.js";
+import { authorizeGatewayMethod, gatewayStartupUnavailableError } from "./method-authorization.js";
+import {
+  prepareStartupReadAgents,
+  prepareStartupStoreAgents,
+  STARTUP_READ_WAIT_MS,
+  startupReadAgents,
+  startupReadMethods,
+  startupWriteAgents,
+  startupWriteRefusal,
+} from "./request-authorization-startup.js";
 import type {
   GatewayRequestContext,
   GatewayRequestOptions,
   SessionMutationAuthorization,
 } from "./types.js";
 
-const STARTUP_READ_WAIT_MS = 20_000;
-const startupReadMethods = new Set([
-  "sessions.list",
-  "sessions.resolve",
-  "sessions.describe",
-  "models.list",
-  "chat.metadata",
-  "board.get",
-  "sessions.messages.subscribe",
-]);
-
-function startupWriteAgents(
-  params: { method: string; requestParams: unknown; context: GatewayRequestContext },
-  cfg: OpenClawConfig,
-) {
-  const refusals = listAgentDatabaseAdmissionRefusals();
-  const targets = resolveSessionMutationTargets(params) ?? [];
-  const selected = targets.map((target) =>
-    resolveRequestedSessionAgentId(cfg, target.sessionKey, target.agentId),
-  );
-  if (params.method === "sessions.create") {
-    selected.push(
-      resolveSessionCreateAgentId(cfg, {
-        key: readSessionSharingStringParam(params.requestParams, "key"),
-        agentId: readSessionSharingStringParam(params.requestParams, "agentId"),
-        parentSessionKey: readSessionSharingStringParam(params.requestParams, "parentSessionKey"),
-      }),
-    );
-  } else if (params.method === "agent" && targets.length === 0) {
-    selected.push(
-      resolveRequestedSessionAgentId(
-        cfg,
-        undefined,
-        readSessionSharingStringParam(params.requestParams, "agentId"),
-      ),
-    );
-  }
-  return [
-    ...new Set(
-      selected.flatMap((result) =>
-        result.ok
-          ? [result.agentId]
-          : refusals
-              .filter((refusal) => refusal === result.error.details)
-              .map(({ agentId }) => agentId),
-      ),
-    ),
-  ];
-}
-
-function startupWriteRefusal(agents: string[]) {
-  const refusals = agents
-    .map((agentId) => readAgentDatabaseAdmissionRefusal(agentId))
-    .filter((refusal) => refusal !== undefined);
-  return (
-    refusals.find((refusal) => refusal.code !== "agent-database-inspection-pending") ?? refusals[0]
-  );
-}
-
-function startupReadAgents(method: string, requestParams: unknown, cfg: OpenClawConfig) {
-  const refusals = listAgentDatabaseAdmissionRefusals();
-  const targets = resolveDirectSessionTargets(method, requestParams);
-  if (targets.length > 0) {
-    return targets.flatMap((target) => {
-      const resolved = resolveRequestedSessionAgentId(
-        cfg,
-        target.sessionKey,
-        target.agentId,
-        "read",
-      );
-      return resolved.ok
-        ? [resolved.agentId]
-        : refusals
-            .filter((refusal) => refusal === resolved.error.details)
-            .map(({ agentId }) => agentId);
-    });
-  }
-  const agentId = readSessionSharingStringParam(requestParams, "agentId");
-  if (method === "models.list") {
-    const resolved = resolveAgentIdOrRespondError({
-      rawAgentId: agentId ?? tryResolveAmbientOwnerAgentId(cfg),
-      cfg,
-      respond: () => {},
-    });
-    return resolved ? [resolved.agentId] : [];
-  }
-  return agentId ? [agentId] : listAgentIds(cfg);
-}
-
-async function prepareStartupReadAgents(
-  method: string,
-  requestParams: unknown,
-  cfg: OpenClawConfig,
-  signal: AbortSignal,
-) {
-  const agents = startupReadAgents(method, requestParams, cfg);
-  if (method === "models.list" && !readSessionSharingStringParam(requestParams, "sessionKey")) {
-    return agents;
-  }
-  return prepareStartupAgentTargets(agents, cfg, signal);
-}
-
-async function prepareStartupAgentTargets(
-  agents: string[],
-  cfg: OpenClawConfig,
-  signal: AbortSignal,
-) {
-  return [...new Set([...agents, ...(await prepareStartupStoreAgents(agents, cfg, signal))])];
-}
-
-async function prepareStartupStoreAgents(
-  agents: string[],
-  cfg: OpenClawConfig,
-  signal: AbortSignal,
-) {
-  const targets = await Promise.all(
-    agents.map((agentId) =>
-      prepareSqliteTargetFromSessionStorePath(
-        resolveSessionStorePathCore(cfg.session?.store, { agentId }),
-        {
-          agentId,
-          defaultAgentId: isPerAgentSessionStoreConfig(cfg.session?.store)
-            ? agentId
-            : resolveSessionStoreCompatibilityAgentId(cfg),
-        },
-        signal,
-      ),
-    ),
-  );
-  return [...new Set(targets.flatMap(({ agentId }) => agentId ?? []))];
-}
-
-/** Applies the router-owned authorization fence before any transport or typed dispatch. */
 export async function authorizeGatewayRequestPreDispatch(params: {
   method: string;
   requestParams: unknown;
+  expectedSessionMutationTarget?: GatewayRequestOptions["expectedSessionMutationTarget"];
   client: GatewayRequestOptions["client"];
   context: GatewayRequestContext;
   methodRegistry: GatewayMethodRegistryView;
   expectedProfileBinding?: ExpectedProfileBinding;
   hasCurrentClientAuthority?: () => boolean;
   signal?: AbortSignal;
+  preparationSignal?: AbortSignal;
   assertInvocationCurrent?: () => void;
   assertPreparationCurrent?: () => void;
   controllerInput?: SessionControllerInput;
@@ -216,6 +84,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     target: { sessionKey: string; agentId?: string; sessionId: string };
     consume: (entry: InternalSessionEntry) => unknown;
   };
+  admitted?: true;
 }): Promise<{
   error: ErrorShape | null;
   sessionScope?: SessionOperatorScope;
@@ -227,46 +96,68 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   const signal = params.methodRegistry.isObservation(params.method)
     ? getAsyncWorkSignal()
     : undefined;
+  const preparationSignal =
+    params.method === "chat.send" && !params.admitted
+      ? AbortSignal.any(
+          [params.signal, params.preparationSignal].filter(
+            (candidate): candidate is AbortSignal => candidate !== undefined,
+          ),
+        )
+      : undefined;
   let startupReadSignal: AbortSignal | undefined;
   let startupReadDeadline: number | undefined;
   let startupReadResult: { cfg: OpenClawConfig; agents?: string[]; timedOut: boolean } | undefined;
   signal?.throwIfAborted();
+  preparationSignal?.throwIfAborted();
   if (params.context.ensureSessionRowProjection) {
     params.markSessionSubscribePhase?.("projectionReadiness");
-    await params.context.ensureSessionRowProjection();
+    await racePromiseWithAbortSignal(
+      () => params.context.ensureSessionRowProjection!(),
+      preparationSignal,
+    );
+    preparationSignal?.throwIfAborted();
   }
   params.markSessionSubscribePhase?.("accessFacts");
   // SAFETY: The host-owned method registry carries the PluginRegistry selected for dispatch.
   const pluginRegistry = params.methodRegistry.pluginRegistry as PluginRegistry | undefined;
-  const authorizeMethod = () =>
-    withPluginRuntimeRegistryScope(pluginRegistry, () =>
-      authorizeGatewayMethod(
-        params.method,
-        params.client,
-        params.requestParams,
-        params.methodRegistry,
-        params.context,
+  const scopeAuthorization = withPluginRuntimeRegistryScope(pluginRegistry, () =>
+    authorizeGatewayMethod(
+      params.method,
+      params.client,
+      params.requestParams,
+      params.methodRegistry,
+      params.context,
+    ),
+  );
+  if (scopeAuthorization.error) {
+    return { error: scopeAuthorization.error };
+  }
+  const cardSessionKey =
+    params.method === "plugins.install" || params.method === "mcp.authLogin"
+      ? readSessionSharingStringParam(params.requestParams, "sessionKey")
+      : undefined;
+  const sessionMethod = cardSessionKey ? "chat.send" : params.method;
+  const runtimeIdentity = params.client?.internal?.agentRuntimeIdentity;
+  if (
+    !params.admitted &&
+    runtimeIdentity &&
+    params.context.validateAgentRuntimeApprovalAuthority &&
+    !params.context.validateAgentRuntimeApprovalAuthority(runtimeIdentity)
+  ) {
+    return {
+      error: errorShape(
+        ErrorCodes.INVALID_REQUEST,
+        "This agent run has ended, so it cannot start new Gateway requests. Start a new turn to retry.",
       ),
-    );
-  const unavailableDuringStartup = () =>
-    errorShape(ErrorCodes.UNAVAILABLE, `${params.method} unavailable during gateway startup`, {
-      retryable: true,
-      retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
-      details: { ...gatewayStartupUnavailableDetails(), method: params.method },
-    });
+    };
+  }
+  const unavailableDuringStartup = () => gatewayStartupUnavailableError(params.method);
   const startupError = (pending = params.context.unavailableGatewayMethods?.has(params.method)) => {
     if (!pending) {
       return null;
     }
-    // Admitted runs can use their tools while startup retains external input admission.
-    try {
-      const assertCallerCurrent = captureGatewayToolCallerAssertion(params.method);
-      if (assertCallerCurrent) {
-        assertCallerCurrent();
-        return null;
-      }
-    } catch {
-      return errorShape(ErrorCodes.FORBIDDEN, "agent tool caller authority is no longer active");
+    if (getGatewayToolCallerIdentity()?.operationalRunInstance) {
+      return null;
     }
     return !(
       params.method === "chat.send" &&
@@ -280,17 +171,12 @@ export async function authorizeGatewayRequestPreDispatch(params: {
   let assertChatRoutingCurrent: (() => void) | undefined;
   while (true) {
     signal?.throwIfAborted();
+    preparationSignal?.throwIfAborted();
     startupReadSignal?.throwIfAborted();
-    const scopeAuthorization = authorizeMethod();
-    if (scopeAuthorization.error) {
-      return { error: scopeAuthorization.error };
-    }
     const uploadError = gatewayRouterUploadPolicyError(params, params.methodRegistry);
     if (uploadError) {
       return { error: uploadError };
     }
-    // GitHub-backed connections receive hello before remote account resolution. Profile-owned
-    // methods must cross this single router fence before session authorization or handler work.
     const profileError = await authorizeAuthenticatedProfileForMethod({
       client: params.client,
       sessionScope: scopeAuthorization.sessionScope,
@@ -298,10 +184,16 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         params.expectedProfileBinding !== undefined ||
         params.methodRegistry.requiresAuthenticatedProfile(params.method) ||
         resolveDirectIncognitoTargets(params.method, params.requestParams).length > 0 ||
-        (sessionMutationTargetFields(params.method).length > 0 &&
-          (params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig)().gateway
-            ?.roles !== undefined),
+        (sessionMutationTargetFields(sessionMethod).length > 0 &&
+          (isNamedOperatorRoleEnforcementEnabled(
+            (params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig)(),
+          ) ||
+            Boolean(
+              params.context.getRuntimeConfig().gateway?.openclawId?.enabled &&
+              params.context.getRuntimeConfig().gateway?.roles,
+            ))),
     });
+    preparationSignal?.throwIfAborted();
     if (profileError) {
       return { error: profileError };
     }
@@ -314,8 +206,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       }
       throw error;
     }
-    // Startup gating precedes session authorization: session stores are not loaded yet,
-    // so an authorization read here would deny with a misleading non-retryable error.
     const unavailableError = startupError();
     if (unavailableError) {
       return { error: unavailableError };
@@ -352,10 +242,9 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       );
       const cfg = params.context.getRuntimeConfig();
       let agents = startupWriteAgents(params, cfg);
-      let inputAgents = agents;
       let refusal = startupWriteRefusal(agents);
       if (!refusal && cfg.session?.store) {
-        inputAgents = await prepareStartupStoreAgents(agents, cfg, waitSignal);
+        const inputAgents = await prepareStartupStoreAgents(agents, cfg, waitSignal);
         agents = [...new Set([...agents, ...inputAgents])];
         if (params.context.getRuntimeConfig() !== cfg) {
           continue;
@@ -365,24 +254,9 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       if (refusal) {
         const error = createAgentDatabaseAdmissionErrorShape(refusal);
         if (error.retryable && !params.consumeSessionTurn) {
-          // Only initial dispatch proves no handler work occurred. A client may safely
-          // resend this refusal, but must never time out a write parked on readiness.
           error.details = { ...gatewayStartupUnavailableDetails(), method: params.method };
         }
         return { error };
-      }
-      if (
-        inputAgents.some((agentId) =>
-          params.context.agentDatabaseStartup?.isAgentInputRecoveryPending(agentId),
-        )
-      ) {
-        const error = startupError(true);
-        if (error) {
-          if (params.consumeSessionTurn && error.retryable) {
-            delete error.details;
-          }
-          return { error };
-        }
       }
     }
     const startup =
@@ -467,7 +341,6 @@ export async function authorizeGatewayRequestPreDispatch(params: {
           } finally {
             observation.abort();
           }
-          // Discovery and preparation publish facts only into a fresh authorization iteration.
           continue;
         }
       }
@@ -477,9 +350,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       await ensureSessionGroupCatalog();
       const groupProjection = getSessionRowProjection(params.context);
       if (groupProjection) {
-        do {
-          await groupProjection.prepareMembership();
-        } while (groupProjection.needsMembershipPreparation());
+        await groupProjection.prepareMembership();
       }
       params.expectedProfileBinding?.assertCurrent();
     }
@@ -487,8 +358,13 @@ export async function authorizeGatewayRequestPreDispatch(params: {
     if (params.consumeSessionTurn && (params.method !== "chat.send" || sessionPolicy)) {
       throw new Error("Session turn consumers require core chat.send admission");
     }
-    let requestParams = params.requestParams;
-    if (params.method === "chat.send" && !sessionPolicy) {
+    let requestParams = cardSessionKey
+      ? {
+          sessionKey: cardSessionKey,
+          agentId: readSessionSharingStringParam(params.requestParams, "agentId"),
+        }
+      : params.requestParams;
+    if (sessionMethod === "chat.send" && !sessionPolicy) {
       const cfg = params.context.getRuntimeConfig();
       const normalized = resolveChatSendAuthorizationParams(cfg, requestParams);
       if (!normalized.ok) {
@@ -498,7 +374,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         const routing = captureSessionMutationRouting(
           cfg,
           undefined,
-          resolveDirectSessionTargets(params.method, requestParams),
+          resolveDirectSessionTargets(sessionMethod, requestParams),
         );
         assertChatRoutingCurrent = () => routing(params.context.getRuntimeConfig());
       }
@@ -506,17 +382,17 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       requestParams = normalized.value;
     }
     const projection =
-      !sessionPolicy &&
-      resolveDirectSessionTargets(params.method, requestParams).length > 0 &&
-      (params.consumeSessionTurn || params.method === "chat.send" || !isGatewayAdmin(params.client))
+      params.consumeSessionTurn && resolveDirectSessionTargets(sessionMethod, requestParams).length
         ? getSessionRowProjection(params.context)
         : undefined;
     const sessionAuthorizationParams = {
       client: params.client ?? null,
-      method: params.method,
+      method: sessionMethod,
       requestParams,
+      expectedTarget: params.expectedSessionMutationTarget,
       context: params.context,
       sessionScope: scopeAuthorization.sessionScope,
+      participationRequired: scopeAuthorization.participationRequired,
       databaseAdmission:
         params.methodRegistry.getScope(params.method) === "operator.read"
           ? ("read" as const)
@@ -527,13 +403,13 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       assertChatRoutingCurrent?.();
     };
     const authorizeCurrent = (assertCurrent?: () => void, release?: () => void) => {
-      const current = authorizeMethod();
-      const authorizationError = current.error ?? startupError();
+      const authorizationError = startupError();
       if (authorizationError) {
         release?.();
         return authorizationError;
       }
       try {
+        preparationSignal?.throwIfAborted();
         params.expectedProfileBinding?.assertCurrent();
         assertCurrent?.();
       } catch (error) {
@@ -543,32 +419,31 @@ export async function authorizeGatewayRequestPreDispatch(params: {
         }
         throw error;
       }
-      if (current.sessionScope !== scopeAuthorization.sessionScope) {
-        release?.();
-        return errorShape(ErrorCodes.FORBIDDEN, "Gateway requester authority changed");
-      }
       return null;
     };
     const workerSessionMutation: Awaited<
       ReturnType<typeof resolveSessionMutationAuthorizationAsync>
-    > = sessionPolicy
-      ? { error: null }
-      : await resolveSessionMutationAuthorizationAsync({
-          ...sessionAuthorizationParams,
-          assertInvocationCurrent: assertSessionInvocationCurrent,
-        });
+    > =
+      sessionPolicy && !isAgentRunStartMethod(sessionMethod, requestParams)
+        ? { error: null }
+        : await resolveSessionMutationAuthorizationAsync({
+            ...sessionAuthorizationParams,
+            preparationSignal,
+            assertInvocationCurrent: assertSessionInvocationCurrent,
+          });
     let transferred = false;
     try {
-      const authorizeSession = () => workerSessionMutation;
       const authorizeSessionAndConsume = params.consumeSessionTurn
         ? (sessionRowRead?: SessionRowReadView) => {
-            // Consume transient incognito rows before their prepared view closes.
             if (!sessionRowRead) {
               return { error: errorShape(ErrorCodes.UNAVAILABLE, "Session facts are unavailable") };
             }
-            const result = authorizeSession();
+            const result = workerSessionMutation;
             if (result.error) {
               return result;
+            }
+            if (result.authorization?.participationCeiling) {
+              return { error: errorShape(ErrorCodes.FORBIDDEN, "outside session boundary") };
             }
             const { target, consume } = params.consumeSessionTurn!;
             const admitted = result.authorization?.admittedTarget;
@@ -603,23 +478,15 @@ export async function authorizeGatewayRequestPreDispatch(params: {
             }
             return result;
           }
-        : authorizeSession;
+        : () => workerSessionMutation;
       const subscriptionAccessOnly =
         params.method === "sessions.messages.subscribe" &&
         resolveDirectIncognitoTargets(params.method, params.requestParams).length === 0;
-      if (projection && subscriptionAccessOnly) {
-        // Observers need committed sharing facts, not display rows held by an active turn's
-        // worker refresh. Incognito reads keep their transient exact-row preparation.
-        params.markSessionSubscribePhase?.("accessFacts");
-        while (projection.needsMembershipPreparation()) {
-          await projection.prepareMembership();
-        }
-      }
       params.markSessionSubscribePhase?.(
         subscriptionAccessOnly ? "accessFacts" : "projectionReadiness",
       );
       const sessionMutation =
-        projection && params.consumeSessionTurn && !subscriptionAccessOnly
+        projection && params.consumeSessionTurn
           ? await projection.withPreparedExactRows((cfg) => {
               signal?.throwIfAborted();
               assertChatRoutingCurrent?.();

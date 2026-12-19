@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { create } from "tar";
+import { createSync } from "tar/raw";
 import { writeCombinedBuildFixture } from "./prepublish-plugin-registry-build.fixture.js";
 
 export const SOURCE_SHA = "a".repeat(40);
@@ -32,7 +32,7 @@ export function writeTarball(
   writeJson(join(staging, "package/package.json"), { ...extra, name, version });
   // Native tar adds Darwin AppleDouble files, changing package entry counts.
   // Keep cached fixture bytes limited to the package contents on every host.
-  create({ cwd: staging, file: tarball, gzip: true, sync: true }, ["package"]);
+  createSync({ cwd: staging, file: tarball, gzip: true }, ["package"]);
   // Cache original bytes only; every caller receives its own mutable file.
   archives.set(key, readFileSync(tarball));
   return tarball;
@@ -103,7 +103,7 @@ export function commitRegistrySource(repoRoot: string) {
 export function createRegistrySource(
   repoRoot: string,
   packageNames: string[],
-  combinedBuild = false,
+  combinedBuild: boolean | "batch" = false,
 ) {
   const scriptsDir = join(repoRoot, "scripts", "lib");
   mkdirSync(scriptsDir, { recursive: true });
@@ -139,7 +139,7 @@ console.log("package manifest stdout");
 `,
   );
   if (combinedBuild) {
-    writeCombinedBuildFixture(repoRoot, packageNames, VERSION);
+    writeCombinedBuildFixture(repoRoot, packageNames, VERSION, combinedBuild === "batch");
   }
   execFileSync("git", ["init"], { cwd: repoRoot });
   return { repoRoot, sourceSha: commitRegistrySource(repoRoot) };

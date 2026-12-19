@@ -4,6 +4,7 @@ import path from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../config/config.js";
 import * as packageRoot from "../infra/openclaw-root.js";
 import * as temporaryRoot from "../infra/tmp-openclaw-dir.js";
@@ -11,7 +12,6 @@ import * as metadataState from "../plugins/current-plugin-metadata-state.js";
 import { createPluginRecord } from "../plugins/loader-records.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseByPathAsync,
@@ -82,6 +82,7 @@ async function provision(
   startup: Awaited<ReturnType<typeof loadGatewayWorkerEnvironmentStartupState>>,
   environmentId: string,
   install: "bundle" | "npm" = "bundle",
+  executionMode: "remote-exec" | "worker-turn" = "remote-exec",
 ) {
   return provisionStartupWorker(
     startup,
@@ -89,7 +90,7 @@ async function provision(
       environmentId,
       providerId: "fake-provider",
       profileId: "test-profile",
-      profileSnapshot: { executionMode: "remote-exec", install, settings: {} },
+      profileSnapshot: { executionMode, install, settings: {} },
     },
     { nodeDeviceId: `${environmentId}-node` },
   );
@@ -131,7 +132,6 @@ it.skipIf(process.platform === "win32")(
     );
     vi.spyOn(version, "resolveRuntimeServiceBuildId").mockReturnValue(buildId);
     vi.spyOn(metadataState, "getGatewayPluginMetadataSnapshot").mockReturnValue(metadata);
-    // Observe the actual managers; the producer, enrollment, and transfer implementations run.
     const enrollmentFactory = vi.spyOn(enrollmentModule, "createWorkerNodeEnrollmentManager");
     const transferFactory = vi.spyOn(
       transferModule,
@@ -220,8 +220,7 @@ it("refreshes registry and metadata generations, retires old artifacts, and drai
     enabledPluginIds: string[],
     install: "bundle" | "npm" = "bundle",
   ) => {
-    const closure = createDeferredCore();
-    const closing = createDeferredCore();
+    const closingGate = createEnteredGate();
     const artifact = {
       tarballPath: path.join(stateDir, `runtime-${number}.tgz`),
       tarballSha256: String(number).repeat(64),
@@ -238,12 +237,11 @@ it("refreshes registry and metadata generations, retires old artifacts, and drai
         return artifact;
       }),
       close: vi.fn(async () => {
-        closing.resolve();
-        await closure.promise;
+        await closingGate.hold();
         await fs.rm(artifact.tarballPath, { force: true });
       }),
-      closing: closing.promise,
-      release: () => closure.resolve(),
+      closing: closingGate.entered,
+      release: () => closingGate.release(),
     };
   };
   const producers: ReturnType<typeof makeProducer>[] = [];
@@ -271,8 +269,12 @@ it("refreshes registry and metadata generations, retires old artifacts, and drai
       "worker environment runtime was not created",
     );
     const manager = enrollmentResult.value;
-    const begin = async (id: string, install: "bundle" | "npm" = "bundle") => {
-      const record = await provision(startup, id, install);
+    const begin = async (
+      id: string,
+      install: "bundle" | "npm" = "bundle",
+      executionMode: "remote-exec" | "worker-turn" = "remote-exec",
+    ) => {
+      const record = await provision(startup, id, install, executionMode);
       return await manager.begin(record);
     };
     let stopping: Promise<void> | undefined;
@@ -311,6 +313,15 @@ it("refreshes registry and metadata generations, retires old artifacts, and drai
       expect(npm.nodeBootstrap.sha256).not.toBe(refreshed.nodeBootstrap.sha256);
       expect(npmAgain.nodeBootstrap.sha256).toBe(npm.nodeBootstrap.sha256);
       expect(bundleAgain.nodeBootstrap.sha256).toBe(refreshed.nodeBootstrap.sha256);
+
+      const core = await begin("core-runtime", "bundle", "worker-turn");
+      expect(core.nodeBootstrap.enabledPluginIds).toEqual([]);
+      registry = makeRegistry(metadata, "runtime-a");
+      metadataSnapshot.mockReturnValue({ ...metadata });
+      const coreAfterReload = await begin("core-after-reload", "bundle", "worker-turn");
+      expect(coreAfterReload.nodeBootstrap.sha256).toBe(core.nodeBootstrap.sha256);
+      expect(producers).toHaveLength(5);
+      expect(producers[4]!.close).not.toHaveBeenCalled();
 
       manager.close(first);
       producers[0]!.release();

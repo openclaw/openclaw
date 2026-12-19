@@ -11,11 +11,11 @@ import {
   quoteSqliteIdentifier,
 } from "../infra/sqlite-schema-sql.js";
 import { AGENT_COLD_NAVIGATION_SCHEMA_VERSION as target } from "./openclaw-agent-db-contract.js";
+import { agentDatabaseIntegrityBeforeMutationSteps } from "./openclaw-agent-db-schema-admission.js";
 import {
   assertOpenClawAgentSchemaContains,
   getOpenClawAgentMigrationSchema,
 } from "./openclaw-agent-db-schema-helpers.js";
-import { agentDatabaseIntegrityBeforeMutationSteps } from "./openclaw-agent-db-schema.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 import { assertOpenClawMigrationWitnessPreserved } from "./openclaw-migration-witness.js";
 import {
@@ -157,7 +157,6 @@ it("converges with the original rebuild catalog and schema-39 admission", async 
   const columns = [...parseSqliteTableDefinition(source, "transcript_events").columns.keys()]
     .map(quoteSqliteIdentifier)
     .join(", ");
-  // Frozen schema-39 rebuild sequence from #188397, including SQLite's RENAME quoting.
   rebuilt.exec(`PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE;
     ${normalizeSqlWhitespace(source)
       .replace(
@@ -222,7 +221,7 @@ it("restores the scoped predecessor without discarding unrelated later writes", 
   );
 });
 
-it("checks only schema facts before crossing from v38 to the current schema", async () => {
+it("scopes a requested pending-input mutation check before crossing from v38 to the current schema", async () => {
   await withFixture("integrity-scope.sqlite", async ({ database }) => {
     const observer = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
     try {
@@ -230,6 +229,7 @@ it("checks only schema facts before crossing from v38 to the current schema", as
         database,
         "main",
         database.location()!,
+        { integrityCheck: "quick" },
       )) {
         runSqliteIntegrityCheckSync(check);
       }
@@ -237,7 +237,21 @@ it("checks only schema facts before crossing from v38 to the current schema", as
         observer.queries.filter((sql) =>
           /^PRAGMA (?:quick_check|integrity_check|foreign_key_check)/u.test(sql),
         ),
-      ).toEqual(["PRAGMA quick_check('schema_meta');"]);
+      ).toEqual([
+        "PRAGMA integrity_check('sqlite_schema');",
+        ...[
+          "schema_meta",
+          "session_conversations",
+          "session_members",
+          "session_nodes",
+          "session_pending_inputs",
+          "session_transcript_active_events",
+          "session_windows",
+        ].flatMap((table) => [
+          `PRAGMA integrity_check('${table}');`,
+          `PRAGMA foreign_key_check('${table}');`,
+        ]),
+      ]);
       expect(
         resolveSchemaMigrationIntegrityCheck(
           {

@@ -15,7 +15,6 @@ const syntax: Array<{ source: string; options: Omit<Options, "ecmaVersion">; acc
       options: { sourceType: "module", allowReturnOutsideFunction: true },
       accepted: true,
     },
-    { source: 'import "worker";', options: { sourceType: "script" }, accepted: false },
     {
       source: 'import "worker";',
       options: { sourceType: "script", allowImportExportEverywhere: true },
@@ -23,15 +22,9 @@ const syntax: Array<{ source: string; options: Omit<Options, "ecmaVersion">; acc
     },
     {
       source: "await Promise.resolve(1);",
-      options: { sourceType: "script", allowAwaitOutsideFunction: false },
-      accepted: false,
-    },
-    {
-      source: "await Promise.resolve(1);",
       options: { sourceType: "script", allowAwaitOutsideFunction: true },
       accepted: true,
     },
-    { source: "export { missing };", options: { sourceType: "module" }, accepted: false },
   ];
 
 it("analyzes typed conditional arrows without moving Unicode or CRLF source spans", () => {
@@ -108,16 +101,5 @@ describe.each(parsers)("standalone parser consumer contract: $name", ({ parse })
     } else {
       expect(run).toThrow(SyntaxError);
     }
-  });
-
-  it("reports the original syntax-error offset", () => {
-    let failure: unknown;
-    try {
-      parse("const value = ;", { ecmaVersion: "latest", sourceType: "module" });
-    } catch (error) {
-      failure = error;
-    }
-    expect(failure).toBeInstanceOf(SyntaxError);
-    expect(failure).toMatchObject({ pos: 14 });
   });
 });

@@ -4,18 +4,7 @@ import path from "node:path";
 import { asNullableObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { note } from "../../packages/terminal-core/src/note.js";
-import { isSharedAuthStoreOwner } from "../agents/agent-delete-safety.js";
 import { readAgentRosterProperty } from "../agents/agent-scope-config.js";
-import {
-  listAgentIds,
-  resolveDefaultAgentDir,
-  tryResolveDefaultAgentId,
-} from "../agents/agent-scope.js";
-import {
-  prepareSharedAuthStoreOwnershipForNative as resolveSharedAuthStoreOwnership,
-  resolveNativeSharedAuthStorePath as resolveSharedAuthStorePath,
-} from "../agents/auth-profiles/path-resolve.native.js";
-import { resolveAuthProfileDatabasePath } from "../agents/auth-profiles/sqlite.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveSessionStoreCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
 import { resolveOAuthDir, resolveStateDir } from "../config/paths.js";
@@ -39,28 +28,28 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { HealthFinding, HealthRepairEffect } from "../flows/health-checks.js";
 import { readDeferredPluginMigrations } from "../infra/deferred-plugin-migrations.js";
 import { preserveDeferredPluginSessionSource } from "../infra/deferred-plugin-session-sources.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import { resolveRequiredHomeDir } from "../infra/home-dir.js";
 import { safeStatSync } from "../infra/path-guards.js";
 import { loadLegacySessionStore } from "../infra/state-migrations.legacy-session-store.js";
 import { listConfiguredChannelIdsForReadOnlyScope } from "../plugins/channel-plugin-ids.js";
-import { preparePluginDoctorContractModules } from "../plugins/doctor-contract-preparation.js";
-import { normalizeAgentId } from "../routing/session-key.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
-import { isReservedSystemAgentId } from "../system-agent/agent-id.js";
-import { shortenHomePath } from "../utils.js";
+import { shortenHomeInString, shortenHomePath } from "../utils.js";
 import { repairHeartbeatPoisonedMainSession } from "./doctor-heartbeat-main-session-repair.js";
 import { describeHeartbeatSessionTargetIssues } from "./doctor-heartbeat-session-target.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
 import {
   createPluginSessionStateDoctorScanner,
+  preparePluginSessionStateDoctorScan,
   runPluginSessionStateDoctorRepairs,
 } from "./doctor-session-state-providers.js";
-import { countLabel, type OrphanAgentDir } from "./doctor-state-integrity-format.js";
+import { countLabel } from "./doctor-state-integrity-format.js";
 import {
   resolveSessionRuntimeDirectories,
   type RuntimeDirLabel,
 } from "./doctor-state-integrity.directories.js";
+import { listOrphanAgentDirs } from "./doctor-state-integrity.orphan-dirs.js";
 import {
   detectLinuxSdBackedStateDir,
   detectLinuxVolatileStateDir,
@@ -120,77 +109,6 @@ export type StateIntegrityHealthIssue = { path: string } & (
     }
 );
 
-function tryResolveNativeRealPath(targetPath: string): string | null {
-  try {
-    return fs.realpathSync.native(targetPath);
-  } catch {
-    return null;
-  }
-}
-
-function areComparablePathsEqual(leftPath: string, rightPath: string): boolean {
-  const leftRealPath = tryResolveNativeRealPath(leftPath);
-  const rightRealPath = tryResolveNativeRealPath(rightPath);
-  return leftRealPath !== null && leftRealPath === rightRealPath;
-}
-
-function isReachableConfiguredAgentDir(params: {
-  agentsRoot: string;
-  dirName: string;
-  agentId: string;
-}): boolean {
-  if (params.dirName === params.agentId) {
-    return true;
-  }
-  const rawDir = path.join(params.agentsRoot, params.dirName, "agent");
-  const normalizedDir = path.join(params.agentsRoot, params.agentId, "agent");
-  return areComparablePathsEqual(rawDir, normalizedDir);
-}
-
-function listOrphanAgentDirs(cfg: OpenClawConfig, stateDir: string): OrphanAgentDir[] {
-  const configuredIds = new Set(listAgentIds(cfg));
-  const sharedAuthOwnership = resolveSharedAuthStoreOwnership();
-  const sharedAuthDbPath = resolveSharedAuthStorePath();
-  const defaultAgentId = tryResolveDefaultAgentId(cfg);
-
-  const agentsRoot = path.join(stateDir, "agents");
-  const liveDefaultAgentDir = defaultAgentId ? resolveDefaultAgentDir(cfg) : undefined;
-  try {
-    const entries = fs.readdirSync(agentsRoot, { withFileTypes: true });
-    return entries
-      .flatMap((entry) => {
-        if (!entry.isDirectory()) {
-          return [];
-        }
-        const dirName = entry.name;
-        const agentId = normalizeAgentId(dirName);
-        const nestedAgentDir = path.join(agentsRoot, dirName, "agent");
-        // Reserved system ids own state but cannot appear in the configured roster.
-        if (
-          !safeStatSync(nestedAgentDir)?.isDirectory() ||
-          isReservedSystemAgentId(agentId) ||
-          isSharedAuthStoreOwner({
-            ownership: sharedAuthOwnership,
-            agentAuthDbPath: resolveAuthProfileDatabasePath(nestedAgentDir),
-            sharedAuthDbPath,
-          }) ||
-          (liveDefaultAgentDir && areComparablePathsEqual(nestedAgentDir, liveDefaultAgentDir)) ||
-          (configuredIds.has(agentId) &&
-            isReachableConfiguredAgentDir({ agentsRoot, dirName, agentId }))
-        ) {
-          return [];
-        }
-        return [{ dirName, agentId }];
-      })
-      .toSorted(
-        (left, right) =>
-          left.agentId.localeCompare(right.agentId) || left.dirName.localeCompare(right.dirName),
-      );
-  } catch {
-    return [];
-  }
-}
-
 function canWriteDir(dir: string): boolean {
   try {
     fs.accessSync(dir, fs.constants.W_OK);
@@ -229,7 +147,6 @@ function dirPermissionHint(dir: string): string | null {
 function readGroupOrWorldAccessibleMode(targetPath: string): number | null {
   const linkStat = fs.lstatSync(targetPath);
   const isSymlink = linkStat.isSymbolicLink();
-  // Symlink permissions describe the link, not the target. Immutable stores cannot be repaired.
   const stat = isSymlink ? fs.statSync(targetPath) : linkStat;
   const resolvedPath = isSymlink ? fs.realpathSync(targetPath) : targetPath;
   return !resolvedPath.startsWith("/nix/store/") && (stat.mode & 0o077) !== 0 ? stat.mode : null;
@@ -309,8 +226,6 @@ function shouldRequireOAuthDir(cfg: OpenClawConfig, env: NodeJS.ProcessEnv): boo
   if ([...withPersistedAuth].some((channelId) => !withoutPersistedAuth.has(channelId))) {
     return true;
   }
-  // Legacy pairing allowlists lived under credentials/<channel>-allowFrom.json;
-  // only channels with an effective plugin owner need that directory's repair hint.
   for (const [channelId, channelCfg] of Object.entries(channels)) {
     const scopedChannelId = normalizeOptionalLowercaseString(channelId);
     if (!scopedChannelId || !withPersistedAuth.has(scopedChannelId)) {
@@ -375,10 +290,7 @@ export function detectStateIntegrityHealthIssues(
       if (mode !== null) {
         issues.push({ kind: "state-dir-too-open", path: stateDir, mode });
       }
-    } catch {
-      // Legacy noteStateIntegrity reports stat failures. Structured findings
-      // are limited to actionable state that can be inspected safely.
-    }
+    } catch {}
   }
 
   if (
@@ -391,9 +303,7 @@ export function detectStateIntegrityHealthIssues(
       if (mode !== null) {
         issues.push({ kind: "config-file-too-open", path: params.configPath, mode });
       }
-    } catch {
-      // See state-dir stat handling above.
-    }
+    } catch {}
   }
 
   if (stateDirExists) {
@@ -406,8 +316,6 @@ export function detectStateIntegrityHealthIssues(
           issues.push({ kind: "missing-runtime-dir", label, path: dir });
           continue;
         }
-        // Transcript-archive writers create session dirs lazily (session-accessor.sqlite-archive.ts),
-        // and readers tolerate ENOENT, so absence is healthy on fresh profiles.
         continue;
       }
       if (!canWriteDir(dir)) {
@@ -536,7 +444,6 @@ export function stateIntegrityIssueToRepairEffect(
   return issue satisfies never;
 }
 
-/** Emits state integrity warnings and applies selected runtime repairs. */
 export async function noteStateIntegrity(
   cfg: OpenClawConfig,
   prompter: Pick<DoctorPrompter, "confirmRuntimeRepair">,
@@ -720,7 +627,11 @@ export async function noteStateIntegrity(
     }
   }
 
-  const orphanAgentDirs = listOrphanAgentDirs(cfg, stateDir);
+  const orphanAgentDirs = listOrphanAgentDirs(cfg, stateDir, (agentsRoot, error) => {
+    warnings.push(
+      `- Could not scan ${shortenHomePath(agentsRoot)} for orphan agent directories: ${shortenHomeInString(formatErrorMessage(error))}. Check the directory's permissions and owner, then rerun openclaw doctor.`,
+    );
+  });
   if (orphanAgentDirs.length > 0) {
     const labels = orphanAgentDirs
       .slice(0, 3)
@@ -735,7 +646,7 @@ export async function noteStateIntegrity(
         `- Found ${countLabel(orphanAgentDirs.length, "agent directory", "agent directories")} on disk without a matching ${authoredAgentRosterPath} entry.`,
         "  These agents can still have sessions/auth state on disk, but config-driven routing, identity, and model selection will ignore them.",
         `  Examples: ${labels.join(", ")}${remaining > 0 ? `, and ${remaining} more` : ""}`,
-        `  Restore the missing ${authoredAgentRosterPath} entries or remove stale dirs after confirming they are no longer needed: ${shortenHomePath(path.join(stateDir, "agents"))}`,
+        `  Restore the missing ${authoredAgentRosterPath} entries, or retire an agent that is no longer needed with ${formatCliCommand(`openclaw agents delete ${orphanAgentDirs[0]!.agentId}`, env)}, which also removes its database registration. If that reports the agent not found, it has no registration and its directory can be removed by hand from ${shortenHomePath(path.join(stateDir, "agents"))}.`,
       ].join("\n"),
     );
   }
@@ -752,11 +663,7 @@ export async function noteStateIntegrity(
     (left, right) =>
       left.agentId === compatibilityAgentId ? -1 : right.agentId === compatibilityAgentId ? 1 : 0,
   );
-  await preparePluginDoctorContractModules({
-    config: cfg,
-    env,
-    surfaces: ["sessionRouteStateOwners"],
-  });
+  const pluginStateOwners = await preparePluginSessionStateDoctorScan({ cfg, env });
 
   const inspectAgentSessionIntegrity = async (
     target: SessionStoreTarget,
@@ -792,8 +699,18 @@ export async function noteStateIntegrity(
       mainKey: cfg.session?.mainKey,
       sessionScope: cfg.session?.scope,
     });
-    const sqlitePluginStateScanner = createPluginSessionStateDoctorScanner({ agentId, cfg, env });
-    const legacyPluginStateScanner = createPluginSessionStateDoctorScanner({ agentId, cfg, env });
+    const sqlitePluginStateScanner = createPluginSessionStateDoctorScanner({
+      agentId,
+      cfg,
+      env,
+      owners: pluginStateOwners,
+    });
+    const legacyPluginStateScanner = createPluginSessionStateDoctorScanner({
+      agentId,
+      cfg,
+      env,
+      owners: pluginStateOwners,
+    });
     let mainEntry: SessionEntry | undefined;
     const inspectMergedEntry = (sessionKey: string, entry: SessionEntry) => {
       if (sessionKey === mainKey) {
@@ -816,8 +733,6 @@ export async function noteStateIntegrity(
       inspectMergedEntry(sessionKey, entry);
     }
     const sessionPathOpts = resolveSessionFilePathOptions({ agentId, storePath });
-    // Session SQLite migration owns legacy transcript validation and archival.
-    // Repeating it here turns healthy pending imports into integrity warnings.
     if (sqliteEntryCount > 0 || legacyEntries.length > 0) {
       await runPluginSessionStateDoctorRepairs({
         scan: await sqlitePluginStateScanner.result(),
@@ -855,8 +770,6 @@ export async function noteStateIntegrity(
         changes,
       });
 
-      // SQLite-owned transcripts live in the agent DB after import.
-      // Do not require the archived legacy JSONL for those sessions.
       if (!heartbeatMainMoved && mainEntry?.sessionId && !sqliteSessionKeys.has(mainKey)) {
         const transcriptPath = resolveSessionFilePathCore(
           mainEntry.sessionId,
@@ -879,8 +792,6 @@ export async function noteStateIntegrity(
     }
   };
 
-  // A fixed store can map to several agent-owned SQLite targets but only one legacy JSON file.
-  // Scan that file once under the compatibility owner so full-store work is not repeated.
   const inspectedLegacyStores = new Set<string>();
   for (const target of sessionTargets) {
     if (
@@ -906,5 +817,3 @@ export async function noteStateIntegrity(
     note(changes.join("\n"), "Doctor changes");
   }
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

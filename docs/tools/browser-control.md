@@ -1,15 +1,15 @@
 ---
-summary: "OpenClaw browser control API, CLI reference, and scripting actions"
+summary: "OpenClaw browser control API, snapshots and refs, batch actions, and waits"
 read_when:
   - Scripting or debugging the agent browser via the local control API
-  - Looking for the `openclaw browser` CLI reference
   - Adding custom browser automation with snapshots and refs
 title: "Browser control API"
 ---
 
 For setup, configuration, and troubleshooting, see [Browser](/tools/browser).
-This page is the reference for the local control HTTP API, the `openclaw browser`
-CLI, and scripting patterns (snapshots, refs, waits, debug flows).
+This page is the reference for the local control HTTP API and scripting patterns
+(snapshots, refs, batches, waits). Every `openclaw browser` subcommand is in the
+[CLI reference](/cli/browser).
 
 ## Control API (optional)
 
@@ -24,7 +24,7 @@ agent tools, but nothing listens on the loopback control port.
 - Profiles: `GET /profiles`, `POST /profiles/create`, `DELETE /profiles/:name`
 - Tabs: `GET /tabs`, `POST /tabs/open`, `POST /tabs/focus`, `DELETE /tabs/:targetId`, `POST /tabs/action`
 - Snapshot/screenshot/stream: `GET /snapshot`, `POST /screenshot`, `POST /screencast`
-- Actions: `POST /navigate`, `POST /act`
+- Actions: `POST /navigate`, `POST /act`, `POST /operator/input`
 - Hooks: `POST /hooks/file-chooser`, `POST /hooks/dialog`
 - Downloads: `POST /download`, `POST /wait/download`
 - Permissions: `POST /permissions/grant`
@@ -32,6 +32,37 @@ agent tools, but nothing listens on the loopback control port.
 - Network: `POST /response/body`
 - State: `GET /cookies`, `POST /cookies/set`, `POST /cookies/clear`, `GET /storage/:kind`, `POST /storage/:kind/set`, `POST /storage/:kind/clear`
 - Settings: `POST /set/offline`, `POST /set/headers`, `POST /set/credentials`, `POST /set/geolocation`, `POST /set/media`, `POST /set/timezone`, `POST /set/locale`, `POST /set/device`
+
+Cookie acquisition clients that cannot represent browser partition namespaces can
+request `GET /cookies?partition=unpartitioned` with their existing `profile` and
+`targetId`. The same query is available through `browser.request`, including the
+public `openclaw/plugin-sdk/gateway-runtime` client:
+
+```json
+{
+  "method": "GET",
+  "path": "/cookies",
+  "query": {
+    "profile": "openclaw",
+    "targetId": "<selected-target-id>",
+    "partition": "unpartitioned"
+  }
+}
+```
+
+Require `cookiePartition: "unpartitioned"` in the successful response before using
+the rows. Older hosts may ignore the query, so a successful response alone is not
+proof of this contract. The browser filters whole partitioned rows before
+Playwright's cookie normalization, including opaque and nonserializable partitions
+whose opaque marker is present with `false`. Any presence of partition metadata,
+including null or malformed values, excludes the row. Selected ordinary rows retain
+their protocol attributes, including the actual name, value, domain, path, expiry,
+and flags; omitted optional attributes are not synthesized. This opt-in uses a
+page-scoped Chromium protocol read in the selected context, keeps existing profile,
+target, permission, and cancellation checks, and fails rather than falling back to
+lossy acquisition if that read is unsupported. It never changes browser cookies.
+Omitting `partition` preserves the existing Playwright response. Other selector
+values are rejected.
 
 `POST /tabs/action` is the batched form the CLI uses internally for
 `browser tab` subcommands (`{"action":"new"|"label"|"select"|"close"|"list", ...}`).
@@ -97,6 +128,24 @@ Notes:
 - If `gateway.auth.mode` is `none` or `trusted-proxy`, these loopback browser
   routes do not inherit those identity-bearing modes. Keep them loopback-only.
 
+### Operator input
+
+`POST /operator/input` delivers human input from the Control UI browser panel.
+The JSON body has an optional `targetId` and `inputs`, an ordered list of up to
+100 entries: `{"kind":"press","key":...}`, `{"kind":"insertText","text":...}`,
+or `{"kind":"clickCoords","x":...,"y":...}`, validated like the same `POST /act`
+kinds. Agent tools keep using `POST /act`.
+
+Each request runs its inputs under one navigation guard, instead of one guard
+per action, so a burst waits for the guard's 250 ms post-action window once.
+Every document request is policy-checked while the guard is active, as with
+`POST /act`. A main-frame navigation request or commit stops the burst before
+any further input is sent; subframe navigations do not stop it and are still
+checked. The response contains `sent` (inputs delivered, in order) and
+`navigated: true` when a navigation withheld later inputs. A policy denial or
+an open dialog is reported on the request whose input caused it.
+Existing-session profiles answer `501` with code `OPERATOR_INPUT_UNSUPPORTED`.
+
 ### Screencast stream
 
 `POST /screencast` mints a single-use token for a live view of the selected tab.
@@ -119,8 +168,10 @@ viewers receive no further frames or metadata. The loopback HTTP control API
 has no Gateway connection to bind, so its tickets remain TTL-only.
 
 The plugin shares one CDP screencast per profile and tab. Chrome sends JPEG
-frames on repaint, paced to approximately 20 frames per second. Slow viewers
-skip frames instead of building a queue. Navigation immediately retires the
+frames on repaint. Each frame is acknowledged once the first viewer socket has
+taken it, so the frame rate follows the fastest delivery; when every viewer is
+congested the next frame waits 50 ms. Slow viewers skip frames instead of
+building a queue. Navigation immediately retires the
 capture session. A new CDP session starts only after the address is allowed,
 so delayed frames from the previous document cannot enter the new stream.
 A rejected navigation stops the stream.
@@ -227,164 +278,16 @@ Compose container is not durable. Rebuild the image with
 caches, persist `/home/node` with `OPENCLAW_HOME_VOLUME` or a bind mount. See
 [Docker](/install/docker).
 
-## How it works (internal)
+## Snapshots and refs
 
-A small loopback control server accepts HTTP requests and connects to Chromium-based browsers via CDP. Advanced actions (click/type/snapshot/PDF) go through Playwright on top of CDP. When Playwright is missing, only non-Playwright operations are available. The agent sees one stable interface while local/remote browsers and profiles swap freely underneath.
-
-## CLI quick reference
-
-All commands accept `--browser-profile <name>` to target a specific profile, and `--json` for machine-readable output.
-
-<AccordionGroup>
-
-<Accordion title="Basics: status, tabs, open/focus/close">
-
-```bash
-openclaw browser status
-openclaw browser doctor
-openclaw browser doctor --deep    # add a live snapshot check
-openclaw browser start
-openclaw browser start --headless # one-shot local managed headless launch
-openclaw browser stop            # also clears emulation on attach-only/remote CDP
-openclaw browser reset-profile   # moves the profile's browser data to Trash
-openclaw browser tabs
-openclaw browser tab             # shortcut for current tab
-openclaw browser tab new
-openclaw browser tab new --label research
-openclaw browser tab label abcd1234 research
-openclaw browser tab select 2
-openclaw browser tab close 2
-openclaw browser open https://example.com
-openclaw browser focus abcd1234
-openclaw browser close abcd1234
-```
-
-</Accordion>
-
-<Accordion title="Profiles: list, create, delete">
-
-```bash
-openclaw browser profiles
-openclaw browser create-profile --name research --color "#0066CC"
-openclaw browser create-profile --name attach --driver existing-session --cdp-url http://127.0.0.1:9222
-openclaw browser delete-profile --name research
-```
-
-</Accordion>
-
-<Accordion title="Inspection: screenshot, snapshot, console, errors, requests">
-
-```bash
-openclaw browser screenshot
-openclaw browser screenshot --full-page
-openclaw browser screenshot --ref 12        # or --ref e12
-openclaw browser screenshot --labels
-openclaw browser snapshot
-openclaw browser snapshot --format aria --limit 200
-openclaw browser snapshot --interactive --compact --depth 6
-openclaw browser snapshot --efficient
-openclaw browser snapshot --labels
-openclaw browser snapshot --urls
-openclaw browser snapshot --selector "#main" --interactive
-openclaw browser snapshot --frame "iframe#main" --interactive
-openclaw browser snapshot --out snapshot.txt
-openclaw browser console --level error
-openclaw browser errors --clear
-openclaw browser requests --filter api --clear
-openclaw browser pdf
-openclaw browser responsebody "**/api" --max-chars 5000
-```
-
-</Accordion>
-
-<Accordion title="Actions: navigate, click, type, drag, wait, evaluate">
-
-```bash
-openclaw browser navigate https://example.com
-openclaw browser resize 1280 720
-openclaw browser click 12 --double           # or e12 for role refs
-openclaw browser click-coords 120 340        # viewport coordinates
-openclaw browser type 23 "hello" --submit
-openclaw browser press Enter
-openclaw browser hover 44
-openclaw browser scrollintoview e12
-openclaw browser drag 10 11
-openclaw browser select 9 OptionA OptionB
-openclaw browser download e12 report.pdf
-openclaw browser waitfordownload report.pdf
-openclaw browser upload /tmp/openclaw/uploads/file.pdf
-openclaw browser upload /tmp/openclaw/uploads/file.pdf --ref e12
-openclaw browser upload media://inbound/file.pdf
-openclaw browser fill --fields '[{"ref":"1","type":"text","value":"Ada"}]'
-openclaw browser dialog --accept
-openclaw browser dialog --dismiss --dialog-id d1
-openclaw browser wait --text "Done"
-openclaw browser wait "#main" --url "**/dash" --load networkidle --fn "window.ready===true"
-openclaw browser evaluate --fn '(el) => el.textContent' --ref 7
-openclaw browser evaluate --fn 'const title = document.title; return title;'
-openclaw browser evaluate --timeout-ms 30000 --fn 'async () => { await window.ready; return true; }'
-openclaw browser highlight e12
-openclaw browser trace start
-openclaw browser trace stop
-```
-
-</Accordion>
-
-<Accordion title="State: cookies, storage, offline, headers, geo, device">
-
-```bash
-openclaw browser cookies
-openclaw browser cookies set session abc123 --url "https://example.com"
-openclaw browser cookies clear
-openclaw browser storage local get
-openclaw browser storage local set theme dark
-openclaw browser storage session clear
-openclaw browser set offline on
-openclaw browser set headers --headers-json '{"X-Debug":"1"}'
-openclaw browser set credentials user pass            # --clear to remove
-openclaw browser set geo 37.7749 -122.4194 --origin "https://example.com"
-openclaw browser set media dark
-openclaw browser set timezone America/New_York
-openclaw browser set locale en-US
-openclaw browser set device "iPhone 14"
-```
-
-</Accordion>
-
-</AccordionGroup>
-
-Notes:
-
-- The agent-facing `browser` tool exposes `action=download` (required `ref` and
-  `path`) and `action=waitfordownload` (optional `path`). Both return the saved
-  download URL, suggested filename, and guarded local path. Explicit download
-  interception is available for managed Playwright profiles. Existing-session
-  profiles return an unsupported-operation error.
-- Prefer atomic chooser uploads: pass the trigger `--ref` with the upload so OpenClaw arms and clicks in one request. Paths-only `upload` remains supported when a later trigger is intentional. Use `--input-ref` or `--element` to set a file input directly. `dialog` is an arming call. Run it before the click/press that triggers the dialog. If an action opens a modal, the action response includes `blockedByDialog` and `browserState.dialogs.pending`. Pass that `dialogId` to respond directly. Dialogs handled outside OpenClaw appear under `browserState.dialogs.recent`.
-- Cancelling a pending locator click, typing, or upload operation leaves other tabs connected. Upload waiters belong to the selected tab. A new upload on that tab replaces its previous waiter.
-- `click`/`type`/etc require a `ref` from `snapshot` (for example, Playwright ref `f1e12`, role ref `e12`, or actionable ARIA ref `ax12`). Copy the returned ref unchanged, including any frame prefix. CSS selectors are intentionally not supported for actions. Use `click-coords` when the visible viewport position is the only reliable target.
-- Download and trace paths are constrained to OpenClaw temp roots: `/tmp/openclaw{,/downloads}` (fallback: `${os.tmpdir()}/openclaw/...`).
-- `upload` accepts files from the OpenClaw temp uploads root and
-  OpenClaw-managed inbound media. Managed inbound media can be referenced as
-  `media://inbound/<id>`, sandbox-relative `media/inbound/<id>`, or a resolved
-  path inside the managed inbound media directory. Nested media refs,
-  traversal, symlinks, hardlinks, and arbitrary local paths are still rejected.
-- `upload` can also set file inputs directly via `--input-ref` or `--element`; these operations honor the upload timeout.
-- Dialog prompt text preserves whitespace and empty strings exactly. Reading all local or session storage preserves empty keys and keys such as `__proto__`.
-
-Stable tab ids and labels survive Chromium raw-target replacement when OpenClaw
-can prove the replacement tab, such as a unique old/new pair for the same URL or
-a single old tab becoming a single new tab after form submission. Ambiguous
-duplicate-URL replacements receive fresh handles. Raw target ids are still
-volatile. Prefer `suggestedTargetId` from `tabs` in scripts.
-
-Snapshot flags at a glance:
+Snapshot flags:
 
 - `--format ai` (default with Playwright): AI snapshot with native Playwright refs, including frame-qualified refs such as `f1e12`.
 - `--format aria`: accessibility tree with `axN` refs. When Playwright is available, OpenClaw binds refs with backend DOM ids to the live page. Follow-up actions can then use them. Otherwise treat the output as inspection-only.
 - `--efficient` (or `--mode efficient`): compact role snapshot preset. Set `browser.snapshotDefaults.mode: "efficient"` to make this the default (see [Gateway configuration](/gateway/config-browser-ui-desktop#browser)).
 - `--interactive`, `--compact`, `--depth`, `--selector` force a role snapshot with `ref=e12` refs. `--frame "<iframe>"` scopes role snapshots to an iframe.
 - Selector- and frame-scoped role refs bind to the captured DOM controls, including shadow DOM and external `aria-owns` members. Reordering controls does not retarget those refs. Removed controls or failed bindings require a new snapshot instead of matching another control by name.
+- `--depth` (and the efficient preset's default depth) does not count ignored nodes or unnamed generic wrappers, so controls inside deeply nested `div`s stay within reach. Page-wide snapshots still show those wrapper lines.
 - In scoped role snapshots, ignored nodes and unnamed generic wrappers are transparent before depth filtering. Depth counts the remaining role nodes from the selected root; wrapper lines and ref numbers can differ from older snapshots. State attributes, URL appendices, and output limits still apply.
 - A selector-scoped snapshot is a point-in-time observation. If no element matches at request time, it returns an empty snapshot immediately. It does not wait for the snapshot timeout. Use `openclaw browser wait "<selector>"` when the page is expected to add the element later.
 - `--selector` does not change the behavior of page-wide or frame-scoped transport failures. Those still use the configured snapshot timeout and diagnostics.
@@ -397,8 +300,6 @@ Snapshot flags at a glance:
   full-page/ref/element projection helper. Without Playwright or chrome-mcp,
   labeled screenshots are not available.
 - `--urls` appends discovered link destinations to AI snapshots.
-
-## Snapshots and refs
 
 OpenClaw supports three "snapshot" styles:
 
@@ -436,7 +337,7 @@ OpenClaw supports three "snapshot" styles:
   also expose `newElements`, and add a count footer when the value is nonzero.
   Structured `--format aria` snapshots with `axN` refs do not use delta markers.
 - Contributors: the raw-CDP fallback path has a Docker proof lane, described in
-  [Docker test suites](/reference/test/docker).
+  [Docker test suites](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/docker.md).
 
 Ref behavior:
 
@@ -497,8 +398,10 @@ profiles. Send actions individually there.
 
 You can wait on more than just time/text:
 
-- Wait for URL (globs supported by Playwright):
+- Wait for URL:
   - `openclaw browser wait --url "**/dash"`
+  - On every profile driver and for `responsebody`, `*` matches within one path segment, `**` matches across `/`, and a pattern with `*` must match the whole URL, including any query string.
+  - Managed and raw CDP profiles follow Playwright's URL glob rules: `/**/` also matches zero segments, `{a,b}` matches either alternative, `\` escapes the next character, a full URL in the pattern is normalized first (scheme and host case, default port, a missing `/` path), and a pattern without glob syntax, such as `https://example.com/dash`, must equal the whole URL. On existing-session profiles and for `responsebody`, braces and `\` are plain characters, `/**/` needs both slashes, a pattern without `*`, such as `/dash` or a full URL, matches any URL that contains it, and `*` alone matches any URL.
 - Wait for load state:
   - `openclaw browser wait --load networkidle`
   - Supported on managed `openclaw` and raw/remote CDP profiles. Profiles using the `existing-session` driver (including the default `user` profile) reject `networkidle`. Use `--url`, `--text`, a selector, or `--fn` waits there.
@@ -517,83 +420,17 @@ openclaw browser wait "#main" \
   --timeout-ms 15000
 ```
 
-## Debug workflows
-
-When an action fails (e.g. "not visible", "strict mode violation", "covered"):
-
-1. `openclaw browser snapshot --interactive`
-2. Use `click <ref>` / `type <ref>` (prefer role refs in interactive mode)
-3. If it still fails: `openclaw browser highlight <ref>` to see what Playwright is targeting
-4. If the page behaves oddly:
-   - `openclaw browser errors --clear`
-   - `openclaw browser requests --filter api --clear`
-5. For deep debugging: record a trace:
-   - `openclaw browser trace start`
-   - reproduce the issue
-   - `openclaw browser trace stop` (prints `TRACE:<path>`)
-
-## JSON output
-
-`--json` is for scripting and structured tooling.
-
-Examples:
-
-```bash
-openclaw browser --json status
-openclaw browser --json snapshot --interactive
-openclaw browser --json requests --filter api
-openclaw browser --json cookies
-```
-
-Role snapshots in JSON include `refs` plus a small `stats` block (lines/chars/refs/interactive) so tools can reason about payload size and density.
-
-## State and environment knobs
-
-These are useful for "make the site behave like X" workflows:
-
-- Cookies: `cookies`, `cookies set`, `cookies clear`
-- Storage: `storage local|session get|set|clear`
-- Offline: `set offline on|off`
-- Headers: `set headers --headers-json '{"X-Debug":"1"}'` (or the positional form `set headers '{"X-Debug":"1"}'`)
-- HTTP basic auth: `set credentials user pass` (or `--clear`)
-- Geolocation: `set geo <lat> <lon> --origin "https://example.com"` (or `--clear`)
-- Media: `set media dark|light|no-preference|none`
-- Timezone / locale: `set timezone ...`, `set locale ...`
-- Device / viewport:
-  - `set device "iPhone 14"` (Playwright device presets)
-  - `set viewport 1280 720`
-
 ## Security and privacy
 
 - The openclaw browser profile may contain logged-in sessions. Treat it as sensitive.
 - `browser act kind=evaluate` / `openclaw browser evaluate` and `wait --fn`
   execute arbitrary JavaScript in the page context. Prompt injection can steer
   this. Disable it with `browser.evaluateEnabled=false` if you do not need it.
-- `openclaw browser evaluate --fn` accepts a function source, an expression, or
-  a statement body. Statement bodies are wrapped as async functions, so use
-  `return` for the value you want back. Use `--timeout-ms <ms>` when the
-  page-side function may need longer than the default evaluate timeout. The Gateway
-  parses this input for routing; supplied JavaScript runs only inside the page.
-- For logins and anti-bot notes (X/Twitter, etc.), see [Browser login + X/Twitter posting](/tools/browser-login).
-- Keep the Gateway/node host private (loopback or tailnet-only).
-- Remote CDP endpoints are powerful. Tunnel and protect them.
-
-Strict-mode example (block private/internal destinations by default):
-
-```json5
-{
-  browser: {
-    ssrfPolicy: {
-      dangerouslyAllowPrivateNetwork: false,
-      allowedHostnames: ["*.example.com", "example.com", "localhost"],
-    },
-  },
-}
-```
+- Keep the Gateway/node host private (loopback or tailnet-only), and tunnel and
+  protect remote CDP endpoints. See [Browser security](/gateway/security/browser-control).
 
 ## Related
 
 - [Browser](/tools/browser) - overview, configuration, profiles, security
-- [Browser login](/tools/browser-login) - signing in to sites
-- [Browser Linux troubleshooting](/tools/browser-linux-troubleshooting)
-- [Browser WSL2 troubleshooting](/tools/browser-wsl2-windows-remote-cdp-troubleshooting)
+- [`openclaw browser` CLI](/cli/browser) - every subcommand and flag
+- [Browser troubleshooting](/tools/browser/troubleshooting)

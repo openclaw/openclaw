@@ -8,7 +8,6 @@ import {
 } from "./media-facts.js";
 import type { PromptImageOrderEntry } from "./prompt-image-order.js";
 
-/** Stored images require vision; facts already replaced by text descriptions do not. */
 export function hasPromptImageInput(input?: {
   images?: readonly unknown[];
   imageOrder?: readonly PromptImageOrderEntry[];

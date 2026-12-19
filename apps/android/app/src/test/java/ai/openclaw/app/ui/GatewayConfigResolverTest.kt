@@ -440,6 +440,42 @@ class GatewayConfigResolverTest {
     assertEquals("bootstrap-1", decoded?.bootstrapToken)
     assertNull(decoded?.token)
     assertNull(decoded?.password)
+    assertNull(decoded?.tlsFingerprintSha256)
+  }
+
+  @Test
+  fun decodeGatewaySetupCodeParsesTlsFingerprint() {
+    val fingerprint = "ab01".repeat(16)
+    val setupCode =
+      encodeSetupCode("""{"url":"wss://gateway.example","bootstrapToken":"bootstrap-1","tlsFingerprint":"$fingerprint"}""")
+
+    assertEquals(fingerprint, decodeGatewaySetupCode(setupCode)?.tlsFingerprintSha256)
+  }
+
+  @Test
+  fun decodeGatewaySetupCodeNormalizesPrefixedTlsFingerprint() {
+    val fingerprint = "sha256:" + List(32) { "AB" }.joinToString(":")
+    val setupCode = encodeSetupCode("""{"url":"wss://gateway.example","tlsFingerprint":"$fingerprint"}""")
+
+    assertEquals("ab".repeat(32), decodeGatewaySetupCode(setupCode)?.tlsFingerprintSha256)
+  }
+
+  @Test
+  fun decodeGatewaySetupCodeRejectsInvalidTlsFingerprint() {
+    for (fingerprint in listOf("\"bad-pin\"", "\"\"", "null", "42")) {
+      val setupCode = encodeSetupCode("""{"url":"wss://gateway.example","tlsFingerprint":$fingerprint}""")
+
+      assertNull(decodeGatewaySetupCode(setupCode))
+      assertScannedSetupCodeRejected(setupCode, GatewayEndpointValidationError.INVALID_URL)
+    }
+  }
+
+  @Test
+  fun decodeGatewaySetupCodeRejectsTlsFingerprintOnCleartextEndpoint() {
+    val fingerprint = "ab".repeat(32)
+    val setupCode = encodeSetupCode("""{"url":"ws://gateway.local","tlsFingerprint":"$fingerprint"}""")
+
+    assertNull(decodeGatewaySetupCode(setupCode))
   }
 
   @Test

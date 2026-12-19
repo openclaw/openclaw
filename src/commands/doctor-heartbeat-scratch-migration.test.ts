@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -105,28 +106,82 @@ function sharedHeartbeatConfig(workspace: string, ollamaEvery = "0m") {
 }
 
 describe("HEARTBEAT.md cron scratch migration", () => {
-  it.each(["file", "imported scratch"])(
-    "retires a checklist with an entry-less tasks: marker from %s",
-    async (source) => {
-      const content = "# Checklist\n\ntasks:\n- check the queue\n- review alerts\n";
-      const fixture = await createFixture(content);
-      if (source === "imported scratch") {
-        await migrate(fixture.cfg);
-      }
-
-      const retired = await retireHeartbeatWithDoctor(fixture.cfg);
-
-      expect(retired.agents?.defaults?.heartbeat).toBeUndefined();
-      const { monitor, storePath } = await loadMonitor();
-      expect(readCronJobScratchState(storePath, monitor.id).scratch?.content).toBe(content);
-      expect(receipt(storePath)).toMatchObject({ jobId: monitor.id, phase: "complete" });
+  it.each(
+    ["file", "imported scratch"].flatMap((source) =>
+      Object.entries({ LF: "\n", CRLF: "\r\n", CR: "\r" }).flatMap(([ending, newline]) =>
+        [
+          {
+            profile: "entry-less marker",
+            lines: ["# Checklist", "", "tasks:", "- check the queue", "- review alerts"],
+          },
+          {
+            profile: "repeated markers",
+            lines: [
+              "# Checklist",
+              "",
+              "tasks:",
+              "tasks:",
+              "- check the queue",
+              "tasks:",
+              "- review alerts",
+            ],
+          },
+          {
+            profile: "commented task",
+            lines: [
+              "# Checklist",
+              "",
+              "tasks:",
+              "- check the queue",
+              "<!--",
+              "tasks:",
+              "  - name: hidden",
+              "    interval: 1h",
+              "    prompt: Do not schedule this comment",
+              "-->",
+              "- review alerts",
+            ],
+          },
+        ].map(({ profile, lines }) => ({
+          source,
+          ending,
+          profile,
+          content: lines.join(newline) + newline,
+        })),
+      ),
+    ),
+  )("retires $profile from $source with $ending line endings", async ({ source, content }) => {
+    const fixture = await createFixture(source === "file" ? content : undefined);
+    if (source === "imported scratch") {
+      const storePath = resolveCronJobsStorePathFromConfig(fixture.cfg);
+      const monitors = await ensureHeartbeatMonitorJobs(fixture.cfg, storePath);
+      expect(
+        writeCronJobScratchForMaintenance({
+          storePath,
+          jobId: monitors.get("main")!.id,
+          content,
+          expectedRevision: 0,
+          sourceSha256: createHash("sha256").update(content).digest("hex"),
+        }),
+      ).toMatchObject({ ok: true });
+      expect(receipt(storePath)).toMatchObject({ phase: "pending" });
       await expect(fs.lstat(fixture.heartbeatPath)).rejects.toMatchObject({ code: "ENOENT" });
-      const jobs = (await loadCronJobsStore(storePath)).jobs;
-      expect(jobs).toHaveLength(1);
-      await retireHeartbeatWithDoctor(retired);
-      expect((await loadCronJobsStore(storePath)).jobs).toEqual(jobs);
-    },
-  );
+    }
+
+    const retired = await retireHeartbeatWithDoctor(fixture.cfg);
+
+    expect(retired.agents?.defaults?.heartbeat).toBeUndefined();
+    const { monitor, storePath } = await loadMonitor();
+    const scratch = readCronJobScratchState(storePath, monitor.id);
+    expect(scratch.scratch?.content).toBe(content);
+    expect(receipt(storePath)).toMatchObject({ jobId: monitor.id, phase: "complete" });
+    await expect(fs.lstat(fixture.heartbeatPath)).rejects.toMatchObject({ code: "ENOENT" });
+    const jobs = (await loadCronJobsStore(storePath)).jobs;
+    expect(jobs).toHaveLength(1);
+    await retireHeartbeatWithDoctor(retired);
+    expect((await loadCronJobsStore(storePath)).jobs).toEqual(jobs);
+    expect(readCronJobScratchState(storePath, monitor.id)).toEqual(scratch);
+  });
 
   it("retains an incomplete task source before importing or archiving it", async () => {
     const content = "tasks:\n- name: inbox\n  interval: 1h\n";
@@ -434,8 +489,6 @@ describe("HEARTBEAT.md cron scratch migration", () => {
 
     expect(result.warnings.join("\n")).toContain("changed before the migration claim");
     await expectFile(fixture.heartbeatPath, "concurrent replacement\n");
-    // Nothing may be committed for a failed claim: scratch would otherwise
-    // shadow the restored replacement file on the next heartbeat.
     expect(result.changes).toEqual([]);
     const { monitor, storePath } = await loadMonitor();
     expect(readCronJobScratchState(storePath, monitor.id)).toEqual({ currentRevision: 0 });
@@ -444,8 +497,6 @@ describe("HEARTBEAT.md cron scratch migration", () => {
   it("never clobbers a recreated file when restoring a failed claim", async () => {
     const fixture = await createFixture("claimed original\n");
     const realpath = fs.realpath.bind(fs);
-    // Fail the claim after the rename, and recreate the destination before the
-    // restore runs — the classic editor atomic-save race.
     vi.spyOn(fs, "realpath").mockImplementation(async (target) => {
       if (String(target).includes(".doctor-importing-")) {
         await fs.writeFile(fixture.heartbeatPath, "editor rewrite\n", "utf8");
@@ -467,8 +518,6 @@ describe("HEARTBEAT.md cron scratch migration", () => {
   it("recovers an interrupted migration claim on the next doctor --fix", async () => {
     const fixture = await createFixture();
     const content = "interrupted checklist\n";
-    // Simulate a crash after the claim rename: only the claim file exists.
-    // Use a provably dead PID so recovery does not treat it as an active run.
     const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
     await fs.writeFile(
       `${fixture.heartbeatPath}.doctor-importing-${deadPid}-deadbeefdead`,
@@ -494,7 +543,6 @@ describe("HEARTBEAT.md cron scratch migration", () => {
 
   it("refuses to steal a claim held by a live doctor process", async () => {
     const fixture = await createFixture();
-    // This test's own PID is trivially alive and not ours-by-name.
     const claimPath = `${fixture.heartbeatPath}.doctor-importing-1-abcdefabcdef`;
     await fs.writeFile(claimPath, "in-flight migration\n", "utf8");
 

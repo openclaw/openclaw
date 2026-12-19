@@ -85,8 +85,6 @@ export async function stageLiveAuthProfiles(
       continue;
     }
     const targetAgentDir = path.join(tempStateDir, "agents", agentId, "agent");
-    // Copy the canonical portable view, including shared static credentials;
-    // never clone session databases or acquire another OAuth refresh owner.
     await withAuthProfileStoreAgentDir(targetAgentDir, tempStateDir, () =>
       saveAuthProfileStore(portable.store, targetAgentDir, { syncExternalCli: false }),
     );

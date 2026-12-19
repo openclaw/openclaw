@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { connections } from "./connections.js";
-import { markdown, resolveLinks } from "./markdown-links.js";
+import { linkSpans, markdown, resolveLinks } from "./markdown-links.js";
 import { effectiveRecord } from "./merge.js";
 import type { Envelope, LoadedRecord } from "./model.js";
 import { recordPath } from "./record-path.js";
@@ -27,7 +27,6 @@ const record = (
   valid: true,
   lifecycle: "active",
   revision: 1,
-  // Fixture metadata carries only the envelope fields link resolution reads.
   metadata: { aliases: [], lifecycle: "active", ...extra } as Envelope,
 });
 
@@ -101,6 +100,26 @@ it("Markdown tokenization excludes code, escapes, HTML, images and generated bac
     resolveLinks(record("source", "Source", "source.md", body), []).map(({ href }) => href),
   ).toStrictEqual(["../people/alex.md", "#wiki=Alex", "people/alex.md"]);
 });
+it("ignores image-alt links while retaining visible links in containers", () => {
+  const body = [
+    "> ![alt [[Hidden wiki]]](image.png) [[Quoted]]",
+    "",
+    "- ![alt [Hidden](hidden.md)](image.png) [Listed](listed.md)",
+    "",
+    "| Links |",
+    "| --- |",
+    "| ![alt [[Hidden cell]]](image.png) [[Cell]] |",
+  ].join("\n");
+  const rendered = markdown.parse(body);
+  const expected = ["#wiki=Quoted", "listed.md", "#wiki=Cell"];
+  expect(
+    resolveLinks(record("source", "Source", "source.md", body), []).map(({ href }) => href),
+  ).toStrictEqual(expected);
+  expect(linkSpans(body).map(({ href }) => href)).toStrictEqual(expected);
+  expect(rendered).not.toMatch(/<a href="(?:#wiki=Hidden|hidden\.md)/);
+  expect(markdown.parse(body)).toBe(rendered);
+});
+
 it("comments are invisible while code examples and other HTML stay escaped", () => {
   const source =
     "Before <!-- project: path:/private/workspace --> after\n\n<!-- hidden\n[[Secret]]\n-->\n\n`<!-- inline example -->`\n\n```html\n<!-- fenced example -->\n```\n\n&lt;!-- escaped example --&gt;\n\n<script>unsafe()</script>";
@@ -125,8 +144,6 @@ it("backlink markers inside code do not suppress subsequent authored links", () 
   ).toStrictEqual(["#wiki=Alex"]);
 });
 it("links in one block longer than the regexp backtracking cap are still found", () => {
-  // About 120,000 lines without a blank line; JavaScriptCore stops matching one
-  // paragraph after roughly 49,000 lines.
   const lines = "Capacity needle paragraph with Unicode é.\n".repeat(120_000);
   expect(
     resolveLinks(
@@ -177,16 +194,20 @@ it("derived backlinks deduplicate passages, reflect edits, exclude unavailable r
   };
   const hidden = record("h", "Hidden", "people/hidden.md", "[[Alex]]", { record_class: "fixture" });
   const data: ScanResult = {
+    recall: new Map(),
     records: [a, s, edge, hidden],
     ontology: null,
     sources: [],
     issues: [],
+    verifiedOccurrenceExcerpts: new Map(),
     checkedAt: "",
   };
   const c = connections(data, { id: "a" });
   expect(c.connections.filter((r) => r.direction === "backlinks").length).toBe(1);
   expect(c.connections.filter((r) => r.direction === "outgoing").length).toBe(1);
-  expect(connections(data, { id: "s", direction: "links" }).connections[0]!.record.id).toBe("a");
+  expect(connections(data, { id: "s", direction: "links" }).connections[0]).toMatchObject({
+    id: "a",
+  });
   expect(connections(data, { id: "a" }, new Set(["s"])).total).toBe(0);
   s.body = "No longer linked.";
   expect(connections(data, { id: "a", direction: "backlinks" }).total).toBe(0);

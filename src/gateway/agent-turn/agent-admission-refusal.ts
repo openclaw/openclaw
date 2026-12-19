@@ -11,18 +11,15 @@ type AgentAdmissionRefusal = Readonly<{
   stage: AgentAdmissionStage;
 }>;
 const refusals = new WeakMap<object, AgentAdmissionRefusal>();
-/** The dispatch ports refusal uses; agent-tool readers import this module, so it stays a leaf. */
 type AgentPreacceptRefusalPorts = {
   releaseUnacceptedReservation: () => boolean;
   io: { emitAcceptance: (acceptance: readonly [false, undefined, ErrorShape]) => void };
 };
-/** Admission advances `stage` as it passes each preparation boundary. */
 type AgentPreacceptRefusal = {
   (error: ErrorShape): Promise<undefined>;
   stage: AgentAdmissionStage;
 };
 
-/** Admission alone stamps the original guard cause after joining its cleanup. */
 function recordAgentAdmissionRefusal(
   error: unknown,
   stage: AgentAdmissionStage,
@@ -37,7 +34,6 @@ function recordAgentAdmissionRefusal(
   }
 }
 
-/** Read the paired host facts; an error flag or plugin-authored JSON never supplies proof. */
 export function readAgentSelfHeldRefusal(error: unknown) {
   const held = readPreparedRuntimeSelfHold(error);
   if (!held) {

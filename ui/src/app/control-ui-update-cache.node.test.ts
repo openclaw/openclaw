@@ -115,7 +115,6 @@ it("keeps updated imports cache-stable without reusing changed immutable assets"
   const extraction = await fixture({ cssCodeSplit: false });
   const runtime = await fixture({ runtimeEdition: 2 });
   const rooted = await fixture({ base: "/control/" });
-  // Deep-linked documents must resolve the same aliases as imports inside /assets/.
   for (const [alias, target] of Object.entries(rooted.imports)) {
     expect(alias).toMatch(/^\/control\/assets\//u);
     expect(target).toMatch(/^\/control\/assets\//u);
@@ -139,7 +138,6 @@ it("keeps updated imports cache-stable without reusing changed immutable assets"
   );
   expect(runtime.connection.fileName).not.toBe(original.connection.fileName);
 
-  // A collision would poison the immutable browser cache even when a reload works.
   const builds = [original, leaf, css, expanded, extraction, runtime];
   for (const before of builds) {
     for (const after of builds) {
@@ -150,5 +148,36 @@ it("keeps updated imports cache-stable without reusing changed immutable assets"
         }
       }
     }
+  }
+});
+
+it("builds hoisted installs that nest one package version under several dependents", async () => {
+  const root = tempDirs.make("control-ui-update-cache-hoisted-");
+  const files: Record<string, string> = {
+    "index.html": '<script type="module" src="./entry.js"></script>',
+    "entry.js": 'import "a"; import "b";',
+  };
+  for (const dependent of ["a", "b"]) {
+    files[`node_modules/${dependent}/index.js`] = 'import "dup";';
+    files[`node_modules/${dependent}/node_modules/dup/index.js`] = "globalThis.dup = 1;";
+  }
+  for (const [name, source] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(root, name)), { recursive: true });
+    await fs.writeFile(path.join(root, name), source);
+  }
+  const plugins = controlUiUpdateCachePlugins();
+  const result = await build({
+    root,
+    configFile: false,
+    logLevel: "silent",
+    plugins,
+    build: { write: false },
+  });
+  const output = Array.isArray(result) || !("output" in result) ? [] : result.output;
+  const moduleIds = output.flatMap((item) => (item.type === "chunk" ? item.moduleIds : []));
+  for (const dependent of ["a", "b"]) {
+    expect(moduleIds).toContain(
+      path.join(root, `node_modules/${dependent}/node_modules/dup/index.js`),
+    );
   }
 });

@@ -1,9 +1,10 @@
-// Trajectory runtime records bounded session events into SQLite-backed storage.
 import { hash } from "node:crypto";
 import type { DiagnosticProjectionPolicy } from "@openclaw/ai/diagnostics";
 import { projectPreparedDiagnosticValue } from "@openclaw/ai/internal/shared";
 import { getPublishedRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { parseByteSize } from "../cli/parse-bytes.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { SessionTranscriptRuntimeTarget } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { memoizeFrozenPlainDataProjection } from "../shared/immutable-data.js";
@@ -12,8 +13,10 @@ import { safeJsonStringify } from "../utils/safe-json.js";
 import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import {
   TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES,
+  TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS,
   TRAJECTORY_RUNTIME_EVENT_MAX_BYTES,
 } from "./paths.js";
+import { fragmentTrajectorySnapshot } from "./runtime-snapshot.js";
 import { createSqliteTrajectoryRuntimeSink } from "./runtime-store-writer.js";
 import type { TrajectoryEvent, TrajectoryToolDefinition } from "./types.js";
 
@@ -33,7 +36,6 @@ type TrajectoryRuntimeInit = {
   workspaceDir?: string;
 };
 
-const TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS = 32_768;
 const TRAJECTORY_RUNTIME_DATA_ARRAY_MAX_ITEMS = 64;
 const TRAJECTORY_RUNTIME_DATA_OBJECT_MAX_KEYS = 64;
 const TRAJECTORY_RUNTIME_DATA_MAX_DEPTH = 6;
@@ -42,8 +44,6 @@ const TRAJECTORY_TOOL_CACHE_MAX_CHARS = 16_384;
 const TRAJECTORY_TOOL_CACHE_MAX_ENTRIES = 256;
 const toolParameterProjections = new Map<string, string>();
 const TRAJECTORY_PAYLOAD_PROJECTION = {
-  // Every JSON object needs at least two bytes. Avoid a second, smaller budget
-  // corrupting payloads that fit the event limit, including explicit bound markers.
   maxNodes: TRAJECTORY_RUNTIME_EVENT_MAX_BYTES / 2,
   maxKeys: TRAJECTORY_RUNTIME_DATA_OBJECT_MAX_KEYS + 2,
   redactCredentials: false,
@@ -59,10 +59,6 @@ const TRAJECTORY_PAYLOAD_PROJECTION = {
   }),
 } satisfies DiagnosticProjectionPolicy;
 
-// Oversized events first shed repeated conversation state while keeping the
-// rest of their schema-v1 payload. The compact fallback then preserves keys
-// that remain useful even when every nonessential field must be dropped.
-// sanitizeTrajectoryPayload bounds prompt strings before this limiter runs.
 const TRAJECTORY_RUNTIME_OVERSIZE_DROP_FIRST_DATA_KEYS = [
   "messagesSnapshot",
   "messages",
@@ -87,14 +83,74 @@ const OVERSIZE_PRESERVED_DATA_KEYS = [
   "prompt",
 ] as const;
 
-function truncateOversizedTrajectoryEvent(
+function prepareTrajectoryEventJson(event: TrajectoryEvent) {
+  const prefix = `${JSON.stringify({ ...event, data: undefined }).slice(0, -1)},"data":{`;
+  const prefixBytes = Buffer.byteLength(prefix) + 2;
+  const encodeField = (key: string, value: unknown) => {
+    const json = JSON.stringify(value);
+    const keyJson = JSON.stringify(key);
+    return {
+      value,
+      json,
+      keyJson,
+      bytes: json === undefined ? 0 : Buffer.byteLength(keyJson) + 1 + Buffer.byteLength(json),
+    };
+  };
+  const fields = new Map(
+    Object.entries(event.data!).map(([key, value]) => [key, encodeField(key, value)]),
+  );
+  let bytes = prefixBytes;
+  let count = 0;
+  for (const field of fields.values()) {
+    if (field.json !== undefined) {
+      bytes += field.bytes + (count++ ? 1 : 0);
+    }
+  }
+  return {
+    bytes,
+    stringify: (next: TrajectoryEvent): string | undefined => {
+      const parts: string[] = [];
+      let size = prefixBytes;
+      for (const [key, value] of Object.entries(next.data!)) {
+        const prepared = fields.get(key);
+        const field = prepared && prepared.value === value ? prepared : encodeField(key, value);
+        if (field.json !== undefined) {
+          size += field.bytes + (parts.length ? 1 : 0);
+          if (parts.length) {
+            parts.push(",");
+          }
+          parts.push(field.keyJson, ":", field.json);
+        }
+      }
+      return size <= TRAJECTORY_RUNTIME_EVENT_MAX_BYTES
+        ? `${prefix}${parts.join("")}}}`
+        : undefined;
+    },
+  };
+}
+
+function serializeBoundedTrajectoryEvent(
   event: TrajectoryEvent,
-  line: string,
   stringify: (event: TrajectoryEvent) => string | null | undefined,
-): string | undefined {
-  const bytes = Buffer.byteLength(line, "utf8");
+  maxCaptureBytes: number | undefined,
+  measuredBytes?: number,
+): Array<{ event: TrajectoryEvent; line: string }> | undefined {
+  const line = measuredBytes === undefined ? stringify(event) : undefined;
+  if (measuredBytes === undefined && !line) {
+    return undefined;
+  }
+  const bytes = measuredBytes ?? Buffer.byteLength(line!, "utf8");
   if (bytes <= TRAJECTORY_RUNTIME_EVENT_MAX_BYTES) {
-    return line;
+    const serialized = line ?? stringify(event);
+    return serialized ? [{ event, line: serialized }] : undefined;
+  }
+
+  const fragments =
+    maxCaptureBytes === undefined
+      ? undefined
+      : fragmentTrajectorySnapshot(event, bytes, maxCaptureBytes);
+  if (fragments) {
+    return fragments;
   }
 
   const originalData = event.data ?? {};
@@ -123,7 +179,7 @@ function truncateOversizedTrajectoryEvent(
       },
     });
     if (reduced && Buffer.byteLength(reduced, "utf8") <= TRAJECTORY_RUNTIME_EVENT_MAX_BYTES) {
-      return reduced;
+      return [{ event, line: reduced }];
     }
   }
 
@@ -164,7 +220,7 @@ function truncateOversizedTrajectoryEvent(
     }
     preservedDataKeys.delete(key);
   }
-  return best;
+  return best ? [{ event, line: best }] : undefined;
 }
 
 function truncatedTrajectoryValue(reason: string, details: Record<string, unknown> = {}): unknown {
@@ -175,7 +231,7 @@ function limitTrajectoryPayloadValue(
   value: unknown,
   depth = 0,
   seen: WeakSet<object> = new WeakSet(),
-  serialization?: { needsSafeJson?: boolean; jsonCacheable?: boolean },
+  serialization?: { needsSafeJson?: boolean; jsonCacheable?: boolean; stringChars?: number },
 ): unknown {
   if (typeof value === "string") {
     if (value.length > TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS) {
@@ -183,6 +239,9 @@ function limitTrajectoryPayloadValue(
         originalChars: value.length,
         limitChars: TRAJECTORY_RUNTIME_DATA_STRING_MAX_CHARS,
       });
+    }
+    if (serialization?.stringChars !== undefined) {
+      serialization.stringChars += value.length;
     }
     return value;
   }
@@ -217,7 +276,6 @@ function limitTrajectoryPayloadValue(
     }
     if (value.length > TRAJECTORY_RUNTIME_DATA_ARRAY_MAX_ITEMS) {
       const originalLength = value.length;
-      // A proxy's length enters the marker without passing through leaf classification.
       if (
         serialization?.jsonCacheable &&
         (!Number.isFinite(originalLength) || Object.is(originalLength, -0))
@@ -240,7 +298,6 @@ function limitTrajectoryPayloadValue(
   const count = Math.min(keys.length, TRAJECTORY_RUNTIME_DATA_OBJECT_MAX_KEYS);
   for (let index = 0; index < count; index++) {
     const key = keys[index]!;
-    // Replay is transcript-owned and omitted from capture; never copy its contents.
     if (key === "providerReplay") {
       continue;
     }
@@ -284,8 +341,6 @@ function sanitizeTrajectoryPayload(
 
 function projectTrajectoryToolParameters(parameters: unknown): unknown {
   const published = getPublishedRuntimeToolInputSchema(parameters);
-  // Publication owns immutable JSON; mutable or opaque inputs still need current bounds.
-  // The bounds pass creates plain data and records leaves that cannot round-trip through JSON.
   const serialization = { jsonCacheable: true };
   const bounded = published
     ? undefined
@@ -302,7 +357,6 @@ function projectTrajectoryToolParameters(parameters: unknown): unknown {
   if (!published && content.length > TRAJECTORY_TOOL_CACHE_MAX_CHARS) {
     return project();
   }
-  // Raw and already-bounded JSON can differ at truncation boundaries.
   const key = published ? `published:${published.fingerprint}` : hash("sha256", content);
   const cached = toolParameterProjections.get(key);
   if (cached !== undefined) {
@@ -354,8 +408,6 @@ export async function createTrajectoryRuntimeRecorder(input: TrajectoryRuntimeIn
     sessionTarget: input.sessionTarget && { ...input.sessionTarget },
   };
   const env = params.env;
-  // Trajectory capture is now default-on. The env var remains as an explicit
-  // override so operators can still disable recording with OPENCLAW_TRAJECTORY=0.
   const enabled = parseBooleanValue(env.OPENCLAW_TRAJECTORY) ?? true;
   if (!enabled) {
     return null;
@@ -365,9 +417,19 @@ export async function createTrajectoryRuntimeRecorder(input: TrajectoryRuntimeIn
     1,
     Math.floor(params.maxRuntimeFileBytes ?? TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES),
   );
+  const fallbackMaintenance = params.cfg?.session?.maintenance;
   const sink = await createSqliteTrajectoryRuntimeSink({
     env,
     maxRuntimeFileBytes,
+    readRetentionPolicy: () => {
+      const live = getRuntimeConfigSnapshot();
+      const maintenance = live ? live.session?.maintenance : fallbackMaintenance;
+      const maxBytes = maintenance?.trajectoryMaxBytes;
+      return {
+        trajectoryArchiveGuard: maintenance?.trajectoryArchiveGuard === true,
+        maxGlobalRuntimeBytes: maxBytes === undefined ? undefined : parseByteSize(String(maxBytes)),
+      };
+    },
     sessionFile: params.sessionFile,
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
@@ -384,7 +446,7 @@ export async function createTrajectoryRuntimeRecorder(input: TrajectoryRuntimeIn
     enabled: true as const,
     recordEvent: (type: string, data?: Record<string, unknown>) => {
       const nextSeq = seq + 1;
-      const serialization = { needsSafeJson: false };
+      const serialization = { needsSafeJson: false, stringChars: 0 };
       const event: TrajectoryEvent = {
         traceSchema: "openclaw-trajectory",
         schemaVersion: 1,
@@ -403,19 +465,27 @@ export async function createTrajectoryRuntimeRecorder(input: TrajectoryRuntimeIn
         modelApi: params.modelApi,
         data: data ? sanitizeTrajectoryPayload(data, serialization) : undefined,
       };
-      // Limiting already creates plain records. Only bigint/function leaves need
-      // the replacer; functions include toJSON hooks that can return arbitrary values.
-      const stringify = serialization.needsSafeJson ? safeJsonStringify : JSON.stringify;
-      const line = stringify(event);
-      if (!line) {
-        return;
-      }
-      const boundedLine = truncateOversizedTrajectoryEvent(event, line, stringify);
+      const prepared =
+        !serialization.needsSafeJson &&
+        serialization.stringChars > TRAJECTORY_RUNTIME_EVENT_MAX_BYTES &&
+        TRAJECTORY_RUNTIME_OVERSIZE_DROP_FIRST_DATA_KEYS.some((key) =>
+          Object.hasOwn(event.data!, key),
+        )
+          ? prepareTrajectoryEventJson(event)
+          : undefined;
+      const boundedLine = serializeBoundedTrajectoryEvent(
+        event,
+        prepared?.stringify ?? (serialization.needsSafeJson ? safeJsonStringify : JSON.stringify),
+        serialization.needsSafeJson ? undefined : maxRuntimeFileBytes,
+        prepared?.bytes,
+      );
       if (!boundedLine) {
         return;
       }
-      seq = nextSeq;
-      sink.write(event, boundedLine);
+      seq = boundedLine.at(-1)!.event.seq;
+      for (const record of boundedLine) {
+        sink.write(record.event, record.line);
+      }
     },
     flush: sink.flush,
     describeFlushState: sink.describeFlushState,

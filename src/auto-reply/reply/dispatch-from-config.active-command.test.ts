@@ -5,7 +5,8 @@ import {
   raceWithTimeoutResult,
   withinTest,
 } from "../../../test/helpers/promise.js";
-import { listActiveReplyRunSessionKeys } from "../../sessions/session-controller.queries.js";
+import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { listActiveSessionRunKeys } from "../../sessions/session-controller.queries.js";
 import * as controllerWait from "../../sessions/session-controller.wait.js";
 import { createCommandTurnContext } from "../command-turn-context.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
@@ -84,7 +85,7 @@ function commandFixture(source: "text" | "native", target: boolean) {
     start,
     close: async () => {
       await Promise.all(pending);
-      expect(listActiveReplyRunSessionKeys()).toEqual([]);
+      expect(listActiveSessionRunKeys()).toEqual([]);
     },
   };
 }
@@ -113,6 +114,23 @@ async function withActive(
     await fixture.close();
   }
 }
+
+it("returns a pending cost command to ingress on restart", async () => {
+  const { start } = commandFixture("text", false);
+  const controller = new AbortController();
+  const reason = createAgentRunRestartAbortError();
+  const { work, dispatcher } = start(
+    "/usage cost",
+    async () => {
+      controller.abort(reason);
+      return undefined;
+    },
+    {},
+    { abortSignal: controller.signal },
+  );
+  await expect(work).rejects.toBe(reason);
+  expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
+});
 
 it.each([
   ["text", "/status", true, false],

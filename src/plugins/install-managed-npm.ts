@@ -9,11 +9,7 @@ import {
   resolvePackageDirInstallTransaction,
 } from "../infra/install-package-dir.js";
 import { withInstallActivity } from "../infra/install-progress.js";
-import {
-  buildNpmResolutionFields,
-  formatNpmCommandFailureOutput,
-  type NpmSpecResolution,
-} from "../infra/install-source-utils.js";
+import { formatNpmCommandFailureOutput } from "../infra/install-source-utils.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
 import {
   listMissingRequiredPlatformPackages,
@@ -24,6 +20,7 @@ import {
   upsertManagedNpmRootDependency,
   type ManagedNpmRootInstalledDependency,
 } from "../infra/npm-managed-root.js";
+import { buildNpmResolutionFields, type NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import {
   createSafeNpmInstallArgs,
   createSafeNpmInstallEnv,
@@ -535,8 +532,6 @@ export async function installPluginFromManagedNpmRoot(
             expectedReplacementPluginId: params.expectedReplacementPluginId,
           }))
       ) {
-        // Only managed npm updates may replace an expected id, after the downloaded
-        // official manifest corroborates the catalog-declared migration.
         installedExpectedPluginId = params.expectedReplacementPluginId;
       }
     }
@@ -564,7 +559,6 @@ export async function installPluginFromManagedNpmRoot(
     }
     const expectedVersion = params.npmResolution.version;
     if (expectedVersion && result.version !== expectedVersion) {
-      // npm normalizes registry versions without rewriting the packed manifest.
       const installedVersion = result.version ? cleanSemver(result.version, { loose: true }) : null;
       if (!installedVersion || installedVersion !== cleanSemver(expectedVersion, { loose: true })) {
         return {
@@ -628,7 +622,6 @@ export async function installPluginFromManagedNpmRoot(
             }
             return staged.result;
           } catch (error) {
-            // The directory owner cleans its stage before the original consent/policy error escapes.
             staged.failure = { cause: error };
             return { ok: false, error: String(error) };
           }

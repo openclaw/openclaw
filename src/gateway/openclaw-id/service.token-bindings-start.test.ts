@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createOpenClawIdAuthority } from "./authority.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import {
@@ -17,7 +17,6 @@ import {
   setOpenClawIdTunnelPrincipalResolver,
 } from "./tunnel-principal.js";
 
-// Runs where the native tunnel would first admit a device.
 const tunnel = vi.hoisted(() => ({ started: undefined as (() => Promise<void>) | undefined }));
 // mock-isolation: the native tunnel child stays out of these service lifecycle tests.
 vi.mock("./tunnel-runtime.js", () => ({
@@ -47,7 +46,6 @@ describe("saved device-token bindings at Gateway start", () => {
   it("keep a tunnel-issued token refused on ordinary ingress after a restart with the switch off", async () => {
     const claw = await linkedClaw();
     await claw.authority.bindToken("browser-a", "operator", claw.w1);
-    // A fresh service stands for a Gateway started with the switch already off.
     const { service, log } = serviceFor(claw.authority, { enabled: false });
     void service.loadTokenBindings();
     await service.reconcileRuntimePolicy();
@@ -57,7 +55,6 @@ describe("saved device-token bindings at Gateway start", () => {
       reason: "device-token-peer-mismatch",
     });
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("refused device token"));
-    // Tokens that were never issued over the tunnel are unaffected.
     expect(await ordinary("laptop")).toEqual({ ok: true });
   });
 
@@ -70,7 +67,7 @@ describe("saved device-token bindings at Gateway start", () => {
     });
     const service = createOpenClawIdService({
       getConfig: () => ({ enabled: false }),
-      getStateDir: () => "/nonexistent/openclaw-id-test",
+      getStateDir: () => claw.stateDir,
       getGatewayServer: () => undefined,
       log: { info: () => {}, warn: () => {} },
       createAuthority: async () => {
@@ -91,7 +88,6 @@ describe("saved device-token bindings at Gateway start", () => {
       enabled: true,
       relayUrl: "https://relay.test/",
     });
-    // A Gateway start with no saved bindings publishes no writer of its own.
     await service.loadTokenBindings();
     tunnel.started = () =>
       recordDeviceTokenPeer({ deviceId: "early-phone", role: "operator", peerKey: claw.w1 });
@@ -135,33 +131,31 @@ it("hydrates recovery authority locally before tunnel startup and keeps it throu
   const claw = await linkedClaw();
   const principal = (await claw.authority.resolvePeer(claw.w1))!;
   const before = structuredClone((await claw.authority.load())?.authority);
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   const service = createOpenClawIdService({
     getConfig: () => ({ enabled: true }),
-    getStateDir: () => "/nonexistent/openclaw-id-test",
+    getStateDir: () => claw.stateDir,
     getGatewayServer: () => {
       throw new Error("recovery must not start a tunnel");
     },
     log: { info: () => {}, warn: () => {} },
     createAuthority: async () => {
-      entered.resolve();
-      await release.promise;
+      await enteredGate.hold();
       return claw.authority;
     },
   });
   try {
     const pending = prepareOpenClawIdTunnelPrincipal(principal);
-    await entered.promise;
+    await enteredGate.entered;
     expect(isOpenClawIdTunnelPrincipalCurrent(principal)).toBe(false);
-    release.resolve();
+    enteredGate.release();
     await pending;
     await service.reconcileRuntimePolicy();
     expect(service.status()).toMatchObject({ state: "unconfigured" });
     expect(isOpenClawIdTunnelPrincipalCurrent(principal)).toBe(true);
     expect((await claw.authority.load())?.authority).toEqual(before);
   } finally {
-    release.resolve();
+    enteredGate.release();
     await service.stop();
   }
   await expect(prepareOpenClawIdTunnelPrincipal(principal)).rejects.toThrow();
@@ -172,16 +166,14 @@ it("makes concurrent source recovery join the same pending authority load", asyn
   const principal = (await claw.authority.resolvePeer(claw.w1))!;
   const owner = createOpenClawIdAuthority(claw.store);
   const load = owner.load;
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   vi.spyOn(owner, "load").mockImplementation(async () => {
-    entered.resolve();
-    await release.promise;
+    await enteredGate.hold();
     return await load();
   });
   const service = createOpenClawIdService({
     getConfig: () => ({ enabled: true }),
-    getStateDir: () => "/nonexistent/openclaw-id-test",
+    getStateDir: () => claw.stateDir,
     getGatewayServer: () => undefined,
     log: { info: () => {}, warn: () => {} },
     createAuthority: async () => owner,
@@ -189,19 +181,18 @@ it("makes concurrent source recovery join the same pending authority load", asyn
   const first = prepareOpenClawIdTunnelPrincipal(principal);
   const pending = [first];
   try {
-    await entered.promise;
+    await enteredGate.entered;
     const second = prepareOpenClawIdTunnelPrincipal(principal);
-    // Attach before advancing microtasks; both callers must wait, not reject an empty resident view.
     pending.push(second);
     const joined = Promise.all(pending);
     void joined.catch(() => {});
     await Promise.resolve();
     await Promise.resolve();
     await Promise.resolve();
-    release.resolve();
+    enteredGate.release();
     await joined;
   } finally {
-    release.resolve();
+    enteredGate.release();
     await Promise.allSettled(pending);
     await service.stop();
   }
@@ -214,24 +205,21 @@ it("keeps a stopped Gateway from observing or publishing after a late cold load"
   const owner = createOpenClawIdAuthority(claw.store);
   const observe = vi.spyOn(owner, "onPeopleChanged");
   const expiry = vi.spyOn(owner, "nextOwnerExpiry");
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const enteredGate = createEnteredGate();
   const service = createOpenClawIdService({
     getConfig: () => ({ enabled: true }),
-    getStateDir: () => "/nonexistent/openclaw-id-test",
+    getStateDir: () => claw.stateDir,
     getGatewayServer: () => undefined,
     log: { info: () => {}, warn: () => {} },
     createAuthority: async () => {
-      entered.resolve();
-      await release.promise;
+      await enteredGate.hold();
       return owner;
     },
   });
-  // Recovery and the startup binding read both wait on the first cold authority load.
   const late = [prepareOpenClawIdTunnelPrincipal(principal), service.loadTokenBindings()];
-  await entered.promise;
+  await enteredGate.entered;
   await service.stop();
-  release.resolve();
+  enteredGate.release();
   await Promise.allSettled(late);
   await service.reconcileRuntimePolicy();
   expect(observe).not.toHaveBeenCalled();
