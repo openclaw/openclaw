@@ -220,8 +220,11 @@ describe("Claude CLI assistant snapshots", () => {
     );
   });
 
-  it("keeps the full result after a completed snapshot replaces a partial native snapshot", () => {
-    const parser = createClaudeParser();
+  it.each([false, true])("keeps a fuller result after a native snapshot (completed=%s)", (completed) => {
+    const replies = new Map<string, string>();
+    const parser = createClaudeParser({
+      onNativeReply: ({ externalId, text }) => replies.set(externalId, text),
+    });
     const snapshot = {
       ...claudePartialSnapshot("msg", [{ type: "text", text: "Hel" }]),
       session_id: "native",
@@ -230,19 +233,24 @@ describe("Claude CLI assistant snapshots", () => {
     parser.push(
       joinJsonlFrames(
         snapshot,
-        {
-          ...snapshot,
-          message: {
-            ...snapshot.message,
-            stop_reason: "end_turn",
-            content: [{ type: "text", text: "Hello" }],
-          },
-        },
+        ...(completed
+          ? [
+              {
+                ...snapshot,
+                message: {
+                  ...snapshot.message,
+                  stop_reason: "end_turn",
+                  content: [{ type: "text", text: "Hello" }],
+                },
+              },
+            ]
+          : []),
         { type: "result", subtype: "success", result: "Hello" },
       ),
     );
     parser.finish();
     expect(parser.getOutput()?.text).toBe("Hello");
+    expect(replies).toEqual(new Map([["reply", completed ? "Hello" : "Hel"]]));
   });
 
   it("preserves tool-split snapshots when commentary is disabled", () => {

@@ -470,7 +470,9 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         completedResponse?.messageId &&
         completedResponse.messageId === currentClaudeMessageId &&
         nativeSnapshotEnd > 0 &&
-        nativeSnapshotEnd === currentClaudeMessageText.length
+        nativeSnapshotEnd === currentClaudeMessageText.length &&
+        (!result.text ||
+          result.text.trim() === currentClaudeMessageText.slice(nativeSnapshotStart).trim())
       ) {
         result.text = finalStreamedMessageText();
       }
