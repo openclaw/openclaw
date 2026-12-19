@@ -3,7 +3,7 @@ summary: "SearXNG web search -- self-hosted, key-free meta-search provider"
 read_when:
   - You want a self-hosted web search provider
   - You want to use SearXNG for web_search
-  - You need a privacy-focused or air-gapped search option
+  - You want to control which search engines receive your queries
 title: "SearXNG search"
 ---
 
@@ -14,7 +14,9 @@ that aggregates results from Google, Bing, DuckDuckGo, and other sources.
 Advantages:
 
 - **Free and unlimited** -- no API key or commercial subscription required
-- **Privacy / air-gap** -- queries never leave your network
+- **Engine control** -- OpenClaw sends queries to your SearXNG instance.
+  SearXNG forwards queries to the selected [search engines](https://docs.searxng.org/user/configured_engines.html).
+  For air-gapped use, configure only engines that are reachable inside your network.
 - **Works anywhere** -- no region restrictions on commercial search APIs
 
 ## Setup
