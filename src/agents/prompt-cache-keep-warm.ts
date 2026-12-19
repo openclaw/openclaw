@@ -158,7 +158,7 @@ type Series = {
   interactive: boolean;
   /** An operator copied this chat; a prewarm cannot rebuild its switch view. */
   copiedChat: boolean;
-  /** The view this route's next request reads these messages through; undefined replays them whole. */
+  /** The view this route's next request reads; undefined when it replays these messages whole. */
   nextView: (messages: readonly AgentMessage[]) => Promise<"idle" | "switch" | undefined>;
   /** Whether the foreground history window keeps every one of these messages. */
   windowCovers: (messages: readonly AgentMessage[]) => Promise<boolean>;
