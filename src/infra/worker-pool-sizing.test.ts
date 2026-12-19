@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatabaseEngineSelection } from "./database-engine/types.js";
-import { resolveSessionHistoryWorkerCount } from "./worker-pool-sizing.js";
+import {
+  resolveSessionHistoryWorkerCount,
+  SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
+} from "./worker-pool-sizing.js";
 
 const cpu = vi.hoisted(() => ({ count: 8 }));
 vi.mock("node:os", async (importOriginal) => ({
@@ -32,9 +35,9 @@ function selection(agent: "sqlite" | "postgres"): DatabaseEngineSelection {
 
 it.each([
   [2, 1],
-  [8, 2],
-  [128, 2],
-])("keeps SQLite history at the reader size on %i CPUs", (cpus, expected) => {
+  [8, 1],
+  [128, 1],
+])("caps SQLite history at one foreground worker on %i CPUs", (cpus, expected) => {
   cpu.count = cpus;
   expect(resolveSessionHistoryWorkerCount(undefined)).toBe(expected);
   expect(resolveSessionHistoryWorkerCount(selection("sqlite"))).toBe(expected);
@@ -56,11 +59,15 @@ it("sizes history from the agent database family", () => {
       ...mixed,
       effectiveEngines: { ...mixed.effectiveEngines, state: "postgres" },
     }),
-  ).toBe(2);
+  ).toBe(1);
   expect(
     resolveSessionHistoryWorkerCount({
       ...mixed,
       effectiveEngines: { ...mixed.effectiveEngines, agent: "postgres" },
     }),
   ).toBe(4);
+});
+
+it("keeps session transcript foreground workers at one", () => {
+  expect(SESSION_TRANSCRIPT_FOREGROUND_WORKERS).toBe(1);
 });

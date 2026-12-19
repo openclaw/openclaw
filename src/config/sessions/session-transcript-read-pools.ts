@@ -1,4 +1,3 @@
-import { availableParallelism } from "node:os";
 import {
   captureSqliteWorkerClosePolicy,
   ensureSqliteLibrarySelected,
@@ -14,6 +13,7 @@ import {
 import {
   resolveSessionHistoryWorkerCount,
   resolveWorkerPoolSize,
+  SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
 } from "../../infra/worker-pool-sizing.js";
 import { createOwnedWorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type {
@@ -97,7 +97,7 @@ export function createUsageCostPool(
       workerOptions: { resourceLimits: SESSION_TRANSCRIPT_WORKER_LIMITS },
       ...(kind === "refresh"
         ? { workerClass: "writer" as const }
-        : { maxWorkers: Math.min(4, Math.max(1, Math.floor(availableParallelism() / 4))) }),
+        : { maxWorkers: SESSION_TRANSCRIPT_FOREGROUND_WORKERS }),
       idleTimeoutMs: 0,
       onRotationComplete,
       prepareWorker: () => {
