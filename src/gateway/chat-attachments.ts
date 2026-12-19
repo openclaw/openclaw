@@ -1,5 +1,6 @@
 import { MIMEType } from "node:util";
 import { classifyAttachmentBytes } from "@openclaw/media-core/attachment-classify";
+import { inspectBase64 } from "@openclaw/media-core/base64";
 import {
   isNativeAudioMime,
   MAX_AUDIO_BYTES,
@@ -26,6 +27,7 @@ import {
 import type { MediaFact } from "../media/media-facts.js";
 import { probeMediaFilesWithinBudget } from "../media/media-probe.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
+import { sniffMimeDetailsFromBase64 } from "../media/sniff-mime-from-base64.js";
 import { deleteMediaBuffer, saveMediaBuffer, type SavedMedia } from "../media/store.js";
 import { DEFAULT_CHAT_ATTACHMENT_MAX_BYTES } from "./chat-attachment-policy.js";
 import { registerMediaCleanupDrain } from "./server-media-cleanup-lifecycle.js";
@@ -307,6 +309,36 @@ function normalizeAttachment(att: ChatAttachment, idx: number): NormalizedAttach
   return { label, mime, base64 };
 }
 
+const RECORDING_FORMAT_ERROR = "Recordings must be WAV or MP3 audio.";
+
+export async function initialRecordingError(
+  attachments: readonly ChatAttachment[],
+  maxBytes: number,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  let remaining = MAX_AUDIO_BYTES;
+  for (const [index, attachment] of attachments.entries()) {
+    if (attachment.type !== "native-audio") {
+      continue;
+    }
+    signal?.throwIfAborted();
+    const { base64 } = normalizeAttachment(attachment, index);
+    const facts = inspectBase64(base64, "attachment");
+    if (!facts?.canonicalPadBits) {
+      return RECORDING_FORMAT_ERROR;
+    }
+    if (facts.decodedBytes > Math.min(maxBytes, remaining)) {
+      return "The recording exceeds the size limit. Send a shorter clip or fewer recordings together.";
+    }
+    const detected = await sniffMimeDetailsFromBase64(facts);
+    if (!isNativeAudioMime(detected?.sniffed)) {
+      return RECORDING_FORMAT_ERROR;
+    }
+    remaining -= facts.decodedBytes;
+  }
+  return undefined;
+}
+
 export async function parseMessageWithAttachments(
   message: string,
   attachments: ChatAttachment[] | undefined,
@@ -410,7 +442,7 @@ export async function parseMessageWithAttachments(
       const { sizeBytes, mime: finalMime } = prepared;
       if (att.type === "native-audio") {
         if (!isNativeAudioMime(prepared.byteMime)) {
-          throw new Error("Recordings must be WAV or MP3 audio.");
+          throw new Error(RECORDING_FORMAT_ERROR);
         }
         remainingRecordingBytes -= sizeBytes;
       }

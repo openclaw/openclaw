@@ -15,6 +15,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { type ChatRef, chatRef } from "../../sessions/chat-ref.js";
 import { assertPreparedSkillLibrarySelection } from "../../skills/library/selection.js";
+import { resolveChatAttachmentMaxBytes } from "../chat-attachment-policy.js";
 import { buildDashboardSessionTitleSource } from "../dashboard-session-title.js";
 import {
   acceptGatewayDeviceSourceAuthority,
@@ -287,6 +288,19 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
     if (recordingError) {
       respondError(respond, ErrorCodes.INVALID_REQUEST, recordingError);
       return;
+    }
+    if (hasRecording && attachments) {
+      const { initialRecordingError } = await import("../chat-attachments.js");
+      const error = await initialRecordingError(
+        attachments,
+        resolveChatAttachmentMaxBytes(cfg),
+        signal,
+      );
+      commitGuard();
+      if (error) {
+        respondError(respond, ErrorCodes.INVALID_REQUEST, error);
+        return;
+      }
     }
     const initialTitleSource = buildDashboardSessionTitleSource({
       message: message ?? "",
