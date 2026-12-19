@@ -624,7 +624,12 @@ it.each(["Cancel goal entry", "Save goal"])(
     expect(state.chatGoalDraftMode).toBeNull();
     expect(submit).toHaveBeenCalledTimes(action === "Save goal" ? 1 : 0);
     expect
-      .soft(state.chatAttachments.map(({ fileName, sizeBytes }) => ({ fileName, sizeBytes })))
+      .soft(
+        state.chatAttachments.map(({ fileName, sizeBytes: actualSizeBytes }) => ({
+          fileName,
+          sizeBytes: actualSizeBytes,
+        })),
+      )
       .toEqual([{ fileName: "original.txt", sizeBytes }]);
     expect
       .soft(state.chatAttachments.every((file) => getChatAttachmentDataUrl(file) === expectedBytes))
@@ -641,7 +646,10 @@ it.each(["Cancel goal entry", "Save goal"])(
     expect(ordinary.state.chatMessage).toBe("Ordinary draft");
     expect
       .soft(
-        ordinary.state.chatAttachments.map(({ fileName, sizeBytes }) => ({ fileName, sizeBytes })),
+        ordinary.state.chatAttachments.map(({ fileName, sizeBytes: actualSizeBytes }) => ({
+          fileName,
+          sizeBytes: actualSizeBytes,
+        })),
       )
       .toEqual([{ fileName: "original.txt", sizeBytes }]);
     expect
