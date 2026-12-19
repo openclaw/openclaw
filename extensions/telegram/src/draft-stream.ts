@@ -78,6 +78,7 @@ export function createTelegramDraftStream(params: {
   onRetainedPage?: (page: RetainedTelegramDraftPage) => void;
   validateProviderMessage?: (message: Message) => Promise<void> | void;
   onProviderMessage?: (message: Message) => Promise<void> | void;
+  onPreviewRetired?: (messageId: number) => void;
   warn?: (message: string) => void;
 }) {
   const richMessages = params.richMessages === true;
@@ -638,6 +639,7 @@ export function createTelegramDraftStream(params: {
         if (!(await params.api.deleteMessage(chatId, messageId))) {
           throw new Error("deletion not confirmed");
         }
+        params.onPreviewRetired?.(messageId);
       } catch (err) {
         if (!isTelegramMessageAlreadyDeletedError(err)) {
           params.warn?.(
