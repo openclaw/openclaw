@@ -365,6 +365,7 @@ struct RootTabs: View {
             ChatProTab(
                 selectLinkedSession: self.selectSidebarSession,
                 openSessionDashboard: self.openSessionDashboard,
+                showChatList: self.showSidebar,
                 headerSidebarAction: self.sidebarHeaderAction,
                 startFirstGatewaySetup: self.hasNeverHadGateway
                     ? { self.evaluateOnboardingPresentation(force: true) }
@@ -839,6 +840,11 @@ extension RootTabs {
     }
 
     private func selectSidebarSession(_ session: OpenClawChatSessionEntry) {
+        if let chat = self.appModel.chatPresentation.viewModel, let current = chat.activeSessionEntry(),
+           current.key == session.key, current.unread == true
+        {
+            chat.setSessionUnread(key: current.key, unread: false, agentID: current.agentId)
+        }
         self.appModel.openChat(sessionKey: session.key, preview: session)
         self.selectSidebarDestination(.chat)
     }

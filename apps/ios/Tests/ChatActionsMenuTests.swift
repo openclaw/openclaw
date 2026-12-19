@@ -11,7 +11,7 @@ struct ChatActionsMenuTests {
             canArchive: true)
         #expect(sections == [
             [.newChat],
-            [.pin, .moveToGroup, .hiddenPullRequests],
+            [.pin, .toggleUnread, .moveToGroup, .hiddenPullRequests],
             [.archive],
         ])
     }
@@ -25,7 +25,7 @@ struct ChatActionsMenuTests {
             canArchive: true)
         #expect(sections == [
             [.newChat],
-            [.pin, .rename, .moveToGroup, .hiddenPullRequests],
+            [.pin, .toggleUnread, .rename, .moveToGroup, .hiddenPullRequests],
             [.contextUsage],
             [.archive],
         ])
@@ -39,7 +39,7 @@ struct ChatActionsMenuTests {
             hasContextUsage: true,
             canArchive: false)
         #expect(sections == [
-            [.pin, .rename, .moveToGroup, .hiddenPullRequests],
+            [.pin, .toggleUnread, .rename, .moveToGroup, .hiddenPullRequests],
         ])
     }
 
