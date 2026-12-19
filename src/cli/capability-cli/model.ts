@@ -98,6 +98,34 @@ async function buildModelProviders(cfg: OpenClawConfig, agentId: string) {
   return [...grouped.values()].toSorted((a, b) => a.provider.localeCompare(b.provider));
 }
 
+async function expandConfiguredModelAlias(
+  raw: string | undefined,
+  cfg: OpenClawConfig,
+  agentId: string,
+): Promise<string | undefined> {
+  const trimmed = raw?.trim();
+  if (!trimmed) {
+    return raw;
+  }
+  const { model, profile } = splitTrailingAuthProfile(trimmed);
+  if (!model || model.includes("/")) {
+    return raw;
+  }
+  const { resolveModelRefWithConfiguredAliases } =
+    await import("../../agents/model-selection-shared.js");
+  const resolved = resolveModelRefWithConfiguredAliases({
+    cfg,
+    agentId,
+    raw: model,
+    defaultProvider: DEFAULT_PROVIDER,
+  });
+  if (!resolved?.alias) {
+    return raw;
+  }
+  const ref = `${resolved.ref.provider}/${resolved.ref.model}`;
+  return profile ? `${ref}@${profile}` : ref;
+}
+
 export function registerModelCapabilityCommands(capability: Command): void {
   const model = capability
     .command("model")
@@ -176,7 +204,6 @@ export function registerModelCapabilityCommands(capability: Command): void {
           const { canonicalizeCaseOnlyCatalogModelRef } =
             await import("../../agents/model-selection.js");
           const { hasObservedModelUsage, normalizeUsage } = await import("../../agents/usage.js");
-          const explicitModelOverride = requireProviderModelOverride(requestedModel);
           const cfg = !gateway
             ? await resolveLocalCapabilityRuntimeConfig({
                 commandName: "infer model run",
@@ -185,8 +212,10 @@ export function registerModelCapabilityCommands(capability: Command): void {
               })
             : await captureRuntimeConfigAsyncReader()();
           const agentId = resolveCapabilityProviderAgentId(cfg, agent, "infer model run");
+          const requestedModelRef = await expandConfiguredModelAlias(requestedModel, cfg, agentId);
+          const explicitModelOverride = requireProviderModelOverride(requestedModelRef);
           const modelRef = await canonicalizeCaseOnlyCatalogModelRef({
-            raw: requestedModel,
+            raw: requestedModelRef,
             cfg,
             defaultProvider: DEFAULT_PROVIDER,
             loadCatalog: () => loadModelCatalogForInspection(cfg, agentId),
