@@ -175,6 +175,11 @@ Introductions are on by default. Set `channels.line.joinIntro: false` to disable
 - Inline emoji with empty `()` alternative text reach the agent as `[emoji]`; other alternatives such as `(hello)` are kept.
 - Several images sent in one action are combined into one turn, in LINE's reported order (or arrival order on LINE 11.15 and earlier for Android). An incomplete set is delivered after a few seconds with what arrived. Later messages in the chat wait behind it. A model without native vision reads only the first image unless `tools.media.image.attachments` sets both `mode: "all"` and `maxAttachments`.
 
+`channels.line.responsePrefix` adds a prefix to reply text. Override it for one
+account with `channels.line.accounts.<accountId>.responsePrefix`; set `""` to
+disable an inherited prefix. See [reply prefixes](/concepts/messages#prefixes-threading-and-replies)
+for `"auto"` and template values.
+
 ## Reply quoting
 
 `channels.line.replyToMode` controls native quote replies (the reply visibly quotes the message it answers):
