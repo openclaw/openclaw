@@ -13,6 +13,7 @@ import { flush } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import {
   cloneChatAttachmentsForIndependentOwner,
+  getChatAttachmentBlob,
   getChatAttachmentDataUrl,
   getChatAttachmentStorageData,
   getChatAttachmentPreviewUrl,
@@ -74,14 +75,72 @@ function selected(): ChatAttachment {
   owned.push(attachment);
   return attachment;
 }
-it("reads inline rollback bytes without retaining an orphaned payload", async () => {
-  const metadata = { ...pdf, id: "rollback-inline" };
-  const snapshot = { ...metadata, dataUrl };
-  const stored = getChatAttachmentStorageData(snapshot);
-  expect(stored).toBeInstanceOf(Blob);
-  expect(stored instanceof Blob ? await stored.text() : null).toBe("%PDF-1.4\n");
-  expect(getChatAttachmentDataUrl(metadata)).toBeNull();
-});
+it.each([false, true])(
+  "reads inline rollback bytes without retaining an orphaned payload (temporary storage: %s)",
+  async (temporary) => {
+    vi.stubGlobal("__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__", temporary);
+    const metadata = { ...pdf, id: "rollback-inline" };
+    owned.push(metadata);
+    const snapshot = { ...metadata, dataUrl };
+    const stored = getChatAttachmentStorageData(snapshot);
+    expect(stored).toBeInstanceOf(temporary ? ArrayBuffer : Blob);
+    assert(stored, "Missing rollback bytes");
+    expect(await attachmentBlob(stored, metadata.mimeType).text()).toBe("%PDF-1.4\n");
+    expect(getChatAttachmentDataUrl(metadata)).toBeNull();
+  },
+);
+
+it.each([false, true])(
+  "retains decoded previews and gives cached data precedence (temporary storage: %s)",
+  async (temporary) => {
+    vi.stubGlobal("__OPENCLAW_TEMPORARY_WEBKIT_STORAGE__", temporary);
+    const metadata = { ...pdf, id: "percent-encoded-preview" };
+    owned.push(metadata);
+    const snapshot = {
+      ...metadata,
+      dataUrl: "data:text/plain;charset=utf-8,hello+world%21",
+    };
+    const stored = getChatAttachmentStorageData(snapshot);
+    assert(stored, "Missing decoded storage data");
+    expect(stored).toBeInstanceOf(temporary ? ArrayBuffer : Blob);
+    if (stored instanceof Blob) {
+      expect(stored.type).toBe("text/plain");
+    }
+    expect(await attachmentBlob(stored, metadata.mimeType).text()).toBe("hello world!");
+    expect(getChatAttachmentDataUrl(metadata)).toBeNull();
+    expect(created.size).toBe(0);
+
+    const preview = getChatAttachmentPreviewUrl(snapshot);
+    assert(preview, "Missing preview");
+    const blob = created.get(preview);
+    assert(blob, "Missing preview payload");
+    expect(blob.type).toBe("text/plain");
+    expect(await blob.text()).toBe("hello world!");
+    expect(getChatAttachmentDataUrl(metadata)).toBe(snapshot.dataUrl);
+
+    const replaced = { ...metadata, dataUrl: "data:application/octet-stream,changed" };
+    expect(getChatAttachmentBlob(replaced)).toBe(blob);
+    const cached = getChatAttachmentStorageData(replaced);
+    assert(cached, "Missing cached storage data");
+    expect(cached).toBe(getChatAttachmentStorageData(metadata));
+    expect(await attachmentBlob(cached, metadata.mimeType).text()).toBe("hello world!");
+    expect(getChatAttachmentPreviewUrl(replaced)).toBe(preview);
+    expect(created.size).toBe(1);
+  },
+);
+
+it.each(["not-a-data-url", "data:text/plain,%ZZ", "data:text/plain;base64,%%"])(
+  "does not retain malformed inline data: %s",
+  (invalidDataUrl) => {
+    const metadata = { ...pdf, id: "malformed-inline" };
+    owned.push(metadata);
+    const snapshot = { ...metadata, dataUrl: invalidDataUrl };
+    expect(getChatAttachmentStorageData(snapshot)).toBeNull();
+    expect(getChatAttachmentBlob(snapshot)).toBeNull();
+    expect(getChatAttachmentDataUrl(metadata)).toBeNull();
+    expect(created.size).toBe(0);
+  },
+);
 
 it("retains document Open and Download after complete outbox hydration", async () => {
   const host = makeChatHost({
