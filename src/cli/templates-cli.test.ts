@@ -109,7 +109,7 @@ async function runCli(args: string[]) {
   }
 }
 
-async function add(args: string[] = [], source?: string) {
+async function add(args: string[], source?: string) {
   await runCli(["templates", "add", source ?? (await writeManifest()), ...args]);
   return args.includes("--json") ? output() : undefined;
 }
