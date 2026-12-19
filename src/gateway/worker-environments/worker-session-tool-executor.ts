@@ -148,6 +148,7 @@ export async function placeChildOnParentProfile(
           },
           undefined,
           child.assertSource,
+          child.signal,
         );
       }
     } catch (error) {

@@ -17,6 +17,7 @@ import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader
 import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import type { NodeWorkerWorkspaceRetainEntry } from "../../worker/node-workspace-retain-protocol.js";
+import { coordinate } from "./placement-dispatch-coordinator.test-support.js";
 import { advancePlacementFixtureToActive } from "./placement-test-fixtures.js";
 import type { WorkerWorkspaceTunnelHandle } from "./tunnel-contract.js";
 import {
@@ -347,10 +348,19 @@ it("dispatches a sessions_spawn child onto the parent's exact profile during a r
         timeoutMs: 5_000,
       }),
   });
-  const dispatchChild = vi.fn(async (_request: unknown, _expected: unknown, _assert: unknown) => {
-    throw new Error("synthetic dispatch stop");
-  });
-  const waitForInitialPlacement = vi.fn();
+  const controller = new AbortController();
+  const entered = createDeferred<AbortSignal | undefined>();
+  const release = createDeferred();
+  const dispatch = vi.fn(
+    async (_request: unknown, _report: unknown, _authorize: unknown, signal?: AbortSignal) => {
+      entered.resolve(signal);
+      await release.promise;
+      signal?.throwIfAborted();
+      throw new Error("dispatch was not cancelled");
+    },
+  );
+  const coordinator = coordinate({ dispatch }, (_request, run, _authorize, signal) => run(signal));
+  const waitForInitialPlacement = vi.fn(coordinator.waitForInitialPlacement);
   const input = turn("child-spawn");
   const turnClaim = await claimLocalTurn(input.runId);
   const child = {
@@ -375,20 +385,35 @@ it("dispatches a sessions_spawn child onto the parent's exact profile during a r
         turn: input,
         turnClaim,
         workspace: { kind: "local", path: root },
-        childPlacement: { dispatchChild, waitForInitialPlacement },
+        childPlacement: { dispatchChild: coordinator.dispatch, waitForInitialPlacement },
         runLocal: async () => {
           const inherited = getPluginRuntimeGatewayRequestScope()?.inheritedChildPlacement;
           expect(inherited?.parentSessionKey).toBe(placement.sessionKey);
-          placed = inherited!.place(child, () => {}).catch((error: unknown) => error);
-          await placed;
+          placed = inherited!
+            .place(child, () => {}, controller.signal)
+            .catch((error: unknown) => error);
+          try {
+            const signal = await awaitGateBeforeSettlement(
+              entered.promise,
+              placed,
+              "dispatch did not start",
+            );
+            controller.abort();
+            expect(signal?.aborted).toBe(true);
+            expect(coordinator.isPlacementOperationInFlight(child.sessionId)).toBe(true);
+          } finally {
+            release.resolve();
+            await placed;
+          }
+          expect(coordinator.isPlacementOperationInFlight(child.sessionId)).toBe(false);
           return { meta: { durationMs: 1 } };
         },
       }),
   );
 
   const parent = attachedEnvironment();
-  expect(dispatchChild).toHaveBeenCalledOnce();
-  expect(dispatchChild.mock.calls[0]?.[0]).toEqual({
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(dispatch.mock.calls[0]?.[0]).toEqual({
     ...child,
     profileId: parent.profileId,
     executionMode: "remote-exec",
