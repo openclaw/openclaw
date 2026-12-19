@@ -96,21 +96,9 @@ const runtimeMocks = vi.hoisted(() => ({
   resolveSessionAgentId: vi.fn(() => "main"),
   resolveSessionModelRef: vi.fn(() => ({ provider: "openai", model: "gpt-4.1" })),
   getConnectedNodePluginToolsVersion: vi.fn(() => 1),
-  acquireEffectiveToolInventoryRuntimeModelContext: vi.fn<
-    InventoryModule["acquireEffectiveToolInventoryRuntimeModelContext"]
-  >(async () => ({
-    run: (project) =>
-      project({
-        modelApi: "openai-responses",
-        runtimeModel: makeProviderModelFixture({
-          id: "gpt-4.1",
-          provider: "openai",
-          api: "openai-responses",
-          baseUrl: "https://api.openai.com/v1",
-        }),
-      }),
-    [Symbol.asyncDispose]: vi.fn(async () => {}),
-  })),
+  acquireEffectiveToolInventoryRuntimeModelContext: vi.fn<AcquireModel>(async () =>
+    mockModelContext(),
+  ),
 }));
 
 vi.mock("../../acp/runtime/session-meta-readonly.js", async (importOriginal) => ({
@@ -202,6 +190,24 @@ async function invokeTools(
     isWebchatConnect: () => false,
   });
   return respond;
+}
+
+type AcquireModel = InventoryModule["acquireEffectiveToolInventoryRuntimeModelContext"];
+function mockModelContext(supportsTools?: boolean): Awaited<ReturnType<AcquireModel>> {
+  const model = makeProviderModelFixture({
+    id: "gpt-4.1",
+    provider: "openai",
+    api: "openai-responses",
+    baseUrl: "https://api.openai.com/v1",
+  });
+  return {
+    run: (project) =>
+      project({
+        modelApi: model.api,
+        runtimeModel: supportsTools === undefined ? model : { ...model, compat: { supportsTools } },
+      }),
+    [Symbol.asyncDispose]: vi.fn(async () => {}),
+  };
 }
 
 function mockSession(
@@ -836,15 +842,7 @@ describe("tools.effective handler", () => {
       return {
         run: (project) => {
           const metadataReads = readMetadata.mock.calls.length;
-          const result = project({
-            modelApi: "openai-responses",
-            runtimeModel: makeProviderModelFixture({
-              id: "gpt-4.1",
-              provider: "openai",
-              api: "openai-responses",
-              baseUrl: "https://api.openai.com/v1",
-            }),
-          });
+          const result = mockModelContext().run(project);
           if (isMcpProjection) {
             expect(readMetadata.mock.calls).toHaveLength(metadataReads);
             mcpProjections += 1;
@@ -941,6 +939,21 @@ describe("tools.effective handler", () => {
         deniedBySession: true,
       },
     ]);
+  });
+
+  it("excludes both core and warm MCP tools for a model without tools", async () => {
+    const { resolveEffectiveToolInventory } = await vi.importActual<InventoryModule>(
+      "../../agents/tools-effective-inventory.js",
+    );
+    runtimeMocks.resolveEffectiveToolInventory.mockImplementation(resolveEffectiveToolInventory);
+    runtimeMocks.acquireEffectiveToolInventoryRuntimeModelContext.mockResolvedValue(
+      mockModelContext(false),
+    );
+    mockMcpTools([makeMcpTool()]);
+    const result = payloadOf(await invokeTools());
+    expect(runtimeMocks.buildBundleMcpToolsFromCatalog).toHaveBeenCalledOnce();
+    expect(result.groups.flatMap((group) => group.tools)).toEqual([]);
+    expect(result.notices?.filter((n) => n.id === "model-tools-unavailable")).toHaveLength(1);
   });
 
   it("quarantines warm MCP tools with schemas the runtime cannot project", async () => {

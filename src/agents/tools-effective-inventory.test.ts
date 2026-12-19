@@ -557,3 +557,22 @@ it("adds an actionable notice when configured browser is filtered by the tool pr
     },
   ]);
 });
+
+it("skips tool construction when the prepared model excludes tools", async () => {
+  await loadHarness({ tools: [pluginTool("lookup", "Lookup", "Search docs", "docs")] });
+  const model = makeProviderModelFixture({
+    provider: "fixture",
+    id: "model",
+    api: "openai-responses",
+    baseUrl: "https://catalog.example/v1",
+  });
+  const result = await resolveEffectiveToolInventory({
+    cfg: {},
+    modelProvider: model.provider,
+    modelId: model.id,
+    runtimeModel: { ...model, compat: { supportsTools: false } },
+  });
+  expect(result.groups).toEqual([]);
+  expect(effectiveInventoryState.createToolsMock).not.toHaveBeenCalled();
+  expect(result.notices?.map((n) => n.id)).toEqual(["model-tools-unavailable"]);
+});

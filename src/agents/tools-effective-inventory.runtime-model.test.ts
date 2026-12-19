@@ -3,10 +3,7 @@ import {
   makeModel,
   makeOpenClawConfigFixture,
 } from "./embedded-agent-runner/model.test-harness.js";
-import {
-  acquireEffectiveToolInventoryRuntimeModelContext as acquireContext,
-  resolveConfiguredModelCompat,
-} from "./tools-effective-inventory.js";
+import { acquireEffectiveToolInventoryRuntimeModelContext as acquireContext } from "./tools-effective-inventory.js";
 
 const runtimeMocks = vi.hoisted(() => {
   const stores = { authStorage: { owner: "request" }, modelRegistry: { owner: "request" } };
@@ -146,11 +143,6 @@ it.each(["blank", "bundled", "configured"])(
         runtimeModel: { id: modelId, provider, ...(alias ? { name: "Configured", compat } : {}) },
       });
     }
-    if (alias) {
-      expect(resolveConfiguredModelCompat({ cfg, modelProvider: provider, modelId })).toEqual(
-        compat,
-      );
-    }
     await acquired[Symbol.asyncDispose]();
     expect(runtimeMocks.acquire).not.toHaveBeenCalled();
     expect(runtimeMocks.resolveModelAsync).not.toHaveBeenCalled();
@@ -165,3 +157,55 @@ it("releases the runtime lease when dynamic model resolution fails", async () =>
   await expect(acquire("chat-latest")).rejects.toBe(failure);
   expect(runtimeMocks.requestLease[Symbol.asyncDispose]).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  ["same endpoint", undefined, { thinkingLevels: ["off", "high"] }, false],
+  ["other endpoint", "https://custom.example.invalid/v1", undefined, undefined],
+  ["other endpoint override", "https://custom.example.invalid/v1", { supportsTools: true }, true],
+] satisfies [
+  string,
+  string | undefined,
+  ReturnType<typeof makeModel>["compat"],
+  boolean | undefined,
+][])(
+  "applies alias capabilities only on the selected route: %s",
+  async (_label, baseUrl, compat, expected) => {
+    const modelId = "grok-4.3-latest";
+    const modelProvider = "xai";
+    const route = {
+      baseUrl: "https://catalog.example.invalid/v1",
+      api: "openai-responses" as const,
+    };
+    runtimeMocks.staticCatalogModel.mockReturnValue({
+      ...makeModel("grok-4.3"),
+      ...route,
+      provider: modelProvider,
+      compat: { supportsTools: false },
+    });
+    const cfg = makeOpenClawConfigFixture({
+      models: {
+        providers: {
+          [modelProvider]: {
+            ...route,
+            models: [
+              {
+                ...makeModel("grok-4.3"),
+                ...(baseUrl ? { baseUrl } : {}),
+                ...(compat ? { compat } : {}),
+              },
+            ],
+          },
+        },
+      },
+    });
+    await using acquired = await acquire(modelId, { cfg, modelProvider });
+    const model = acquired.run((value) => value.runtimeModel);
+    expect(model?.id).toBe(modelId);
+    expect(model?.baseUrl).toBe(baseUrl ?? route.baseUrl);
+    expect(model?.compat?.supportsTools).toBe(expected);
+    if (compat) {
+      expect(model?.compat).toMatchObject(compat);
+    }
+    expect(runtimeMocks.acquire).not.toHaveBeenCalled();
+  },
+);
