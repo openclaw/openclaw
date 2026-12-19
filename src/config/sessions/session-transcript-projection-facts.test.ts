@@ -864,6 +864,42 @@ it("keeps stored header bytes, event limits and admitted-turn fences in the cove
   });
 });
 
+it("skips covered messages when reading events for transcript byte counts", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const f = fixture([
+      user,
+      assistant,
+      { type: "custom", id: "state", parentId: "assistant", customType: "checkpoint", data: {} },
+    ]);
+    const db = requireNativeSqliteDatabase(f.database.db);
+    const reads = new Set<number>();
+    db.function("observe_stat_event", (seq) => {
+      reads.add(Number(seq));
+      return 1;
+    });
+    const result = readProjection(f.database, f.scope, (projection) => {
+      db.exec(`CREATE TEMP VIEW session_transcript_active_event_facts AS
+        SELECT * FROM main.session_transcript_active_event_facts WHERE seq <> 1;
+        CREATE TEMP VIEW transcript_events AS
+        SELECT * FROM main.transcript_events WHERE observe_stat_event(seq)`);
+      try {
+        return readSessionTranscriptAccountingFromProjection(projection, {
+          includeByteSize: true,
+          includeUsage: false,
+        });
+      } finally {
+        db.exec(
+          "DROP VIEW temp.transcript_events; DROP VIEW temp.session_transcript_active_event_facts",
+        );
+      }
+    });
+    const byteSize = Buffer.byteLength(`${JSON.stringify(user)}\n${JSON.stringify(assistant)}\n`);
+    expect(result).toEqual({ kind: "value", value: { eventCount: 2, byteSize } });
+    // Only the assistant with missing facts and the custom checkpoint need their events.
+    expect(reads).toEqual(new Set([1, 2]));
+  });
+});
+
 it("charges conversation, not the saved system-prompt checkpoint, as active transcript bytes", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
     const checkpoint = {

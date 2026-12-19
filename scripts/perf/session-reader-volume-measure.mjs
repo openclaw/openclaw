@@ -27,6 +27,7 @@ const { values } = parseArgs({
     "prepare-identity": { type: "boolean", default: false },
     "identity-padding-bytes": { type: "string", default: "2688" },
     cold: { type: "boolean", default: false },
+    "first-read": { type: "boolean", default: false },
     allocation: { type: "boolean", default: false },
     "profile-dir": { type: "string" },
   },
@@ -44,6 +45,11 @@ const samples = Number(values.samples);
 const selected = Number(values.session);
 assert(Number.isSafeInteger(samples) && samples > 0);
 assert(Number.isSafeInteger(selected) && selected >= 0 && selected < fixture.sessions);
+if (values["first-read"]) {
+  assert.equal(values.flow, "kernel");
+  assert.equal(values.operation, "accounting");
+  assert.notEqual(selected, fixture.sessions - 1, "Reserve the last session for worker warmup");
+}
 Object.assign(process.env, {
   OPENCLAW_STATE_DIR: root,
   OPENCLAW_HOME: path.join(root, "home"),
@@ -67,6 +73,10 @@ const ownerFiles = {
   ],
   hydration: ["src/config/sessions/session-accessor.sqlite-active-context.ts"],
   accounting: [
+    // Cold revision runs can pin the query. Existing bundles have two files unless first-read is set.
+    ...(values["first-read"] || (values.cold && !values["baseline-file"])
+      ? ["src/config/sessions/session-accessor.sqlite-reset-window.ts"]
+      : []),
     "src/config/sessions/session-transcript-accounting.ts",
     "src/config/sessions/session-transcript-accounting-policy.ts",
   ],
@@ -230,7 +240,8 @@ if (values.flow === "repeat") {
       return result.value;
     });
   await read(fixture.sessions - 1, true);
-  if (!values.cold) {
+  // Warm the worker on a different session without caching the target's accounting result.
+  if (!values.cold && !values["first-read"]) {
     await read(selected);
   }
   await withHistoryDatabase(location, operation, () =>
@@ -323,6 +334,7 @@ if (values.flow === "repeat") {
         ]),
       ),
       cold: values.cold,
+      ...(values["first-read"] ? { firstRead: true } : {}),
       databaseBytes: statSync(fixture.databasePath).size,
       sessions: fixture.sessions,
       selectedEvents: fixture.shapes[selected].events,
