@@ -697,9 +697,8 @@ export function createColdCheckpointRequest(params: {
       timestamp: Date.now(),
     };
     // Pin the deferred catalog so selection and serialization see the same one.
-    const deferred =
-      (params.options as ProviderStreamOptions)[PROVIDER_DEFERRED_TOOL_NAMES] ??
-      params.getDeferredToolNames?.();
+    const pinned: ProviderStreamOptions = params.options;
+    const deferred = pinned[PROVIDER_DEFERRED_TOOL_NAMES] ?? params.getDeferredToolNames?.();
     const isNative = nativeToolNames(params.model, params.tools, deferred);
     const paired = isNative ? dropSupersededPlaceholders(history, isNative) : history;
     const { messages: fitted, dropped } = fitColdHistory(

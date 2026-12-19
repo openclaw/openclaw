@@ -213,7 +213,9 @@ it.each(["check", "maintenance"])(
         const scheduler = createTestGatewayScheduler();
         const lifecycle = createGatewayUpdateLifecycle(scheduler);
         try {
-          if (first === "check") await lifecycle.initialize();
+          if (first === "check") {
+            await lifecycle.initialize();
+          }
           schedulePluginMaintenance();
           await Promise.all(backgroundWork);
           await lifecycle.initialize();

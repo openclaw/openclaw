@@ -577,9 +577,8 @@ export async function prepareEmbeddedAttemptTransport(input: {
   session[agentSessionDeferredToolNames] = readDeferredToolNames;
   session.agent.streamFn = (model, context, options) => {
     // A cold checkpoint pins the catalog it paired history against.
-    const names =
-      (options as ProviderStreamOptions | undefined)?.[PROVIDER_DEFERRED_TOOL_NAMES] ??
-      readDeferredToolNames();
+    const pinned: ProviderStreamOptions | undefined = options;
+    const names = pinned?.[PROVIDER_DEFERRED_TOOL_NAMES] ?? readDeferredToolNames();
     const providerOptions = {
       ...options,
       openclawThinkingExplicit: attempt.thinkingExplicit,
