@@ -6,8 +6,8 @@ import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { planLegacyWorkerPromptUpdates } from "./legacy-worker-prompt-updates.js";
 import type { SessionLifecycleArchivedTranscript } from "./session-accessor.lifecycle-types.js";
+import type { SqliteTranscriptSnapshotDigest } from "./session-accessor.sqlite-contract.js";
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
-import type { SqliteTranscriptSnapshotDigest } from "./session-accessor.sqlite-read.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
 import type { SessionColdSource } from "./session-cold-storage.types.js";
 import type { SessionArchivePruningRead } from "./session-history-archive-pruning.types.js";

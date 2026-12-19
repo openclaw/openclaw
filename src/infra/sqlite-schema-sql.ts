@@ -108,30 +108,16 @@ export function findSqlCharacter(sql: string, character: string): number {
 }
 
 export function hasUnquotedSqlKeyword(sql: string, keywords: RegExp): boolean {
-  const delimiters = /['"`[/-]/gu;
-  let cursor = 0;
+  const starts = new Set<number>();
   for (const match of sql.matchAll(keywords)) {
-    const position = match.index;
-    if (position < cursor || position >= sql.length) {
-      continue;
-    }
-    while (cursor <= position) {
-      delimiters.lastIndex = cursor;
-      const delimiter = delimiters.exec(sql);
-      if (!delimiter || delimiter.index > position) {
-        return true;
-      }
-      const index = delimiter.index;
-      const quoted = skipSqlQuoted(sql, index, delimiter[0]);
-      const next = quoted !== index ? quoted : skipSqlComment(sql, index);
-      if (next === index) {
-        if (index === position) {
-          return true;
-        }
-        cursor = index + 1;
-      } else {
-        cursor = next;
-      }
+    starts.add(match.index);
+  }
+  if (starts.size === 0) {
+    return false;
+  }
+  for (const index of unquotedSqlIndexes(sql, 0)) {
+    if (starts.has(index)) {
+      return true;
     }
   }
   return false;
