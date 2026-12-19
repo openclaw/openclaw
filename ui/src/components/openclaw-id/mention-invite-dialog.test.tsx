@@ -470,3 +470,64 @@ it("uses the v2 membership head and resolves the Gateway's placeholder without a
   button("Mention them")!.click();
   await expect(done).resolves.toMatchObject({ profileId: "profile-a" });
 });
+
+it("refreshes a stale v2 membership head and waits for another confirmed submission", async () => {
+  const guest = {
+    name: "guest",
+    defined: true,
+    sessions: "invited",
+    admin: false,
+    requiresSandbox: false,
+  };
+  let inventory = { revision: 8, digest: "stale", roles: [guest] };
+  const invites: unknown[] = [];
+  const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+    if (method === "openclawId.status") {
+      return { link: { linked: true, clawId: "claw-2" } };
+    }
+    if (method !== "openclawId.membership") {
+      throw new Error("Unexpected legacy call");
+    }
+    if (params?.action === "list") {
+      return { clawId: "claw-2", role: "owner", members: [], ...inventory };
+    }
+    invites.push(params);
+    if (params?.revision === 8) {
+      inventory = { revision: 9, digest: "current", roles: [{ ...guest, admin: true }] };
+      throw Object.assign(new Error("Membership changed. Refresh the list and try again."), {
+        code: "membership_changed",
+      });
+    }
+    return { url: "https://claw.test/join#synthetic", inviteId: "new", profileId: "profile-a" };
+  });
+  const client = { request } as unknown as GatewayBrowserClient;
+  void showMentionInviteDialog({
+    client,
+    email: "friend@example.test",
+    resolvePerson: vi.fn(async () => undefined),
+  });
+  const button = (label: string) =>
+    Array.from(document.querySelectorAll("button")).find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+  await vi.waitFor(() => expect(button("Create invite link")?.disabled).toBe(false));
+  button("Create invite link")!.click();
+  await vi.waitFor(() => expect(button("Invite as administrator")?.disabled).toBe(false));
+  expect(invites).toHaveLength(1);
+  expect(document.body.textContent).toContain("Access changed or could not be updated.");
+  expect(document.querySelector<HTMLInputElement>("input[type=email]")?.value).toBe(
+    "friend@example.test",
+  );
+  button("Invite as administrator")!.click();
+  await vi.waitFor(() => expect(button("Close")).toBeDefined());
+  expect(invites).toEqual([
+    expect.objectContaining({ revision: 8, digest: "stale" }),
+    expect.objectContaining({
+      action: "inviteMember",
+      revision: 9,
+      digest: "current",
+      role: "guest",
+      audience: { kind: "email", value: "friend@example.test" },
+    }),
+  ]);
+});

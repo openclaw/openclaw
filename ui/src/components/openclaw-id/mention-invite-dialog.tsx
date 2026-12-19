@@ -132,10 +132,11 @@ export function showMentionInviteDialog(params: {
       let inserting = false;
       let emailInput: HTMLInputElement | undefined;
       const roles = () => sessionRoles(link()?.roles ?? []);
-      const role = () =>
-        roles().find((entry) => entry.name === selected()) ??
-        roles().find((entry) => entry.defined && entry.sessions === "invited") ??
-        roles()[0];
+      const roleIn = (choices: Role[]) =>
+        choices.find((entry) => entry.name === selected()) ??
+        choices.find((entry) => entry.defined && entry.sessions === "invited") ??
+        choices[0];
+      const role = () => roleIn(roles());
       const request = <T,>(method: string, body: Record<string, unknown> = {}) =>
         params.client.request<T>(method, body);
       const beginRefresh = () => {
@@ -274,10 +275,11 @@ export function showMentionInviteDialog(params: {
           changes.cancel();
         };
       });
-      const existingMember = () => {
+      const memberIn = (source: Link | Membership | null) => {
         const address = email().trim().toLowerCase();
-        return link()?.members?.find((member) => member.email?.trim().toLowerCase() === address);
+        return source?.members?.find((member) => member.email?.trim().toLowerCase() === address);
       };
+      const existingMember = () => memberIn(link());
       const submit = async (confirmedAdmin: boolean) => {
         const address = email().trim().toLowerCase();
         const chosen = role();
@@ -331,7 +333,23 @@ export function showMentionInviteDialog(params: {
           if (failure instanceof RoleClassificationChangedError) {
             setConfirmAdmin(true);
           }
-          setError(peopleError(failure, "update", (text) => text).message);
+          const message = peopleError(failure, "update", (text) => text).message;
+          if ("revision" in source) {
+            const current = await readMembership(request, source).catch(() => undefined);
+            if (modal.settled) {
+              return;
+            }
+            if (
+              current &&
+              (current.revision !== source.revision || current.digest !== source.digest)
+            ) {
+              const next = roleIn(sessionRoles(current.roles ?? []));
+              setLink(current);
+              setConfirmAdmin(Boolean(next?.defined && next.admin));
+              setConfirmMember(memberIn(current) !== undefined);
+            }
+          }
+          setError(message);
           setBusy(false);
         }
       };
