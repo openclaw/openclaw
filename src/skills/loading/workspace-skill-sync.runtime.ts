@@ -190,7 +190,6 @@ export async function syncWorkspaceSkills(params: {
     phases.mark("attempt.setup.sandbox.layout.skills_sync.discovery");
     const entries = await prepareWorkspaceSkills(sourceWorkspace, {
       ...loadOptions,
-      trackSyncedContent: true,
       executionWorkspaceDir: skillRoots?.executionWorkspaceDir,
       executionWorkspaceFileHost,
     });

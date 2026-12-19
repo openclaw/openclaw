@@ -110,14 +110,16 @@ async function prepareResourceRootIdentity(skill: Skill): Promise<Skill["resourc
 }
 
 const MAX_DISCOVERY_DIGEST_BYTES = 8n * 1024n * 1024n;
+const FILE_CHANGE_SAFETY_MARGIN_MS = 2000;
 
 async function digestSyncedSkillTree(
   root: string,
-  trackSyncedContent: boolean,
-): Promise<{ digest: string; stamp: string } | undefined> {
+  reusableBeforeNs: bigint,
+): Promise<{ digest: string; stamp: string; usesFileIdentity: boolean } | undefined> {
   const hash = createHash("sha256");
   const stamp = createHash("sha256");
-  let bytes = 0n;
+  let remaining = MAX_DISCOVERY_DIGEST_BYTES;
+  let usesFileIdentity = false;
   const visit = async (file: string, relative: string): Promise<void> => {
     if (!shouldSyncSkillPath(file)) {
       return;
@@ -132,17 +134,30 @@ async function digestSyncedSkillTree(
     } else if (stat.isSymbolicLink()) {
       hash.update(`link\0${relative}\0${await fs.readlink(file)}\0`);
     } else if (stat.isFile()) {
-      bytes += stat.size;
-      if (!trackSyncedContent && bytes > MAX_DISCOVERY_DIGEST_BYTES) {
-        throw new Error("Skill exceeds the discovery fingerprint budget");
+      if (stat.size > remaining) {
+        if (
+          stat.dev === 0n ||
+          stat.ino === 0n ||
+          stat.ctimeNs <= 0n ||
+          stat.ctimeNs >= reusableBeforeNs
+        ) {
+          throw new Error("Skill file has no stable revision");
+        }
+        await fs.access(file, fs.constants.R_OK);
+        usesFileIdentity = true;
+        hash.update(
+          `identity\0${relative}\0${stat.mode}\0${stat.dev}\0${stat.ino}\0${stat.size}\0${stat.mtimeNs}\0${stat.ctimeNs}\0`,
+        );
+        return;
       }
+      remaining -= stat.size;
       const { digest } = await sha256File(file, { maxBytes: Number(stat.size) });
       hash.update(`file\0${relative}\0${stat.mode}\0${digest}\0`);
     }
   };
   try {
     await visit(root, "");
-    return { digest: hash.digest("hex"), stamp: stamp.digest("hex") };
+    return { digest: hash.digest("hex"), stamp: stamp.digest("hex"), usesFileIdentity };
   } catch {
     return undefined;
   }
@@ -275,10 +290,8 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   }
   const pluginCache = createPluginCache();
   const sourceReads = new Map<string, SkillSourceReadBatch>();
-  const syncedTreeDigests = new Map<
-    string,
-    { tracked: boolean; result: Awaited<ReturnType<typeof digestSyncedSkillTree>> }
-  >();
+  const reusableBeforeNs = BigInt(request.startedAtMs - FILE_CHANGE_SAFETY_MARGIN_MS) * 1_000_000n;
+  const syncedTreeDigests = new Map<string, ReturnType<typeof digestSyncedSkillTree>>();
   const plans = new Map<string, ReturnType<typeof resolveInputPlan>>();
   const selectPlan = (sourceInput: SkillsSourcePlanInput) => {
     const key = JSON.stringify(sourceInput);
@@ -288,7 +301,7 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   };
   return (async () => {
     const results: SkillsDiscoveryResult[] = [];
-    for (const { key, environment, selection, trackSyncedContent = false } of request.requests) {
+    for (const { key, environment, selection } of request.requests) {
       applyEnvironment(environment);
       const { plan: resolvedPlan, agentSkillContainers } =
         selection.kind === "planned"
@@ -350,20 +363,20 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
       );
       const syncedDigests: Array<[string, string]> = [];
       const syncedStamps: string[] = [];
+      let usesFileIdentity = false;
       for (const root of [...syncedRoots].toSorted()) {
-        let cached = syncedTreeDigests.get(root);
-        if (!cached || (!cached.result && trackSyncedContent && !cached.tracked)) {
-          cached = {
-            tracked: trackSyncedContent,
-            result: await digestSyncedSkillTree(root, trackSyncedContent),
-          };
-          syncedTreeDigests.set(root, cached);
+        let digest = syncedTreeDigests.get(root);
+        if (!digest) {
+          digest = digestSyncedSkillTree(root, reusableBeforeNs);
+          syncedTreeDigests.set(root, digest);
         }
-        if (!cached.result) {
+        const observed = await digest;
+        if (!observed) {
           break;
         }
-        syncedDigests.push([root, cached.result.digest]);
-        syncedStamps.push(cached.result.stamp);
+        usesFileIdentity ||= observed.usesFileIdentity;
+        syncedDigests.push([root, observed.digest]);
+        syncedStamps.push(observed.stamp);
       }
       results.push({
         key,
@@ -373,7 +386,9 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
         fingerprint: sha256Hex(JSON.stringify([entries, sources.runtime])),
         ...(syncedDigests.length === syncedRoots.size
           ? {
-              syncedContentDigest: sha256Hex(JSON.stringify(syncedDigests)),
+              [usesFileIdentity ? "syncedTreeRevision" : "syncedContentDigest"]: sha256Hex(
+                JSON.stringify(syncedDigests),
+              ),
               syncedContentStamp: sha256Hex(JSON.stringify(syncedStamps)),
             }
           : {}),

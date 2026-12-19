@@ -618,6 +618,8 @@ it("reuses a sandbox with a large skill file across a safety pass and recopies e
   const offset = 8 * 1024 * 1024;
   await using helper = await fs.open(path.join(skill, "helper.txt"), "w");
   await helper.write("before", offset);
+  await helper.utimes(1, 1);
+  vi.setSystemTime((await helper.stat()).ctimeMs + 3000);
   vi.spyOn(directoryWatch, "watchDirectory").mockReturnValue({ close() {}, on() {} });
   const sync = () =>
     syncWorkspaceSkills({
@@ -639,6 +641,7 @@ it("reuses a sandbox with a large skill file across a safety pass and recopies e
   expect(await fs.readFile(marker, "utf8")).toBe("kept");
 
   await helper.write("after!", offset);
+  await helper.utimes(1, 1);
   await completePassiveScan();
   await sync();
   await using copy = await fs.open(path.join(synced, "helper.txt"));
