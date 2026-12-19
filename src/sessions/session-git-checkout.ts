@@ -100,15 +100,15 @@ export function runSessionGitDiscovery(
   });
 }
 
-async function probeSessionCheckout(directory: string, marker?: string) {
+async function probeSessionCheckout(directory: string, marker?: string, hasGitDir = false) {
+  const markerArgs =
+    marker && hasGitDir ? ["--resolve-git-dir", path.join(marker, ".git")] : ["--absolute-git-dir"];
   const result = await runSessionGitDiscovery(
     directory,
     [
       "rev-parse",
       "--show-object-format",
-      ...(marker
-        ? ["--is-inside-work-tree", "--show-cdup", "--absolute-git-dir"]
-        : ["--show-toplevel"]),
+      ...(marker ? ["--is-inside-work-tree", "--show-cdup", ...markerArgs] : ["--show-toplevel"]),
       "--verify",
       "--quiet",
       "HEAD",
@@ -162,7 +162,7 @@ export async function readSessionGitCheckout(
     if (bound && marker !== bound.root) {
       return undefined;
     }
-    const marked = await probeSessionCheckout(marker, marker);
+    const marked = await probeSessionCheckout(marker, marker, discovery.hasGitDir);
     if (!marked?.outsideWorktree || discovery.hasGitDir) {
       return marked?.checkout;
     }

@@ -937,6 +937,57 @@ describe("loadSessionDiff", () => {
     expect(await baseline("s1", cwd)).toBeUndefined();
   });
 
+  it.each(["GIT_WORK_TREE", "core.worktree", "marker"])(
+    "reads the selected GIT_DIR when the %s root has its own repository",
+    async (binding) => {
+      seedRepo({ "note.txt": "resident\n" });
+      repoGit("remote", "add", "origin", "https://github.com/example/resident.git");
+      const nested = path.join(repoRoot, "nested");
+      fs.mkdirSync(nested);
+      const cwd = binding === "marker" ? repoRoot : nested;
+      expect(await checkoutContext(cwd)).toMatchObject({ branch: "main", repo: "resident" });
+
+      const other = tempDir("openclaw-selected-");
+      initRepo(other);
+      git(other, "checkout", "-qb", "review");
+      git(other, "remote", "add", "origin", "https://github.com/example/selected.git");
+      fs.writeFileSync(path.join(other, "note.txt"), "alternate\n");
+      git(other, "add", ".");
+      git(other, "commit", "-qm", "review");
+      if (binding === "core.worktree") {
+        git(other, "config", "--local", "core.worktree", repoRoot);
+      } else if (binding === "GIT_WORK_TREE") {
+        vi.stubEnv("GIT_WORK_TREE", repoRoot);
+      }
+      const metadata = path.join(other, ".git");
+      vi.stubEnv("GIT_DIR", metadata);
+      expect(fs.realpathSync(git(cwd, "rev-parse", "--absolute-git-dir").trim())).toBe(metadata);
+      const checkout = { root: repoRoot, branch: "review" };
+      mockSession(cwd);
+      expect.soft(await checkoutContext(cwd)).toMatchObject({ ...checkout, repo: "selected" });
+      expect.soft((await readDiff()).files[0]?.patch).toContain("-alternate");
+      expect.soft(await useBaseline("s1", cwd)).toMatchObject({
+        root: repoRoot,
+        files: [{ path: "note.txt" }],
+      });
+      write("later.txt", "after\n");
+      for (const summaryOnly of [false, true]) {
+        expect.soft(await readDiff({ summaryOnly })).toMatchObject({
+          ...checkout,
+          files: [{ path: "later.txt" }],
+        });
+      }
+      if (binding === "marker") {
+        fs.renameSync(path.join(repoRoot, ".git", "objects"), path.join(repoRoot, "saved"));
+      } else {
+        write("nested/.git", "gitdir: ../.git\n");
+      }
+      expect((await readDiff()).unavailableReason).toBe("not_git");
+      expect(await checkoutContext(cwd)).toBeNull();
+      expect(await baseline("s1", cwd)).toBeUndefined();
+    },
+  );
+
   it("requires an explicit containing worktree when the Git directory is separate", async () => {
     seedRepo({ "note.txt": "initial\n" });
     repoGit("remote", "add", "origin", "https://github.com/example/project.git");
