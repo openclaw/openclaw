@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Minimal multiplexed vibe-app-server for harness tests. Logs every request to VIBE_FAKE_LOG.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
 const log = (entry) =>
@@ -9,9 +9,39 @@ const log = (entry) =>
 const channels = new Map();
 let sessions = 0;
 let events = 0;
+let batch;
+const leftFile = process.env.VIBE_FAKE_LOG && `${process.env.VIBE_FAKE_LOG}.left`;
+const conflicted = new Set();
+
+function leftTurns() {
+  try {
+    return new Set(readFileSync(leftFile, "utf8").split("\n").filter(Boolean));
+  } catch {
+    return new Set();
+  }
+}
+
+function markLeft(sessionId, running) {
+  if (!leftFile) {
+    return;
+  }
+  const left = leftTurns();
+  if (running) {
+    left.add(sessionId);
+  } else {
+    left.delete(sessionId);
+  }
+  writeFileSync(leftFile, [...left].join("\n"));
+}
+let frozen = false;
 
 function send(channelId, message) {
-  process.stdout.write(`${JSON.stringify({ channelId, message })}\n`);
+  const line = `${JSON.stringify({ channelId, message })}\n`;
+  if (batch) {
+    batch.push(line);
+  } else {
+    process.stdout.write(line);
+  }
 }
 
 function channel(id) {
@@ -42,8 +72,13 @@ function historyEntry(sessionId, turnId, id, fields) {
 async function runTurn(state, sessionId, turnId, text) {
   const turn = { id: turnId, sessionId, status: "in_progress" };
   state.turn = { turn, steers: [] };
+  markLeft(sessionId, true);
   notify(state, "turn/started", { sessionId, turn });
   let reply = `echo: ${text.split("\n").at(-1)}`;
+  if (text.includes("hang")) {
+    frozen = true;
+    return;
+  }
   if (text.includes("call-tool")) {
     const result = await call(state, "tools/call", {
       callId: "client_tool:1",
@@ -114,6 +149,7 @@ async function runTurn(state, sessionId, turnId, text) {
     patch: [{ op: "replace", path: "/generationStatus", value: "completed" }],
   });
   state.turn = undefined;
+  markLeft(sessionId, false);
   notify(state, "turn/completed", { sessionId, turn: { ...turn, status: "completed" } });
 }
 
@@ -137,12 +173,27 @@ async function handle(state, message) {
       if (!String(params.sessionId).startsWith("vibe-session-")) {
         return fail("not_found", "Session not found");
       }
+      if (leftTurns().has(params.sessionId)) {
+        if (params.interruptLeftTurn) {
+          markLeft(params.sessionId, false);
+        } else {
+          conflicted.add(params.sessionId);
+        }
+      }
       return reply({ state: { session: { id: params.sessionId } } });
     case "turn/start": {
+      if (conflicted.has(params.sessionId)) {
+        return fail("conflict", "A turn is already running");
+      }
       const turnId = `turn-${++events}`;
-      reply({ turn: { id: turnId, status: "in_progress" } });
       const text = params.message.map((part) => part.text).join("");
+      batch = text.includes("instant") ? [] : undefined;
+      reply({ turn: { id: turnId, status: "in_progress" } });
       void runTurn(state, params.sessionId, turnId, text);
+      if (batch) {
+        process.stdout.write(batch.join(""));
+        batch = undefined;
+      }
       return;
     }
     case "turn/steer":
@@ -154,6 +205,7 @@ async function handle(state, message) {
       reply({});
       if (state.turn) {
         state.turn.cancelled = true;
+        markLeft(params.sessionId, false);
         notify(state, "turn/completed", {
           sessionId: params.sessionId,
           turn: { ...state.turn.turn, status: "cancelled" },
@@ -172,6 +224,9 @@ async function handle(state, message) {
 }
 
 createInterface({ input: process.stdin }).on("line", (line) => {
+  if (frozen) {
+    return;
+  }
   const frame = JSON.parse(line);
   const state = channel(frame.channelId);
   if (frame.message === null) {

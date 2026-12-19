@@ -76,13 +76,16 @@ function lookupTool(
   return { tool, execute };
 }
 
-function setup(options: { idleReleaseMs?: number; tools?: AnyAgentTool[] } = {}) {
+function setup(
+  options: { idleReleaseMs?: number; interruptGraceMs?: number; tools?: AnyAgentTool[] } = {},
+) {
   const log = join(workspace, `${crypto.randomUUID()}.jsonl`);
   vi.stubEnv("VIBE_FAKE_LOG", log);
   const bindings = new Map<string, VibeSessionBinding>();
   const harness = createHarnessImpl({
     binaryPath: fixture,
     idleReleaseMs: options.idleReleaseMs,
+    interruptGraceMs: options.interruptGraceMs,
     sessionStore: {
       lookup: async (key) => bindings.get(key),
       register: async (key, value) => void bindings.set(key, value),
@@ -321,6 +324,31 @@ describe("Vibe app-server harness", () => {
     expect(result.assistantTexts).toEqual(["echo: slow +also this"]);
     expect(injection.isAvailable()).toBe(false);
   });
+
+  it("completes a turn that Vibe finishes in the same write as accepting it", async () => {
+    const { run } = setup();
+    const result = await run({ prompt: "instant", timeoutMs: 3000 });
+    expect(terminal(result).kind).toBe("ok");
+    expect(result.assistantTexts).toEqual(["echo: instant"]);
+  });
+
+  it("tears down an unresponsive Vibe after an abort and serves the next turn", async () => {
+    const { run, requests } = setup({ interruptGraceMs: 50 });
+    const controller = new AbortController();
+    const stuck = run({ prompt: "hang", abortSignal: controller.signal });
+    await vi.waitFor(
+      async () =>
+        expect(
+          (await requests().catch(() => [])).some((request) => request.method === "turn/start"),
+        ).toBe(true),
+      { timeout: 10_000 },
+    );
+    controller.abort();
+    const aborted = await stuck;
+    expect(terminal(aborted).kind).toBe("aborted");
+    const next = await run({ prompt: "after" });
+    expect(next.assistantTexts).toEqual(["echo: after"]);
+  }, 20_000);
 
   it("fails clearly when Vibe speaks another protocol version", async () => {
     vi.stubEnv("VIBE_FAKE_PROTOCOL", "2");

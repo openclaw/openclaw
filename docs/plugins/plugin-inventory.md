@@ -52,7 +52,7 @@ Each entry lists the package, distribution route, and description.
 
 ## Core npm package
 
-81 plugins
+80 plugins
 
 - **[a2a](/plugins/reference/a2a)** (`@openclaw/a2a`) - included in OpenClaw. A2A v1.0 Agent-to-Agent protocol channel plugin.
 
@@ -204,8 +204,6 @@ Each entry lists the package, distribution route, and description.
 
 - **[vault](/plugins/vault)** (`@openclaw/vault`) - included in OpenClaw. HashiCorp Vault SecretRef provider integration.
 
-- **[vibe](/plugins/vibe)** (`@openclaw/vibe`) - included in OpenClaw, and also from npm or ClawHub: `@openclaw/vibe`. Runs Mistral models through a shared Mistral Vibe app server.
-
 - **[vllm](/plugins/reference/vllm)** (`@openclaw/vllm-provider`) - included in OpenClaw. Adds vLLM model provider support to OpenClaw.
 
 - **[web-readability](/plugins/reference/web-readability)** (`@openclaw/web-readability-plugin`) - included in OpenClaw. Extract readable article content from local HTML web fetch responses.
@@ -218,7 +216,7 @@ Each entry lists the package, distribution route, and description.
 
 ## Official external packages
 
-104 plugins
+105 plugins
 
 - **[abliteration](/plugins/reference/abliteration)** (`@openclaw/abliteration-provider`) - npm or ClawHub: `@openclaw/abliteration-provider`. OpenClaw Abliteration provider plugin.
 
@@ -407,6 +405,8 @@ Each entry lists the package, distribution route, and description.
 - **[venice](/plugins/reference/venice)** (`@openclaw/venice-provider`) - npm or ClawHub: `@openclaw/venice-provider`. Adds Venice model provider support to OpenClaw.
 
 - **[vercel-ai-gateway](/plugins/reference/vercel-ai-gateway)** (`@openclaw/vercel-ai-gateway-provider`) - npm or ClawHub: `@openclaw/vercel-ai-gateway-provider`. Adds Vercel AI Gateway model provider support to OpenClaw.
+
+- **[vibe](/plugins/vibe)** (`@openclaw/vibe`) - npm or ClawHub: `@openclaw/vibe`. Runs Mistral models through a shared Mistral Vibe app server.
 
 - **[voice-call](/plugins/voice-call)** (`@openclaw/voice-call`) - npm or ClawHub: `@openclaw/voice-call`. OpenClaw voice-call plugin for Twilio, Telnyx, and Plivo phone calls.
 

@@ -405,6 +405,7 @@
     "!dist/extensions/typesafe/**",
     "!dist/extensions/venice/**",
     "!dist/extensions/vercel-ai-gateway/**",
+    "!dist/extensions/vibe/**",
     "!dist/extensions/visitor-access/**",
     "!dist/extensions/voice-call/**",
     "!dist/extensions/volcengine/**",

@@ -53,6 +53,7 @@ export type VibeHarnessOptions = {
   sessionStore: Pick<PluginStateKeyedStore<VibeSessionBinding>, "lookup" | "register" | "delete">;
   logger?: Pick<PluginLogger, "warn">;
   idleReleaseMs?: number;
+  interruptGraceMs?: number;
 };
 
 type ActiveRunInjection = NonNullable<
@@ -75,6 +76,7 @@ type OpenSession = {
 
 const APPROVAL_TIMEOUT_MS = 120_000;
 const DEFAULT_IDLE_RELEASE_MS = 120_000;
+const DEFAULT_INTERRUPT_GRACE_MS = 5_000;
 const TERMINAL_TURN = new Set(["completed", "failed", "cancelled", "interrupted"]);
 
 function vibeRefusal(message: string): AgentHarnessPreflightError {
@@ -109,6 +111,7 @@ function turnError(turn: Record<string, unknown>): Error {
 export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnessV2 {
   const binaryPath = options.binaryPath ?? "vibe-app-server";
   const idleReleaseMs = options.idleReleaseMs ?? DEFAULT_IDLE_RELEASE_MS;
+  const interruptGraceMs = options.interruptGraceMs ?? DEFAULT_INTERRUPT_GRACE_MS;
   const queue = new KeyedAsyncQueue();
   const servers = new Map<string, Promise<VibeServer>>();
   const sessions = new Map<string, OpenSession>();
@@ -253,7 +256,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         try {
           result = await channel.request(
             "session/resume",
-            { sessionId: input.resumeId, agentConfig },
+            { sessionId: input.resumeId, agentConfig, interruptLeftTurn: true },
             input.signal,
           );
           fresh = false;
@@ -475,6 +478,8 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
       let abortPromise: Promise<void> | undefined;
       let activeAttachment: ReturnType<typeof setActiveEmbeddedRun> | undefined;
       let forceClose: ReturnType<typeof setTimeout> | undefined;
+      let forceKill: ReturnType<typeof setTimeout> | undefined;
+      const terminalTurns = new Map<string, Record<string, unknown>>();
       let finalKey: string | undefined;
       let tools: VibeToolSurface | undefined;
       const messages: AgentMessage[] = [];
@@ -496,7 +501,11 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         }
         const session = open;
         abortPromise ??= (async () => {
-          forceClose = setTimeout(() => void session.channel.close(), 5000);
+          forceClose = setTimeout(() => {
+            void session.channel.close();
+            forceKill = setTimeout(() => session.server.kill(), interruptGraceMs);
+            forceKill.unref();
+          }, interruptGraceMs);
           forceClose.unref();
           await session.channel
             .request("turn/interrupt", { sessionId: session.vibeSessionId, expectedTurnId: turnId })
@@ -703,10 +712,14 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
             if (
               method.startsWith("turn/") &&
               turn &&
-              turn.id === turnId &&
+              typeof turn.id === "string" &&
               TERMINAL_TURN.has(String(turn.status))
             ) {
-              resolveEnd(turn);
+              if (turnId === undefined) {
+                terminalTurns.set(turn.id, turn);
+              } else if (turn.id === turnId) {
+                resolveEnd(turn);
+              }
             }
           },
         };
@@ -751,6 +764,11 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
           throw new Error("Vibe accepted the turn without a turn id.");
         }
         turnId = startedTurn.id;
+        const finishedEarly = terminalTurns.get(turnId);
+        terminalTurns.clear();
+        if (finishedEarly) {
+          resolveEnd(finishedEarly);
+        }
         lifecycle.emitLifecycleStart({ provider: "mistral", model: params.modelId });
         lifecycle.emitExecutionPhaseOnce("accepted", { phase: "turn_accepted" });
         await options.sessionStore.register(params.sessionId, {
@@ -803,6 +821,7 @@ export function createVibeAgentHarness(options: VibeHarnessOptions): AgentHarnes
         await abortPromise?.catch(() => undefined);
         clearTimeout(timer);
         clearTimeout(forceClose);
+        clearTimeout(forceKill);
         signal.removeEventListener("abort", onAbort);
         active.delete(params.sessionId);
         clearActiveEmbeddedRun(

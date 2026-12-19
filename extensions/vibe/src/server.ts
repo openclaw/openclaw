@@ -202,7 +202,7 @@ export class VibeServer {
     this.child = spawn(
       options.binaryPath,
       ["--multiplex", "--additional-builtin-plugin-root", options.pluginRoot],
-      { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"] },
+      { cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "pipe"], detached: true },
     );
     this.exited = new Promise<void>((resolve) => {
       const finish = (error: Error) => {
@@ -252,10 +252,20 @@ export class VibeServer {
     return channel;
   }
 
+  kill() {
+    if (!this.exitError && this.child.pid !== undefined) {
+      try {
+        process.kill(-this.child.pid, "SIGKILL");
+      } catch {
+        this.child.kill("SIGKILL");
+      }
+    }
+  }
+
   async dispose() {
     if (!this.exitError) {
       this.child.stdin.end();
-      const kill = setTimeout(() => this.child.kill("SIGTERM"), 3000);
+      const kill = setTimeout(() => this.kill(), 3000);
       kill.unref();
       await this.exited;
       clearTimeout(kill);
