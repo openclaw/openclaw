@@ -82,14 +82,11 @@ type BuildCodexPluginThreadConfigParams = {
   metadataCache?: CodexPluginMetadataCache;
   searchDeadlineMs?: number;
   nowMs?: number;
+  skipPluginActivation?: boolean;
 };
 
 const CODEX_PLUGIN_THREAD_CONFIG_INPUT_FINGERPRINT_VERSION = 16;
 const CODEX_PLUGIN_THREAD_CONFIG_FINGERPRINT_VERSION = 2;
-
-export function shouldBuildCodexPluginThreadConfig(pluginConfig?: unknown): boolean {
-  return resolveCodexPluginsPolicy(readCodexPluginConfig(pluginConfig)).configured;
-}
 
 export function buildCodexPluginThreadConfigInputFingerprint(params: {
   policy: ResolvedCodexPluginsPolicy;
@@ -179,7 +176,8 @@ export async function buildCodexPluginThreadConfig(
     });
     inventory = await readInventory();
   };
-  const activationRequired = inventory.records.some((record) => record.activationRequired);
+  const activationRequired =
+    !params.skipPluginActivation && inventory.records.some((record) => record.activationRequired);
   const appInventoryMissing = shouldRefreshMissingAppInventory(params, policy, inventory);
   const appInventoryRefreshDeferredForActivation = activationRequired && appInventoryMissing;
   if (!activationRequired && appInventoryMissing) {
@@ -193,6 +191,14 @@ export async function buildCodexPluginThreadConfig(
   let postInstallRefreshRequired = false;
   for (const record of inventory.records) {
     if (!record.activationRequired) {
+      continue;
+    }
+    if (params.skipPluginActivation) {
+      activationDiagnostics.push({
+        code: "plugin_activation_failed",
+        plugin: record.policy,
+        message: `${record.policy.pluginName} needs setup in an ordinary turn before its apps are available.`,
+      });
       continue;
     }
     const activation = await ensureCodexPluginActivation({
@@ -407,15 +413,20 @@ export function mergeCodexThreadConfigs(
 
 export function isCodexPluginThreadBindingStale(params: {
   codexPluginsEnabled: boolean;
+  appsDenied?: boolean;
   bindingFingerprint?: string;
   bindingInputFingerprint?: string;
   currentInputFingerprint?: string;
   hasBindingPolicyContext?: boolean;
 }): boolean {
+  const stamped = Boolean(
+    params.bindingFingerprint || params.bindingInputFingerprint || params.hasBindingPolicyContext,
+  );
   if (!params.codexPluginsEnabled) {
-    return Boolean(
-      params.bindingFingerprint || params.bindingInputFingerprint || params.hasBindingPolicyContext,
-    );
+    return stamped;
+  }
+  if (params.appsDenied && !stamped) {
+    return false;
   }
   if (
     !params.bindingFingerprint ||
@@ -526,6 +537,81 @@ async function readReadOnlyRuntimeTools(
     });
     return new Map();
   }
+}
+
+const CODEX_PLUGIN_READ_METHODS = new Set([
+  "plugin/search",
+  "plugin/read",
+  "plugin/installed",
+  "app/list",
+  "app/read",
+  "app/installed",
+  "config/read",
+  "configRequirements/read",
+]);
+
+export function isCodexPluginReadRequest(method: string, requestParams: unknown): boolean {
+  return (
+    CODEX_PLUGIN_READ_METHODS.has(method) ||
+    (method === "mcpServerStatus/list" &&
+      isJsonObject(requestParams) &&
+      requestParams.serverName === "codex_apps")
+  );
+}
+
+const APPROVAL_RANK: Record<CodexPluginDestructiveApprovalMode, number> = {
+  deny: 0,
+  ask: 1,
+  auto: 2,
+  allow: 3,
+};
+
+export function defaultApprovalMode(
+  entry: CodexAppPolicyContextEntry,
+): CodexPluginDestructiveApprovalMode {
+  return entry.destructiveApprovalMode ?? (entry.allowDestructiveActions ? "allow" : "deny");
+}
+
+export function stricterApprovalMode(
+  left: CodexPluginDestructiveApprovalMode,
+  right: CodexPluginDestructiveApprovalMode,
+): CodexPluginDestructiveApprovalMode {
+  return APPROVAL_RANK[left] <= APPROVAL_RANK[right] ? left : right;
+}
+
+export function intersectCodexPluginAppPolicyContext(
+  current: PluginAppPolicyContext,
+  saved: PluginAppPolicyContext,
+): PluginAppPolicyContext {
+  const apps: Record<string, CodexAppPolicyContextEntry> = {};
+  for (const [appId, currentApp] of Object.entries(current.apps)) {
+    const savedApp = saved.apps[appId];
+    if (!savedApp) {
+      continue;
+    }
+    const readOnlyTools = currentApp.readOnlyTools ?? savedApp.readOnlyTools;
+    apps[appId] = {
+      ...currentApp,
+      ...(readOnlyTools ? { readOnlyTools } : {}),
+      allowDestructiveActions:
+        currentApp.allowDestructiveActions && savedApp.allowDestructiveActions,
+      allowOpenWorld: currentApp.allowOpenWorld !== false && savedApp.allowOpenWorld !== false,
+      destructiveApprovalMode: stricterApprovalMode(
+        defaultApprovalMode(currentApp),
+        defaultApprovalMode(savedApp),
+      ),
+    };
+  }
+  return {
+    ...current,
+    apps,
+    pluginAppIds: Object.fromEntries(
+      Object.entries(current.pluginAppIds).map(([configKey, appIds]) => [
+        configKey,
+        appIds.filter((appId) => Object.hasOwn(apps, appId)),
+      ]),
+    ),
+  };
 }
 
 export async function refreshCodexPluginAppApprovalPolicy(params: {

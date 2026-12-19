@@ -34,10 +34,10 @@ import {
 import { buildCodexPluginAppCacheKey } from "./plugin-app-cache-key.js";
 import {
   buildCodexPluginThreadConfig,
+  isCodexPluginReadRequest,
   mergeCodexThreadConfigs,
-  shouldBuildCodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
-import { isJsonObject, type CodexDynamicToolSpec } from "./protocol.js";
+import type { CodexDynamicToolSpec } from "./protocol.js";
 import { resolveCodexProviderWebSearchSupportForClient } from "./provider-capabilities.js";
 import { readCodexAppServerClientDesktopGenerationFingerprint } from "./shared-client.js";
 import { isCodexDynamicToolExcluded } from "./shell-dynamic-tools.js";
@@ -121,47 +121,29 @@ export async function prepareCanonicalCodexFork(params: {
     nativeProviderWebSearchSupport,
     webSearchAllowed,
   });
-  const apps = shouldBuildCodexPluginThreadConfig(pluginConfig)
-    ? await buildCodexPluginThreadConfig({
-        pluginConfig,
-        configCwd: cwd,
-        appCacheKey: buildCodexPluginAppCacheKey({
-          appServer,
-          agentDir: context.agentDir,
-          runtimeIdentity: context.client.getRuntimeIdentity(),
-          desktopGenerationFingerprint: readCodexAppServerClientDesktopGenerationFingerprint(
-            context.client,
-          ),
-        }),
-        request: async (method, requestParams) => {
-          assertCurrent();
-          if (
-            ![
-              "plugin/search",
-              "plugin/read",
-              "plugin/installed",
-              "app/list",
-              "app/read",
-              "app/installed",
-              "config/read",
-              "configRequirements/read",
-            ].includes(method) &&
-            !(
-              method === "mcpServerStatus/list" &&
-              isJsonObject(requestParams) &&
-              requestParams.serverName === "codex_apps"
-            )
-          ) {
-            throw new Error("Codex plugin setup is required before native fork preparation.");
-          }
-          const response = await context.client.request(method, requestParams);
-          assertCurrent();
-          return response;
-        },
-      })
-    : undefined;
+  const apps = await buildCodexPluginThreadConfig({
+    pluginConfig,
+    configCwd: cwd,
+    appCacheKey: buildCodexPluginAppCacheKey({
+      appServer,
+      agentDir: context.agentDir,
+      runtimeIdentity: context.client.getRuntimeIdentity(),
+      desktopGenerationFingerprint: readCodexAppServerClientDesktopGenerationFingerprint(
+        context.client,
+      ),
+    }),
+    request: async (method, requestParams) => {
+      assertCurrent();
+      if (!isCodexPluginReadRequest(method, requestParams)) {
+        throw new Error("Codex plugin setup is required before native fork preparation.");
+      }
+      const response = await context.client.request(method, requestParams);
+      assertCurrent();
+      return response;
+    },
+  });
   assertCurrent();
-  if (apps?.diagnostics.length) {
+  if (apps.diagnostics.length) {
     throw new Error(
       "Codex app policy is not ready for a native fork. Complete plugin setup and retry.",
     );
@@ -227,7 +209,7 @@ export async function prepareCanonicalCodexFork(params: {
     .join("\n\n");
   const threadConfig = applyCodexNativeSkillIsolation(
     mergeCodexThreadConfigs(
-      apps?.configPatch,
+      apps.configPatch,
       appServer.networkProxy?.configPatch,
       buildCodexNativeHookRelayConfig({
         relay,
@@ -267,7 +249,7 @@ export async function prepareCanonicalCodexFork(params: {
       ...request,
       developerInstructions: renderCodexThreadPolicy(request.developerInstructions),
     },
-    provisionalAppIds: apps?.provisionalAppIds ?? [],
+    provisionalAppIds: apps.provisionalAppIds ?? [],
     bindingPolicy: {
       nativeHookRelayGeneration: generation,
       agentWorkspaceDeveloperInstructions: workspaceInstructions,
@@ -280,9 +262,9 @@ export async function prepareCanonicalCodexFork(params: {
           })
         : undefined,
       webSearchThreadConfigFingerprint: fingerprintJsonObject(webSearch.threadConfig),
-      pluginAppsFingerprint: apps?.fingerprint,
-      pluginAppsInputFingerprint: apps?.inputFingerprint,
-      pluginAppPolicyContext: apps?.policyContext,
+      pluginAppsFingerprint: apps.fingerprint,
+      pluginAppsInputFingerprint: apps.inputFingerprint,
+      pluginAppPolicyContext: apps.policyContext,
     },
   };
 }

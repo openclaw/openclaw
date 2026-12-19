@@ -545,6 +545,7 @@ export async function startOrResumeThread(
       } else if (
         isCodexPluginThreadBindingStale({
           codexPluginsEnabled: params.pluginThreadConfig?.enabled ?? false,
+          appsDenied: params.pluginThreadConfig?.appsDenied,
           bindingFingerprint: binding.pluginAppsFingerprint,
           bindingInputFingerprint: binding.pluginAppsInputFingerprint,
           currentInputFingerprint: params.pluginThreadConfig?.inputFingerprint,
