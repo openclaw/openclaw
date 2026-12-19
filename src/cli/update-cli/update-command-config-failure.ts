@@ -96,7 +96,7 @@ export function createUpdateConfigFailure(
             error instanceof Error ? error.message : "",
           ),
         ]
-          .map((message) => /\bat ([1-9]\d*):([1-9]\d*)$/u.exec(message))
+          .map((message) => /\bat ([1-9]\d*):(\d+)$/u.exec(message))
           .find(Boolean)
       : undefined;
     const message = sourceIssue.source

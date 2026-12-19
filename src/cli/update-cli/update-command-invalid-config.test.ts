@@ -230,7 +230,7 @@ it("reports a config-source admission cause once in non-JSON output without chan
   );
   expect(output).not.toMatch(/Exit code:|Failing check|Failed step:/u);
   expect(output).toContain(
-    "Edit $OPENCLAW_STATE_DIR/openclaw.json to fix its syntax, then retry the update.",
+    `Edit ${path.join("$OPENCLAW_STATE_DIR", "openclaw.json")} to fix its syntax, then retry the update.`,
   );
   expect(output).not.toMatch(/Invalid configuration field|doctor --fix|SyntaxError:|JSON5:/u);
   expect(output).not.toContain(process.env.HOME!);

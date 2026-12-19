@@ -12,9 +12,13 @@ const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.unstubAllEnvs());
 
 describe("update config failure guidance", () => {
-  it.each([false, true])(
-    "names the failing source and safe position (included=%s)",
-    async (included) => {
+  it.each([
+    { included: false, column: 1, originalSource: '{"apiKey":"synthetic-private-parser-value",\n' },
+    { included: true, column: 1, originalSource: '{"apiKey":"synthetic-private-parser-value",\n' },
+    { included: false, column: 0, originalSource: '{"apiKey":"synthetic-private-parser-value\n' },
+  ])(
+    "names the failing source and safe position (included=$included, column=$column)",
+    async ({ included, column, originalSource }) => {
       const home = dirs.make("update-source-failure-");
       const configPath = nodePath.join(home, "openclaw.json");
       const sourcePath = included ? nodePath.join(home, "included.json5") : configPath;
@@ -24,7 +28,6 @@ describe("update config failure guidance", () => {
       if (included) {
         fs.writeFileSync(configPath, JSON.stringify({ $include: "included.json5" }));
       }
-      const originalSource = '{"apiKey":"synthetic-private-parser-value",\n';
       fs.writeFileSync(sourcePath, originalSource);
       const snapshot = await createConfigIO({
         observe: false,
@@ -34,6 +37,9 @@ describe("update config failure guidance", () => {
         errorCode: "CONFIG_SOURCE_INVALID",
         source: sourcePath,
       });
+      if (column === 0) {
+        expect(snapshot.issues[0]?.message).toMatch(/JSON5:.* at 2:0$/u);
+      }
       const original = JSON.stringify(snapshot);
       const failure = createUpdateConfigFailure(snapshot);
       const filename = nodePath.basename(sourcePath);
@@ -41,13 +47,13 @@ describe("update config failure guidance", () => {
         check: "invalid-config",
         code: "invalid-config",
         affectedKey: "<root>",
-        message: `${filename} has a JSON5 syntax error at line 2, column 1.`,
+        message: `${filename} has a JSON5 syntax error at line 2, column ${column}.`,
       });
       expect(failure.message).toContain(
-        `${filename} has a JSON5 syntax error at line 2, column 1.`,
+        `${filename} has a JSON5 syntax error at line 2, column ${column}.`,
       );
       expect(failure.nextAction).toBe(
-        `Edit ~/${filename} to fix its syntax, then retry the update.`,
+        `Edit ${nodePath.join("~", filename)} to fix its syntax, then retry the update.`,
       );
       expect(JSON.stringify(failure)).not.toMatch(
         /SyntaxError:|JSON5:|doctor --fix|Invalid configuration field|synthetic-private-parser-value/u,
@@ -80,7 +86,7 @@ describe("update config failure guidance", () => {
       "OpenClaw couldn’t resolve configuration includes for openclaw.json.",
     );
     expect(failure.nextAction).toBe(
-      "Check the $include entries starting in ~/openclaw.json, then retry the update.",
+      `Check the $include entries starting in ${nodePath.join("~", "openclaw.json")}, then retry the update.`,
     );
     expect(failure.message).not.toMatch(/syntax|line \d|column \d|doctor --fix|file access/u);
     expect(fs.readFileSync(configPath, "utf8")).toBe(original);
