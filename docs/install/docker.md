@@ -69,9 +69,9 @@ Hosting mutually untrusted users? Run a separate Gateway for each trust boundary
     - prompts for provider API keys
     - generates a Gateway token and writes it to `.env`
     - creates the legacy auth-profile secret key directory
-    - starts the Gateway via Docker Compose
+    - starts the Gateway, then attempts the optional local HTTP sign-in helper
 
-    Pre-start onboarding and config writes run through `openclaw-gateway` directly (with `--no-deps --entrypoint node`), since `openclaw-cli` shares the Gateway's network and PID namespaces and only works once the Gateway container exists.
+    Onboarding uses `openclaw-gateway` with `--no-deps --entrypoint node`. The CLI container needs the Gateway's network and PID namespaces, so it requires a running Gateway.
 
   </Step>
 
@@ -84,9 +84,13 @@ Hosting mutually untrusted users? Run a separate Gateway for each trust boundary
     docker compose run --rm openclaw-cli dashboard --no-open
     ```
 
-    With a custom `OPENCLAW_GATEWAY_PORT`, replace port `18789` in the printed URL with your host port before opening it in the browser; keep the rest of the URL intact. Dashboard commands inside either container use the internal listener port.
+    Container commands print internal port `18789`. If your host port differs, replace `18789` in the URL and keep the rest.
 
-    The Compose file passes the published host port to the Gateway. With current images and `gateway.controlUi.allowedOrigins` unset, the dashboard accepts `gateway.publicOrigin` plus `http://localhost:<port>` and `http://127.0.0.1:<port>` for your host port. Localhost defaults require a localhost-accessible mapping and auth mode other than `trusted-proxy`. They apply at runtime and are never written to config. An explicit `allowedOrigins` list, including `[]`, replaces these defaults; if an older setup saved a list for a different port, update it or remove it to use the defaults.
+    Local HTTP sign-in requires loopback-only publishing. Set `OPENCLAW_GATEWAY_PORT=127.0.0.1:18789` before setup (export it) or manual startup (in `.env`). Keep image and Compose versions matched. Manual startup uses the [two-stage flow](/install/docker#manual-flow).
+
+    The helper verifies host-bridge connections, not VPNKit-forwarded connections. Use [HTTPS](/gateway/stable-https-url) for VPNKit paths, other dashboard addresses, or when Docker rejects helper host networking. Helper failure leaves Gateway startup unaffected.
+
+    With `gateway.controlUi.allowedOrigins` unset, images accept `gateway.publicOrigin` and localhost/127.0.0.1 HTTP origins on the published host port. Localhost defaults require a localhost-accessible mapping and non-`trusted-proxy` auth. An explicit list, including `[]`, replaces these runtime defaults. Update or remove older lists containing the wrong port.
 
   </Step>
 
@@ -128,11 +132,12 @@ in its `.env` to the browser variant, then pull and recreate the Gateway using
 the same Compose files and overlays as your current deployment:
 
 ```bash
-docker compose pull openclaw-gateway openclaw-cli
+docker compose pull openclaw-gateway openclaw-cli openclaw-host-locality
 docker compose stop openclaw-gateway
 docker compose up -d openclaw-gateway
 ```
 
+Local HTTP sign-in also needs the [helper](/install/docker#manual-flow).
 Keep your existing volumes, ports, and other settings. Do not rerun setup with an
 empty shell environment to change only the image: setup rewrites `.env` from the
 current shell and defaults.
@@ -263,6 +268,7 @@ docker compose run -T --rm --no-deps --entrypoint node openclaw-gateway \
 docker compose up -d openclaw-gateway
 ```
 
+Local HTTP sign-in also needs the [helper](/install/docker#manual-flow).
 The channel command fails before changing config if a plugin-declared environment variable is missing. Keep `TELEGRAM_BOT_TOKEN` in `.env` after bootstrap: `--use-env` leaves credential lookup to the environment without copying the token into `openclaw.json`, and the running Gateway needs the same variable. When channel config changes after startup, the Gateway's config watcher hot-reloads the affected channel automatically.
 
 See [`openclaw channels`](/cli/channels) for credential-flag alternatives and other channel plugins.
@@ -283,13 +289,15 @@ docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
   dist/index.js onboard --mode local --no-install-daemon
 docker compose run --rm --no-deps --entrypoint node openclaw-gateway \
   dist/index.js config set --batch-json '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"lan"}]'
-docker compose up -d openclaw-gateway
+docker compose up -d openclaw-gateway &&
+  { docker compose up -d openclaw-host-locality || echo 'Local HTTP sign-in helper unavailable. Use HTTPS.'; }
 ```
 
-The Docker context excludes `.git`. Pass the source identity as build arguments
-as shown above so the image's About screen reports the checked-out commit and
-one build timestamp. `scripts/docker/setup.sh` resolves and passes both values
-automatically.
+Unlike setup, bare `docker compose up -d` can fail on helper errors.
+`docker compose down` removes both services.
+
+Docker excludes `.git`. Build arguments identify the source and build time in About.
+Setup supplies them automatically.
 
 <Note>
 Run `docker compose` from the repo root. If you enabled `OPENCLAW_EXTRA_MOUNTS` or `OPENCLAW_HOME_VOLUME`, the setup script writes `docker-compose.extra.yml`; include it after any `docker-compose.override.yml` you maintain yourself, e.g. `-f docker-compose.yml -f docker-compose.override.yml -f docker-compose.extra.yml`.
@@ -310,10 +318,12 @@ starting its replacement. Boot needs exclusive ownership of that state.
 For Compose, use the same files and overlays as your running deployment:
 
 ```bash
-docker compose pull openclaw-gateway openclaw-cli
+docker compose pull openclaw-gateway openclaw-cli openclaw-host-locality
 docker compose stop openclaw-gateway
 docker compose up -d openclaw-gateway
 ```
+
+Local HTTP sign-in also needs the [helper](/install/docker#manual-flow).
 
 In Docker Swarm, keep `replicas: 1` and use `update_config.order: stop-first` and
 `rollback_config.order: stop-first`. In Kubernetes, keep `replicas: 1` and use a

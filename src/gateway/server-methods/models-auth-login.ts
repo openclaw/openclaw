@@ -200,7 +200,7 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
                 assertFlowCurrent();
               };
               const browser = client.browserOrigin
-                ? createProviderBrowserAuthSession({
+                ? await createProviderBrowserAuthSession({
                     signal,
                     openUrl,
                     browserOrigin: client.browserOrigin,
@@ -221,6 +221,7 @@ export const modelsAuthLoginHandlers: GatewayRequestHandlers = {
               };
               let result: Awaited<ReturnType<typeof runModelsAuthLoginFlowForGateway>>;
               try {
+                assertFlowCurrent();
                 result = await runModelsAuthLoginFlowForGateway(
                   {
                     provider: choice.providerId,

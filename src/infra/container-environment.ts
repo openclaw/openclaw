@@ -33,11 +33,16 @@ function detectContainerEnvironment(): boolean {
   return false;
 }
 
-export function resolveContainerPublishedGatewayPort(): number | undefined {
+export function resolveContainerPublishedGatewayPort({
+  requireLoopback = false,
+}: { requireLoopback?: boolean } = {}): number | undefined {
   const raw = process.env.OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT?.trim();
   if (!raw || !isContainerEnvironment()) {
     return undefined;
   }
-  const port = /^(?:(?:127\.0\.0\.1|0\.0\.0\.0):)?(\d+)$/.exec(raw)?.[1];
+  const pattern = requireLoopback
+    ? /^127\.0\.0\.1:(\d+)$/
+    : /^(?:(?:127\.0\.0\.1|0\.0\.0\.0):)?(\d+)$/;
+  const port = pattern.exec(raw)?.[1];
   return parseTcpPort(port) ?? undefined;
 }

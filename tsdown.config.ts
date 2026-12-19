@@ -621,6 +621,7 @@ function buildCoreDistEntries(pluginIds: readonly string[]): Record<string, stri
     "crabbox-wrapper": "scripts/crabbox-wrapper.mts",
     "crabbox-staging-writer-owner": "scripts/crabbox-staging-writer-owner.mts",
     "docker-healthcheck": "src/docker-healthcheck.ts",
+    "docker-host-locality": "src/docker-host-locality.ts",
     // Ensure this module is bundled as an entry so legacy CLI shims can resolve its exports.
     "cli/daemon-cli": "src/cli/daemon-cli.ts",
     // Keep recorded post-swap imports of this binding out of the shared updater graph.

@@ -52,6 +52,7 @@ export type GatewayWsBrowserOrigin = {
   requestHost?: string;
   origin?: string;
   isLocalClient?: boolean;
+  publishedLoopbackPeer?: string;
   remoteControlUiIngress?: RemoteControlUiIngressContext;
   openclawIdTunnel?: boolean;
   managedTailscaleServe?: boolean;

@@ -56,6 +56,7 @@ describe("resolveContainerPublishedGatewayPort", () => {
     mockCgroup("12:memory:/user.slice\n");
     vi.stubEnv("OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT", "29683");
     expect(resolveContainerPublishedGatewayPort()).toBeUndefined();
+    expect(resolveContainerPublishedGatewayPort({ requireLoopback: true })).toBeUndefined();
   });
 
   it.each([
@@ -71,5 +72,8 @@ describe("resolveContainerPublishedGatewayPort", () => {
     mockCgroup("12:memory:/docker/abc123def456\n");
     vi.stubEnv("OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT", raw);
     expect(resolveContainerPublishedGatewayPort()).toBe(expected);
+    expect(resolveContainerPublishedGatewayPort({ requireLoopback: true })).toBe(
+      raw.startsWith("127.0.0.1:") ? expected : undefined,
+    );
   });
 });

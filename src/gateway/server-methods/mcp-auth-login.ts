@@ -132,7 +132,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
           using _ = { [Symbol.dispose]: () => releaseTarget?.() };
           let attemptState: string | undefined;
           let saved = false;
-          const browser = createProviderBrowserAuthSession({
+          const browser = await createProviderBrowserAuthSession({
             signal,
             browserOrigin: client.browserOrigin,
             authPolicy: client.authPolicy,
@@ -169,6 +169,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
             );
           try {
             try {
+              login.assertCurrent();
               const result = await browser.authorizePrepared<"authorized">({
                 timeoutMs: 10 * 60_000,
                 prepare: async (redirectUrl) => {

@@ -781,6 +781,7 @@ const rootEntries = [
   "src/commands/doctor-update-schema-guard.ts!",
   // Built as the official image's Docker HEALTHCHECK entrypoint.
   "src/docker-healthcheck.ts!",
+  "src/docker-host-locality.ts!",
   // Deployed in the worker archive and launched by path, without a static host import.
   ...Object.values(runtimeProcessDeployManifest).map(({ source }) => `${source}!`),
   "src/worker/workspace-rsync-receiver.ts!",

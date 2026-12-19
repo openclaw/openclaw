@@ -4,13 +4,15 @@ import {
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import * as jsonlSocket from "../../infra/jsonl-socket.js";
 import type { ProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { captureGatewayAuthPolicy } from "../auth-policy.js";
+import { captureGatewayAuthPolicy, captureGatewayCredentialAuthPolicy } from "../auth-policy.js";
+import { prepareGatewayIngressAttribution } from "../ingress-attribution.js";
 import { setOpenClawIdClawOriginResolver } from "../openclaw-id/claw-origin.js";
 import {
   createProviderBrowserAuthSession,
@@ -18,6 +20,8 @@ import {
   PROVIDER_OAUTH_CALLBACK_PATH,
 } from "../provider-browser-auth.js";
 import { createRequest, createResponse } from "../server-http.test-harness.js";
+import { gatewayConnect } from "../server/client-fixtures.test-support.js";
+import { resolveGatewayWsBrowserOrigin } from "../server/ws-origin-policy.js";
 import { prepareTailscalePublishedOrigin } from "../tailscale-published-origin.js";
 
 let clearOrigin: () => void;
@@ -31,6 +35,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   setOpenClawIdClawOriginResolver(undefined);
   closeSession?.();
   clearOrigin();
@@ -45,15 +50,15 @@ const authorization = {
     `https://provider.example/authorize?callback_url=${encodeURIComponent(`${redirectUrl}?state=login-state`)}`,
 };
 
-function createSession(params: Parameters<typeof createProviderBrowserAuthSession>[0]) {
-  const session = createProviderBrowserAuthSession(params);
+async function createSession(params: Parameters<typeof createProviderBrowserAuthSession>[0]) {
+  const session = await createProviderBrowserAuthSession(params);
   closeSession = session.close;
   return session;
 }
 
 async function startLogin(timeoutMs = 60_000, onRefusal?: (failure: ProviderAuthFailure) => void) {
   const opened = createDeferredCore<string>();
-  const session = createSession({
+  const session = await createSession({
     openUrl: async (url) => opened.resolve(url),
     onRefusal,
   });
@@ -160,7 +165,7 @@ it.each<[string | undefined, string, boolean, boolean]>([
   }
   const browserOrigin = origin ? { origin, requestHost, isLocalClient } : undefined;
   const openUrl = vi.fn();
-  const session = createSession({ browserOrigin, openUrl });
+  const session = await createSession({ browserOrigin, openUrl });
   expect(session.available).toBe(allowed);
   if (allowed) {
     await expect(
@@ -177,7 +182,7 @@ it.each<[string | undefined, string, boolean, boolean]>([
 
 it("requires the initiating browser cookie without consuming another browser's callback", async () => {
   const opened = createDeferredCore<string>();
-  const session = createSession({
+  const session = await createSession({
     openUrl: async (url) => opened.resolve(url),
     browserBinding: { cookieName: "link-browser", cookieValue: "random-browser-proof" },
   });
@@ -241,7 +246,7 @@ it.each([
     const config = { gateway: { ...proxyConfig.gateway, publicOrigin } };
     setRuntimeConfigSnapshot(config);
     const opened = createDeferredCore<string>();
-    const session = createSession({
+    const session = await createSession({
       browserOrigin: proxyBrowser,
       authPolicy: captureGatewayAuthPolicy(config, proxyPrincipal),
       openUrl: async (url) => opened.resolve(url),
@@ -291,7 +296,7 @@ it.each([
       ? captureGatewayAuthPolicy(config, { ...proxyPrincipal, authMethod })
       : undefined;
     const openUrl = vi.fn();
-    const session = createSession({ browserOrigin: proxyBrowser, authPolicy, openUrl });
+    const session = await createSession({ browserOrigin: proxyBrowser, authPolicy, openUrl });
     expect(session.available).toBe(false);
     await expect(session.authorize(authorization)).rejects.toThrow("HTTPS address");
     expect(openUrl).not.toHaveBeenCalled();
@@ -316,7 +321,7 @@ it.each([
     clearOrigin();
     setOpenClawIdClawOriginResolver(() => clawOrigin);
     const opened = createDeferredCore<string>();
-    const session = createSession({
+    const session = await createSession({
       browserOrigin,
       openUrl: async (url) => opened.resolve(url),
       ...(cookieBound
@@ -341,7 +346,7 @@ it("expires a tunnel sign-in when the claw is unlinked", async () => {
   clearOrigin();
   setOpenClawIdClawOriginResolver(() => clawOrigin);
   const opened = createDeferredCore<string>();
-  const session = createSession({
+  const session = await createSession({
     browserOrigin: tunnelBrowser,
     openUrl: async (url) => opened.resolve(url),
   });
@@ -352,3 +357,146 @@ it("expires a tunnel sign-in when the claw is unlinked", async () => {
   expect(callback("state=login-state&code=stale").res.statusCode).toBe(410);
   await rejected;
 });
+
+function publishedBrowser({
+  peer = "172.18.0.1",
+  origin = "http://127.0.0.1:29683",
+  requestHost = "127.0.0.1:29683",
+  publication = "127.0.0.1:29683",
+  headers = {},
+  trustedProxies = [],
+}: {
+  peer?: string;
+  origin?: string;
+  requestHost?: string;
+  publication?: string;
+  headers?: Record<string, string>;
+  trustedProxies?: string[];
+} = {}) {
+  vi.stubEnv("FLY_MACHINE_ID", "fixture-container");
+  vi.stubEnv("FLY_APP_NAME", "fixture");
+  vi.stubEnv("OPENCLAW_CONTAINER_PUBLISHED_GATEWAY_PORT", publication);
+  const request = createRequest({
+    path: "/",
+    host: requestHost,
+    remoteAddress: peer,
+    headers: { origin, ...headers },
+  });
+  const ingress = prepareGatewayIngressAttribution({ req: request, trustedProxies });
+  return resolveGatewayWsBrowserOrigin({
+    client: gatewayConnect([]).client,
+    enforceOriginCheckForAnyClient: true,
+    origin,
+    requestHost,
+    isLocalClient: ingress.kind === "direct-local",
+    request,
+    ingress,
+  });
+}
+
+it("receives a callback for a freshly verified loopback publication without changing connection authority", async () => {
+  clearOrigin();
+  const hostFact = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+  const browserOrigin = publishedBrowser();
+  const opened = createDeferredCore<string>();
+  const session = await createSession({
+    browserOrigin,
+    openUrl: async (url) => opened.resolve(url),
+  });
+  const result = session.authorize(authorization);
+  const url = await Promise.race([opened.promise, result.then(() => "")]);
+  expect(new URL(url).searchParams.get("callback_url")).toBe(
+    "http://127.0.0.1:29683/oauth/provider/callback?state=login-state",
+  );
+  expect(callback("state=login-state&code=valid").res.statusCode).toBe(200);
+  await expect(result).resolves.toEqual({ code: "valid", state: "login-state" });
+  expect(browserOrigin?.isLocalClient).toBe(false);
+  expect(hostFact.mock.calls[0]?.[0].requestLine).toBe('"172.18.0.1"');
+  const credential = captureGatewayCredentialAuthPolicy(
+    captureGatewayAuthPolicy({}, { browserOrigin }),
+  );
+  expect(credential.browserOrigin).not.toHaveProperty("publishedLoopbackPeer");
+  expect(credential.browserOrigin?.isLocalClient).toBe(false);
+});
+
+it("asks again for each sign-in on the same connection after host changes or checker recovery", async () => {
+  clearOrigin();
+  const hostFact = vi.spyOn(jsonlSocket, "requestJsonlSocket");
+  const browserOrigin = publishedBrowser();
+  for (const answer of [true, null, false, "true", true]) {
+    hostFact.mockResolvedValueOnce(answer);
+    const session = await createSession({ browserOrigin, openUrl: vi.fn() });
+    try {
+      const result = session.authorizePrepared({
+        timeoutMs: authorization.timeoutMs,
+        prepare: (redirectUrl) => ({ result: redirectUrl }),
+      });
+      if (answer === true) {
+        await expect(result).resolves.toBe("http://127.0.0.1:29683/oauth/provider/callback");
+      } else {
+        await expect(result).rejects.toMatchObject({ reason: "secure_origin_unavailable" });
+      }
+    } finally {
+      session.close();
+    }
+  }
+});
+
+it.each<NonNullable<Parameters<typeof publishedBrowser>[0]>>([
+  { publication: "29683" },
+  { publication: "0.0.0.0:29683" },
+  { publication: "127.0.0.1:18789" },
+  { requestHost: "localhost:29683" },
+  { origin: "http://192.168.1.2:29683", requestHost: "192.168.1.2:29683" },
+  { headers: { "x-forwarded-for": "127.0.0.1" } },
+  { headers: { forwarded: "for=127.0.0.1" } },
+  { trustedProxies: ["172.18.0.1"], headers: { "x-forwarded-for": "192.0.2.2" } },
+])("does not ask the host to bless ineligible HTTP ingress: %j", async (input) => {
+  clearOrigin();
+  const hostFact = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(true);
+  const openUrl = vi.fn();
+  const session = await createSession({ browserOrigin: publishedBrowser(input), openUrl });
+  await expect(session.authorize(authorization)).rejects.toMatchObject({
+    reason: "secure_origin_unavailable",
+  });
+  expect(hostFact).not.toHaveBeenCalled();
+  expect(openUrl).not.toHaveBeenCalled();
+});
+
+it("rejects a sibling peer with identical loopback headers when the host does not own its address", async () => {
+  clearOrigin();
+  const hostFact = vi.spyOn(jsonlSocket, "requestJsonlSocket").mockResolvedValue(false);
+  const session = await createSession({
+    browserOrigin: publishedBrowser({ peer: "172.18.0.3" }),
+    openUrl: vi.fn(),
+  });
+  await expect(session.authorize(authorization)).rejects.toMatchObject({
+    reason: "secure_origin_unavailable",
+  });
+  expect(hostFact.mock.calls[0]?.[0].requestLine).toBe('"172.18.0.3"');
+});
+
+it.each(["cancel", "drain"])(
+  "does not create a sign-in after %s during the host query",
+  async (stop) => {
+    clearOrigin();
+    const answer = createDeferredCore<boolean>();
+    vi.spyOn(jsonlSocket, "requestJsonlSocket").mockReturnValue(answer.promise);
+    const controller = new AbortController();
+    const openUrl = vi.fn();
+    const creating = createSession({
+      browserOrigin: publishedBrowser(),
+      signal: controller.signal,
+      openUrl,
+    });
+    const rejected = expect(creating).rejects.toThrow();
+    if (stop === "cancel") {
+      controller.abort(new Error("Sign-in cancelled"));
+    } else {
+      markGatewayRestartDraining();
+    }
+    answer.resolve(true);
+    await rejected;
+    expect(openUrl).not.toHaveBeenCalled();
+  },
+);
