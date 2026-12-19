@@ -3,6 +3,8 @@ import { preparePhysicalSessionStorePath } from "../config/sessions/session-stor
 import { prepareSystemEventStorePath } from "../infra/system-event-ownership.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { groupPluginRecords as groupRecords } from "../plugins/record-groups.js";
+import { AgentDatabaseAdmissionError } from "../state/agent-database-admission.js";
+import { waitForAgentDatabasePreparation } from "../state/agent-database-preparation-context.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
@@ -14,17 +16,22 @@ import { enqueueSessionStateNotice } from "./session-state-notices.js";
 const log = createSubsystemLogger("sessions/state-events");
 
 export async function sweepSessionStateWatchNotices(
-  options: OpenClawStateDatabaseOptions & { now?: number } = {},
+  options: OpenClawStateDatabaseOptions & { now?: number; signal?: AbortSignal } = {},
 ): Promise<void> {
   try {
     const context = captureOpenClawStateWorkerContext(options);
+    const assertCurrent = () => {
+      options.signal?.throwIfAborted();
+      context.admission.assertCurrent();
+    };
+    assertCurrent();
     const now = options.now ?? Date.now();
     const result = await executeExistingOpenClawStateRead(
       { path: context.admission.databasePath, env: context.initializationEnvironment },
       { type: "sessionState.pendingNotices", input: undefined },
       { context },
     );
-    context.admission.assertCurrent();
+    assertCurrent();
     const watchers = groupRecords(result?.cursors ?? [], (cursor) => cursor.watcherSessionKey);
     const cursors: SessionStateSweepAddress[] = [];
     for (const [sessionKey, addresses] of watchers) {
@@ -39,11 +46,28 @@ export async function sweepSessionStateWatchNotices(
             env: context.initializationEnvironment,
           })),
       };
-      const exists = await withSessionEntryReadOnlyInWorker(
-        input,
-        () => context.admission.assertCurrent(),
-        async (read) => read.ok && Boolean(read.value),
-      );
+      const readWatcher = () =>
+        withSessionEntryReadOnlyInWorker(input, assertCurrent, async (read) => {
+          if (!read.ok && isInspectionPending(read.error)) {
+            throw read.error;
+          }
+          return read.ok && Boolean(read.value);
+        });
+      const exists = await readWatcher().catch(async (error: unknown) => {
+        if (!isInspectionPending(error)) {
+          throw error;
+        }
+        const preparation = waitForAgentDatabasePreparation(error.refusal.agentId, {
+          env: input.env,
+          signal: options.signal,
+        });
+        if (!preparation) {
+          throw error;
+        }
+        await preparation;
+        assertCurrent();
+        return readWatcher();
+      });
       if (exists) {
         cursors.push(...addresses);
       }
@@ -60,11 +84,21 @@ export async function sweepSessionStateWatchNotices(
             enqueueSessionStateNotice({ ...notice, queueOnly: true });
           }
         },
-        () => context.admission.assertCurrent(),
+        assertCurrent,
       );
     }
+    assertCurrent();
     await pruneSessionStateEvents({ context, now, force: true });
   } catch (error) {
-    log.warn(`failed to sweep session state notices: ${String(error)}`);
+    if (!options.signal?.aborted) {
+      log.warn(`failed to sweep session state notices: ${String(error)}`);
+    }
   }
+}
+
+function isInspectionPending(error: unknown): error is AgentDatabaseAdmissionError {
+  return (
+    error instanceof AgentDatabaseAdmissionError &&
+    error.refusal.code === "agent-database-inspection-pending"
+  );
 }

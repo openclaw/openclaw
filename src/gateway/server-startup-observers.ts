@@ -102,7 +102,10 @@ export async function runGatewayStartupObservers(params: {
     params.log.warn(`restart sentinel refresh failed: ${String(err)}`);
   });
   try {
-    await sweepSessionStateWatchNotices();
+    await sweepSessionStateWatchNotices({ signal: params.signal });
+    if (params.signal.aborted || params.isClosing?.()) {
+      return;
+    }
     const hookRunner = await params.createHookRunner(params.registry, { logger: params.logHooks });
     if (params.isClosing?.() || !hookRunner.hasHooks("gateway_start")) {
       return;
