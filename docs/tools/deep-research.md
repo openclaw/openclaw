@@ -31,6 +31,11 @@ You can use it in two modes:
   Interactions service (`deep-research-preview-04-2026`) when you explicitly
   enable it with a pinned Google API-key profile.
 
+In Claude CLI chats, portable research can use native web search without a managed
+search provider. It fetches result pages separately and checks their passages.
+Search summaries alone are not evidence. Planning and evidence checks remain
+tool-free.
+
 ## How to use it
 
 Because Deep Research is enabled by default, just ask your agent in chat when
@@ -83,13 +88,16 @@ Every completed or partial job returns a structured report and durable job state
 | `google`             | Google's managed Deep Research Interactions service                   | Provider-attributed report citations; not locally fetched passages | Explicit research enablement and a pinned API-key profile |
 
 The portable engine does not require Codex, native function calling, or a
-vendor-specific agent. Foreground and recovered completions use the originating
-agent's configured model and normal credential resolution. Model overrides obey
-existing plugin LLM policy. Recovery does not restore unrecorded session-specific
-model or auth-profile overrides.
+vendor-specific agent. Foreground and recovered tool-free completions use the
+originating agent's configured model and normal credential resolution. Model
+overrides obey existing plugin LLM policy. Native Claude searches instead use the
+conversation's current model, runtime, and account selection and recheck its
+search permission for each query, including after recovery.
 `requiredAuthMode: "oauth"` instead selects the host's `direct-provider` route and
 requires OAuth through the existing auth owner; it never silently falls back to an
-API key. This feature does not implement a Codex research RPC or a private ChatGPT
+API key. OAuth-only research with native Claude search is refused because that
+route cannot enforce the credential-mode constraint. This feature does not
+implement a Codex research RPC or a private ChatGPT
 OAuth client. Codex API-key, Codex OAuth, and ChatGPT plan-usage/token-sharing
 qualification are separate.
 
@@ -127,9 +135,12 @@ reads return the same saved report, so there is no independently retried deliver
 
 All exploration branches share the model/search/fetch counters. Defaults are
 8 model calls, 6 searches, 12 fetches, 2 parallel fetches, and a 180-second global
-deadline starting when an execution slot is admitted. Maximums are 30, 20, 40, 4, and 900 seconds. Each model response requests
-at most 4,096 output tokens. Token totals are observed, not a hard token or dollar
-cap. Model calls, including the evidence audit, can use the job's remaining time
+deadline starting when an execution slot is admitted. Maximums are 30, 20, 40, 4, and 900 seconds. Native-search completions count toward the model-call budget and
+token totals when usage is reported. Native searches leave two model calls for
+extraction and audit; candidates already found are still fetched when search stops
+at that limit. Failed inference with unreported usage marks token totals incomplete.
+Each evidence-model response requests at most
+4,096 output tokens. Token totals are observed, not a hard token or dollar cap. Model calls, including the evidence audit, can use the job's remaining time
 and stop at the same global deadline. Search and fetch use the originating
 session's normal tool policy.
 

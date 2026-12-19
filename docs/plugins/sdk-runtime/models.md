@@ -205,11 +205,23 @@ higher supported effort, or the highest available one.
     });
     ```
 
-    This mode accepts exactly one user message. It runs the configured CLI or
-    harness in a fresh context with no model-callable tools and never falls back
+    This mode accepts exactly one user message. By default, it runs the configured
+    CLI or harness in a fresh context with no model-callable tools and never falls back
     to direct provider transport. Unsupported runtimes fail before inference.
     `result.execution.owner` reports the runtime used; token usage is absent when
     a CLI cannot report it.
+
+    For a search-only Claude CLI call, set `execution.webSearch` to `true`. The
+    conversation must permit `web_search` when each search starts, including after
+    recovery. Search uses the conversation's selected model, runtime, and account;
+    omit `model`, `useUtilityModel`, and `execution.authProfileId`. The call allows
+    only native `WebSearch` and keeps `--max-turns 1`. Read candidates from
+    `result.webSearchResults`, not `result.text`. Admission through
+    `sessionWork.admit` can return
+    `nativeWebSearch: true` as a routing hint, not a permission grant.
+
+    A valid structured search result allows the max-turns stop. Other failures
+    still reject the call. Search-only calls do not use model fallbacks.
 
     On a rate limit, an isolated completion can use the agent's
     [configured fallbacks](/concepts/model-failover) within the original

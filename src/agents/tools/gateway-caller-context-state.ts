@@ -3,6 +3,7 @@ import { AsyncContext } from "../../shared/async-context.js";
 export type GatewayToolCallerModelSource = Readonly<{
   agentId: string;
   sessionKey: string;
+  assertToolAllowed?: (name: string) => void;
 }>;
 
 // Source-hosted Gateways and built plugins must consume the same admitted caller.

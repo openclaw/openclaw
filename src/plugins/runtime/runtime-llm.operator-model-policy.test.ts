@@ -252,6 +252,12 @@ describe("operator model policy on plugin completions", () => {
   it.each(["foreground", "recovery"] as const)(
     "binds each completion to the trusted %s target without granting overrides",
     async (mode) => {
+      let searchAllowed = true;
+      const assertToolAllowed = (name: string) => {
+        if (name === "web_search" && !searchAllowed) {
+          throw new Error("Search is no longer allowed");
+        }
+      };
       const llm = createRuntimeLlm({
         getConfig: () => cfg,
         authority: { allowComplete: true, allowAgentIdOverride: false },
@@ -263,6 +269,7 @@ describe("operator model policy on plugin completions", () => {
                 agentId,
                 sessionKey: `agent:${agentId}:accepted-work`,
                 operatorAuthority: operator(),
+                assertToolAllowed,
               },
               work,
             )
@@ -275,7 +282,7 @@ describe("operator model policy on plugin completions", () => {
                 },
                 signal: new AbortController().signal,
                 assertCurrent: () => {},
-                assertToolAllowed: () => {},
+                assertToolAllowed,
                 pluginId: "example-plugin",
                 context: createContext(),
               },
@@ -300,6 +307,13 @@ describe("operator model policy on plugin completions", () => {
         run("accepted-work", () => conflicting.complete({ messages: [] })),
       ).rejects.toThrow("conflicts with the current invocation");
       expect(mocks.acquire).not.toHaveBeenCalled();
+      const search: LlmIsolatedAgentRuntimeCompleteParams = {
+        messages: [{ role: "user", content: "river length" }],
+        execution: { mode: "isolated-agent-runtime", webSearch: true },
+      };
+      searchAllowed = false;
+      await expectDenied(run("main", () => llm.complete(search)));
+      expect(mocks.isolated).not.toHaveBeenCalled();
     },
   );
 

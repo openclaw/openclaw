@@ -8,11 +8,16 @@ import type { ResearchRequest } from "./contract.js";
 import type { ResearchMemo } from "./jobs.js";
 import { executePortableResearch } from "./portable-tool.js";
 
-function fixture(direct = false) {
+function fixture(
+  direct = false,
+  nativeWebSearch = false,
+  nativeUsage: { totalTokens?: number } = { totalTokens: 30 },
+  questions = ["river length"],
+) {
   const runtime = createPluginRuntimeMock();
   const complete = vi.mocked(runtime.llm.complete);
   const responses = [
-    { questions: ["river length"] },
+    { questions },
     {
       findings: [
         {
@@ -30,22 +35,31 @@ function fixture(direct = false) {
       unanswered: [],
     },
   ];
-  complete.mockImplementation(async () => ({
-    text: JSON.stringify(responses.shift()),
+  complete.mockImplementation(async (input) => ({
+    text: JSON.stringify(
+      input.execution?.webSearch
+        ? { results: [{ url: "https://assistant-only.example.test/" }] }
+        : responses.shift(),
+    ),
+    ...(input.execution?.webSearch
+      ? { webSearchResults: [{ url: "https://example.org/river", title: "River" }] }
+      : {}),
     provider: "example",
     model: "research-model",
     agentId: "main",
-    usage: { totalTokens: 30 },
+    usage: input.execution?.webSearch ? nativeUsage : { totalTokens: 30 },
     execution: direct
       ? { mode: "direct-provider", owner: { kind: "provider", id: "example" } }
       : { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "codex" } },
     audit: { caller: { kind: "plugin", id: "deep-research" } },
   }));
   const request = vi.mocked(runtime.gateway.request);
-  request.mockResolvedValueOnce({
-    ok: true,
-    output: { details: { results: [{ url: "https://example.org/river", title: "River" }] } },
-  });
+  if (!nativeWebSearch) {
+    request.mockResolvedValueOnce({
+      ok: true,
+      output: { details: { results: [{ url: "https://example.org/river", title: "River" }] } },
+    });
+  }
   request.mockResolvedValueOnce({
     ok: true,
     output: {
@@ -61,7 +75,17 @@ function fixture(direct = false) {
     assertInvocationCurrent: current,
   };
   const tool = {
-    execute: (_id: string, input: ResearchRequest) => executePortableResearch(api, context, input),
+    execute: (_id: string, input: ResearchRequest) =>
+      executePortableResearch(
+        api,
+        context,
+        input,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        nativeWebSearch,
+      ),
   };
   return { tool, complete, request, current, api, context };
 }
@@ -100,8 +124,14 @@ describe("deep research tool", () => {
     },
   );
 
-  it("uses the selected isolated runtime and policy-checked tools in the originating session", async () => {
-    const { tool, complete, request } = fixture();
+  it.each(["managed", "native", "unreported"])("accounts for %s search", async (mode) => {
+    const nativeWebSearch = mode !== "managed";
+    const missingSearchUsage = mode === "unreported";
+    const { tool, complete, request } = fixture(
+      false,
+      nativeWebSearch,
+      missingSearchUsage ? {} : undefined,
+    );
     const output = await tool.execute("call-1", {
       question: "How long is the river?",
       budget: { durationMs: 60_000 },
@@ -114,23 +144,39 @@ describe("deep research tool", () => {
         owner: { kind: "harness", id: "codex" },
       },
     });
-    expect(complete.mock.calls).toHaveLength(3);
+    expect(output.usage).toEqual({
+      modelCalls: nativeWebSearch ? 4 : 3,
+      searches: 1,
+      fetches: 1,
+      reportedTokens: nativeWebSearch && !missingSearchUsage ? 120 : 90,
+      tokensComplete: !missingSearchUsage,
+    });
+    expect(complete.mock.calls).toHaveLength(nativeWebSearch ? 4 : 3);
+    expect(complete.mock.calls.filter(([input]) => input.execution?.webSearch)).toHaveLength(
+      nativeWebSearch ? 1 : 0,
+    );
     for (const [input] of complete.mock.calls) {
-      expect(input.execution).toEqual({ mode: "isolated-agent-runtime", timeoutMs: 60_000 });
+      expect(input.execution).toEqual({
+        mode: "isolated-agent-runtime",
+        timeoutMs: 60_000,
+        ...(input.execution?.webSearch ? { webSearch: true } : {}),
+      });
+    }
+    if (!nativeWebSearch) {
+      expect(request).toHaveBeenNthCalledWith(
+        1,
+        "tools.invoke",
+        {
+          name: "web_search",
+          args: { query: "river length", count: 5 },
+          sessionKey: "agent:main:research-fixture",
+          agentId: "main",
+        },
+        { signal: expect.any(AbortSignal) },
+      );
     }
     expect(request).toHaveBeenNthCalledWith(
-      1,
-      "tools.invoke",
-      {
-        name: "web_search",
-        args: { query: "river length", count: 5 },
-        sessionKey: "agent:main:research-fixture",
-        agentId: "main",
-      },
-      { signal: expect.any(AbortSignal) },
-    );
-    expect(request).toHaveBeenNthCalledWith(
-      2,
+      nativeWebSearch ? 1 : 2,
       "tools.invoke",
       {
         name: "web_fetch",
@@ -142,12 +188,73 @@ describe("deep research tool", () => {
     );
   });
 
-  it("preserves the explicit OAuth-only direct contract without a native billing fallback", async () => {
-    const { tool, complete } = fixture(true);
-    const output = await tool.execute("oauth-only", {
+  it.each([3, 4])("preserves native assessment budget %s", async (limit) => {
+    const { tool, complete, request } = fixture(false, true, undefined, [
+      "river length",
+      "river survey",
+      "river map",
+      "river measurement",
+    ]);
+    const output = await tool.execute("budget", {
+      question: "How long is the river?",
+      budget: { modelCalls: limit },
+    });
+    const calls = limit === 3 ? 1 : 4;
+    expect(output.status).toBe("partial");
+    expect(output.gaps).toContain(
+      "Remaining modelCalls budget is reserved for extraction and audit.",
+    );
+    expect(output.usage).toMatchObject({
+      modelCalls: calls,
+      reportedTokens: calls * 30,
+      searches: limit === 3 ? 0 : 1,
+    });
+    expect(complete).toHaveBeenCalledTimes(calls);
+    expect(complete.mock.calls.filter(([input]) => input.execution?.webSearch)).toHaveLength(
+      limit === 3 ? 0 : 1,
+    );
+    expect(request).toHaveBeenCalledTimes(limit === 3 ? 0 : 1);
+    expect(output.sources).toHaveLength(limit === 3 ? 0 : 1);
+    expect(output.findings).toHaveLength(limit === 3 ? 0 : 1);
+  });
+
+  it("marks rejected native inference usage incomplete", async () => {
+    const { tool, complete } = fixture(false, true);
+    const respond = complete.getMockImplementation();
+    if (!respond) {
+      throw new Error("Missing completion fixture");
+    }
+    complete.mockImplementation(async (input) => {
+      if (input.execution?.webSearch) {
+        throw new Error("Structured search receipt rejected");
+      }
+      return respond(input);
+    });
+    const output = await tool.execute("rejected-search", { question: "How long is the river?" });
+    expect(output.status).toBe("partial");
+    expect(output.usage).toMatchObject({
+      modelCalls: 2,
+      reportedTokens: 30,
+      tokensComplete: false,
+    });
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])("enforces OAuth-only research (native: %s)", async (native) => {
+    const { tool, complete, request } = fixture(true, native);
+    const result = tool.execute("oauth-only", {
       question: "How long is the river?",
       requiredAuthMode: "oauth",
     });
+    if (native) {
+      await expect(result).rejects.toThrow(
+        "OAuth-only research is not supported with native Claude search.",
+      );
+      expect(complete).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      return;
+    }
+    const output = await result;
     expect(output.route).toEqual({
       model: "example/research-model",
       runtime: "direct-provider",

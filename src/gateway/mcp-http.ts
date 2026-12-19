@@ -608,8 +608,15 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 });
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
               if (callerIdentity) {
+                const nativeWebSearch =
+                  requestContext.nativeCronCreatorToolAllowlist?.includes("web_search") === true &&
+                  (!executionAllow || isToolExecutionAllowed(executionAllow, "web_search"));
+                if (nativeWebSearch) {
+                  callerIdentity.nativeWebSearch = true;
+                }
                 callerIdentity.assertToolAllowed = (toolName: string) => {
-                  if (!servedToolNames.has(normalizeConcreteToolName(toolName))) {
+                  const name = normalizeConcreteToolName(toolName);
+                  if (!servedToolNames.has(name) && !(nativeWebSearch && name === "web_search")) {
                     throw new Error(
                       `${toolName} is not allowed by this conversation's tool policy`,
                     );

@@ -194,7 +194,8 @@ export function createPluginServiceSessionWork(params: {
     withCurrent: (input, work) => withInvocation(input, (current) => work(current)),
     async admit(input) {
       validateId(input.id);
-      return withInvocation(input, async ({ assertCurrent }, record) => {
+      const nativeWebSearch = getGatewayToolCallerIdentity()?.nativeWebSearch;
+      const admitted = await withInvocation(input, async ({ assertCurrent }, record) => {
         const durable = store(assertCurrent);
         if (!(await durable.registerIfAbsent(input.id, record, { ttlMs: retentionMs }))) {
           const existing = await durable.lookup(input.id);
@@ -212,6 +213,7 @@ export function createPluginServiceSessionWork(params: {
         }
         return { target: record.target, recoverable: record.snapshot !== undefined };
       });
+      return nativeWebSearch ? { ...admitted, nativeWebSearch: true as const } : admitted;
     },
     async run(id, work) {
       validateId(id);

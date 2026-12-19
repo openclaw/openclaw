@@ -34,6 +34,7 @@ export type LlmIsolatedAgentRuntimeCompleteParams = LlmCompleteCommonParams & {
   outputSchema?: JsonSchemaObject;
   execution: {
     mode: "isolated-agent-runtime";
+    webSearch?: true;
     authProfileId?: string;
     timeoutMs?: number;
   };
@@ -64,6 +65,7 @@ export type LlmCompleteErrorCode =
 
 export type LlmCompleteResult = {
   text: string;
+  webSearchResults?: Array<{ url: string; title?: string }>;
   provider: string;
   model: string;
   responseModel?: string;

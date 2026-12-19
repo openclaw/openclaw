@@ -21,7 +21,11 @@ export type PluginServiceSessionWorkV1 = {
     sessionKey: string;
     toolName: string;
     delegatedTools?: readonly string[];
-  }) => Promise<{ recoverable: boolean; target: PluginServiceSessionWorkContextV1["target"] }>;
+  }) => Promise<{
+    recoverable: boolean;
+    target: PluginServiceSessionWorkContextV1["target"];
+    nativeWebSearch?: true;
+  }>;
   run: <T>(
     id: string,
     work: (context: PluginServiceSessionWorkContextV1) => Promise<T>,

@@ -125,6 +125,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
   provider: string;
   model: string;
   authProfileId?: string;
+  agentHarnessRuntimeOverride?: string;
   assertFallbackAllowed?: (selection: { provider: string; modelId: string }) => void;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   assertCurrent?: () => void;
@@ -156,12 +157,14 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
     const profile = resolveThinkingProfile({
       provider,
       model,
-      agentRuntime: resolveEffectiveAgentRuntime({
-        cfg,
-        agentId,
-        provider,
-        modelId: model,
-      }),
+      agentRuntime:
+        params.agentHarnessRuntimeOverride ??
+        resolveEffectiveAgentRuntime({
+          cfg,
+          agentId,
+          provider,
+          modelId: model,
+        }),
       ...(catalog.length > 0 ? { catalog } : {}),
     });
     if (!profile.levels.some((level) => level.id === reasoning)) {
@@ -180,10 +183,12 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
     const { runIsolatedCompletion } = await import("../../agents/isolated-completion.js");
     const input = {
       purpose: "plugin-completion",
+      ...(request.execution.webSearch ? { webSearch: true as const } : {}),
       config: cfg,
       provider: params.provider,
       model: params.model,
       authProfileId: params.authProfileId,
+      agentHarnessRuntimeOverride: params.agentHarnessRuntimeOverride,
       operatorAuthority: params.operatorAuthority,
       mapOperatorAuthorizationError: createLlmOperatorAuthorizationError,
       assertCurrent: params.assertCurrent,
@@ -202,7 +207,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
     } satisfies Parameters<typeof runIsolatedCompletion>[0];
     const { assertFallbackAllowed } = params;
     const fallbacks =
-      assertFallbackAllowed && !params.authProfileId
+      assertFallbackAllowed && !params.authProfileId && !request.execution.webSearch
         ? resolveConfiguredModelFallbacks({ cfg, agentId })
         : [];
     if (!assertFallbackAllowed || !fallbacks.length) {
