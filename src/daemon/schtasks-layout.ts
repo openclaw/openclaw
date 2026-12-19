@@ -29,6 +29,7 @@ import {
   isScheduledTaskDefinitionAbsent,
   probeScheduledTaskState,
   ScheduledTaskInspectionError,
+  type ScheduledTaskObservation,
 } from "./schtasks-state-probe.js";
 import { resolveWindowsServiceCommandProfile } from "./service-env-merge.js";
 import { ServiceInspectionError } from "./service-inspection-error.js";
@@ -222,9 +223,15 @@ export async function readScheduledTaskCommand(
     deadline?: number;
   },
 ): Promise<GatewayServiceCommandConfig | null> {
+  const observed: { scheduledTask?: ScheduledTaskObservation } = {};
   try {
-    const command = await readWindowsTaskCommand({ kind: "scheduled-task", env }, options);
-    options?.onCommandInspection?.(command ? { kind: "present", command } : { kind: "absent" });
+    const command = await readWindowsTaskCommand(
+      { kind: "scheduled-task", env },
+      { ...options, onScheduledTask: (scheduledTask) => (observed.scheduledTask = scheduledTask) },
+    );
+    options?.onCommandInspection?.(
+      command ? { kind: "present", command, ...observed } : { kind: "absent", ...observed },
+    );
     return command;
   } catch (error) {
     options?.onCommandInspection?.({ kind: "unavailable", error });
@@ -255,6 +262,7 @@ async function readWindowsTaskCommand(
     | { kind: "startup-entry"; path: string },
   options?: GatewayServiceReadOptions & {
     onLauncherContent?: LauncherContentObserver;
+    onScheduledTask?: (observation: ScheduledTaskObservation) => void;
     profileScope?: "registered";
     deadline?: number;
   },
@@ -299,6 +307,9 @@ async function readWindowsTaskCommand(
         : undefined;
     if (registered?.status === "unknown") {
       throw new ScheduledTaskInspectionError(registered);
+    }
+    if (registered) {
+      options?.onScheduledTask?.({ taskName, probe: registered });
     }
     assertInspectionDeadline();
     const assertCommandProfile = (command: GatewayServiceCommandConfig) => {
@@ -556,6 +567,7 @@ async function readWindowsTaskCommand(
       })) &&
       (deadline === undefined || performance.now() < deadline)
     ) {
+      options?.onScheduledTask?.({ taskName: resolveTaskName(env), probe: { status: "missing" } });
       return null;
     }
   }

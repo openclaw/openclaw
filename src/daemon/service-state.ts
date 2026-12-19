@@ -319,6 +319,7 @@ async function readGatewayServiceStateWithBinding(
           .hasInstalledDefinition?.({
             env: statusEnv,
             timeoutMs: remainingTimeoutMs("installed definition"),
+            ...(commandInspection ? { commandInspection } : {}),
           })
           .catch((error: unknown) => {
             if (args.requireEffective) {
@@ -332,6 +333,7 @@ async function readGatewayServiceStateWithBinding(
       env: statusEnv,
       timeoutMs: remainingTimeoutMs("service load state"),
       ...(args.requireEffective ? { requireEffective: true } : {}),
+      ...(commandInspection ? { commandInspection } : {}),
     });
   const readRuntime = async () =>
     service
